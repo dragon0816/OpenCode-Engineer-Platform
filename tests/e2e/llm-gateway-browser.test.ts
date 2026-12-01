@@ -37,17 +37,23 @@ test('the built-in LLM gateway card shows status, copies the key without showing
       }
       if (args[0] === 'stop') facts.state = 'stopped';
       if (args[0] === 'stop') facts.ours = false;
+      if (args[0] === 'set' && args[1] === '--allow-lan') facts.allow_lan = args[2] === 'on';
       return { code: 0, json: { ok: true } };
     };
     const copied: string[] = [];
     let firewallOpen = true;
     let allowRemoval = false;
+    let allowAdd = false;
     const builtinGateway = new BuiltinGateway({ home, cli, platform: 'win32', helper: 'helper.ps1',
       firewall: async (argv) => {
         const command = argv.at(-1)!;
         if (!command.includes('-Verb RunAs')) return { code: 0, stdout: firewallOpen ? 'present' : 'absent' };
         if (allowRemoval && command.includes('-Action Remove')) {
           firewallOpen = false;
+          return { code: 0, stdout: '' };
+        }
+        if (allowAdd && command.includes('-Action Add')) {
+          firewallOpen = true;
           return { code: 0, stdout: '' };
         }
         return { code: 1223, stdout: '' };
@@ -75,14 +81,10 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           assert.equal(await text('#llm-gateway-token'), '公司登入憑證還有 21 天到期。');
           assert.equal(await text('#llm-gateway-lan'), 'Gateway 只在這台電腦上監聽。');
           assert.equal(await text('#llm-gateway-firewall'), 'Gateway 的 Windows 防火牆規則仍對同一子網路開放。');
-          for (const id of ['stop', 'test', 'refresh', 'copy-key']) assert.ok(await page.evaluate(shown('#llm-gateway-' + id)), id);
+          for (const id of ['stop', 'test', 'refresh']) assert.ok(await page.evaluate(shown('#llm-gateway-' + id)), id);
+          assert.equal(await page.evaluate(shown('#llm-gateway-copy-key')), false);
           assert.equal(await page.evaluate(shown('#llm-gateway-start')), false);
           assert.equal(await page.evaluate(shown('#llm-gateway-upstream')), false);
-
-          await click('#llm-gateway-copy-key');
-          await page.ready("document.querySelector('#llm-gateway-message').textContent.startsWith('金鑰已複製')");
-          assert.deepEqual(copied, [key]);
-          assert.equal(await page.evaluate<boolean>('document.documentElement.outerHTML.includes(' + JSON.stringify(key) + ')'), false);
 
           await click('#llm-gateway-lan-toggle');
           await page.ready("document.querySelector('#llm-gateway-message').textContent.startsWith('你沒有同意系統管理員權限')");
@@ -95,6 +97,15 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           await click('#llm-gateway-firewall-remove');
           await page.ready("document.querySelector('#llm-gateway-firewall').textContent.includes('沒有對區域網路開放')");
           assert.equal(await page.evaluate(shown('#llm-gateway-firewall-remove')), false);
+
+          allowAdd = true;
+          await click('#llm-gateway-lan-toggle');
+          await page.ready(shown('#llm-gateway-copy-key'));
+          await click('#llm-gateway-copy-key');
+          await page.ready("document.querySelector('#llm-gateway-message').textContent.startsWith('金鑰已複製')");
+          assert.equal(copied.length, 1);
+          assert.ok(copied[0] === key);
+          assert.equal(await page.evaluate<boolean>('document.documentElement.outerHTML.includes(' + JSON.stringify(key) + ')'), false);
 
           const card = await page.evaluate<string>('document.querySelector("#llm-gateway-card").innerText');
           assertUiText(card, 'llm gateway zh-TW');
@@ -127,9 +138,11 @@ test('saving a Gateway connection reloads the paired browser tab', { timeout: 12
   const previous = 'http://before.example.invalid/v1/';
   const next = 'http://after.example.invalid/v1';
   const values: Record<string, string> = { [gatewayCredentialNames[0]]: previous, [gatewayCredentialNames[1]]: randomUUID() };
-  const fetchGateway: typeof fetch = async (target) => String(target).endsWith('/models')
-    ? Response.json({ object: 'list', data: [{ id: alias }] })
-    : Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
+  const fetchGateway: typeof fetch = async (target, init) => {
+    if (String(target).startsWith(next) && !new Headers(init?.headers).has('authorization')) return new Response(null, { status: 401 });
+    return String(target).endsWith('/models') ? Response.json({ object: 'list', data: [{ id: alias }] })
+      : Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
+  };
   const runtime = await startRuntime(join(root, 'run'), { url: previous, key: values[gatewayCredentialNames[1]], alias,
     fetch: fetchGateway, isolatedJob: true }, join(root, 'profile'));
   context.after(() => runtime.stop());
@@ -157,6 +170,9 @@ test('saving a Gateway connection reloads the paired browser tab', { timeout: 12
     url.dispatchEvent(new Event('input', { bubbles: true }));
   })()`);
   await click('#gateway-editor-replace');
+  await click('#gateway-editor-test');
+  await page.ready("document.querySelector('#gateway-editor-status').textContent.includes('這個 Gateway 需要金鑰')");
+  assert.equal(await page.evaluate('document.activeElement.id'), 'gateway-editor-key');
   await page.evaluate(`(() => {
     const key = document.querySelector('#gateway-editor-key');
     key.value = ${JSON.stringify(values[gatewayCredentialNames[1]])};
@@ -219,7 +235,7 @@ test('option 1 opens upstream settings and switches only after Windows sign-in a
     if (!serving) return new Response(null, { status: 503 });
     const url = new URL(String(input));
     if (url.origin === 'http://127.0.0.1:4105' && url.pathname === '/health/liveliness') return new Response(null);
-    if (url.origin !== 'http://127.0.0.1:4105' || new Headers(init?.headers).get('authorization') !== 'Bearer ' + key) {
+    if (url.origin !== 'http://127.0.0.1:4105' || new Headers(init?.headers).has('authorization')) {
       return new Response(null, { status: 401 });
     }
     if (url.pathname === '/v1/models') {
@@ -265,7 +281,14 @@ test('option 1 opens upstream settings and switches only after Windows sign-in a
     await page.ready('!' + shown(chat + ' button'));
     assert.ok(listed > 0);
     assert.equal(values.get(urlName), 'http://127.0.0.1:4105/v1');
-    assert.ok(values.get(keyName) === key);
+    assert.equal(values.get(keyName), '');
+    await click('#open-settings');
+    await click('#settings-nav [data-section=model]');
+    await page.ready(shown('#open-gateway-settings'));
+    await click('#open-gateway-settings');
+    await page.ready(shown('#gateway-editor-url') + ' && document.querySelector("#gateway-editor-test")?.disabled === false');
+    assert.equal(await page.evaluate(shown('#gateway-editor-key')), false);
+    await click('#gateway-editor-cancel');
     assert.equal(await page.evaluate(shown(settings + ' button')), false);
     assert.deepEqual(calls.filter(args => args[0] === 'refresh-token'), [
       ['refresh-token', '--force', '--restart'],

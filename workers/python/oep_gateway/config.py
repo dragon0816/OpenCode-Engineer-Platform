@@ -42,11 +42,13 @@ STATE_FILE = "state.json"
 HANDOFF_FILE = "handoff.json"
 TOKEN_VARIABLE = "OEP_GATEWAY_UPSTREAM_TOKEN"
 MASTER_KEY_VARIABLE = "LITELLM_MASTER_KEY"
+LAN_MASTER_KEY = f"os.environ/{MASTER_KEY_VARIABLE}"
 #: The Open WebUI style sign-in route the token refresh starts from.
 DEFAULT_SIGN_IN_PATH = "/oauth/oidc/login"
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _PATH = re.compile(r"^/[A-Za-z0-9._~/-]{0,255}$")
+_MASTER_KEY_SETTING = re.compile(r"(?m)^([ \t]*master_key:)[ \t]*(.*)$")
 
 
 @dataclass(frozen=True)
@@ -162,6 +164,10 @@ class GatewaySettings:
     def configured(self) -> bool:
         """Whether the gateway knows where to send requests."""
         return bool(self.upstream and self.models)
+
+    @property
+    def auth_mode(self) -> str:
+        return "lan" if self.allow_lan else "local"
 
     def problems(self) -> list[str]:
         problems = []
@@ -298,9 +304,7 @@ def render_config(settings: GatewaySettings) -> str:
         ]
     lines += [
         "general_settings:",
-        "  # Clients authenticate to THIS proxy with the local key; the upstream",
-        "  # token never leaves this computer.",
-        f"  master_key: os.environ/{MASTER_KEY_VARIABLE}",
+        f"  master_key: {LAN_MASTER_KEY if settings.allow_lan else 'null'}",
         "",
         "litellm_settings:",
         "  # Required: makes /v1/messages (Anthropic format) use chat/completions upstream.",
@@ -338,11 +342,12 @@ def find_secrets(text: str) -> list[str]:
     return [
         f"line {number}"
         for number, line in enumerate(text.splitlines(), start=1)
-        if _SECRET_SETTING.search(line) or any(p.search(line) for p in _SECRET_VALUES)
+        if (_SECRET_SETTING.search(line) and line.strip() != "master_key: null")
+        or any(p.search(line) for p in _SECRET_VALUES)
     ]
 
 
-def validate_config_text(text: str) -> list[str]:
+def validate_config_text(text: str, allow_lan: bool = False) -> list[str]:
     """Problems with a configuration file; empty when it is usable.
 
     Checked without a YAML parser, which OEP's own Python does not carry: the
@@ -353,8 +358,9 @@ def validate_config_text(text: str) -> list[str]:
         problems.append("no model_list")
     if not re.search(r"(?m)^\s*-\s*model_name:\s*\S+", text):
         problems.append("no model in model_list")
-    if f"master_key: os.environ/{MASTER_KEY_VARIABLE}" not in text:
-        problems.append(f"master_key must be os.environ/{MASTER_KEY_VARIABLE}")
+    expected = LAN_MASTER_KEY if allow_lan else "null"
+    if [value for _, value in _MASTER_KEY_SETTING.findall(text)] != [expected]:
+        problems.append(f"master_key must be {expected}")
     if "use_chat_completions_url_for_anthropic_messages: true" not in text:
         problems.append("use_chat_completions_url_for_anthropic_messages must be true")
     if re.search(r"(?m)^\s*model:\s*openai/", text):
@@ -362,7 +368,17 @@ def validate_config_text(text: str) -> list[str]:
     return problems
 
 
-def write_handoff(paths: GatewayPaths, settings: GatewaySettings, version: str) -> None:
+def read_launch_config(paths: GatewayPaths, settings: GatewaySettings) -> str:
+    """Migrate an older built-in loopback config before it starts."""
+    text = paths.config.read_text(encoding="utf-8")
+    if settings.managed and not settings.allow_lan and not validate_config_text(text, allow_lan=True):
+        text = _MASTER_KEY_SETTING.sub(r"\1 null", text, count=1)
+        write_atomically(paths.config, text)
+        write_handoff(paths, settings)
+    return text
+
+
+def write_handoff(paths: GatewayPaths, settings: GatewaySettings, version: str | None = None) -> None:
     """The handoff file OEP setup reads (DECISIONS "Local LLM gateway handoff
     contract"): where the gateway listens and which file holds its key. No
     secret values."""
@@ -370,23 +386,26 @@ def write_handoff(paths: GatewayPaths, settings: GatewaySettings, version: str) 
         previous = json.loads(paths.handoff.read_text(encoding="utf-8-sig"))
     except (FileNotFoundError, UnicodeError, ValueError):
         previous = None
+    previous_version = previous.get("version") if isinstance(previous, dict) else None
     if isinstance(previous, dict) and previous.get("formatVersion") == 1:
         directory = previous.get("installDir")
         if (isinstance(directory, str) and os.path.isabs(directory)
                 and os.path.normcase(os.path.abspath(directory)) != os.path.normcase(os.path.abspath(paths.home))
                 and all(isinstance(previous.get(field), str) and previous[field]
-                        for field in ("baseUrl", "healthUrl", "keyFile", "keyName", "version"))):
+                        for field in ("baseUrl", "healthUrl", "version"))
+                and (("keyFile" not in previous and "keyName" not in previous)
+                     or all(isinstance(previous.get(field), str) and previous[field] for field in ("keyFile", "keyName")))):
             return  # The launcher can still discover the built-in gateway directly from gateway.json.
     base = f"http://127.0.0.1:{settings.port}"
     data = {
         "formatVersion": 1,
         "baseUrl": base,
         "healthUrl": f"{base}/health/liveliness",
-        "keyFile": str(settings.secrets_path(paths).resolve()),
-        "keyName": MASTER_KEY_VARIABLE,
         "installDir": str(paths.home.resolve()),
-        "version": version,
+        "version": version or (previous_version if isinstance(previous_version, str) else "") or "0.0.0",
     }
+    if settings.allow_lan:
+        data.update(keyFile=str(settings.secrets_path(paths).resolve()), keyName=MASTER_KEY_VARIABLE)
     if settings.default_model:
         data["defaultModel"] = settings.default_model
     write_atomically(paths.handoff, json.dumps(data, indent=2) + "\n")

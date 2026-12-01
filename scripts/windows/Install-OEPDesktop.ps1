@@ -257,8 +257,8 @@ namespace OEP {
             } elseif ($Choice.currentMode -ceq 'remote') {
                 if ($zh) { 'OEP 會保留目前的遠端 Gateway 連線。' }
                 else { 'OEP will keep your current remote gateway connection.' }
-            } elseif ($zh) { '首次開啟 OEP 時，會自動開啟 Gateway 設定，讓你輸入網址和金鑰。' }
-            else { 'OEP opens Gateway settings on first start so you can enter the address and key.' })
+            } elseif ($zh) { '首次開啟 OEP 時，會自動開啟 Gateway 設定，讓你輸入網址。金鑰為選填。' }
+            else { 'OEP opens Gateway settings on first start so you can enter the address and an optional key.' })
         }
         $layout.Controls.Add($remoteDetail)
         $buttons = [Windows.Forms.FlowLayoutPanel]@{

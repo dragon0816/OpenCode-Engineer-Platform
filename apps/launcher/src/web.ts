@@ -111,7 +111,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         }
         finally { store.close(); }
       })();
-      const settings = gateway.url && gateway.key ? { url: gateway.url, key: gateway.key } : undefined;
+      const settings = gateway.url ? { url: gateway.url, key: gateway.key ?? '' } : undefined;
       if (!settings) preferUserCredentials = true;
       const checkStartupStop = install && setInterval(() => { if (stoppedForMaintenance()) requestStop(); }, 1_000);
       const runtime = await startRuntime(mkdtempSync(join(root, 'launch-')), undefined, profile, customMcp,

@@ -56,7 +56,7 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     buttons.test.hidden = !view || view.state === 'absent';
     useForOep.hidden = !managed || view.active || !view.configured || view.state !== 'serving';
     buttons.refresh.hidden = !managed || !view.upstreamConfigured || needed;
-    buttons['copy-key'].hidden = !installed;
+    buttons['copy-key'].hidden = !view?.allowLan;
     toggle.closest('label').hidden = !managed;
     upstream.hidden = !managed || view.configured;
     removeFirewall.hidden = !managed || view.allowLan || view.firewallRule !== 'present';

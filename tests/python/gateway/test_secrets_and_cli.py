@@ -32,7 +32,7 @@ class TokenFile(HomeCase):
         secrets_file.ensure_master_key(self.paths.secrets)
         key = secrets_file.master_key(self.paths.secrets)
         environ = {MASTER_KEY_VARIABLE: "other", TOKEN_VARIABLE: "stale"}
-        missing = secrets_file.load_into(environ, self.paths.secrets)
+        missing = secrets_file.load_into(environ, self.paths.secrets, allow_lan=True)
         self.assertEqual(environ[MASTER_KEY_VARIABLE], key)
         self.assertNotIn(TOKEN_VARIABLE, environ)
         self.assertEqual(missing, [TOKEN_VARIABLE])
@@ -63,7 +63,7 @@ class CommandLine(HomeCase):
         return str(path)
 
     def test_init_reinstall_preserves_key_and_prints_no_values(self) -> None:
-        code, first, text = run_cli("--home", str(self.home), "init", "--settings-json", self.settings_file(),
+        code, first, text = run_cli("--home", str(self.home), "init", "--settings-json", self.settings_file(allow_lan=True),
                                     "--version", "1.0.22")
         self.assertEqual(code, 0)
         self.assertTrue(first["key_generated"])
@@ -77,6 +77,23 @@ class CommandLine(HomeCase):
         self.assertNotIn(key, text)
         self.assertNotIn(key, self.everything())
         self.assertTrue(load_settings(self.paths).allow_lan)
+
+    def test_local_to_lan_and_back_keeps_the_upstream_token(self) -> None:
+        args = ("--home", str(self.home))
+        code, result, _ = run_cli(*args, "init", "--settings-json", self.settings_file())
+        self.assertEqual(code, 0)
+        self.assertFalse(result["key_generated"])
+        self.assertFalse(self.paths.secrets.exists())
+        token = fake_jwt(86400)
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, token)
+        self.assertEqual(run_cli(*args, "set", "--allow-lan", "on")[0], 0)
+        first_key = secrets_file.master_key(self.paths.secrets)
+        self.assertTrue(bool(first_key))
+        self.assertEqual(run_cli(*args, "set", "--allow-lan", "off")[0], 0)
+        self.assertIn("master_key: null", self.read(self.paths.config))
+        self.assertEqual(run_cli(*args, "set", "--allow-lan", "on")[0], 0)
+        self.assertTrue(first_key != secrets_file.master_key(self.paths.secrets))
+        self.assertTrue(secrets_file.read(self.paths.secrets).get(TOKEN_VARIABLE) == token)
 
     def test_set_updates_upstream_models_and_lan(self) -> None:
         run_cli("--home", str(self.home), "init")

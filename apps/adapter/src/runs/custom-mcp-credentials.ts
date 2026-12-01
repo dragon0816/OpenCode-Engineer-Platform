@@ -64,6 +64,7 @@ public static class OepMcpCredentials {
         }
         try {
             var credential = (Credential)Marshal.PtrToStructure(pointer, typeof(Credential));
+            if (credential.Size == 0) return "";
             var bytes = new byte[credential.Size];
             try {
                 Marshal.Copy(credential.Blob, bytes, 0, bytes.Length);
@@ -142,8 +143,8 @@ export function windowsCredentials(targets: Readonly<Record<string, string>>): C
       const entries = names.map(name => ({ name, target: target(name) }));
       const script = credentialManager + '$values=@{}; foreach ($entry in $inputData.entries) { ' +
         '$value=[OepMcpCredentials]::Read($entry.target); ' +
-        "if (!$value) { $value=[Environment]::GetEnvironmentVariable($entry.name,'User') }; " +
-        'if ($value) { $values[$entry.name]=$value } }; $values | ConvertTo-Json -Compress';
+        "if ($null -eq $value) { $value=[Environment]::GetEnvironmentVariable($entry.name,'User') }; " +
+        'if ($null -ne $value) { $values[$entry.name]=$value } }; $values | ConvertTo-Json -Compress';
       return JSON.parse(run(script, { entries }));
     },
     writeCredential(name, value) {

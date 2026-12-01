@@ -1,5 +1,5 @@
 import { boundedUpstreamText, redactFields, upstreamJson } from '../../../../scripts/phase0/probe-redaction.ts';
-import { gatewayDiscoveryJson, gatewayEndpoint, maxDiscoveredModels, type GatewayConnection, type GatewayModelCatalog } from './gateway.ts';
+import { gatewayAuthHeaders, gatewayDiscoveryJson, gatewayEndpoint, maxDiscoveredModels, type GatewayConnection, type GatewayModelCatalog } from './gateway.ts';
 
 export const defaultVoiceModel = 'speech-to-text';
 export type VoiceLanguage = 'zh' | 'en' | 'auto';
@@ -62,7 +62,7 @@ export function gatewayVoice(options: GatewayConnection, catalog = (): GatewayMo
       let response: Response | undefined;
       try {
         response = await (options.fetch ?? fetch)(target, { method: 'POST', body: form, redirect: 'manual', signal,
-          headers: { authorization: `Bearer ${options.key}` } });
+          headers: gatewayAuthHeaders(options) });
         if (!response.ok) {
           await response.body?.cancel();
           const { status } = response;

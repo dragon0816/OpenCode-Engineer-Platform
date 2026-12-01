@@ -1363,12 +1363,14 @@
           <label for="gateway-editor-url" data-i18n="gateway.url"></label>
           <input id="gateway-editor-url" type="url" maxlength="2048" autocomplete="off" spellcheck="false">
         </div>
-        <p id="gateway-editor-key-status"></p>
-        <button id="gateway-editor-replace" type="button" aria-controls="gateway-editor-replacement" aria-expanded="false"
-          data-i18n="gateway.replace-key"></button>
-        <div id="gateway-editor-replacement" hidden>
-          <label for="gateway-editor-key" data-i18n="gateway.new-key"></label>
-          <input id="gateway-editor-key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false">
+        <div id="gateway-editor-credentials" hidden>
+          <p id="gateway-editor-key-status" hidden></p>
+          <button id="gateway-editor-replace" type="button" aria-controls="gateway-editor-replacement" aria-expanded="false"
+            data-i18n="gateway.replace-key" hidden></button>
+          <div id="gateway-editor-replacement" hidden>
+            <label for="gateway-editor-key" data-i18n="gateway.key"></label>
+            <input id="gateway-editor-key" type="password" maxlength="4096" autocomplete="new-password" spellcheck="false">
+          </div>
         </div>
         <div id="gateway-editor-default-choice" hidden>
           <label for="gateway-editor-default" data-i18n="gateway.choose-default"></label>

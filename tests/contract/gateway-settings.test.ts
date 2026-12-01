@@ -23,14 +23,12 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
   const oldKey = randomUUID();
   const newKey = randomUUID();
   const values = new Map<string, string>([[urlName, oldUrl], [keyName, oldKey]]);
-  const builtinKey = randomUUID();
   const builtin = join(root, 'builtin');
   const pending = join(root, gatewayBuiltinSetupFile);
   const builtinState = { healthy: false, models: false };
   if (options.pendingBuiltin) {
     mkdirSync(builtin);
     writeFileSync(join(builtin, 'gateway.json'), '{"port":4100,"default_model":"fixture-chat"}');
-    writeFileSync(join(builtin, 'gateway.env'), 'LITELLM_MASTER_KEY=' + builtinKey);
     writeFileSync(pending, 'local');
   }
   const ids = options.missingDefault ? ['new-model-a', 'new-model-b'] : [...gatewayAliases];
@@ -61,7 +59,7 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
         const url = new URL(String(input));
         if (options.pendingBuiltin && url.port === '4100') {
           if (url.pathname === '/health/liveliness') return new Response(null, { status: builtinState.healthy ? 200 : 503 });
-          if (url.pathname === '/v1/models' && builtinState.models && new Headers(init?.headers).get('authorization') === 'Bearer ' + builtinKey) {
+          if (url.pathname === '/v1/models' && builtinState.models && !new Headers(init?.headers).has('authorization')) {
             return Response.json({ object: 'list', data: [{ id: 'fixture-chat' }] });
           }
           return new Response(null, { status: 401 });
@@ -73,25 +71,28 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
         if (url.hostname === 'offline.example') throw new TypeError(newUrl + newKey);
         if (url.hostname === 'tls.example') throw new TypeError(oldKey, { cause: { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' } });
         if (url.hostname === 'redirect.example') return new Response(newKey, { status: 302, headers: { location: newUrl } });
-        const key = new Headers(init?.headers).get('authorization')?.slice(7);
-        if (key !== oldKey && key !== newKey) return new Response(newKey, { status: 401 });
+        const auth = new Headers(init?.headers).get('authorization');
+        const key = auth?.slice(7);
+        if (url.hostname === 'keyless.example' ? auth !== null : key !== oldKey && key !== newKey) {
+          return new Response(newKey, { status: 401 });
+        }
         if (init?.method === 'POST') {
           const body = JSON.parse(String(init.body));
           calls.push({ method: 'POST', model: body.model });
           assert.equal(body.max_tokens, 512);
           assert.equal(body.messages[0].content, 'Reply with exactly OEP-READY.');
           return url.hostname === 'empty-reply.example' ? Response.json({ choices: [] }) :
-            Response.json({ choices: [{ message: { content: key } }] });
+            Response.json({ choices: [{ message: { content: key ?? 'OEP-READY' } }] });
         }
         if (url.pathname.endsWith('/models')) {
           calls.push({ method: init?.method });
-          return Response.json({ object: 'list', data: [...ids, key, String(input)].map((id) => ({ id })) });
+          return Response.json({ object: 'list', data: [...ids, ...(key ? [key] : []), String(input)].map((id) => ({ id })) });
         }
         return new Response(newKey, { status: 404 });
       },
     });
   const api = await webAPI(server.pairURL());
-  const forbidden = [oldKey, newKey, builtinKey, oldUrl, newUrl];
+  const forbidden = [oldKey, newKey, oldUrl, newUrl];
   function checkRedacted(value: string) {
     assert.ok(forbidden.every((marker) => !value.includes(marker)), 'Gateway credentials were exposed');
   }
@@ -120,7 +121,7 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
   };
 }
 
-test('automatic built-in selection keeps the working connection until health and authorized models pass', async (t) => {
+test('automatic built-in selection keeps the working connection until keyless model discovery passes', async (t) => {
   const f = await fixture({ pendingBuiltin: true });
   t.after(() => f.close());
   const detect = (status: number) => f.post('detect', { automatic: true }, status);
@@ -136,6 +137,7 @@ test('automatic built-in selection keeps the working connection until health and
   f.builtinState.models = true;
   assert.equal((await detect(202)).state, 'restarting');
   assert.equal(f.values.get(urlName), 'http://127.0.0.1:4100/v1');
+  assert.equal(f.values.get(keyName), '');
   assert.equal(f.values.get(savedRemoteGatewayNames[0]), oldUrl);
   assert.equal(existsSync(f.pending), false);
   assert.equal(f.restarts(), 1);
@@ -190,7 +192,7 @@ test('Gateway settings validate inputs and can save a connection after a failed 
   for (const url of ['ftp://offline.example', 'https:offline.example', embeddedCredential.href, 'https://offline.example?v=x']) {
     await f.post('test', { url }, 400, 'gateway-settings-address');
   }
-  for (const key of ['', 'has whitespace', 'bad\u0000header']) await f.post('test', { key }, 400, 'gateway-setup-key');
+  for (const key of ['has whitespace', 'bad\u0000header']) await f.post('test', { key }, 400, 'gateway-setup-key');
   await f.post('test', { extra: true }, 400, 'invalid-json');
   await f.post('test', { key: randomUUID() }, 400, 'gateway-setup-denied');
   await f.post('test', { url: '127.0.0.1:4101' }, 400, 'gateway-setup-refused');
@@ -210,6 +212,25 @@ test('Gateway settings validate inputs and can save a connection after a failed 
     store.saveDefaultAlias(gatewayAliases[1]);
     assert.equal(store.gatewayDefaultNeedsReview(), false);
   } finally { store.close(); }
+});
+
+test('Gateway Settings test and save an empty key without sending an Authorization header', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const payload = { url: 'https://keyless.example', key: '' };
+  assert.deepEqual(await f.post('test', payload, 200), { models: f.ids, needsDefault: false });
+  assert.deepEqual(f.calls, [{ method: 'GET' }, { method: 'POST', model: gatewayAliases[0] }]);
+  await f.post('save', payload, 202);
+  assert.equal(f.values.get(urlName), 'https://keyless.example/v1');
+  assert.equal(f.values.get(keyName), '');
+});
+
+test('Gateway Settings prompt for a key on 401 and allow testing again with one', async (t) => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const prompt = await f.post('test', { key: '' }, 400, 'gateway-setup-key-needed');
+  assert.match(prompt.error, /需要金鑰/);
+  assert.deepEqual(await f.post('test', { key: f.newKey }, 200), { models: f.ids, needsDefault: false });
 });
 
 test('Gateway settings accept a tested replacement default when the new catalog omits the previous one', async (t) => {

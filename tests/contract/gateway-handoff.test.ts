@@ -63,11 +63,12 @@ test('gateway pack manifest requires the contract fields and safe Windows paths'
   }
 });
 
-test('gateway handoff requires absolute keyFile and HTTP addresses, with an optional default model', () => {
+test('gateway handoff accepts no key reference and validates references when provided', () => {
   assert.deepEqual(parseGatewayHandoff(handoff), {
     baseUrl: handoff.baseUrl, healthUrl: handoff.healthUrl, keyFile: handoff.keyFile, keyName, defaultModel, installDir: handoff.installDir,
   });
   assert.ok(parseGatewayHandoff({ ...handoff, defaultModel: undefined }));
+  assert.ok(parseGatewayHandoff({ ...handoff, keyFile: undefined, keyName: undefined }));
   for (const key of Object.keys(handoff).filter(name => name !== 'defaultModel')) {
     const value: Record<string, unknown> = { ...handoff };
     delete value[key];
@@ -581,7 +582,6 @@ test('explicit built-in selection keeps the remote credentials available in Gate
   const web = join(root, 'web');
   mkdirSync(builtin);
   mkdirSync(web);
-  const builtinKey = randomUUID();
   const remoteKey = randomUUID();
   const remote = 'https://gateway.example.invalid/v1';
   const [activeUrl, activeKey] = gatewayCredentialNames;
@@ -591,7 +591,6 @@ test('explicit built-in selection keeps the remote credentials available in Gate
     readCredentials: (names: string[]) => Object.fromEntries(names.filter(name => current[name]).map(name => [name, current[name]])),
     writeCredential: (name: string, value: string | null) => { if (value === null) delete current[name]; else current[name] = value; },
   };
-  writeFileSync(join(builtin, 'gateway.env'), 'LITELLM_MASTER_KEY=' + builtinKey);
   writeFileSync(join(builtin, 'gateway.json'), JSON.stringify({ default_model: defaultModel, port: 4100 }));
   const path = join(root, 'handoff.json');
   const status = join(root, gatewayHandoffStatusFile);
@@ -600,8 +599,8 @@ test('explicit built-in selection keeps the remote credentials available in Gate
   const fetchGateway: typeof fetch = async (target, options) => {
     const url = new URL(String(target));
     if (url.pathname === '/health/liveliness') return new Response(null, { status: healthy ? 200 : 503 });
-    const expected = url.hostname === '127.0.0.1' ? builtinKey : remoteKey;
-    const authorized = new Headers(options?.headers).get('authorization') === 'Bearer ' + expected;
+    const expected = url.hostname === '127.0.0.1' ? null : 'Bearer ' + remoteKey;
+    const authorized = new Headers(options?.headers).get('authorization') === expected;
     if (authorized && url.pathname === '/v1/models') return Response.json({ object: 'list', data: [{ id: defaultModel }] });
     if (authorized && options?.method === 'POST') return Response.json({ choices: [{ message: { content: 'fixture' } }] });
     return new Response(null, { status: 404 });
@@ -612,7 +611,7 @@ test('explicit built-in selection keeps the remote credentials available in Gate
   healthy = true;
   assert.equal(await selectLocalGateway(root, path, 'local', credentials, fetchGateway, { oep: builtin }), 'configured');
   assert.equal(current[activeUrl], 'http://127.0.0.1:4100/v1');
-  assert.ok(current[activeKey] === builtinKey);
+  assert.equal(current[activeKey], '');
   assert.equal(current[savedUrl], remote);
   assert.ok(current[savedKey] === remoteKey);
   assert.equal(readFileSync(status, 'utf8'), 'existing-kept');
@@ -626,7 +625,7 @@ test('explicit built-in selection keeps the remote credentials available in Gate
     assert.deepEqual((await settings.testEdit('fixture', remoteSelection, defaultModel)).models, [defaultModel]);
     settings.saveEdit('fixture', remoteSelection, gatewayAliases, defaultModel, save => save());
     assert.equal(settings.state().url, remote);
-    assert.ok(current[activeKey] === remoteKey);
+    assert.ok(String(current[activeKey]) === remoteKey);
     assert.equal(store.gatewayUsesBuiltin(), false);
   } finally { store.close(); }
 });
@@ -642,20 +641,43 @@ test('first-run model selection can reuse the stored handoff key for the saved a
     readCredentials: () => Object.fromEntries([...writes].map(([name, value]) => [name, value ?? undefined])),
     writeCredential: (name, value) => { writes.set(name, value); },
   }, async (target, options) => {
+    if (new Headers(options?.headers).get('authorization') !== 'Bearer ' + key) return new Response(null, { status: 401 });
     if (new URL(String(target)).pathname !== '/v1/models') return new Response(null, { status: 404 });
-    assert.ok(new Headers(options?.headers).get('authorization') === 'Bearer ' + key);
     return Response.json({ object: 'list', data: models.map(id => ({ id })) });
   });
   const adoption = await setup.prepareHandoff({ url: fixtureUrl, key, defaultModel: 'not-listed' });
   assert.equal(adoption.stage, 'select-model');
   adoption.save!();
   assert.deepEqual(setup.state(), { url: fixtureUrl + '/', keyConfigured: true });
-  await assert.rejects(setup.test('fixture', { url: fixtureUrl + '/elsewhere', key: '' }), /Gateway 金鑰/);
-  const connection = { url: fixtureUrl + '/', key: '' };
+  await assert.rejects(setup.test('fixture', { url: fixtureUrl + '/', key: '' }), /需要金鑰/);
+  const connection = { url: fixtureUrl + '/' };
   assert.deepEqual((await setup.test('fixture', connection)).models, models);
   setup.save('fixture', { ...connection, selected: models, alias: models[1], locale: 'zh-TW' });
   assert.equal(store.gatewayHandoffNeedsModel(), false);
   assert.equal(store.defaultAlias(), models[1]);
+});
+
+test('option 3 can adopt a keyless handoff after verifying its model list', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'handoff.json');
+  const { keyFile: _keyFile, keyName: _keyName, ...keyless } = handoff;
+  writeFileSync(path, JSON.stringify(keyless));
+  const saved: Record<string, string> = {};
+  const credentials = {
+    readCredentials: () => ({ ...saved }),
+    writeCredential: (name: string, value: string | null) => { if (value === null) delete saved[name]; else saved[name] = value; },
+  };
+  const upstream: typeof fetch = async (input, options) => {
+    if (new Headers(options?.headers).has('authorization')) return new Response(null, { status: 401 });
+    const path = new URL(String(input)).pathname;
+    if (path === '/health/liveliness') return new Response(null);
+    if (path !== '/v1/models') return new Response(null, { status: 404 });
+    return Response.json({ object: 'list', data: [{ id: defaultModel }] });
+  };
+  assert.equal(await selectLocalGateway(root, path, 'existing', credentials, upstream, {}), 'configured');
+  assert.equal(saved[gatewayCredentialNames[0]], fixtureUrl + '/');
+  assert.equal(saved[gatewayCredentialNames[1]], '');
 });
 
 // A hand-installed LiteLLM gateway (no handoff file): found from its process or scheduled task, with temp folders.

@@ -5,7 +5,7 @@ JSON object on standard output and never a token or key value.
 
     init [--settings-json F] [--python P] [--version V] [--force]
                                 write gateway.json + litellm-config.yaml,
-                                generate the local key once, write handoff.json
+                                generate the LAN key if needed, write handoff.json
     set [--upstream U] [--models a,b] [--default-model M] [--allow-lan on|off]
     status                      serving / starting / stopped, token expiry
     start [--wait N] | stop | restart [--wait N]
@@ -35,6 +35,7 @@ from oep_gateway.config import (
     TOKEN_VARIABLE,
     default_home,
     init_home,
+    MASTER_KEY_VARIABLE,
     load_settings,
     save_settings,
     write_handoff,
@@ -126,7 +127,7 @@ def run(args: argparse.Namespace) -> int:
             settings = replace(settings or previous, python=args.python)
         written = init_home(paths, settings, force=args.force)
         current = load_settings(paths)
-        generated = current.managed and secrets_file.ensure_master_key(current.secrets_path(paths))
+        generated = current.managed and current.allow_lan and secrets_file.ensure_master_key(current.secrets_path(paths))
         if current.managed:
             write_handoff(paths, current, args.version or "0.0.0")
         emit({"ok": True, "written": [path.name for path in written], "key_generated": generated,
@@ -150,11 +151,16 @@ def run(args: argparse.Namespace) -> int:
                     secrets_file.set_value(paths.secrets, TOKEN_VARIABLE, token)
         else:
             updated = changed_settings(args, current)
+        if updated.managed and updated.allow_lan:
+            if current.allow_lan or updated.secrets_file:
+                secrets_file.ensure_master_key(updated.secrets_path(paths))
+            else:
+                secrets_file.set_value(updated.secrets_path(paths), MASTER_KEY_VARIABLE, secrets_file.new_master_key())
         if not updated.configured:
             save_settings(paths, updated)
         init_home(paths, updated if updated.configured else None, force=updated.configured)
         if updated.managed:
-            write_handoff(paths, updated, "0.0.0" if not paths.handoff.exists() else _version(paths))
+            write_handoff(paths, updated)
         token_info = secrets_file.token_info(secrets_file.read(updated.secrets_path(paths)).get(TOKEN_VARIABLE))
         emit({"ok": True, "configured": updated.configured, "allow_lan": updated.allow_lan, "token": token_info.to_json()})
         return 0
@@ -189,15 +195,6 @@ def run(args: argparse.Namespace) -> int:
         emit({"ok": True, **control.set_autostart(paths, bool(args.on))})
         return 0
     raise GatewayConfigError(f"unknown action {action}")
-
-
-def _version(paths: GatewayPaths) -> str:
-    try:
-        data = json.loads(paths.handoff.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return "0.0.0"
-    version = data.get("version") if isinstance(data, dict) else None
-    return version if isinstance(version, str) and version else "0.0.0"
 
 
 def _autostart_query() -> dict[str, object]:

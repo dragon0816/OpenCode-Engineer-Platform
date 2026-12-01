@@ -33,6 +33,7 @@ from oep_gateway.config import (
     GatewayPaths,
     GatewaySettings,
     load_settings,
+    read_launch_config,
     validate_config_text,
 )
 from oep_gateway.token_refresh import POWERSHELL_SWITCHES, powershell_executable, quoted
@@ -138,6 +139,7 @@ class GatewayStatus:
     configured: bool = False
     upstream_configured: bool = False
     allow_lan: bool = False
+    auth_current: bool = False
     started_at: str | None = None
     autostart: dict[str, object] = field(default_factory=dict)
 
@@ -160,6 +162,7 @@ class GatewayStatus:
             "litellm_pinned": PINNED_LITELLM_VERSION,
             "managed": self.managed,
             "allow_lan": self.allow_lan,
+            "auth_current": self.auth_current,
             "started_at": self.started_at,
             "autostart": self.autostart,
         }
@@ -183,7 +186,7 @@ def status(
     problems += settings.problems()
     if settings.configured:
         try:
-            problems += validate_config_text(paths.config.read_text(encoding="utf-8"))
+            problems += validate_config_text(paths.config.read_text(encoding="utf-8"), settings.allow_lan)
         except FileNotFoundError:
             problems.append("no_configuration")
     values = secrets_file.read(settings.secrets_path(paths))
@@ -204,7 +207,7 @@ def status(
         pid=pid if running else None,
         config_problems=problems,
         token=token.to_json(),
-        key_present=bool(secrets_file.master_key(settings.secrets_path(paths))),
+        key_present=settings.allow_lan and bool(secrets_file.master_key(settings.secrets_path(paths))),
         last_refresh_at=refreshed if isinstance(refreshed, str) else None,
         last_refresh_error=refresh_error if isinstance(refresh_error, str) else None,
         last_test=facts.get("last_test"),
@@ -213,6 +216,7 @@ def status(
         configured=settings.configured,
         upstream_configured=bool(settings.upstream),
         allow_lan=settings.allow_lan,
+        auth_current=running and facts.get("auth_mode") == settings.auth_mode,
         started_at=started_at if running and isinstance(started_at, str) else None,
         autostart=autostart_query() if autostart_query else {},
     )
@@ -295,8 +299,14 @@ def start(
         return current
     settings = load_settings(paths)
     refuse_unmanaged(settings, "start")
-    if current.config_problems:
-        raise GatewayControlError("config", "; ".join(current.config_problems))
+    problems = settings.problems()
+    if not problems:
+        try:
+            problems = validate_config_text(read_launch_config(paths, settings), settings.allow_lan)
+        except FileNotFoundError:
+            problems = ["no_configuration"]
+    if problems:
+        raise GatewayControlError("config", "; ".join(problems))
     python = gateway_python(settings, env)
     pid = spawner(launch_command(windowless(python), paths), paths.log, env)
     state.update(paths.state, pid=pid, started_at=state.now_text(), port=settings.port)
@@ -367,7 +377,7 @@ class ModelCheck:
 
 #: What an HTTP status from the gateway most likely means.
 HINTS = {
-    401: ("unauthorized", "token expired or wrong local key: refresh the token, then restart"),
+    401: ("unauthorized", "the upstream sign-in may have expired: refresh the token, then restart"),
     404: ("unknown_model", "the model name is not in the gateway's list"),
     405: ("responses_api", "a model uses openai/ instead of hosted_vllm/ (Responses API)"),
     429: ("rate_limited", "the service is rate limiting; try again later"),
@@ -381,7 +391,7 @@ def _request(
     request = urllib.request.Request(  # noqa: S310 - loopback
         url,
         data=data,
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})},
         method="GET" if body is None else "POST",
     )
     try:
@@ -405,7 +415,7 @@ def test(
     """List the gateway's models, then ask each requested one for `OK`. Only
     result codes are kept: upstream error bodies may echo request data."""
     settings = load_settings(paths)
-    key = secrets_file.master_key(settings.secrets_path(paths))
+    key = "" if settings.managed else secrets_file.master_key(settings.secrets_path(paths))
     base = f"http://{LOOPBACK}:{settings.port}/v1"
     results: list[ModelCheck] = []
     try:

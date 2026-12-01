@@ -59,9 +59,9 @@ async function readLiteLlmSettings(folder: string, preferred?: string): Promise<
 }
 
 async function readDetectedSettings(found: FoundGateway) {
-  if (!found.keyFile || !isLoopbackGateway(new URL(found.baseUrl))) return;
-  const folder = found.installDir && isAbsolute(found.installDir) ? found.installDir : dirname(found.keyFile);
-  return readLiteLlmSettings(folder, found.defaultModel);
+  if (!isLoopbackGateway(new URL(found.baseUrl))) return;
+  const folder = found.installDir && isAbsolute(found.installDir) ? found.installDir : found.keyFile && dirname(found.keyFile);
+  if (folder) return readLiteLlmSettings(folder, found.defaultModel);
 }
 
 /** Fill an unconfigured managed gateway from local files in precedence order. */

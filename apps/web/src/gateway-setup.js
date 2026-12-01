@@ -1,5 +1,5 @@
 import { errorText, request } from './api.js';
-import { formatDate, getLocale, joinText, message, optionText, setAttribute, setLocale, setText, textNode } from './i18n.js';
+import { formatDate, getLocale, joinText, message, optionText, setLocale, setText, textNode } from './i18n.js';
 
 const handoffMessages = new Map([
   ['pack-absent', message('gateway.handoff-pack-absent')],
@@ -42,6 +42,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
   let busy = false;
   let saved = state === 'saved';
   let restarting = false;
+  let keyEdited = false;
   if (remoteSetup) {
     setText(find('gateway-setup-title'), message('gateway.remote-title'));
     setText(find('gateway-setup-intro'), message('gateway.remote-intro'));
@@ -94,7 +95,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
     resetModels();
     address.value = saved ? '' : storedAddress ?? '';
     key.value = '';
-    setAttribute(key, 'placeholder', address.value ? message('gateway.masked-key') : '');
+    keyEdited = false;
     language.value = getLocale();
     setText(status, saved ? message('gateway.saved') : handoffMessages.get(handoffStage));
     dialog.showModal();
@@ -106,7 +107,14 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
     controls();
     setText(status, progress);
     try { await action(); }
-    catch (error) { setText(status, errorText(error)); }
+    catch (error) {
+      setText(status, errorText(error));
+      if (error?.detail?.code === 'gateway-setup-key-needed') {
+        busy = false;
+        controls();
+        key.focus();
+      }
+    }
     finally { busy = restarting; controls(); }
   }
 
@@ -117,14 +125,14 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
     void reloadAfterRestart(result);
   }
 
-  const connection = () => ({ url: address.value.trim(), key: key.value });
+  const connection = () => ({ url: address.value.trim(), ...(keyEdited && { key: key.value }) });
   dialog.addEventListener('cancel', (event) => event.preventDefault());
   language.addEventListener('change', () => {
     setLocale(language.value);
     find('menu-locale').value = getLocale();
   });
   for (const field of [address, key]) field.addEventListener('input', () => {
-    setAttribute(key, 'placeholder', address.value.trim() === storedAddress ? message('gateway.masked-key') : '');
+    if (field === key) keyEdited = true;
     resetModels();
     setText(status, '');
   });
@@ -204,6 +212,8 @@ export function bindGatewaySettings(openPanel, closePanel) {
     if (body.contains(editor)) return;
     const address = find('gateway-editor-url');
     const key = find('gateway-editor-key');
+    const credentials = find('gateway-editor-credentials');
+    const keyStatus = find('gateway-editor-key-status');
     const replacement = find('gateway-editor-replacement');
     const replaceKey = find('gateway-editor-replace');
     const useRemote = find('gateway-editor-saved-remote');
@@ -216,14 +226,21 @@ export function bindGatewaySettings(openPanel, closePanel) {
     let initial;
     let busy = 'load';
     let usingRemote = false;
+    let editingKey = false;
+    const activeBuiltin = () => initial?.builtin && address.value.trim() === initial.url;
 
     function draft() {
       if (usingRemote) return { savedRemote: true };
       const url = address.value.trim();
-      return { ...(url !== (initial?.url ?? '') && { url }), ...(key.value && { key: key.value }) };
+      return { ...(url !== (initial?.url ?? '') && { url }), ...(!activeBuiltin() && editingKey && { key: key.value }) };
     }
     function controls() {
       for (const field of [address, key, replaceKey, alias, test]) field.disabled = Boolean(busy) || !initial;
+      credentials.hidden = !initial || activeBuiltin();
+      const keyConfigured = initial?.keyConfigured && !usingRemote;
+      keyStatus.hidden = replaceKey.hidden = !keyConfigured;
+      replacement.hidden = credentials.hidden || Boolean(keyConfigured && !editingKey);
+      replaceKey.setAttribute('aria-expanded', String(!replacement.hidden));
       useRemote.hidden = !initial?.savedRemoteUrl || usingRemote;
       useRemote.disabled = Boolean(busy);
       save.disabled = Boolean(busy) || !initial || !Object.keys(draft()).length;
@@ -235,16 +252,14 @@ export function bindGatewaySettings(openPanel, closePanel) {
     }
 
     address.value = key.value = '';
-    setText(find('gateway-editor-key-status'), '');
-    replacement.hidden = true;
-    replaceKey.setAttribute('aria-expanded', 'false');
+    setText(keyStatus, message('gateway.masked-key'));
     resetTest();
     controls();
     setText(status, '');
     body.append(editor);
     signal.addEventListener('abort', () => {
       if (initial && Object.keys(draft()).length) {
-        pendingDraft = { ...draft(), replacement: !replacement.hidden };
+        pendingDraft = draft();
       } else if (initial) pendingDraft = undefined;
       address.value = key.value = '';
       find('gateway-editor-home').append(editor);
@@ -256,12 +271,13 @@ export function bindGatewaySettings(openPanel, closePanel) {
         resetTest();
         controls();
       }
-      replacement.hidden = false;
-      replaceKey.setAttribute('aria-expanded', 'true');
+      editingKey = true;
+      controls();
       key.focus();
     }, { signal });
     for (const input of [address, key]) input.addEventListener('input', () => {
       usingRemote = false;
+      if (input === key) editingKey = true;
       resetTest();
       setText(status, '');
       controls();
@@ -270,8 +286,7 @@ export function bindGatewaySettings(openPanel, closePanel) {
       usingRemote = true;
       address.value = initial.savedRemoteUrl;
       key.value = '';
-      replacement.hidden = true;
-      replaceKey.setAttribute('aria-expanded', 'false');
+      editingKey = false;
       resetTest();
       setText(status, '');
       controls();
@@ -296,6 +311,13 @@ export function bindGatewaySettings(openPanel, closePanel) {
       } catch (error) {
         if (signal.aborted) return;
         setText(status, errorText(error));
+        if (error?.detail?.code === 'gateway-setup-key-needed' && !activeBuiltin()) {
+          usingRemote = false;
+          editingKey = true;
+          busy = undefined;
+          controls();
+          key.focus();
+        }
       } finally {
         if (!signal.aborted) { busy = undefined; controls(); }
       }
@@ -325,7 +347,7 @@ export function bindGatewaySettings(openPanel, closePanel) {
     try {
       const state = await request(gatewaySettingsPath, { signal });
       if (signal.aborted) return;
-      if (!state.url && !state.keyConfigured && !pendingDraft) {
+      if (!state.url && !pendingDraft) {
         setText(status, message('gateway.detecting'));
         detecting ??= request(gatewaySettingsPath + '/detect', { data: { automatic: true } }).then((result) => {
           if (result.state === 'restarting') void reloadAfterRestart(result, 'applied');
@@ -338,9 +360,7 @@ export function bindGatewaySettings(openPanel, closePanel) {
       usingRemote = Boolean(pendingDraft?.savedRemote && initial.savedRemoteUrl);
       address.value = usingRemote ? initial.savedRemoteUrl : pendingDraft?.url ?? initial.url ?? '';
       key.value = pendingDraft?.key ?? '';
-      replacement.hidden = !pendingDraft?.replacement;
-      replaceKey.setAttribute('aria-expanded', String(!replacement.hidden));
-      setText(find('gateway-editor-key-status'), initial.keyConfigured ? message('gateway.masked-key') : message('gateway.missing-key'));
+      editingKey = pendingDraft?.key !== undefined;
     } catch (error) {
       if (!signal.aborted) setText(status, errorText(error));
     } finally {
