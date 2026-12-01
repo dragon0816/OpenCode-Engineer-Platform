@@ -279,7 +279,8 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   await page.ready("document.querySelector('#workflows-list [data-capability-state=needs-approval] button')?.textContent === '檢閱並執行'");
   await page.evaluate("window.syntheticWorkflowConfirm = window.confirm; window.confirm = () => true");
   await click('[data-workflow-action=approve]');
-  await page.ready("!document.querySelector('[data-workflow-action=run]').hidden");
+  // Run is shown on drafts too, so wait for the install (Approve hides) rather than for Run.
+  await page.ready("document.querySelector('[data-workflow-action=approve]').hidden && !document.querySelector('[data-workflow-action=run]').hidden");
   await page.ready("document.querySelector('#workflows-list [data-capability-state=installed] button')?.textContent === '執行'");
   await click('#panel-tabs [aria-selected=true] + .close-tab');
   await click('#workflows-list [data-feature-focus]');
