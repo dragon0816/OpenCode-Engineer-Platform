@@ -12,6 +12,8 @@ import { desktopChannel, type DesktopChannel } from './desktop-channel.ts';
 import { repo } from './paths.ts';
 import { startRuntime } from './runtime.ts';
 import { gatewayCredentialValues, gatewayCredentialEnvironment, gatewayCredentialNames } from '../../adapter/src/opencode/gateway.ts';
+import { builtinGatewayHome } from '../../adapter/src/llm-gateway/control.ts';
+import { builtinGatewayConnection } from '../../adapter/src/llm-gateway/detect.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
 import { pickLocalReference, type ReferencePicker } from '../../adapter/src/runs/reference-picker.ts';
 import type { SecretStore } from '../../adapter/src/runs/secret-entry.ts';
@@ -94,16 +96,19 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       stage = 'profile';
       const restart = Promise.withResolvers<boolean>();
       const store = new WebStore(join(root, 'web.sqlite'));
+      let useBuiltin = false;
       const customMcp = (() => {
         try {
           preferUserCredentials ||= store.gatewayConnectionChanged() || Boolean(store.gatewaySetupLocale());
+          useBuiltin = store.gatewayUsesBuiltin();
           adoptUntrustedLocalMcp(store.customMcpServers(), definition => store.saveCustomMcp(definition));
           return store.customMcpServers();
         }
         finally { store.close(); }
       })();
       let gateway: ReturnType<typeof gatewayCredentialValues>;
-      try { gateway = gatewayCredentialValues(preferUserCredentials ? credentials : undefined); }
+      try { gateway = useBuiltin ? await builtinGatewayConnection(builtinGatewayHome())
+        : gatewayCredentialValues(preferUserCredentials ? credentials : undefined); }
       catch { gateway = { url: undefined, key: undefined }; } // Keep first-run setup available when Windows credential access fails.
       const settings = gateway.url && gateway.key ? { url: gateway.url, key: gateway.key } : undefined;
       if (!settings) preferUserCredentials = true;

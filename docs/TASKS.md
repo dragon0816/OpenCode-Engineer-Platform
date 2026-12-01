@@ -1015,3 +1015,8 @@ Owner request: open the current session assistant's settings from the composer.
 - [ ] Pre-existing on this PC, same on unchanged main: e2e capabilities 10/13 (two Python Workflows report "NO TESTS RAN", one browser checkpoint wait times out) and `web-browser.test.ts` failing at the Git attachment fetch (after the changed sections had passed). Check on a clean environment.
 - [ ] Follow-up: a second Telegram message in the same conversation still expires if the running turn takes longer than the 120 s intake deadline.
 - [ ] Live check on the owner's PC: a long Workflow build runs past 30 minutes and Stop ends it with drafts kept.
+## 2026-12-01 Built-in gateway port fallback
+
+- [x] Install the built-in gateway for setup choices 1 and 2 and from Settings. Keep a running built-in gateway's port on upgrade and use the first free port from 4100–4199 if another program occupies 4000.
+- [x] Apply the chosen port to the LAN rule, built-in handoff, setup finish page and Settings. Keep the built-in key in `gateway.env` and verify the selected gateway before switching.
+- [x] Adopt an existing third-party local gateway with choice 3. Open the built-in settings card when its initial connection needs upstream configuration or sign-in. [Decision](DECISIONS.md#2026-12-01-let-the-built-in-gateway-coexist-with-another-local-gateway)

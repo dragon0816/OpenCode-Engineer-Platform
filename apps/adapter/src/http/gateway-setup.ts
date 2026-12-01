@@ -118,7 +118,7 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       testing.delete(session);
     }
   }
-  function persist({ url, key }: GatewayConnection, save: () => void) {
+  function persist({ url, key }: GatewayConnection, save: () => void, builtin = false) {
     let previous: ReturnType<CredentialEnvironment['readCredentials']> = {};
     const written: string[] = [];
     try {
@@ -126,13 +126,13 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       const remoteNames = [...savedRemoteGatewayNames];
       const retainRemote = active.url && active.key && gatewayAddress(active.url) && !isLocalAddress(active.url) && isLocalAddress(url);
       previous = credentials.readCredentials(names);
-      const entries = [[names[0], url], [names[1], key]];
+      const entries: [string, string | null][] = [[names[0], url], [names[1], builtin ? null : key]];
       if (retainRemote) {
         Object.assign(previous, credentials.readCredentials(remoteNames));
         entries.unshift([remoteNames[0], active.url!], [remoteNames[1], active.key!]);
       }
       for (const [name, value] of entries) {
-        if (previous[name] === value) continue;
+        if ((previous[name] ?? null) === value) continue;
         written.push(name);
         credentials.writeCredential(name, value);
       }
@@ -162,13 +162,13 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       } catch { return false; }
     },
     /** Only a verified candidate gets a save step. */
-    async prepareHandoff(input: { url: string; key: string; defaultModel?: string }) {
+    async prepareHandoff(input: { url: string; key: string; defaultModel?: string; builtin?: boolean }) {
       try {
         const connection = gatewayInput(input);
         const catalog = await checkConnection(connection, fetchGateway);
         const alias = input.defaultModel && catalog.ids.includes(input.defaultModel) ? input.defaultModel : undefined;
         return { stage: alias ? 'configured' : 'select-model',
-          save: () => persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, alias)) } as const;
+          save: () => persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, alias, input.builtin), input.builtin) } as const;
       } catch { return { stage: 'models-failed' } as const; }
     },
     state() {
@@ -190,7 +190,9 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
         throw new HttpError(400, 'gateway-settings-default');
       }
       const alias = result.catalog?.ids.includes(defaultAlias) ? defaultAlias : input.alias as string | undefined;
-      apply(() => persist(connection, () => store.saveGatewayConnection(result.catalog, builtIns, alias)));
+      const previous = current();
+      const builtin = store.gatewayUsesBuiltin() && previous.key === connection.key && gatewayAddress(previous.url) === connection.url;
+      apply(() => persist(connection, () => store.saveGatewayConnection(result.catalog, builtIns, alias, builtin), builtin));
     },
     async test(session: string, input: Record<string, unknown>, remoteRequested = false) {
       const catalog = await test(session, setupConnection(input, remoteRequested));
@@ -205,7 +207,9 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
           new Set(selected).size !== selected.length || !selected.every((id) => catalog.ids.includes(id)) ||
           typeof alias !== 'string' || !selected.includes(alias)) throw new HttpError(400, 'invalid-model-selection', { max: maxSelectedModels });
       if (locale !== 'zh-TW' && locale !== 'en') throw new HttpError(400, 'invalid-json');
-      persist(connection, () => store.saveSetupModels(catalog, gatewayAliases, selected, alias, locale));
+      const previous = current();
+      const builtin = store.gatewayUsesBuiltin() && previous.key === connection.key && gatewayAddress(previous.url) === connection.url;
+      persist(connection, () => store.saveSetupModels(catalog, gatewayAliases, selected, alias, locale, builtin), builtin);
     },
   };
 }

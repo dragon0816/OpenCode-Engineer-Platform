@@ -23,7 +23,7 @@ const handoffMessages = new Map([
   ['local-gateway-restarting', message('server.local-gateway-restarting')],
 ]);
 
-export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup) {
+export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup, builtinSetup) {
   const find = (id) => document.getElementById(id);
   const dialog = find('gateway-setup');
   const address = find('gateway-url');
@@ -154,7 +154,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
     dialog.close();
   }, message('chat.saving')));
   setup.hidden = !state;
-  if (state === 'required' || saved) open();
+  if (!builtinSetup && (state === 'required' || saved)) open();
 }
 
 const gatewaySettingsPath = '/api/settings/model/gateway';

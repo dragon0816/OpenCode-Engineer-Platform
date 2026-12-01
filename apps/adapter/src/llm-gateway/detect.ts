@@ -116,8 +116,12 @@ const isFile = async (path: string) => Boolean((await stat(path).catch(() => und
 /** A gateway home with a token file: its gateway.json port (default 4000) and key file (gateway.env or secrets_file). */
 async function homeGateway(home: string, source: 'aep' | 'oep'): Promise<FoundGateway | undefined> {
   let settings: Record<string, unknown> = {};
-  try { settings = fields(await readJson(join(home, 'gateway.json'))) ?? {}; }
-  catch { /* No settings file: the defaults apply. */ }
+  try {
+    const saved = fields(await readJson(join(home, 'gateway.json')));
+    if (source === 'oep' && (!saved || saved.port !== undefined && !port(saved.port))) return;
+    settings = saved ?? {};
+  }
+  catch { if (source === 'oep') return; }
   const custom = settings.secrets_file;
   const keyFile = nonempty(custom) && isAbsolute(custom) && !/[\u0000-\u001f]/.test(custom) ? custom : join(home, 'gateway.env');
   if (!await isFile(keyFile)) return;
@@ -128,6 +132,22 @@ async function homeGateway(home: string, source: 'aep' | 'oep'): Promise<FoundGa
 
 export function findBuiltinGateway(home?: string) {
   return home ? homeGateway(home, 'oep') : undefined;
+}
+
+export async function builtinGatewayConnection(home?: string) {
+  const found = await findBuiltinGateway(home);
+  const key = found?.keyFile && await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
+  return { url: found?.baseUrl, key };
+}
+
+const keyPath = (path?: string) => path && win32.normalize(path).toLowerCase();
+
+export async function isBuiltinHandoff(found: FoundGateway, home?: string) {
+  if (found.source === 'oep') return true;
+  if (found.source !== 'handoff' || !found.keyFile) return false;
+  const builtin = await findBuiltinGateway(home);
+  return Boolean(builtin && keyPath(found.keyFile) === keyPath(builtin.keyFile) &&
+    new URL(found.baseUrl).origin === new URL(builtin.baseUrl).origin);
 }
 
 const absoluteWindows = (value: string) => /^[a-z]:[\\/]/i.test(value) && !/[\u0000-\u001f"*?<>|]/.test(value.slice(2));
@@ -169,7 +189,9 @@ function folderGateway(source: 'process' | 'task', folder: string, listenPort: n
   return { source, baseUrl, healthUrl: baseUrl + healthPath, keyFile: join(folder, '.env'), keyName: masterKeyName, installDir: folder };
 }
 
-async function processGateway(signals: LocalGatewaySignals, accept: (found: FoundGateway) => boolean): Promise<FoundGateway | undefined> {
+type AcceptGateway = (found: FoundGateway) => boolean | Promise<boolean>;
+
+async function processGateway(signals: LocalGatewaySignals, accept: AcceptGateway): Promise<FoundGateway | undefined> {
   const [processes, listeners] = await Promise.all([signals.processes(), signals.listeners()]);
   const byPid = new Map(processes.map(item => [item.pid, item]));
   for (const item of processes) {
@@ -181,7 +203,7 @@ async function processGateway(signals: LocalGatewaySignals, accept: (found: Foun
       (pid === item.pid || byPid.get(pid)?.parentPid === item.pid || item.parentPid === pid));
     const folder = win32.dirname(config);
     const found = folderGateway('process', folder, wanted);
-    if (listening && accept(found) && await gatewayFolder(folder)) return found;
+    if (listening && await gatewayFolder(folder) && await accept(found)) return found;
   }
 }
 
@@ -199,11 +221,11 @@ export function taskScriptFolders(action: { execute: string; arguments?: string;
   return [...folders];
 }
 
-async function taskGateway(signals: LocalGatewaySignals, accept: (found: FoundGateway) => boolean): Promise<FoundGateway | undefined> {
+async function taskGateway(signals: LocalGatewaySignals, accept: AcceptGateway): Promise<FoundGateway | undefined> {
   for (const action of await signals.tasks()) {
     for (const folder of taskScriptFolders(action)) {
       const found = folderGateway('task', folder, litellmPort(action.arguments ?? '') ?? defaultGatewayPort);
-      if (accept(found) && await gatewayFolder(folder)) return found;
+      if (await gatewayFolder(folder) && await accept(found)) return found;
     }
   }
 }
@@ -213,16 +235,16 @@ async function taskGateway(signals: LocalGatewaySignals, accept: (found: FoundGa
  * LiteLLM process or scheduled task, then the health route on port 4000 (which finds a gateway without its key).
  */
 export async function findGateway(handoffPath: string, homes: GatewayHomes, fetchGateway: typeof fetch = fetch, probe = true,
-  accept: (found: FoundGateway) => boolean = () => true):
+  accept: AcceptGateway = () => true):
   Promise<{ found?: FoundGateway; handoffStage?: 'handoff-missing' | 'handoff-invalid' }> {
   const { handoff, stage } = await readHandoff(handoffPath);
   if (handoff) {
     const found = { source: 'handoff', ...handoff } as const;
-    if (accept(found)) return { found };
+    if (await accept(found)) return { found };
   }
   for (const [source, home] of [['aep', homes.aep], ['oep', homes.oep]] as const) {
     const found = home ? await homeGateway(home, source) : undefined;
-    if (found && accept(found)) return { found, handoffStage: stage };
+    if (found && await accept(found)) return { found, handoffStage: stage };
   }
   if (homes.signals) {
     // Operating system queries fail soft: a missing cmdlet or a timeout means "not found here".
@@ -231,7 +253,7 @@ export async function findGateway(handoffPath: string, homes: GatewayHomes, fetc
     if (found) return { found, handoffStage: stage };
   }
   const health = { source: 'health', baseUrl: loopback(defaultGatewayPort), healthUrl: defaultHealth, keyName: masterKeyName } as const;
-  if (probe && accept(health) && await healthy(defaultHealth, fetchGateway)) {
+  if (probe && await accept(health) && await healthy(defaultHealth, fetchGateway)) {
     return { found: health, handoffStage: stage };
   }
   return { handoffStage: stage };
@@ -239,12 +261,10 @@ export async function findGateway(handoffPath: string, homes: GatewayHomes, fetc
 
 export async function findOtherLocalGateway(path: string, homes: GatewayHomes, fetchGateway = fetch) {
   const builtin = await findBuiltinGateway(homes.oep);
-  const keyPath = (path?: string) => path && win32.normalize(path).toLowerCase();
-  return findGateway(path, homes, fetchGateway, true, found => {
-    if (found.source === 'oep' || !isLoopbackGateway(new URL(found.baseUrl))) return false;
-    if (!builtin) return true;
-    return found.keyFile ? keyPath(found.keyFile) !== keyPath(builtin.keyFile)
-      : new URL(found.baseUrl).origin !== new URL(builtin.baseUrl).origin;
+  return findGateway(path, homes, fetchGateway, false, async found => {
+    if (found.source === 'oep' || !found.keyFile || !isLoopbackGateway(new URL(found.baseUrl)) ||
+        keyPath(found.keyFile) === keyPath(builtin?.keyFile)) return false;
+    return await isFile(found.keyFile) && await localGatewayHealth(found, fetchGateway);
   });
 }
 
@@ -252,9 +272,10 @@ export async function findOtherLocalGateway(path: string, homes: GatewayHomes, f
  * Records a gateway found by its process or scheduled task as a handoff file, so later upgrades find it directly.
  * The file holds no secret. An existing valid handoff file is kept.
  */
-export async function writeDetectedHandoff(path: string, found: FoundGateway) {
+export async function writeDetectedHandoff(path: string, found: FoundGateway, replaceBuiltinHome?: string) {
   if (found.source !== 'process' && found.source !== 'task' || !found.keyFile || !found.installDir) return false;
-  if ((await readHandoff(path)).handoff) return false;
+  const { handoff } = await readHandoff(path);
+  if (handoff && (!replaceBuiltinHome || !await isBuiltinHandoff({ ...handoff, source: 'handoff' }, replaceBuiltinHome))) return false;
   try {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, JSON.stringify({ formatVersion: 1, baseUrl: found.baseUrl, healthUrl: found.healthUrl,

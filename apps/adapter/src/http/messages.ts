@@ -295,6 +295,7 @@ const messages = {
   'llm-gateway-needs-upstream': "請先輸入上游服務網址與模型名稱。",
   'llm-gateway-action-failed': "內建 LLM Gateway 無法完成這個動作，請稍後再試。",
   'llm-gateway-busy': "內建 LLM Gateway 正在處理上一個動作，請稍候。",
+  'llm-gateway-port-busy': "內建 LLM Gateway 無法使用連接埠 4000 或 4100–4199。",
   'llm-gateway-upstream-invalid': "請輸入完整的 https:// 上游服務網址，不要包含帳號或密碼。",
   'llm-gateway-models-invalid': "請輸入至少一個模型名稱，以逗號分隔。",
   'llm-gateway-key-missing': "找不到這台 Gateway 的金鑰。",

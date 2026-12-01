@@ -55,10 +55,12 @@ import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { AgentTaskRunner } from './runs/agent-task.ts';
 import { ScheduledTasks } from './runs/scheduled-tasks.ts';
 import { gatewaySetup } from './http/gateway-setup.ts';
-import { gatewayBuiltinStage, gatewayBuiltinStatusFile, gatewayHandoffStage, gatewayHandoffStatusFile,
+import { gatewayBuiltinSetupFile, gatewayBuiltinStage, gatewayBuiltinStatusFile, gatewayHandoffStage, gatewayHandoffStatusFile,
   gatewayRemoteSetupFile } from '../../../packages/contracts/src/gateway-handoff.ts';
 import { BuiltinGateway, useBuiltinGateway } from './llm-gateway/control.ts';
-import { findBuiltinGateway, findGateway, gatewayHomes, localGatewayHealth, readGatewayKey, writeDetectedHandoff } from './llm-gateway/detect.ts';
+import { installBuiltinGateway } from './llm-gateway/install.ts';
+import { runtimeAvailable } from './llm-gateway/runtime.ts';
+import { findBuiltinGateway, findGateway, gatewayHomes, isBuiltinHandoff, localGatewayHealth, readGatewayKey, writeDetectedHandoff } from './llm-gateway/detect.ts';
 import type { GatewayHomes } from './llm-gateway/detect.ts';
 import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
@@ -296,6 +298,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     catch { /* There may be no desktop setup record. */ }
   })();
   const remoteSetupFile = pluginOptions?.dataRoot && join(pluginOptions.dataRoot, gatewayRemoteSetupFile);
+  const builtinSetupFile = pluginOptions?.dataRoot && join(pluginOptions.dataRoot, gatewayBuiltinSetupFile);
+  const builtinSetupPending = () => Boolean(builtinSetupFile && existsSync(builtinSetupFile));
+  const finishBuiltinSetup = () => { if (builtinSetupFile) rmSync(builtinSetupFile, { force: true }); };
   let remoteSetup = Boolean(remoteSetupFile && existsSync(remoteSetupFile));
   const setup = !runtime.credentialsConfigured || handoffNeedsModel || remoteSetup ? gateway : undefined;
   function finishRemoteSetup() {
@@ -554,6 +559,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   // OEP's built-in LLM gateway: managed only in an installed release on Windows, or when a test injects one.
   const builtinGateway = pluginOptions?.builtinGateway !== undefined ? pluginOptions.builtinGateway
     : releaseManifest && process.platform === 'win32' ? new BuiltinGateway() : null;
+  const builtinInstallAvailable = Boolean(builtinGateway?.home && releaseManifest && runtimeAvailable(atRepo()));
+  let builtinInstalling = false;
   useBuiltinGateway(builtinGateway ?? undefined);
   const builtinSetup = (() => {
     if (!pluginOptions?.dataRoot) return;
@@ -1189,6 +1196,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(), workbenchSettings: store.workbenchSettings(),
         gatewaySetup: setup ? setupSaved ? 'saved' : !remoteSetup && store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
         ...(setup && remoteSetup && { gatewayRemoteSetup: true, gatewaySetupAddress: setup.savedRemoteAddress() }),
+        ...(builtinGateway && builtinSetupPending() && { gatewayBuiltinSetup: true }),
         ...(setup && !remoteSetup && handoffStage && { gatewayHandoffStage: handoffStage }),
         ...(setup && !remoteSetup && handoffNeedsModel && runtime.credentialsConfigured && { gatewaySetupAddress: setup.state().url }),
         knowledge: Boolean(runtime.knowledge),
@@ -1204,6 +1212,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         setup.save(csrf, input, remoteSetup);
         setupSaved = true;
         finishRemoteSetup();
+        finishBuiltinSetup();
       } else if (path === '/api/settings/gateway/skip') {
         store.skipGatewaySetup();
         finishRemoteSetup();
@@ -1212,7 +1221,21 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return send(response, 200, {});
     }
     if (path === '/api/settings/llm-gateway' && method === 'GET') {
-      return send(response, 200, builtinGateway ? { available: true, ...await builtinGateway.status() } : { available: false });
+      return send(response, 200, builtinGateway ? { available: true, installAvailable: builtinInstallAvailable, ...await builtinGateway.status() } : { available: false });
+    }
+    if (path === '/api/settings/llm-gateway/install' && method === 'POST') {
+      if (Object.keys(await body(request, 1024)).length) throw new HttpError(400, 'invalid-json');
+      if (!builtinInstallAvailable || !builtinGateway?.home || !releaseManifest) throw new HttpError(409, 'llm-gateway-not-installed');
+      if (builtinInstalling) throw new HttpError(409, 'llm-gateway-busy');
+      builtinInstalling = true;
+      try {
+        if (!builtinGateway.installed()) {
+          const stage = await installBuiltinGateway({ source: atRepo(), home: builtinGateway.home, version: releaseManifest.version, allowLan: false });
+          if (stage === 'builtin-port-busy') throw new HttpError(409, 'llm-gateway-port-busy');
+          if (stage === 'builtin-failed' || stage === 'builtin-unavailable') throw new HttpError(409, 'llm-gateway-action-failed');
+        }
+        return send(response, 200, { installAvailable: true, ...await builtinGateway.status() });
+      } finally { builtinInstalling = false; }
     }
     const llmGatewayAction = /^\/api\/settings\/llm-gateway\/(start|stop|test|refresh|lan|upstream|copy-key)$/.exec(path);
     if (llmGatewayAction && method === 'POST') {
@@ -1605,25 +1628,27 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!gateway) throw new HttpError(503, 'credential-access');
       if (setupSaved) throw new HttpError(409, 'gateway-setup-closed');
       const input = await body(request, 1024);
-      const builtin = input.builtin === true && Object.keys(input).length === 1;
-      if (!builtin && Object.keys(input).length) throw new HttpError(400, 'invalid-json');
+      const explicitBuiltin = input.builtin === true && Object.keys(input).length === 1;
+      if (!explicitBuiltin && Object.keys(input).length) throw new HttpError(400, 'invalid-json');
+      const builtin = explicitBuiltin || store.gatewayUsesBuiltin() || builtinSetupPending();
       if (!builtin && await gateway.hasWorkingConnection()) return send(response, 200, { result: 'existing-kept' });
       // Generic local signals only; the key is read from its one env line and goes straight to Credential Manager.
-      const handoffPath = pluginOptions?.gatewayDetect?.handoffPath ??
-        (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'oep-gateway', 'handoff.json') : '');
-      const { found } = builtin ? { found: await findBuiltinGateway(builtinGateway?.home) }
-        : handoffPath ? await findGateway(handoffPath, pluginOptions?.gatewayDetect?.homes ?? gatewayHomes(),
+      const homes = pluginOptions?.gatewayDetect?.homes ?? gatewayHomes();
+      const handoffPath = pluginOptions?.gatewayDetect?.handoffPath ?? (homes.oep ? join(homes.oep, 'handoff.json') : '');
+      const builtinHome = builtinGateway?.home ?? homes.oep;
+      const { found } = builtin ? { found: await findBuiltinGateway(builtinHome) }
+        : handoffPath ? await findGateway(handoffPath, homes,
           pluginOptions?.fetchGateway ?? fetch) : {};
       if (!found) return send(response, 200, { result: 'not-found' });
-      if (builtin && gateway.state().url === new URL(found.baseUrl).href) return send(response, 200, { result: 'existing-kept' });
       if (found.source !== 'health' && !await localGatewayHealth(found, pluginOptions?.fetchGateway ?? fetch)) {
         return send(response, 200, { result: 'not-running', source: found.source });
       }
       const key = found.keyFile && await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
       if (!key) return send(response, 200, { result: 'key-unavailable', source: found.source });
-      const { stage, save } = await gateway.prepareHandoff({ url: found.baseUrl, key, defaultModel: found.defaultModel });
+      const { stage, save } = await gateway.prepareHandoff({ url: found.baseUrl, key, defaultModel: found.defaultModel,
+        builtin: builtin || await isBuiltinHandoff(found, builtinHome) });
       if (!save) return send(response, 200, { result: stage, source: found.source });
-      restartRuntime(response, save, { result: stage, source: found.source }, true);
+      restartRuntime(response, () => { save(); finishBuiltinSetup(); }, { result: stage, source: found.source }, true);
       await writeDetectedHandoff(handoffPath, found);
       return;
     }
@@ -1633,7 +1658,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const input = await body(request, 16 * 1024);
       const { defaultAlias } = modelSelection();
       if (path.endsWith('/test')) return send(response, 200, await gateway.testEdit(csrf, input, defaultAlias));
-      gateway.saveEdit(csrf, input, runtime.builtInAliases, defaultAlias, (save) => restartRuntime(response, save, {}, true));
+      gateway.saveEdit(csrf, input, runtime.builtInAliases, defaultAlias,
+        (save) => restartRuntime(response, () => { save(); finishBuiltinSetup(); }, {}, true));
       return;
     }
     if (path === '/api/settings/model') {

@@ -1135,11 +1135,12 @@ export class WebStore extends Ledger {
     });
   }
 
-  saveSetupModels(catalog: GatewayModelCatalog, builtIns: readonly string[], ids: string[], alias: string, locale: 'zh-TW' | 'en') {
+  saveSetupModels(catalog: GatewayModelCatalog, builtIns: readonly string[], ids: string[], alias: string, locale: 'zh-TW' | 'en', builtin = false) {
     this.transaction(() => {
       this.writeModelCatalog(catalog, builtIns);
       this.writeModelSelection(ids, alias);
       this.auditSettings('gateway-setup-locale:' + locale);
+      this.recordGatewaySource(builtin);
     });
   }
 
@@ -1148,13 +1149,22 @@ export class WebStore extends Ledger {
       "('gateway-connection', 'gateway-handoff-configured', 'gateway-handoff-pending') LIMIT 1").get());
   }
 
+  gatewayUsesBuiltin() {
+    return this.db.prepare("SELECT section FROM web_settings_audit WHERE section IN ('gateway-source-builtin', 'gateway-source-custom') " +
+      'ORDER BY id DESC LIMIT 1').get()?.section === 'gateway-source-builtin';
+  }
+
+  private recordGatewaySource(builtin: boolean) {
+    this.auditSettings(builtin ? 'gateway-source-builtin' : 'gateway-source-custom');
+  }
+
   gatewayHandoffNeedsModel() {
     return this.db.prepare("SELECT section FROM web_settings_audit WHERE section IN " +
       "('gateway-connection', 'gateway-handoff-configured', 'gateway-handoff-pending') OR section LIKE 'gateway-setup-locale:%' " +
       'ORDER BY id DESC LIMIT 1').get()?.section === 'gateway-handoff-pending';
   }
 
-  saveGatewayHandoff(catalog: GatewayModelCatalog | undefined, builtIns: readonly string[], alias?: string) {
+  saveGatewayHandoff(catalog: GatewayModelCatalog | undefined, builtIns: readonly string[], alias?: string, builtin = false) {
     this.transaction(() => {
       if (catalog && alias) {
         this.replaceGatewayCatalog(catalog, builtIns, alias);
@@ -1167,6 +1177,7 @@ export class WebStore extends Ledger {
       }
       this.db.exec('DELETE FROM gateway_search_settings');
       this.auditSettings(alias ? 'gateway-handoff-configured' : 'gateway-handoff-pending');
+      this.recordGatewaySource(builtin);
     });
   }
 
@@ -1179,7 +1190,7 @@ export class WebStore extends Ledger {
     if (this.gatewayDefaultNeedsReview()) this.auditSettings('gateway-default-confirmed');
   }
 
-  saveGatewayConnection(catalog: GatewayModelCatalog | undefined, builtIns: readonly string[], alias?: string) {
+  saveGatewayConnection(catalog: GatewayModelCatalog | undefined, builtIns: readonly string[], alias?: string, builtin = false) {
     this.transaction(() => {
       if (catalog && alias) {
         this.replaceGatewayCatalog(catalog, builtIns, alias);
@@ -1189,6 +1200,7 @@ export class WebStore extends Ledger {
         this.clearGatewayModelMappings();
       }
       this.auditSettings('gateway-connection');
+      this.recordGatewaySource(builtin);
       this.db.exec('DELETE FROM gateway_search_settings');
     });
   }

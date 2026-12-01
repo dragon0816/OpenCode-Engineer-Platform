@@ -3748,7 +3748,8 @@ try {
   gatewayConfigured = !bootstrap.gatewaySetup;
   await voice.loadSettings();
   void voice.refresh(true);
-  bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress, bootstrap.gatewayRemoteSetup);
+  bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress, bootstrap.gatewayRemoteSetup,
+    bootstrap.gatewayBuiltinSetup);
   bindGatewaySettings(openFeaturePreview, closeTab);
   bindGatewayDetect('detect-gateway', 'detect-gateway-status');
   bindGatewayDetect('gateway-detect', 'gateway-status');
@@ -3882,6 +3883,10 @@ try {
   if (attentionLink) attention.show(attentionLink);
   showProductDocs(docsLink);
   showDoctorTarget(docsLink);
+  if (bootstrap.gatewayBuiltinSetup && !attentionLink && (!docsLink || pairedLaunch)) {
+    switchSettingsSection('model');
+    showSettings();
+  }
   window.setInterval(() => {
     if (!stopped && !document.hidden) void refreshAgents().catch(() => {});
   }, 10_000);
