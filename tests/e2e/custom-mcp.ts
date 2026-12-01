@@ -12,7 +12,7 @@ import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { remoteMcpFixture } from '../fixtures/mcp/remote.ts';
-import { turnLimitDefaults } from '../../apps/adapter/src/opencode/turn-limits.ts';
+import { relayIdleMs } from '../../apps/adapter/src/opencode/gateway.ts';
 import { sendRemoteMcp } from '../../scripts/windows/custom-mcp-remote.mjs';
 
 const root = dataDirectory();
@@ -145,10 +145,9 @@ try {
     assert.equal(resultReturned, true);
     assert.equal(virtualElapsed, 180_000);
     assert.equal(toolDeadline?.ms, 360_000);
-    // The turn limit grows by the remote tool's execution budget (360 s + 5 s); reconciliation allows twice that.
-    const extended = turnLimitDefaults.timeoutSeconds * 1000 + 365_000;
-    assert.ok([...turnTimers].some((ms) => ms > extended - 5_000 && ms <= extended), 'Turn timer allows for the remote tool');
-    assert.ok(turnTimers.has(2 * extended + 1000), 'Session reconciliation waits for the extended turn');
+    // A long remote tool needs no turn extension: OEP arms no turn timer at all (owner decision 2026-12-01). The only
+    // long timer is the relay's dead-connection check.
+    assert.deepEqual([...turnTimers].filter((ms) => ms !== relayIdleMs), [], 'No turn or reconciliation deadline is armed');
     assert.deepEqual(fixture.received, ['initialize', 'notifications/initialized', 'tools/list', 'tools/call']);
     const snapshot = await fetch(origin + '/api/settings/mcp/custom', { headers: { cookie } }).then((response) => response.json());
     for (const paused of [...local, remote[1]]) assert.equal(snapshot.servers.find(({ id }: { id: string }) => id === paused.id).status, 'paused');

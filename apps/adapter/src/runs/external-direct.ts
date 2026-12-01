@@ -6,8 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
 import { cliVersion, helperEnvironment, type HelperAuthAction } from './external-cli.ts';
 import type { CliReceipt, ExternalLauncher, HelperCli } from './external-executor.ts';
-import { helperLimitFields, type Provider } from './external-ledger.ts';
+import type { Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
+
+// The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
+const helperRunMaxMs = 1_800_000;
 
 // External helpers run directly under the owner's Windows account, like the owner running the CLI in a terminal
 // (DECISIONS 2026-11-30). OEP finds the CLI, starts it as a normal child process and supervises it: one operation at a
@@ -173,7 +176,7 @@ export function helperCommand(file: string, args: string[], environment: NodeJS.
 }
 
 type Launch = {
-  file: string; args: string[]; cwd: string; environment: Record<string, string>; signal: AbortSignal; timeoutMs: number;
+  file: string; args: string[]; cwd: string; environment: Record<string, string>; signal: AbortSignal; timeoutMs?: number;
   input?: string; job?: boolean; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
   onOutput?: () => void;
 };
@@ -225,7 +228,7 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
       stopped = true;
       endTree(child, job);
     };
-    const deadline = setTimeout(stop, timeoutMs);
+    const deadline = timeoutMs === undefined ? undefined : setTimeout(stop, timeoutMs);
     signal.addEventListener('abort', stop, { once: true });
     const collect = (stream: 0 | 1) => (chunk: Buffer) => {
       output?.(stream, chunk);
@@ -358,7 +361,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           if (receipt.exit !== 0 || receipt.reason || receipt.orphans !== 0) throw new DelegationError('external-auth-failed');
         },
         run: async (args, copy, stop, release, timeoutMs) => {
-          if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > helperLimitFields.timeoutSeconds.max * 1000) {
+          if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > helperRunMaxMs)) {
             throw new DelegationError('external-cli-failed');
           }
           stop.throwIfAborted();

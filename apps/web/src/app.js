@@ -144,21 +144,16 @@ let knowledge;
 let attention;
 const voice = bindVoice(find('enable-microphone'), find('microphone'), find('microphone-settings-status'), prompt, () => current, showError);
 
-const limitErrors = {
-  'turn-time-limit': message('chat.the-turn-reached-its-time-limit-shorten'),
-  'turn-tool-limit': message('chat.the-turn-reached-its-tool-call-limit'),
-};
-
 function showError(error) {
   setText(notice, error ? errorText(error) : '');
   notice.hidden = !error;
 }
 
-// A turn stopped at a limit keeps the builder drafts it wrote. The owner continues them with one click; the
-// message names each draft ID so the assistant revises it instead of starting over.
+// A turn the owner stopped, or one that failed, keeps the builder drafts it wrote. The owner continues them with one
+// click; the message names each draft ID so the assistant revises it instead of starting over.
 const continueBar = find('turn-continue');
 function showContinue(latest) {
-  const drafts = latest?.state === 'cancelled' ? latest.partialBuilds ?? [] : [];
+  const drafts = latest?.state === 'cancelled' || latest?.state === 'failed' ? latest.partialBuilds ?? [] : [];
   continueBar.hidden = !drafts.length;
   if (!drafts.length) return;
   setText(continueBar.querySelector('p'), message('chat.continue-build-notice', { names: drafts.map(({ name }) => name).join(', ') }));
@@ -441,7 +436,7 @@ function render(context) {
   // Refreshes can carry an older turn error after a newer request has failed.
   if (!context.requestError) {
     const detail = state.stateErrorDetail ?? latest?.errorDetail;
-    showError(detail ? limitErrors[detail.code] ?? serverText(detail) : state.stateError || latest?.error);
+    showError(detail ? serverText(detail) : state.stateError || latest?.error);
   }
   showContinue(latest);
   if (state.stateErrorDetail?.code === 'session-unavailable') recheckLater(context);
@@ -2836,7 +2831,6 @@ function modelDirty() {
 }
 const limitLabels = {
   recentMessages: message('chat.recent-messages'), historyBytes: message('chat.history-size-limit'),
-  toolCalls: message('chat.tool-call-limit'), timeoutSeconds: message('chat.turn-timeout-seconds'),
 };
 const limitsStatus = find('limits-status');
 const saveLimits = find('save-limits');

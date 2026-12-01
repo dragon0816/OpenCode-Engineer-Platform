@@ -57,9 +57,9 @@ if (provider === 'grandchild') {
     for (const arg of ['--tools', '--allowedTools']) {
       assert.equal(flags[flags.indexOf(arg) + 1], 'Read,Glob,Grep,Edit,Write,Agent');
     }
-    assert.deepEqual(flags.slice(flags.indexOf('--disallowedTools') + 1, flags.indexOf('--max-turns')),
+    // OEP passes no turn count for chat turns and delegations; Claude Code decides when to stop (owner decision 2026-12-01).
+    assert.deepEqual(flags.slice(flags.indexOf('--disallowedTools') + 1),
       ['mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)']);
-    assert.equal(flags[flags.indexOf('--max-turns') + 1], '64');
   }
   // The helper runs with the owner's environment, minus OEP's own variables, in the run's work folder.
   assert.equal(Object.keys(process.env).some((key) => key.toUpperCase().startsWith('OEP_')), false);

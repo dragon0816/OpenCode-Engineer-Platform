@@ -58,10 +58,11 @@ export async function waitForExit<T>(finished: Promise<T>, ms: number) {
   finally { clearTimeout(timer); }
 }
 
+/** Polls until the operation returns a value. An infinite `ms` polls without a deadline. */
 export async function until<T>(operation: (signal: AbortSignal) => Promise<T | undefined>, ms = 15_000): Promise<T> {
   const deadline = new AbortController();
   const signal = deadline.signal;
-  const timer = setTimeout(() => deadline.abort(new ProbeDeadlineError()), ms);
+  const timer = Number.isFinite(ms) ? setTimeout(() => deadline.abort(new ProbeDeadlineError()), ms) : undefined;
   try {
     for (;;) {
       signal.throwIfAborted();

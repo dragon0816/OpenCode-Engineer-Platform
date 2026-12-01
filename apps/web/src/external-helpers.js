@@ -636,26 +636,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
         enabled.disabled = false;
       }
     });
-    const limits = Object.entries(setting.limitFields).map(([key, { min, max, initial }]) => {
-      const input = node('input');
-      input.type = 'number';
-      input.required = true;
-      input.min = min;
-      input.max = max;
-      input.step = 1;
-      input.value = setting[key];
-      const bounds = { min, max, initial };
-      const title = key === 'maxTurns' ? message('externalHelpers.settings.maxTurns', bounds) :
-        message('externalHelpers.settings.timeoutSeconds', bounds);
-      group.append(field(input, title));
-      return [key, input];
-    });
-    const save = button(message('externalHelpers.settings.saveLimits'), () => {
-      if (limits.every(([, input]) => input.reportValidity())) {
-        void apply(Object.fromEntries(limits.map(([key, input]) => [key, input.valueAsNumber])), save);
-      }
-    });
-    save.id = entry.id + '-limits';
+    // OEP sets no run deadline or turn count for a helper; the helper decides when to give up (owner decision 2026-12-01).
     const login = button(message('externalHelpers.login.manage'), () => {
       const dialog = openExternalLogin(setting, login, (next) => {
         setting.status = next;
@@ -676,7 +657,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     probe.dataset.externalRecheck = provider;
     const actions = node('div');
     actions.className = 'settings-actions';
-    actions.append(save, login, probe);
+    actions.append(login, probe);
     group.append(actions);
     return { row, group };
   }

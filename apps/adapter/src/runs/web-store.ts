@@ -11,8 +11,8 @@ import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src
 import type { Agent } from '../opencode/sessions.ts';
 import { maxSelectedModels } from '../opencode/gateway.ts';
 import type { GatewayModelCatalog } from '../opencode/gateway.ts';
-import { savedTurnLimits, turnLimitDefaults, turnLimitsFormat } from '../opencode/turn-limits.ts';
-import type { TurnLimits } from '../opencode/turn-limits.ts';
+import { historyLimitDefaults, savedHistoryLimits } from '../opencode/turn-limits.ts';
+import type { HistoryLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, searchFallbackOrder,
   type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
@@ -1066,15 +1066,16 @@ export class WebStore extends Ledger {
       ON CONFLICT(id) DO UPDATE SET avatar=excluded.avatar,mime=excluded.mime`).run(image?.bytes ?? null, image?.mime ?? null);
   }
 
-  turnLimits() {
+  // The table keeps its original name; since 1.0.26 it holds only the history limits (owner decision 2026-12-01).
+  historyLimits() {
     const row = this.db.prepare('SELECT settings FROM web_turn_limits WHERE id = 1').get();
-    return (row && savedTurnLimits(JSON.parse(String(row.settings)))) ?? turnLimitDefaults;
+    return row ? savedHistoryLimits(JSON.parse(String(row.settings))) : historyLimitDefaults;
   }
 
-  saveTurnLimits(limits: TurnLimits) {
+  saveHistoryLimits(limits: HistoryLimits) {
     this.transaction(() => {
       this.db.prepare('INSERT INTO web_turn_limits VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings')
-        .run(JSON.stringify({ ...limits, format: turnLimitsFormat }));
+        .run(JSON.stringify(limits));
       this.auditSettings('turn-limits');
     });
   }

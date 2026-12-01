@@ -99,19 +99,17 @@ test('the adapter answers health requests during external project work', { timeo
     };
     const settingsRoute = '/api/settings/external-helpers';
     const settings = await json(await api.get(settingsRoute));
-    const { provider, revision, timeoutSeconds, limitFields } = settings[0];
-    assert.equal(timeoutSeconds, 900);
-    assert.deepEqual(limitFields.timeoutSeconds, { min: 15, max: 1800, initial: 900 });
-    assert.deepEqual(settings.find(({ provider }: { provider: string }) => provider === 'claude_code').limitFields.maxTurns,
-      { min: 1, max: 100, initial: 40 });
+    const { provider, revision } = settings[0];
+    // OEP sets no run deadline or turn count for a helper (owner decision 2026-12-01), so the settings show none.
+    for (const setting of settings) {
+      assert.deepEqual([setting.timeoutSeconds, setting.maxTurns, setting.limitFields], [undefined, undefined, undefined]);
+    }
     // One request enables the helper: no warning acknowledgement or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
     const update = { provider, revision, enabled: true };
-    await json(await api.post(settingsRoute, { ...update, timeoutSeconds: 1801 }), 400);
+    // An older page still sends a run deadline; it is accepted and ignored.
     const saved = await json(await api.post(settingsRoute, { ...update, timeoutSeconds: 1200 }));
-    assert.equal(saved[0].timeoutSeconds, 1200);
-    assert.equal(saved.find(({ provider }: { provider: string }) => provider === 'cursor_agent').timeoutSeconds, 900);
-    const geminiSetting = saved.find(({ provider }: { provider: string }) => provider === 'gemini_cli');
-    assert.deepEqual([geminiSetting.timeoutSeconds, geminiSetting.maxTurns, geminiSetting.limitFields.maxTurns], [900, undefined, undefined]);
+    assert.equal(saved[0].enabled, true);
+    assert.equal(saved[0].timeoutSeconds, undefined);
     const { revision: choices } = await json(await api.get('/api/agents'));
     const { agent } = await json(await api.post('/api/agents', { revision: choices, name: 'Synthetic responsive Project',
       modelSource: provider, projectFolder: { path: project, confirm: true } }), 201);
@@ -331,6 +329,7 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         store.external.ensureTarget(provider);
         store.external.classifyWorkspace(helpers[provider].id, 'public');
         // Claude Code enables without a terms checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
+        // A turn count saved by an older version is no longer passed to Claude Code.
         store.external.saveSettings({ ...store.external.settings(provider), enabled: true,
           ...(provider === 'claude_code' && { maxTurns: 64 }) });
       }
@@ -368,7 +367,8 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         await until(async () => descendants.every(processGone) || undefined, 10_000);
         assert.equal(info.events.find(({ reasonCode }) => reasonCode === 'external-job-stopped')?.metrics?.orphans, 0);
         const row = store.delegations.get(job.id)!;
-        assert.equal(row.reservedMs, 900_000);
+        // An external helper delegation reserves no execution time: the helper has no OEP deadline.
+        assert.equal(row.reservedMs, 0);
         assert.equal(row.usedRequests, row.reservedRequests);
         assert.equal(row.usedTools, row.reservedTools);
         const manifest = readFileSync(join(job.copy, 'changed-files.json'));
@@ -425,7 +425,7 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       assert.equal(verifiedExternalOutput(job.copy, result.changes.manifestSha256, index)?.data.toString(), 'Synthetic added file');
     });
 
-    await t.test('owner cancel and helper deadline kill live synthetic subagents and grandchildren', async () => {
+    await t.test('owner cancel kills live synthetic subagents and grandchildren; a stalled helper has no deadline', async () => {
       const cancelled = intake('claude_code', 'grandchildren hang');
       const descendants = await until(() => readDescendants(cancelled.copy), 20_000);
       assert.equal(descendants.length, 2);
@@ -437,21 +437,25 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       await until(async () => descendants.every(processGone) || undefined, 10_000);
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(cancelled.copy), false);
+      // A 15 s run deadline saved by an older version no longer applies: the stalled helper keeps running past it.
       const settings = store.external.settings('codex_cli');
       const shortened = store.external.saveSettings({ ...settings, timeoutSeconds: 15 });
       const stalled = intake('codex_cli', 'grandchildren hang');
-      assert.equal(store.delegations.get(stalled.id)!.reservedMs, 15_000);
+      assert.equal(store.delegations.get(stalled.id)!.reservedMs, 0);
       const stalledDescendants = await until(() => readDescendants(stalled.copy), 20_000);
-      const timeout = (await settle(stalled)).result;
-      assert.equal(timeout && timeout.status, 'timed_out');
-      assert.equal(fake.receipts.at(-1)?.exit, null);
+      await new Promise(resolve => setTimeout(resolve, 17_000));
+      assert.equal(store.delegations.get(stalled.id)!.status, 'running');
+      assert.equal(stalledDescendants.some(processGone), false);
+      await delegations.cancel(stalled.id);
+      const stopped = (await settle(stalled)).result;
+      assert.equal(stopped && stopped.status, 'cancelled');
       await until(async () => stalledDescendants.every(processGone) || undefined, 10_000);
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(stalled.copy), false);
       store.external.saveSettings({ ...shortened, timeoutSeconds: settings.timeoutSeconds });
     });
 
-    for (const helper of ['cursor_agent', 'gemini_cli'] as const) await t.test(`${helpers[helper].name} failures, cancellation and deadline discard changes and stop the Job`, async () => {
+    for (const helper of ['cursor_agent', 'gemini_cli'] as const) await t.test(`${helpers[helper].name} failures and cancellation discard changes and stop the Job`, async () => {
       for (const [task, reason] of [['nonzero', 'external-cli-failed'], ['bad output', 'external-cli-invalid-output'],
         ['output flood', 'external-cli-output-limit']]) {
         const job = intake(helper, task);
@@ -468,28 +472,19 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       await until(async () => descendants.every(processGone) || undefined, 10_000);
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(cancelled.copy), false);
-      const settings = store.external.settings(helper);
-      const shortened = store.external.saveSettings({ ...settings, timeoutSeconds: 15 });
+      // No run deadline is reserved; a stalled helper ends when the owner cancels it.
       const stalled = intake(helper, 'hang');
-      assert.equal(store.delegations.get(stalled.id)!.reservedMs, 15_000);
+      assert.equal(store.delegations.get(stalled.id)!.reservedMs, 0);
+      await until(async () => store.delegations.get(stalled.id)!.status === 'running' || undefined, 20_000);
+      await delegations.cancel(stalled.id);
       const stalledResult = (await settle(stalled)).result;
-      assert.equal(stalledResult && stalledResult.status, 'timed_out');
-      assert.equal(fake.receipts.at(-1)?.exit, null);
+      assert.equal(stalledResult && stalledResult.status, 'cancelled');
       assert.equal(fake.receipts.at(-1)?.orphans, 0);
       assert.equal(existsSync(stalled.copy), false);
-      store.external.saveSettings({ ...shortened, timeoutSeconds: settings.timeoutSeconds });
     });
 
-    await t.test('zero tool budget blocks launch and an unreadable version is unsupported', async () => {
+    await t.test('an unreadable version is unsupported', async () => {
       const count = fake.launches();
-      const limits = store.turnLimits();
-      store.saveTurnLimits({ ...limits, toolCalls: 0 });
-      const blocked = intake('codex_cli', 'zero tools');
-      const result = (await settle(blocked)).result;
-      assert.equal(result && result.reasonCode, 'external-budget-unavailable');
-      assert.equal(fake.launches(), count);
-      assert.equal(store.delegations.get(blocked.id)!.usedTools, 0);
-      store.saveTurnLimits(limits);
       fake.mode('no-version');
       assert.equal((await external.refresh('codex_cli')).installation, 'unsupported');
       assert.equal(fake.launches(), count);

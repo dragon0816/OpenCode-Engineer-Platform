@@ -475,6 +475,7 @@ const messages = {
   'turn-restarted': "OEP 在確認這次處理前重新啟動。原訊息未自動重送。",
   'turn-service-stopped': "OEP 在這次處理完成前停止。",
   'turn-stop-unconfirmed': "暫時無法確認這次處理是否已停止，正在核對。",
+  // Turns no longer stop at a time limit (owner decision 2026-12-01); these describe turns recorded by 1.0.25 and earlier.
   'turn-time-limit': "已停止：達到回合時限。",
   'turn-time-limit-reconciling': "已達回合時限。正在核對是否已停止。",
   'turn-timeout-reconciling': "模型服務逾時。OEP 已要求停止，正在核對會話狀態。",
@@ -568,6 +569,7 @@ const recordedTurns = new Map<string, WebMessageCode>([
   ["OEP stopped before this turn could finish", 'turn-service-stopped'],
   ["Workbook data could not be verified. The model must write valid workbook data", 'turn-workbook-unverified'],
   ["The turn could not be completed", 'turn-failed'],
+  ["已停止：達到回合時限。", 'turn-time-limit'],
   ["已停止：達到回合時限。正在核對上游狀態。", 'turn-time-limit-reconciling'],
   ["已停止：達到工具呼叫次數上限。正在核對上游狀態。", 'turn-tool-limit-reconciling'],
 ]);

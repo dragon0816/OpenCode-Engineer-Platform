@@ -464,12 +464,13 @@ test('pinned OpenCode authorizes and admits specialist work through the SSE brok
     const adjustedWork = dispatcher.items.get(adjustedRow.workId)!;
     assert.equal(adjustedRow.reservedRequests, 2);
     assert.equal(adjustedWork.expiresAt! - adjustedWork.enqueuedAt, 240_000);
-    store.saveTurnLimits({ ...store.turnLimits(), toolCalls: 2 });
-    const counted = await run('Synthetic replay reaches tool cap',
-      [request('tool-cap-a'), request('tool-cap-b'), request('tool-cap-c')], [], main, 'cancelled');
-    assert.equal(counted.results.length, 2);
-    assert.deepEqual(JSON.parse(counted.results[0]), JSON.parse(counted.results[1]));
-    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM delegation_request_keys WHERE parent_run_id=?').get(counted.input.id)?.total, 2);
+    // A tool call limit saved by 1.0.25 no longer stops the owner's turn (owner decision 2026-12-01).
+    db.prepare('INSERT INTO web_turn_limits VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings').run(JSON.stringify({ ...store.historyLimits(), toolCalls: 2, timeoutSeconds: 5, format: 2 }));
+    const counted = await run('Synthetic turn runs past the old tool cap',
+      [request('tool-cap-a'), request('tool-cap-b'), request('tool-cap-c')], [], main);
+    assert.equal(counted.results.length, 3);
+    assert.deepEqual(JSON.parse(counted.results[1]), JSON.parse(counted.results[2]));
+    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM delegation_request_keys WHERE parent_run_id=?').get(counted.input.id)?.total, 3);
     assert.equal(metadataLeak, false);
   } finally {
     try { await dispatcher.close(); await chat?.close(); }

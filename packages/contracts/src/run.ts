@@ -44,7 +44,7 @@ export type RunRecord = {
   modelRequestRange?: { after: number; through: number };
   modelCalls?: ModelCall[];
   delegationSummary?: string;
-  /** Builder drafts this turn wrote before it stopped at a limit; they stay available to continue. */
+  /** Builder drafts this turn wrote before the owner stopped it or it failed; they stay available to continue. */
   partialBuilds?: { build: string; kind: string; name: string; state: string; files: number }[];
   external?: {
     provider: 'codex_cli' | 'claude_code' | 'cursor_agent' | 'gemini_cli'; text: string; digest: string; includesSources: boolean;

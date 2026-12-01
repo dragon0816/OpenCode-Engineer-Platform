@@ -89,8 +89,8 @@ const settingsPages = [
   ['channels', '智能體與通道', ['#channel-accounts', '[data-channel-action=add]', '#channel-accounts button', '#delegation-budget-presets', '#delegation-budget-advanced']],
   ['appearance', '外觀', ['#theme', '#density', '#save-appearance', '#appearance-status']],
   ['model', '模型提供者', ['#default-alias', '#save-model', '#recheck-model', '#model-settings-status', '#model-credentials', '#model-health li',
-    '#provider-list', '#recheck-providers', '#external-helper-settings fieldset input', '#external-helper-settings-status']],
-  ['limits', '回合限制', ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status']],
+    '#provider-list', '#recheck-providers', '#external-helper-settings fieldset button', '#external-helper-settings-status']],
+  ['limits', '對話歷史', ['#limit-recentMessages', '#limit-historyBytes', '#limit-fields small', '#save-limits', '#limits-status']],
   ['projects', '專案與資料夾', ['#folder-project option', '#project-working-root', '#project-folder-list', '#project-folder', '#project-folder-form button[type=submit]', '#project-folder-status']],
   ['integrations', '整合', ['#knowledge-toolbox', '#atlas-url', '#knowledge-settings button[type=submit]', '#open-atlas', '#knowledge-settings-status', '#knowledge-configured', '#telegram-main-status', '#telegram-bi-status', '#telegram-configured', '.settings-advanced li']],
   ['host-grants', '本機工作台', ['#host-grant-list', '#settings-python-envs']],
@@ -115,11 +115,11 @@ const settingsRows: Record<string, Record<string, string[]>> = {
     'model-status': ['#model-credentials', '#model-health li'],
     'model-gateway': ['#model-gateway-title', '#open-gateway-settings'],
     'model-providers': ['#provider-gateway', '#provider-codex_cli', '#provider-claude_code', '#provider-cursor_agent', '#provider-gemini_cli',
-      '#recheck-providers', '#providers-checked', '#provider-codex_cli-recheck', '#provider-claude_code-limits',
+      '#recheck-providers', '#providers-checked', '#provider-codex_cli-recheck', '#provider-claude_code-login',
       '#provider-cursor_agent-login', '#provider-gemini_cli-login'],
     'model-search': ['#gateway-search-default', '#browser-search-engine', '#test-search', '#web-lookup-audit'],
   },
-  limits: { limits: ['#limit-recentMessages', '#limit-historyBytes', '#limit-toolCalls', '#limit-timeoutSeconds', '#limit-fields small', '#save-limits', '#limits-status'] },
+  limits: { limits: ['#limit-recentMessages', '#limit-historyBytes', '#limit-fields small', '#save-limits', '#limits-status'] },
   projects: { projects: ['#folder-project option', '#project-working-root', '#project-folder-list'] },
   integrations: {
     integration: ['#knowledge-toolbox', '#atlas-url', '#knowledge-settings button[type=submit]', '#open-atlas', '#knowledge-settings-status'],
@@ -214,10 +214,6 @@ const synthetic: typeof fetch = async (target, init) => {
     assert.match(user, /量測項目已核對/);
     assert.match(user, /fileIds/);
     return completion(model, [{ role: 'assistant', content: '已核對交辦結果' }], 'stop');
-  }
-  if (user.includes('SYNTHETIC_TOOL_LIMIT')) {
-    assert.equal(model, gatewayAliases[1]);
-    return completion(model, toolCall(0, 'call_limit', 'write', { path: 'synthetic.txt', content: 'sample' }), 'tool_calls');
   }
   if (user.includes('SYNTHETIC_SLOW_WORKBOOK') && messages.at(-1)?.role !== 'tool') {
     assert.ok(tools?.some(tool => tool.function?.name === writeWorkbookTool));
@@ -1079,7 +1075,7 @@ try {
           statuses.push(await post('/api/settings', { name: ${JSON.stringify(syntheticKey)}, introduction: '', instructions: '' }));
           statuses.push(await post('/api/settings/model', { alias: 'unknown-synthetic-alias' }));
           statuses.push(await post(session + '/model', { alias: 'unknown-synthetic-alias' }));
-          statuses.push(await post('/api/settings/limits', { recentMessages: -1, historyBytes: 0, toolCalls: 0, timeoutSeconds: 5 }));
+          statuses.push(await post('/api/settings/limits', { recentMessages: -1, historyBytes: 0 }));
           const responses = await Promise.all(['', '/appearance', '/avatar', '/model', '/limits', '/runtime']
             .map(suffix => fetch('/api/settings' + suffix).then(response => response.text())));
           return { statuses, visible: responses.join(' ') + document.documentElement.outerHTML };
@@ -1108,35 +1104,41 @@ try {
           document.querySelector('#session-alias').dispatchEvent(new Event('change'));
         `);
         await page.ready("document.querySelector('#session-model-status').textContent === '模型已切換' && document.querySelector('#model-settings-status').textContent === '已儲存'");
-        const saveLimits = async (toolCalls: string, timeoutSeconds: string) => {
-          await page.evaluate(`
-            document.querySelector('#limit-toolCalls').value = ${JSON.stringify(toolCalls)};
-            document.querySelector('#limit-timeoutSeconds').value = ${JSON.stringify(timeoutSeconds)};
-            document.querySelector('#limits-settings').requestSubmit();
-          `);
-          await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
-        };
-        // Exercise each limit with the other at its default, so the cancellation reason is deterministic.
-        for (const [prompt, status, toolCalls, timeoutSeconds] of [
-          ['SYNTHETIC_TOOL_LIMIT', '工具呼叫次數上限', '0', '105'],
-          ['SYNTHETIC_SLOW_TURN', '回合時限', '24', '5'],
-        ]) {
-          await saveLimits(toolCalls, timeoutSeconds);
-          await reload();
-          await page.ready(`document.querySelector('#session-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
-            document.querySelector('#default-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
-            document.querySelector('#limit-toolCalls')?.value === ${JSON.stringify(toolCalls)} &&
-            document.querySelector('#limit-timeoutSeconds')?.value === ${JSON.stringify(timeoutSeconds)}`);
-          await page.ready("!document.querySelector('#send').disabled");
-          await page.evaluate(`
-            document.querySelector('#prompt').value = ${JSON.stringify(prompt)};
-            document.querySelector('#composer').requestSubmit();
-          `);
-          await page.ready(`document.querySelector('#error').textContent.includes(${JSON.stringify(status)})`);
-          assert.match(await page.evaluate<string>("document.querySelector('#error').textContent"), /在設定調整.*後重送/);
+        // The settings page only bounds history now. A 5 s turn limit saved by 1.0.25 no longer applies: a slow turn
+        // keeps running until the owner stops it (owner decision 2026-12-01).
+        {
+          using db = new DatabaseSync(join(root, 'web.sqlite'));
+          db.prepare('INSERT INTO web_turn_limits VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings')
+            .run(JSON.stringify({ recentMessages: 40, historyBytes: 262_144, toolCalls: 0, timeoutSeconds: 5, format: 2 }));
         }
+        await page.evaluate(`
+          document.querySelector('#limit-recentMessages').value = '30';
+          document.querySelector('#limits-settings').requestSubmit();
+        `);
+        await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
+        await reload();
+        await page.ready(`document.querySelector('#session-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
+          document.querySelector('#default-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
+          document.querySelector('#limit-recentMessages')?.value === '30' && !document.querySelector('#limit-timeoutSeconds')`);
+        await page.ready("!document.querySelector('#send').disabled");
         slowStarted = false;
-        await saveLimits('24', '105');
+        await page.evaluate(`
+          document.querySelector('#prompt').value = 'SYNTHETIC_SLOW_TURN';
+          document.querySelector('#composer').requestSubmit();
+        `);
+        await until(async () => slowStarted || undefined, 8_000);
+        await new Promise(resolve => setTimeout(resolve, 7_000));
+        assert.equal(await page.evaluate<boolean>("!document.querySelector('#cancel-turn').hidden && document.querySelector('#error').hidden"), true,
+          'the slow turn is still running past the old 5 s limit');
+        await page.evaluate("document.querySelector('#cancel-turn').click()");
+        await page.ready("document.querySelector('#progress').textContent === '已停止這次處理' && !document.querySelector('#send').disabled");
+        assert.equal(await page.evaluate<boolean>("document.querySelector('#error').hidden"), true);
+        slowStarted = false;
+        await page.evaluate(`
+          document.querySelector('#limit-recentMessages').value = '40';
+          document.querySelector('#limits-settings').requestSubmit();
+        `);
+        await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
         await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: ',', code: 'Comma', modifiers: 2, windowsVirtualKeyCode: 188 });
         await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: ',', code: 'Comma', modifiers: 2, windowsVirtualKeyCode: 188 });
         await page.ready("document.activeElement.id === 'settings-title'");

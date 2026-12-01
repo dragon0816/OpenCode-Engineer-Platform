@@ -68,7 +68,8 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
   return environment;
 }
 
-export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns = 0) {
+// Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
+export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number) {
   if (operation === 'version') return ['--version'];
   if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun];
   if (provider === 'cursor_agent') {
@@ -81,10 +82,11 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
       'exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-'];
   }
   if (operation === 'login') return ['auth', 'status'];
-  if (!Number.isSafeInteger(turns) || turns < 1) throw new DelegationError('external-budget-unavailable');
+  if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) throw new DelegationError('external-budget-unavailable');
   return ['--print', '--input-format', 'text', '--output-format', 'json', '--no-session-persistence', '--safe-mode',
     '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools, '--allowedTools', claudeTools,
-    '--disallowedTools', 'mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)', '--max-turns', String(turns)];
+    '--disallowedTools', 'mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)',
+    ...(turns === undefined ? [] : ['--max-turns', String(turns)])];
 }
 
 export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action']) {

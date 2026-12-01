@@ -63,7 +63,7 @@
 
 ## 設定
 
-從主功能選擇「設定」，或按 Ctrl + , 開啟中央設定頁。左側依序提供助理、助理與通道、外觀、LLM/Agent Provider、回合限制、專案與資料夾、整合、輸入、外部工具、執行環境及關於。每次只顯示一個分類。Tab 和 Enter 可選擇分類，800 px 以下改用頁首的原生選單。瀏覽器在重新載入後記住上次分類。外觀中的語言選單會即時切換介面，並在此瀏覽器保留選擇。儲存結果顯示於操作旁。可用「返回對話」或主功能離開設定。
+從主功能選擇「設定」，或按 Ctrl + , 開啟中央設定頁。左側依序提供助理、助理與通道、外觀、LLM/Agent Provider、對話歷史、專案與資料夾、整合、輸入、外部工具、執行環境及關於。每次只顯示一個分類。Tab 和 Enter 可選擇分類，800 px 以下改用頁首的原生選單。瀏覽器在重新載入後記住上次分類。外觀中的語言選單會即時切換介面，並在此瀏覽器保留選擇。儲存結果顯示於操作旁。可用「返回對話」或主功能離開設定。
 
 「助理與通道」為每位使用中的主助理或專職助理顯示一列，列出已綁定的 Telegram bot 與收訊狀態，或顯示「尚未設定通道」。每列的「新增 Telegram bot」會預選該助理，並與精靈共用 token 設定流程。未指派的 bot 放在清單末段。每個 bot 的「管理」可改派助理、更換 token、重新檢查或移除 bot。改派需要確認。儲存結果短暫顯示在對應的 bot 或助理列。窄版將 bot 的狀態與操作依序堆疊顯示。
 
@@ -92,7 +92,7 @@
 | 設定／模型 | 設定／LLM/Agent Provider／Gateway 連線 | 編輯 Gateway 網址、金鑰及測試連線（右側面板） | <!-- ui:settings-model-gateway -->
 | 設定／外部幫手 | 設定／LLM/Agent Provider | 供應商選取、全部重新檢查、各幫手的啟用開關、登入、隔離、執行限制及嚴格模式 | <!-- ui:settings-model-providers -->
 | 設定／模型 | 設定／LLM/Agent Provider／搜尋 | Gateway 搜尋工具、本機搜尋引擎、測試搜尋與稽核 | <!-- ui:settings-model-search -->
-| 設定／回合限制 | 設定／回合限制 | 最近訊息則數、歷史容量上限、工具呼叫次數上限、回合時限、欄位範圍、儲存回合限制及狀態 | <!-- ui:settings-limits -->
+| 設定／回合限制 | 設定／對話歷史 | 最近訊息則數、歷史容量上限、欄位範圍、儲存對話歷史設定及狀態（OEP 不限制回合時間與工具次數） | <!-- ui:settings-limits -->
 | 設定／專案與資料夾 | 設定／專案與資料夾 | 專案選單、目前工作資料夾、唯讀資料夾清單 | <!-- ui:settings-projects -->
 | 設定／專案與資料夾 | 設定／專案與資料夾 | 資料夾路徑、加入、移除及狀態 | <!-- ui:settings-project-folders -->
 | 設定／整合說明／知識庫整合 | 設定／整合 | 新會話的知識庫查詢工具、Atlas 網址、儲存知識庫設定及狀態、確認後另開 Atlas | <!-- ui:settings-integration -->
@@ -198,7 +198,7 @@
 | 設定／助理 | [PNG](validation/gui/settings-assistant-light-wide.png) | [PNG](validation/gui/settings-assistant-dark-wide.png) | [PNG](validation/gui/settings-assistant-light-narrow.png) | [PNG](validation/gui/settings-assistant-dark-narrow.png) |
 | 設定／外觀 | [PNG](validation/gui/settings-appearance-light-wide.png) | [PNG](validation/gui/settings-appearance-dark-wide.png) | [PNG](validation/gui/settings-appearance-light-narrow.png) | [PNG](validation/gui/settings-appearance-dark-narrow.png) |
 | 設定／模型 | [PNG](validation/gui/settings-model-light-wide.png) | [PNG](validation/gui/settings-model-dark-wide.png) | [PNG](validation/gui/settings-model-light-narrow.png) | [PNG](validation/gui/settings-model-dark-narrow.png) |
-| 設定／回合限制 | [PNG](validation/gui/settings-limits-light-wide.png) | [PNG](validation/gui/settings-limits-dark-wide.png) | [PNG](validation/gui/settings-limits-light-narrow.png) | [PNG](validation/gui/settings-limits-dark-narrow.png) |
+| 設定／對話歷史 | [PNG](validation/gui/settings-limits-light-wide.png) | [PNG](validation/gui/settings-limits-dark-wide.png) | [PNG](validation/gui/settings-limits-light-narrow.png) | [PNG](validation/gui/settings-limits-dark-narrow.png) |
 | 設定／專案與資料夾 | [PNG](validation/gui/settings-projects-light-wide.png) | [PNG](validation/gui/settings-projects-dark-wide.png) | [PNG](validation/gui/settings-projects-light-narrow.png) | [PNG](validation/gui/settings-projects-dark-narrow.png) |
 | 設定／整合 | [PNG](validation/gui/settings-integrations-light-wide.png) | [PNG](validation/gui/settings-integrations-dark-wide.png) | [PNG](validation/gui/settings-integrations-light-narrow.png) | [PNG](validation/gui/settings-integrations-dark-narrow.png) |
 | 設定／輸入 | [PNG](validation/gui/settings-input-light-wide.png) | [PNG](validation/gui/settings-input-dark-wide.png) | [PNG](validation/gui/settings-input-light-narrow.png) | [PNG](validation/gui/settings-input-dark-narrow.png) |

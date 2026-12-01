@@ -347,20 +347,11 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
 
   await selectLocale(page, 'en');
   await chooseProvider('claude_code');
-  const timeout = '#provider-claude_code-detail input[type=number]:first-of-type';
-  const limits = '#provider-claude_code-detail input[type=number]';
-  const readLimits = () => page.evaluate<number[]>(`Array.from(document.querySelectorAll('${limits}'), field => field.valueAsNumber)`);
-  const initialLimits = await readLimits();
-  assert.equal(initialLimits.length, 2);
-  await page.evaluate(`Array.from(document.querySelectorAll('${limits}')).forEach((field, index) => {
-    field.value = ${JSON.stringify(initialLimits)}[index] + 1;
-  })`);
-  await activate('#provider-claude_code-limits');
-  await page.ready("document.querySelector('#external-helper-settings-status').textContent === 'External helper settings saved.'");
+  // OEP sets no run deadline or turn count for a helper (owner decision 2026-12-01), so the detail shows no limit fields.
+  await page.ready("document.querySelector('#provider-claude_code-detail') && !document.querySelector('#provider-claude_code-limits')");
+  assert.equal(await page.evaluate<number>("document.querySelectorAll('#provider-claude_code-detail input[type=number]').length"), 0);
   const savedClaude = (await json(await api.get(helpers)))[1];
-  assert.deepEqual([savedClaude.timeoutSeconds, savedClaude.maxTurns], initialLimits.map((value) => value + 1));
-  await page.ready(`document.activeElement.id === 'provider-claude_code-limits' && document.querySelector('${timeout}').checkVisibility()`);
-  assert.deepEqual(await readLimits(), initialLimits.map((value) => value + 1));
+  assert.deepEqual([savedClaude.timeoutSeconds, savedClaude.maxTurns], [undefined, undefined]);
   await activate(manage('claude_code'));
   await page.ready(contains('Sign in with a Claude subscription'));
   // Claude has no terms checkbox any more (DECISIONS 2026-11-30, 1.0.23 gates).

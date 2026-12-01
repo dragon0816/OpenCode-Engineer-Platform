@@ -18,7 +18,7 @@ export type HelperCli = {
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'scratch' | 'prompt'>, signal: AbortSignal,
-    release: () => void | Promise<void>, timeoutMs: number): Promise<CliReceipt>;
+    release: () => void | Promise<void>, timeoutMs?: number): Promise<CliReceipt>;
 };
 export interface ExternalLauncher {
   // Find the provider's CLI. A stopped receipt requires every process the CLI started to have ended.
@@ -107,7 +107,8 @@ export class ExternalExecutor {
     if (details.login === 'signedIn') return candidate;
   }
 
-  async execute(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs: number }, signal: AbortSignal, check: () => void,
+  // Limits are optional: chat turns and delegations pass none, so the helper decides when to give up (owner decision 2026-12-01).
+  async execute(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs?: number }, signal: AbortSignal, check: () => void,
     start: (version: CliVersion) => void | Promise<void>, audit: (reason: string, members?: number) => void,
     validate: () => void | Promise<unknown>, discardResult = false) {
     const provider = snapshot.provider;

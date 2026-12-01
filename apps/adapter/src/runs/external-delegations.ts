@@ -50,16 +50,10 @@ export class ExternalDelegations {
       execute: async (item, start, shutdown): Promise<{ state: WorkOutcome; reason?: string }> => {
         const id = item.sourceKey;
         const row = ledger.get(id)!;
-        const limits = store.turnLimits();
-        const duration = row.reservedMs;
-        const deadline = performance.now() + duration;
+        // No run deadline: the helper decides when to give up, and the owner can cancel the delegation.
         const stopped = new AbortController();
         const signal = AbortSignal.any([stopped.signal, shutdown]);
-        const timer = setTimeout(() => stopped.abort('execution-deadline'), duration);
-        const check = () => {
-          if (performance.now() >= deadline) stopped.abort('execution-deadline');
-          signal.throwIfAborted();
-        };
+        const check = () => signal.throwIfAborted();
         let watch: NodeJS.Timeout | undefined;
         try {
           ledger.claim(item);
@@ -76,7 +70,7 @@ export class ExternalDelegations {
           };
           check();
           validate();
-          if (Math.min(limits.toolCalls, row.reservedTools, row.reservedRequests) < 1 || !item.runId) {
+          if (Math.min(row.reservedTools, row.reservedRequests) < 1 || !item.runId) {
             throw new DelegationError('external-budget-unavailable');
           }
           const checkPolicy = () => {
@@ -90,8 +84,7 @@ export class ExternalDelegations {
             options.synthetic?.(snapshot);
             return { state: 'succeeded' };
           }
-          const { maxTurns } = store.external.settings(snapshot.provider);
-          const result = await options.executor.execute(snapshot, item.runId, { maxTurns, timeoutMs: duration },
+          const result = await options.executor.execute(snapshot, item.runId, {},
             signal, check, (version) => {
               ledger.atomic(() => {
                 validate();
@@ -115,10 +108,9 @@ export class ExternalDelegations {
           const reason = shutdown.aborted ? 'service-stopping' : stopped.signal.aborted ? String(stopped.signal.reason) :
             error instanceof DelegationError ? error.code : 'external-cli-failed';
           ledger.event(id, 'running', reason);
-          return { state: reason === 'execution-deadline' ? 'timed_out' : signal.aborted ? 'cancelled' : 'failed', reason };
+          return { state: signal.aborted ? 'cancelled' : 'failed', reason };
         } finally {
           this.active.delete(id);
-          clearTimeout(timer);
           clearInterval(watch);
         }
       },
@@ -153,7 +145,7 @@ export class ExternalDelegations {
     if (!helperReady(this.status(provider))) throw new DelegationError('external-cli-login-unavailable');
   }
 
-  async executeTurn(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs: number }, signal: AbortSignal, check: () => void,
+  async executeTurn(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs?: number }, signal: AbortSignal, check: () => void,
     start: () => void | Promise<void>, validate: () => void | Promise<unknown>) {
     this.requiresReady(snapshot.provider);
     if (!this.options.executor) throw new DelegationError('external-model-execution-unavailable');
@@ -182,7 +174,8 @@ export class ExternalDelegations {
         sha256: sha256(content), bytes: content.length, provenance: { operation: 'bi-ai-assist' }, parents: [] }, inputs: [] };
       const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider, settingsRevision: initial.settings.revision,
         digest: sha256(canonical({ manifest, provider, ...initial })), manifest, content };
-      const timeoutMs = Math.min(initial.settings.timeoutSeconds, 90, this.store.turnLimits().timeoutSeconds) * 1000;
+      // One bounded reply inside the owner's BI settings request (not a chat turn).
+      const timeoutMs = 90_000;
       const signal = AbortSignal.any([parent, AbortSignal.timeout(timeoutMs)]);
       const result = await this.options.executor!.execute(snapshot, id, { maxTurns: 1, timeoutMs }, signal, () => signal.throwIfAborted(),
         validate, () => {}, validate, true);
@@ -287,12 +280,12 @@ export class ExternalDelegations {
       if (previous) return previous;
       this.requiresReady(provider);
       this.sources.revalidate(session, snapshot, externalProvider(input.specialistId) ? undefined : input.specialistId);
-      const settings = external.settings(provider);
       const id = randomUUID();
       // The owner's own request starts the delegation; there is no per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
       // Delegations queued for confirmation by an older version can still be confirmed through confirm().
       const result = ledger.admit(id, randomUUID(), parent, { ...input, task: '' }, requestHash, [], {
-        wait: false, executionMs: settings.timeoutSeconds * 1000,
+        // 0 reserves no execution time: an external helper run has no OEP deadline (owner decision 2026-12-01).
+        wait: false, executionMs: 0,
       });
       const work = this.store.workItems.get(ledger.get(id)!.workId)!;
       external.addConfirmation(id, snapshot.id, work.expiresAt!, false, work.enqueuedAt);

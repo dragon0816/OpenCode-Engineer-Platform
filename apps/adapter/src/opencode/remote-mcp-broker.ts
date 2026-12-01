@@ -247,13 +247,6 @@ export async function discoverRemoteMcp(definitions: readonly CustomMcp[], gatew
     status, tools,
     timeout: Math.max(openCodeTimeoutFloor, ...servers.map(({ definition }) => definition.timeouts.execution +
       (definition.transport === 'remote' ? 5_000 : 0))),
-    longExecutionBudget(names: readonly string[]) {
-      return Math.max(0, ...names.map((name) => {
-        const definition = invocations.get(name)?.server.definition;
-        return definition?.transport === 'remote' && definition.timeouts.execution > openCodeTimeoutFloor
-          ? definition.timeouts.execution + 5_000 : 0;
-      }));
-    },
     names(grants: readonly CustomMcp[], project: ProjectID) {
       return servers.flatMap(({ definition, tools: discovered, bridge }) => {
         const grant = grants.find(({ id }) => id === definition.id);
