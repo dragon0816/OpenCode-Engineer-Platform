@@ -5,6 +5,7 @@ import { ExternalExecutor } from '../../adapter/src/runs/external-executor.ts';
 import { directExternalHelpers } from '../../adapter/src/runs/external-direct.ts';
 import { externalHelperInstaller } from '../../adapter/src/runs/external-install.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
+import { adoptUntrustedLocalMcp } from '../../adapter/src/runs/mcp-trust.ts';
 import { canonicalWorkspaceDirectory, checkDirectory } from '../../adapter/src/runs/workspace.ts';
 import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.ts';
 import { desktopChannel, type DesktopChannel } from './desktop-channel.ts';
@@ -88,6 +89,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       const customMcp = (() => {
         try {
           preferUserCredentials ||= store.gatewayConnectionChanged() || Boolean(store.gatewaySetupLocale());
+          adoptUntrustedLocalMcp(store.customMcpServers(), definition => store.saveCustomMcp(definition));
           return store.customMcpServers();
         }
         finally { store.close(); }

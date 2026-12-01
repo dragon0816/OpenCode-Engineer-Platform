@@ -231,9 +231,16 @@ export function gatewaySearch(options: GatewayConnection) {
   };
 }
 
+// Model request limits in the relay: time without upstream data, and total time for one request.
+export const relayIdleMs = 35_000;
+export const relayRequestMs = 600_000;
+
 export async function startGateway(options: GatewayConnection & {
   alias: string; trace: (value: GatewayTrace) => void; web?: boolean; aliases?: readonly string[]; managed?: boolean; scoped?: boolean;
+  /** Tests only: shorter request limits. */
+  relayLimits?: { idleMs: number; requestMs: number };
 }) {
+  const { idleMs, requestMs } = options.relayLimits ?? { idleMs: relayIdleMs, requestMs: relayRequestMs };
   const { target, markers } = gatewayEndpoint(options, 'chat/completions');
   const key = randomBytes(32).toString('hex');
   // Secrets the owner enters in OEP during this run (secure secret entry) join the fixed markers at once.
@@ -260,6 +267,7 @@ export async function startGateway(options: GatewayConnection & {
     let upstreamStatus: number | null = null;
     let error: GatewayTrace['error'];
     let completion: ReturnType<typeof observeCompletion> | undefined;
+    let idleTimer: NodeJS.Timeout | undefined;
     const abort = new AbortController();
     response.once('close', () => abort.abort());
     outages.add(abort);
@@ -285,7 +293,17 @@ export async function startGateway(options: GatewayConnection & {
             status = 409;
             return send(response, status, { error: { message: 'OEP relay status 409' } });
           }
-          const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(35_000), ...(policy ? [policy.signal] : [])]);
+          // A model request may stream for minutes (a large Workflow file in a tool call). It stops after
+          // relayIdleMs without upstream data or after relayRequestMs in total; each received chunk is turn progress.
+          const idle = new AbortController();
+          const silence = () => idle.abort(new DOMException('The model sent no data', 'TimeoutError'));
+          idleTimer = setTimeout(silence, idleMs);
+          const received = () => {
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(silence, idleMs);
+            policy?.progress?.();
+          };
+          const signal = AbortSignal.any([abort.signal, idle.signal, AbortSignal.timeout(requestMs), ...(policy ? [policy.signal] : [])]);
           signal.throwIfAborted();
           if (filtered) {
             const current = filtered.findLastIndex(message => message.role === 'user');
@@ -326,7 +344,7 @@ export async function startGateway(options: GatewayConnection & {
               throw new UpstreamFormatError('Unexpected upstream content type');
             }
             // Validate the model's original argument fields before adding or masking relay metadata.
-            let frames = await bufferedCompletion(upstream, redactSecrets);
+            let frames = await bufferedCompletion(upstream, redactSecrets, received);
             policy?.addTools(countModelTools(frames));
             signal.throwIfAborted();
             if (scope && definitions) {
@@ -344,7 +362,7 @@ export async function startGateway(options: GatewayConnection & {
             response.end(`${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`);
             return;
           } else {
-            const value = upstreamJson(await boundedUpstreamText(upstream)) as { choices?: unknown[]; error?: unknown } | null;
+            const value = upstreamJson(await boundedUpstreamText(upstream, received)) as { choices?: unknown[]; error?: unknown } | null;
             if (!Array.isArray(value?.choices) || !value.choices.length || value.error) throw new Error('Invalid completion');
             policy?.addTools(countModelTools([value]));
             signal.throwIfAborted();
@@ -362,6 +380,7 @@ export async function startGateway(options: GatewayConnection & {
         upstreamStatus === null && localGatewayRestarting(options.url, reason) ? 'local-gateway-restarting' :
         upstreamStatus === null ? 'transport' : 'invalid-completion';
     } finally {
+      clearTimeout(idleTimer);
       outages.delete(abort);
       options.trace({ request: id, status, upstreamStatus, elapsedMs: Date.now() - started, error, ...completion });
     }

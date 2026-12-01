@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -13,6 +13,7 @@ import { localHostId, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
 import { workspaceTask } from './workspace-task.ts';
 import { terminalGitSnapshot } from './terminal-git.ts';
+import { blockedExternalName, blockedExternalText } from './external-sources.ts';
 
 type ProjectMode = 'review' | 'direct';
 type Binding = { path: string; path_key: string; identity: string; mode: ProjectMode; classification: Classification;
@@ -212,6 +213,52 @@ export function readProjectInputs(binding: Binding, dataRoot: string, grant: Gra
     projectPath(root, name);
     return [name, openWorkspaceFile(root, name, fileLimit).data] as const;
   });
+}
+
+// The project folder an external helper works on by default: at most this many files, depth-first in name order.
+export const helperFolderFiles = 400;
+
+/**
+ * Reads the project folder for an external helper run. Build and tool folders (node_modules, .git, caches), OEP's
+ * output folder, secret-bearing names and contents, links, and files over the per-file limit are left out and
+ * counted; reading stops at the file count or byte budget.
+ */
+export function walkProjectFolder(root: string, budget: number, check: () => void) {
+  const files: [string, Buffer][] = [];
+  let total = 0;
+  let skipped = 0;
+  let visited = 0;
+  const visit = (prefix: string, depth: number) => {
+    let entries;
+    try {
+      const here = prefix ? scopedPath(root, prefix, 'project-preview') : root;
+      entries = readdirSync(here, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    } catch { skipped++; return; }
+    for (const entry of entries) {
+      check();
+      if (++visited > 20_000) { skipped++; return; }
+      const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (noise.has(entry.name.toLowerCase()) || /^output$/i.test(name) || blockedExternalName.test(name)) continue;
+      if (entry.isDirectory() && !entry.isSymbolicLink()) {
+        if (depth < 16) visit(name, depth + 1);
+        else skipped++;
+        continue;
+      }
+      if (!entry.isFile() || files.length >= helperFolderFiles) { skipped++; continue; }
+      let data: Buffer;
+      try { data = openWorkspaceFile(root, name, fileLimit, undefined, true).data; }
+      catch { skipped++; continue; }
+      if (total + data.length > budget || blockedExternalText.test(data.toString('utf8'))) { skipped++; continue; }
+      total += data.length;
+      files.push([name, data]);
+    }
+  };
+  visit('', 0);
+  return { files, skipped };
+}
+
+export function readProjectFolder(binding: Binding, dataRoot: string, grant: Grant, budget: number, check: () => void) {
+  return walkProjectFolder(checkedProject(binding, dataRoot, grant, check), budget, check);
 }
 
 export function readProjectGit(binding: Binding, dataRoot: string, grant: Grant, workingTree: boolean, check: () => void) {
@@ -578,6 +625,16 @@ export class ProjectFolders {
     signal.throwIfAborted();
     this.requireBinding(agent, binding);
     return new Map(files.map(([name, data]) => [name, Buffer.from(data)]));
+  }
+
+  /** The whole project folder for an external helper run (see walkProjectFolder). */
+  async folderInput(agent: string, budget: number, signal: AbortSignal) {
+    const binding = this.get(agent);
+    if (!binding) throw invalid();
+    const { files, skipped } = await workspaceTask('projectFolder', [binding, this.root, this.requireGrant(binding), budget], signal);
+    signal.throwIfAborted();
+    this.requireBinding(agent, binding);
+    return { files: new Map(files.map(([name, data]) => [name, Buffer.from(data)])), skipped };
   }
 
   async terminalGit(agent: string, revision: number, workingTree: boolean, signal: AbortSignal) {

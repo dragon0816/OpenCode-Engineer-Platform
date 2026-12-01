@@ -26,7 +26,9 @@ const schema = (properties: Record<string, unknown>, required: string[] = []) =>
 });
 const readOnly = { readOnlyHint: true, destructiveHint: false };
 
-export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
+export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBroker) {
+  // Custom MCP tools can change while OEP runs (the owner adds or edits a server); OEP's own tools stay fixed.
+  let remote = initial;
   const capabilityTools = [...builderTools, pythonToolDefinition, ...officeTools, terminalToolDefinition];
   tickets.register(readFileTool, fileReadArgs);
   tickets.register(writeFileTool, fileWriteArgs);
@@ -43,9 +45,10 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
   // Keep the broker's tool timeout unchanged: raising it to 620 s broke external-helper delegation turns
   // (web-browser e2e). In-chat sandbox calls are capped below it instead (sandboxChatSeconds).
-  return startLoopbackMcp({ name: brokerMcpName, timeout: remote.timeout, maxInput: 448 * 1024,
-    invalidArguments: 'Tool authorization unavailable', failed: 'Tool authorization unavailable',
-    tools: [{ name: localName(statusTool), description: 'Return the current agent and workspace display names.',
+  const customTools = () => remote.tools.map(({ name, description, inputSchema }) => ({
+    name: localName(name), description, inputSchema: withMcpTicket(inputSchema),
+  }));
+  const ownTools = [{ name: localName(statusTool), description: 'Return the current agent and workspace display names.',
       inputSchema: schema({}), annotations: readOnly,
     }, {
       name: localName(readFileTool),
@@ -93,9 +96,10 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
     }, ...capabilityTools.map(({ name, description, properties, required, readOnly }) => ({
       name: localName(name), description, inputSchema: schema(properties, [...required]),
       annotations: { readOnlyHint: readOnly, destructiveHint: false },
-    })), ...remote.tools.map(({ name, description, inputSchema }) => ({
-      name: localName(name), description, inputSchema: withMcpTicket(inputSchema),
-    }))],
+    }))];
+  const server = await startLoopbackMcp({ name: brokerMcpName, timeout: initial.timeout, maxInput: 448 * 1024,
+    invalidArguments: 'Tool authorization unavailable', failed: 'Tool authorization unavailable',
+    tools: () => [...ownTools, ...customTools()],
     async invoke(name, args, signal) {
       if (typeof name !== 'string' || signal.aborted) return;
       const tool = `${brokerMcpName}_${name}`;
@@ -110,4 +114,12 @@ export function startBrokerMcp(tickets: ToolTickets, remote: RemoteMcpBroker) {
         ...((objectRecord(result)?.state === 'error' || objectRecord(result)?.isError === true) && { isError: true }) };
     },
   });
+  return {
+    ...server,
+    /** Serves a newly discovered set of custom MCP tools from the next tools/list on. */
+    replace(next: RemoteMcpBroker) {
+      tickets.replaceCustom(remote.tools.map(({ name }) => name), next.tools);
+      remote = next;
+    },
+  };
 }

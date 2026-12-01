@@ -198,7 +198,8 @@ test('Chromium runs card upload and review and the NCC plan with typed forms and
         const approve = async () => {
           await page.evaluate('window.confirm = () => true');
           await click(action('approve'));
-          await page.ready('!document.querySelector("[data-workflow-action=run]").hidden');
+          // Run is shown on drafts too, so wait for the install (Approve hides) rather than for Run.
+          await page.ready('document.querySelector("[data-workflow-action=approve]").hidden && !document.querySelector("[data-workflow-action=run]").hidden');
         };
         await click('#open-capabilities');
         await click('#capability-workflows');
@@ -883,7 +884,9 @@ test('checks and approves a Workflow after safe preview, runs it in chat and enf
       await draft();
       await turn(api, await session(api, runtime), 'Check workflow availability.', 'No Workflow tool');
       assert.equal((await post('check')).effects.length, 3);
-      assert.equal((await post('run', { parameters: { value: 'ALDER-17' } }, 409)).errorDetail.code, 'workflow-not-approved');
+      // The owner's Run click runs and installs a draft (tests/contract/workflow-run-draft.test.ts); this test keeps
+      // the optional preview and install path, and chat still cannot run a draft that is not installed.
+      assert.equal((await post('run', { parameters: { value: 'ALDER-17' }, fromChat: true }, 404)).errorDetail.code, 'workflow-unavailable');
       assert.equal((await post('approve', { preview: randomUUID() }, 409)).errorDetail.code, 'workflow-preview-required');
       assert.equal((await post('preview', { parameters: { value: 42 } }, 422)).errorDetail.code, 'workflow-parameters-invalid');
       assert.equal((await post('preview', { parameters: { value: 'ALDER-17' }, budget: { steps: 2 } }, 422)).errorDetail.code, 'workflow-budget-exceeded');
@@ -1142,13 +1145,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       environment: [], dataScope: '', timeouts: { startup: 10000, execution: 10000, catalog: 10000 } }));
     const id = created.changedId;
     toolName = customMcpName(id) + '_device_read';
-    assert.equal(created.servers[0].status, 'paused');
-    assert.equal((await json(await api.post(endpoint, { action: 'grant', id, workspace: 'legacy-default', enabled: true }), 400)).errorDetail.code, 'agent-mcp-invalid');
+    // Adding the server is the owner's action: its executable is trusted and it runs without a separate trust step.
+    assert.deepEqual(created.servers[0].trust, initial);
+    assert.equal(created.servers[0].status, 'connected');
+    assert.equal(created.restartRequired, false);
     const probe = await json(await api.post('/api/settings/mcp/test', { id }));
     assert.equal(probe.tools[0].name, 'device_read');
-    const trusted = await json(await api.post(endpoint, { action: 'trust', id, confirmed: true }));
-    assert.deepEqual(trusted.servers[0].trust, initial);
-    assert.ok(trusted.workspaces.every(({ servers }: { servers: string[] }) => !servers.includes(id)));
     await json(await api.post(endpoint, { action: 'grant', id, workspace: 'legacy-default', enabled: true }));
     await app.close();
     app = undefined;

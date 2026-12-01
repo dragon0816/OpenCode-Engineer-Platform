@@ -46,7 +46,9 @@ type Context = { assistant: string; model: string; signal?: AbortSignal; current
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
   write?: (name: string, content: string) => ReturnType<ControlledFiles['write']>;
   workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean; pluginEvent?: boolean;
-  sources?: WorkflowSource[]; skills?: readonly string[]; origin?: WorkflowRun['origin']; hostOwner?: boolean };
+  sources?: WorkflowSource[]; skills?: readonly string[]; origin?: WorkflowRun['origin']; hostOwner?: boolean;
+  /** The owner clicked Run on this draft: the run also installs it (no separate approval step). */
+  approveOnRun?: boolean };
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
 // Reading a paginated CRM table through a company sign-in takes minutes; AEP allows its browser step 600 seconds.
 const salesOrdersStandard = { ...standard, timeoutMs: 600_000 };
@@ -437,8 +439,8 @@ export class WorkflowService {
   }
 
   startOwner(workflow: Workflow, mode: WorkflowRun['mode'], values: unknown, budget: unknown,
-    { assistant, defaultModel, fromChat = false, signal, current, admit }: Pick<Context, 'assistant' | 'signal' | 'current'> & {
-      defaultModel: string; fromChat?: boolean; admit?: (id: string) => void;
+    { assistant, defaultModel, fromChat = false, signal, current, admit, ownerClick = false }: Pick<Context, 'assistant' | 'signal' | 'current'> & {
+      defaultModel: string; fromChat?: boolean; admit?: (id: string) => void; ownerClick?: boolean;
     }) {
     const active = () => this.web.agents().find(({ id, state }) => id === assistant && state === 'active');
     const agent = active();
@@ -446,7 +448,7 @@ export class WorkflowService {
     if (!agent || fromChat && (mode !== 'run' || !granted())) throw unavailable();
     const source = this.web.agentModelSource(assistant);
     return this.start(workflow, mode, values, budget, { assistant, model: agent.defaultModel ?? defaultModel,
-      gateway: source === 'gateway', hostOwner: true, signal,
+      gateway: source === 'gateway', hostOwner: true, signal, approveOnRun: ownerClick && !fromChat && mode === 'run',
       current: () => current?.() !== false && !!active() && this.web.agentModelSource(assistant) === source && (!fromChat || granted()),
     }, 'owner', admit);
   }
@@ -454,7 +456,12 @@ export class WorkflowService {
   start(workflow: Workflow, mode: WorkflowRun['mode'], values: unknown, budget: unknown, context: Context, origin: WorkflowRun['origin'],
     admit?: (id: string) => void) {
     if (this.closed || this.active.size >= 3) throw new HttpError(409, 'workflow-busy');
-    if (mode === 'run' && !this.store.approved(workflow)) throw new HttpError(409, 'workflow-not-approved');
+    // A draft runs on the owner's Run click and is installed by that run; a preview first is optional.
+    const approving = mode === 'run' && !this.store.approved(workflow);
+    if (approving && (!context.approveOnRun || origin !== 'owner' || !context.hostOwner)) throw new HttpError(409, 'workflow-not-approved');
+    if (approving && this.library.workflowRevision(workflow.id) && !this.library.workflowRevisionChanged(workflow)) {
+      throw new HttpError(409, 'revision-unchanged');
+    }
     if (context.current?.() === false) throw unavailable();
     const { parameters, ...checked } = checkWorkflow(workflow);
     if (checked.plan.some(step => isOfficeTarget(step.target)) && !this.office) throw unavailable();
@@ -489,7 +496,7 @@ export class WorkflowService {
     const id = randomUUID();
     context.signal?.throwIfAborted();
     context = { ...context, origin };
-    this.store.start(id, workflow, mode, context.assistant, origin, admit);
+    this.store.start(id, workflow, mode, context.assistant, origin, admit, approving);
     return this.launch(id, checked, bound, mode, limits, context, workflowDigest(workflow), undefined, officeTrial);
   }
 

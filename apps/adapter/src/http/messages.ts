@@ -115,7 +115,7 @@ const messages = {
   'workflow-budget-invalid': "工作流程額度無效。",
   'workflow-budget-exceeded': "工作流程已達額度上限。",
   'workflow-busy': "工作流程正在執行。請等目前的執行結束後再試。",
-  'workflow-not-approved': "請先核准此工作流程，再正式執行。",
+  'workflow-not-approved': "請先在能力頁按「執行」跑一次此工作流程草稿，再從對話或排程使用。",
   'workflow-preview-required': "核准前，請先成功試跑此版本。",
   'workflow-input-unavailable': "工作流程的步驟無法讀取或使用輸入。",
   'company-workflow-input': "請確認公司工作流程的輸入、來源資料和規則。",

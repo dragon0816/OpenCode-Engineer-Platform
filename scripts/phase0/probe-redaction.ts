@@ -38,7 +38,8 @@ export function upstreamJson(text: string): unknown {
   }
 }
 
-export async function boundedUpstreamText(response: Response) {
+/** Reads the whole upstream body within the byte limit. `received` runs for each chunk (relay progress). */
+export async function boundedUpstreamText(response: Response, received?: () => void) {
   if (!response.body) throw new UpstreamFormatError('empty upstream body');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -58,6 +59,7 @@ export async function boundedUpstreamText(response: Response) {
       const next = await reader.read();
       if (next.done) return value + decode();
       cancel = true;
+      received?.();
       bytes += next.value.byteLength;
       if (bytes > upstreamByteLimit) throw new UpstreamFormatError('upstream body limit');
       value += decode(next.value, true);
@@ -71,8 +73,11 @@ export async function boundedUpstreamText(response: Response) {
 type JsonObject = Record<string, unknown>;
 type Piece = { object: JsonObject; field: string; text: string };
 
-export async function bufferedCompletion(response: Response, redact: Redact) {
-  const source = await boundedUpstreamText(response);
+// The byte limit bounds a stream; a long tool-call argument (a Workflow file) arrives in many small frames.
+export const upstreamFrameLimit = 65_536;
+
+export async function bufferedCompletion(response: Response, redact: Redact, received?: () => void) {
+  const source = await boundedUpstreamText(response, received);
   const frames: JsonObject[] = [];
   const groups = new Map<string, Piece[]>();
   let done = false;
@@ -96,7 +101,7 @@ export async function bufferedCompletion(response: Response, redact: Redact) {
     }
   };
   for await (const data of sse(new Response(source).body!)) {
-    if (done || frames.length >= 4096) throw new UpstreamFormatError('unexpected upstream frame');
+    if (done || frames.length >= upstreamFrameLimit) throw new UpstreamFormatError('unexpected upstream frame');
     if (data === '[DONE]') { done = true; continue; }
     const frame = upstreamJson(data) as JsonObject;
     if (!frame || typeof frame !== 'object' || frame.error || !Array.isArray(frame.choices)) throw new UpstreamFormatError('invalid completion frame');

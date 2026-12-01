@@ -61,7 +61,7 @@ export const builderTools = [{
   properties: { build: buildId, kind: { type: 'string', enum: ['workflow', 'skill', 'plugin'] }, name: string(50, 'lowercase-kebab-case name for a new build'),
     revise: string(64, 'Name of an installed Skill to revise (with kind "skill")'), path: string(200, 'Relative file path in the build'),
     content: string(contentLimit, 'Full UTF-8 file content'), delete: { type: 'boolean' } },
-  description: 'Create or replace one file in a build draft. Omit build to start a new draft (give kind and name, or kind "skill" with revise). A Workflow build uses workflow.json with metadata.identity set to the returned workflowId. Any change resets checks and trials. Drafts never change installed capabilities.',
+  description: 'Create or replace one file in a build draft. Omit build to start a new draft (give kind and name, or kind "skill" with revise). To continue a draft from an earlier turn, pass its build ID (oep_build_status lists your drafts) instead of starting a new one. A Workflow build uses workflow.json with metadata.identity set to the returned workflowId. Any change resets checks and trials. Drafts never change installed capabilities.',
   validate: (args: Args) => only(args, ['build', 'kind', 'name', 'revise', 'path', 'content', 'delete']) &&
     optional(args.build, value => typeof value === 'string' && uuid.test(value)) &&
     optional(args.kind, value => value === 'workflow' || value === 'skill' || value === 'plugin') &&

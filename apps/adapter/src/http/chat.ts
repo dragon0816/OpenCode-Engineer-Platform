@@ -43,7 +43,7 @@ import { ProbeDeadlineError, transportCause, until } from '../../../../scripts/p
 import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { HttpError } from './errors.ts';
 import { describeTurnError, webMessage } from './messages.ts';
-import { turnMarker } from '../opencode/turn-limits.ts';
+import { progressGraceMs, turnMarker } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import { Dispatcher } from '../runs/dispatcher.ts';
 import type { ResolvedOutcome, WorkItem, WorkLease, WorkOutcome, WorkRequest } from '../runs/work-items.ts';
@@ -152,7 +152,7 @@ export function publicRun(run: RunRecord) {
   const issue = run.external?.issue;
   const errorDetail = issue ? externalError(new DelegationError(issue.code, issue.item)).detail : recorded ? describeTurnError(recorded) : undefined;
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
-    externalFiles: run.external?.files,
+    externalFiles: run.external?.files, ...(run.state === 'cancelled' && run.partialBuilds?.length && { partialBuilds: run.partialBuilds }),
     artifact: run.state === 'verified' && run.artifact
       ? { name: workbookName, mime: workbookMime, bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
 }
@@ -648,8 +648,7 @@ export class ChatService {
     }
     if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
     const { owner } = this.executionOwner(session, channel, Boolean(lease?.delegation));
-    const prior = this.store.turns(session.id).at(-1);
-    if (prior && (active.has(prior.state) || prior.state === 'indeterminate')) throw new HttpError(409, 'turn-pending');
+    this.requireTurnSlot(session, lease);
     if (input.workbook && !this.ledger.workbookEnabled(owner.agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     const source = this.ledger.agentModelSource(owner.agentID);
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
@@ -669,9 +668,8 @@ export class ChatService {
         }
         if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
         this.executionOwner(session, channel, Boolean(lease?.delegation));
-        const latest = this.store.turns(session.id).at(-1);
-        if (latest && (active.has(latest.state) || latest.state === 'indeterminate')) throw new HttpError(409, 'turn-pending');
-        const run = this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
+        this.requireTurnSlot(session, lease);
+        const run =this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
           text: input.text, includesSources: Boolean(reply || input.attachments.length || input.projectFiles?.length) });
         if (lease) await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);
         return publicRun(lease ? this.store.get(run.id) : run);
@@ -693,6 +691,19 @@ export class ChatService {
       return { ...publicRun(this.store.get(run.id)), ...(modelFallback && { modelFallback }) };
     }
     return { ...publicRun(run), ...(modelFallback && { modelFallback }) };
+  }
+
+  /**
+   * A new message may wait behind the session's running turn: the dispatcher runs one session's turns in order
+   * (serialKey), so the owner never has to resend while the previous turn finishes its bookkeeping. Only one message
+   * waits at a time. A turn whose outcome is still being reconciled, and leased runs (delegations, scheduled tasks)
+   * that execute inside this call, still need the previous turn to have ended.
+   */
+  private requireTurnSlot(session: WebSession, lease?: TurnLease) {
+    const prior = this.store.turns(session.id).at(-1);
+    if (!prior || !active.has(prior.state) && prior.state !== 'indeterminate') return;
+    if (!lease && prior.state !== 'accepted' && active.has(prior.state)) return;
+    throw new HttpError(409, 'turn-pending');
   }
 
   private pendingFiles(session: WebSession, ids: string[], allowReferences: boolean, requireReferenceTools = true) {
@@ -846,7 +857,7 @@ export class ChatService {
       if (project && proposed?.length) {
         await this.ledger.assistantProjects!.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local',
           proposed, project.revision, signal, {
-            sessionId: session.id, projectFiles: input.projectFiles!, task: this.runtime.redact(input.text),
+            sessionId: session.id, projectFiles: input.projectFiles ?? [], task: this.runtime.redact(input.text),
           });
       }
       check();
@@ -939,13 +950,30 @@ export class ChatService {
       boundary.abort();
     };
     let timedOut = false;
+    const startedAt = Date.now();
+    let timeoutMs = limits.timeoutSeconds * 1000;
+    // Model output and running tool calls are progress. At the limit a turn that is still progressing keeps going
+    // until it has been quiet for the grace period, and never past twice its limit.
+    let lastProgress = startedAt;
+    let toolsRunning = 0;
+    const progress = () => { lastProgress = Date.now(); };
+    let timeout: NodeJS.Timeout;
     const expire = () => {
+      const now = Date.now();
+      const grace = progressGraceMs(timeoutMs);
+      const ceiling = startedAt + 2 * timeoutMs;
+      if (now < ceiling && (toolsRunning > 0 || now - lastProgress < grace)) {
+        timeout = setTimeout(expire, Math.max(1, Math.min(ceiling - now, toolsRunning > 0 ? grace : grace - (now - lastProgress))));
+        return;
+      }
       timedOut = true;
       stopAtLimit('已停止：達到回合時限。');
     };
-    const startedAt = Date.now();
-    let timeoutMs = limits.timeoutSeconds * 1000;
-    let timeout = setTimeout(expire, timeoutMs);
+    const schedule = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
+    };
+    timeout = setTimeout(expire, timeoutMs);
     let extendForSandbox = () => {};
     let extendForSecret = () => {};
     const signal = AbortSignal.any([this.stop.signal, cancelled, boundary.signal]);
@@ -986,8 +1014,7 @@ export class ChatService {
         admitted.permissions.filter(({ effect }) => effect === 'allow').map(({ action }) => action)) ?? 0;
       if (remoteBudget) {
         timeoutMs += remoteBudget;
-        clearTimeout(timeout);
-        timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
+        schedule();
       }
       // A sandbox run or builder trial may use up to 75 s of sandbox time per call. The turn limit grows by that
       // budget once, when the first such call starts, so turns that never use the sandbox keep the owner's limit.
@@ -996,8 +1023,7 @@ export class ChatService {
         if (sandboxExtended || !this.building) return;
         sandboxExtended = true;
         timeoutMs += Math.min(this.building.sandbox.limits().timeoutSeconds, sandboxTurnSeconds) * 1000 + 15_000;
-        clearTimeout(timeout);
-        timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
+        schedule();
       };
       // Each wait for the owner's secret entry adds its bounded wait to the turn limit, at most four times per turn.
       let secretWaits = 0;
@@ -1005,8 +1031,7 @@ export class ChatService {
         if (secretWaits >= 4) return;
         secretWaits++;
         timeoutMs += secretWaitSeconds * 1000 + 15_000;
-        clearTimeout(timeout);
-        timeout = setTimeout(expire, Math.max(0, timeoutMs - (Date.now() - startedAt)));
+        schedule();
       };
       if (admitted.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
       if (startup) startup.phase('skills');
@@ -1483,7 +1508,13 @@ export class ChatService {
         const { data, identity } = files.read(args.name as string);
         return readFileResult(args.name as string, data, identity.sha256, true);
       };
-      const attempt = this.runtime.toolTickets?.begin({ sessionID, runID: run.id, scope }, signal, liveScope, invoke, delegation?.beforeTool);
+      const tracked: typeof invoke = async (name, args, toolSignal) => {
+        toolsRunning++;
+        progress();
+        try { return await invoke(name, args, toolSignal); }
+        finally { toolsRunning--; progress(); }
+      };
+      const attempt = this.runtime.toolTickets?.begin({ sessionID, runID: run.id, scope }, signal, liveScope, tracked, delegation?.beforeTool);
       closeTickets = attempt?.close;
       const nonce = attempt?.nonce ?? randomBytes(32).toString('hex');
       const marker = turnMarker(run.id);
@@ -1500,6 +1531,7 @@ export class ChatService {
         scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue,
           brokered: this.runtime.toolTickets?.brokered },
         addTools,
+        progress,
       });
       const text = input.text + marker + additional + nonceMarker(nonce);
       start();
@@ -1510,7 +1542,8 @@ export class ChatService {
         ...(task?.eventSkill && { skills: [{ id: task.eventSkill }] }) });
       signal.throwIfAborted();
       if (admission === 'indeterminate') throw new Error('Uncertain admission');
-      const outcome = await waitForOutcome(client, sessionID, update, timeoutMs + 1000, signal, run.submissionID);
+      // The turn timer above stops a turn; this deadline only bounds the wait if that timer cannot.
+      const outcome = await waitForOutcome(client, sessionID, update, 2 * timeoutMs + 1000, signal, run.submissionID);
       closeTickets?.();
       const count = await settledSubmissionCount(client, sessionID, run.submissionID!, signal);
       if (count.inbox !== 0 || count.messages !== 1) throw new Error('Unexpected durable submission count');
@@ -1591,6 +1624,15 @@ export class ChatService {
           error = exceeded ? `${exceeded}正在核對上游狀態。` : '暫時無法確認這次處理是否已停止，正在核對。';
         }
       }
+    }
+    // Builder drafts written before the limit stay on disk. The run lists them so the owner can continue them.
+    if (exceeded && state === 'cancelled' && this.building) {
+      try {
+        const owner = this.store.sessionOwner(session);
+        const partialBuilds = owner && this.building.builder.partialBuilds(
+          { agent: owner.agentID, project: session.project, session: session.id }, startedAt);
+        if (partialBuilds?.length) result = { partialBuilds };
+      } catch { /* The stop reason is still recorded without the draft list. */ }
     }
     const modelCalls = this.runtime.gatewaySince(cursor);
     if (startup) {

@@ -170,7 +170,8 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
             throw new Error('Owner preview did not finish: ' + panel.slice(0, 1500), { cause: error });
           });
         await page.evaluate("window.confirm = () => true; document.querySelector('[data-workflow-action=approve]').click()");
-        await page.ready("!document.querySelector('[data-workflow-action=run]').hidden", 30_000);
+        // Run is shown on drafts too, so wait for the install (Approve hides) rather than for Run.
+        await page.ready("document.querySelector('[data-workflow-action=approve]').hidden && !document.querySelector('[data-workflow-action=run]').hidden", 30_000);
       } finally { await page.close(); }
 
       const approved = await json(await api.post('/api/capabilities/workflows/inspect', { id: draft.id }));

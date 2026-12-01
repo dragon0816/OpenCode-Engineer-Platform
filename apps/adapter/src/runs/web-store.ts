@@ -11,7 +11,7 @@ import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src
 import type { Agent } from '../opencode/sessions.ts';
 import { maxSelectedModels } from '../opencode/gateway.ts';
 import type { GatewayModelCatalog } from '../opencode/gateway.ts';
-import { parseTurnLimits, turnLimitDefaults } from '../opencode/turn-limits.ts';
+import { savedTurnLimits, turnLimitDefaults, turnLimitsFormat } from '../opencode/turn-limits.ts';
 import type { TurnLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { defaultSearchEngine, searchEngine, searchFallbackOrder,
@@ -1068,13 +1068,13 @@ export class WebStore extends Ledger {
 
   turnLimits() {
     const row = this.db.prepare('SELECT settings FROM web_turn_limits WHERE id = 1').get();
-    return (row && parseTurnLimits(JSON.parse(String(row.settings)))) ?? turnLimitDefaults;
+    return (row && savedTurnLimits(JSON.parse(String(row.settings)))) ?? turnLimitDefaults;
   }
 
   saveTurnLimits(limits: TurnLimits) {
     this.transaction(() => {
       this.db.prepare('INSERT INTO web_turn_limits VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET settings = excluded.settings')
-        .run(JSON.stringify(limits));
+        .run(JSON.stringify({ ...limits, format: turnLimitsFormat }));
       this.auditSettings('turn-limits');
     });
   }

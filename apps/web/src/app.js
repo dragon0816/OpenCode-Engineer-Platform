@@ -154,6 +154,17 @@ function showError(error) {
   notice.hidden = !error;
 }
 
+// A turn stopped at a limit keeps the builder drafts it wrote. The owner continues them with one click; the
+// message names each draft ID so the assistant revises it instead of starting over.
+const continueBar = find('turn-continue');
+function showContinue(latest) {
+  const drafts = latest?.state === 'cancelled' ? latest.partialBuilds ?? [] : [];
+  continueBar.hidden = !drafts.length;
+  if (!drafts.length) return;
+  setText(continueBar.querySelector('p'), message('chat.continue-build-notice', { names: drafts.map(({ name }) => name).join(', ') }));
+  continueBar.dataset.drafts = drafts.map(({ name, build }) => `${name} (build ${build})`).join(', ');
+}
+
 function runningID(context) {
   const latest = context?.state?.runs.at(-1);
   return context?.pendingID ?? (activeStates.has(latest?.state) && latest.state !== 'indeterminate' ? latest.id : undefined);
@@ -432,6 +443,9 @@ function render(context) {
     const detail = state.stateErrorDetail ?? latest?.errorDetail;
     showError(detail ? limitErrors[detail.code] ?? serverText(detail) : state.stateError || latest?.error);
   }
+  showContinue(latest);
+  if (state.stateErrorDetail?.code === 'session-unavailable') recheckLater(context);
+  else context.recheckDelay = undefined;
   renderPanel(context);
   updateNotes(context);
   setControls();
@@ -990,6 +1004,18 @@ function updateProgress() {
 }
 setInterval(updateProgress, 1000);
 
+// After OEP restarts, OpenCode can answer a moment later than OEP itself, and no event follows when it does. While a
+// conversation reports OpenCode unavailable (or cannot be read), check again with a growing delay so the notice
+// clears as soon as OpenCode is back.
+function recheckLater(context) {
+  if (context.recheck || context !== current || stopped) return;
+  context.recheckDelay = Math.min((context.recheckDelay ?? 1000) * 2, 15_000);
+  context.recheck = setTimeout(() => {
+    context.recheck = undefined;
+    refresh(context);
+  }, context.recheckDelay);
+}
+
 function refresh(context) {
   if (context !== current || stopped) return;
   if (context.refreshing) { context.dirty = true; return; }
@@ -1012,7 +1038,10 @@ function refresh(context) {
       context.state = state;
       render(context);
     } catch (error) {
-      if (current === context && !stopped) showError(error);
+      if (current === context && !stopped) {
+        showError(error);
+        if (!(error instanceof RequestError) || error.status >= 500 || error.detail?.code === 'session-unavailable') recheckLater(context);
+      }
     } finally {
       context.refreshing = false;
       if (context.dirty) { context.dirty = false; refresh(context); }
@@ -3554,7 +3583,7 @@ find('composer').addEventListener('submit', async (event) => {
   setControls();
   try {
     const route = `${context.path}/turns`;
-    const result = await request(route, { data: { id, ...data } });
+    const result = await submitTurn(route, { id, ...data });
     if (result.modelFallback) {
       context.modelFallback = result.modelFallback;
       const session = knownSessions.get(context.id);
@@ -3590,6 +3619,26 @@ find('composer').addEventListener('submit', async (event) => {
     refresh(context);
   }
 });
+// The server queues a message behind a running turn. While the previous turn is still being reconciled it answers
+// turn-pending; the same message (same ID) is resent quietly for up to 30 seconds instead of showing an error.
+async function submitTurn(route, data, attempts = 30) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await request(route, { data }); }
+    catch (error) {
+      if (!(error instanceof RequestError) || error.status !== 409 || error.detail?.code !== 'turn-pending' ||
+          attempt >= attempts || stopped) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+}
+
+find('turn-continue-button').addEventListener('click', () => {
+  if (send.disabled || continueBar.hidden) return;
+  prompt.value = message('chat.continue-build-text', { drafts: continueBar.dataset.drafts });
+  continueBar.hidden = true;
+  find('composer').requestSubmit();
+});
+
 async function stopTurn() {
   const context = current;
   const id = runningID(context);

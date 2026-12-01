@@ -194,7 +194,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         }
         if (action === 'preview' || action === 'run') {
           const job = workflows.startOwner(workflow, action, parameters, budget,
-            { assistant: agent.id, defaultModel: defaultModel(), fromChat: input.fromChat === true });
+            { assistant: agent.id, defaultModel: defaultModel(), fromChat: input.fromChat === true, ownerClick: true });
           return { id: job.id };
         }
         throw missing();

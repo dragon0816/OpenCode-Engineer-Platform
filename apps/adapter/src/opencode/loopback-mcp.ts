@@ -6,7 +6,7 @@ import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
 const supportedVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
 export async function startLoopbackMcp(options: {
-  name: string; tools: unknown[]; timeout: number; invalidArguments: string; failed: string; maxInput?: number;
+  name: string; tools: unknown[] | (() => unknown[]); timeout: number; invalidArguments: string; failed: string; maxInput?: number;
   invoke: (name: unknown, args: unknown, signal: AbortSignal) => unknown | Promise<unknown>;
 }) {
   const key = randomBytes(32).toString('hex');
@@ -48,7 +48,7 @@ export async function startLoopbackMcp(options: {
         }
         case 'ping': reply({}); return;
         case 'tools/list':
-          reply({ tools: options.tools });
+          reply({ tools: typeof options.tools === 'function' ? options.tools() : options.tools });
           return;
         case 'tools/call': {
           const params = input.params as { name?: unknown; arguments?: unknown } | undefined;

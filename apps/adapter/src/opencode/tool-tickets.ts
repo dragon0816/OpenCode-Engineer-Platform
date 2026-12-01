@@ -39,6 +39,15 @@ export class ToolTickets {
     this.validators.set(name, validate);
   }
 
+  /** Swaps the custom MCP tools after the owner changes a server; OEP's own tools are never replaced here. */
+  replaceCustom(previous: readonly string[], next: readonly { name: string; validate: ToolValidator }[]) {
+    for (const name of previous) this.validators.delete(name);
+    for (const { name, validate } of next) {
+      if (this.validators.has(name)) throw new Error('Duplicate broker tool');
+      this.validators.set(name, validate);
+    }
+  }
+
   brokered = (name: string) => this.validators.has(name);
 
   private hash(tool: string, args: unknown) {

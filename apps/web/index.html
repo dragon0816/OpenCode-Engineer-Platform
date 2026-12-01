@@ -690,6 +690,7 @@
         </button>
       </header>
       <div id="error" role="alert" hidden></div>
+      <div id="turn-continue" role="status" hidden><p id="turn-continue-text"></p><button type="button" id="turn-continue-button" data-i18n="chat.continue-build"></button></div>
       <dialog id="chat-proposal-review">
         <h2 id="chat-proposal-title"></h2>
         <p id="chat-proposal-source"></p>
@@ -844,6 +845,10 @@
           </section>
           <div data-workflow-review hidden>
             <h3 data-i18n="review.business-cards"></h3>
+            <div class="plugin-actions" id="business-export">
+              <button type="button" data-business-export="vcf" data-i18n="review.business-export-vcf"></button>
+              <button type="button" data-business-export="csv" data-i18n="review.business-export-csv"></button>
+            </div>
             <ul id="review-business-pending" class="feature-list"></ul>
           </div>
           <h3 data-i18n="ui.cards"></h3>

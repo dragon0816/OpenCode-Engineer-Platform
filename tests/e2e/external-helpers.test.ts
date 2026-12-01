@@ -86,9 +86,10 @@ test('the adapter answers health requests during external project work', { timeo
   const runtime = await startRuntime(launch, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-project',
     aliases: ['synthetic-project'], isolatedJob: true, fetch: async () => Response.json({ data: [] }) }, profile);
   let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
+  const helper = memoryHelper(root);
   try {
     adapter = await startAdapter(root, runtime, () => {}, true, undefined, undefined, {
-      executor: memoryHelper(root).executor,
+      executor: helper.executor,
       intakeFixture: () => ({ installation: 'detected', login: 'signedIn', version: '1.2.3' }),
     });
     const api = await webAPI(adapter.pairURL());
@@ -168,6 +169,28 @@ test('the adapter answers health requests during external project work', { timeo
     assert.ok(timings.length > 1, 'health requests must overlap the turn');
     assert.ok(slowest < 500, `health request took ${slowest.toFixed(1)} ms`);
     assert.equal((await json(await api.get('/api/agents/' + agent.id + '/project-changes/' + input.id))).state, 'pending');
+    assert.ok(helper.seen[0].some(path => path.endsWith('example.txt')));
+
+    // Without listed files the helper gets the project folder, minus tool folders and secret files, and its edits
+    // still come back as a project change.
+    mkdirSync(join(project, 'src'));
+    mkdirSync(join(project, 'node_modules'));
+    writeFileSync(join(project, 'src', 'extra.txt'), 'Synthetic nested input');
+    writeFileSync(join(project, 'node_modules', 'dep.js'), 'module.exports = 1');
+    writeFileSync(join(project, '.env'), 'TOKEN=synthetic');
+    const whole = { id: randomUUID(), text: 'Synthetic whole project review', attachments: [], workbook: false };
+    await json(await api.post(route + '/turns', whole), 202);
+    const wholeRun = await until(async () => {
+      const record = read.get(whole.id)?.record;
+      const run = typeof record === 'string' && JSON.parse(record);
+      if (run && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
+    }, 40_000);
+    assert.equal(wholeRun.state, 'verified', JSON.stringify(wholeRun.external?.issue));
+    const files = helper.seen.at(-1)!;
+    assert.ok(files.some(path => path.endsWith('example.txt')), JSON.stringify(files));
+    assert.ok(files.some(path => path.endsWith('src/extra.txt')), JSON.stringify(files));
+    assert.equal(files.some(path => path.includes('node_modules') || path.endsWith('.env')), false, JSON.stringify(files));
+    assert.equal((await json(await api.get('/api/agents/' + agent.id + '/project-changes/' + whole.id))).state, 'pending');
   } finally {
     await adapter?.close();
     await runtime.stop();

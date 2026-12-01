@@ -107,6 +107,23 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   const mcpOAuth = profile ? new McpOAuth(dirname(profile), synthetic?.openMcpBrowser ?? openBrowser, synthetic?.mcpCredentials) : undefined;
   let broker: Awaited<ReturnType<typeof startBrokerMcp>> | undefined;
   let remoteMcp: RemoteMcpBroker | undefined;
+  let customDefinitions = customMcp;
+  const discoverCustomMcp = (definitions: readonly CustomMcp[]) => discoverRemoteMcp(definitions, relay.redact,
+    synthetic?.isolatedJob && synthetic.fetch ? synthetic.remoteMcpTransport : undefined, mcpOAuth,
+    { trusted: monitorMcpTrust(mcpFingerprint), open: (definition) => startCustomMcpBridge(definition, synthetic?.mcpCredentials?.readCredentials) },
+    synthetic?.mcpCredentials?.readCredentials);
+  // Applies the owner's custom MCP changes without restarting OpenCode: OpenCode reaches custom tools only through
+  // OEP's broker, so the broker starts the new servers, serves their tools and stops the old processes.
+  let reloading = Promise.resolve();
+  const reloadCustomMcp = (definitions: readonly CustomMcp[]) => reloading = reloading.catch(() => {}).then(async () => {
+    if (!broker || !remoteMcp) throw new Error('Custom MCP is unavailable');
+    const next = await discoverCustomMcp(definitions);
+    const previous = remoteMcp;
+    broker.replace(next);
+    remoteMcp = next;
+    customDefinitions = definitions;
+    await previous.close().catch(() => { console.error('OEP could not stop a replaced local MCP server'); });
+  });
   const mcpFingerprint = synthetic?.isolatedJob && synthetic.fetch && synthetic.mcpFingerprint || readMcpFingerprint;
   // OEP's dedicated persistent Edge for web reading and agent browsing. It starts on first use and stops with the runtime.
   const webEdge = profile ? synthetic?.isolatedJob ? synthetic.webEdge :
@@ -130,10 +147,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     }
     if (toolTickets) {
       startup.stage = 'broker';
-      remoteMcp = await discoverRemoteMcp(customMcp, relay.redact,
-        synthetic?.isolatedJob && synthetic.fetch ? synthetic.remoteMcpTransport : undefined, mcpOAuth,
-        { trusted: monitorMcpTrust(mcpFingerprint), open: (definition) => startCustomMcpBridge(definition, synthetic?.mcpCredentials?.readCredentials) },
-        synthetic?.mcpCredentials?.readCredentials);
+      remoteMcp = await discoverCustomMcp(customMcp);
       broker = await startBrokerMcp(toolTickets, remoteMcp);
       startupReadiness.broker();
     }
@@ -244,7 +258,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
         if (!aliases.includes(name)) throw new Error('Model alias is not approved');
         alias = name;
       },
-      endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, addRedactionMarker: relay.addMarker, knowledge, customMcp, remoteMcp, mcpOAuth, mcpFingerprint,
+      endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, addRedactionMarker: relay.addMarker, knowledge,
+      get customMcp() { return customDefinitions; }, get remoteMcp() { return remoteMcp; }, reloadCustomMcp, mcpOAuth, mcpFingerprint,
       startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
