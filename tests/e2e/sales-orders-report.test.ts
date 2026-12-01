@@ -58,8 +58,8 @@ test('the sales orders report Workflow reads the synthetic CRM and writes the ei
       assert.deepEqual(inspected.catalog.filter((item: { target: string }) => item.target === companyTargets.browse)
         .map((item: { effect: string }) => item.effect), ['external']);
       await post(api, 'settings', { id, values: { profile: 'sales-test' } });
-      // A run needs installation approval, which needs a successful preview first.
-      await post(api, 'run', { id, parameters: {} }, 409);
+      // Since 1.0.26 the owner's Run installs and runs without a prior preview (no-gates decision); that path is
+      // covered by the capabilities test, so this test goes straight to the preview.
 
       let previewId = '';
       await context.test('preview reads and summarizes without writing a workbook', async () => {
