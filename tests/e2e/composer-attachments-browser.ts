@@ -80,8 +80,9 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
           assert.equal(await page.evaluate(element(remove) + ".getAttribute('aria-label')"),
             locale === 'en' ? `Remove attachment: ${name}` : `移除附件：${name}`);
           await click(remove);
-          assert.equal(await page.evaluate(element(selector)), null);
-          await page.ready(element('#attachments [data-attachment="' + id + '"] input') + '?.checked === false');
+          await page.ready('!' + element(selector));
+          const listed = element('#attachments [data-attachment="' + id + '"] input');
+          await page.ready(kind === 'upload' ? '!' + listed : listed + '?.checked === false');
         }
         assert.equal(await page.evaluate("document.querySelector('#composer-attachment-chips').hidden"), true);
       }
@@ -114,6 +115,7 @@ export async function verifyLocalReferences(page: Page, files: ReferenceFixtures
       for (const type of ['dragEnter', 'dragOver', 'drop']) await page.command('Input.dispatchDragEvent', { type, ...at, data });
       await expectChip(name, kind, kind === 'upload' ? 'Uploaded' : 'Local reference');
       await click(chip(name, kind) + ' button:last-child');
+      await page.ready('!' + element(chip(name, kind)));
     };
     await click(chip('synthetic folder', 'reference') + ' button:last-child');
     await click(chip('oversized.csv', 'reference') + ' button:last-child');
