@@ -68,6 +68,20 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     await page.command('Page.navigate', { url });
     await page.ready('document.querySelector("#new-agent")?.disabled === false && document.querySelector("#default-alias")?.disabled === false');
   };
+  const pairedRestart = async (selector: string) => {
+    const bootstrap = "fetch('/api/bootstrap').then(response => response.json())";
+    const previous = await page.evaluate<{ instance: string; csrf: string }>(bootstrap);
+    const origin = await page.evaluate('location.origin');
+    await page.evaluate('window.beforeGatewayRestart = true');
+    await click(selector);
+    await page.ready('!window.beforeGatewayRestart && ' + shown('#settings-model') +
+      ' && document.querySelector("#default-alias")?.disabled === false', 120_000);
+    const current = await page.evaluate<{ instance: string; csrf: string }>(bootstrap);
+    assert.notEqual(current.instance, previous.instance);
+    assert.equal(current.csrf, previous.csrf);
+    assert.equal(await page.evaluate('location.origin'), origin);
+    assert.equal(tabs.length, 1);
+  };
   const openEditor = async () => {
     await click('#open-gateway-settings');
     await page.ready(shown('#chat-files #gateway-editor'));
@@ -131,8 +145,7 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     assert.ok(values.get(urlName) === oldUrl && values.get(keyName) === oldKey);
     assert.ok(requests.some(({ host, path, model, currentKey }) =>
       host === 'updated-gateway.example' && path === '/v1/chat/completions' && model === originalDefault && currentKey));
-    await click('#gateway-editor-save');
-    await navigate(1);
+    await pairedRestart('#gateway-editor-save');
     assert.ok(values.get(urlName) === newUrl && values.get(keyName) === newKey);
     assert.ok(requests.filter(({ host, path, currentKey }) => host === 'updated-gateway.example' && path === '/v1/models' && currentKey).length >= 2);
     await page.ready(shown('#settings-model'));
@@ -147,8 +160,7 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     await status('目前連不到 Gateway');
     await page.ready(shown('#gateway-editor-warning'));
     assert.equal(await disabled('gateway-editor-save'), true);
-    await click('#gateway-editor-force');
-    await navigate(2);
+    await pairedRestart('#gateway-editor-force');
     assert.ok(values.get(urlName) === recoveredUrl && values.get(keyName) === newKey);
     await page.ready(shown('#settings-model'));
     await assertField('default-alias', originalDefault);
@@ -158,7 +170,7 @@ export async function verifyGatewaySettingsInBrowser(root: string, capture: bool
     await assertField('default-alias', otherDefault);
     await screenshot('confirm-default');
     await click('#gateway-confirm-default');
-    await navigate(3);
+    await navigate(1);
     await click('#open-settings');
     await click('#settings-nav [data-section=model]');
     await page.ready('!' + shown('#gateway-default-review'));
