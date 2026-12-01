@@ -1020,3 +1020,8 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Install the built-in gateway for setup choices 1 and 2 and from Settings. Keep a running built-in gateway's port on upgrade and use the first free port from 4100–4199 if another program occupies 4000.
 - [x] Apply the chosen port to the LAN rule, built-in handoff, setup finish page and Settings. Keep the built-in key in `gateway.env` and verify the selected gateway before switching.
 - [x] Adopt an existing third-party local gateway with choice 3. Open the built-in settings card when its initial connection needs upstream configuration or sign-in. [Decision](DECISIONS.md#2026-12-01-let-the-built-in-gateway-coexist-with-another-local-gateway)
+
+## 2026-12-01 Repair first-launch gateway setup
+
+- [x] Save the stopped built-in gateway connection on first launch, start it when signed in, and offer Windows sign-in from chat and Model Providers.
+- [x] Keep **Edit connection** as the connection action. Retain unsaved input, normalize the address, and show the timed background test after saving. [Decision](DECISIONS.md#2026-12-01-connect-oep-to-the-built-in-gateway-on-first-launch)
