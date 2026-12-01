@@ -58,8 +58,11 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
         finish(item, locale(item.agentId) === 'en' ? 'This assistant has paused incoming messages.' : '這個智能體已暫停接收訊息。', true);
         return { state: 'failed', reason: 'channel-unavailable' };
       }
-      const budget = AbortSignal.timeout(Math.max(0, item.expiresAt! - Date.now()));
-      const signal = AbortSignal.any([budget, stop, live.stop.signal]);
+      // A chat turn has no deadline once it starts (owner decision 2026-12-01): OpenCode or the helper decides when to give
+      // up, and the owner can stop it. Other Telegram work (knowledge /ask, BI intake, plugin intake, Workflows) keeps the
+      // intake deadline.
+      const budget = item.runId ? undefined : AbortSignal.timeout(Math.max(0, item.expiresAt! - Date.now()));
+      const signal = AbortSignal.any([...budget ? [budget] : [], stop, live.stop.signal]);
       const { bot, id, destination } = envelope(item);
       const progress = new TurnProgress(locale(item.agentId), text => inbox.progress.update(destination.accountId, id, text));
       progress.step(bot === 'bi' || item.payload.pluginIntake === true ? 'receive' : 'think');
@@ -71,11 +74,11 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
           id: item.id, start, signal, progress, pluginIntake: item.payload.pluginIntake === true, result: state => { result = state; },
         });
       } catch (error) {
-        if (!budget.aborted || !item.runId || !await chat.recoverTurn(item)) throw error;
+        if (!budget?.aborted || !item.runId || !await chat.recoverTurn(item)) throw error;
         deadline(item);
         return { state: 'timed_out', reason: 'channel-deadline' };
       }
-      if (budget.aborted && reply !== undefined) {
+      if (budget?.aborted && reply !== undefined) {
         deadline(item);
         return { state: 'timed_out', reason: 'channel-deadline' };
       }
@@ -147,7 +150,8 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
     const item = dispatcher.enqueue({
       agentId: destination.agentId, source: 'direct', sourceKey: JSON.stringify(['telegram', destination.accountId, id]),
       effectClass: ask || status ? 'verified_read' : 'write',
-      expiresAt: run ? Math.max(expiresAt, now + chat.channelTurnBudget(destination.agentId)) : expiresAt, run,
+      // For a chat turn this only bounds the wait before it starts.
+      expiresAt, run,
       payload: { kind, intake: { bot, id, topic, destination }, pluginIntake, sourceId: Number.isSafeInteger(sourceId) ? sourceId : undefined,
         serialKey: JSON.stringify(['telegram', destination.accountId, destination.conversationKey, destination.bindingRevision]) },
     });
