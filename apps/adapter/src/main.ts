@@ -251,7 +251,7 @@ export function workbenchListener() {
     server: ReturnType<typeof createServer>; auth?: LocalAuth } = {
     server: createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (request, response) => {
       if (listener.handle) listener.handle(request, response);
-      else response.writeHead(503, { Connection: 'close' }).end();
+      else response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
     }),
   };
   return listener;

@@ -19,6 +19,7 @@ import { gatewayHandoffStatusFile } from '../../packages/contracts/src/gateway-h
 import { applyGatewayHandoff, findGateway, gatewayInstallerExit, parseGatewayHandoff, parseGatewayManifest, prepareGateway, readGatewayKey } from '../../scripts/windows/gateway-handoff.ts';
 import { litellmConfigPath, litellmPort, taskScriptFolders, writeDetectedHandoff } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { LocalGatewaySignals } from '../../apps/adapter/src/llm-gateway/detect.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { webAPI } from '../e2e/web-api.ts';
 
 const exec = promisify(execFile);
@@ -561,7 +562,7 @@ test('Settings "Detect local gateway" stores the found gateway and restarts, or 
   assert.doesNotMatch(JSON.stringify(result), new RegExp(key));
   assert.equal(values[gatewayCredentialNames[1]], key);
   assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:4000/');
-  await new Promise(done => setTimeout(done, 50));
+  await until(async () => restarts === 1 && existsSync(join(root, 'handoff.json')) || undefined, 5_000);
   assert.equal(restarts, 1);
   assert.ok(existsSync(join(root, 'handoff.json')));
   writeFileSync(join(root, gatewayHandoffStatusFile), 'select-model');
@@ -569,9 +570,12 @@ test('Settings "Detect local gateway" stores the found gateway and restarts, or 
   values[gatewayCredentialNames[1]] = remoteKey;
   const { listener } = service;
   await service.close(true);
-  assert.equal((await api.get('/api/bootstrap')).status, 503);
+  const bootstrapRequest = () => until(signal => api.get('/api/bootstrap', signal).catch((error: unknown) => {
+    if ((error as { cause?: NodeJS.ErrnoException })?.cause?.code !== 'ECONNRESET') throw error;
+  }), 5_000);
+  assert.equal((await bootstrapRequest()).status, 503);
   service = await start(listener);
-  const bootstrap = await api.get('/api/bootstrap');
+  const bootstrap = await bootstrapRequest();
   assert.equal(bootstrap.status, 200);
   const state = await bootstrap.json();
   assert.notEqual(state.instance, result.instance);
