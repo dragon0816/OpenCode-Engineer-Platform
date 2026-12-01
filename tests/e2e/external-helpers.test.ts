@@ -367,7 +367,8 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         await until(async () => descendants.every(processGone) || undefined, 10_000);
         assert.equal(info.events.find(({ reasonCode }) => reasonCode === 'external-job-stopped')?.metrics?.orphans, 0);
         const row = store.delegations.get(job.id)!;
-        assert.equal(row.reservedMs, 900_000);
+        // An external helper delegation reserves no execution time: the helper has no OEP deadline.
+        assert.equal(row.reservedMs, 0);
         assert.equal(row.usedRequests, row.reservedRequests);
         assert.equal(row.usedTools, row.reservedTools);
         const manifest = readFileSync(join(job.copy, 'changed-files.json'));
