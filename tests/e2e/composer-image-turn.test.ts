@@ -10,6 +10,7 @@ import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
 import { completion, type WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
+import { waitForFixtureBroker } from './web-api.ts';
 
 test('Chromium sends a pasted PNG and omits a removed attachment in both locales and layouts', async () => {
   const root = join(dataDirectory(), 'img');
@@ -33,7 +34,7 @@ test('Chromium sends a pasted PNG and omits a removed attachment in both locales
       try {
         await page.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
         await page.command('Page.navigate', { url: web.pairURL() });
-        await page.ready("!document.querySelector('#new-session')?.disabled && location.hash === ''");
+        await page.ready("document.querySelector('#new-session')?.disabled === false && location.hash === ''");
         for (const locale of ['zh-TW', 'en'] as const) {
           for (const width of [390, 1440]) {
             await page.command('Emulation.setDeviceMetricsOverride', { width, height: 890, deviceScaleFactor: 1, mobile: false });
@@ -43,6 +44,7 @@ test('Chromium sends a pasted PNG and omits a removed attachment in both locales
             await page.evaluate("document.querySelector('#new-session').click()");
             await page.ready(`${active} && ${active} !== ${JSON.stringify(previous)} && !document.querySelector('#pick').disabled`);
             const session = await page.evaluate<string>(active);
+            await waitForFixtureBroker(runtime.client, join(root, 'model-work', session));
             received = undefined;
             const source = await page.evaluate<string>(`(() => {
               const canvas = document.createElement('canvas');
@@ -102,7 +104,7 @@ test('Chromium sends a pasted PNG and omits a removed attachment in both locales
             await page.evaluate(`document.querySelector('#prompt').value = 'SYNTHETIC_PASTED_IMAGE';
               document.querySelector('#composer').requestSubmit();`);
             await page.ready(`document.querySelector('#messages').textContent.includes('${reply}') ||
-              !document.querySelector('#error').hidden`, 60_000);
+              document.querySelector('[aria-current=true][data-session][data-phase=failed]')`, 60_000);
             assert.equal(await page.evaluate("document.querySelector('#error').innerText"), '');
             assert.ok(Array.isArray(received), 'The synthetic model received a multipart message');
             const images = received.filter(part => part.type === 'image_url').map(part => part.image_url.url);
