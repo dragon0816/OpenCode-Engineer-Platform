@@ -32,8 +32,7 @@ try {
         $dialog.CheckFileExists = $true
         $dialog.RestoreDirectory = $true
     } else {
-        $dialog = [Windows.Forms.FolderBrowserDialog]::new()
-        $dialog.Description = switch ($Purpose) {
+        $title = switch ($Purpose) {
             'bi-export' {
                 if ($Locale -eq 'en') { 'Select a BI export folder (containing schemas)' }
                 else { -join ([char[]]@(36984,25799,32,66,73,32,21295,20986,36039,26009,22846,65288,20839,21547,32,115,99,104,101,109,97,115,65289)) }
@@ -51,18 +50,78 @@ try {
                 else { -join ([char[]]@(38468,21152,21807,35712,36039,26009,22846)) }
             }
         }
-        if ($Purpose -ne 'reference' -and $dialog.PSObject.Properties['UseDescriptionForTitle']) {
-            $dialog.UseDescriptionForTitle = $true
-        }
-        $dialog.ShowNewFolderButton = $false
+        # Windows PowerShell 5.1's WinForms folder chooser is the legacy tree dialog.
+        # IFileOpenDialog uses Explorer navigation, including its address bar.
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class OepFolderDialog {
+    [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFileOpenDialog {
+        [PreserveSig] int Show(IntPtr owner);
+        void SetFileTypes(uint count, IntPtr specs);
+        void SetFileTypeIndex(uint index);
+        void GetFileTypeIndex(out uint index);
+        void Advise(IntPtr events, out uint cookie);
+        void Unadvise(uint cookie);
+        void SetOptions(uint options);
+        void GetOptions(out uint options);
+        void SetDefaultFolder(IShellItem folder);
+        void SetFolder(IShellItem folder);
+        void GetFolder(out IShellItem folder);
+        void GetCurrentSelection(out IShellItem item);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void GetFileName(out IntPtr name);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void GetResult(out IShellItem item);
+    }
+
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem {
+        void BindToHandler(IntPtr context, ref Guid handler, ref Guid iid, out IntPtr result);
+        void GetParent(out IShellItem parent);
+        void GetDisplayName(uint kind, out IntPtr name);
+    }
+
+    public static string Choose(IntPtr owner, string title) {
+        const int Cancelled = unchecked((int)0x800704C7);
+        const uint PickFolders = 0x20, ForceFileSystem = 0x40, PathMustExist = 0x800;
+        const uint FileSystemPath = 0x80058000;
+        Type type = Type.GetTypeFromCLSID(new Guid("dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7"));
+        var dialog = (IFileOpenDialog)Activator.CreateInstance(type);
+        try {
+            uint options;
+            dialog.GetOptions(out options);
+            dialog.SetOptions(options | PickFolders | ForceFileSystem | PathMustExist);
+            dialog.SetTitle(title);
+            int result = dialog.Show(owner);
+            if (result == Cancelled) return null;
+            Marshal.ThrowExceptionForHR(result);
+            IShellItem item;
+            dialog.GetResult(out item);
+            try {
+                IntPtr name;
+                item.GetDisplayName(FileSystemPath, out name);
+                try { return Marshal.PtrToStringUni(name); }
+                finally { Marshal.FreeCoTaskMem(name); }
+            } finally { Marshal.ReleaseComObject(item); }
+        } finally { Marshal.ReleaseComObject(dialog); }
+    }
+}
+'@
     }
     $owner.Show()
     $owner.Activate()
     [Windows.Forms.Application]::DoEvents()
     [string[]]$paths = @()
-    if ($dialog.ShowDialog($owner) -eq [Windows.Forms.DialogResult]::OK) {
-        if ($Kind -eq 'file') { $paths = $dialog.FileNames }
-        else { $paths = @($dialog.SelectedPath) }
+    if ($Kind -eq 'folder') {
+        $path = [OepFolderDialog]::Choose($owner.Handle, $title)
+        if ($path) { $paths = @($path) }
+    } elseif ($dialog.ShowDialog($owner) -eq [Windows.Forms.DialogResult]::OK) {
+        $paths = $dialog.FileNames
     }
     ConvertTo-Json -InputObject $paths -Compress
 } finally {

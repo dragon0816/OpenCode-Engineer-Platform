@@ -98,10 +98,14 @@ declare module 'electron' {
     on(event: 'lock-screen' | 'unlock-screen', listener: () => void): void;
   };
 
+  type OpenDirectoryOptions = { title: string; properties: ['openDirectory'] };
+  type OpenDirectoryResult = { canceled: boolean; filePaths: string[] };
   export const dialog: {
     showErrorBox(title: string, content: string): void;
     showMessageBox(options: { type?: 'info' | 'error'; title?: string; message: string; detail?: string;
       buttons?: string[]; noLink?: boolean }): Promise<{ response: number }>;
+    showOpenDialog(options: OpenDirectoryOptions): Promise<OpenDirectoryResult>;
+    showOpenDialog(parent: BrowserWindow, options: OpenDirectoryOptions): Promise<OpenDirectoryResult>;
   };
 
   export const shell: { openExternal(url: string): Promise<void> };

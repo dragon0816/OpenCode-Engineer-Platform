@@ -98,7 +98,7 @@ class FakeChild extends EventEmitter implements ChildLike {
   finish(code: number | null) { this.exitCode = code; this.connected = false; this.emit('exit', code); }
 }
 
-function serviceWith(child: FakeChild) {
+function serviceWith(child: FakeChild, pickFolder?: ConstructorParameters<typeof ServiceProcess>[1]['pickFolder']) {
   const events: string[] = [];
   const service = new ServiceProcess(child, {
     ready: (url) => events.push('ready ' + url),
@@ -106,10 +106,24 @@ function serviceWith(child: FakeChild) {
     busy: () => events.push('busy'),
     failed: (message) => events.push('failed ' + message),
     attention: (update) => events.push('attention ' + JSON.stringify(update)),
+    pickFolder,
     exit: (code, requested) => events.push(`exit ${code} ${requested}`),
   });
   return { service, events };
 }
+
+test('the desktop shell dispatches a folder request and returns only the selected path', async () => {
+  const child = new FakeChild();
+  const folder = join('Synthetic', 'folder');
+  serviceWith(child, async (locale, purpose) => {
+    assert.deepEqual([locale, purpose], ['zh-TW', 'bi-sources']);
+    return [folder];
+  });
+  child.emit('message', { type: 'pick-folder', id: 1, locale: 'invalid', purpose: 'bi-sources' });
+  child.emit('message', { type: 'pick-folder', id: 2, locale: 'zh-TW', purpose: 'bi-sources' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(child.sent, [{ type: 'picked-folder', id: 2, paths: [folder] }]);
+});
 
 test('the service supervisor relays readiness and pairs again on request', async () => {
   const child = new FakeChild();
