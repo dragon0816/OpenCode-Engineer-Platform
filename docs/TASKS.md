@@ -1076,3 +1076,10 @@ Owner request: open the current session assistant's settings from the composer.
 - [ ] Push OEP-plugin and confirm the first GitHub Actions run on windows-latest.
 - [ ] Install both packed templates in a disposable OEP profile (hello: run and mailbox; knowledge: draft, proposal, review approval).
 - [ ] Later: decide whether `templates/oep-plugin-hello`, `skills/oep-plugin-developer` and the OEP authoring guide in this repository point to OEP-plugin or are removed; decide when BI Knowledge moves.
+
+## 2026-12-02 Desktop gateway choice and custom MCP follow-up
+
+- [x] Restore the interactive gateway choice, log dialog failures, and offer a native fallback. Exercise the setup launch flags and fallback with a synthetic upgrade fixture.
+- [x] Retry initial local MCP connections with backoff and refresh the card after a manual test. Exercise a cold launch and a successful test following a broker failure in the existing MCP suite.
+- [x] Lint checked 866 files, typecheck passed, scan found zero hits in 1,716 files, desktop contracts passed 46/46, and the focused installer and Gateway contracts passed 40/40.
+- [ ] `npm test` passed 525/530 in the short isolated profile. The two other failing cases passed individually. The three Workflow failures also reproduced on unchanged main.
