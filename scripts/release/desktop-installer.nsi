@@ -136,7 +136,11 @@ Section "-Install"
   ${If} $ExtractTo != ""
     nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ManifestSha256 "${MANIFEST_SHA256}" -ReleaseVersion "${VERSION}" -Log "$LogPath" -ExtractTo "$ExtractTo"'
     Pop $0
-    SetErrorLevel $0
+    ${If} $0 != 0
+      SetErrorLevel 1
+    ${Else}
+      SetErrorLevel 0
+    ${EndIf}
     Quit
   ${EndIf}
   SetOutPath "$PLUGINSDIR"

@@ -43,7 +43,7 @@ test('release installation and destructive-action guards', { skip: process.platf
     };
     const license = files.LICENSE.slice();
     license[0] ^= 1;
-    check({ ...files, LICENSE: license }, /SHA-256 不符/, checksum(zipSync(files, { level: 0 })));
+    check({ ...files, LICENSE: license }, /ZIP 的 SHA-256 與 SHA256SUMS 不符/, checksum(zipSync(files, { level: 0 })));
     check({ ...files, LICENSE: license.subarray(1) }, /檔案大小/);
     check({ ...files, 'extra.txt': new Uint8Array([1]) }, /清單以外/);
     check({ ...files, 'vendor/python/Lib/__pycache__/example.cpython-312.pyc': new Uint8Array([1]) }, /清單以外/);

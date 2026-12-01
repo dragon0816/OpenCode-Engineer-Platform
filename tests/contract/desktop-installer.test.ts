@@ -31,7 +31,8 @@ function setupFixture() {
     assert.equal(result.status, status, result.stdout + result.stderr + (existsSync(log) ? readFileSync(log, 'utf8') : ''));
     return result.stdout;
   };
-  return { root, data, install, log, env, run, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  return { root, data, install, log, env, run,
+    cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 }) };
 }
 
 test('matching setup exits before opening the archive unless repairing or recovering', { skip: !windows }, () => {

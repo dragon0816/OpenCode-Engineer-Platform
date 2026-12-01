@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { pathToFileURL } from 'node:url';
@@ -31,6 +31,8 @@ test('installed bundled runtimes run the synthetic Excel campaign and web launch
     fixture.run('Install-OEP', ['-Source', source, '-WhatIf']);
     assert.ok(!existsSync(fixture.install));
     const extracted = join(fixture.root, 'extracted OEP');
+    copyFileSync(source, join(fixture.root, basename(source)));
+    copyFileSync(join(dirname(source), 'SHA256SUMS'), join(fixture.root, 'SHA256SUMS'));
     for (const [name, bytes] of Object.entries(unzipSync(readFileSync(source)))) {
       const target = join(extracted, name);
       mkdirSync(dirname(target), { recursive: true });

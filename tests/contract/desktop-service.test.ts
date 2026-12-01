@@ -6,11 +6,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { nodeChildEnvironment } from '../../apps/adapter/src/node-child.ts';
+import { StartupListenerTableError } from '../../apps/adapter/src/opencode/client.ts';
 import { desktopChannel, shellMessage, type ServiceMessage } from '../../apps/launcher/src/desktop-channel.ts';
 import { isPowerShellPolicyFailure, startJob } from '../../apps/launcher/src/job-object.ts';
 import { StartupFailure, writeStartupFailure } from '../../apps/launcher/src/startup-failure.ts';
+import { readinessIssue } from '../../apps/launcher/src/supervisor.ts';
 import { startupFailure } from '../../apps/launcher/src/web.ts';
-import { ProbeDeadlineError } from '../../scripts/phase0/probe-http.ts';
+import { listen, ProbeDeadlineError } from '../../scripts/phase0/probe-http.ts';
+import { ListenerOwnershipUnverified, ownerCheckedFetch, PeerOwnershipTimeout } from '../../scripts/phase0/probe-listeners.ts';
 import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
@@ -104,6 +107,44 @@ test('a slow OpenCode job stays alive as startup output advances the readiness d
       assert.equal(stopped.orphans, 0);
     }
   });
+
+test('Windows readiness retries transient ownership and HTTP errors using fixed diagnostic reasons', () => {
+  const sdkError = (reason: string, cause: unknown) => Object.assign(new Error('synthetic private path', { cause }),
+    { name: 'ClientError', reason });
+  const transport = (cause: Error) => sdkError('Transport', cause);
+  const timeout = new DOMException('synthetic deadline', 'TimeoutError');
+  const abort = Object.assign(new Error('synthetic child path', { cause: timeout }), { name: 'AbortError' });
+  for (const [error, reason] of [
+    [transport(new StartupListenerTableError('listener-table-failed')), 'listener-table-failed'],
+    [transport(new StartupListenerTableError('listener-table-timeout')), 'listener-table-timeout'],
+    [transport(new ListenerOwnershipUnverified()), 'listener-unverified'],
+    [transport(new PeerOwnershipTimeout()), 'peer-ownership-timeout'],
+    [transport(abort), 'request-timeout'],
+    [sdkError('UnexpectedStatus', { status: 503 }), 'http-503'],
+  ]) assert.deepEqual(readinessIssue(error), { reason, retry: true });
+  assert.deepEqual(readinessIssue(sdkError('UnexpectedStatus', { status: 401 })), { reason: 'http-401', retry: false });
+  assert.deepEqual(readinessIssue(new Error('synthetic private data')), { reason: 'unexpected-readiness-error', retry: false });
+});
+
+test('the startup peer window waits for proof before making an authenticated request', async () => {
+  let requests = 0;
+  const receiver = await listen(async (request, response) => {
+    assert.equal(request.headers.authorization, 'Synthetic fixture');
+    requests++;
+    response.writeHead(200).end('ready');
+  });
+  try {
+    let checkedAt: number | undefined;
+    const fetch = ownerCheckedFetch(receiver.url, () => true, () => {
+      checkedAt ??= performance.now();
+      assert.equal(requests, 0);
+      return performance.now() - checkedAt > 900;
+    }, undefined, () => 5_000);
+    const response = await fetch(receiver.url, { headers: { authorization: 'Synthetic fixture' }, signal: AbortSignal.timeout(6_000) });
+    assert.equal(await response.text(), 'ready');
+    assert.equal(requests, 1);
+  } finally { receiver.close(); }
+});
 
 class FakePort extends EventEmitter {
   sent: ServiceMessage[] = [];

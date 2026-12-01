@@ -69,7 +69,7 @@ export function startJob(control: string, workspace: string, env: NodeJS.Process
       }
       const remaining = Math.ceil(idleMs - (performance.now() - lastProgress));
       if (remaining <= 0) throw new ProbeDeadlineError();
-      const deadline = AbortSignal.timeout(Math.min(5_000, remaining));
+      const deadline = AbortSignal.timeout(Math.min(12_000, remaining));
       const signal = startupSignal ? AbortSignal.any([startupSignal, deadline]) : deadline;
       const result = await check(signal);
       startupSignal?.throwIfAborted();

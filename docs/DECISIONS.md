@@ -2356,10 +2356,11 @@ A Windows benchmark used a synthetic 7,955-file release, one damaged file for re
 | Repair, migration and reconciliation | 2.1 | 2.1 |
 | **Explicit repair, end to end** | **102.3** | **68.1** |
 
-The new NSIS silent no-op returned in 2.4 seconds with a synthetic installer. A separate NSIS repair smoke test confirmed PowerShell `Start-Process -Wait` returned while the reopened shortcut command remained alive.
+The 362.8 MiB desktop setup returned in 2.34 seconds with `/S` and a matching pointer in an isolated installation directory. A synthetic NSIS repair smoke test confirmed PowerShell `Start-Process -Wait` returned while the reopened shortcut command remained alive.
 
 ## 2026-12-01 Keep progressing OpenCode startup attempts alive
 
 - The PowerShell Job supervisor previously waited 12 seconds for its child record, and the launcher allowed 15 seconds each for the Job record and authenticated HTTP readiness. A cold disk scan could make those timers write a stop request before OpenCode finished starting.
 - OpenCode Job startup and authenticated readiness now each allow up to 120 seconds without new progress. Supervisor, worker, child and Job records and new process output renew the wait. The worker writes an empty activity marker and discards the output bytes. MCP probe limits stay in their original path.
 - The version probe allows 120 seconds and participates in the existing single retry. Readiness still verifies Windows Job membership, the pinned version, authenticated access, and the unauthenticated 401. An explicit stop cancels readiness and closes the Job before returning.
+- Listener ownership, peer ownership and transient HTTP startup responses retry within the inactivity window. Startup allows up to five seconds to observe the connected peer. The regular runtime keeps its shorter peer check. Each stopped attempt writes a fixed reason and its last probe code to `web/launch-*/server-*/startup.jsonl`. Request data, credentials and raw exceptions stay out of that record.
