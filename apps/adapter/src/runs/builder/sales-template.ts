@@ -1,0 +1,124 @@
+// The Sales OI template the capability builder adapts when an SOP asks for the Owner x month EUR workbook. It is the
+// generated form of the hand-built sales-orders Workflow (company-sales-orders.ts): a checkpoint, the CRM browser step that
+// searches and reads every page of the orders, and the eight-sheet workbook step. When the owner's local company profile
+// holds the hand-built Workflow's browser script, the template uses those actions and sites, so the builder starts from
+// selectors that already work against the owner's CRM.
+import { objectRecord } from '../../opencode/tool-transport.ts';
+import { parseBrowserScript } from '../browser-actions.ts';
+import { salesColumns } from '../sales-orders-report.ts';
+import { targets } from '../workflow-definition.ts';
+import { salesWorkbookFolder, salesWorkbookTarget } from '../workflow-sales-workbook.ts';
+import { openWorkspaceFile } from '../workspace.ts';
+
+export type InstalledSalesScript = { profile: string; actions: unknown[]; origins: string[];
+  defaults: { date_from?: string; date_to?: string; usd?: number; twd?: number } };
+
+const fixed = (value: unknown) => ({ source: 'fixed', value });
+const isoDate = (value: unknown) => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) ? value : undefined;
+const rate = (value: unknown) => {
+  const number = typeof value === 'number' ? value : typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
+  return Number.isFinite(number) && number > 0 ? number : undefined;
+};
+
+/**
+ * The browser script of the hand-built sales-orders Workflow in the owner's local company profile
+ * (`company-workflows.json`, key `sales.browser`), or undefined when there is none.
+ */
+export function installedSalesScript(root: string): InstalledSalesScript | undefined {
+  let profiles: Record<string, unknown> | undefined;
+  try { profiles = objectRecord(JSON.parse(openWorkspaceFile(root, 'company-workflows.json', 64 * 1024).data.toString('utf8'))); }
+  catch { return undefined; }
+  for (const [profile, value] of Object.entries(profiles ?? {})) {
+    const settings = objectRecord(value);
+    const browser = objectRecord(settings?.['sales.browser']);
+    if (!browser) continue;
+    try {
+      const script = parseBrowserScript(browser);
+      const report = objectRecord(settings?.['sales.report']);
+      const rates = objectRecord(report?.rates);
+      return { profile, actions: browser.actions as unknown[], origins: [...script.allowedOrigins, ...script.identityOrigins],
+        defaults: { date_from: isoDate(report?.dateFrom), date_to: isoDate(report?.dateTo), usd: rate(rates?.USD), twd: rate(rates?.TWD) } };
+    } catch { /* Try the next profile. */ }
+  }
+}
+
+const syntheticActions = [
+  { do: 'open', url: 'https://crm.example.com/sales/orders' },
+  { do: 'wait_for', target: { css: 'main' }, value: '(?s).*Sales Orders.*' },
+  { do: 'click', target: { label: 'Filters', kind: 'button' } },
+  { do: 'fill', target: { label: 'Document Date From', kind: 'field' }, value: '{crm_from}' },
+  { do: 'fill', target: { label: 'Document Date To', kind: 'field' }, value: '{crm_to}' },
+  { do: 'click_wait_network', target: { label: 'Search', kind: 'button' } },
+  { do: 'read_table', table: 'table.orders-body', header_table: 'table.orders-header', key_column: 'ID', max_pages: 200, max_rows: 10000,
+    save_as: 'sales_orders_all_pages',
+    pagination: { current: { css: 'input.page-current' }, total: { css: '.page-total' }, next: { label: 'Next page', kind: 'button' } } },
+];
+
+const syntheticRows = [
+  ['SO-1001', 'ERP-9001', 'Synthetic order A', 'Example Account', 'Sample Contact', '2026-07-15', 'Standard Order', '0', '1,200.00 EUR', 'Avery Stone', 'Office A'],
+  ['SO-1002', 'ERP-9002', 'Synthetic order B', 'Example Account', 'Sample Contact', '2026-08-03', 'Standard Order', '5', '980.10 USD', 'Blake Rivers', 'Office B'],
+].map(row => Object.fromEntries(salesColumns.map((column, index) => [column, row[index]])));
+
+/**
+ * A complete Sales OI Workflow definition that passes the builder check once `identity` is the build's workflowId.
+ * `folder` is the owner's absolute output folder; without it the run delivers the workbook as a download.
+ */
+export function salesOrdersTemplate(installed?: InstalledSalesScript, identity = '<workflowId from oep_build_write>', folder?: string) {
+  const actions = installed
+    ? installed.actions.map(item => {
+      const action = objectRecord(item);
+      return action && typeof action.value === 'string'
+        ? { ...action, value: action.value.replaceAll('{from}', '{crm_from}').replaceAll('{to}', '{crm_to}') } : item;
+    })
+    : syntheticActions;
+  const table = actions.map(objectRecord).findLast(action => action?.do === 'read_table')?.save_as as string;
+  const defaults = installed?.defaults ?? {};
+  const consent = { source: 'step', step_index: 0, path: ['proceed'] };
+  const crmDate = (iso?: string) => iso && `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
+  const parameter = (name: string, label: string, kind: string, value?: unknown) =>
+    ({ name, label, kind, required: true, ...(value !== undefined && { default: value }) });
+  const output = salesWorkbookFolder(folder);
+  return {
+    kind: 'workflow',
+    metadata: { identity, title: 'Sales orders by owner and month (EUR)' },
+    description: 'Searches the CRM sales orders for the fiscal year, maps each owner to a department with the uploaded mapping ' +
+      'workbook, and writes the Owner x month EUR workbook (eight sheets with checks). The owner confirms before the CRM search.',
+    parameters: [
+      parameter('date_from', 'Fiscal year start', 'date', defaults.date_from),
+      parameter('date_to', 'Fiscal year end', 'date', defaults.date_to),
+      parameter('crm_from', 'Start date as typed in the CRM filter (DD.MM.YYYY)', 'text', crmDate(defaults.date_from)),
+      parameter('crm_to', 'End date as typed in the CRM filter (DD.MM.YYYY)', 'text', crmDate(defaults.date_to)),
+      parameter('usd', 'USD to EUR rate', 'number', defaults.usd),
+      parameter('twd', 'TWD to EUR rate', 'number', defaults.twd),
+      { name: 'mapping', label: 'Owner to department mapping (.xlsx)', kind: 'upload', required: true, accept: ['.xlsx'] },
+    ],
+    web: { origins: installed?.origins ?? ['https://crm.example.com'] },
+    steps: [
+      { capability: targets.checkpoint, inputs: {
+        prompt: fixed('Search the CRM sales orders for the selected period and write a new Excel workbook?'),
+        fields: fixed([{ name: 'proceed', label: 'Search the CRM and write the workbook', kind: 'boolean', required: true }]) } },
+      { capability: targets.web, inputs: { actions: fixed(actions), values: { source: 'run', path: [] }, consent } },
+      { capability: salesWorkbookTarget, inputs: {
+        mapping: { source: 'run', path: ['mapping'] }, settings: { source: 'run', path: [] },
+        browser: { source: 'step', step_index: 1, path: [] }, table: fixed(table), sample: fixed(syntheticRows), approved: consent,
+        ...(output && { folder: fixed(output) }) } },
+    ],
+    outputs: { report: { source: 'step', step_index: 2, path: [] } },
+  };
+}
+
+export const salesOrdersGuide = `Sales OI from an SOP: adapt this template instead of writing a Workflow from scratch.
+
+- Keep the graph: step 0 the checkpoint, step 1 the CRM browser step (consent = the checkpoint answer), step 2
+  ${salesWorkbookTarget} last. The workbook reads the CRM rows from the browser step result (\`browser\`) and the
+  \`read_table\` result named by \`table\`. \`sample\` holds synthetic rows that only previews use; it is never the data source.
+- Browser actions: follow the SOP's steps in order (open the order list, open the filters, fill the date range, search, read
+  every page with read_table and pagination). Use the labels and selectors the SOP names. The CRM search is planned in a
+  preview and runs only in an owner run after the checkpoint. \`{name}\` placeholders take run parameters (values: all run
+  parameters); \`crm_from\` and \`crm_to\` are the dates as the CRM filter expects them.
+- Parameters: set the owner's fiscal year (date_from, date_to, crm_from, crm_to) and the USD and TWD rates as defaults.
+  \`mapping\` stays a required .xlsx upload. Read these columns per row: ${salesColumns.join(', ')}.
+- Output: add \`"folder": {"source":"fixed","value":"<absolute output folder>"}\` to the workbook step when the owner gave a
+  folder; without it the run delivers the workbook as a download.
+- Set metadata.identity to your build's workflowId, write it with oep_build_write, then run oep_build_check and fix every
+  finding until the result is pass. Trial it with oep_build_trial and uploads: {"mapping": "<attachment ID>"}.`;

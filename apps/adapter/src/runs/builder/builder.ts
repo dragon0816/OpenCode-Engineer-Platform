@@ -12,7 +12,7 @@ import { brokerToolNames } from '../../opencode/permissions.ts';
 import { objectRecord } from '../../opencode/tool-transport.ts';
 import { PluginError } from '../../plugins/zip.ts';
 import type { PluginRegistry } from '../../plugins/registry.ts';
-import { parseSkill, readWorkflow, type CapabilityLibrary } from '../capability-library.ts';
+import { parseSkill, readWorkflow, workflowCapabilityRef, workflowRef, type CapabilityLibrary } from '../capability-library.ts';
 import type { ChatProposals, ProposalContext } from '../chat-proposals.ts';
 import type { PythonSandbox } from '../python-sandbox.ts';
 // Same per-call cap as oep_python from chat (kept here to avoid an import cycle with build-tools.ts).
@@ -24,6 +24,7 @@ import type { WorkflowService } from '../workflow-service.ts';
 import type { WorkflowStore } from '../workflow-store.ts';
 import { BuildError, buildName, BuildStore, type BuildKind, type BuildOwner, type BuildRecord, type Finding,
   type Submission, type TrialRecord } from './build-store.ts';
+import { salesOrdersGuide, salesOrdersTemplate, type InstalledSalesScript } from './sales-template.ts';
 
 export const workflowFile = 'workflow.json';
 const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
@@ -45,6 +46,8 @@ type Dependencies = {
   store: BuildStore; library: () => CapabilityLibrary; workflowStore: () => WorkflowStore; workflows?: WorkflowService;
   sandbox?: PythonSandbox; environment: (owner: BuildOwner) => string; proposals: ChatProposals; plugins?: PluginRegistry;
   workflowsEnabled: () => boolean; redact: (text: string) => string;
+  /** The hand-built sales-orders Workflow's browser script from the owner's local company profile, when there is one. */
+  salesScript?: () => InstalledSalesScript | undefined;
 };
 // Where each submission opens for the owner. The names are kept for the model-facing result.
 const reviewTargets = { 'builder-workflow': 'workflow-review', 'builder-skill': 'skill-install',
@@ -94,8 +97,22 @@ export class Builder {
     const skills = library.list([]).skills.filter(({ name }) => granted.has(name)).map(({ name, description }) => ({ name, description }));
     const capabilities = this.deps.workflowsEnabled() ? this.workflowTargets() : [];
     const builds = this.deps.store.list(owner).map(record => this.status(record));
-    return { workflows: workflows.slice(0, 100), skills: skills.slice(0, 100), capabilities, builds: builds.slice(0, 20),
+    const templates = this.deps.workflowsEnabled() ? [{ kind: 'sales-orders', read: 'oep_capability_format kind "sales-orders"',
+      use: 'Sales OI from an SOP: the CRM sales orders read in the browser, the owner-to-department .xlsx mapping and the Owner x ' +
+        'month EUR workbook. Adapt it instead of writing that Workflow from scratch.' }] : [];
+    return { workflows: workflows.slice(0, 100), skills: skills.slice(0, 100), capabilities, templates, builds: builds.slice(0, 20),
       workflowsEnabled: this.deps.workflowsEnabled() };
+  }
+
+  /** The Sales OI template, built from the owner's working sales-orders browser script when the local profile has one. */
+  salesOrdersExample() {
+    let installed: InstalledSalesScript | undefined;
+    try { installed = this.deps.salesScript?.(); } catch { installed = undefined; }
+    return { source: installed ? 'installed sales-orders Workflow (local company profile)' : 'synthetic example',
+      guide: salesOrdersGuide + (installed ? '\n- The browser actions and sites come from the installed hand-built sales-orders ' +
+        'Workflow, which already works against this CRM; keep them unless the SOP says otherwise.' :
+        '\n- The address, labels and selectors are synthetic placeholders: replace them with the ones the SOP names.'),
+      template: salesOrdersTemplate(installed) };
   }
 
   private workflowTargets() {
@@ -128,7 +145,7 @@ export class Builder {
   }
 
   write(context: BuilderContext, args: { build?: string; kind?: BuildKind; name?: string; revise?: string; path: string;
-    content?: string; delete?: boolean }) {
+    content?: string; append?: boolean; delete?: boolean }) {
     const { store } = this.deps;
     let record: BuildRecord;
     if (args.build) record = store.get(args.build, context.owner);
@@ -152,7 +169,15 @@ export class Builder {
       }
     }
     if (args.content !== undefined && this.deps.redact(args.content) !== args.content) throw new BuildError('build-secret');
-    record = store.write(record.id, context.owner, args.path, args.delete ? null : Buffer.from(args.content ?? '', 'utf8'));
+    let bytes = args.delete ? null : Buffer.from(args.content ?? '', 'utf8');
+    if (args.append && bytes) {
+      // A large file arrives in parts; each part is appended to the file as written so far.
+      const existing = store.files(record.id).get(args.path);
+      if (!existing) throw new BuildError('build-append-missing');
+      bytes = Buffer.concat([existing, bytes]);
+      if (this.deps.redact(bytes.toString('utf8')) !== bytes.toString('utf8')) throw new BuildError('build-secret');
+    }
+    record = store.write(record.id, context.owner, args.path, bytes);
     // A Workflow the owner already approved keeps its approved version; further edits go to the next patch version.
     if (record.kind === 'workflow' && record.workflowId) {
       const existing = this.deps.library().workflow(record.workflowId);
@@ -172,6 +197,37 @@ export class Builder {
     return readWorkflow(Buffer.from(source));
   }
 
+  /** Findings for a workflow.json that cannot be read as a Workflow at all, each naming the exact place to fix. */
+  private draftFindings(record: BuildRecord) {
+    const source = text(this.deps.store.files(record.id).get(workflowFile));
+    if (source === undefined) return [finding('workflow.missing', 'Write workflow.json (UTF-8 JSON) with oep_build_write.', workflowFile)];
+    let value: unknown;
+    try { value = JSON.parse(source); }
+    catch (error) {
+      return [finding('static.json', `workflow.json is not valid JSON (${error instanceof Error ? error.message : 'syntax error'}; ` +
+        `${source.length} characters). Write the whole file again, or append the missing end.`, workflowFile)];
+    }
+    const definition = objectRecord(value);
+    if (!definition) return [finding('static.format', 'workflow.json must be one JSON object.', workflowFile)];
+    const problems: string[] = [];
+    if (definition.kind !== undefined && definition.kind !== 'workflow') problems.push('kind must be "workflow".');
+    if (!workflowRef(objectRecord(definition.metadata)?.identity)) {
+      problems.push(`metadata.identity must be ${record.workflowId ?? 'the workflowId returned by oep_build_write'}.`);
+    }
+    if (typeof definition.description !== 'string' || !definition.description.trim()) problems.push('description must be non-empty text.');
+    if (!Array.isArray(definition.steps) || !definition.steps.length) problems.push('steps must be a non-empty array.');
+    else for (const [index, step] of definition.steps.entries()) {
+      if (!workflowCapabilityRef(objectRecord(step)?.capability ?? step)) {
+        problems.push(`Step ${index + 1}: capability must be a capability from oep_capability_catalog, for example ${targets.value}.`);
+      }
+    }
+    const parameters = definition.parameters ?? [];
+    if (!Array.isArray(parameters) || !parameters.every(item => typeof objectRecord(item)?.name === 'string')) {
+      problems.push('parameters must be an array of objects, each with a name.');
+    }
+    return problems.map(message => finding('static.format', message, workflowFile));
+  }
+
   check(context: BuilderContext, id: string) {
     const record = this.deps.store.get(id, context.owner);
     const files = this.deps.store.files(record.id);
@@ -189,8 +245,8 @@ export class Builder {
       else if (record.kind === 'skill') this.checkSkillBuild(record, files, findings);
       else this.checkPluginBuild(record, findings);
     } catch (error) {
-      findings.push(finding('static.format', error instanceof HttpError ? error.detail.text : error instanceof PluginError
-        ? 'Plugin package check failed: ' + error.code : 'The draft could not be read.'));
+      findings.push(finding('static.format', error instanceof HttpError ? definitionMessage(error) : error instanceof PluginError
+        ? 'Plugin package check failed: ' + error.code : 'The draft could not be read.', record.kind === 'workflow' ? workflowFile : undefined));
     }
     if (python.size) findings.push(...staticPython(python));
     const result = findings.some(item => item.severity === 'error') ? 'fail' as const : 'pass' as const;
@@ -202,12 +258,20 @@ export class Builder {
 
   private checkWorkflowBuild(record: BuildRecord, files: Map<string, Uint8Array>, findings: Finding[], python: Map<string, string>) {
     if (!this.deps.workflowsEnabled()) { findings.push(finding('workflow.disabled', 'Workflows are turned off on this OEP.')); return; }
+    const unreadable = this.draftFindings(record);
+    if (unreadable.length) { findings.push(...unreadable); return; }
     const workflow = this.workflowFor(record);
     if (workflow.id !== record.workflowId) {
       findings.push(finding('workflow.identity', `Set metadata.identity to ${record.workflowId}.`, workflowFile));
     }
-    const checked = checkWorkflow(workflow);
     const allowed = new Set(this.workflowTargets().map(({ target }) => target));
+    const unknown = workflow.steps.flatMap((step, index) => {
+      const target = workflowCapabilityRef(objectRecord(step)?.capability ?? step);
+      return target && allowed.has(target) ? [] : [finding('workflow.capability', `Step ${index + 1} uses ${String(target)}, which the ` +
+        `builder cannot use. Use one of: ${[...allowed].join(', ')}.`, workflowFile)];
+    });
+    if (unknown.length) { findings.push(...unknown); return; }
+    const checked = checkWorkflow(workflow);
     for (const [index, step] of checked.plan.entries()) {
       if (!allowed.has(step.target)) findings.push(finding('workflow.capability', `Step ${index + 1} uses ${step.target}, which the builder cannot use.`, workflowFile));
       if ((step.target === targets.python || step.target === targets.coding) && step.inputs.request.source !== 'fixed') {
@@ -442,6 +506,17 @@ export class Builder {
       }
     }
   }
+}
+
+/** The model-facing text of a Workflow definition error: the place and the exact reason when there is one. */
+function definitionMessage(error: HttpError) {
+  const { code, params } = error.detail;
+  const at = params?.at === undefined ? '' : String(params.at);
+  if (code === 'workflow-definition-invalid') {
+    return `Invalid Workflow definition at ${at}` + (typeof params?.reason === 'string' ? `: ${params.reason}` : '.');
+  }
+  if (code === 'workflow-capability-unavailable') return `Step ${at} uses a capability OEP does not offer. Use one from oep_capability_catalog.`;
+  return error.detail.text;
 }
 
 export function staticPython(files: Map<string, string>): Finding[] {

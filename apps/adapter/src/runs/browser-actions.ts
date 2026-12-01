@@ -129,6 +129,29 @@ export function parseBrowserActions(value: unknown) {
   return actions;
 }
 
+const actionFields: Record<string, string> = {
+  open: 'url', reload: '(no fields)', wait_for: 'target, value?', ensure_visible: 'target, trigger', click: 'target',
+  click_wait_network: 'target', fill: 'target, value', read_table: 'table, key_column, save_as, header_table?, max_pages?, max_rows?, pagination?',
+};
+
+/** What is wrong with a Workflow browser step's actions, in words the capability builder can act on. */
+export function browserActionsProblem(value: unknown) {
+  if (!Array.isArray(value) || !value.length || value.length > maxActions) return `actions must be an array of 1 to ${maxActions} actions.`;
+  for (const [index, item] of value.entries()) {
+    try { action(item); }
+    catch {
+      const kind = record(item)?.do;
+      const fields = typeof kind === 'string' ? actionFields[kind] : undefined;
+      return `Action ${index} ${fields ? `(${String(kind)}) takes do and ${fields}. ` : `has an unknown do; use one of ${Object.keys(actionFields).join(', ')}. `}` +
+        'A target is {"label":"...","kind":"field|button|link|any"} or {"css":"..."}; texts are non-empty without control characters; ' +
+        'save_as is lowercase letters, digits and _; max_pages is 1-200 and max_rows 1-10000.';
+    }
+  }
+  const actions = value.map(action);
+  if (actions[0].do !== 'open') return 'The first action must be open with the start address.';
+  return 'Each read_table needs its own save_as name.';
+}
+
 const linkTarget = (target: BrowserTarget) => 'label' in target && target.kind === 'link';
 
 /**

@@ -392,3 +392,24 @@ test('the Workflow builder Skill learns OCR, fields and websites only where it i
   assert.doesNotMatch(skillSource(edited, builder), /extract-fields/, 'an edited Skill is not replaced');
   assert.doesNotMatch(skillSource(edited, builder), /office\/excel-write/, 'an edited Skill gets no Office text either');
 });
+
+test('the untouched 1.0.32 Workflow builder Skill is refreshed with the sales-orders template and the check loop', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const builder = 'oep-workflow-builder';
+  const shipped: [string, Buffer][] = [['LICENSE', readFileSync(`apps/adapter/default-skills/${builder}/LICENSE`)],
+    ['SKILL.md', readFileSync('tests/fixtures/upgrade/oep-workflow-builder-1.0.32.md')]];
+  const path = join(directory, 'web.sqlite');
+  skills(path);
+  const previous = parseSkill(new Map(shipped));
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare("DELETE FROM capability_defaults WHERE name='oep-workflow-builder-sales-template-v1'").run();
+    db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=?')
+      .run(previous.description, previous.instructions, encoded(shipped), builder);
+  } finally { db.close(); }
+  assert.doesNotMatch(skillSource(path, builder), /kind: "sales-orders"/);
+  const upgraded = skills(path);
+  assert.match(skillSource(path, builder), /kind: "sales-orders"[\s\S]*append: true[\s\S]*until the result\s+is pass/);
+  assert.deepEqual(upgraded.find(item => item.name === builder)?.enabledFor, ['main'], 'the refresh keeps the grant');
+});

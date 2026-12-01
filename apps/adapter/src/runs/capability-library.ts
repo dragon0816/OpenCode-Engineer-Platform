@@ -210,6 +210,14 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': '61d80f1f59f38941e1e6e788b7a6cdc2690412475d90f81d52096d0bdd90e9c2',
   },
+}, {
+  // 1.0.33 points the builder at the sales-orders template, parts writes (append) and checking until pass (live A4).
+  // Only the untouched copy shipped by 1.0.22 to 1.0.32 is refreshed.
+  marker: 'oep-workflow-builder-sales-template-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': 'f8fd7dca71f82ed366f8c0729e35b6dcad41f2db17a425208078155fe4b8f524',
+  },
 }];
 
 function terminalSkillRefreshes(): BundledRefresh[] {

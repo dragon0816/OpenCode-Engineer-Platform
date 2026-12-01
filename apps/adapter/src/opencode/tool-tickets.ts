@@ -9,7 +9,15 @@ type Identity = { sessionID: string; runID: string; scope: ToolScope };
 type Args = Record<string, unknown>;
 export type RunTools = (name: string, args: Args, signal: AbortSignal) => unknown | Promise<unknown>;
 export type ToolValidator = (args: Args) => boolean;
-type Ticket = { launch: string; sessionID: string; runID: string; tool: string; callID: string; argsHash: string; expires: number };
+/** A short, model-facing reason why arguments do not fit a tool, or undefined when there is nothing specific to say. */
+export type ToolExplainer = (args: Args) => string | undefined;
+/**
+ * A call OEP answers with an error instead of running it: the arguments could not be read (not JSON, or cut off at the
+ * model's output limit) or did not fit the tool. The model receives the reason as the tool result and can try again.
+ */
+export type RejectedCall = { issue: 'arguments-unreadable' | 'arguments-truncated' | 'arguments-invalid'; detail?: string };
+type Ticket = { launch: string; sessionID: string; runID: string; tool: string; callID: string; argsHash: string; expires: number;
+  rejected?: RejectedCall };
 type Active = { identity: Identity; signal: AbortSignal; current: () => ToolScope | undefined; fingerprint: string; invoke?: RunTools;
   beforeInvoke?: () => void;
   onAbort: () => void; calls: Set<string>; tickets: Map<string, Ticket> };
@@ -28,15 +36,17 @@ export class ToolTickets {
   private readonly now: () => number;
   private readonly ttl: number;
   private readonly validators = new Map<string, ToolValidator>([[statusTool, (args) => !Object.keys(args).length]]);
+  private readonly explainers = new Map<string, ToolExplainer>();
 
   constructor(now = () => performance.now(), ttl = 15_000) {
     this.now = now;
     this.ttl = ttl;
   }
 
-  register(name: string, validate: ToolValidator) {
+  register(name: string, validate: ToolValidator, explain?: ToolExplainer) {
     if (this.active || this.validators.has(name)) throw new Error('Duplicate broker tool');
     this.validators.set(name, validate);
+    if (explain) this.explainers.set(name, explain);
   }
 
   /** Swaps the custom MCP tools after the owner changes a server; OEP's own tools are never replaced here. */
@@ -50,10 +60,16 @@ export class ToolTickets {
 
   brokered = (name: string) => this.validators.has(name);
 
-  private hash(tool: string, args: unknown) {
+  private hash(tool: string, args: unknown, validate = true) {
     const record = objectRecord(args);
-    if (!record || containsTransport(record) || !this.validators.get(tool)?.(record)) throw new Error('Invalid tool arguments');
+    if (!record || containsTransport(record) || validate && !this.validators.get(tool)?.(record)) throw new Error('Invalid tool arguments');
     return createHash('sha256').update(JSON.stringify(canonical(record))).digest('hex');
+  }
+
+  private explain(tool: string, args: unknown) {
+    const record = objectRecord(args);
+    try { return record ? this.explainers.get(tool)?.(record)?.slice(0, 600) : undefined; }
+    catch { return undefined; }
   }
 
   private current(attempt: Active) {
@@ -77,19 +93,31 @@ export class ToolTickets {
       calls: new Set(), tickets: new Map() };
     this.active = attempt;
     signal.addEventListener('abort', close, { once: true });
+    const ticket = (tool: string, callID: string, argsHash: () => string, rejected?: RejectedCall) => {
+      const scope = this.current(attempt);
+      if (!this.validators.has(tool) || !allowedModelTool(scope.permissions, tool) || !callID || attempt.calls.has(callID)) {
+        throw new Error('Tool call unavailable');
+      }
+      const hash = argsHash();
+      const token = `oep-ticket-${randomBytes(32).toString('hex')}`;
+      const { sessionID, runID } = attempt.identity;
+      attempt.calls.add(callID);
+      attempt.tickets.set(token, { launch: this.launch, sessionID, runID, tool, callID, argsHash: hash, expires: this.now() + this.ttl,
+        ...(rejected && { rejected }) });
+      return token;
+    };
     return {
       nonce: randomBytes(32).toString('hex'), close,
-      issue: (tool: string, callID: string, args: unknown) => {
-        const scope = this.current(attempt);
-        if (!this.validators.has(tool) || !allowedModelTool(scope.permissions, tool) || !callID || attempt.calls.has(callID)) {
-          throw new Error('Tool call unavailable');
-        }
-        const argsHash = this.hash(tool, args);
-        const token = `oep-ticket-${randomBytes(32).toString('hex')}`;
-        const { sessionID, runID } = attempt.identity;
-        attempt.calls.add(callID);
-        attempt.tickets.set(token, { launch: this.launch, sessionID, runID, tool, callID, argsHash, expires: this.now() + this.ttl });
-        return token;
+      issue: (tool: string, callID: string, args: unknown) => ticket(tool, callID, () => this.hash(tool, args)),
+      /**
+       * A ticket for a call of an offered OEP tool whose arguments cannot be used. The broker answers it with the reason
+       * and never runs the tool, so the turn continues instead of ending at a dropped call. `sent` are the arguments the
+       * call carries to OpenCode with the ticket: the model's own when they are an object, otherwise stand-in values that
+       * pass OpenCode's schema check so the call reaches the broker.
+       */
+      reject: (tool: string, callID: string, issue: RejectedCall['issue'], args?: unknown, sent: Args = {}) => {
+        const detail = issue === 'arguments-invalid' ? this.explain(tool, args) : undefined;
+        return ticket(tool, callID, () => this.hash(tool, sent, false), { issue, ...(detail && { detail }) });
       },
     };
   }
@@ -110,10 +138,10 @@ export class ToolTickets {
     const scope = this.current(attempt);
     if (!allowedModelTool(scope.permissions, tool)) throw new Error('Tool authorization unavailable');
     const { [transportField]: _token, ...params } = args;
-    if (ticket.argsHash !== this.hash(tool, params)) throw new Error('Invalid tool arguments');
+    if (ticket.argsHash !== this.hash(tool, params, !ticket.rejected)) throw new Error('Invalid tool arguments');
     attempt.tickets.delete(token);
     attempt.beforeInvoke?.();
-    return { args: params, scope, signal: attempt.signal, invoke: attempt.invoke,
+    return { args: params, scope, signal: attempt.signal, invoke: attempt.invoke, ...(ticket.rejected && { rejected: ticket.rejected }),
       assertCurrent: () => { this.current(attempt); } };
   }
 

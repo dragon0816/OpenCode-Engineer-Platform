@@ -9,6 +9,9 @@ export type ModelCall = {
   upstreamStatus: number | null;
   elapsedMs: number;
   error?: 'cancelled' | 'timeout' | 'transport' | 'local-gateway-restarting' | 'invalid-completion';
+  /** Why the relay could not use the completion (fixed codes, no upstream text), or how it handled its tool calls. */
+  issue?: 'stream-limit' | 'text-limit' | 'frame-limit' | 'invalid-json' | 'invalid-utf8' | 'error-frame' | 'invalid-frame' |
+    'incomplete' | 'content-type' | 'scope-changed' | 'tool-calls-dropped' | 'tool-arguments-rejected';
   output?: 'text' | 'tool' | 'empty';
   finishReason?: string;
   tokens?: { prompt: number; completion: number; total: number };
