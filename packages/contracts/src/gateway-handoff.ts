@@ -6,7 +6,7 @@ export const gatewayHandoffStages = [
   'detected', 'pack-absent', 'pack-invalid', 'pack-hash-mismatch', 'pack-extract-failed', 'installer-missing',
   'installer-ok', 'sign-in-pending', 'health-failed', 'copy-failed', 'port-busy', 'installer-other', 'installer-timeout',
   'handoff-missing', 'handoff-invalid', 'key-unavailable', 'settings-failed', 'configured', 'select-model',
-  'models-failed', 'local-gateway-restarting',
+  'models-failed', 'local-gateway-restarting', 'not-running', 'existing-kept',
 ] as const;
 
 export const gatewayBuiltinStages = [

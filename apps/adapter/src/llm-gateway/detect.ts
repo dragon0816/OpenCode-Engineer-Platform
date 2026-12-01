@@ -79,6 +79,14 @@ export async function healthy(url: string, fetchGateway: typeof fetch) {
   } catch { return false; }
 }
 
+export function localGatewayHealth(found: FoundGateway, fetchGateway: typeof fetch) {
+  const base = new URL(found.baseUrl);
+  const health = new URL(found.healthUrl);
+  const host = health.hostname;
+  return base.origin === health.origin && (host === 'localhost' || host === 'localhost.' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host))
+    ? healthy(health.href, fetchGateway) : Promise.resolve(false);
+}
+
 /** What the operating system reports about local processes, listeners and scheduled tasks. Tests pass a fake. */
 export type LocalGatewaySignals = {
   processes(): Promise<{ pid: number; parentPid?: number; commandLine: string }[]>;

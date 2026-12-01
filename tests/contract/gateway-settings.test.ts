@@ -121,7 +121,9 @@ for (const change of ['url', 'key', 'both'] as const) {
       f.checkDone.resolve({ alias: gatewayAliases[0], healthy: true });
       assert.equal((await active).status, 200);
     }
-    assert.deepEqual(await f.post('save', payload, 202), { state: 'restarting' });
+    const restart = await f.post('save', payload, 202);
+    assert.equal(restart.state, 'restarting');
+    assert.match(restart.instance, /^[0-9a-f-]{36}$/i);
     assert.equal(f.restarts(), 1);
     assert.ok(f.values.get(urlName) === (change === 'key' ? oldUrl : newUrl));
     assert.ok(f.values.get(keyName) === (change === 'url' ? f.oldKey : f.newKey));

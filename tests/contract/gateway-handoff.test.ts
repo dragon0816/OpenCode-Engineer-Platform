@@ -203,7 +203,7 @@ else {
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 
-  const scenarios = { ok: 'installer-ok', existing: 'detected', 'missing-default': 'installer-ok',
+  const scenarios = { ok: 'installer-ok', existing: 'detected', 'already-attempted': 'detected', 'missing-default': 'installer-ok',
     absent: 'pack-absent', hash: 'pack-hash-mismatch', traversal: 'pack-extract-failed', 'sign-in': 'sign-in-pending' } as const;
   for (const [scenario, prepared] of Object.entries(scenarios)) {
     await t.test(scenario, async () => {
@@ -221,10 +221,14 @@ else {
         keyFile: file, installDir: gw });
       mkdirSync(local, { recursive: true });
       writeFileSync(join(local, 'test-key'), marker);
-      if (scenario === 'existing') {
+      if (scenario === 'existing' || scenario === 'already-attempted') {
         mkdirSync(gw);
         writeFileSync(file, keyFile);
         writeFileSync(join(gw, 'handoff.json'), json);
+      }
+      if (scenario === 'already-attempted') {
+        mkdirSync(data);
+        writeFileSync(join(data, gatewayHandoffStatusFile), 'not-running');
       }
       if (scenario !== 'absent') {
         const packScript = String.raw`
@@ -259,7 +263,8 @@ exit ${scenario === 'sign-in' ? 10 : 0}
       const setupLog = readFileSync(log, 'utf8');
       assert.ok(![setupLog, stdout, stderr].some(output => output.includes(marker)), 'Gateway key escaped setup');
       assert.ok(existsSync(join(install, 'current.json')));
-      const expected = scenario === 'ok' || scenario === 'existing' ? 'configured' : scenario === 'missing-default' ? 'select-model' : prepared;
+      const expected = scenario === 'ok' || scenario === 'existing' ? 'configured' : scenario === 'missing-default' ? 'select-model' :
+        scenario === 'already-attempted' ? 'already-attempted' : prepared;
       const lines = zh
         ? ['步驟 1/6：檢查是否已有 Gateway', '步驟 3/6：核對安裝檔案 4,200 / 13,600（31%）', '步驟 6/6：設定 Gateway 連線']
         : ['Step 1/6: Check for an existing gateway', 'Step 3/6: Verify installation files 4,200 / 13,600 (31%)',
@@ -272,6 +277,12 @@ exit ${scenario === 'sign-in' ? 10 : 0}
       assert.ok(!stdout.includes('OEP-PROGRESS'));
       assert.match(setupLog, new RegExp('gateway prepare ' + prepared + '[\\s\\S]+> Install-OEP\\.ps1[\\s\\S]+' +
         'OEP fixture installed[\\s\\S]+gateway apply ' + expected));
+      if (scenario === 'already-attempted') {
+        assert.equal(readFileSync(join(data, gatewayHandoffStatusFile), 'utf8'), 'not-running');
+        assert.ok(!existsSync(join(data, 'credentials.json')));
+        assert.ok(!calls.includes('/v1/models'));
+        return;
+      }
       assert.equal(readFileSync(join(data, gatewayHandoffStatusFile), 'utf8'), expected);
       if (expected !== 'configured' && expected !== 'select-model') {
         assert.ok(!existsSync(join(data, 'credentials.json')));
@@ -340,7 +351,9 @@ test('first-run model selection can reuse the stored handoff key for the saved a
     assert.ok(new Headers(options?.headers).get('authorization') === 'Bearer ' + key);
     return Response.json({ object: 'list', data: models.map(id => ({ id })) });
   });
-  assert.equal(await setup.applyHandoff({ url: fixtureUrl, key, defaultModel: 'not-listed' }), 'select-model');
+  const adoption = await setup.prepareHandoff({ url: fixtureUrl, key, defaultModel: 'not-listed' });
+  assert.equal(adoption.stage, 'select-model');
+  adoption.save!();
   assert.deepEqual(setup.state(), { url: fixtureUrl + '/', keyConfigured: true });
   await assert.rejects(setup.test('fixture', { url: fixtureUrl + '/elsewhere', key: '' }), /Gateway 金鑰/);
   const connection = { url: fixtureUrl + '/', key: '' };
@@ -423,6 +436,7 @@ test('a detected gateway is stored in Credential Manager and recorded as a hando
   const key = randomUUID();
   const folder = handInstalled(root, key);
   const server = createServer((req, res) => {
+    if (req.url === '/health/liveliness') return res.writeHead(200).end();
     if (req.url === '/v1/models' && req.headers.authorization === 'Bearer ' + key) {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ object: 'list', data: [{ id: 'synthetic-other' }] }));
@@ -453,6 +467,37 @@ test('a detected gateway is stored in Credential Manager and recorded as a hando
   assert.equal(readFileSync(handoffPath, 'utf8'), written);
 });
 
+test('setup preserves a working remote and reports a stopped local gateway without saving it', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'handoff.json');
+  const key = randomUUID();
+  const remote = 'https://gateway.example.invalid/v1';
+  const keyFile = join(root, 'gateway.env');
+  writeFileSync(keyFile, keyName + '=' + randomUUID());
+  writeFileSync(path, JSON.stringify({ ...handoff, keyFile }));
+  let existing = true;
+  const credentials = {
+    readCredentials: () => existing ? { [gatewayCredentialNames[0]]: remote, [gatewayCredentialNames[1]]: key } : {},
+    writeCredential: () => assert.fail('Unexpected gateway write'),
+  };
+  const requests: string[] = [];
+  const fetchGateway: typeof fetch = async (target, options) => {
+    requests.push(String(target));
+    if (String(target) === remote + '/models' && new Headers(options?.headers).get('authorization') === 'Bearer ' + key) {
+      return Response.json({ object: 'list', data: [{ id: defaultModel }] });
+    }
+    return new Response(null, { status: 503 });
+  };
+  assert.equal(await applyGatewayHandoff(root, path, 'detected', credentials, fetchGateway, {}), 'existing-kept');
+  assert.ok(requests.includes(remote + '/models'));
+  assert.ok(!requests.some(url => url.startsWith(fixtureUrl)));
+  existing = false;
+  requests.length = 0;
+  assert.equal(await applyGatewayHandoff(root, path, 'detected', credentials, fetchGateway, {}), 'not-running');
+  assert.deepEqual(requests, [handoff.healthUrl]);
+});
+
 test('Settings "Detect local gateway" stores the found gateway and restarts, or reports none', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'gw-'));
   const key = randomUUID();
@@ -461,34 +506,77 @@ test('Settings "Detect local gateway" stores the found gateway and restarts, or 
   mkdirSync(web);
   const values: Record<string, string | undefined> = {};
   let restarts = 0;
+  let healthy = false;
+  let acceptsKey = false;
+  const remote = 'https://gateway.example.invalid/v1';
+  const remoteKey = randomUUID();
   let tasks: { execute: string; arguments?: string }[] = [];
   const runtime = {
     root: web, version: '2.3.2', alias: gatewayAliases[0], aliases: gatewayAliases, builtInAliases: gatewayAliases,
     credentialsConfigured: false, aliasHealth: () => [], gatewayObservation: () => ({}),
     redact: (value: string) => value, endpoint: { request: async () => new Response(null, { status: 503 }) },
   } as unknown as Runtime;
-  const service = await startAdapter(web, runtime, () => {}, false, () => { restarts++; }, undefined, undefined, undefined, undefined, {
+  const start = (listener?: Awaited<ReturnType<typeof startAdapter>>['listener']) => startAdapter(web, runtime, () => {}, false,
+    keepPairing => { assert.equal(keepPairing, true); restarts++; }, undefined, undefined, undefined, undefined, {
     dataRoot: root,
+    listener, builtinGateway: null,
     gatewayCredentials: { readCredentials: () => ({ ...values }), writeCredential: (name, value) => { values[name] = value ?? undefined; } },
-    fetchGateway: async (target, options) => new URL(String(target)).pathname === '/v1/models' &&
-      new Headers(options?.headers).get('authorization') === 'Bearer ' + key
-      ? Response.json({ object: 'list', data: [{ id: 'synthetic-other' }] }) : new Response(null, { status: 401 }),
+    fetchGateway: async (target, options) => {
+      const url = new URL(String(target));
+      const authorization = new Headers(options?.headers).get('authorization');
+      if (url.pathname === '/health/liveliness') return new Response(null, { status: healthy ? 200 : 503 });
+      if (url.pathname === '/v1/models' && (url.hostname === '127.0.0.1' ? acceptsKey && authorization === 'Bearer ' + key :
+        authorization === 'Bearer ' + remoteKey)) return Response.json({ object: 'list', data: [{ id: 'synthetic-other' }] });
+      return new Response(null, { status: 401 });
+    },
     gatewayDetect: { handoffPath: join(root, 'handoff.json'), homes: { signals: fakeSignals({ tasks: async () => tasks }) } },
   });
+  let service = await start();
   t.after(async () => { await service.close(); rmSync(root, { recursive: true, force: true }); });
   const api = await webAPI(service.pairURL());
   let response = await api.post('/api/settings/model/gateway/detect', {});
   assert.deepEqual([response.status, await response.json()], [200, { result: 'not-found' }]);
   assert.deepEqual(values, {});
   tasks = [{ execute: 'powershell.exe', arguments: '-File "' + join(folder, 'refresh.ps1') + '"' }];
+  values[gatewayCredentialNames[0]] = remote;
+  values[gatewayCredentialNames[1]] = remoteKey;
+  response = await api.post('/api/settings/model/gateway/detect', {});
+  assert.deepEqual([response.status, await response.json()], [200, { result: 'existing-kept' }]);
+  assert.equal(values[gatewayCredentialNames[0]], remote);
+  delete values[gatewayCredentialNames[0]];
+  delete values[gatewayCredentialNames[1]];
+  response = await api.post('/api/settings/model/gateway/detect', {});
+  assert.deepEqual([response.status, await response.json()], [200, { result: 'not-running', source: 'task' }]);
+  healthy = true;
+  response = await api.post('/api/settings/model/gateway/detect', {});
+  assert.deepEqual([response.status, await response.json()], [200, { result: 'models-failed', source: 'task' }]);
+  assert.deepEqual(values, {});
+  assert.equal(restarts, 0);
+  assert.ok(!existsSync(join(root, 'handoff.json')));
+  acceptsKey = true;
   response = await api.post('/api/settings/model/gateway/detect', {});
   const result = await response.json();
   assert.equal(response.status, 202);
-  assert.deepEqual(result, { result: 'select-model', source: 'task', state: 'restarting' });
+  assert.deepEqual(result, { result: 'select-model', source: 'task', state: 'restarting', instance: result.instance });
   assert.doesNotMatch(JSON.stringify(result), new RegExp(key));
   assert.equal(values[gatewayCredentialNames[1]], key);
   assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:4000/');
   await new Promise(done => setTimeout(done, 50));
   assert.equal(restarts, 1);
   assert.ok(existsSync(join(root, 'handoff.json')));
+  writeFileSync(join(root, gatewayHandoffStatusFile), 'select-model');
+  values[gatewayCredentialNames[0]] = remote;
+  values[gatewayCredentialNames[1]] = remoteKey;
+  const { listener } = service;
+  await service.close(true);
+  assert.equal((await api.get('/api/bootstrap')).status, 503);
+  service = await start(listener);
+  const bootstrap = await api.get('/api/bootstrap');
+  assert.equal(bootstrap.status, 200);
+  const state = await bootstrap.json();
+  assert.notEqual(state.instance, result.instance);
+  assert.equal(state.gatewayHandoffStage, 'select-model');
+  assert.equal(values[gatewayCredentialNames[0]], remote);
+  assert.equal(values[gatewayCredentialNames[1]], remoteKey);
+  assert.equal(restarts, 1, 'the status file does not trigger another apply on restart');
 });

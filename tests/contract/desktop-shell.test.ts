@@ -204,7 +204,11 @@ test('the window shows the paired workbench, and a second launch focuses it', as
   assert.equal(window.visible, true);
   assert.equal(window.minimized, false);
   assert.equal(window.focused, 2);
-  // After a settings restart the service reports a new origin and pairing URL.
+  const workbench = 'http://127.0.0.1:49152/';
+  shell.onReady(workbench);
+  assert.equal(origin(), 'http://127.0.0.1:49152');
+  assert.deepEqual(window.loaded, [pair, workbench]);
+  // Other restarts may issue a new origin and pairing URL.
   shell.onReady('http://127.0.0.1:50000/#pair=again');
   assert.equal(origin(), 'http://127.0.0.1:50000');
   assert.throws(() => shell.onReady('https://example.com/#pair=x'), /loopback/);

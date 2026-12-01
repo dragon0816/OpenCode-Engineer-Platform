@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { BuiltinGateway } from '../../apps/adapter/src/llm-gateway/control.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
+import { gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { chromium } from './chromium.ts';
 import { assertUiText } from './forbidden-shell-text.ts';
@@ -100,3 +101,53 @@ test('the built-in LLM gateway card shows status, copies the key without showing
       } finally { await adapter.close(); }
     } finally { await runtime.stop(); }
   });
+
+test('saving a Gateway connection reloads the paired browser tab', { timeout: 120_000 }, async (context) => {
+  const root = dataDirectory();
+  mkdirSync(join(root, 'run'));
+  const alias = 'synthetic-restart';
+  const previous = 'http://before.example.invalid/v1/';
+  const next = 'http://after.example.invalid/v1/';
+  const values: Record<string, string> = { [gatewayCredentialNames[0]]: previous, [gatewayCredentialNames[1]]: randomUUID() };
+  const fetchGateway: typeof fetch = async (target) => String(target).endsWith('/models')
+    ? Response.json({ object: 'list', data: [{ id: alias }] })
+    : Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
+  const runtime = await startRuntime(join(root, 'run'), { url: previous, key: values[gatewayCredentialNames[1]], alias,
+    fetch: fetchGateway, isolatedJob: true }, join(root, 'profile'));
+  context.after(() => runtime.stop());
+  const restart = Promise.withResolvers<boolean>();
+  const start = (listener?: Awaited<ReturnType<typeof startAdapter>>['listener']) =>
+    startAdapter(root, runtime, () => {}, false, restart.resolve, undefined, undefined, undefined, undefined,
+      { listener, builtinGateway: null, fetchGateway, gatewayCredentials: { readCredentials: () => ({ ...values }),
+        writeCredential: (name, value) => { if (value === null) delete values[name]; else values[name] = value; } } });
+  let adapter = await start();
+  context.after(() => adapter.close());
+  const page = await chromium(join(root, 'br'));
+  context.after(() => page.close());
+  const click = (selector: string) => page.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  await page.command('Page.navigate', { url: adapter.pairURL() });
+  await page.ready("document.querySelector('#connection').textContent === '已連線'");
+  const origin = await page.evaluate('location.origin');
+  const before = await page.evaluate("fetch('/api/bootstrap').then(res => res.json()).then(value => value.csrf)");
+  await click('#open-settings');
+  await click('#settings-nav [data-section=model]');
+  await click('#open-gateway-settings');
+  await page.ready('document.querySelector("#gateway-editor-test")?.disabled === false');
+  await page.evaluate(`(() => {
+    const url = document.querySelector('#gateway-editor-url');
+    url.value = ${JSON.stringify(next)};
+    url.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await click('#gateway-editor-test');
+  await page.ready('document.querySelector("#gateway-editor-save")?.disabled === false');
+  await click('#gateway-editor-save');
+  assert.equal(await restart.promise, true);
+  const { listener } = adapter;
+  await adapter.close(true);
+  adapter = await start(listener);
+  await page.ready('document.querySelector("#model-settings-status")?.textContent.includes("已套用 Gateway 連線")');
+  assert.equal(await page.evaluate('location.origin'), origin);
+  assert.equal(await page.evaluate('location.hash'), '');
+  assert.equal(await page.evaluate("fetch('/api/bootstrap').then(res => res.json()).then(value => value.csrf)"), before);
+  assert.equal(values[gatewayCredentialNames[0]], next);
+});

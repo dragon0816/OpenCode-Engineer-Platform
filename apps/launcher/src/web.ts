@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
-import { startAdapter } from '../../adapter/src/main.ts';
+import { startAdapter, workbenchListener } from '../../adapter/src/main.ts';
 import { ExternalExecutor } from '../../adapter/src/runs/external-executor.ts';
 import { directExternalHelpers } from '../../adapter/src/runs/external-direct.ts';
 import { externalHelperInstaller } from '../../adapter/src/runs/external-install.ts';
@@ -70,6 +70,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
   process.once('SIGINT', requestStop);
   process.once('SIGTERM', requestStop);
   let current: { pairURL(): string } | undefined;
+  let listener: ReturnType<typeof workbenchListener> | undefined;
   desktop?.attach(requestStop, () => current?.pairURL());
   let stage: StartupStage | undefined = 'profile';
   try {
@@ -79,7 +80,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     let preferUserCredentials = Boolean(test);
     while (!stopping) {
       stage = 'profile';
-      const restart = Promise.withResolvers<void>();
+      const restart = Promise.withResolvers<boolean>();
       const store = new WebStore(join(root, 'web.sqlite'));
       const customMcp = (() => {
         try {
@@ -98,6 +99,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
       let reopen: NodeJS.Timeout | undefined;
       let attention: NodeJS.Timeout | undefined;
+      let keepPairing = false;
       try {
         if (stopping) break;
         // Helpers run directly as the owner. Tests never look for CLIs installed on the test computer: only the
@@ -110,11 +112,12 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, undefined, { dataRoot: dirname(root), gatewayCredentials: credentials,
-            gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore });
+            gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore, listener });
         stage = 'other';
         requestedReopen(root, service.pairURL);
         current = service;
-        await handoff(service.pairURL());
+        if (!listener) await handoff(service.pairURL());
+        else if (desktop) await desktop.ready(service.workbenchURL());
         stage = undefined;
         if (desktop) {
           // The desktop shell shows the count on the taskbar and tray even while its window is hidden.
@@ -134,12 +137,16 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
             }
           } catch { console.error('OEP could not read its browser reopen request'); }
         }, 1_000);
-        await Promise.race([stop.promise, restart.promise, runtime.finished.then(() => { throw new Error('OpenCode stopped'); })]);
+        keepPairing = Boolean(await Promise.race([stop.promise, restart.promise,
+          runtime.finished.then(() => { throw new Error('OpenCode stopped'); })])) && !stopping;
       } finally {
         if (reopen) clearInterval(reopen);
         if (attention) clearInterval(attention);
         current = undefined;
-        try { await adapter?.close(); }
+        try {
+          await adapter?.close(keepPairing);
+          if (adapter) listener = keepPairing ? adapter.listener : undefined;
+        }
         finally {
           const result = await runtime.stop();
           if (result.supervisorExit !== 0 || result.childExit !== 0 || result.orphans !== 0) {
@@ -155,6 +162,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     writeStartupFailure(root, { stage: failure.report.stage, executionPolicyBlocked: failure.report.executionPolicyBlocked });
     throw failure;
   } finally {
+    if (listener?.server.listening) await new Promise<void>(resolve => listener!.server.close(() => resolve()));
     process.removeListener('SIGINT', requestStop);
     process.removeListener('SIGTERM', requestStop);
     await release();

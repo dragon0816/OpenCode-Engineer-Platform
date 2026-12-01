@@ -200,6 +200,7 @@ test('setup installs the built-in gateway and fills OEP settings from its token 
   const root = scratch();
   const marker: { key?: string } = {};
   const server = createServer((request, response) => {
+    if (request.url === '/health/liveliness') return response.writeHead(200).end();
     if (request.url === '/v1/models' && request.headers.authorization === 'Bearer ' + marker.key) {
       return response.writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ object: 'list', data: [{ id: 'model-a' }, { id: 'model-b' }] }));

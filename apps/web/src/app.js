@@ -3748,7 +3748,7 @@ try {
   const recent = assistantSessions('main').at(-1);
   renderSessions();
   select(knownSessions.has(saved) ? saved : recent?.id);
-  if (pairedLaunch && confirmGatewayApply()) {
+  if (confirmGatewayApply(bootstrap.instance) && gatewayConfigured) {
     find('menu-locale').value = getLocale();
     switchSettingsSection('model');
     showSettings();
