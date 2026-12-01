@@ -447,7 +447,10 @@ test('pinned OpenCode authorizes and admits specialist work through the SSE brok
     const forgery = await run('Synthetic extra parent field', [{ name: delegateTool, args: {
       ...request('forged').args, parentRunId: allowed.input.id,
     } }], [], main, 'verified');
-    assert.deepEqual(forgery.results, []);
+    // An extra parent field is never run; since the 2026-12-01 builder reliability change the model is told the call
+    // does not fit the tool instead of the call being dropped silently. The delegation count below stays at 3.
+    assert.equal(forgery.results.length, 1);
+    assert.match(forgery.results[0], /tool-arguments-invalid/);
     assert.deepEqual(delegations.invoke(delegateTool, request('forged').args, {
       store, session: specialist, input: allowed.input, attachments: service.attachments,
       workspace: () => { throw new Error('Forbidden parent cannot reach workspace'); },

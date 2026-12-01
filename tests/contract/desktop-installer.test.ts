@@ -150,7 +150,9 @@ test('setup reopens a stopped app through Explorer outside the setup process tre
     assert.match(readFileSync(fixture.log, 'utf8'), /restart requested through Explorer/);
   } finally {
     writeFileSync(stop, '');
-    for (let attempt = 0; attempt < 50 && existsSync(started) && !existsSync(done); attempt++) await pause(100);
+    // The Explorer-started command holds its folder until it exits; give it time on a busy PC before cleanup.
+    for (let attempt = 0; attempt < 150 && existsSync(started) && !existsSync(done); attempt++) await pause(100);
+    await pause(1_000);
     fixture.cleanup();
   }
 });
