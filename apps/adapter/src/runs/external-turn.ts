@@ -14,21 +14,15 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   if (!original || ledger.agentModelSource(original.agentID) !== provider) throw new DelegationError('external-settings-changed');
   if (!ledger.external.settings(provider).enabled) throw new DelegationError('external-disabled');
   if (input.workbook) throw new DelegationError('external-workbook-unavailable');
-  // A project assistant's helper gets the project folder by default; listed files narrow it to those files. It works
-  // in a copy, and its edits come back as project changes for the owner to apply.
-  const bound = ledger.assistantProjects?.get(original.agentID);
-  const wholeProject = !input.projectFiles?.length && Boolean(bound) && original.origin === 'web';
-  const binding = input.projectFiles?.length || wholeProject ? bound : undefined;
-  let content: Map<string, Buffer> | undefined;
-  if (input.projectFiles?.length) {
-    if (!binding || original.origin !== 'web') throw new DelegationError('external-provenance-missing');
-    if (input.projectFiles.some((path) => path.split('/').some((part) => blockedExternalName.test(part)))) {
-      throw new DelegationError('external-secret', 'project file');
-    }
-    content = await ledger.assistantProjects!.input(original.agentID, input.projectFiles, signal);
-  } else if (wholeProject) {
-    content = (await ledger.assistantProjects!.folderInput(original.agentID, maxExternalInput / 2, signal)).files;
+  const folders = ledger.assistantProjects;
+  const binding = original.origin === 'web' ? folders?.get(original.agentID) : undefined;
+  const paths = input.projectFiles ?? [];
+  if (paths.length && !binding) throw new DelegationError('external-provenance-missing');
+  if (paths.some(path => path.split('/').some(part => blockedExternalName.test(part)))) {
+    throw new DelegationError('external-secret', 'project file');
   }
+  const projectInput = binding && await folders!.helperInput(original.agentID, session.id, paths, maxExternalInput / 2, signal,
+    id => store.turn(session.id, id)?.run.external?.provider === provider);
   signal.throwIfAborted();
   const owner = store.sessionOwner(session);
   if (!owner || owner.agentID !== original.agentID || owner.workspaceID !== original.workspaceID ||
@@ -82,20 +76,20 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   }
   const selected = collectExternalReferences(references, session.id, referenceIds, workspaceLabel, maxExternalInput - total,
     (path) => ledger.assistantProjects?.classificationForPath(path));
-  for (const { file, data } of selected.entries) { files.push(file); buffers.push(data); }
+  for (const { file, data } of selected.entries) { files.push(file); buffers.push(data); total += data.length; }
   labels.push(...selected.revisions);
   let project;
-  if (binding && content) {
+  if (binding && projectInput) {
     const current = ledger.assistantProjects?.get(owner.agentID);
     if (current?.revision !== binding.revision || current.identity !== binding.identity) throw new DelegationError('external-changed');
-    for (const [name, data] of content) {
+    for (const [name, data] of projectInput.files) {
       qualify(name, data);
       total += data.length;
       if (total > maxExternalInput) throw new DelegationError('external-input-limit');
       files.push({ sourceId: name, name, kind: 'workspace', sha256: sha256(data), bytes: data.length, provenance: {}, parents: [] });
       buffers.push(data);
     }
-    project = { assistant: owner.agentID, revision: binding.revision };
+    project = { assistant: owner.agentID, revision: binding.revision, ...(projectInput.drafts.length && { drafts: projectInput.drafts }) };
   }
   const manifest = { task: { sourceId: session.id, kind: 'owner_text' as const, name: 'message.txt', sha256: sha256(prompt),
     bytes: prompt.length, provenance: {}, parents: [] }, inputs: files, ...(referenceIds.length && { referenceIds }), ...(project && { project }) };

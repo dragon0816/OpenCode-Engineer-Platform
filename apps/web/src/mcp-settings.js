@@ -19,7 +19,8 @@ const control = (text, action) => {
   return button;
 };
 const labels = { connected: message('chat.connected'), disabled: message('chat.disabled'), pending: message('chat.awaiting-connection'),
-  failed: message('tools.connection-failed-run-a-connection-test'), needs_auth: message('chat.credentials-required') };
+  failed: message('tools.connection-failed-run-a-connection-test'), needs_auth: message('chat.credentials-required'),
+  unassigned: message('tools.no-projects-allowed') };
 const connectionDetails = /\b(?:HTTPS|TLS|stdio|MCP)\b/i;
 const oauthLabels = { 'signed-in': message('tools.mcp-oauth-signed-in'), 'signed-out': message('tools.mcp-oauth-signed-out'),
   reauth: message('tools.mcp-oauth-reauth'), pending: message('tools.mcp-oauth-pending') };
@@ -33,7 +34,7 @@ const jsonIssues = {
   credential: message('tools.mcp-json-credential'),
 };
 
-export function bindMcpSettings(projects) {
+export function bindMcpSettings(projects, selectedProject) {
   const editor = find('mcp-editor');
   const form = find('mcp-form');
   const field = (name) => form.elements.namedItem(name);
@@ -191,15 +192,18 @@ export function bindMcpSettings(projects) {
     plainRows.replaceChildren();
     for (const entry of server?.environment ?? []) credential(entry);
     for (const [name, value] of Object.entries(server?.plainHeaders ?? {})) plainHeader({ name, value });
-    const choices = projects().map((project) => {
+    const available = projects();
+    const preferred = selectedProject();
+    const defaultProject = available.some(({ id }) => id === preferred) ? preferred : 'default';
+    const choices = available.map((project) => {
       const { id } = project;
       const label = element('label');
       const input = element('input');
       input.type = 'checkbox';
       input.name = 'project';
       input.value = id;
-      input.checked = server?.appliesToProjects.includes(id) ?? false;
-      label.append(input, ' ', textNode(projectLabel(project)));
+      input.checked = server?.appliesToProjects.includes(id) ?? (id === defaultProject);
+      label.append(input, element('span', projectLabel(project)));
       return label;
     });
     find('mcp-projects').replaceChildren(...choices);
@@ -455,7 +459,7 @@ export function bindMcpSettings(projects) {
           if (window.confirm(t('tools.remove-this-server-configuration'))) void apply({ action: 'remove' }, event.currentTarget);
         }));
       card.append(heading, badges, element('p', joinText([server.transport === 'stdio' ? message('ui.local-program') : message('ui.remote-service'),
-        allowed.length ? joinText(allowed, ', ') : message('tools.no-projects-allowed')])));
+        allowed.length ? joinText(allowed, ', ') : server.status !== 'unassigned' && message('tools.no-projects-allowed')].filter(Boolean))));
       if (server.transport === 'stdio') {
         const trust = server.trust;
         const state = element('p', trust?.changed ? message('server.mcp-trust-changed') :

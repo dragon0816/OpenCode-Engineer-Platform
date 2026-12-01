@@ -311,7 +311,9 @@ try {
   await press(' ', 32);
   await press('Tab', 9);
   assert.equal(await evaluate('document.activeElement.value'), 'default');
-  await press(' ', 32);
+  assert.equal(await evaluate(`document.activeElement.checked &&
+    document.activeElement.labels[0].querySelector('span').checkVisibility() &&
+    document.activeElement.labels[0].textContent.trim() === '受管工作區'`), true);
   await press('Tab', 9);
   assert.equal(await evaluate('document.activeElement.value'), 'secondary');
   await press('Tab', 9);
@@ -432,6 +434,11 @@ try {
   } else await evaluate("document.querySelector('#mcp-form [name=name]').value = '合成工具目錄（已更新）'");
   await click('#mcp-form button[type=submit]');
   await page.ready("document.querySelector('#mcp-servers h4')?.textContent.includes('已更新')");
+  await click('#mcp-servers .settings-actions button:first-child');
+  await evaluate("document.querySelector('#mcp-projects [value=default]').checked = false");
+  await click('#mcp-form button[type=submit]');
+  await page.ready("document.querySelector('.mcp-card[data-capability-state=unassigned]') && document.querySelector('#mcp-restart-bar').hidden");
+  assert.match(await evaluate<string>("document.querySelector('.mcp-badges').textContent"), /尚未允許任何專案/);
   await click('#mcp-servers .settings-actions button:nth-child(2)');
   await page.ready("document.querySelector('.mcp-badges').textContent.includes('已停用')");
   if (marker) {

@@ -625,22 +625,6 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         ...rows.length ? rows : [element('li', message('review.business-empty'))]);
     }
   }
-  // Approved contacts download as vCard (Outlook, phones) or CSV (Excel).
-  for (const button of document.querySelectorAll('[data-business-export]')) {
-    button.addEventListener('click', async () => {
-      button.disabled = true;
-      try {
-        const { name, blob } = await request('/api/business-cards/contacts.' + button.dataset.businessExport, { download: true });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      } catch (error) { setText(queueStatus, errorText(error)); }
-      finally { button.disabled = false; }
-    });
-  }
   document.getElementById('review-refresh').addEventListener('click', () => void refreshQueue());
   return { refreshReviews: refreshQueue, openBiReview };
 }

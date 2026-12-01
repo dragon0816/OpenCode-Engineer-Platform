@@ -813,7 +813,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       JSON.stringify(value) === JSON.stringify(entry[key as keyof typeof entry])));
   const definitionChanged = (server: CustomMcp) => !appliedMcp(server) || changedCredentials.has(server.id) ||
     server.transport === 'stdio' && Boolean(server.trust && !server.trust.changed && server.enabled &&
-      !runtime.remoteMcp?.status.has(server.id));
+      server.appliesToProjects.length && !runtime.remoteMcp?.status.has(server.id));
   const restartNeededMcp = (servers: readonly CustomMcp[]) => servers.some(definitionChanged) ||
     (runtime.customMcp ?? []).some(({ id }) => !servers.some(server => server.id === id)) || changedCredentials.size > 0;
   let benchmarksInFlight = 0;
@@ -1178,13 +1178,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const folders = store.assistantProjects!;
       if (method === 'GET') return send(response, 200, id ? folders.detail(assistant, id) : folders.list(assistant));
       if (method !== 'POST' || !id) throw new HttpError(400, 'project-change-invalid');
-      const { action, ...extra } = await body(request, 1024);
-      if (action !== 'apply' && action !== 'revert' || Object.keys(extra).length) {
+      const { action, expectedRunId, ...extra } = await body(request, 1024);
+      if (action !== 'apply' && action !== 'revert' || Object.keys(extra).length ||
+          expectedRunId !== undefined && (typeof expectedRunId !== 'string' || !uuid.test(expectedRunId))) {
         throw new HttpError(400, 'project-change-invalid');
       }
       const client = new AbortController();
       response.once('close', () => client.abort());
-      return send(response, 200, await folders.apply(assistant, id, action, AbortSignal.any([client.signal, AbortSignal.timeout(60_000)])));
+      const change = await folders.apply(assistant, id, action, AbortSignal.any([client.signal, AbortSignal.timeout(60_000)]), expectedRunId);
+      if (change.regeneration && 'sessionId' in change.regeneration) events.notify(change.regeneration.sessionId);
+      return send(response, 200, change);
     }
     if (telegramHistory) {
       const [, agentId, sessionId] = telegramHistory;
@@ -1981,7 +1984,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           ...server, restartRequired: definitionChanged(server) || Boolean(oauthStatuses.get(server.id)?.needsRestart),
           baseRestartRequired: definitionChanged(server),
           oauthStatus: oauthStatuses.get(server.id),
-          status: assistantMcpPaused(server) ? 'paused' : !server.enabled ? 'disabled' :
+          status: assistantMcpPaused(server) ? 'paused' : !server.enabled ? 'disabled' : !server.appliesToProjects.length ? 'unassigned' :
             appliedMcp(server) ? runtime.remoteMcp?.status.get(server.id) ?? 'pending' : 'pending',
           environment: server.environment.map(({ name, reference }) => ({ name, configured: configured.has(reference) })),
         })),

@@ -2,7 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpError } from '../http/errors.ts';
-import { exploreProjectFolder, readProjectFolder, readProjectGit, readProjectInputs, verifyProjectProposal, prepareProjectEdit, writeProjectEdit } from './assistant-project-folders.ts';
+import { exploreProjectFolder, readHelperProject, readProjectGit, readProjectInputs, verifyProjectProposal, prepareProjectEdit, writeProjectEdit } from './assistant-project-folders.ts';
 import { DelegationError } from './delegation-ledger.ts';
 import { createExternalCopy, ExternalCopy, readExternalProjectChanges, verifiedExternalChanges } from './external-copy.ts';
 import type { Snapshot } from './external-ledger.ts';
@@ -45,7 +45,7 @@ const tasks = {
   checkDirectory: (directory: string) => { checkDirectory(directory); },
   projectInputs: (...args: WithoutCheck<Parameters<typeof readProjectInputs>>) => readProjectInputs(...args, check),
   projectGit: (...args: WithoutCheck<Parameters<typeof readProjectGit>>) => readProjectGit(...args, check),
-  projectFolder: (...args: WithoutCheck<Parameters<typeof readProjectFolder>>) => readProjectFolder(...args, check),
+  helperProject: (...args: WithoutCheck<Parameters<typeof readHelperProject>>) => readHelperProject(...args, check),
   exploreProjectFolder: (...args: WithoutCheck<Parameters<typeof exploreProjectFolder>>) => exploreProjectFolder(...args, check),
   projectProposal: (...args: WithoutCheck<Parameters<typeof verifyProjectProposal>>) => verifyProjectProposal(...args, check),
   prepareProjectEdit: (...args: WithoutCheck<Parameters<typeof prepareProjectEdit>>) => prepareProjectEdit(...args, check),

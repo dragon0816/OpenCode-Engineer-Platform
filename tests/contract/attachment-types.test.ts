@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
-import { uploadType, validateAttachment } from '../../apps/adapter/src/runs/attachments.ts';
+import { uploadExtensions, uploadType, validateAttachment } from '../../apps/adapter/src/runs/attachments.ts';
 
 const extensions = [
   'txt', 'md', 'csv', 'htm', 'json', 'jsonc', 'yaml', 'yml', 'xml', 'log', 'ini', 'cfg', 'conf', 'toml', 'tsv',
@@ -37,4 +37,15 @@ test('binary uploads keep their original MIME and signature rules', () => {
   assert.throws(() => uploadType('sample.bin', 'text/plain'), failure(415, 'attachment-type'));
   assert.throws(() => uploadType('sample.png', 'text/plain'), failure(415, 'attachment-type'));
   assert.throws(() => validateAttachment(Buffer.from('plain text'), 'image/png'), failure(415, 'attachment-type-mismatch'));
+});
+
+test('the composer picker offers every accepted extension, including Office and PDF', () => {
+  const page = readFileSync(new URL('../../apps/web/index.html', import.meta.url), 'utf8');
+  const allowed = page.match(/id="file-input"[^>]+accept="([^"]+)"/)?.[1].split(',');
+  assert.deepEqual(allowed?.sort(), [...uploadExtensions].sort());
+  for (const extension of ['.docx', '.xlsx', '.pptx']) {
+    const mime = uploadType('synthetic' + extension, 'application/octet-stream');
+    assert.match(mime, /^application\/vnd\.openxmlformats-officedocument\./);
+    assert.throws(() => validateAttachment(Buffer.from('invalid Office file'), mime), failure(415, 'attachment-type-mismatch'));
+  }
 });

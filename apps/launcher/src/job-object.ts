@@ -19,6 +19,7 @@ const startupIdleMs = 120_000;
 export function startJob(control: string, workspace: string, env: NodeJS.ProcessEnv, redactStderr?: (text: string) => string,
   startupSignal?: AbortSignal) {
   const powershell = process.env.OEP_PWSH || join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const connectionTest = env.OEP_JOB_MCP_PROBE === '1';
   const processHandle = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/runtime-job.ps1')], {
     cwd: workspace, windowsHide: true, stdio: ['ignore', 'ignore', redactStderr ? 'pipe' : 'ignore'],
     env: { ...env, ...nodeChildEnvironment(), OEP_JOB_NODE: process.execPath, OEP_JOB_CONTROL: control, OEP_JOB_OWNER: String(process.pid) },
@@ -91,11 +92,11 @@ export function startJob(control: string, workspace: string, env: NodeJS.Process
       catch { /* Startup progress never blocks a running job. */ }
     },
     waitForStartup,
-    ready: () => env.OEP_JOB_MCP_PROBE ? until(jobRecord, 15_000) : waitForStartup(jobRecord),
+    ready: () => env.OEP_JOB_MCP_PROBE && !connectionTest ? until(jobRecord, 15_000) : waitForStartup(jobRecord),
     async stop(): Promise<JobStop> {
       if (!exited) {
         writeFileSync(join(control, 'stop'), '');
-        await waitForExit(finished, 8_000);
+        await waitForExit(finished, connectionTest ? 30_000 : 8_000);
       }
       if (!exited) processHandle.kill();
       const supervisorExit = await finished;

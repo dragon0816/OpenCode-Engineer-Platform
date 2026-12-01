@@ -594,8 +594,9 @@ export class ChatService {
     const owner = this.store.sessionOwner(session);
     const knowledgeAllowed = Boolean(owner && this.ledger.agentModelSource(owner.agentID) === 'gateway' && this.runtime.toolTickets &&
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
+    const projectChanges = owner && this.ledger.assistantProjects?.pendingHelperChanges(owner.agentID, session.id);
     return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail, runs: runs.map(publicRun),
-      attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id),
+      attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id), projectChanges,
       browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since };
   }
 
@@ -836,10 +837,10 @@ export class ChatService {
       const files = proposed ?? await workspaceTask('outputManifest', [copyDirectory, changes.manifestSha256], signal);
       const reply = stripTransportText(this.runtime.redact(result.reply)).slice(0, 24_000).toWellFormed();
       if (project && proposed?.length) {
-        await this.ledger.assistantProjects!.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local',
-          proposed, project.revision, signal, {
-            sessionId: session.id, projectFiles: input.projectFiles ?? [], task: this.runtime.redact(input.text),
-          });
+        const folders = this.ledger.assistantProjects!;
+        const regeneration = { sessionId: session.id, projectFiles: input.projectFiles ?? [], task: this.runtime.redact(input.text), runId: run.id };
+        if (project.drafts) await folders.continueHelperDraft(project.assistant, project.revision, project.drafts, proposed, signal, regeneration);
+        else await folders.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local', proposed, project.revision, signal, regeneration);
       }
       check();
       this.store.change(run.id, 'verified', { finishedAt: Date.now(),

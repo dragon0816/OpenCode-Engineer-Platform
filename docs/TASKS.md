@@ -1053,3 +1053,10 @@ Owner request: open the current session assistant's settings from the composer.
 - [ ] Live re-check A4 on the company test PC with the next build: the same SOP and mapping produce a draft that passes the check in one turn, with the CRM steps (from the template and the local sales-orders profile). Then trial it, run it and compare the workbook with A5. Record the `issue` codes in `gateway.jsonl` if any request still fails.
 - [x] Gates with isolated data under `.phase0/`: lint (849 files), typecheck, `npm test` 500/500, scan (1,698 files, 0 hits), `test:e2e:builder` 13/13, `test:e2e:capabilities` 13/13 + 9/9.
 - [ ] Pre-existing, same on unchanged HEAD `9be8a01`: `test:e2e:sales-orders` 14/15 (EPERM removing the test folder after its assertions) and `test:contract:native:isolation` 4/5 (the broker test times out; it waits for refused calls to fail the turn, probably outdated since the 2026-11-30 note behaviour; not investigated).
+## 2026-12-01 Workbench acceptance follow-up
+
+- [x] Default custom MCP workspace assignment and verify connection test cleanup with a lingering fixture.
+- [x] Show helper changes in chat and carry pending edits into follow-up turns. Cover staged file creation, editing, deletion, review and apply.
+- [x] Cover repeat CSV and vCard downloads and Office file selection and upload with synthetic fixtures.
+- [x] Isolated Windows verification passed lint (850 files), typecheck, scan (1,699 files, zero hits), MCP (six segments), helper runs (16/16), helper installers (8/8), and the acceptance tests (3/3). Unit and contract tests passed 492/495. The three Workflow failures and the main Chromium Workflow checkpoint timeout also reproduced on unchanged main.
+- [ ] Recheck on the installed build on the PC that reported the issue.
