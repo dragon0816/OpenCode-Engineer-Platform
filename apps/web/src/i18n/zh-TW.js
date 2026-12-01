@@ -2013,6 +2013,8 @@ export default {
   'project.no-changes': '目前沒有待處理的專案變更。',
   'project.remote-review': '此變更來自遠端觸發，需要擁有者核准。',
   'project.apply': '套用',
+  'project.helper-change-one': '1 個檔案已變更',
+  'project.helper-change-many': '{count} 個檔案已變更',
   'project.revert': '還原',
   'project.before': '變更前',
   'project.after': '變更後',

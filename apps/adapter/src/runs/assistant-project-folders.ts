@@ -30,9 +30,11 @@ export type ChangeFile = { path: string; before: string | null; after: Uint8Arra
 type Image = { sha256: string; content: string };
 type ProjectFile = { path: string; before: Image | null; after: Image | null };
 type Regeneration = { workflowId: string; parameters: Record<string, unknown> } |
-  { sessionId: string; projectFiles: string[]; task: string };
+  { sessionId: string; projectFiles: string[]; task: string; runId?: string };
 type Proposal = { id: string; agent_id: string; binding_revision: number; binding_identity: string;
   source: Source; origin: Origin; state: State; files: string; created_at: number; regeneration: string | null };
+export type HelperDraft = { id: string; sha256: string };
+type PendingHelperDraft = { draft: HelperDraft; files: ProjectFile[] };
 
 const fileLimit = 512 * 1024;
 const changeLimit = 2 * 1024 * 1024;
@@ -207,7 +209,10 @@ function checkedProject(binding: Binding, dataRoot: string, grant: Grant, check:
 }
 
 export function readProjectInputs(binding: Binding, dataRoot: string, grant: Grant, names: readonly string[], check: () => void) {
-  const root = checkedProject(binding, dataRoot, grant, check);
+  return readSelectedProjectFiles(checkedProject(binding, dataRoot, grant, check), names, check);
+}
+
+function readSelectedProjectFiles(root: string, names: readonly string[], check: () => void) {
   return names.map(name => {
     check();
     projectPath(root, name);
@@ -257,8 +262,40 @@ export function walkProjectFolder(root: string, budget: number, check: () => voi
   return { files, skipped };
 }
 
-export function readProjectFolder(binding: Binding, dataRoot: string, grant: Grant, budget: number, check: () => void) {
-  return walkProjectFolder(checkedProject(binding, dataRoot, grant, check), budget, check);
+export function readHelperProject(binding: Binding, dataRoot: string, grant: Grant, selected: readonly string[], budget: number,
+  pending: PendingHelperDraft[], check: () => void) {
+  const root = checkedProject(binding, dataRoot, grant, check);
+  type OverlayFile = { path: string; data: Buffer | null };
+  const overlay = new Map<string, OverlayFile>();
+  const drafts: HelperDraft[] = [];
+  let bytes = 0;
+  for (const { draft, files } of pending) {
+    check();
+    const additions = new Map<string, OverlayFile>();
+    let size = 0;
+    try {
+      for (const { path, before, after } of files) {
+        const key = pathKey(path);
+        if (overlay.has(key)) continue;
+        if ((readImage(root, path)?.sha256 ?? null) !== (before?.sha256 ?? null)) break;
+        const data = after && Buffer.from(after.content, 'base64');
+        if (path.split('/').some(part => blockedExternalName.test(part)) || data && blockedExternalText.test(data.toString('utf8'))) break;
+        additions.set(key, { path, data });
+        size += (before?.content.length ?? 0) + (data?.length ?? 0) * 4 / 3;
+      }
+    } catch { continue; }
+    // Keep conflicting historical proposals available for separate review. Newer compatible drafts win per path.
+    if (files.some(({ path }) => !overlay.has(pathKey(path)) && !additions.has(pathKey(path)))) continue;
+    if (overlay.size + additions.size > 48 || bytes + size > changeLimit) continue;
+    for (const [key, entry] of additions) overlay.set(key, entry);
+    bytes += size;
+    drafts.push(draft);
+  }
+  const base = selected.length ? readSelectedProjectFiles(root, selected.filter(path => !overlay.has(pathKey(path))), check)
+    : walkProjectFolder(root, budget, check).files;
+  const files = base.filter(([path]) => !overlay.has(pathKey(path)));
+  for (const { path, data } of overlay.values()) if (data) files.push([path, data]);
+  return { files, drafts };
 }
 
 export function readProjectGit(binding: Binding, dataRoot: string, grant: Grant, workingTree: boolean, check: () => void) {
@@ -627,14 +664,21 @@ export class ProjectFolders {
     return new Map(files.map(([name, data]) => [name, Buffer.from(data)]));
   }
 
-  /** The whole project folder for an external helper run (see walkProjectFolder). */
-  async folderInput(agent: string, budget: number, signal: AbortSignal) {
+  async helperInput(agent: string, sessionId: string, selected: readonly string[], budget: number, signal: AbortSignal,
+    sameHelper: (id: string) => boolean) {
     const binding = this.get(agent);
     if (!binding) throw invalid();
-    const { files, skipped } = await workspaceTask('projectFolder', [binding, this.root, this.requireGrant(binding), budget], signal);
+    const candidates = this.db.prepare(`SELECT id FROM assistant_project_changes WHERE agent_id=? AND binding_revision=?
+      AND binding_identity=? AND source='helper' AND origin='local' AND state='pending' AND json_extract(regeneration,'$.sessionId')=?
+      ORDER BY created_at DESC, rowid DESC LIMIT 50`).all(agent, binding.revision, binding.identity, sessionId) as Pick<Proposal, 'id'>[];
+    const pending = candidates.filter(({ id }) => sameHelper(id)).map(({ id }) => {
+      const row = this.find(agent, id);
+      return { draft: { id, sha256: digest(Buffer.from(row.files)) }, files: JSON.parse(row.files) as ProjectFile[] };
+    });
+    const { files, drafts } = await workspaceTask('helperProject', [binding, this.root, this.requireGrant(binding), selected, budget, pending], signal);
     signal.throwIfAborted();
     this.requireBinding(agent, binding);
-    return { files: new Map(files.map(([name, data]) => [name, Buffer.from(data)])), skipped };
+    return { files: new Map(files.map(([name, data]) => [name, Buffer.from(data)])), drafts };
   }
 
   async terminalGit(agent: string, revision: number, workingTree: boolean, signal: AbortSignal) {
@@ -691,6 +735,17 @@ export class ProjectFolders {
     return (this.db.prepare('SELECT * FROM assistant_project_changes WHERE agent_id=? ORDER BY created_at DESC LIMIT 50')
       .all(agent) as Proposal[]).map(({ id, state, source, origin, created_at: createdAt, files }) =>
         ({ id, state, source, origin, createdAt, paths: (JSON.parse(files) as ProjectFile[]).map(({ path }) => path) }));
+  }
+
+  pendingHelperChanges(agent: string, sessionId: string) {
+    const binding = this.get(agent);
+    if (!binding) return [];
+    const rows = this.db.prepare(`SELECT id, state, json_array_length(files) AS count, coalesce(json_extract(regeneration,'$.runId'),id) AS runId
+      FROM assistant_project_changes
+      WHERE agent_id=? AND binding_revision=? AND binding_identity=? AND source='helper' AND state IN ('pending','applying')
+      AND json_extract(regeneration,'$.sessionId')=? ORDER BY created_at DESC, rowid DESC LIMIT 50`)
+      .all(agent, binding.revision, binding.identity, sessionId) as { id: string; count: number; runId: string; state: State }[];
+    return rows.map(({ state, ...row }) => ({ ...row, writable: binding.access === 'write', ...(state === 'applying' && { applying: true }) }));
   }
 
   private find(agent: string, id: string) {
@@ -753,8 +808,56 @@ export class ProjectFolders {
     return this.detail(agent, id);
   }
 
-  async apply(agent: string, id: string, action: 'apply' | 'revert', signal = AbortSignal.timeout(60_000)) {
+  async continueHelperDraft(agent: string, revision: number, drafts: readonly HelperDraft[], edits: readonly ChangeFile[], signal: AbortSignal,
+    regeneration: Regeneration) {
+    const binding = this.get(agent);
+    if (!binding || binding.revision !== revision) throw conflict();
+    const current = (draft: HelperDraft) => {
+      this.requireBinding(agent, binding);
+      const row = this.find(agent, draft.id);
+      if (row.source !== 'helper' || row.origin !== 'local' || row.state !== 'pending' || row.binding_revision !== binding.revision ||
+          row.binding_identity !== binding.identity || digest(Buffer.from(row.files)) !== draft.sha256) throw conflict();
+      return row;
+    };
+    const changes = new Map<string, ChangeFile>();
+    const overlays = new Map<string, ProjectFile>();
+    for (const draft of drafts) {
+      for (const file of JSON.parse(current(draft).files) as ProjectFile[]) {
+        const { path, before, after } = file;
+        const key = pathKey(path);
+        if (changes.has(key)) continue;
+        changes.set(key, { path, before: before?.sha256 ?? null, after: after && Buffer.from(after.content, 'base64') });
+        overlays.set(key, file);
+      }
+    }
+    for (const edit of edits) {
+      const key = pathKey(edit.path);
+      const overlay = overlays.get(key);
+      if (overlay && edit.before !== (overlay.after?.sha256 ?? null)) throw conflict();
+      changes.set(key, overlay ? { ...edit, path: overlay.path, before: overlay.before?.sha256 ?? null } : edit);
+    }
+    if (changes.size > 48) throw invalid();
+    const files = (await workspaceTask('projectProposal', [binding, this.root, this.requireGrant(binding), [...changes.values()]], signal))
+      .filter(({ before, after }) => (before?.sha256 ?? null) !== (after?.sha256 ?? null));
+    signal.throwIfAborted();
+    this.transaction(() => {
+      for (const draft of drafts) current(draft);
+      const [draft, ...merged] = drafts;
+      if (files.length) this.db.prepare('UPDATE assistant_project_changes SET files=?, regeneration=? WHERE id=?')
+        .run(JSON.stringify(files), JSON.stringify(regeneration), draft.id);
+      const remove = this.db.prepare('DELETE FROM assistant_project_changes WHERE id=?');
+      for (const { id } of files.length ? merged : drafts) remove.run(id);
+      this.audit('project-helper-draft-updated:' + agent + ':' + draft.id);
+    });
+  }
+
+  async apply(agent: string, id: string, action: 'apply' | 'revert', signal = AbortSignal.timeout(60_000), expectedRunId?: string) {
     const row = this.find(agent, id);
+    if (expectedRunId) {
+      const regeneration = row.regeneration && JSON.parse(row.regeneration) as Regeneration;
+      const latest = regeneration && 'runId' in regeneration ? regeneration.runId ?? id : id;
+      if (expectedRunId !== latest) throw conflict();
+    }
     const binding = this.get(agent);
     const expected = action === 'apply' ? 'pending' : row.state === 'interrupted' ? 'interrupted' : 'applied';
     const finished = action === 'apply' ? 'applied' : 'reverted';

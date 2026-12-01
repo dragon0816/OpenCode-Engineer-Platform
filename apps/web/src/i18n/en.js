@@ -2013,6 +2013,8 @@ export default {
   'project.no-changes': 'No staged project changes.',
   'project.remote-review': 'A remote trigger staged this change. Owner approval is required.',
   'project.apply': 'Apply',
+  'project.helper-change-one': '1 file changed',
+  'project.helper-change-many': '{count} files changed',
   'project.revert': 'Revert',
   'project.before': 'Before',
   'project.after': 'After',

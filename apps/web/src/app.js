@@ -326,6 +326,46 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
   },
 });
 
+function helperChangeNotice(context, assistant, change, previous) {
+  if (previous?.dataset.run === change.runId && previous.dataset.writable === String(change.writable) &&
+      previous.dataset.applying === String(Boolean(change.applying))) return previous;
+  const card = node('section', undefined, 'helper-project-notice');
+  card.dataset.helperProjectChange = change.id;
+  card.dataset.run = change.runId;
+  card.dataset.writable = change.writable;
+  card.dataset.applying = Boolean(change.applying);
+  const summary = node('p', change.count === 1 ? message('project.helper-change-one') :
+    message('project.helper-change-many', { count: formatNumber(change.count) }));
+  summary.setAttribute('role', 'status');
+  const review = action(message('chatProposal.review'), () => openProjectChanges(assistant.id, review, change.id));
+  card.append(summary, review);
+  if (change.writable) {
+    const apply = action(message(change.applying ? 'project.state-applying' : 'project.apply'), async () => {
+      apply.disabled = true;
+      try {
+        await request(`/api/agents/${assistant.id}/project-changes/${change.id}`,
+          { data: { action: 'apply', expectedRunId: change.runId } });
+        if (current === context) {
+          context.state.projectChanges = context.state.projectChanges.filter(({ id }) => id !== change.id);
+          if (document.activeElement === apply || document.activeElement === document.body) prompt.focus({ preventScroll: true });
+          card.remove();
+          panelTabs.get('project-explorer')?.preview.refresh();
+          refresh(context);
+        }
+      } catch (error) {
+        if (current === context) {
+          showError(error);
+          if (error.status === 409) refresh(context);
+        }
+      }
+      finally { apply.disabled = false; }
+    });
+    apply.disabled = Boolean(change.applying);
+    card.append(apply);
+  }
+  return card;
+}
+
 function render(context) {
   const { state, id } = context;
   if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
@@ -346,6 +386,7 @@ function render(context) {
     const previous = new Map([...messages.querySelectorAll('.tool-card')].map((card) => [card.dataset.tool, card]));
     const eventCards = new Map([...messages.querySelectorAll('.event-card')].map((card) => [card.dataset.event, card]));
     const priorProposals = new Map([...messages.querySelectorAll('[data-proposal]')].map(card => [card.dataset.proposal, card]));
+    const priorChanges = new Map([...messages.querySelectorAll('[data-helper-project-change]')].map(card => [card.dataset.helperProjectChange, card]));
     const activity = [...(state.activity ?? [])].sort((left, right) => left.createdAt - right.createdAt);
     let eventIndex = 0;
     const appendEvents = (through) => {
@@ -410,6 +451,12 @@ function render(context) {
       if (item.runId) anchors.set(item.runId, entry);
     }
     appendEvents(Infinity);
+    if (!readOnly && assistant) for (const change of state.projectChanges ?? []) {
+      const card = helperChangeNotice(context, assistant, change, priorChanges.get(change.id));
+      const anchor = anchors.get(change.runId);
+      if (anchor) anchor.after(card);
+      else fragment.append(card);
+    }
     fragment.append(...renderChatProposals(state.proposals, priorProposals));
     delegationResults.place(context, fragment, anchors);
     messages.replaceChildren(fragment);
@@ -2083,7 +2130,7 @@ async function regenerateHelper(agentId, change) {
   prompt.focus();
 }
 
-function openProjectChanges(agentId, opener) {
+function openProjectChanges(agentId, opener, changeId) {
   const key = 'project-changes-' + agentId;
   const preview = openFeaturePreview(key, message('project.changes'), opener);
   const path = '/api/agents/' + agentId + '/project-changes';
@@ -2102,7 +2149,7 @@ function openProjectChanges(agentId, opener) {
       const text = message('project.change-label', { date: formatDate(entry.createdAt), count: entry.paths.length,
         state: states[entry.state] });
       const button = action(text, async () => {
-        try { renderProjectChange(await request(path + '/' + entry.id, { signal: preview.signal })); }
+        try { await loadChange(entry.id); }
         catch (error) { setText(status, errorText(error)); }
       });
       button.dataset.projectChange = entry.id;
@@ -2111,6 +2158,9 @@ function openProjectChanges(agentId, opener) {
       list.append(item);
     }
     content.replaceChildren(entries.length ? list : node('p', message('project.no-changes')));
+  }
+  async function loadChange(id) {
+    renderProjectChange(await request(path + '/' + id, { signal: preview.signal }));
   }
   function renderProjectChange(change) {
     const back = action(message('agents.back'), () => { void load().catch((error) => setText(status, errorText(error))); });
@@ -2141,8 +2191,12 @@ function openProjectChanges(agentId, opener) {
       const button = action(name === 'apply' ? message('project.apply') : message('project.revert'), async () => {
         button.disabled = true;
         try {
-          const next = await request(path + '/' + change.id, { data: { action: name }, signal: preview.signal });
-          if (sessionAgent(current?.id)?.id === agentId) panelTabs.get('project-explorer')?.preview.refresh();
+          const next = await request(path + '/' + change.id, { data: { action: name,
+            ...(change.source === 'helper' && { expectedRunId: change.regeneration?.runId ?? change.id }) }, signal: preview.signal });
+          if (sessionAgent(current?.id)?.id === agentId) {
+            panelTabs.get('project-explorer')?.preview.refresh();
+            refresh(current);
+          }
           renderProjectChange(next);
           setText(status, states[next.state]);
           content.querySelector('button')?.focus();
@@ -2167,7 +2221,7 @@ function openProjectChanges(agentId, opener) {
       content.append(regenerate);
     }
   }
-  void load().catch((error) => { if (!preview.signal.aborted) setText(status, errorText(error)); });
+  void (changeId ? loadChange(changeId) : load()).catch((error) => { if (!preview.signal.aborted) setText(status, errorText(error)); });
 }
 
 function presentAssistantSettings(opener) {

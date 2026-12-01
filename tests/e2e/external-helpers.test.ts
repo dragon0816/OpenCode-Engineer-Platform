@@ -86,7 +86,17 @@ test('the adapter answers health requests during external project work', { timeo
   const runtime = await startRuntime(launch, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-project',
     aliases: ['synthetic-project'], isolatedJob: true, fetch: async () => Response.json({ data: [] }) }, profile);
   let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
-  const helper = memoryHelper(root);
+  const helper = memoryHelper(root, undefined, undefined, (work, prompt) => {
+    const result = join(work, 'synthetic-result.txt');
+    if (prompt === 'Synthetic whole project review') {
+      assert.equal(readFileSync(result, 'utf8'), 'Synthetic first edit\n');
+      assert.equal(existsSync(join(work, 'removed.txt')), false);
+      writeFileSync(result, 'Synthetic second edit\n');
+    } else {
+      writeFileSync(result, 'Synthetic first edit\n');
+      if (existsSync(join(work, 'removed.txt'))) rmSync(join(work, 'removed.txt'));
+    }
+  });
   try {
     adapter = await startAdapter(root, runtime, () => {}, true, undefined, undefined, {
       executor: helper.executor,
@@ -126,7 +136,8 @@ test('the adapter answers health requests during external project work', { timeo
     const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
     const { id } = await json(await api.post(sessions, {}), 201);
     const route = sessions + '/' + id;
-    const input = { id: randomUUID(), text: 'Synthetic project review', attachments: [], workbook: false, projectFiles: ['example.txt'] };
+    writeFileSync(join(project, 'removed.txt'), 'Synthetic original\n');
+    const input = { id: randomUUID(), text: 'Synthetic project review', attachments: [], workbook: false, projectFiles: ['example.txt', 'removed.txt'] };
     const probe = () => new Promise<number>((resolve, reject) => {
       get(api.origin, { agent: false, signal: AbortSignal.timeout(15_000) }, response => {
         response.resume();
@@ -188,7 +199,22 @@ test('the adapter answers health requests during external project work', { timeo
     assert.ok(files.some(path => path.endsWith('example.txt')), JSON.stringify(files));
     assert.ok(files.some(path => path.endsWith('src/extra.txt')), JSON.stringify(files));
     assert.equal(files.some(path => path.includes('node_modules') || path.endsWith('.env')), false, JSON.stringify(files));
-    assert.equal((await json(await api.get('/api/agents/' + agent.id + '/project-changes/' + whole.id))).state, 'pending');
+    const changeRoute = '/api/agents/' + agent.id + '/project-changes/' + input.id;
+    const change = await json(await api.get(changeRoute));
+    assert.equal(change.state, 'pending');
+    assert.deepEqual(change.files, [
+      { path: 'synthetic-result.txt', before: null, after: 'Synthetic second edit\n' },
+      { path: 'removed.txt', before: 'Synthetic original\n', after: null },
+    ]);
+    assert.equal(existsSync(join(project, 'synthetic-result.txt')), false);
+    assert.equal(existsSync(join(project, 'removed.txt')), true);
+    assert.deepEqual((await json(await api.get(route + '/state'))).projectChanges,
+      [{ id: input.id, runId: whole.id, count: 2, writable: true }]);
+    await json(await api.post(changeRoute, { action: 'apply', expectedRunId: input.id }), 409);
+    await json(await api.post(changeRoute, { action: 'apply', expectedRunId: whole.id }));
+    assert.equal(readFileSync(join(project, 'synthetic-result.txt'), 'utf8'), 'Synthetic second edit\n');
+    assert.equal(existsSync(join(project, 'removed.txt')), false);
+    assert.deepEqual((await json(await api.get(route + '/state'))).projectChanges, []);
   } finally {
     await adapter?.close();
     await runtime.stop();

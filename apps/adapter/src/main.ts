@@ -1176,13 +1176,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const folders = store.assistantProjects!;
       if (method === 'GET') return send(response, 200, id ? folders.detail(assistant, id) : folders.list(assistant));
       if (method !== 'POST' || !id) throw new HttpError(400, 'project-change-invalid');
-      const { action, ...extra } = await body(request, 1024);
-      if (action !== 'apply' && action !== 'revert' || Object.keys(extra).length) {
+      const { action, expectedRunId, ...extra } = await body(request, 1024);
+      if (action !== 'apply' && action !== 'revert' || Object.keys(extra).length ||
+          expectedRunId !== undefined && (typeof expectedRunId !== 'string' || !uuid.test(expectedRunId))) {
         throw new HttpError(400, 'project-change-invalid');
       }
       const client = new AbortController();
       response.once('close', () => client.abort());
-      return send(response, 200, await folders.apply(assistant, id, action, AbortSignal.any([client.signal, AbortSignal.timeout(60_000)])));
+      const change = await folders.apply(assistant, id, action, AbortSignal.any([client.signal, AbortSignal.timeout(60_000)]), expectedRunId);
+      if (change.regeneration && 'sessionId' in change.regeneration) events.notify(change.regeneration.sessionId);
+      return send(response, 200, change);
     }
     if (telegramHistory) {
       const [, agentId, sessionId] = telegramHistory;

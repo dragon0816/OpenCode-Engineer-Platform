@@ -2,7 +2,8 @@ import { readdirSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { ExternalExecutor, type ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 
-export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalLauncher | undefined) {
+export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalLauncher | undefined,
+  edit = (work: string, _prompt: string) => writeFileSync(join(work, 'synthetic-result.txt'), 'Synthetic verified output\n')) {
   const launched: string[] = [];
   // The files each run found in its work folder, as relative paths with forward slashes.
   const seen: string[][] = [];
@@ -30,7 +31,7 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
           launched.push(prompt);
           seen.push(readdirSync(work.root, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
             .map(entry => join(entry.parentPath, entry.name).slice(work.root.length + 1).replaceAll(sep, '/')).sort());
-          writeFileSync(join(work.root, 'synthetic-result.txt'), 'Synthetic verified output\n');
+          edit(work.root, prompt);
           const reply = 'Synthetic external reply';
           const stdout = provider === 'codex_cli' ? [
             { type: 'thread.started' }, { type: 'turn.started' }, { type: 'item.completed', item: { type: 'agent_message', text: reply } },
