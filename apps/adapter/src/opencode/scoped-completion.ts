@@ -7,7 +7,7 @@ export type RelayScope = { nonce: string; model: string; permissions: readonly P
   rejectedSkills?: ReadonlySet<string>;
   brokered?: (name: string) => boolean;
   issue?: (tool: string, callID: string, args: unknown) => string;
-  reject?: (tool: string, callID: string, issue: RejectedCall['issue'], args: unknown, sent: Record<string, unknown>) => string };
+  reject?: (tool: string, callID: string, issue: RejectedCall['issue'], args: unknown, sent: Record<string, unknown>, bytes?: number) => string };
 
 export function matchesNonce(content: unknown, nonce: string): boolean {
   if (typeof content === 'string') return content.endsWith(nonceMarker(nonce));
@@ -134,7 +134,7 @@ export function authorizeToolCalls(frames: Record<string, unknown>[], allowed: S
   }
   const ids = new Set<string>();
   const brokerCalls: { call: Call; args: Record<string, unknown>; id: string }[] = [];
-  const rejected: { call: Call; id: string; issue: RejectedCall['issue']; args?: unknown }[] = [];
+  const rejected: { call: Call; id: string; issue: RejectedCall['issue']; args?: unknown; bytes?: number }[] = [];
   for (const call of calls.values()) {
     if (!call.id || !call.name || ids.has(call.id) || !allowed.has(call.name)) throw new Error('Tool not authorized');
     ids.add(call.id);
@@ -149,7 +149,8 @@ export function authorizeToolCalls(frames: Record<string, unknown>[], allowed: S
     if (args && containsTransport(args)) throw new Error('Invalid tool arguments');
     if (!args) {
       if (!brokered || !scope.reject) throw new Error('Invalid tool arguments');
-      rejected.push({ call, id: call.id, issue: readable ? 'arguments-invalid' : truncated ? 'arguments-truncated' : 'arguments-unreadable' });
+      rejected.push({ call, id: call.id, issue: readable ? 'arguments-invalid' : truncated ? 'arguments-truncated' : 'arguments-unreadable',
+        bytes: Buffer.byteLength(text) });
       continue;
     }
     if (call.name === 'skill' && (typeof args.id !== 'string' || Object.keys(args).length !== 1 ||
@@ -173,11 +174,11 @@ export function authorizeToolCalls(frames: Record<string, unknown>[], allowed: S
     call.pieces[0].arguments = JSON.stringify({ ...args, [transportField]: token });
     for (const piece of call.pieces.slice(1)) piece.arguments = '';
   }
-  for (const { call, id, issue, args } of rejected) {
+  for (const { call, id, issue, args, bytes } of rejected) {
     // The model's own arguments when they are an object (OpenCode's schema check may answer first, which is also a
     // readable error), otherwise stand-in values so the call reaches the broker and its reason.
     const sent = objectRecord(args) ?? standInArguments(schemas.get(call.name!));
-    call.pieces[0].arguments = JSON.stringify({ ...sent, [transportField]: scope.reject!(call.name!, id, issue, args, sent) });
+    call.pieces[0].arguments = JSON.stringify({ ...sent, [transportField]: scope.reject!(call.name!, id, issue, args, sent, bytes) });
     for (const piece of call.pieces.slice(1)) piece.arguments = '';
   }
   // A call cut off at the output limit is answered like any other call, so the turn goes on to the next model request.

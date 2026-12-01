@@ -256,6 +256,22 @@ export class AttachmentService {
     } finally { this.pending--; }
   }
 
+  /**
+   * An attachment of the conversation by its ID, or the latest one with that file name. Attachment IDs stay valid for the
+   * whole conversation, so a later turn (for example a builder trial) can use a file the owner attached earlier.
+   */
+  find(sessionID: string, reference: string) {
+    if (uuid.test(reference)) return this.store.attachment(sessionID, reference);
+    const name = reference.trim().toLowerCase();
+    return this.store.attachments(sessionID).findLast(item => item.name.toLowerCase() === name);
+  }
+
+  /** The conversation's attachments for the model: ID, file name and type, newest last. */
+  listing(sessionID: string, except: readonly string[] = [], limit = 30) {
+    return this.store.attachments(sessionID).filter(item => !except.includes(item.id)).slice(-limit)
+      .map(({ id, name, mime }) => `${id} · ${JSON.stringify(name)} · ${mime}`);
+  }
+
   read(sessionID: string, workspace: string, id: string, preview: boolean) {
     const record = this.store.attachment(sessionID, id);
     if (!record) throw new HttpError(404, 'session-attachment-not-found');

@@ -11,7 +11,12 @@ import { salesWorkbookFolder, salesWorkbookTarget } from '../workflow-sales-work
 import { openWorkspaceFile } from '../workspace.ts';
 
 export type InstalledSalesScript = { profile: string; actions: unknown[]; origins: string[];
+  /** The hand-built script's sign-in settings, so the drafted CRM step signs in the same way. */
+  identityOrigins?: string[]; headless?: boolean; actionTimeoutSeconds?: number;
   defaults: { date_from?: string; date_to?: string; usd?: number; twd?: number } };
+
+/** Values the builder may set when it creates a draft from the template (oep_build_from_template). */
+export type SalesTemplateValues = { date_from?: string; date_to?: string; crm_from?: string; crm_to?: string; usd?: number; twd?: number };
 
 const fixed = (value: unknown) => ({ source: 'fixed', value });
 const isoDate = (value: unknown) => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) ? value : undefined;
@@ -37,6 +42,7 @@ export function installedSalesScript(root: string): InstalledSalesScript | undef
       const report = objectRecord(settings?.['sales.report']);
       const rates = objectRecord(report?.rates);
       return { profile, actions: browser.actions as unknown[], origins: [...script.allowedOrigins, ...script.identityOrigins],
+        identityOrigins: [...script.identityOrigins], headless: script.headless, actionTimeoutSeconds: script.actionTimeoutMs / 1000,
         defaults: { date_from: isoDate(report?.dateFrom), date_to: isoDate(report?.dateTo), usd: rate(rates?.USD), twd: rate(rates?.TWD) } };
     } catch { /* Try the next profile. */ }
   }
@@ -61,9 +67,11 @@ const syntheticRows = [
 
 /**
  * A complete Sales OI Workflow definition that passes the builder check once `identity` is the build's workflowId.
- * `folder` is the owner's absolute output folder; without it the run delivers the workbook as a download.
+ * `folder` is the owner's absolute output folder; without it the run delivers the workbook as a download. `values` replace
+ * the fiscal-year and rate defaults.
  */
-export function salesOrdersTemplate(installed?: InstalledSalesScript, identity = '<workflowId from oep_build_write>', folder?: string) {
+export function salesOrdersTemplate(installed?: InstalledSalesScript, identity = '<workflowId from oep_build_write>', folder?: string,
+  values: SalesTemplateValues = {}, title?: string) {
   const actions = installed
     ? installed.actions.map(item => {
       const action = objectRecord(item);
@@ -72,7 +80,7 @@ export function salesOrdersTemplate(installed?: InstalledSalesScript, identity =
     })
     : syntheticActions;
   const table = actions.map(objectRecord).findLast(action => action?.do === 'read_table')?.save_as as string;
-  const defaults = installed?.defaults ?? {};
+  const defaults = { ...installed?.defaults, ...values };
   const consent = { source: 'step', step_index: 0, path: ['proceed'] };
   const crmDate = (iso?: string) => iso && `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
   const parameter = (name: string, label: string, kind: string, value?: unknown) =>
@@ -80,14 +88,14 @@ export function salesOrdersTemplate(installed?: InstalledSalesScript, identity =
   const output = salesWorkbookFolder(folder);
   return {
     kind: 'workflow',
-    metadata: { identity, title: 'Sales orders by owner and month (EUR)' },
+    metadata: { identity, title: title ?? 'Sales orders by owner and month (EUR)' },
     description: 'Searches the CRM sales orders for the fiscal year, maps each owner to a department with the uploaded mapping ' +
       'workbook, and writes the Owner x month EUR workbook (eight sheets with checks). The owner confirms before the CRM search.',
     parameters: [
       parameter('date_from', 'Fiscal year start', 'date', defaults.date_from),
       parameter('date_to', 'Fiscal year end', 'date', defaults.date_to),
-      parameter('crm_from', 'Start date as typed in the CRM filter (DD.MM.YYYY)', 'text', crmDate(defaults.date_from)),
-      parameter('crm_to', 'End date as typed in the CRM filter (DD.MM.YYYY)', 'text', crmDate(defaults.date_to)),
+      parameter('crm_from', 'Start date as typed in the CRM filter (DD.MM.YYYY)', 'text', values.crm_from ?? crmDate(defaults.date_from)),
+      parameter('crm_to', 'End date as typed in the CRM filter (DD.MM.YYYY)', 'text', values.crm_to ?? crmDate(defaults.date_to)),
       parameter('usd', 'USD to EUR rate', 'number', defaults.usd),
       parameter('twd', 'TWD to EUR rate', 'number', defaults.twd),
       { name: 'mapping', label: 'Owner to department mapping (.xlsx)', kind: 'upload', required: true, accept: ['.xlsx'] },
@@ -97,7 +105,12 @@ export function salesOrdersTemplate(installed?: InstalledSalesScript, identity =
       { capability: targets.checkpoint, inputs: {
         prompt: fixed('Search the CRM sales orders for the selected period and write a new Excel workbook?'),
         fields: fixed([{ name: 'proceed', label: 'Search the CRM and write the workbook', kind: 'boolean', required: true }]) } },
-      { capability: targets.web, inputs: { actions: fixed(actions), values: { source: 'run', path: [] }, consent } },
+      // The CRM step signs in like the hand-built Workflow: its signed-in Edge profile, Windows sign-in for the CRM and
+      // identity sites, and its window and wait settings. Without a hand-built script the window is shown so the owner
+      // can sign in, and each action waits up to 60 s.
+      { capability: targets.web, inputs: { actions: fixed(actions), values: { source: 'run', path: [] }, consent,
+        session: fixed({ profile: 'signed-in', identity_origins: installed?.identityOrigins ?? [], headless: installed?.headless ?? false,
+          action_timeout_seconds: installed?.actionTimeoutSeconds ?? 60 }) } },
       { capability: salesWorkbookTarget, inputs: {
         mapping: { source: 'run', path: ['mapping'] }, settings: { source: 'run', path: [] },
         browser: { source: 'step', step_index: 1, path: [] }, table: fixed(table), sample: fixed(syntheticRows), approved: consent,
@@ -108,17 +121,20 @@ export function salesOrdersTemplate(installed?: InstalledSalesScript, identity =
 }
 
 export const salesOrdersGuide = `Sales OI from an SOP: adapt this template instead of writing a Workflow from scratch.
+Create the draft with oep_build_from_template {"kind":"sales-orders","name":"<kebab-case>","parameters":{...},"folder":"..."}
+(OEP writes the whole file), then change it with small oep_build_patch operations. Never resend the whole file.
 
 - Keep the graph: step 0 the checkpoint, step 1 the CRM browser step (consent = the checkpoint answer), step 2
   ${salesWorkbookTarget} last. The workbook reads the CRM rows from the browser step result (\`browser\`) and the
   \`read_table\` result named by \`table\`. \`sample\` holds synthetic rows that only previews use; it is never the data source.
 - Browser actions: follow the SOP's steps in order (open the order list, open the filters, fill the date range, search, read
-  every page with read_table and pagination). Use the labels and selectors the SOP names. The CRM search is planned in a
+  every page with read_table and pagination). Use the labels and selectors the SOP names. Keep the step's \`session\`: it signs
+  in to the CRM like the hand-built sales-orders Workflow (same browser profile and sign-in settings). The CRM search is planned in a
   preview and runs only in an owner run after the checkpoint. \`{name}\` placeholders take run parameters (values: all run
   parameters); \`crm_from\` and \`crm_to\` are the dates as the CRM filter expects them.
 - Parameters: set the owner's fiscal year (date_from, date_to, crm_from, crm_to) and the USD and TWD rates as defaults.
   \`mapping\` stays a required .xlsx upload. Read these columns per row: ${salesColumns.join(', ')}.
 - Output: add \`"folder": {"source":"fixed","value":"<absolute output folder>"}\` to the workbook step when the owner gave a
   folder; without it the run delivers the workbook as a download.
-- Set metadata.identity to your build's workflowId, write it with oep_build_write, then run oep_build_check and fix every
-  finding until the result is pass. Trial it with oep_build_trial and uploads: {"mapping": "<attachment ID>"}.`;
+- After oep_build_from_template, run oep_build_check and fix every finding with oep_build_patch until the result is pass.
+  Trial it with oep_build_trial and uploads: {"mapping": "<attachment ID or file name from this conversation>"}.`;

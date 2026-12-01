@@ -1060,6 +1060,18 @@ Owner request: open the current session assistant's settings from the composer.
 - [ ] Live re-check A4 on the company test PC with the next build: the same SOP and mapping produce a draft that passes the check in one turn, with the CRM steps (from the template and the local sales-orders profile). Then trial it, run it and compare the workbook with A5. Record the `issue` codes in `gateway.jsonl` if any request still fails.
 - [x] Gates with isolated data under `.phase0/`: lint (849 files), typecheck, `npm test` 500/500, scan (1,698 files, 0 hits), `test:e2e:builder` 13/13, `test:e2e:capabilities` 13/13 + 9/9.
 - [ ] Pre-existing, same on unchanged HEAD `9be8a01`: `test:e2e:sales-orders` 14/15 (EPERM removing the test folder after its assertions) and `test:contract:native:isolation` 4/5 (the broker test times out; it waits for refused calls to fail the turn, probably outdated since the 2026-11-30 note behaviour; not investigated).
+## 2026-12-02 Sales OI build and run after live A4 on 1.0.34 (branch `t3/builder-template-browser-fixes`)
+
+[Decision record](DECISIONS.md#2026-12-02-sales-oi-build-and-run-after-live-a4-on-1034-template-draft-attachments-browser-step-budgets)
+
+- [x] Builder: `oep_build_from_template` (sales-orders) and `oep_build_patch` (six operations, all or none). Skill, format and template guide updated; Skill refresh for the untouched 1.0.33/1.0.34 copy. Tests: `builder` (2 new), `default-skills` (1 new).
+- [x] Relay: the second cut-off call of a tool in a turn is answered with "your call was cut at N bytes; use oep_build_from_template or append parts ≤ 8 KB". Test: `tool-tickets` (1 new).
+- [x] Attachments: each turn lists earlier attachments of the conversation; trial uploads by ID or file name; upload parameters given as attachments are staged.
+- [x] Browser step `session` (A5's signed-in profile, Windows sign-in for step and identity sites, window and wait from the hand-built script); the template sets it. Failure detail (action, target, page, wait) in the run log, the run panel and trial logs.
+- [x] Budgets: owner runs with a browser step or the Sales OI workbook get 600 s and 16 MiB; failures name the budget (`workflow-budget-time`, `-steps`, `-models`, `-data`) with its limit.
+- [x] E2E `tests/e2e/builder-template.test.ts` (in `test:e2e:builder`; pinned OpenCode, synthetic model, three turns: two cut-off calls then the exact guidance, template plus patches to a passing check, turn 1 outside the history window and its attachment used by turn 3 trials by ID and by name). E2E `tests/e2e/browser-session.test.ts` (in `test:e2e:sales-orders`; real Edge and the synthetic CRM with single sign-on: a template draft reads 500 orders, over the old 96 KB budget, in the signed-in profile and writes the workbook; a missing target fails with action, target, page and wait; a run out of time names `workflow-budget-time` and the action).
+- [ ] Live re-check A4 on the company test PC: build from the SOP and mapping in Main (expect `oep_build_from_template` and patches, no repeated cut-offs), trial with the mapping attached earlier, then run the draft as owner: the CRM read must sign in like A5 and finish within 600 s; compare the workbook with A5. If it fails, read the failed step's reason and detail in the run panel.
+
 ## 2026-12-01 Workbench acceptance follow-up
 
 - [x] Default custom MCP workspace assignment and verify connection test cleanup with a lingering fixture.

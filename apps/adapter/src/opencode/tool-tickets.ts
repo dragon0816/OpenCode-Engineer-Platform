@@ -15,12 +15,18 @@ export type ToolExplainer = (args: Args) => string | undefined;
  * A call OEP answers with an error instead of running it: the arguments could not be read (not JSON, or cut off at the
  * model's output limit) or did not fit the tool. The model receives the reason as the tool result and can try again.
  */
-export type RejectedCall = { issue: 'arguments-unreadable' | 'arguments-truncated' | 'arguments-invalid'; detail?: string };
+export type RejectedCall = { issue: 'arguments-unreadable' | 'arguments-truncated' | 'arguments-invalid'; detail?: string;
+  /** Bytes of argument text that arrived before a call was cut off. */
+  bytes?: number;
+  /** How many calls of this tool were cut off in this turn so far, this one included. */
+  repeat?: number };
 type Ticket = { launch: string; sessionID: string; runID: string; tool: string; callID: string; argsHash: string; expires: number;
   rejected?: RejectedCall };
 type Active = { identity: Identity; signal: AbortSignal; current: () => ToolScope | undefined; fingerprint: string; invoke?: RunTools;
   beforeInvoke?: () => void;
-  onAbort: () => void; calls: Set<string>; tickets: Map<string, Ticket> };
+  onAbort: () => void; calls: Set<string>; tickets: Map<string, Ticket>;
+  /** Calls cut off at the model's output limit in this turn, per tool. */
+  truncated: Map<string, number> };
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -90,7 +96,7 @@ export class ToolTickets {
       if (this.active === attempt) this.revoke();
     };
     const attempt: Active = { identity, signal, current, invoke, beforeInvoke, onAbort: close, fingerprint: JSON.stringify(identity.scope),
-      calls: new Set(), tickets: new Map() };
+      calls: new Set(), tickets: new Map(), truncated: new Map() };
     this.active = attempt;
     signal.addEventListener('abort', close, { once: true });
     const ticket = (tool: string, callID: string, argsHash: () => string, rejected?: RejectedCall) => {
@@ -115,9 +121,14 @@ export class ToolTickets {
        * call carries to OpenCode with the ticket: the model's own when they are an object, otherwise stand-in values that
        * pass OpenCode's schema check so the call reaches the broker.
        */
-      reject: (tool: string, callID: string, issue: RejectedCall['issue'], args?: unknown, sent: Args = {}) => {
+      reject: (tool: string, callID: string, issue: RejectedCall['issue'], args?: unknown, sent: Args = {}, bytes?: number) => {
         const detail = issue === 'arguments-invalid' ? this.explain(tool, args) : undefined;
-        return ticket(tool, callID, () => this.hash(tool, sent, false), { issue, ...(detail && { detail }) });
+        // A model that keeps resending the same oversized call is told exactly what to do instead (a loop guard by instruction;
+        // the turn goes on).
+        const repeat = issue === 'arguments-truncated' ? (attempt.truncated.get(tool) ?? 0) + 1 : undefined;
+        if (repeat) attempt.truncated.set(tool, repeat);
+        return ticket(tool, callID, () => this.hash(tool, sent, false), { issue, ...(detail && { detail }),
+          ...(bytes !== undefined && { bytes }), ...(repeat && { repeat }) });
       },
     };
   }

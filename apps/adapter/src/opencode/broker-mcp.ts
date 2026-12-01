@@ -1,5 +1,5 @@
 import { startLoopbackMcp } from './loopback-mcp.ts';
-import { biQueryTool, brokerMcpName, knowledgeTool, readFileTool, statusTool, workflowTool, writeFileTool, writeWorkbookTool } from './permissions.ts';
+import { biQueryTool, brokerMcpName, builderToolNames, knowledgeTool, readFileTool, statusTool, workflowTool, writeFileTool, writeWorkbookTool } from './permissions.ts';
 import { stripTransport, transportField } from './tool-transport.ts';
 import type { RejectedCall, ToolTickets } from './tool-tickets.ts';
 import { fileReadArgs, fileWriteArgs, fileWriteLimit, workbookInput } from '../runs/controlled-files.ts';
@@ -26,14 +26,23 @@ const schema = (properties: Record<string, unknown>, required: string[] = []) =>
 });
 const readOnly = { readOnlyHint: true, destructiveHint: false };
 
+const builderTool = (tool: string) => (builderToolNames as readonly string[]).includes(tool);
+
 /** The tool result for a call OEP did not run because its arguments could not be used. It tells the model how to fix it. */
 export function rejectedToolResult(tool: string, rejected: RejectedCall, inputSchema?: unknown) {
   const schema = objectRecord(inputSchema);
   const fields = Object.keys(objectRecord(schema?.properties) ?? {}).filter(name => name !== transportField);
   const required = (Array.isArray(schema?.required) ? schema.required : []).filter(name => name !== transportField);
+  // The same call cut off again: say exactly what to do instead (live A4 on 1.0.34 resent one oversized call 51 times).
+  if (rejected.issue === 'arguments-truncated' && (rejected.repeat ?? 1) >= 2) {
+    const guidance = builderTool(tool) ? `your call was cut at ${rejected.bytes ?? 0} bytes; use oep_build_from_template or append parts ≤ 8 KB`
+      : `your call was cut at ${rejected.bytes ?? 0} bytes; send a smaller call`;
+    return { isError: true, error: 'tool-arguments-invalid', tool, message: `OEP did not run ${tool}: ${guidance}`, guidance };
+  }
   const reason = rejected.issue === 'arguments-truncated'
-    ? 'The arguments were cut off at the model output limit, so they are not complete JSON. Send a smaller call; ' +
-      'for a large build file, write it in parts (oep_build_write with append: true for each further part).'
+    ? `The arguments were cut off at the model output limit after ${rejected.bytes ?? 0} bytes, so they are not complete JSON. ` +
+      'Send a smaller call; for a large build file, write it in parts of up to 8 KB (oep_build_write with append: true for each ' +
+      'further part), or create a Sales OI draft with oep_build_from_template.'
     : rejected.issue === 'arguments-unreadable' ? 'The arguments are not valid JSON. Send one JSON object with the fields below.'
     : 'The arguments do not fit this tool.' + (rejected.detail ? ' ' + rejected.detail : '');
   const shape = fields.length ? ` Fields: ${fields.join(', ')}.` + (required.length ? ` Required: ${required.join(', ')}.` : '') : '';

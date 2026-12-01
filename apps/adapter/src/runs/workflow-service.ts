@@ -35,7 +35,8 @@ import { companyProfile } from './company-connectors.ts';
 import type { SalesOrdersService } from './company-sales-orders.ts';
 import { ocrOptions, parseOcrRequest, recognizeDocument, type OcrResult } from './document-recognition.ts';
 import { extractFields, isExtraction, mergeReview, parseFieldDefinitions, parseThreshold, reviewForm } from './extract-fields.ts';
-import { runWebStep } from './workflow-web.ts';
+import { runWebStep, webActionTimeoutMs } from './workflow-web.ts';
+import { browserFailureDetail, paramsDetail, parseWebSession, type BrowserAction } from './browser-actions.ts';
 import { webValues } from './workflow-definition.ts';
 import type { OfficeCapabilities } from './office-capabilities.ts';
 import { isOfficeTarget, officeCall, officeChanges, officeFileLimit, officeTargets } from './office-input.ts';
@@ -52,6 +53,23 @@ type Context = { assistant: string; model: string; signal?: AbortSignal; current
 const standard = { timeoutMs: 90_000, steps: 32, models: 3, bytes: workflowValueLimit };
 // Reading a paginated CRM table through a company sign-in takes minutes; AEP allows its browser step 600 seconds.
 const salesOrdersStandard = { ...standard, timeoutMs: 600_000 };
+// The owner's runs of a Workflow that operates a website, including a Sales OI Workflow drafted from the sales-orders
+// template: the same 600 s as the hand-built Workflow, and room for a whole CRM table in the step result (read_table keeps
+// up to 10,000 rows; the hand-built Workflow keeps its rows outside the step results instead).
+const browserStandard = { ...standard, timeoutMs: 600_000, bytes: 16 * 1024 * 1024 };
+// Fixed run failure codes that name the budget that ran out, with the limit in the failed step's log entry.
+const budgetCodes = { timeoutMs: 'workflow-budget-time', steps: 'workflow-budget-steps', models: 'workflow-budget-models',
+  bytes: 'workflow-budget-data' } as const;
+/** The budget failure of runs recorded by 1.0.34 and earlier, before a failure named its budget. Its text stays for them. */
+export const legacyBudgetFailure = 'workflow-budget-exceeded';
+
+/** The run budget ceiling of a checked Workflow for a run started from `origin`. */
+export function workflowLimits(checked: Pick<ReturnType<typeof checkWorkflow>, 'companyKind' | 'salesWorkbook' | 'plan'>,
+  origin: WorkflowRun['origin']) {
+  if (checked.companyKind === 'salesOrders') return salesOrdersStandard;
+  if (origin === 'owner' && (checked.salesWorkbook || checked.plan.some(step => step.target === targets.web))) return browserStandard;
+  return standard;
+}
 const limitKeys = Object.keys(standard) as (keyof typeof standard)[];
 const workflowFileLimit = nccFileLimit;
 const unavailable = () => new HttpError(404, 'workflow-unavailable');
@@ -470,12 +488,12 @@ export class WorkflowService {
     if (context.pluginEvent && checked.plan.some(({ target, inputs }) =>
       (target === targets.model && inputs.prompt.source !== 'fixed') ||
       ((target === targets.python || target === targets.coding) && inputs.request.source !== 'fixed'))) throw unavailable();
-    const limits = budgets(budget, checked.companyKind === 'salesOrders' ? salesOrdersStandard : standard);
+    const limits = budgets(budget, workflowLimits(checked, origin));
     const settings = this.store.settings(workflow.id);
     const fields = this.resolvedFields(parameters, { ...settings, ...objectRecord(values) });
     const bound = bindWorkflowParameters(fields, values, limits.bytes, settings);
     this.bindUploads(fields, bound, context.channel);
-    if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-exceeded');
+    if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-steps', { limit: limits.steps });
     if (checked.companyKind && (!this.company || origin !== 'owner')) throw unavailable();
     if (checked.companyKind === 'salesOrders' && (!this.salesOrders || context.channel)) throw unavailable();
     const officeTrial = mode === 'preview' && checked.salesWorkbook && origin === 'chat';
@@ -519,7 +537,7 @@ export class WorkflowService {
     if (waiting.prompt.proposal && run.mode === 'run' && answer.reviewed === true &&
         this.cards.proposal(waiting.prompt.proposal).status === 'pending') throw new HttpError(409, 'business-card-review-pending');
     waiting.bytes += Buffer.byteLength(JSON.stringify(answer));
-    if (waiting.bytes > waiting.limits.bytes) throw new HttpError(422, 'workflow-budget-exceeded');
+    if (waiting.bytes > waiting.limits.bytes) throw new HttpError(422, 'workflow-budget-data', { limit: waiting.limits.bytes });
     const pausedAt = checked.plan[waiting.prompt.step - 1].target;
     if (pausedAt === targets.fields) {
       // The person's answers replace the uncertain values; confirmed fields count as fully confident.
@@ -582,7 +600,7 @@ export class WorkflowService {
     }
     const complete = async (prompt: string, input: unknown) => {
       if (++models > limits.models || !boundedWorkflowValue(input, limits.bytes)) {
-        failure = 'workflow-budget-exceeded';
+        failure = models > limits.models ? 'workflow-budget-models' : 'workflow-budget-data';
         throw new Error(failure);
       }
       const invoke = originCompletion(this.runtime.knowledge, context);
@@ -594,6 +612,10 @@ export class WorkflowService {
       return reply.content;
     };
     let stepError: HttpError | undefined;
+    // The browser action running now, so a run that ends at its time budget names the action it was waiting on.
+    let current: { index: number; action: BrowserAction } | undefined;
+    let actionTimeoutMs = webActionTimeoutMs;
+    const progress = (index: number, action: BrowserAction) => { current = { index, action }; };
     try {
       if (checked.salesWorkbook && !officeTrial) {
         for (const grant of checked.hostGrants) this.office!.grants.require(grant);
@@ -619,11 +641,12 @@ export class WorkflowService {
             if (accepted !== true) { failure = 'workflow-input-unavailable'; throw new Error(failure); }
           }
           running = { ...entry, state: 'running' };
+          current = undefined;
           this.store.append(id, running);
           context.beforeStep?.();
           const inputs = Object.fromEntries(Object.entries(step.inputs).map(([key, ref]) => [key,
             step.target === salesWorkbookTarget && key === 'sample' && mode === 'run' ? [] : selectWorkflowValue(ref, values, results)]));
-          if (Object.values(inputs).includes(undefined) || !validateWorkflowCall(step.target, inputs)) {
+          if (Object.values(inputs).includes(undefined) || !validateWorkflowCall(step.target, inputs, limits.bytes)) {
             failure = 'workflow-input-unavailable';
             throw new Error(failure);
           }
@@ -633,7 +656,7 @@ export class WorkflowService {
             if (mode !== 'run' || !continuation || approval?.source !== 'step' || approval.step_index >= continuation.prompt.step ||
                 checked.plan[approval.step_index]?.target !== targets.checkpoint) throw unavailable();
           }
-          if (!boundedWorkflowValue(inputs, limits.bytes)) { failure = 'workflow-budget-exceeded'; throw new Error(failure); }
+          if (!boundedWorkflowValue(inputs, limits.bytes)) { failure = 'workflow-budget-data'; throw new Error(failure); }
           let result: unknown;
           let state: WorkflowLog['state'] = 'succeeded';
           const exported: NonNullable<WorkflowLog['files']> = [];
@@ -659,7 +682,7 @@ export class WorkflowService {
               const plan = plannedWrite(inputs);
               state = mode === 'preview' ? 'planned' : 'succeeded';
               if (bytes + Buffer.byteLength(JSON.stringify(plan)) > limits.bytes) {
-                failure = 'workflow-budget-exceeded';
+                failure = 'workflow-budget-data';
                 throw new Error(failure);
               }
               if (mode === 'preview') {
@@ -702,7 +725,7 @@ export class WorkflowService {
               const { changes, ...summary } = change;
               result = { ...summary, changes: changes.map(({ path, before, after }) => ({ path, before, after })) };
               if (!boundedWorkflowValue(result, limits.bytes - bytes)) {
-                failure = 'workflow-budget-exceeded';
+                failure = 'workflow-budget-data';
                 throw new Error(failure);
               }
               if (mode === 'preview') state = 'planned';
@@ -770,7 +793,7 @@ export class WorkflowService {
               const parsed = checkpointForm({ prompt: form.prompt, fields: form.fields });
               assertCurrent();
               bytes += Buffer.byteLength(JSON.stringify(result));
-              if (bytes > limits.bytes) { failure = 'workflow-budget-exceeded'; throw new Error(failure); }
+              if (bytes > limits.bytes) { failure = 'workflow-budget-data'; throw new Error(failure); }
               results.set(index, result);
               pending = { id: randomUUID(), step: index + 1, title: form.prompt, fields: parsed.fields,
                 summary: redactJson(form.summary, text => this.runtime.redact(text)) as Args };
@@ -785,8 +808,14 @@ export class WorkflowService {
               if (step.submits && mode === 'preview') { result = { submitted: false }; state = 'planned'; break; }
               const values = webValues(inputs.values);
               if (!values) { failure = 'workflow-input-unavailable'; throw new Error(failure); }
-              result = { ...await runWebStep(this.runtime.webEdge, step.actions, values, signal),
-                ...(step.submits && { submitted: true }) };
+              // With a session the step signs in like the hand-built sales-orders Workflow (its Edge profile and settings).
+              const session = inputs.session === undefined ? undefined : parseWebSession(inputs.session);
+              if (session && !this.salesOrders) throw unavailable();
+              actionTimeoutMs = session ? session.actionTimeoutSeconds * 1000 : webActionTimeoutMs;
+              const read = session
+                ? await this.salesOrders!.operate(step.actions, session, checked.web?.origins.map(item => item.origin) ?? [], values, signal, progress)
+                : await runWebStep(this.runtime.webEdge, step.actions, values, signal, progress);
+              result = { ...read, blocked: 'blocked' in read ? read.blocked : 0, ...(step.submits && { submitted: true }) };
               break;
             }
             case salesWorkbookTarget: {
@@ -846,7 +875,9 @@ export class WorkflowService {
               if (inputs.consent === false || (inputs.workbook as Args).applied !== true) state = 'skipped';
               break;
             case companyTargets.browse:
-              result = await this.salesOrders!.read(inputs.request as Args, id, signal);
+              // Its wait per action comes from the owner's local script, so a time-budget detail leaves it out.
+              actionTimeoutMs = 0;
+              result = await this.salesOrders!.read(inputs.request as Args, id, signal, progress);
               break;
             case companyTargets.salesReport:
               result = await this.salesOrders!.report(inputs.read as Args, mode === 'preview', id, signal);
@@ -869,7 +900,7 @@ export class WorkflowService {
               const program = await runWorkflowPython(this.workerRoot, request.script, inputs.arguments, workspace, signal, assertCurrent);
               result = program.result;
               if (!boundedWorkflowValue(result, limits.bytes - bytes)) {
-                failure = 'workflow-budget-exceeded';
+                failure = 'workflow-budget-data';
                 throw new Error(failure);
               }
               if (mode === 'preview') state = 'planned';
@@ -964,7 +995,7 @@ export class WorkflowService {
           }
           assertCurrent();
           bytes += Buffer.byteLength(JSON.stringify(result));
-          if (bytes > limits.bytes) { failure = 'workflow-budget-exceeded'; throw new Error(failure); }
+          if (bytes > limits.bytes) { failure = 'workflow-budget-data'; throw new Error(failure); }
           results.set(index, result);
           this.store.append(id, { ...entry, state, ...(exported.length && { files: officeOutputs
             ? exported.map(file => ({ ...file, classification: 'confidential' as const })) : exported }) });
@@ -1031,9 +1062,18 @@ export class WorkflowService {
       const sales = error instanceof HttpError && ['sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile',
         'workflow-web-blocked'].includes(error.detail.code) ? error.detail.params : undefined;
       const setting = error instanceof HttpError && error.detail.code === 'company-workflow-setting' ? error.detail.params?.setting : undefined;
+      // A budget that ran out is named with its limit; the time budget also names the browser action it ended.
+      const budget = timeout.aborted ? 'timeoutMs' as const : (Object.entries(budgetCodes) as [keyof typeof budgetCodes, string][])
+        .find(([, code]) => code === failure)?.[0];
+      if (budget === 'timeoutMs') failure = budgetCodes.timeoutMs;
+      const ended = budget === 'timeoutMs' && current ? { action: current.index,
+        detail: browserFailureDetail([current.action], 0, actionTimeoutMs) } : undefined;
       if (running) this.store.append(id, { ...running, state: 'failed', ...(sales && {
-        reason: String(sales.reason), ...(typeof sales.action === 'number' && { action: sales.action }) }),
-        ...(typeof setting === 'string' && { reason: setting }) });
+        reason: String(sales.reason), ...(typeof sales.action === 'number' && { action: sales.action }),
+        ...(paramsDetail(sales) && { detail: paramsDetail(sales) }) }),
+        ...(typeof setting === 'string' && { reason: setting }),
+        ...(budget && { reason: budgetCodes[budget], limit: budget === 'timeoutMs' ? Math.round(limits.timeoutMs / 1000) : limits[budget],
+          ...ended }) });
       if (error instanceof PluginError && error.code === 'isolation-unavailable') failure = 'workflow-isolation-unavailable';
       if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input',
         'project-folder-invalid', 'project-folder-conflict', 'project-change-invalid', 'project-folder-git-required',
@@ -1046,7 +1086,7 @@ export class WorkflowService {
         failure = error.detail.code;
       }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';
-      this.store.finish(id, status, status === 'failed' ? failure : undefined);
+      this.store.finish(id, status, status === 'failed' || status === 'timed-out' ? failure : undefined);
     } finally {
       // Rows read from the CRM never outlive their run.
       this.salesOrders?.release(id);

@@ -596,7 +596,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
           result.dataset.workflowResult = job.status;
           setText(result, stateLabels[job.status]);
           if (job.error) {
-            const params = job.error === 'company-workflow-setting' ? { setting: job.log.findLast(item => item.reason)?.reason ?? '' } : undefined;
+            const params = job.error === 'company-workflow-setting' ? { setting: job.log.findLast(item => item.reason)?.reason ?? '' }
+              : job.error.startsWith('workflow-budget-') ? { limit: job.log.findLast(item => item.limit !== undefined)?.limit ?? '' } : undefined;
             result.append(document.createTextNode(' · '), element('span', message('server.' + job.error, params)));
           }
           log.replaceChildren(...job.log.map(item => {
@@ -606,12 +607,22 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
             line.append(element('span', message('capabilities.workflow-step', { step: item.step })),
               document.createTextNode(' · '), target, document.createTextNode(' · '),
               element('span', stateLabels[item.state]));
-            // Fixed reason codes from the sales orders steps. They never contain page text.
+            // Fixed reason codes from browser, budget and sales orders steps. They never contain page text.
             if (item.reason) {
               const reason = element('span', message('capabilities.workflow-step-reason', {
-                reason: item.reason + (Number.isInteger(item.action) ? ' #' + (item.action + 1) : '') }));
+                reason: item.reason + (Number.isInteger(item.action) ? ' #' + (item.action + 1) : '') +
+                  (item.limit !== undefined ? ' (' + item.limit + (item.reason === 'workflow-budget-time' ? ' s' : '') + ')' : '') }));
               reason.dataset.workflowReason = item.reason;
               line.append(document.createTextNode(' · '), reason);
+            }
+            // The failed browser action as written in the Workflow (action, target label or selector, page path, wait).
+            if (item.detail) {
+              const detail = element('span', [item.detail.do, item.detail.target, item.detail.page,
+                item.detail.timeoutSeconds !== undefined ? message('capabilities.workflow-step-wait', { seconds: item.detail.timeoutSeconds }) : '']
+                .filter(Boolean).join(' · '));
+              detail.setAttribute('data-ui-content', '');
+              detail.dataset.workflowDetail = item.detail.do;
+              line.append(document.createTextNode(' · '), detail);
             }
             return line;
           }));

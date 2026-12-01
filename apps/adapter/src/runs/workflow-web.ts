@@ -9,15 +9,22 @@
 import type { EdgeLease, EdgeTab, HandoffKind, WebEdge } from '../../../launcher/src/web-edge.ts';
 import { handoffProbe, WebEdgeError } from '../../../launcher/src/web-edge.ts';
 import { HttpError } from '../http/errors.ts';
-import { BrowserOperateError, operateInTab, type BrowserAction, type BrowserScript } from './browser-operate.ts';
+import { BrowserOperateError, operateInTab, type ActionProgress, type BrowserAction, type BrowserScript } from './browser-operate.ts';
+import { browserFailureDetail, detailParams, type BrowserFailureDetail } from './browser-actions.ts';
 
 export type WebStepResult = { tables: Record<string, Record<string, string>[]>; pages: Record<string, number>; finalUrl: string;
   blocked: number };
 
-const actionTimeoutMs = 30_000;
+export const webActionTimeoutMs = 30_000;
 const handoffActions = new Set<BrowserAction['do']>(['open', 'click', 'click_wait_network', 'reload']);
-export const webBlocked = (reason: string, action?: number) =>
-  new HttpError(422, 'workflow-web-blocked', { reason, ...(action !== undefined && { action }) });
+export const webBlocked = (reason: string, action?: number, detail?: BrowserFailureDetail) =>
+  new HttpError(422, 'workflow-web-blocked', { reason, ...(action !== undefined && { action }), ...detailParams(detail) });
+
+/** The step failure for a browser error: its code, the action and what that action was doing (target, page, wait). */
+export function webStepFailure(error: unknown, actions: readonly BrowserAction[], timeoutMs: number) {
+  if (!(error instanceof BrowserOperateError)) return webBlocked('browser_action_failed');
+  return webBlocked(error.code, error.action, browserFailureDetail(actions, error.action, timeoutMs, error.field, error.page));
+}
 
 /** Refuses non-HTTP schemes, credentials in URLs and service workers. Returns a counter of refused requests (never their URLs). */
 async function guard(tab: EdgeTab, lease: EdgeLease, edge: WebEdge) {
@@ -53,17 +60,17 @@ async function handOffIfNeeded(tab: EdgeTab, lease: EdgeLease) {
 
 /** Runs one website step. */
 export async function runWebStep(edge: WebEdge | undefined, actions: BrowserAction[],
-  values: Record<string, string>, signal: AbortSignal): Promise<WebStepResult> {
+  values: Record<string, string>, signal: AbortSignal, progress?: ActionProgress): Promise<WebStepResult> {
   if (!edge?.available()) throw new HttpError(503, 'workflow-web-unavailable');
   const script: BrowserScript = { allowedOrigins: new Set(), identityOrigins: new Set(), anyOrigin: true,
-    headless: true, actionTimeoutMs, actions };
+    headless: true, actionTimeoutMs: webActionTimeoutMs, actions };
   try {
     return await edge.use('open', signal, async lease => {
       const tab = await lease.tab();
       const blocked = await guard(tab, lease, edge);
       let handedOff = false;
       try {
-        const result = await operateInTab({ browser: lease.browser, tab, script, values, signal,
+        const result = await operateInTab({ browser: lease.browser, tab, script, values, signal, progress,
           afterAction: async (_index, action) => {
             if (handoffActions.has(action.do) && await handOffIfNeeded(tab, lease)) {
               handedOff = true;
@@ -75,8 +82,7 @@ export async function runWebStep(edge: WebEdge | undefined, actions: BrowserActi
         signal.throwIfAborted();
         if (!handedOff && error instanceof BrowserOperateError && await handOffIfNeeded(tab, lease)) handedOff = true;
         if (handedOff) throw new HttpError(409, 'workflow-web-handoff');
-        if (error instanceof BrowserOperateError) throw webBlocked(error.code, error.action);
-        throw webBlocked('browser_action_failed');
+        throw webStepFailure(error, actions, webActionTimeoutMs);
       }
     });
   } catch (error) {

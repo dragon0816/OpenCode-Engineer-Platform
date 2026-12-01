@@ -9,9 +9,9 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { connect, connection } from '../../../launcher/src/edge-cdp.ts';
 
 type Connection = ReturnType<typeof connection>;
-import { BrowserOperateError, classifyUrl, safeUrl, substitute, waitPattern, type BrowserAction, type BrowserScript, type BrowserTarget,
+import { BrowserOperateError, classifyUrl, pagePath, safeUrl, substitute, waitPattern, type BrowserAction, type BrowserScript, type BrowserTarget,
   type OriginClass, type TableRow } from './browser-actions.ts';
-export { BrowserOperateError, classifyUrl, parseBrowserActions, parseBrowserScript, parseOrigin, safeUrl, submitsData, substitute, waitPattern } from './browser-actions.ts';
+export { actionTarget, BrowserOperateError, classifyUrl, pagePath, parseBrowserActions, parseBrowserScript, parseOrigin, safeUrl, submitsData, substitute, waitPattern } from './browser-actions.ts';
 export type { BrowserAction, BrowserScript, BrowserTarget, OriginClass, TableRow } from './browser-actions.ts';
 
 // Fixed page program. Caller selectors and values arrive as JSON data in `op`; nothing else is evaluated.
@@ -153,9 +153,12 @@ type Barrier = { frame: string; origin: string; since: number; requests: Map<str
 type RequestEvent = { requestId: string; frameId?: string; type?: string; timestamp: number; request: { url: string };
   redirectResponse?: unknown };
 
+/** Called before each action runs, so a caller can name the action that was running when its own deadline ended. */
+export type ActionProgress = (index: number, action: BrowserAction) => void;
+
 /** Runs one owner-approved browser script in the dedicated profile. Calls are serialized per OEP process. */
 export function operateBrowser(options: { binary: string; profile: string; script: BrowserScript; values: Record<string, string>;
-  signal: AbortSignal; extraArguments?: string[] }) {
+  signal: AbortSignal; extraArguments?: string[]; progress?: ActionProgress }) {
   const run = queue.then(() => operate(options));
   queue = run.catch(() => {});
   return run;
@@ -166,9 +169,11 @@ export function operateBrowser(options: { binary: string; profile: string; scrip
  * action, for example to hand a sign-in page to the owner.
  */
 export async function operateInTab(options: { browser: Connection; tab: { targetId: string; sessionId: string }; script: BrowserScript;
-  values: Record<string, string>; signal: AbortSignal; afterAction?: (index: number, action: BrowserAction) => Promise<void> }) {
+  values: Record<string, string>; signal: AbortSignal; afterAction?: (index: number, action: BrowserAction) => Promise<void>;
+  progress?: ActionProgress }) {
   const fault = new AbortController();
-  const session = new Session(options.browser, options.script, options.values, options.signal, fault, options.tab, options.afterAction);
+  const session = new Session(options.browser, options.script, options.values, options.signal, fault, options.tab, options.afterAction,
+    options.progress);
   try { return await session.run(); }
   finally { session.dispose(); }
 }
@@ -225,7 +230,7 @@ async function closeBrowser(browser: Connection | undefined, socket: WebSocket |
   }
 }
 
-async function operate({ binary, profile, script, values, signal, extraArguments = [] }: Parameters<typeof operateBrowser>[0]) {
+async function operate({ binary, profile, script, values, signal, extraArguments = [], progress }: Parameters<typeof operateBrowser>[0]) {
   signal.throwIfAborted();
   mkdirSync(profile, { recursive: true });
   await releaseProfile(profile, signal);
@@ -246,7 +251,7 @@ async function operate({ binary, profile, script, values, signal, extraArguments
     }
     browser = connection(socket, AbortSignal.any([signal, fault.signal]));
     socket.addEventListener('close', () => fault.abort(new BrowserOperateError('browser_page_closed')), { once: true });
-    return await new Session(browser, script, values, signal, fault).run();
+    return await new Session(browser, script, values, signal, fault, undefined, undefined, progress).run();
   } finally {
     await closeBrowser(browser, socket, child);
   }
@@ -268,10 +273,14 @@ class Session {
   /** A tab of the dedicated Edge that this session drives, instead of the first page of its own browser. */
   private readonly attached?: { targetId: string; sessionId: string };
   private readonly afterAction?: (index: number, action: BrowserAction) => Promise<void>;
+  private readonly progress?: ActionProgress;
   private readonly disposers: (() => void)[] = [];
+  /** Origin and path of the last page seen, for failure details. */
+  private lastPage?: string;
 
   constructor(browser: Connection, script: BrowserScript, values: Record<string, string>, signal: AbortSignal, fault: AbortController,
-    attached?: { targetId: string; sessionId: string }, afterAction?: (index: number, action: BrowserAction) => Promise<void>) {
+    attached?: { targetId: string; sessionId: string }, afterAction?: (index: number, action: BrowserAction) => Promise<void>,
+    progress?: ActionProgress) {
     this.browser = browser;
     this.script = script;
     this.values = values;
@@ -279,6 +288,7 @@ class Session {
     this.fault = fault;
     this.attached = attached;
     this.afterAction = afterAction;
+    this.progress = progress;
   }
 
   /** A shared browser outlives this session, so its listeners are removable there. */
@@ -379,6 +389,7 @@ class Session {
     for (const [index, item] of this.script.actions.entries()) {
       const timer = AbortSignal.timeout(this.script.actionTimeoutMs);
       const deadline = AbortSignal.any([this.signal, this.fault.signal, timer]);
+      this.progress?.(index, item);
       try {
         if (item.do === 'read_table') {
           const read = await this.readTable(item, deadline);
@@ -390,7 +401,7 @@ class Session {
         this.signal.throwIfAborted();
         const reason = this.fault.signal.aborted ? this.fault.signal.reason : error;
         const code = reason instanceof BrowserOperateError ? reason.code : timer.aborted ? 'browser_wait_timeout' : 'browser_action_failed';
-        throw new BrowserOperateError(code, index, item.do, reason instanceof BrowserOperateError ? reason.field : undefined);
+        throw new BrowserOperateError(code, index, item.do, reason instanceof BrowserOperateError ? reason.field : undefined, this.lastPage);
       }
     }
     // The script must also end on an allowed origin.
@@ -400,7 +411,7 @@ class Session {
       this.signal.throwIfAborted();
       const reason = this.fault.signal.aborted ? this.fault.signal.reason : error;
       throw new BrowserOperateError(reason instanceof BrowserOperateError ? reason.code : 'browser_action_failed', last,
-        this.script.actions[last].do);
+        this.script.actions[last].do, undefined, this.lastPage);
     }
     return { tables, pages, finalUrl: this.finalUrl };
   }
@@ -438,6 +449,7 @@ class Session {
       'Page.getFrameTree', {}, deadline);
     const kind = classifyUrl(this.script, frameTree.frame.url);
     this.last = kind;
+    this.lastPage = pagePath(frameTree.frame.url) ?? this.lastPage;
     if (kind === 'allowed') this.finalUrl = safeUrl(frameTree.frame.url);
     if (kind === 'denied') throw new BrowserOperateError('browser_origin_not_allowed');
     return { ...frameTree.frame, kind };
