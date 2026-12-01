@@ -12,7 +12,8 @@ import { classificationControl } from './external-helpers.js';
 
 const tabPreference = 'oep.knowledge.tab';
 const vaultPreference = 'oep.knowledge.vault';
-const vaultTitle = (item) => item.id === sampleKnowledgeID ? message('knowledge.sample-knowledge-base') : item.title;
+const vaultTitle = (item) => item.id === sampleKnowledgeID ? message('knowledge.sample-knowledge-base') :
+  item.gitRemote === undefined ? item.title : message('knowledge.git-edition-title', { title: item.title, remote: item.gitRemote });
 const find = (id) => document.getElementById(id);
 const label = (tag, value) => {
   const element = document.createElement(tag);

@@ -48,9 +48,14 @@ test('event dates are strict and the query window is an inclusive UTC range', ()
   assert.equal(eventDate(card(20261120), gitPolicy), undefined);
   assert.equal(eventDate(card('2026-11-20', 'other'), gitPolicy), undefined);
   assert.deepEqual(windowRange(90, gitAsOf), { start: '2026-08-30', end: '2026-11-27' });
-  assert.deepEqual([...windowEligible(gitSnapshot(), gitPolicy, gitAsOf)].sort(), ['card-edge', 'card-recent']);
-  assert.deepEqual([...windowEligible(gitSnapshot(), { ...gitPolicy, windowDays: 30 }, gitAsOf)], ['card-recent']);
-  assert.deepEqual([...windowEligible(gitSnapshot(), { ...gitPolicy, dateFields: {} }, gitAsOf)], []);
+  assert.deepEqual([...windowEligible(gitSnapshot(), gitPolicy, gitAsOf)].sort(), ['card-edge', 'card-recent', 'card-undated']);
+  assert.deepEqual([...windowEligible(gitSnapshot(), { ...gitPolicy, windowDays: 30 }, gitAsOf)], ['card-recent', 'card-undated']);
+  const withoutMapping = { ...gitPolicy, dateFields: {} };
+  assert.equal(windowEligible(gitSnapshot(), withoutMapping, gitAsOf).size, 5);
+  assert.equal(windowEligible(gitSnapshot(), withoutMapping, new Date('2027-03-01T00:00:00Z')).size, 0);
+  const invalid = gitSnapshot();
+  invalid.cards.find(({ id }) => id === 'card-undated')!.fields.event_date = 'invalid';
+  assert.equal(windowEligible(invalid, gitPolicy, gitAsOf).has('card-undated'), false);
 });
 
 test('the Git projection is deterministic, shareable only, and re-packages as the same offline edition', () => {
@@ -154,9 +159,9 @@ test('Git editions activate by sequence, reject rollback and replay, remain avai
     assert.equal(store.snapshot(one.id)?.publication.revision, 'git-1');
     assert.equal(store.overview()[0].modelEnabled, true, 'the first verified edition is ready for the model');
     const found = store.retrieve(one.id, 'Synthetic tuner drifts warm-up', gitAsOf)!;
-    assert.deepEqual(found.passages.map(({ id }) => id).sort(), ['passage-edge', 'passage-recent']);
+    assert.deepEqual(found.passages.map(({ id }) => id).sort(), ['passage-edge', 'passage-recent', 'passage-undated']);
     const bi = store.assistantSnapshot(one.id, 'git-1', gitAsOf)!;
-    assert.deepEqual(bi.cards.map(({ id }) => id).sort(), ['card-edge', 'card-recent']);
+    assert.deepEqual(bi.cards.map(({ id }) => id).sort(), ['card-edge', 'card-recent', 'card-undated']);
     assert.deepEqual(bi.relationships, [], 'relationships to cards outside the window are hidden');
     assert.equal(store.snapshot(one.id)?.cards.length, 5, 'owner browsing keeps the full edition');
     // Replaying the same verified release is idempotent.

@@ -194,7 +194,8 @@ test('publishes signed editions to a bare repository and subscribers verify and 
     assert.equal(subscribed.windowDays, 90);
     const local = subscribed.vault!;
     assert.match(local, /^oepkb\//);
-    assert.deepEqual(readerKnowledge.retrieve(local, question, gitAsOf)!.passages.map(({ id }) => id).sort(), ['passage-edge', 'passage-recent']);
+    assert.deepEqual(readerKnowledge.retrieve(local, question, gitAsOf)!.passages.map(({ id }) => id).sort(),
+      ['passage-edge', 'passage-recent', 'passage-undated']);
     assert.equal(readerKnowledge.snapshot(local)?.cards.length, 5, 'browsing keeps undated and older cards');
     assert.equal(readPortable(readerKnowledge.exportPortable(local, 'git-1', {})).snapshot.cards.length, 5, 'offline export still works');
 

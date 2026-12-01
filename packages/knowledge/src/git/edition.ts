@@ -92,11 +92,13 @@ export function windowRange(days: number, asOf = new Date()) {
   return { start, end };
 }
 
-/** Card IDs that assistants may retrieve; undated, invalid and future cards are excluded. */
-export function windowEligible(snapshot: Pick<Snapshot, 'cards'>, policy: WindowPolicy, asOf = new Date()) {
+/** An undated card uses its edition date. A supplied event date must be valid and in the window. */
+export function windowEligible(snapshot: Pick<Snapshot, 'cards' | 'publication'>, policy: WindowPolicy, asOf = new Date()) {
   const { start, end } = windowRange(policy.windowDays, asOf);
+  const editionDate = new Date(snapshot.publication.publishedAt).toISOString().slice(0, 10);
   return new Set(snapshot.cards.flatMap(card => {
-    const date = eventDate(card, policy);
+    const field = Object.hasOwn(policy.dateFields, card.type) ? policy.dateFields[card.type] : undefined;
+    const date = field && Object.hasOwn(card.fields, field) ? eventDate(card, policy) : editionDate;
     return date && date >= start && date <= end ? [card.id] : [];
   }));
 }

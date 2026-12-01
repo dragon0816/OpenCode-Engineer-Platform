@@ -487,7 +487,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const projectGitState = join(root, projectGitFolder);
   const projectGit = pluginOptions?.projectGit ?? new ProjectGit(projectGitState);
   const projectSecrets = dpapiStorage(projectGitState, 'credentials');
-  const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets });
+  const gitRemoteNames = () => new Map((knowledgeGit?.subscriber.list() ?? []).flatMap(({ vault, url, active }) => {
+    if (!vault || !active) return [];
+    const path = URL.parse(url)?.protocol === 'https:' ? new URL(url).pathname : url;
+    const name = basename(path.replace(/[\\/]+$/, '')).replace(/\.git$/i, '');
+    return [[vault, runtime.redact(name)] as const];
+  }));
+  const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets,
+    gitRemoteNames });
   const terminals = new ProjectTerminals();
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
@@ -2181,10 +2188,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (runtime.knowledge && path === '/api/knowledge/vaults' && method === 'GET') {
+      const names = gitRemoteNames();
       send(response, 200, { vaults: runtime.knowledge.overview().map((vault) => {
         const classification = knowledgeStore?.vaultClassification(vault.id)?.label;
         const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
-        return { ...vault, classification, benchmarkScore };
+        return { ...vault, classification, benchmarkScore, gitRemote: names.get(vault.id) };
       }) });
       return;
     }

@@ -206,7 +206,6 @@ export function bindKnowledgeGit(container, refreshVaults) {
     body.append(details(element('dl', undefined, 'knowledge-git-edition'), rows));
     if (['committed', 'queued', 'failed'].includes(latest.state) && settings.remoteUrl && latest.revision === view.revision) {
       const publish = button(message('knowledge.git-publish'), async () => {
-        if (!window.confirm(resolveText(message('knowledge.git-publish-confirm', { revision: latest.revision, remote: settings.remoteUrl })))) return;
         publish.disabled = true;
         setText(status, message('capabilities.working'));
         try {
