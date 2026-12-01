@@ -363,7 +363,7 @@ export class ChatService {
         this.ledger.browserSearchFallbackOrder() === search.fallbackOrder));
     // The agent-browser and web-test tools come with their enabled Skills and the assistant's web reading setting.
     const skillNames = skills.map(({ name }) => name);
-    const canBrowse = canReadWeb && (!task || task.browser) && Boolean(this.runtime.agentBrowser);
+    const canBrowse = canReadWeb && !task && Boolean(this.runtime.agentBrowser);
     const browsing = { browser: canBrowse && skillNames.includes('agent-browser'),
       webTest: canBrowse && skillNames.includes('web-test'),
       // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
@@ -732,17 +732,18 @@ export class ChatService {
     return this.acceptTurn(session, input, createHash('sha256').update(JSON.stringify(input)).digest('hex'), undefined, undefined, context);
   }
 
-  async runAgentInstruction(session: WebSession, text: string, policy: AgentTaskPolicy, lease: AgentTaskExecution) {
+  async runAgentInstruction(session: WebSession, text: string, policy: AgentTaskPolicy | undefined, lease: AgentTaskExecution) {
     const input = { id: lease.id, text, attachments: [], workbook: false };
     const run = this.acceptTurn(session, input, createHash('sha256').update(text).digest('hex'), undefined, undefined, lease);
-    const state = await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, undefined, undefined, policy);
+    const state = await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, undefined, undefined, policy, policy ? undefined : lease.current);
     const transcript = state === 'succeeded' ? (await this.state(session, true)).messages : undefined;
     const result = transcript?.filter(message => message.role === 'assistant' && message.text).map(({ text }) => text).join('\n');
     return { state, reason: this.store.get(run.id).errors.at(-1), result };
   }
 
   private async runTurn(session: WebSession, run: RunRecord, input: Turn, workId: string, start: () => void,
-    signal: AbortSignal, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy): Promise<WorkOutcome> {
+    signal: AbortSignal, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy,
+    current?: () => boolean): Promise<WorkOutcome> {
     if (run.state === 'verified') return 'succeeded';
     if (run.state === 'failed' || run.state === 'cancelled' || run.state === 'indeterminate') return run.state;
     const savedLimits = this.store.turnLimits();
@@ -752,7 +753,7 @@ export class ChatService {
     let timedOut = false;
     const done = this.modelSeat.run(async () => {
       timedOut = run.external ? await this.executeExternal(session, run, input, limits, waiting, start, channel, delegation) :
-        await this.execute(session, run, input, limits, waiting, start, channel, delegation, task);
+        await this.execute(session, run, input, limits, waiting, start, channel, delegation, task, current);
       if (!run.external && this.store.get(run.id).state === 'indeterminate') await this.inspectRuntime(workId, run);
     }, waiting);
     this.executing.set(run.id, { stop, done });
@@ -926,7 +927,7 @@ export class ChatService {
   }
 
   private async execute(session: WebSession, run: RunRecord, input: Turn, limits: TurnLimits, cancelled: AbortSignal,
-    start: () => void, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy) {
+    start: () => void, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy, current?: () => boolean) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
     const cursor = this.runtime.gatewayCursor();
@@ -971,7 +972,10 @@ export class ChatService {
       const projectRevision = delegation?.projectRevision;
       const search = !task && projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
         ? await activeWebSearch(this.runtime, this.ledger, signal) : undefined;
-      const readScope = () => this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential, projectRevision, task);
+      const readScope = () => {
+        if (current?.() === false) throw new HttpError(409, 'scheduled-task-access-changed');
+        return this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential, projectRevision, task);
+      };
       const upstream = await withReadyPeer(active => client.session.get({ sessionID }, { signal: active }), signal);
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);

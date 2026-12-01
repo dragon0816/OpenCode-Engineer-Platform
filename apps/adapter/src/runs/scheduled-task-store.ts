@@ -3,11 +3,11 @@ import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openBiChannelStore } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { atRepo } from '../../../launcher/src/paths.ts';
-import type { AgentTaskRequest } from './agent-task.ts';
 import type { Recurrence } from './scheduled-recurrence.ts';
 
-type WithoutOrigin<T> = T extends AgentTaskRequest ? Omit<T, 'origin'> : never;
-export type ScheduleDefinition = WithoutOrigin<AgentTaskRequest> & { recurrence: Recurrence };
+export type ScheduleAction = { type: 'agent'; assistantId: string; instruction: string } |
+  { type: 'workflow'; workflow: string; input: Record<string, unknown> };
+export type ScheduleDefinition = ScheduleAction & { recurrence: Recurrence };
 type TaskState = 'active' | 'paused' | 'removed';
 type StoredTask = { id: string; name: string; definition: string; state: TaskState; anchor: number; nextCheck: number; revision: number };
 export type ScheduledTask = Omit<StoredTask, 'definition'> & { definition: ScheduleDefinition };
@@ -20,7 +20,13 @@ const taskColumns = 'id,name,definition,state,anchor,next_check AS nextCheck,rev
 const runColumns = `id,task_id AS taskId,due_at AS dueAt,state,started_at AS startedAt,finished_at AS finishedAt,
   session_id AS sessionId,workflow_run_id AS workflowRunId,reason`;
 const occupied = "'queued','running','awaiting_approval','awaiting_input','indeterminate'";
-const decode = (row: StoredTask): ScheduledTask => ({ ...row, definition: JSON.parse(row.definition) as ScheduleDefinition });
+function decode(row: StoredTask): ScheduledTask {
+  const { assistantId, instruction, workflow, input, recurrence } = JSON.parse(row.definition);
+  const definition: ScheduleDefinition = typeof workflow === 'string'
+    ? { type: 'workflow', workflow, input: input ?? {}, recurrence }
+    : { type: 'agent', assistantId, instruction, recurrence };
+  return { ...row, definition };
+}
 
 export function legacyScheduledRows(directory: string) {
   using source = openBiChannelStore(directory);

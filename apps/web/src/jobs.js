@@ -132,7 +132,7 @@ export function bindJobs(openPreview, openConversation, openWorkflow) {
 
   function allHistory(body, signal) {
     const agentRuns = node('section');
-    agentRuns.append(node('h3', message('scheduledTasks.agent-type')));
+    agentRuns.append(node('h3', message('scheduledTasks.history-heading')));
     body.append(agentRuns);
     void agentHistory(agentRuns, undefined, agentContext(signal));
     body.append(node('h3', message('scheduledTasks.bi-type')));
@@ -144,7 +144,8 @@ export function bindJobs(openPreview, openConversation, openWorkflow) {
     control(item, row.name, opener => preview('agent-' + row.id, row.name, opener,
       (body, signal) => void agentHistory(body, row.id, agentContext(signal)), false), 'agent-schedule-' + row.id);
     const next = row.next ? message('jobs.next-run-time', { time: localTime(row.next, row.definition.recurrence.zone) }) : message('jobs.no-upcoming-run');
-    item.append(node('small', joinText([message('scheduledTasks.agent-type'), labels[row.state], next])));
+    const type = row.type === 'workflow' ? 'scheduledTasks.workflow' : 'scheduledTasks.agent-type';
+    item.append(node('small', joinText([message(type), labels[row.state], next])));
     if (row.pending) control(item, message('scheduledTasks.review-run'), opener =>
       preview('agent-' + row.id, row.name, opener, (body, signal) => void agentHistory(body, row.id, agentContext(signal)), false));
     const actions = disclosure(message('ui.more'), 'feature-more');

@@ -381,13 +381,13 @@ async function verifyChoiceGeometry() {
     await click('#open-jobs');
     await wait('#jobs-content > .knowledge-pager > button');
     await click('#jobs-content > .knowledge-pager > button');
-    await page.ready(`[...document.querySelectorAll('#chat-files form input[type=checkbox]')].filter(input => input.checkVisibility()).length > 2`);
+    await wait('#chat-files form select[name=recurrence]');
     await page.evaluate(`(() => {
       const weekly = document.querySelector('#chat-files form option[value=weekly]').parentElement;
       weekly.value = 'weekly';
       weekly.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
-    await assertChoiceGeometry(page, '#chat-files form', 10);
+    await assertChoiceGeometry(page, '#chat-files form', 7);
     await click('#close-files');
 
     await click('#open-capabilities');
