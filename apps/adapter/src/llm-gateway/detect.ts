@@ -33,10 +33,12 @@ export function parseGatewayHandoff(value: unknown) {
   if (!handoff || handoff.formatVersion !== 1) return;
   const { baseUrl, healthUrl, keyFile, keyName, defaultModel, installDir, version } = handoff;
   if (!nonempty(baseUrl) || !httpUrl(baseUrl) || !nonempty(healthUrl) || !httpUrl(healthUrl) ||
-    !nonempty(keyFile) || !/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/?.][^\\/]*[\\/][^\\/]+[\\/])/i.test(keyFile) ||
-    /[\u0000-\u001f]/.test(keyFile) || !nonempty(keyName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyName) ||
     (defaultModel !== undefined && !nonempty(defaultModel)) || !nonempty(installDir) || !nonempty(version)) return;
-  return { baseUrl, healthUrl, keyFile, keyName, defaultModel, installDir };
+  const endpoints = { baseUrl, healthUrl, defaultModel, installDir };
+  if (keyFile === undefined && keyName === undefined) return endpoints;
+  if (!nonempty(keyFile) || !/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/?.][^\\/]*[\\/][^\\/]+[\\/])/i.test(keyFile) ||
+      /[\u0000-\u001f]/.test(keyFile) || !nonempty(keyName) || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyName)) return;
+  return { ...endpoints, keyFile, keyName };
 }
 
 async function readJson(path: string) {
@@ -91,6 +93,14 @@ export function isLoopbackGateway(url: URL) {
   return host === 'localhost' || host === 'localhost.' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host);
 }
 
+export function sameLocalGateway(url: string | undefined, found: FoundGateway | undefined) {
+  if (!url || !found) return false;
+  const address = new URL(url);
+  const candidate = new URL(found.baseUrl);
+  return isLoopbackGateway(address) && isLoopbackGateway(candidate) &&
+    address.protocol === candidate.protocol && address.port === candidate.port;
+}
+
 /** What the operating system reports about local processes, listeners and scheduled tasks. Tests pass a fake. */
 export type LocalGatewaySignals = {
   processes(): Promise<{ pid: number; parentPid?: number; commandLine: string; executablePath?: string }[]>;
@@ -109,12 +119,12 @@ export function gatewayHomes(env: NodeJS.ProcessEnv = process.env): GatewayHomes
 
 export type FoundGateway = {
   source: 'handoff' | 'aep' | 'oep' | 'process' | 'task' | 'health'; baseUrl: string; healthUrl: string; keyFile?: string;
-  keyName: string; defaultModel?: string; installDir?: string;
+  keyName?: string; defaultModel?: string; installDir?: string;
 };
 
 const isFile = async (path: string) => Boolean((await stat(path).catch(() => undefined))?.isFile());
 
-/** A gateway home with a token file: its gateway.json port (default 4000) and key file (gateway.env or secrets_file). */
+/** The gateway's configured port and, for clients of other gateways, its key reference. */
 async function homeGateway(home: string, source: 'aep' | 'oep'): Promise<FoundGateway | undefined> {
   let settings: Record<string, unknown> = {};
   try {
@@ -125,9 +135,9 @@ async function homeGateway(home: string, source: 'aep' | 'oep'): Promise<FoundGa
   catch { if (source === 'oep') return; }
   const custom = settings.secrets_file;
   const keyFile = nonempty(custom) && isAbsolute(custom) && !/[\u0000-\u001f]/.test(custom) ? custom : join(home, 'gateway.env');
-  if (!await isFile(keyFile)) return;
+  if (source !== 'oep' && !await isFile(keyFile)) return;
   const baseUrl = loopback(port(settings.port) ?? defaultGatewayPort);
-  return { source, baseUrl, healthUrl: baseUrl + healthPath, keyFile, keyName: masterKeyName,
+  return { source, baseUrl, healthUrl: baseUrl + healthPath, installDir: home, keyFile, keyName: masterKeyName,
     ...(nonempty(settings.default_model) && { defaultModel: settings.default_model }) };
 }
 
@@ -137,17 +147,17 @@ export function findBuiltinGateway(home?: string) {
 
 export async function builtinGatewayConnection(home?: string) {
   const found = await findBuiltinGateway(home);
-  const key = found?.keyFile && await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
-  return { url: found && new URL('/v1', found.baseUrl).href, key };
+  return { url: found && new URL('/v1', found.baseUrl).href, key: '' };
 }
 
 const keyPath = (path?: string) => path && win32.normalize(path).toLowerCase();
 
 export async function isBuiltinHandoff(found: FoundGateway, home?: string) {
   if (found.source === 'oep') return true;
-  if (found.source !== 'handoff' || !found.keyFile) return false;
+  if (found.source !== 'handoff') return false;
   const builtin = await findBuiltinGateway(home);
-  return Boolean(builtin && keyPath(found.keyFile) === keyPath(builtin.keyFile) &&
+  return Boolean(builtin && (found.installDir && keyPath(found.installDir) === keyPath(builtin.installDir) ||
+    found.keyFile && keyPath(found.keyFile) === keyPath(builtin.keyFile)) &&
     new URL(found.baseUrl).origin === new URL(builtin.baseUrl).origin);
 }
 
@@ -262,10 +272,9 @@ export async function findGateway(handoffPath: string, homes: GatewayHomes, fetc
 
 export async function findOtherLocalGateway(path: string, homes: GatewayHomes, fetchGateway = fetch) {
   const builtin = await findBuiltinGateway(homes.oep);
-  return findGateway(path, homes, fetchGateway, false, async found => {
-    if (found.source === 'oep' || !found.keyFile || !isLoopbackGateway(new URL(found.baseUrl)) ||
-        keyPath(found.keyFile) === keyPath(builtin?.keyFile)) return false;
-    return await isFile(found.keyFile) && await localGatewayHealth(found, fetchGateway);
+  return findGateway(path, homes, fetchGateway, true, async found => {
+    if (!isLoopbackGateway(new URL(found.baseUrl)) || sameLocalGateway(found.baseUrl, builtin)) return false;
+    return found.source === 'health' || await localGatewayHealth(found, fetchGateway);
   });
 }
 

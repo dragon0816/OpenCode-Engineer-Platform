@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { gatewayAddress, gatewaySetup, prepareLocalGateway } from '../../apps/adapter/src/http/gateway-setup.ts';
 import { BuiltinGateway, pythonGatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { builtinGatewayConnection, findBuiltinGateway, findGateway, findOtherLocalGateway, gatewayHomes, healthy, isBuiltinHandoff, isLoopbackGateway,
-  readHandoff, writeDetectedHandoff } from '../../apps/adapter/src/llm-gateway/detect.ts';
-import type { FoundGateway, GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
+  readHandoff, sameLocalGateway, writeDetectedHandoff } from '../../apps/adapter/src/llm-gateway/detect.ts';
+import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { importGatewayUpstream, startConfiguredGateway } from '../../apps/adapter/src/llm-gateway/import-upstream.ts';
 import { firewallHelperScript, firewallRuleState } from '../../apps/adapter/src/llm-gateway/lan.ts';
@@ -62,14 +62,6 @@ const localMode = (value?: string): LocalMode | undefined => value === 'local' |
 const isFile = async (path: string) => Boolean((await stat(path).catch(() => undefined))?.isFile());
 const isInstalled = async (home?: string) => Boolean(home && await isFile(join(home, 'runtime', 'runtime.json')) &&
   await isFile(join(home, 'gateway.json')));
-
-function sameLocalGateway(url: string | undefined, found: FoundGateway | undefined) {
-  if (!url || !found) return false;
-  const address = new URL(url);
-  const candidate = new URL(found.baseUrl);
-  return isLoopbackGateway(address) && isLoopbackGateway(candidate) &&
-    address.protocol === candidate.protocol && address.port === candidate.port;
-}
 
 function prefersStoredGateway(dataRoot: string) {
   // Inspect without opening or migrating the workbench database during release preparation.
@@ -166,8 +158,8 @@ export async function prepareGateway(setupDir: string, handoffPath: string, fetc
 
 /**
  * On an OEP upgrade with OEP's own gateway already installed: refresh the gateway package in its runtime, and when
- * the pinned wheels changed, stop the gateway OEP started, rebuild the runtime and start it again. The key, settings
- * and logon task are kept. A gateway without an OEP runtime (another product's, or a handoff) is left alone.
+ * the pinned wheels changed, stop the gateway OEP started, rebuild the runtime and start it again. Restart an older
+ * owned process once to apply the new authentication mode, even when the wheels stayed the same.
  */
 export async function refreshBuiltinGateway(options: { source: string; home: string; cli?: GatewayCli;
   installRuntime?: typeof installGatewayRuntime; allowLan?: boolean; start?: boolean; firewall?: CommandRunner;
@@ -179,7 +171,7 @@ export async function refreshBuiltinGateway(options: { source: string; home: str
   const install = options.installRuntime ?? installGatewayRuntime;
   try {
     const changed = await runtimeChanged(source, home);
-    const status = changed || options.start || options.allowLan !== undefined ? await cli(['status']).catch(() => undefined) : undefined;
+    const status = await cli(['status']).catch(() => undefined);
     const running = status?.json?.ours === true && status.json.state !== 'stopped';
     if (changed && running) await cli(['stop']);
     try { await install(source, home); }
@@ -198,6 +190,11 @@ export async function refreshBuiltinGateway(options: { source: string; home: str
       lanDeclined = options.allowLan && outcome === 'declined';
       if (options.allowLan && outcome === 'failed') return 'builtin-lan-failed';
       removalPending = !options.allowLan && outcome !== 'ok' && (updated.firewallRule === 'present' || updated.firewallRule === 'unknown');
+    }
+    if (running && !changed) {
+      const updated = await cli(['status']).catch(() => undefined);
+      if (updated?.json?.managed !== false && updated?.json?.ours === true && updated.json.auth_current === false &&
+          (await cli(['restart'])).json?.ok !== true) return 'builtin-refresh-failed';
     }
     if (options.start && !running && status?.json) {
       const upstream = status.json.configured === true ? status.json

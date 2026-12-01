@@ -3,10 +3,10 @@
 // starts them, maps their JSON to what the Settings card shows, and handles the LAN option and the key copy.
 // No token or key value ever reaches a response, a log or a command line.
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
+import { findBuiltinGateway, readGatewayKey } from './detect.ts';
 import { importGatewayUpstream, startConfiguredGateway } from './import-upstream.ts';
 import type { GatewayHomes } from './detect.ts';
 import type { CommandRunner, FirewallRuleState, LanOutcome } from './lan.ts';
@@ -70,17 +70,6 @@ export function gatewayView(status: Record<string, unknown> | undefined, firewal
     lastTest: test && typeof test.at === 'string' && Array.isArray(test.results)
       ? { at: test.at, ok: test.results.every(result => result?.ok === true) } : null,
   };
-}
-
-/** Reads only the `LITELLM_MASTER_KEY=` line of the token file. */
-export async function readMasterKey(file: string) {
-  const prefix = masterKeyName + '=';
-  const text = await readFile(file, 'utf8');
-  for (const line of text.replace(/^﻿/, '').split(/\r?\n/)) {
-    if (!line.startsWith(prefix)) continue;
-    const value = line.slice(prefix.length).trim().replace(/^(['"])(.*)\1$/, '$2');
-    if (value) return value;
-  }
 }
 
 /** Puts a value on this computer's clipboard through PowerShell's standard input, never its command line. */
@@ -252,9 +241,9 @@ export class BuiltinGateway {
   /** Copies the local key to this computer's clipboard. The key is never part of the response. */
   async copyKey() {
     if (!this.installed() || !this.home) throw new HttpError(409, 'llm-gateway-not-installed');
-    let key: string | undefined;
-    try { key = await readMasterKey(join(this.home, 'gateway.env')); }
-    catch { /* A missing token file is reported below. */ }
+    if (!(await this.status()).allowLan) throw new HttpError(409, 'llm-gateway-key-missing');
+    const found = await findBuiltinGateway(this.home);
+    const key = found?.keyFile && await readGatewayKey(found.keyFile, masterKeyName).catch(() => undefined);
     if (!key) throw new HttpError(409, 'llm-gateway-key-missing');
     if (!await (this.options.clipboard ?? writeClipboard)(key)) throw new HttpError(503, 'llm-gateway-copy-failed');
     return { copied: true };

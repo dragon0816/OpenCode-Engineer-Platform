@@ -41,16 +41,15 @@ const keyPrefix = ['LITELLM_MASTER_KEY', ''].join('=');
 const keyLine = (home: string) => readFileSync(join(home, 'gateway.env'), 'utf8').split(/\r?\n/)
   .find(line => line.startsWith(keyPrefix))!.slice(keyPrefix.length);
 
-test('first launch waits for built-in health and authenticated models and can recover the saved remote connection', async () => {
+test('first launch verifies the built-in gateway without its legacy key and can recover a saved keyless remote', async () => {
   const root = scratch();
   const home = join(root, 'gateway');
   mkdirSync(home);
   const key = randomUUID();
-  const remoteKey = randomUUID();
   const remoteUrl = 'https://gateway.example.invalid/v1';
   const [urlName, keyName] = gatewayCredentialNames;
   const [savedUrl, savedKey] = savedRemoteGatewayNames;
-  const values = new Map<string, string>([[urlName, remoteUrl], [keyName, remoteKey]]);
+  const values = new Map<string, string>([[urlName, remoteUrl], [keyName, '']]);
   const credentials = {
     readCredentials: (names: string[]) => Object.fromEntries(names.map(name => [name, values.get(name)])),
     writeCredential: (name: string, value: string | null) => { if (value === null) values.delete(name); else values.set(name, value); },
@@ -70,8 +69,7 @@ test('first launch waits for built-in health and authenticated models and can re
     const url = new URL(String(input));
     const builtin = url.hostname === '127.0.0.1';
     if (url.pathname === '/health/liveliness') return new Response(null, { status: healthy ? 200 : 503 });
-    const expected = builtin ? key : remoteKey;
-    if (url.pathname === '/v1/models' && (!builtin || models) && new Headers(init?.headers).get('authorization') === 'Bearer ' + expected) {
+    if (url.pathname === '/v1/models' && (!builtin || models) && !new Headers(init?.headers).has('authorization')) {
       return Response.json({ object: 'list', data: [{ id: 'fixture-chat' }] });
     }
     return new Response(null, { status: 401 });
@@ -91,18 +89,18 @@ test('first launch waits for built-in health and authenticated models and can re
     const url = 'http://127.0.0.1:4105/v1';
     assert.equal((await connect()).url, url);
     assert.equal(values.get(urlName), url);
-    assert.ok(values.get(keyName) === key);
+    assert.equal(values.get(keyName), '');
     assert.equal(values.get(savedUrl), remoteUrl);
-    assert.ok(values.get(savedKey) === remoteKey);
+    assert.equal(values.get(savedKey), '');
     assert.equal(store.gatewayUsesBuiltin(), true);
     assert.equal(existsSync(marker), false);
     assert.equal(readFileSync(handoff, 'utf8'), 'not-running');
     const audit = store.gatewayConnectionChanged();
     assert.equal(audit, true);
     assert.equal((await connect()).url, url);
-    rmSync(join(home, 'gateway.env'));
+    models = false;
     assert.equal((await connect()).url, remoteUrl);
-    assert.ok(values.get(keyName) === remoteKey, 'A missing gateway key file restores the previous remote credential');
+    assert.equal(values.get(keyName), '');
     assert.equal(existsSync(marker), true);
     assert.equal(store.gatewayUsesBuiltin(), false);
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
@@ -181,7 +179,7 @@ test('gateway detection follows handoff, AEP home, OEP home, then health', async
     probes = 0;
     assert.deepEqual((await findGateway(handoff, { aep, oep }, health)).found, {
       source: 'oep', baseUrl: 'http://127.0.0.1:4100', healthUrl: 'http://127.0.0.1:4100/health/liveliness',
-      keyFile: join(oep, 'gateway.env'), keyName: 'LITELLM_MASTER_KEY', defaultModel: 'model-a' });
+      installDir: oep, keyFile: join(oep, 'gateway.env'), keyName: 'LITELLM_MASTER_KEY', defaultModel: 'model-a' });
     assert.equal(probes, 0);
     mkdirSync(aep, { recursive: true });
     writeFileSync(join(aep, 'gateway.json'), JSON.stringify({ port: 'x' }));
@@ -396,10 +394,9 @@ test('setup imports a detected LiteLLM configuration and only its referenced ups
 
 test('setup leaves the foreign gateway on 4000 and hands off the built-in gateway on 4100', async () => {
   const root = scratch();
-  const marker: { key?: string } = {};
   const server = createServer((request, response) => {
     if (request.url === '/health/liveliness') return response.writeHead(200).end();
-    if (request.url === '/v1/models' && request.headers.authorization === 'Bearer ' + marker.key) {
+    if (request.url === '/v1/models' && request.headers.authorization === undefined) {
       return response.writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ object: 'list', data: [{ id: 'model-a' }, { id: 'model-b' }] }));
     }
@@ -428,8 +425,8 @@ test('setup leaves the foreign gateway on 4000 and hands off the built-in gatewa
     assert.ok(!existsSync(join(home, 'setup-settings.json')));
     const settings = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
     assert.deepEqual([settings.port, settings.upstream, settings.allow_lan, settings.default_model], [port, config.upstreamUrl, true, 'model-a']);
-    marker.key = keyLine(home);
-    assert.match(marker.key, /^sk-oep-[a-f0-9]{32}$/);
+    const lanKey = keyLine(home);
+    assert.match(lanKey, /^sk-oep-[a-f0-9]{32}$/);
 
     const values: Record<string, string | null> = {};
     const credentials = { readCredentials: () => ({ ...values }), writeCredential: (name: string, value: string | null) => { values[name] = value; } };
@@ -450,20 +447,20 @@ test('setup leaves the foreign gateway on 4000 and hands off the built-in gatewa
     const applied = await applyGatewayHandoff(data, handoff, 'installer-ok', credentials as never, fetchGateway, { oep: home }, 'local');
     assert.equal(applied, 'configured');
     assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:' + port + '/v1');
-    assert.ok(values[gatewayCredentialNames[1]] === marker.key);
+    assert.equal(values[gatewayCredentialNames[1]], '');
     const active = await builtinGatewayConnection(home);
-    assert.ok(active.key === marker.key);
+    assert.equal(active.key, '');
     assert.equal(new URL(active.url!).port, '4100');
     const store = new WebStore(join(data, 'web', 'web.sqlite'));
     try { assert.equal(store.gatewayUsesBuiltin(), true); } finally { store.close(); }
 
-    // A reinstall keeps the key every client already holds.
+    // The old LAN key stays out of local responses and configuration.
     await installBuiltinGateway({ source, setupDir, home, version: '1.0.23', allowLan: false, cli: setupCli(home, []),
       installRuntime: async () => 'current', portAvailable: async candidate => candidate === port });
-    assert.equal(keyLine(home), marker.key);
+    assert.ok(keyLine(home) === lanKey);
     for (const name of readdirSync(home, { recursive: true }).map(String)) {
       if (name.startsWith('gateway.env') || !existsSync(join(home, name)) || !name.includes('.')) continue;
-      assert.doesNotMatch(readFileSync(join(home, name), 'utf8'), new RegExp(marker.key), name);
+      assert.ok(!readFileSync(join(home, name), 'utf8').includes(lanKey), name);
     }
   } finally {
     server.close();
@@ -504,7 +501,7 @@ test('a declined UAC prompt keeps the built-in gateway on loopback', async () =>
     assert.equal(await installBuiltinGateway({ source, setupDir, home: bare, version: '1.0.22', allowLan: false,
       cli: setupCli(bare, bareCalls), installRuntime: async () => 'installed', portAvailable: async () => true }), 'builtin-needs-upstream');
     assert.deepEqual(bareCalls.map(args => args[0]), ['init', 'autostart']);
-    assert.match(keyLine(bare), /^sk-oep-/);
+    assert.equal(existsSync(join(bare, 'gateway.env')), false);
     writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: 'http://llm.example.com' }));
     assert.equal(await installBuiltinGateway({ source, setupDir, home: join(root, 'home4'), version: '1.0.22', allowLan: false,
       cli: setupCli(join(root, 'home4'), []), installRuntime: async () => 'installed', portAvailable: async () => true }), 'builtin-config-invalid');
@@ -551,9 +548,8 @@ test('Settings actions copy the key without returning it and keep loopback when 
     let firewallCode = 1223;
     const gateway = new BuiltinGateway({ home, cli, platform: 'linux', helper: 'helper.ps1',
       firewall: async () => ({ code: firewallCode, stdout: '' }), clipboard: async (value) => { copied.push(value); return true; } });
-    const response = await gateway.copyKey();
-    assert.deepEqual(response, { copied: true });
-    assert.deepEqual(copied, [key]);
+    await assert.rejects(gateway.copyKey(), (error: { detail?: { code?: string } }) => error.detail?.code === 'llm-gateway-key-missing');
+    assert.deepEqual(copied, []);
     assert.ok(!clipboardCommand('powershell.exe').join(' ').includes(key));
     assert.deepEqual(clipboardCommand('powershell.exe').slice(1, 5), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass']);
 
@@ -563,6 +559,9 @@ test('Settings actions copy the key without returning it and keep loopback when 
     firewallCode = 0;
     const accepted = await gateway.setLan(true);
     assert.equal(accepted.outcome, 'ok');
+    assert.deepEqual(await gateway.copyKey(), { copied: true });
+    assert.equal(copied.length, 1);
+    assert.ok(copied[0] === key);
     assert.deepEqual(calls.filter(args => args[0] !== 'status'), [['set', '--allow-lan', 'on'], ['restart']]);
     calls.length = 0;
     firewallCode = 1;
@@ -749,24 +748,26 @@ test('release packaging ships the gateway wheels unmodified with a verified list
   assert.throws(() => gatewayWheelFiles(pin, bytes.slice(1)), /pin mismatch/);
 });
 
-test('an OEP upgrade refreshes only its own gateway runtime and restarts it when the wheels changed', async () => {
+test('an OEP upgrade restarts its gateway for old authentication or updated wheels', async () => {
   const root = scratch();
   try {
     const source = fakeRelease(root, { 'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 1\n' } });
     const home = join(root, 'home');
     const calls: string[][] = [];
+    let authCurrent = false;
     const cli: GatewayCli = async (args) => {
       calls.push(args);
-      return { code: 0, json: { ok: true, state: 'serving', ours: true, port: 4000 } };
+      if (args[0] === 'restart') authCurrent = true;
+      return { code: 0, json: { ok: true, state: 'serving', ours: true, port: 4000, auth_current: authCurrent } };
     };
     assert.equal(await refreshBuiltinGateway({ source, home, cli }), 'builtin-not-ours');
     await installGatewayRuntime(source, home);
     writeFileSync(join(home, 'runtime', 'oep_gateway', 'cli.py'), 'stale');
     assert.equal(await refreshBuiltinGateway({ source, home, cli }), 'builtin-current');
-    assert.deepEqual(calls, [], 'an unchanged wheel list refreshes package files without a restart');
+    assert.deepEqual(calls.splice(0), [['status'], ['status'], ['restart']], 'the old auth mode is replaced even with unchanged wheels');
     assert.equal(await refreshBuiltinGateway({ source, home, cli, start: true,
       portAvailable: async () => assert.fail('The running OEP gateway keeps port 4000') }), 'builtin-current');
-    assert.deepEqual(calls.splice(0), [['status']]);
+    assert.deepEqual(calls.splice(0), [['status'], ['status']], 'the migrated runtime stays running');
     assert.notEqual(readFileSync(join(home, 'runtime', 'oep_gateway', 'cli.py'), 'utf8'), 'stale');
     const updated = fakeRelease(join(root, 'next'), { 'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 2\n' } });
     assert.equal(await refreshBuiltinGateway({ source: updated, home, cli }), 'builtin-refreshed');

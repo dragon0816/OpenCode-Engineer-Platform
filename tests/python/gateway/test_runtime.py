@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import types
 import unittest
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from gateway.support import HomeCase, fake_jwt, settings
 from oep_gateway import cli, control, launcher, patch, secrets_file, state, token_refresh
-from oep_gateway.config import TOKEN_VARIABLE, GatewaySettings, init_home, save_settings
+from oep_gateway.config import MASTER_KEY_VARIABLE, TOKEN_VARIABLE, GatewaySettings, init_home, render_config, save_settings
 
 SWITCHES = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
 
@@ -89,8 +90,9 @@ class Launcher(HomeCase):
         self.messages: list[str] = []
 
     def test_offline_environment_and_loopback(self) -> None:
+        self.paths.secrets.unlink()
         secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(86400))
-        environ: dict[str, str] = {"NO_DOCS": "False"}
+        environ: dict[str, str] = {"NO_DOCS": "False", MASTER_KEY_VARIABLE: "other"}
         prepared = launcher.prepare(self.paths, None, environ, self.messages.append, in_use=lambda _p: False)
         assert not isinstance(prepared, int)
         port, arguments = prepared
@@ -98,6 +100,7 @@ class Launcher(HomeCase):
         self.assertEqual(arguments[-2:], ["--host", "127.0.0.1"])
         self.assertEqual(environ["LITELLM_LOCAL_MODEL_COST_MAP"], "True")
         self.assertEqual(environ["NO_DOCS"], "False")
+        self.assertNotIn(MASTER_KEY_VARIABLE, environ)
         self.assertTrue(all(name in environ for name in launcher.OFFLINE_ENVIRONMENT))
 
     def test_lan_binds_all_addresses(self) -> None:
@@ -106,6 +109,45 @@ class Launcher(HomeCase):
         prepared = launcher.prepare(self.paths, None, {}, self.messages.append, in_use=lambda _p: False)
         assert not isinstance(prepared, int)
         self.assertEqual(prepared[1][-2:], ["--host", "0.0.0.0"])
+        self.paths.secrets.unlink()
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(86400))
+        self.assertEqual(launcher.prepare(self.paths, None, {}, self.messages.append, in_use=lambda _p: False),
+                         launcher.EXIT_NOT_READY)
+
+    def test_legacy_local_config_migrates_and_ignores_the_old_key(self) -> None:
+        self.paths.config.write_text(render_config(settings(allow_lan=True)), encoding="utf-8")
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(86400))
+        environ: dict[str, str] = {}
+        prepared = launcher.prepare(self.paths, None, environ, self.messages.append, in_use=lambda _p: False)
+        self.assertIsInstance(prepared, tuple)
+        self.assertIn("master_key: null", self.read(self.paths.config))
+        self.assertNotIn(MASTER_KEY_VARIABLE, environ)
+
+    def test_lan_auth_only_supplies_the_key_for_the_direct_loopback_peer(self) -> None:
+        key = secrets_file.master_key(self.paths.secrets)
+        expected = f"Bearer {key}".encode()
+        status = []
+
+        async def require_key(scope, _receive, _send):
+            supplied = dict(scope["headers"]).get(b"authorization")
+            status.append(200 if supplied == expected else 401)
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                status.append(message["status"])
+
+        handle = launcher.lan_auth(require_key, key)
+        for peer, headers in (
+            ("127.0.0.1", []),
+            ("192.0.2.2", []),
+            ("192.0.2.2", [(b"x-forwarded-for", b"127.0.0.1")]),
+            ("192.0.2.2", [(b"authorization", b"Bearer invalid")]),
+            ("192.0.2.2", [(b"authorization", expected)]),
+            ("192.0.2.2", [(b"x-api-key", key.encode())]),
+        ):
+            scope = {"type": "http", "path": "/v1/models", "client": (peer, 49152), "headers": headers}
+            asyncio.run(handle(scope, None, send))
+        self.assertEqual(status, [200, 401, 401, 401, 200, 200])
 
     def test_refuses_missing_or_expired_token_and_served_port(self) -> None:
         self.assertEqual(launcher.prepare(self.paths, None, {}, self.messages.append), launcher.EXIT_NOT_READY)

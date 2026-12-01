@@ -275,6 +275,8 @@ const messages = {
   'invalid-preview': "預覽功能的設定無效。",
   'gateway-setup-address': "請輸入公司提供的完整 Gateway 網址，包含 http:// 或 https://。",
   'gateway-setup-key': "請輸入有效的 Gateway 金鑰。",
+  'gateway-setup-key-needed': "這個 Gateway 需要金鑰。請輸入金鑰後再試一次。",
+  'gateway-setup-sign-in': "請在模型提供者中更新內建 Gateway 的登入，再試一次。",
   'gateway-setup-denied': "Gateway 拒絕連線。請確認金鑰正確且有模型使用權限。",
   'gateway-setup-unreachable': "目前連不到 Gateway。請確認網址、公司網路或 VPN，再試一次。",
   'gateway-setup-timeout': "Gateway 測試在 10 秒後逾時。請確認網址與網路連線。",

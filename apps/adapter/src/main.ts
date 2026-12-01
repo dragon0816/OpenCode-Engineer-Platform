@@ -446,7 +446,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         : { code: 'unknown_destination' };
     }
     if (destination.kind === 'gateway-key') {
-      return gateway ? { sourceType: 'gateway-key', destination: { kind: 'gateway-key' } } : { code: 'unknown_destination' };
+      return gateway && !store.gatewayUsesBuiltin() ? { sourceType: 'gateway-key', destination: { kind: 'gateway-key' } }
+        : { code: 'unknown_destination' };
     }
     // A project assistant may only ask for its own project's secrets; Main may ask for any project.
     const project = (agentID === 'main' || agentID === destination.projectId) && secretProject(destination.projectId);
@@ -1644,7 +1645,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const automatic = input.automatic === true && Object.keys(input).length === 1;
       if (!explicitBuiltin && !automatic && Object.keys(input).length) throw new HttpError(400, 'invalid-json');
       const pendingBuiltin = builtinSetupPending();
-      if (automatic && (remoteSetup || !pendingBuiltin && (store.gatewaySetupSkipped() || gateway.state().keyConfigured))) {
+      if (automatic && (remoteSetup || !pendingBuiltin && (store.gatewaySetupSkipped() || gateway.state().url))) {
         return send(response, 200, { result: 'existing-kept' });
       }
       const builtin = explicitBuiltin || store.gatewayUsesBuiltin() || builtinSetupPending();

@@ -37,17 +37,21 @@ export function gatewayCredentialValues(credentials?: CredentialEnvironment) {
   const processSettings: NodeJS.ProcessEnv = credentials ? {} : process.env;
   let url = processSettings[urlName];
   let key = processSettings[keyName];
-  if ((!url || !key) && (credentials || process.platform === 'win32')) {
+  if ((!url || key === undefined) && (credentials || process.platform === 'win32')) {
     const values = (credentials ?? gatewayCredentialEnvironment).readCredentials([...gatewayCredentialNames]);
     url ||= values[urlName];
-    key ||= values[keyName];
+    key ??= values[keyName];
   }
   return { url, key };
 }
 
 export function configuredGateway(credentials?: CredentialEnvironment) {
   const { url, key } = gatewayCredentialValues(credentials);
-  if (url && key) return { url, key };
+  if (url) return { url, key: key ?? '' };
+}
+
+export function gatewayAuthHeaders({ key }: GatewayConnection): Record<string, string> {
+  return key ? { authorization: `Bearer ${key}` } : {};
 }
 
 export function gatewaySettings() {
@@ -89,7 +93,7 @@ export function gatewayEndpoint(options: GatewayConnection, endpoint: string, ve
   try { configured = new URL(options.url); }
   catch { throw new Error('Gateway URL is invalid'); }
   if (!['http:', 'https:'].includes(configured.protocol) || configured.username || configured.password ||
-      configured.search || configured.hash || !options.key) throw new Error('Gateway configuration is invalid');
+      configured.search || configured.hash) throw new Error('Gateway configuration is invalid');
   const base = configured.pathname.replace(/\/+$/, '').replace(/\/v1$/, '');
   const target = new URL(configured);
   target.pathname = `${base}${versioned ? '/v1' : ''}/${endpoint}`;
@@ -111,7 +115,7 @@ export const localGatewayRestartMessage = 'The local gateway is restarting. Try 
 export async function gatewayDiscoveryJson(target: URL, options: GatewayConnection, signal: AbortSignal) {
   signal.throwIfAborted();
   const response = await (options.fetch ?? fetch)(target, {
-    method: 'GET', redirect: 'manual', signal, headers: { authorization: `Bearer ${options.key}` },
+    method: 'GET', redirect: 'manual', signal, headers: gatewayAuthHeaders(options),
   });
   if (response.status !== 200) { await response.body?.cancel(); return; }
   return upstreamJson(await boundedUpstreamText(response));
@@ -186,7 +190,7 @@ export function gatewayPing(options: GatewayConnection) {
     try {
       const response = await (options.fetch ?? fetch)(target, {
         method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8_000),
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${options.key}` },
+        headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(options) },
         // Reasoning models (gpt-5.5, gpt-5-mini) spent all 16 tokens on reasoning and returned no text; 512 answered (colleague PC).
         body: JSON.stringify({ model: alias, messages: [{ role: 'user', content: 'Reply with exactly OEP-READY.' }],
           stream: false, max_tokens: 512 }),
@@ -218,7 +222,7 @@ export function gatewaySearch(options: GatewayConnection) {
       signal.throwIfAborted();
       const response = await (options.fetch ?? fetch)(target, {
         method: 'POST', redirect: 'manual', signal,
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${options.key}` },
+        headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(options) },
         body: JSON.stringify({ search_tool_name: name, query: args.query.trim(), max_results: args.max_results ?? 10,
           ...(args.domains && { search_domain_filter: args.domains }),
           ...(args.recency && { search_recency_filter: args.recency }) }),
@@ -334,7 +338,7 @@ export async function startGateway(options: GatewayConnection & {
           policy?.beforeRequest?.();
           const upstream = await (options.fetch ?? fetch)(target, {
             method: 'POST', redirect: 'manual', signal,
-            headers: { 'content-type': 'application/json', authorization: `Bearer ${options.key}` },
+            headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(options) },
             body: JSON.stringify(options.managed ? stripTransport(body) : body),
           });
           upstreamStatus = upstream.status;

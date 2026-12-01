@@ -5,8 +5,7 @@ into the gateway process and written back with a `.bak` copy; they are never
 printed, logged or returned by anything that reports status. Only a token's
 expiry is.
 
-Difference from AEP: the file is the only source of the local key. OEP stores
-its copy in Windows Credential Manager, so a `LITELLM_MASTER_KEY` in the
+The file is the only source of the built-in gateway's LAN key. A key in the
 user's environment (for example from another gateway) never replaces it.
 """
 
@@ -147,14 +146,15 @@ def master_key(path: Path) -> str:
     return read(path).get(MASTER_KEY_VARIABLE, "")
 
 
-def load_into(environ: MutableMapping[str, str], path: Path) -> list[str]:
-    """Put the token file's two gateway values into `environ` (the gateway
-    process's own). The file wins over anything already in the environment.
+def load_into(environ: MutableMapping[str, str], path: Path, *, allow_lan: bool) -> list[str]:
+    """Load the upstream token and, for LAN sharing, the master's key.
+    The file wins over anything already in the gateway process's environment.
     Returns the names that are still missing."""
     values = read(path)
-    for name in (MASTER_KEY_VARIABLE, TOKEN_VARIABLE):
-        if values.get(name):
+    required = (TOKEN_VARIABLE, MASTER_KEY_VARIABLE) if allow_lan else (TOKEN_VARIABLE,)
+    for name in (TOKEN_VARIABLE, MASTER_KEY_VARIABLE):
+        if name in required and values.get(name):
             environ[name] = values[name]
         else:
             environ.pop(name, None)
-    return [name for name in (TOKEN_VARIABLE, MASTER_KEY_VARIABLE) if not environ.get(name)]
+    return [name for name in required if not environ.get(name)]

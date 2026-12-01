@@ -15,14 +15,14 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
   const builtin = store.gatewayUsesBuiltin();
   const pending = join(data, gatewayBuiltinSetupFile);
   const selected = existsSync(pending);
-  const unconfigured = (!previous.url || !previous.key) && !preferStored && !store.gatewaySetupSkipped();
+  const unconfigured = !previous.url && !preferStored && !store.gatewaySetupSkipped();
   const setup = gatewaySetup(store, credentials, fetchGateway, previous);
   if (builtin || selected || unconfigured) {
     const found = await findBuiltinGateway(homes.oep);
     if (found) {
       const result = await prepareLocalGateway(setup, found, fetchGateway, true);
       if (result.save) {
-        if (!builtin || selected) result.save();
+        if (!builtin || selected || previous.key || previous.url !== result.connection.url) result.save();
         if (selected) rmSync(pending, { force: true });
         return result.connection;
       }
