@@ -1060,3 +1060,13 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Cover repeat CSV and vCard downloads and Office file selection and upload with synthetic fixtures.
 - [x] Isolated Windows verification passed lint (850 files), typecheck, scan (1,699 files, zero hits), MCP (six segments), helper runs (16/16), helper installers (8/8), and the acceptance tests (3/3). Unit and contract tests passed 492/495. The three Workflow failures and the main Chromium Workflow checkpoint timeout also reproduced on unchanged main.
 - [ ] Recheck on the installed build on the PC that reported the issue.
+
+## 2026-12-01 Standalone plugin SDK in the OEP-plugin repository (branch `t3/standalone-plugin-sdk`)
+
+[Decision record](DECISIONS.md#2026-12-01-oep-plugin-is-the-plugin-authoring-home-owner-decision)
+
+- [x] OEP-plugin: `@oep/plugin-sdk` 0.1.0 (types, JSON Schema, validate/pack CLI, RPC list, Python fake host), `templates/hello` and `templates/knowledge`, the developer Skill, docs (zh-TW first), `plugins/` placeholder, Windows CI. Local commits only; the owner reviews and pushes.
+- [x] OEP: `tests/contract/plugin-sdk.test.ts` with fixtures in `tests/fixtures/plugin-sdk/`; `package.ts` exports its enum lists.
+- [ ] Push OEP-plugin and confirm the first GitHub Actions run on windows-latest.
+- [ ] Install both packed templates in a disposable OEP profile (hello: run and mailbox; knowledge: draft, proposal, review approval).
+- [ ] Later: decide whether `templates/oep-plugin-hello`, `skills/oep-plugin-developer` and the OEP authoring guide in this repository point to OEP-plugin or are removed; decide when BI Knowledge moves.
