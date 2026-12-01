@@ -1,3 +1,5 @@
+> **Moved:** plugin authoring now lives in [OEP-plugin](https://github.com/dragon0816/OEP-plugin) (SDK, templates, developer Skill and docs). This copy is kept for reference; OEP-plugin is authoritative.
+
 # Hello Plugin for OEP
 
 This example declares a bilingual page, a Python worker and a normal event that notifies the owner. It uses a fixed synthetic result and requests only `worker.run`. The OEP page displays job status, and the greeting appears in the event mailbox.

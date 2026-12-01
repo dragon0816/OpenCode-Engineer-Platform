@@ -3,6 +3,8 @@ name: oep-plugin-developer
 description: Design, build, validate, and review OEP v1 plugins and companion Skills. Use when an author asks what OEP supports, wants to start a plugin from the Hello template, or needs to test, package, upgrade, or hand off an OEP plugin. 可用於規劃、開發、測試和交付 OEP 外掛。
 ---
 
+> **Moved:** plugin authoring now lives in [OEP-plugin](https://github.com/dragon0816/OEP-plugin) (SDK, templates, developer Skill and docs). When working in an OEP-plugin checkout, use its skills/oep-plugin-developer instead; this copy is kept for reference.
+
 # Develop an OEP plugin
 
 Use these instructions for OEP 1.0.14. Check the target checkout when the release differs. In OEP, answer in the author's language and use `oep_file_read` with this Skill name and a `references/` path to open a reference. In a coding workspace, read the files directly. The OEP checkout provides `templates/oep-plugin-hello`, the packaging commands, and the host tests.

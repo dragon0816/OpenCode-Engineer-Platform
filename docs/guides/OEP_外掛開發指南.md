@@ -1,3 +1,5 @@
+> **已搬家：** 外掛開發現在在 [OEP-plugin](https://github.com/dragon0816/OEP-plugin) 進行（開發工具包、範本、開發 Skill 和文件）。本頁保留作參考，內容以 OEP-plugin 為準。
+
 # OEP 外掛開發指南
 
 如果目標是教智能體一套固定的工作方法，可以製作 Skill，直接到「能力 → Skill」安裝。如果需要新增頁面、按鈕，或在 Windows 隔離環境執行 Python 工作，可以從這份外掛範本開始。
