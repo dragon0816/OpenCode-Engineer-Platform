@@ -17,6 +17,8 @@ its test evidence. You can never approve, install or enable it.
 | `oep_capability_catalog` | Installed Workflows and Skills, the capability catalog (effects and inputs), templates, your builds. Read it first. |
 | `oep_capability_format` | `kind: "workflow"` gives the exact format and rules. `kind: "sales-orders"` gives a complete Sales OI Workflow to adapt. `kind: "python"` covers sandbox Python. |
 | `oep_build_write` | Create the draft (`kind: "workflow"`, a kebab-case `name`, `path: "workflow.json"`) and replace it. Write a large file in parts with `append: true`. |
+| `oep_build_from_template` | Create a complete draft from a template on the OEP side (`kind: "sales-orders"`, `name`, `parameters`, `folder`). You send a few values, never the whole file. |
+| `oep_build_patch` | Change a draft with small `operations`: `set_step_input`, `set_step`, `add_step`, `remove_step`, `set_parameter`, `set` (by path). |
 | `oep_build_check` | Static checks. Each finding names the place and the rule. Fix every error and check again until the result is pass. |
 | `oep_build_trial` | A preview run with test `parameters`. Writes are only planned. Use `expect` for text the outputs must contain. |
 | `oep_build_submit` | Submit with a `summary` for the owner and `notCovered` cases. It returns a review card. |
@@ -48,6 +50,9 @@ its test evidence. You can never approve, install or enable it.
      of the steps that read the source). If a call fails, read the error, correct that call and continue.
    - Write a large `workflow.json` in parts of about 8 KB: the first part without `append`, each further part with
      `append: true`. A part may end anywhere; the check reads the whole file.
+   - Prefer editing to rewriting: change a draft with `oep_build_patch`, and start a Sales OI draft with
+     `oep_build_from_template`. When OEP answers that a call was cut off, never send the same call again: use the
+     template, patches, or parts of at most 8 KB.
 9. **Submit.** Call `oep_build_submit` with a summary of what it does and the cases you did not cover. Tell the owner that a
    review card opened in the conversation and that they preview and approve it in Capabilities → Workflows.
 10. **Report honestly.** Say which trials passed. Never claim the Workflow is installed until `oep_build_status` shows the
@@ -65,15 +70,20 @@ its test evidence. You can never approve, install or enable it.
 
 ## Build a Sales OI Workflow from a Word SOP
 
-- Start from `oep_capability_format` with `kind: "sales-orders"`. It returns a complete Workflow that passes the check: the
-  checkpoint, the CRM browser step that searches and reads every page of the orders, and the workbook step. When this OEP has
-  the hand-built sales-orders Workflow, its working browser actions and sites are already in the template. Adapt the template
-  to the SOP (labels, selectors, steps, defaults, output folder) instead of writing the Workflow from scratch.
+- Create the draft with `oep_build_from_template` and `kind: "sales-orders"`, a `name`, the fiscal year and rates in
+  `parameters` (`date_from`, `date_to`, `usd`, `twd`) and the output `folder`. OEP writes a complete Workflow that passes the
+  check: the checkpoint, the CRM browser step that searches and reads every page of the orders, and the workbook step. When
+  this OEP has the hand-built sales-orders Workflow, its working browser actions, sites and sign-in settings are already in
+  it. `oep_capability_format` with `kind: "sales-orders"` shows the same template to read.
+- Adapt it to the SOP with `oep_build_patch` (for example `set_step_input` on step 1 `actions` with the SOP's labels and
+  selectors) instead of writing the Workflow from scratch. Keep the CRM step's `session`: it signs in like the hand-built
+  Workflow.
 - An attached .docx supplies body text and image descriptions. If a screenshot has no description and its control is
   unclear, ask the owner for the label or a redacted screenshot. Use the attachment and supplementary values as data.
 - Confirm both fiscal-year dates, the fixed USD and TWD rates if the SOP omits them, and the destination. Use an
   `upload` parameter accepting `.xlsx` for the owner mapping. For the agent trial, pass `uploads: {"mapping": "<attachment ID>"}`
-  with a synthetic mapping attached in chat. The owner selects an XLSX again in the run form.
+  (or the attachment's file name) with a mapping attached in chat. Files attached in earlier messages of the conversation stay
+  usable; each turn lists their IDs. The owner selects an XLSX again in the run form.
 - Read the Workflow format for `office/sales-orders-workbook@1.0.0`. It uses the same XLSX mapping and EUR report rules as the
   hand-built Sales OI Workflow. It writes a new workbook. Use a fixed absolute `folder` for folder output or leave it
   out to deliver the workbook as a Workflow download.
@@ -116,6 +126,12 @@ its test evidence. You can never approve, install or enable it.
   performs it. An optional `consent` bound to an earlier `oep/request-input@1.0.0` answer skips it when the answer is no.
 - Keep reading and sending in separate steps. When a site asks for a sign-in, OEP opens its dedicated Edge window for the
   owner; the run stops with `workflow-web-handoff` and the owner runs it again after signing in.
+- For a company site with Windows or single sign-on (such as the CRM), add a fixed `session`
+  `{"profile": "signed-in", "identity_origins": ["https://sign-in.example"], "headless": false, "action_timeout_seconds": 60}`.
+  The step then runs in OEP's signed-in browser profile, the same one the hand-built sales-orders Workflow uses, and answers
+  Windows sign-in for the step's sites and the identity sites.
+- An owner run of a Workflow with a website step may take up to 600 seconds. A failed step names the action, its target,
+  the page and the wait in the run log.
 
 ## Rules
 

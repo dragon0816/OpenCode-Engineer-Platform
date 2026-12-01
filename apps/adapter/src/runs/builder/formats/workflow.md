@@ -44,7 +44,9 @@ Rules:
 - `oep/browser-operate@1.1.0`: fixed `actions` that may open any http or https site, intranet sites included. An optional
   top-level `"web": {"origins": ["https://host:port"]}` lists the sites for the owner's review. A step with `fill` or a click on
   anything but a labelled link sends data: a preview only plans it, a run performs it. An optional `consent` binding skips it
-  when the answer is false.
+  when the answer is false. An optional fixed `session` `{"profile":"signed-in","identity_origins":[...],"headless":false,
+  "action_timeout_seconds":60}` runs the step in OEP's signed-in browser profile (the hand-built sales-orders Workflow's), with
+  Windows sign-in for its sites and the identity sites. Owner runs with a website step may take up to 600 seconds.
 - No credentials, private paths, internal addresses or real confidential data. Use synthetic test values.
 
 Office capabilities take a `request` object with absolute local paths (for example `C:/Users/name/Documents/book.xlsx`);
@@ -53,7 +55,8 @@ workbook; Outlook steps only save drafts. A preview plans writes and drafts; a r
 An optional `consent` binding (for example from an `oep/request-input@1.0.0` answer) skips the change when false.
 Older Workflows may still name a fixed `grant` permission ID with a path relative to its folder.
 
-For a Sales OI SOP, start from `oep_capability_format` with `kind: "sales-orders"`: a complete Workflow to adapt.
+For a Sales OI SOP, create the draft with `oep_build_from_template` (`kind: "sales-orders"`), then adapt it with
+`oep_build_patch`. `oep_capability_format` with `kind: "sales-orders"` shows the same template.
 `office/sales-orders-workbook@1.0.0` uses the built-in Sales Orders XLSX reader, EUR conversion and
 eight-sheet writer. The graph is one checkpoint, an optional preview-only read-only browser step for a synthetic table,
 the submitting `oep/browser-operate@1.1.0` CRM step, and the workbook step. Use these bindings on the workbook step:
@@ -71,7 +74,7 @@ the submitting `oep/browser-operate@1.1.0` CRM step, and the workbook step. Use 
 - `grant`, if supplied, is a fixed read-write host folder grant ID. The owner reviews it at installation. With no
   grant, the successful run produces a Workflow download. Use only the workbook step's receipt as the output.
 
-Large files: write `workflow.json` in parts of about 8 KB, with `append: true` after the first part. Each check finding names the place (step number, input, parameter) and the rule; fix it and check again until pass.
+Large files: prefer `oep_build_patch` edits; otherwise write `workflow.json` in parts of about 8 KB, with `append: true` after the first part. Each check finding names the place (step number, input, parameter) and the rule; fix it and check again until pass.
 
 Loop: `oep_build_write` → `oep_build_check` (fix every error) → `oep_build_trial` with test `parameters` (a preview;
 use `expect` for text that must appear in the outputs) → `oep_build_submit` with a summary and `notCovered`.

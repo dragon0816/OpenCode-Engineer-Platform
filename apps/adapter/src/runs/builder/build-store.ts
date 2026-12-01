@@ -30,9 +30,12 @@ export const buildName = /^[a-z][a-z\d-]{1,49}$/;
 
 export class BuildError extends Error {
   readonly code: string;
-  constructor(code: string) {
+  /** What exactly is wrong, for the model (for example which patch operation failed). */
+  readonly detail?: string;
+  constructor(code: string, detail?: string) {
     super(code);
     this.code = code;
+    this.detail = detail;
   }
 }
 

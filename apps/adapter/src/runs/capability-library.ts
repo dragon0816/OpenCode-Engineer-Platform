@@ -218,6 +218,14 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': 'f8fd7dca71f82ed366f8c0729e35b6dcad41f2db17a425208078155fe4b8f524',
   },
+}, {
+  // The release after 1.0.34 teaches oep_build_from_template, oep_build_patch, signed-in browser sessions and conversation-wide attachment IDs
+  // (live A4 on 1.0.34). Only the untouched copy shipped by 1.0.33 and 1.0.34 is refreshed.
+  marker: 'oep-workflow-builder-from-template-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': '550b33b8a5fac69b4dcc805bf8c299ebd324c4424c5ab03a34d967e1e7540c74',
+  },
 }];
 
 function terminalSkillRefreshes(): BundledRefresh[] {

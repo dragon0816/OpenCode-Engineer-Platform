@@ -3,15 +3,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
-import { readSkillZip } from '../../apps/adapter/src/runs/capability-library.ts';
+import { readSkillZip, readWorkflow } from '../../apps/adapter/src/runs/capability-library.ts';
 import { builderToolNames, pythonTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { Builder, staticPython, workflowFile } from '../../apps/adapter/src/runs/builder/builder.ts';
 import { builderTools, invokeBuilderTool, pythonToolDefinition } from '../../apps/adapter/src/runs/builder/build-tools.ts';
 import { BuildStore } from '../../apps/adapter/src/runs/builder/build-store.ts';
 import { installedSalesScript } from '../../apps/adapter/src/runs/builder/sales-template.ts';
 import { ChatProposals, type StagedDraft } from '../../apps/adapter/src/runs/chat-proposals.ts';
-import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
-import { WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
+import { checkWorkflow, targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
+import { workflowLimits, WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
 import { salesWorkbookTarget } from '../../apps/adapter/src/runs/workflow-sales-workbook.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -369,7 +369,9 @@ test('a Sales OI draft gets the exact failing rule, and the sales-orders templat
   assert.match(writeTool.explain({ path: workflowFile, content: '{}' })!, /To start a new draft pass kind/);
   const trialTool = builderTools.find(tool => tool.name === 'oep_build_trial')!;
   assert.equal(trialTool.validate({ build, case: '正常案例 (FY2026)' }), true, 'A case name may use any language');
-  assert.match(trialTool.explain({ build, case: 'x', uploads: { mapping: 'not-an-id' } })!, /uploads maps up to 4 upload parameter names/);
+  // An attachment is named by its ID or its file name; a path is neither.
+  assert.equal(trialTool.validate({ build, case: 'x', uploads: { mapping: 'owner-map.xlsx' } }), true);
+  assert.match(trialTool.explain({ build, case: 'x', uploads: { mapping: 'folder/owner-map.xlsx' } })!, /uploads maps up to 4 upload parameter names/);
 });
 
 test('the sales-orders template adapts the installed hand-built browser script from the local company profile', async (t) => {
@@ -404,4 +406,99 @@ test('the sales-orders template adapts the installed hand-built browser script f
   const checked = builder.check(context, created.build);
   assert.equal(checked.result, 'pass', JSON.stringify(checked.findings));
   assert.equal(installedSalesScript(join(root, 'missing')), undefined);
+});
+
+// Live A4 on 1.0.34: the model could not send a whole Sales OI workflow.json in one tool call. The template is written on the
+// OEP side, and small patches change it.
+test('oep_build_from_template writes the sales-orders draft on the server and oep_build_patch edits it until the check passes', async (t) => {
+  const { root, store, workflows, proposals, builds, context } = fixture(t);
+  const crm = 'https://crm.synthetic.example';
+  const sso = 'https://sso.synthetic.example';
+  writeFileSync(join(root, 'company-workflows.json'), JSON.stringify({ sales: {
+    'sales.browser': { allowedOrigins: [crm], identityOrigins: [sso], headless: false, actionTimeoutSeconds: 90, actions: [
+      { do: 'open', url: crm + '/app' },
+      { do: 'fill', target: { css: '#from' }, value: '{from}' },
+      { do: 'fill', target: { css: '#to' }, value: '{to}' },
+      { do: 'click_wait_network', target: { label: 'Search', kind: 'button' } },
+      { do: 'read_table', table: '#orders', key_column: 'ID', save_as: 'sales_orders_all_pages' },
+    ] },
+  } }));
+  const builder = new Builder({ store: builds, library: () => store.capabilityLibrary(), workflowStore: () => store.workflowStore(),
+    workflows, proposals, environment: () => 'unused', workflowsEnabled: () => true, redact: text => text,
+    salesScript: () => installedSalesScript(root) });
+  const call = (name: string, args: Record<string, unknown>) =>
+    invokeBuilderTool(name, args, { ...context, readAttachment: () => assert.fail() }, builder) as Promise<Record<string, unknown>>;
+  const templateTool = builderTools.find(tool => tool.name === 'oep_build_from_template')!;
+  const patchTool = builderTools.find(tool => tool.name === 'oep_build_patch')!;
+  assert.equal(templateTool.validate({ kind: 'sales-orders' }), false);
+  assert.match(templateTool.explain({ kind: 'sales-orders' })!, /Give name/);
+  assert.match(templateTool.explain({ kind: 'sales-orders', name: 'sales-oi', parameters: { usd: -1 } })!, /usd and twd \(positive numbers\)/);
+
+  const created = await call('oep_build_from_template', { kind: 'sales-orders', name: 'sales-oi',
+    parameters: { date_from: '2025-07-01', date_to: '2026-06-30', usd: '0.91', twd: 0.03 }, folder: 'C:/Reports/OI' });
+  const build = created.build as string;
+  const outline = created.outline as { identity: string; steps: { capability: string; inputs: string[] }[];
+    parameters: { name: string; default?: unknown }[] };
+  assert.equal(outline.identity, created.workflowId);
+  assert.deepEqual(outline.steps.map(step => step.capability), [targets.checkpoint, targets.web, salesWorkbookTarget]);
+  assert.ok(outline.steps[1].inputs.includes('session'));
+  assert.deepEqual(Object.fromEntries(outline.parameters.map(field => [field.name, field.default])),
+    { date_from: '2025-07-01', date_to: '2026-06-30', crm_from: '01.07.2025', crm_to: '30.06.2026', usd: 0.91, twd: 0.03, mapping: undefined });
+  const file = () => readFileSync(join(builds.folder(build), workflowFile));
+  const draft = () => JSON.parse(file().toString('utf8')) as {
+    metadata: { title: string }; parameters: { name: string; default?: unknown }[];
+    steps: { capability: string; inputs: Record<string, { value?: unknown }> }[] };
+  // The CRM step signs in like the hand-built Workflow: same identity site, window and wait.
+  assert.deepEqual(draft().steps[1].inputs.session.value,
+    { profile: 'signed-in', identity_origins: [sso], headless: false, action_timeout_seconds: 90 });
+  assert.equal(draft().steps[2].inputs.folder.value, 'C:/Reports/OI');
+  assert.equal(builder.check(context, build).result, 'pass');
+
+  const actions = [{ do: 'open', url: crm + '/orders' }, { do: 'fill', target: { label: 'From', kind: 'field' }, value: '{crm_from}' },
+    { do: 'fill', target: { label: 'To', kind: 'field' }, value: '{crm_to}' },
+    { do: 'click_wait_network', target: { label: 'Search', kind: 'button' } },
+    { do: 'read_table', table: '#orders', key_column: 'ID', save_as: 'sales_orders_all_pages' }];
+  const patched = await call('oep_build_patch', { build, operations: [
+    { op: 'set_step_input', step: 1, input: 'actions', value: fixed(actions) },
+    { op: 'set_parameter', name: 'twd', default: 0.031 },
+    { op: 'set', path: ['metadata', 'title'], value: 'Sales OI FY2025' },
+  ] });
+  assert.equal(patched.applied, 3, JSON.stringify(patched));
+  assert.equal(patched.check, 'not-run', 'an edit resets the check');
+  assert.equal(draft().metadata.title, 'Sales OI FY2025');
+  assert.equal(draft().parameters.find(field => field.name === 'twd')?.default, 0.031);
+  assert.deepEqual((draft().steps[1].inputs.actions.value as { do: string }[]).map(action => action.do),
+    ['open', 'fill', 'fill', 'click_wait_network', 'read_table']);
+  assert.equal(builder.check(context, build).result, 'pass');
+
+  // A failing operation names itself and applies nothing.
+  const failed = await call('oep_build_patch', { build, operations: [{ op: 'set_parameter', name: 'twd', default: 1 },
+    { op: 'remove_step', step: 9 }] });
+  assert.equal(failed.error, 'build-patch-invalid');
+  assert.match(String(failed.message), /Operation 1 \(remove_step\): There is no step 9; the draft has 3 steps \(0 to 2\)\. No operation was applied\./);
+  assert.equal(draft().parameters.find(field => field.name === 'twd')?.default, 0.031);
+  assert.equal(patchTool.validate({ build, operations: [{ op: 'rename', step: 1 }] }), false);
+  assert.match(patchTool.explain({ build, operations: [{ op: 'rename', step: 1 }] })!, /Operation 0: op must be one of set_step_input/);
+  assert.match(patchTool.explain({ build, operations: [{ op: 'set_step_input', step: 1, input: 'actions' }] })!, /missing value/);
+  // Removing a step leaves bindings for the check to name.
+  await call('oep_build_patch', { build, operations: [{ op: 'remove_step', step: 1 }] });
+  assert.match(builder.check(context, build).findings[0].message, /input browser: step_index must be the 0-based index of an earlier step \(0 to 0\)/);
+  // Replacing the draft from the template keeps the build and its identity.
+  const again = await call('oep_build_from_template', { kind: 'sales-orders', build });
+  assert.equal(again.build, build);
+  assert.equal(builder.check(context, build).result, 'pass');
+
+  // A drafted Sales OI Workflow gets the hand-built Workflow's 600 s budget for owner runs, with room for a CRM table.
+  const checked = checkWorkflow(readWorkflow(file()));
+  assert.deepEqual([workflowLimits(checked, 'owner').timeoutMs, workflowLimits(checked, 'owner').bytes], [600_000, 16 * 1024 * 1024]);
+  assert.equal(workflowLimits(checked, 'chat').timeoutMs, 90_000, 'a chat preview keeps the standard budget');
+});
+
+test('without a hand-built script the template CRM step still uses the signed-in profile, in a visible window', async (t) => {
+  const { builder, context } = fixture(t);
+  const created = builder.fromTemplate(context, { kind: 'sales-orders', name: 'sales-synthetic' });
+  assert.equal(builder.check(context, created.build).result, 'pass');
+  const template = builder.salesOrdersExample().template;
+  assert.deepEqual((template.steps[1].inputs as { session: { value: unknown } }).session.value,
+    { profile: 'signed-in', identity_origins: [], headless: false, action_timeout_seconds: 60 });
 });

@@ -23,7 +23,7 @@ export const searxngTool = 'oep_searxng_search';
 // Capability builder (proposal-only) and sandbox Python. Never granted to delegated, scheduled or plugin-event turns;
 // builder tools need a paired web turn.
 export const builderToolNames = ['oep_capability_catalog', 'oep_capability_format', 'oep_build_write', 'oep_build_check',
-  'oep_build_trial', 'oep_build_submit', 'oep_build_status'] as const;
+  'oep_build_trial', 'oep_build_submit', 'oep_build_status', 'oep_build_from_template', 'oep_build_patch'] as const;
 export const pythonTool = 'oep_python';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
   workflowTool, listSpecialistsTool, delegateTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,

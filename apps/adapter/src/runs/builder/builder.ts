@@ -24,7 +24,8 @@ import type { WorkflowService } from '../workflow-service.ts';
 import type { WorkflowStore } from '../workflow-store.ts';
 import { BuildError, buildName, BuildStore, type BuildKind, type BuildOwner, type BuildRecord, type Finding,
   type Submission, type TrialRecord } from './build-store.ts';
-import { salesOrdersGuide, salesOrdersTemplate, type InstalledSalesScript } from './sales-template.ts';
+import { applyPatch, workflowOutline, type PatchOperation } from './patch.ts';
+import { salesOrdersGuide, salesOrdersTemplate, type InstalledSalesScript, type SalesTemplateValues } from './sales-template.ts';
 
 export const workflowFile = 'workflow.json';
 const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
@@ -97,17 +98,21 @@ export class Builder {
     const skills = library.list([]).skills.filter(({ name }) => granted.has(name)).map(({ name, description }) => ({ name, description }));
     const capabilities = this.deps.workflowsEnabled() ? this.workflowTargets() : [];
     const builds = this.deps.store.list(owner).map(record => this.status(record));
-    const templates = this.deps.workflowsEnabled() ? [{ kind: 'sales-orders', read: 'oep_capability_format kind "sales-orders"',
+    const templates = this.deps.workflowsEnabled() ? [{ kind: 'sales-orders', create: 'oep_build_from_template kind "sales-orders"',
+      read: 'oep_capability_format kind "sales-orders"',
       use: 'Sales OI from an SOP: the CRM sales orders read in the browser, the owner-to-department .xlsx mapping and the Owner x ' +
         'month EUR workbook. Adapt it instead of writing that Workflow from scratch.' }] : [];
     return { workflows: workflows.slice(0, 100), skills: skills.slice(0, 100), capabilities, templates, builds: builds.slice(0, 20),
       workflowsEnabled: this.deps.workflowsEnabled() };
   }
 
+  private installedSalesScript(): InstalledSalesScript | undefined {
+    try { return this.deps.salesScript?.(); } catch { return undefined; }
+  }
+
   /** The Sales OI template, built from the owner's working sales-orders browser script when the local profile has one. */
   salesOrdersExample() {
-    let installed: InstalledSalesScript | undefined;
-    try { installed = this.deps.salesScript?.(); } catch { installed = undefined; }
+    const installed = this.installedSalesScript();
     return { source: installed ? 'installed sales-orders Workflow (local company profile)' : 'synthetic example',
       guide: salesOrdersGuide + (installed ? '\n- The browser actions and sites come from the installed hand-built sales-orders ' +
         'Workflow, which already works against this CRM; keep them unless the SOP says otherwise.' :
@@ -144,8 +149,8 @@ export class Builder {
     return id ? this.status(this.deps.store.get(id, owner)) : { builds: this.deps.store.list(owner).map(record => this.status(record)) };
   }
 
-  write(context: BuilderContext, args: { build?: string; kind?: BuildKind; name?: string; revise?: string; path: string;
-    content?: string; append?: boolean; delete?: boolean }) {
+  /** A new draft of `kind` named `name` (or a Skill revision), or the existing draft `build`. */
+  private draft(context: BuilderContext, args: { build?: string; kind?: BuildKind; name?: string; revise?: string }) {
     const { store } = this.deps;
     let record: BuildRecord;
     if (args.build) record = store.get(args.build, context.owner);
@@ -168,6 +173,23 @@ export class Builder {
           ({ ...current, workflowId: `oep/${current.name}-${current.id.slice(0, 8)}@1.0.0` }));
       }
     }
+    return record;
+  }
+
+  /** A Workflow the owner already approved keeps its approved version; further edits go to the next patch version. */
+  private nextVersionIfApproved(record: BuildRecord, context: BuilderContext) {
+    if (record.kind !== 'workflow' || !record.workflowId) return record;
+    const existing = this.deps.library().workflow(record.workflowId);
+    if (!existing || !this.deps.workflowStore().approved(existing)) return record;
+    const [family, version] = record.workflowId.split('@');
+    const [major, minor, patch] = version.split('.').map(Number);
+    return this.deps.store.update(record.id, context.owner, current => ({ ...current, workflowId: `${family}@${major}.${minor}.${patch + 1}` }));
+  }
+
+  write(context: BuilderContext, args: { build?: string; kind?: BuildKind; name?: string; revise?: string; path: string;
+    content?: string; append?: boolean; delete?: boolean }) {
+    const { store } = this.deps;
+    let record = this.draft(context, args);
     if (args.content !== undefined && this.deps.redact(args.content) !== args.content) throw new BuildError('build-secret');
     let bytes = args.delete ? null : Buffer.from(args.content ?? '', 'utf8');
     if (args.append && bytes) {
@@ -177,17 +199,56 @@ export class Builder {
       bytes = Buffer.concat([existing, bytes]);
       if (this.deps.redact(bytes.toString('utf8')) !== bytes.toString('utf8')) throw new BuildError('build-secret');
     }
-    record = store.write(record.id, context.owner, args.path, bytes);
-    // A Workflow the owner already approved keeps its approved version; further edits go to the next patch version.
-    if (record.kind === 'workflow' && record.workflowId) {
-      const existing = this.deps.library().workflow(record.workflowId);
-      if (existing && this.deps.workflowStore().approved(existing)) {
-        const [family, version] = record.workflowId.split('@');
-        const [major, minor, patch] = version.split('.').map(Number);
-        record = store.update(record.id, context.owner, current => ({ ...current, workflowId: `${family}@${major}.${minor}.${patch + 1}` }));
-      }
-    }
+    record = this.nextVersionIfApproved(store.write(record.id, context.owner, args.path, bytes), context);
     return { ...this.status(record), files: [...store.files(record.id)].map(([path, data]) => ({ path, bytes: data.length })) };
+  }
+
+  /**
+   * Writes a complete Workflow from a template on the server, so a large draft never depends on the model sending the whole
+   * file in one tool call. A new draft starts with `name`; `build` replaces the workflow.json of an existing draft.
+   */
+  fromTemplate(context: BuilderContext, args: { kind: 'sales-orders'; build?: string; name?: string; parameters?: SalesTemplateValues;
+    folder?: string; title?: string }) {
+    if (!this.deps.workflowsEnabled()) throw new BuildError('workflows-disabled');
+    let record = this.draft(context, args.build ? { build: args.build } : { kind: 'workflow', name: args.name });
+    if (record.kind !== 'workflow') throw new BuildError('build-kind-invalid');
+    record = this.nextVersionIfApproved(record, context);
+    const values = { ...args.parameters };
+    for (const key of ['usd', 'twd'] as const) if (typeof values[key] === 'string') values[key] = Number(values[key]);
+    const template = salesOrdersTemplate(this.installedSalesScript(), record.workflowId, args.folder, values, args.title);
+    const content = JSON.stringify(template, null, 2);
+    if (this.deps.redact(content) !== content) throw new BuildError('build-secret');
+    record = this.deps.store.write(record.id, context.owner, workflowFile, Buffer.from(content));
+    return { ...this.status(record), file: workflowFile, bytes: Buffer.byteLength(content), outline: workflowOutline(template),
+      next: 'Run oep_build_check. Change single values, steps or parameters with oep_build_patch; never resend the whole file.' };
+  }
+
+  /** Applies small edit operations to workflow.json, so the model changes a draft instead of rewriting it. */
+  patch(context: BuilderContext, args: { build: string; operations: PatchOperation[] }) {
+    let record = this.deps.store.get(args.build, context.owner);
+    if (record.kind !== 'workflow') throw new BuildError('build-patch-invalid', 'oep_build_patch edits workflow.json of a Workflow build.');
+    const source = text(this.deps.store.files(record.id).get(workflowFile));
+    if (source === undefined) throw new BuildError('build-workflow-missing');
+    let definition: Record<string, unknown> | undefined;
+    try { definition = objectRecord(JSON.parse(source)); } catch { definition = undefined; }
+    if (!definition) {
+      throw new BuildError('build-patch-invalid', 'workflow.json is not one complete JSON object yet. Finish it with oep_build_write ' +
+        '(append the missing end) or start again with oep_build_from_template.');
+    }
+    for (const [index, operation] of args.operations.entries()) {
+      const problem = applyPatch(definition, operation);
+      if (problem) throw new BuildError('build-patch-invalid', `Operation ${index} (${operation.op}): ${problem} No operation was applied.`);
+    }
+    const previous = record.workflowId;
+    record = this.nextVersionIfApproved(record, context);
+    // After an approved version the draft moves to the next version; its identity follows.
+    const metadata = objectRecord(definition.metadata);
+    if (metadata && previous !== record.workflowId && metadata.identity === previous) metadata.identity = record.workflowId;
+    const content = JSON.stringify(definition, null, 2);
+    if (this.deps.redact(content) !== content) throw new BuildError('build-secret');
+    record = this.deps.store.write(record.id, context.owner, workflowFile, Buffer.from(content));
+    return { ...this.status(record), file: workflowFile, bytes: Buffer.byteLength(content), applied: args.operations.length,
+      outline: workflowOutline(definition) };
   }
 
   private workflowFor(record: BuildRecord) {
@@ -329,12 +390,20 @@ export class Builder {
       if (!this.deps.workflows) throw new BuildError('workflows-disabled');
       const workflow = this.workflowFor(record);
       const saved = this.deps.library().saveWorkflowDraft(Buffer.from(JSON.stringify(workflow.definition)));
-      const values = { ...args.parameters };
+      const values: Record<string, unknown> = { ...args.parameters };
       const uploads = this.deps.workflows.uploads;
       const staged: string[] = [];
       const uploadProof: { name: string; sha256: string }[] = [];
-      const files = Object.entries(args.uploads ?? {});
       const fields = checkWorkflow(workflow).parameters;
+      // An attachment of the conversation given as the value of an upload parameter is staged like uploads.
+      const chosen: Record<string, string> = { ...args.uploads };
+      for (const field of fields) {
+        if (field.kind === 'upload' && !field.multiple && typeof values[field.name] === 'string' && !Object.hasOwn(chosen, field.name)) {
+          chosen[field.name] = values[field.name] as string;
+          delete values[field.name];
+        }
+      }
+      const files = Object.entries(chosen);
       let run: Awaited<ReturnType<WorkflowService['start']>['done']>;
       try {
         for (const [parameter, id] of files) {
@@ -357,7 +426,8 @@ export class Builder {
       trial = { case: args.case, digest: record.digest, kind: 'workflow-preview', at: Date.now(), result: passed ? 'pass' : 'fail',
         inputs: [{ name: 'parameters', sha256: sha256(JSON.stringify(args.parameters ?? {})) }, ...uploadProof],
         run: run.id, status: run.status,
-        log: run.log.map(({ step, target, state }) => ({ step, target, state })), outputs: [{ name: 'outputs', sha256: sha256(outputs), bytes: outputs.length }],
+        log: run.log.map(({ step, target, state, reason, action, detail, limit }) => ({ step, target, state,
+          ...(reason && { reason }), ...(action !== undefined && { action }), ...(detail && { detail }), ...(limit !== undefined && { limit }) })), outputs: [{ name: 'outputs', sha256: sha256(outputs), bytes: outputs.length }],
         ...(run.error && { error: run.error }), ...(args.expect && { expected: args.expect }) };
     } else {
       if (Object.keys(args.uploads ?? {}).length) throw new BuildError('build-trial-upload-invalid');
@@ -544,7 +614,8 @@ const capabilityDescriptions: Record<string, { effect: string; inputs: string; r
     inputs: 'ocr (OCR step), fields (fixed: [{name, type, example, label?, labels?, options?, required?}]), threshold?, use_model?',
     returns: '{fields: [{name, value, confidence, source, page, box}], values, review, csv, json}' },
   [targets.web]: { effect: 'external; write when it fills or clicks (runs in a real run, planned in a preview)',
-    inputs: 'actions (fixed, any http or https site), values?, consent? (false skips); optional "web": {"origins": [...]} lists the sites',
+    inputs: 'actions (fixed, any http or https site), values?, consent? (false skips), session? (fixed {profile: "signed-in", ' +
+      'identity_origins, headless, action_timeout_seconds}: sign in like the hand-built sales-orders Workflow); optional "web": {"origins": [...]} lists the sites',
     returns: '{tables, pages, finalUrl, blocked}' },
   [salesWorkbookTarget]: { effect: 'write (new XLSX), checkpoint required',
     inputs: 'mapping (.xlsx upload), settings ({date_from, date_to, usd, twd}), browser (full browser step result), table (fixed), sample (synthetic preview rows), approved (checkpoint), folder? (absolute output folder)',
