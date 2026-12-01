@@ -648,8 +648,7 @@ export class ChatService {
     }
     if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
     const { owner } = this.executionOwner(session, channel, Boolean(lease?.delegation));
-    const prior = this.store.turns(session.id).at(-1);
-    if (prior && (active.has(prior.state) || prior.state === 'indeterminate')) throw new HttpError(409, 'turn-pending');
+    this.requireTurnSlot(session, lease);
     if (input.workbook && !this.ledger.workbookEnabled(owner.agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     const source = this.ledger.agentModelSource(owner.agentID);
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
@@ -669,9 +668,8 @@ export class ChatService {
         }
         if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
         this.executionOwner(session, channel, Boolean(lease?.delegation));
-        const latest = this.store.turns(session.id).at(-1);
-        if (latest && (active.has(latest.state) || latest.state === 'indeterminate')) throw new HttpError(409, 'turn-pending');
-        const run = this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
+        this.requireTurnSlot(session, lease);
+        const run =this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
           text: input.text, includesSources: Boolean(reply || input.attachments.length || input.projectFiles?.length) });
         if (lease) await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);
         return publicRun(lease ? this.store.get(run.id) : run);
@@ -693,6 +691,19 @@ export class ChatService {
       return { ...publicRun(this.store.get(run.id)), ...(modelFallback && { modelFallback }) };
     }
     return { ...publicRun(run), ...(modelFallback && { modelFallback }) };
+  }
+
+  /**
+   * A new message may wait behind the session's running turn: the dispatcher runs one session's turns in order
+   * (serialKey), so the owner never has to resend while the previous turn finishes its bookkeeping. Only one message
+   * waits at a time. A turn whose outcome is still being reconciled, and leased runs (delegations, scheduled tasks)
+   * that execute inside this call, still need the previous turn to have ended.
+   */
+  private requireTurnSlot(session: WebSession, lease?: TurnLease) {
+    const prior = this.store.turns(session.id).at(-1);
+    if (!prior || !active.has(prior.state) && prior.state !== 'indeterminate') return;
+    if (!lease && prior.state !== 'accepted' && active.has(prior.state)) return;
+    throw new HttpError(409, 'turn-pending');
   }
 
   private pendingFiles(session: WebSession, ids: string[], allowReferences: boolean, requireReferenceTools = true) {

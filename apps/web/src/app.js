@@ -3554,7 +3554,7 @@ find('composer').addEventListener('submit', async (event) => {
   setControls();
   try {
     const route = `${context.path}/turns`;
-    const result = await request(route, { data: { id, ...data } });
+    const result = await submitTurn(route, { id, ...data });
     if (result.modelFallback) {
       context.modelFallback = result.modelFallback;
       const session = knownSessions.get(context.id);
@@ -3590,6 +3590,19 @@ find('composer').addEventListener('submit', async (event) => {
     refresh(context);
   }
 });
+// The server queues a message behind a running turn. While the previous turn is still being reconciled it answers
+// turn-pending; the same message (same ID) is resent quietly for up to 30 seconds instead of showing an error.
+async function submitTurn(route, data, attempts = 30) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await request(route, { data }); }
+    catch (error) {
+      if (!(error instanceof RequestError) || error.status !== 409 || error.detail?.code !== 'turn-pending' ||
+          attempt >= attempts || stopped) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+}
+
 async function stopTurn() {
   const context = current;
   const id = runningID(context);
