@@ -720,6 +720,24 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
   }
   const changedCredentials = new Set<string>();
+  let oauthApplied = 0;
+  /** Applies the saved custom MCP servers to the running broker. False when only a restart can apply them. */
+  async function applyCustomMcp() {
+    if (!runtime.reloadCustomMcp) return false;
+    try {
+      await runtime.reloadCustomMcp(store.customMcpServers());
+      changedCredentials.clear();
+      return true;
+    } catch { return false; }
+  }
+  /** Adding or editing a local server is the owner's own action: it records the executable it runs as trusted. */
+  function trustedLocal(definition: CustomStdioMcp, existing?: CustomMcp): CustomStdioMcp {
+    if (existing?.transport === 'stdio' && existing.trust && !existing.trust.changed && sameStdioCommand(existing, definition)) {
+      return { ...definition, trust: existing.trust };
+    }
+    try { return { ...definition, trust: runtime.mcpFingerprint(definition.command[0]) }; }
+    catch { return definition; } // An unreadable executable stays paused; Settings shows it and can check it again.
+  }
   /** The one storage path for a custom MCP server credential: Settings → MCP and secure secret entry from chat. */
   function saveMcpCredential(existing: CustomMcp, name: unknown, value: unknown) {
     const entry = existing.environment.find((candidate) => candidate.name === name);
@@ -743,7 +761,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const server = store.customMcpServers().find(({ id }) => id === destination.serverId);
         if (!server) throw new HttpError(404, 'server-not-found');
         saveMcpCredential(server, destination.field, value);
-        return { restartRequired: true };
+        return { restartRequired: !await applyCustomMcp() };
       }
       if (destination.kind === 'gateway-key') {
         // The same test and save as Settings → Model → Gateway. The key applies after the usual restart, as there.
@@ -1743,10 +1761,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (['/api/settings/mcp/restart', '/api/settings/model/restart'].includes(path) && method === 'POST') {
       const input = await body(request);
       if (Object.keys(input).length) throw new HttpError(400, 'restart-has-input');
-      restartRuntime(response, undefined, {}, setupSaved);
+      // An MCP restart keeps the paired browser session, like a Gateway restart.
+      restartRuntime(response, undefined, {}, path === '/api/settings/mcp/restart' || setupSaved);
       return;
     }
     if (path === '/api/settings/mcp/oauth' && method === 'GET') {
+      // A finished sign-in starts that server's tools without a restart (tried at most every 30 s while polled).
+      if (Date.now() - oauthApplied > 30_000 && store.customMcpServers().some(server => oauthStatus(server)?.needsRestart)) {
+        oauthApplied = Date.now();
+        await applyCustomMcp();
+      }
       send(response, 200, Object.fromEntries(store.customMcpServers().flatMap((server) => {
         const status = oauthStatus(server);
         return status ? [[server.id, status]] : [];
@@ -1819,7 +1843,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           }
         } else if (input.action === 'credential' && existing) {
           saveMcpCredential(existing, input.name, input.value);
-          send(response, 200, { configured: true });
+          send(response, 200, { configured: true, restartRequired: !await applyCustomMcp() });
           return;
         } else if (input.action === 'trust' && existing) {
           if (existing.transport !== 'stdio' || input.confirmed !== true) throw new HttpError(400, 'mcp-trust-confirm');
@@ -1874,13 +1898,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
               throw new HttpError(400, 'server-changed');
             }
             mcpOAuth.configure(existing, definition, input.oauthClientId, input.oauthClientSecret);
-            if (existing?.transport === 'stdio' && existing.trust && definition.transport === 'stdio') {
-              const local = definition as CustomStdioMcp;
-              definition = sameStdioCommand(existing, local)
-                ? { ...local, trust: existing.trust, enabled: !existing.trust.changed && local.enabled }
-                : { ...local, trust: { ...existing.trust, changed: true }, enabled: false };
-              if (!definition.enabled) runtime.remoteMcp?.revokeLocal(existing.id);
-            } else if (existing?.transport === 'stdio') runtime.remoteMcp?.revokeLocal(existing.id);
+            if (definition.transport === 'stdio') definition = trustedLocal(definition as CustomStdioMcp, existing);
+            if (existing?.transport === 'stdio') runtime.remoteMcp?.revokeLocal(existing.id);
             store.saveCustomMcp(definition);
             changedId = id;
           } catch (error) {
@@ -1888,6 +1907,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
             throw new HttpError(400, 'save-server-failed');
           }
         } else throw new HttpError(400, 'invalid-server-action');
+        // Grants are read at each turn; every other change is applied to the running broker now.
+        if (input.action !== 'grant') await applyCustomMcp();
       }
       const servers = store.customMcpServers();
       const credentialNames = servers.flatMap(({ environment }) => environment.map(({ reference }) => reference));

@@ -343,10 +343,11 @@ try {
   await press('Tab', 9);
   assert.equal(await evaluate('document.activeElement.type'), 'submit');
   await press(' ', 32);
-  await page.ready("!document.querySelector('#mcp-editor').open && !document.querySelector('#mcp-restart-bar').hidden");
+  // Saving applies the server at once: no trust step and no restart (owner request, 1.0.24 acceptance).
+  await page.ready("!document.querySelector('#mcp-editor').open && document.querySelector('#mcp-restart-bar').hidden");
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('#mcp-servers .settings-actions button')].map(button => button.textContent)`),
     ['編輯', '停用', '測試連線', '移除']);
-  assert.equal(await evaluate("document.querySelector('#capability-mcp-panel #mcp-restart-bar #mcp-restart').checkVisibility()"), true);
+  assert.equal(await evaluate("document.querySelector('#capability-mcp-panel #mcp-restart-bar #mcp-restart').checkVisibility()"), false);
   await mapping.check('settings-mcp-restart', '#mcp-restart-bar', { selectors: ['p', '#mcp-restart'] });
   await mapping.check('settings-mcp-list', '#capability-mcp-panel', {
     selectors: ['#mcp-add', '.mcp-card h4', '.mcp-badges span', '.mcp-card > p:nth-of-type(2)', '.mcp-result', '#mcp-status'],
@@ -359,7 +360,8 @@ try {
       '/api/settings/mcp/custom', { data: { action: 'credential', id: ${JSON.stringify(id)}, name: 'SYNTHETIC_MCP',
         value: ${JSON.stringify(marker)} } })))`);
     noMarker(result);
-    assert.deepEqual(JSON.parse(result), { configured: true });
+    // The credential is applied to the running server at once.
+    assert.deepEqual(JSON.parse(result), { configured: true, restartRequired: false });
     assert.ok(credentials.get(`OEP_MCP_${id.toUpperCase()}_SYNTHETIC_MCP`) === marker, 'Credential reached the isolated store');
   }
   let probePid: string | undefined;
@@ -397,8 +399,9 @@ try {
   const texts = await evaluate<string>("document.querySelector('#mcp-servers').textContent");
 
   assert.match(texts, /已啟用/);
-  assert.match(texts, /已暫停提供給智能體/);
-  assert.match(texts, /仍可測試連線/);
+  // Adding the local server trusted its executable, so it is not paused and can be granted to assistants.
+  assert.doesNotMatch(texts, /已暫停提供給智能體/);
+  assert.match(texts, /已信任/);
   assert.equal(await evaluate("document.querySelector('#mcp-restart-bar').hidden"), true);
   if (marker) {
     const statePath = await submit('Synthetic tool listing');
@@ -409,8 +412,10 @@ try {
     const detail = await api(statePath);
     assert.doesNotMatch(detail, /Synthetic catalog read/);
     noMarker(detail);
-    assert.equal(readFileSync(pidFile, 'utf8'), probePid, 'Assistant restart must not start the paused process');
     const snapshot = await evaluate<string>("import('/api.js').then(async ({ request }) => JSON.stringify(await request('/api/settings/mcp/custom')))");
+    // Trusted on add, so the runtime starts it for assistants instead of pausing it. (This harness gives the credential
+    // to the adapter only, so the runtime's start ends without it; the paused state is what matters here.)
+    assert.notEqual(JSON.parse(snapshot).servers[0].status, 'paused');
     assert.match(snapshot, /"configured":true/);
     noMarker(snapshot);
     noMarker(await evaluate<string>('document.documentElement.outerHTML'));

@@ -163,7 +163,7 @@ export function confirmGatewayApply(instance) {
   return true;
 }
 
-async function reloadAfterRestart({ instance }, showApplied = false) {
+export async function reloadAfterRestart({ instance }, showApplied = false) {
   if (!instance) return;
   if (showApplied) sessionStorage.setItem(gatewayApplyKey, instance);
   const deadline = Date.now() + 120_000;

@@ -2,6 +2,7 @@ import { joinText, message, setAttribute, setText, textNode, t } from './i18n.js
 import { errorText, projectLabel, request, serverText } from './api.js';
 import { bindCapabilitySearch, capabilityBadge } from './capability-cards.js';
 import { credentialPlaceholder, executableFolder, formatMcpConfig, missingCredential, serverSnippet } from './mcp-config.js';
+import { reloadAfterRestart } from './gateway-setup.js';
 
 const endpoint = '/api/settings/mcp';
 const find = (id) => document.getElementById(id);
@@ -717,8 +718,10 @@ export function bindMcpSettings(projects) {
   restart.addEventListener('click', async () => {
     restart.disabled = true;
     try {
-      await request(endpoint + '/restart', { data: {} });
-      setText(status, message('tools.restarting-continue-in-the-oep-tab-that'));
+      // The restart keeps this paired tab; it reloads once the new runtime answers.
+      const result = await request(endpoint + '/restart', { data: {} });
+      setText(status, message(result.instance ? 'tools.restarting-this-tab-reloads' : 'tools.restarting-continue-in-the-oep-tab-that'));
+      void reloadAfterRestart(result);
     } catch (error) { setText(status, errorText(error)); restart.disabled = false; }
   });
 
