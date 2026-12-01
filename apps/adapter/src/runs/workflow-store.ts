@@ -7,7 +7,11 @@ import { checkpointHash, type WorkflowContinuation, type WorkflowPrompt } from '
 export type WorkflowStatus = 'running' | 'awaiting-input' | 'succeeded' | 'failed' | 'cancelled' | 'timed-out' | 'interrupted';
 export type WorkflowFile = { name: string; bytes: number; sha256: string; classification?: 'confidential' };
 export type WorkflowLog = { step: number; target: string; state: 'running' | 'succeeded' | 'planned' | 'skipped' | 'failed';
-  files?: WorkflowFile[]; reason?: string; action?: number };
+  files?: WorkflowFile[]; reason?: string; action?: number;
+  /** A failed browser action: what it did, its target (label or selector from the definition), the page path and its wait. */
+  detail?: { do: string; target?: string; page?: string; timeoutSeconds?: number };
+  /** The limit of the budget that ran out: seconds for time, bytes for data, or a count. */
+  limit?: number };
 export type WorkflowRun = { id: string; workflow_id: string; digest: string; status: WorkflowStatus; mode: 'preview' | 'run';
   assistant: string; origin: 'owner' | 'chat'; started_at: number; finished_at: number | null; error: string | null; log: WorkflowLog[];
   outputs?: unknown; checkpoint?: WorkflowPrompt };

@@ -5,7 +5,10 @@ import { isAbsolute, join } from 'node:path';
 import { edgeExecutable } from '../../../launcher/src/edge-cdp.ts';
 import { HttpError } from '../http/errors.ts';
 import { convertWorkbook } from './attachments.ts';
-import { BrowserOperateError, operateBrowser, parseBrowserScript, type TableRow } from './browser-operate.ts';
+import { BrowserOperateError, operateBrowser, parseBrowserScript, type ActionProgress, type BrowserAction, type BrowserScript,
+  type TableRow } from './browser-operate.ts';
+import { browserFailureDetail, detailParams, type BrowserFailureDetail, type WebSession } from './browser-actions.ts';
+import { webStepFailure } from './workflow-web.ts';
 import { companyProfile, readCompanyProfile, record } from './company-connectors.ts';
 import { buildSalesReport, filterDates, readMapping, renderSalesWorkbook, salesColumns, salesSettings, SalesReportError, summaryTable,
   type SalesRow } from './sales-orders-report.ts';
@@ -18,8 +21,8 @@ const mappingLimit = 20 * 1024 * 1024;
 const reportLimit = 20 * 1024 * 1024;
 const previewSummaryLimit = 16 * 1024;
 
-export const browserFailure = (code: string, action?: number) =>
-  new HttpError(422, 'sales-orders-browser', { reason: code, ...(action !== undefined && { action }) });
+export const browserFailure = (code: string, action?: number, detail?: BrowserFailureDetail) =>
+  new HttpError(422, 'sales-orders-browser', { reason: code, ...(action !== undefined && { action }), ...detailParams(detail) });
 export const reportFailure = (code: string, check?: string) =>
   new HttpError(422, code === 'sales-report-reconcile' ? 'sales-orders-reconcile' : 'sales-orders-report',
     { reason: code, ...(check && { check }) });
@@ -64,18 +67,21 @@ export class SalesOrdersService {
   }
 
   /** Step 1: read the CRM sales orders table with the owner's browser script. */
-  async read(request: RecordValue, runId: string, signal: AbortSignal) {
+  async read(request: RecordValue, runId: string, signal: AbortSignal, progress?: ActionProgress) {
     const profile = profileName(request.profile);
     const { report, script } = this.settings(profile);
     const binary = (this.options.edge ?? edgeExecutable)();
     if (!binary) throw browserFailure('browser_unavailable');
     let result;
     try {
-      result = await operateBrowser({ binary, profile: join(this.root, 'browser-operate', 'profile'), script,
-        values: filterDates(report), signal, extraArguments: this.options.browserArguments });
+      result = await operateBrowser({ binary, profile: this.profile(), script,
+        values: filterDates(report), signal, extraArguments: this.options.browserArguments, progress });
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof BrowserOperateError) throw browserFailure(error.code, error.action);
+      if (error instanceof BrowserOperateError) {
+        throw browserFailure(error.code, error.action,
+          browserFailureDetail(script.actions, error.action, script.actionTimeoutMs, error.field, error.page));
+      }
       throw browserFailure('browser_action_failed');
     }
     const table: TableRow[] | undefined = result.tables[tableName];
@@ -86,6 +92,33 @@ export class SalesOrdersService {
     const sha256 = digest(rows);
     this.reads.set(runId, { profile, rows, sha256 });
     return { profile, rows: rows.length, pages: result.pages[tableName], sha256, finalUrl: result.finalUrl };
+  }
+
+  /** The Edge profile that keeps the company sign-in. The hand-built Workflow and signed-in Workflow steps share it. */
+  private profile() {
+    return join(this.root, 'browser-operate', 'profile');
+  }
+
+  /**
+   * A generated Workflow's browser step with `session` set: it runs like the hand-built Workflow's CRM read, in the same
+   * signed-in Edge profile, with Windows sign-in answered for the step's sites and the identity sites, the window shown or
+   * hidden as the session says, and the session's wait per action. Any http or https site may still be opened.
+   */
+  async operate(actions: BrowserAction[], session: WebSession, origins: readonly string[], values: Record<string, string>,
+    signal: AbortSignal, progress?: ActionProgress) {
+    const binary = (this.options.edge ?? edgeExecutable)();
+    const timeoutMs = session.actionTimeoutSeconds * 1000;
+    if (!binary) throw webStepFailure(new BrowserOperateError('browser_unavailable'), actions, timeoutMs);
+    const identityOrigins = new Set(session.identityOrigins);
+    const script: BrowserScript = { allowedOrigins: new Set(origins.filter(origin => !identityOrigins.has(origin))), identityOrigins,
+      anyOrigin: true, headless: session.headless, actionTimeoutMs: timeoutMs, actions };
+    try {
+      return await operateBrowser({ binary, profile: this.profile(), script, values, signal, extraArguments: this.options.browserArguments,
+        progress });
+    } catch (error) {
+      signal.throwIfAborted();
+      throw webStepFailure(error, actions, timeoutMs);
+    }
   }
 
   /** Step 2: build the report. A preview only summarizes; a run writes a new workbook in the configured folder. */

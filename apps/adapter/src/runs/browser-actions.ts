@@ -22,12 +22,15 @@ export class BrowserOperateError extends Error {
   readonly action?: number;
   readonly kind?: string;
   readonly field?: string;
-  constructor(code: string, action?: number, kind?: string, field?: string) {
+  /** Origin and path of the page the action ran on (no query, no page text). */
+  readonly page?: string;
+  constructor(code: string, action?: number, kind?: string, field?: string, page?: string) {
     super(code);
     this.code = code;
     this.action = action;
     this.kind = kind;
     this.field = field;
+    this.page = page;
   }
 }
 
@@ -174,6 +177,8 @@ export function classifyUrl(script: Pick<BrowserScript, 'allowedOrigins' | 'iden
   if (!url) return 'denied';
   if (url.protocol === 'chrome-error:') return 'error';
   if ((url.protocol !== 'https:' && url.protocol !== 'http:') || !url.hostname) return 'denied';
+  // A sign-in page stays a sign-in page even when any site is allowed, so actions wait for the redirect back.
+  if (script.identityOrigins.has(url.origin)) return 'identity';
   if (script.anyOrigin) return 'allowed';
   return script.allowedOrigins.has(url.origin) ? 'allowed' : script.identityOrigins.has(url.origin) ? 'identity' : 'denied';
 }
@@ -188,6 +193,63 @@ export function safeUrl(value: string) {
     encodeURIComponent(name) + '=' + (credentialName.test(name) ? 'REDACTED' : encodeURIComponent(item)));
   return url.origin + url.pathname + (query.length ? '?' + query.join('&') : '');
 }
+
+/** Origin and path of a page address, for failure details: no query, fragment or credentials. */
+export function pagePath(value: string) {
+  const url = URL.parse(value);
+  return url && (url.protocol === 'https:' || url.protocol === 'http:') ? (url.origin + url.pathname).slice(0, 300) : undefined;
+}
+
+/** The target of an action in words for a failure detail: its label and kind, or its CSS selector. */
+export function actionTarget(item: BrowserAction, field?: string) {
+  const target = item.do === 'read_table' ? (field && item.pagination ? item.pagination[field as 'next'] : undefined) ??
+    { css: item.table } : 'target' in item ? field === 'trigger' && item.do === 'ensure_visible' ? item.trigger : item.target : undefined;
+  if (!target) return item.do === 'open' ? substituteSafe(item.url) : undefined;
+  return ('css' in target ? `css ${target.css}` : `${target.kind} "${target.label}"`).slice(0, 200);
+}
+
+/** What a failed browser action was doing, for the run log and the owner UI. It never holds page text. */
+export type BrowserFailureDetail = { do: string; target?: string; page?: string; timeoutSeconds?: number };
+
+export function browserFailureDetail(actions: readonly BrowserAction[], index: number | undefined, timeoutMs: number,
+  field?: string, page?: string): BrowserFailureDetail | undefined {
+  const item = index === undefined ? undefined : actions[index];
+  if (!item) return undefined;
+  const target = actionTarget(item, field);
+  return { do: item.do, ...(target && { target }), ...(page && { page }), ...(timeoutMs > 0 && { timeoutSeconds: Math.round(timeoutMs / 1000) }) };
+}
+
+/** The detail as flat error parameters (`detailDo`, `detailTarget`, `detailPage`, `detailTimeoutSeconds`). */
+export function detailParams(detail?: BrowserFailureDetail) {
+  return detail ? { detailDo: detail.do, ...(detail.target && { detailTarget: detail.target }), ...(detail.page && { detailPage: detail.page }),
+    ...(detail.timeoutSeconds !== undefined && { detailTimeoutSeconds: detail.timeoutSeconds }) } : {};
+}
+
+/** The detail back from flat error parameters, or undefined when there is none. */
+export function paramsDetail(params?: Record<string, unknown>): BrowserFailureDetail | undefined {
+  if (typeof params?.detailDo !== 'string') return undefined;
+  return { do: params.detailDo, ...(typeof params.detailTarget === 'string' && { target: params.detailTarget }),
+    ...(typeof params.detailPage === 'string' && { page: params.detailPage }),
+    ...(typeof params.detailTimeoutSeconds === 'number' && { timeoutSeconds: params.detailTimeoutSeconds }) };
+}
+
+/**
+ * How a Workflow browser step signs in, like the hand-built sales-orders Workflow: OEP's signed-in browser profile (the one
+ * that keeps the company CRM sign-in), the identity-provider sites that may answer Windows sign-in, a visible or hidden
+ * window, and the wait per action. Without it a step runs in OEP's dedicated website Edge.
+ */
+export type WebSession = { identityOrigins: string[]; headless: boolean; actionTimeoutSeconds: number };
+
+export function parseWebSession(value: unknown): WebSession {
+  const item = record(value);
+  if (!item || !only(item, ['profile', 'identity_origins', 'headless', 'action_timeout_seconds']) || item.profile !== 'signed-in') throw invalid();
+  const seconds = item.action_timeout_seconds ?? 60;
+  if (item.headless !== undefined && typeof item.headless !== 'boolean' ||
+      !Number.isSafeInteger(seconds) || Number(seconds) < 5 || Number(seconds) > 300) throw invalid();
+  return { identityOrigins: [...origins(item.identity_origins, false)], headless: item.headless === true, actionTimeoutSeconds: Number(seconds) };
+}
+
+const substituteSafe = (url: string) => pagePath(url.replace(/\{[a-z][a-z\d_]{0,63}\}/g, 'x')) ?? url.slice(0, 200);
 
 /** Replaces {name} placeholders. A regex pattern receives escaped values. */
 export function substitute(template: string, values: Record<string, string>, pattern = false) {

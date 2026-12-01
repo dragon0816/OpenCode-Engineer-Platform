@@ -14,7 +14,7 @@ import { nccPrepare, nccRender } from './ncc-workflow.ts';
 import { companyTargets, companyWorkflowKind, releaseHasChoices } from './company-workflows.ts';
 import { parseFieldDefinitions, parseThreshold } from './extract-fields.ts';
 import { parseOcrRequest } from './document-recognition.ts';
-import { browserActionsProblem, parseBrowserActions, submitsData } from './browser-actions.ts';
+import { browserActionsProblem, parseBrowserActions, parseWebSession, submitsData } from './browser-actions.ts';
 import { parseWebOrigin, parseWebOrigins } from './workflow-web-origins.ts';
 import { isOfficeTarget, officeCall, officeChanges, officeGrantNeeds, officeTargets, type OfficeTarget } from './office-input.ts';
 import type { HostGrantNeed } from './host-grants.ts';
@@ -111,10 +111,11 @@ const capabilities: Record<string, Capability> = {
     validates: args => !!objectRecord(args.ocr) && Array.isArray(objectRecord(args.ocr)!.pages) &&
       accepts(() => parseFieldDefinitions(args.fields)) && accepts(() => parseThreshold(args.threshold)) &&
       (args.use_model === undefined || typeof args.use_model === 'boolean') },
-  // Operates websites on the Workflow's declared origins only, in OEP's dedicated Edge (D6).
-  [targets.web]: { effect: 'external', required: ['actions'], optional: ['values', 'consent'],
+  // Operates websites in OEP's dedicated Edge, or with `session` in the signed-in profile of the hand-built CRM read.
+  [targets.web]: { effect: 'external', required: ['actions'], optional: ['values', 'consent', 'session'],
     validates: args => accepts(() => parseBrowserActions(args.actions)) &&
-      (args.values === undefined || webValues(args.values) !== undefined) && (args.consent === undefined || typeof args.consent === 'boolean') },
+      (args.values === undefined || webValues(args.values) !== undefined) && (args.consent === undefined || typeof args.consent === 'boolean') &&
+      (args.session === undefined || accepts(() => parseWebSession(args.session))) },
   [salesWorkbookTarget]: { effect: 'write', required: ['mapping', 'settings', 'browser', 'table', 'sample', 'approved'],
     optional: ['grant', 'folder'], validates: salesWorkbookInputs },
   [nccPrepare]: { effect: 'read', required: ['request'], optional: [], validates: args => !!objectRecord(args.request) },
@@ -134,6 +135,9 @@ const capabilities: Record<string, Capability> = {
   ...officeCapabilities,
 } as const;
 
+const sessionShape = 'session must be a fixed value {"profile":"signed-in","identity_origins":["https://sign-in.example"],' +
+  '"headless":false,"action_timeout_seconds":60}; identity_origins are exact origins, action_timeout_seconds is 5-300.';
+
 function accepts(check: () => unknown) {
   try { check(); return true; } catch { return false; }
 }
@@ -150,10 +154,11 @@ export function webValues(value: unknown) {
 export const workflowCatalog = Object.entries(capabilities).map(([target, { effect, required, optional, grant }]) =>
   ({ target, effect, required, optional, ...(grant && { grant }) }));
 
-export function validateWorkflowCall(target: Target, args: Record<string, unknown>) {
+/** `limit` is the run's data budget; a step input may carry an earlier step's whole result (for example a CRM table). */
+export function validateWorkflowCall(target: Target, args: Record<string, unknown>, limit = workflowValueLimit) {
   const { required, optional, validates } = capabilities[target];
   return only(args, [...required, ...optional]) && required.every(key => Object.hasOwn(args, key)) &&
-    boundedWorkflowValue(args) && validates(args);
+    boundedWorkflowValue(args, limit) && validates(args);
 }
 
 function parameterProblem(field: Record<string, unknown> | undefined, company: boolean) {
@@ -365,7 +370,8 @@ export function checkWorkflow(workflow: Workflow) {
     if (Object.values(inputs).every(ref => ref.source === 'fixed') &&
         !validateWorkflowCall(target, Object.fromEntries(Object.entries(inputs).map(([key, ref]) => [key, 'value' in ref ? ref.value : undefined])))) {
       throw failure(at, `${name}: the fixed input values do not fit the capability.` +
-        (target === targets.web ? ' ' + browserActionsProblem((inputs.actions as { value?: unknown }).value) : '') +
+        (target === targets.web ? ' ' + (accepts(() => parseBrowserActions((inputs.actions as { value?: unknown }).value))
+          ? sessionShape : browserActionsProblem((inputs.actions as { value?: unknown }).value)) : '') +
         ' See its inputs in oep_capability_catalog and the format.');
     }
     const when = step?.when === undefined ? undefined : binding(step.when, index, parameters, at, `${name} when`);
@@ -376,6 +382,9 @@ export function checkWorkflow(workflow: Workflow) {
       if (inputs.actions.source !== 'fixed' || !accepts(() => parseBrowserActions(inputs.actions.source === 'fixed' ? inputs.actions.value : undefined))) {
         throw failure(at, `${name}: ` + (inputs.actions.source !== 'fixed' ? 'actions must be a fixed value so the owner reviews them.'
           : browserActionsProblem(inputs.actions.value)));
+      }
+      if (inputs.session && (inputs.session.source !== 'fixed' || !accepts(() => parseWebSession((inputs.session as { value?: unknown }).value)))) {
+        throw failure(at, `${name}: ${sessionShape}`);
       }
       const actions = parseBrowserActions((inputs.actions as { value: unknown }).value);
       const submits = actions.some(submitsData);
