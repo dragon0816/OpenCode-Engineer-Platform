@@ -570,8 +570,9 @@ test('Settings "Detect local gateway" stores the found gateway and restarts, or 
   values[gatewayCredentialNames[1]] = remoteKey;
   const { listener } = service;
   await service.close(true);
-  const bootstrapRequest = () => until(signal => api.get('/api/bootstrap', signal).catch((error: unknown) => {
+  const bootstrapRequest = () => until<Response>(signal => api.get('/api/bootstrap', signal).catch((error: unknown) => {
     if ((error as { cause?: NodeJS.ErrnoException })?.cause?.code !== 'ECONNRESET') throw error;
+    return undefined;
   }), 5_000);
   assert.equal((await bootstrapRequest()).status, 503);
   service = await start(listener);
