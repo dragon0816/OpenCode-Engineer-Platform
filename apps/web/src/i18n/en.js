@@ -741,6 +741,8 @@ export default {
   'review.business-approve': "Approve and save",
   'review.business-reject': "Reject proposal",
   'review.business-empty': "No business card proposals",
+  'review.business-export-vcf': "Export contacts (vCard)",
+  'review.business-export-csv': "Export contacts (CSV)",
   'server.business-card-input': "Check the contact details, attachment format, or selected contact.",
   'server.business-card-stale': "The card proposal changed or conflicts with another change. Refresh the list.",
   'server.business-card-review-pending': "Decide this card proposal in Review before continuing.",

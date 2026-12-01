@@ -91,6 +91,11 @@ export class BusinessCards {
     return matches.slice(0, limit);
   }
 
+  /** Every stored contact, in a stable order, for export. */
+  contacts() {
+    return this.rows().map(({ revision: _revision, ...person }) => person);
+  }
+
   history(person?: unknown, change?: unknown) {
     if (person && (typeof person !== 'string' || !uuid.test(person))) throw cardInputError();
     if (change && (typeof change !== 'string' || !uuid.test(change))) throw cardInputError();

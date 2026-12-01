@@ -741,6 +741,8 @@ export default {
   'review.business-approve': "核准並儲存",
   'review.business-reject': "駁回提案",
   'review.business-empty': "沒有名片提案",
+  'review.business-export-vcf': "匯出聯絡人（vCard）",
+  'review.business-export-csv': "匯出聯絡人（CSV）",
   'server.business-card-input': "請檢查名片欄位、聯絡人或附件格式。",
   'server.business-card-stale': "名片提案狀態已變更，或與其他異動衝突。請重新整理。",
   'server.business-card-review-pending': "請先在審核頁處理這筆名片提案。",

@@ -46,6 +46,7 @@ import { HttpError, WebMessageError } from './http/errors.ts';
 import { codeForFallback, webMessage } from './http/messages.ts';
 import { WebEvents } from './http/events.ts';
 import { attachLocalFiles, download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
+import { contactsCsv, contactsVCard } from './runs/business-card-export.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
 import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
 import { convertWorkbook, isAttachmentImage, maxUpload, uploadExtensions, uploadType, uuid } from './runs/attachments.ts';
@@ -2003,6 +2004,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           throw new HttpError(422, 'bi-document-input');
         } finally { receivingBiDocument = false; }
       } else throw new HttpError(404, 'route-not-found');
+      return;
+    }
+    const contactExport = /^\/api\/business-cards\/contacts\.(vcf|csv)$/.exec(path);
+    if (contactExport && method === 'GET') {
+      if (!enabledPreviews().includes('workflows')) throw new HttpError(404, 'route-not-found');
+      const people = store.businessCards().contacts();
+      const vcard = contactExport[1] === 'vcf';
+      const data = Buffer.from(vcard ? contactsVCard(people) : contactsCsv(people), 'utf8');
+      sendDownload(response, { name: `contacts-${new Date().toISOString().slice(0, 10)}.${contactExport[1]}`, data,
+        sha256: createHash('sha256').update(data).digest('hex') }, vcard ? 'text/vcard; charset=utf-8' : 'text/csv; charset=utf-8');
       return;
     }
     if (path === '/api/business-cards/reviews') {
