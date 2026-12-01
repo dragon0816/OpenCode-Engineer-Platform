@@ -19,6 +19,7 @@ const control = (text, action) => {
   return button;
 };
 const labels = { connected: message('chat.connected'), disabled: message('chat.disabled'), pending: message('chat.awaiting-connection'),
+  connecting: message('tools.connecting'), tested: message('tools.connection-test-passed'),
   failed: message('tools.connection-failed-run-a-connection-test'), needs_auth: message('chat.credentials-required'),
   unassigned: message('tools.no-projects-allowed') };
 const connectionDetails = /\b(?:HTTPS|TLS|stdio|MCP)\b/i;
@@ -64,7 +65,7 @@ export function bindMcpSettings(projects, selectedProject) {
   let jsonValidation;
   let revision = 0;
   let oauthPoll;
-  let trustPoll;
+  let statusPoll;
   let changing = 0;
   const oauthCards = new Map();
   const results = new Map();
@@ -421,7 +422,7 @@ export function bindMcpSettings(projects, selectedProject) {
         server.status === 'paused' ? message('tools.paused-for-assistants') :
           server.enabled && (!server.restartRequired || server.status !== 'pending') && labels[server.status],
         !server.oauthStatus && server.restartRequired && message('tools.restart-pending')]) {
-        if (text) badges.append(capabilityBadge(text, server.status === 'connected' ? 'active' : 'neutral'));
+        if (text) badges.append(capabilityBadge(text, ['connected', 'tested'].includes(server.status) ? 'active' : 'neutral'));
       }
       const allowed = projects().filter(({ id }) => server.appliesToProjects.includes(id)).map(projectLabel);
       const panel = element('div', '', 'mcp-result');
@@ -443,14 +444,25 @@ export function bindMcpSettings(projects, selectedProject) {
       renderResult(panel, results.get(server.id), server, apply);
       const testConnection = control(message('tools.test-connection'), async () => {
         testConnection.disabled = true;
+        changing++;
         setText(panel, message('tools.testing-connection'));
         try {
           const result = await request(endpoint + '/test', { data: { id: server.id } });
+          if (view !== revision) return;
           results.set(server.id, result);
           renderResult(panel, result, server, apply);
+          const next = await request(endpoint + '/custom');
+          if (view === revision) render(next);
         } catch (error) { setText(panel, errorText(error)); }
-        finally { testConnection.disabled = false; testConnection.focus({ preventScroll: true }); panel.scrollIntoView({ block: 'nearest' }); }
+        finally {
+          changing--;
+          testConnection.disabled = false;
+          const currentCard = find(heading.id)?.closest('.mcp-card');
+          currentCard?.querySelector('[data-mcp-test]').focus({ preventScroll: true });
+          currentCard?.querySelector('.mcp-result').scrollIntoView({ block: 'nearest' });
+        }
       });
+      testConnection.dataset.mcpTest = '';
       testConnection.classList.add('button-primary');
       actions.append(control(message('jobs.edit'), (event) => open(server, event.currentTarget)),
         control(server.enabled ? message('tools.disable') : message('tools.enable'), (event) => apply({ action: 'enable', enabled: !server.enabled }, event.currentTarget)),
@@ -533,25 +545,24 @@ export function bindMcpSettings(projects, selectedProject) {
     }
     filterServers();
     pollOAuth(snapshot.baseRestartRequired ?? snapshot.restartRequired, view);
-    clearTimeout(trustPoll);
-    const unchanged = new Set(snapshot.servers.filter(({ trust }) => trust && !trust.changed).map(({ id }) => id));
-    if (unchanged.size) pollTrust(unchanged, view);
+    clearTimeout(statusPoll);
+    const watched = snapshot.servers.filter(({ trust, status }) => status === 'connecting' || trust && !trust.changed);
+    if (watched.length) pollStatus(watched, view);
   }
 
-  function pollTrust(unchanged, view) {
-    trustPoll = setTimeout(async () => {
+  function pollStatus(watched, view) {
+    statusPoll = setTimeout(async () => {
       if (view !== revision || !list.checkVisibility()) return;
       if (!changing && !saving && !editor.open) {
         try {
-          const changed = await request(endpoint + '/trust-status');
-          if (view === revision && changed.some((id) => unchanged.has(id))) {
+          const statuses = await request(endpoint + '/status');
+          if (view === revision && !changing && !saving && watched.some(({ id, status }) => statuses[id] !== status)) {
             const next = await request(endpoint + '/custom');
-            if (view === revision) render(next);
-            return;
+            if (view === revision && !changing && !saving && !editor.open) { render(next); return; }
           }
         } catch { /* The next visible-tab refresh can retry. */ }
       }
-      if (view === revision) pollTrust(unchanged, view);
+      if (view === revision) pollStatus(watched, view);
     }, 2500);
   }
 

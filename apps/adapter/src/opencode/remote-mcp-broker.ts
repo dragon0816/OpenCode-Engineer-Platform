@@ -1,5 +1,6 @@
 import { Ajv } from 'ajv';
 import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { sendRemoteMcp, statelessMcpVersion } from '../../../../scripts/windows/custom-mcp-remote.mjs';
 import { assistantMcpPaused, customMcpName, customMcpTool, oauthBinding, oauthMcpTool, validateCustomRemoteMcp } from '../runs/custom-mcp.ts';
 import type { CustomMcp, CustomRemoteMcp, CustomStdioMcp } from '../runs/custom-mcp.ts';
@@ -56,11 +57,11 @@ function redact(value: unknown, secrets: readonly string[], gatewayRedact: (valu
 type Send = (method: string, phase: keyof CustomRemoteMcp['timeouts'], id?: number, params?: unknown,
   stop?: AbortSignal, secrets?: Set<string>) => Promise<unknown>;
 
-async function initializeCatalog(send: Send, secrets: Set<string>) {
+async function initializeCatalog(send: Send, secrets: Set<string>, signal?: AbortSignal) {
   const protocol = objectRecord(await send('initialize', 'startup', 1, { protocolVersion: '2025-06-18', capabilities: {},
-    clientInfo: { name: 'OEP assistant broker', version: '1' } }, undefined, secrets))?.protocolVersion;
+    clientInfo: { name: 'OEP assistant broker', version: '1' } }, signal, secrets))?.protocolVersion;
   if (!['2025-11-25', '2025-06-18', '2025-03-26'].some((version) => version === protocol)) throw new Error('Unsupported MCP protocol');
-  await send('notifications/initialized', 'startup', undefined, undefined, undefined, secrets);
+  await send('notifications/initialized', 'startup', undefined, undefined, signal, secrets);
 }
 
 function remoteSender(definition: CustomRemoteMcp, headers: Record<string, string>, transport: RemoteMcpTransport, oauth?: McpOAuth) {
@@ -141,11 +142,39 @@ export function remoteMcpProbeError(error: unknown) {
   return 'mcp-probe-exited';
 }
 
-type LocalMcp = { trusted: (definition: CustomStdioMcp) => boolean; open: typeof startCustomMcpBridge };
+type LocalMcp = {
+  trusted: (definition: CustomStdioMcp) => boolean;
+  open: (definition: CustomStdioMcp, signal?: AbortSignal) => ReturnType<typeof startCustomMcpBridge>;
+};
+export type InitialMcpConnection = { id: string; signal: AbortSignal };
+
+async function openLocalMcp(definition: CustomStdioMcp, local: LocalMcp | undefined, initial?: AbortSignal) {
+  const signal = initial && AbortSignal.any([initial, AbortSignal.timeout(120_000)]);
+  let backoff = 1000;
+  for (;;) {
+    signal?.throwIfAborted();
+    if (!local?.trusted(definition)) throw new Error('Local MCP trust is unavailable');
+    let bridge: Connected['bridge'];
+    try {
+      const connection = bridge = await local.open(definition, signal);
+      const send: Send = (method, phase, _id, params, stop) => connection.send(method, phase, params, stop);
+      await initializeCatalog(send, new Set(), signal);
+      const list = objectRecord(await send('tools/list', 'catalog', 2, {}, signal))?.tools;
+      if (!Array.isArray(list)) throw new Error('Local catalog unavailable');
+      signal?.throwIfAborted();
+      return { bridge, send, catalog: list.slice(0, 50) };
+    } catch (error) {
+      await bridge?.close();
+      if (!signal) throw error;
+      await delay(backoff, undefined, { signal });
+      backoff = Math.min(backoff * 2, 8000);
+    }
+  }
+}
 
 export async function discoverRemoteMcp(definitions: readonly CustomMcp[], gatewayRedact: (value: string) => string,
   transport: RemoteMcpTransport = sendRemoteMcp, oauth?: McpOAuth, local?: LocalMcp,
-  readCredentials: CredentialEnvironment['readCredentials'] = readCustomMcpCredentials) {
+  readCredentials: CredentialEnvironment['readCredentials'] = readCustomMcpCredentials, initial?: InitialMcpConnection) {
   const validator = new Ajv({ strict: true, ownProperties: true, addUsedSchema: false });
   const status = new Map<string, RemoteStatus>();
   const servers: Connected[] = [];
@@ -164,13 +193,7 @@ export async function discoverRemoteMcp(definitions: readonly CustomMcp[], gatew
       let send: Send;
       let catalog: unknown[];
       if (definition.transport === 'stdio') {
-        if (!local?.trusted(definition)) throw new Error('Local MCP trust is unavailable');
-        const connection = bridge = await local.open(definition);
-        send = (method, phase, _id, params, signal) => connection.send(method, phase, params, signal);
-        await initializeCatalog(send, secrets);
-        const list = objectRecord(await send('tools/list', 'catalog', 2, {}))?.tools;
-        if (!Array.isArray(list)) throw new Error('Local catalog unavailable');
-        catalog = list.slice(0, 50);
+        ({ bridge, send, catalog } = await openLocalMcp(definition, local, initial?.id === definition.id ? initial.signal : undefined));
       } else {
         const { headers, secrets: storedSecrets } = remoteCredentials(definition, readCredentials);
         for (const value of storedSecrets) secrets.add(value);
