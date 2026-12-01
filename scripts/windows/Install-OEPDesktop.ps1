@@ -12,10 +12,10 @@ param(
     [switch]$DesktopShortcut,
     [switch]$Silent,
     [switch]$Repair,
+    [ValidateSet('local','lan','remote')][string]$GatewayMode,
     [string]$GatewayPortFile,
     [string]$GatewayFirewallPendingFile,
     [int]$InstallerLanguage,
-    [long]$SetupWindow,
     [long]$ProgressWindow,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
     [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" })
@@ -190,29 +190,15 @@ function Read-BuiltinGatewayPort {
 
 function Show-GatewayChoice($Choice) {
     Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Windows.Forms;
-namespace OEP {
-    public sealed class SetupOwner : IWin32Window {
-        public SetupOwner(IntPtr handle) { Handle = handle; }
-        public IntPtr Handle { get; private set; }
-        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
-        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
-    }
-}
-'@
-    $owner = if ([OEP.SetupOwner]::IsWindow([IntPtr]$SetupWindow)) { [OEP.SetupOwner]::new([IntPtr]$SetupWindow) }
     $form = [Windows.Forms.Form]@{
         Text = $(if ($zh) { '選擇 LLM Gateway' } else { 'Choose an LLM gateway' })
         AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; AutoScaleMode = 'Dpi'
         FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
-        StartPosition = $(if ($owner) { 'CenterParent' } else { 'CenterScreen' })
+        StartPosition = 'CenterScreen'
         TopMost = $true; ShowInTaskbar = $true
     }
-    $form.Add_Shown({ $this.Activate(); [void][OEP.SetupOwner]::SetForegroundWindow($this.Handle) })
     try {
+        $form.Add_Shown({ $this.Activate() })
         $layout = [Windows.Forms.FlowLayoutPanel]@{
             AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; FlowDirection = 'TopDown'
             WrapContents = $false; Dock = 'Fill'; Padding = [Windows.Forms.Padding]::new(18)
@@ -281,7 +267,7 @@ namespace OEP {
             'lan' { $lan.Checked = $true; $form.ActiveControl = $lan }
             default { $local.Checked = $true; $form.ActiveControl = $local }
         }
-        $result = if ($owner) { $form.ShowDialog($owner) } else { $form.ShowDialog() }
+        $result = $form.ShowDialog()
         if ($result -ne [Windows.Forms.DialogResult]::OK) { return }
         if ($remote.Checked) { 'remote' } elseif ($lan.Checked) { 'lan' } else { 'local' }
     } finally { $form.Dispose() }
@@ -368,14 +354,18 @@ try {
     if ($SetupDirectory) {
         Write-SetupProgress 'prepare'
         $choice = Read-GatewayChoice
-        if ($choice -and !$Silent) {
+        if (!$Silent) {
+            if (!$choice) { $choice = @{ defaultMode = 'local' } }
             try {
-                $answer = Show-GatewayChoice $choice
+                $answer = if ($GatewayMode) { $GatewayMode } else { Show-GatewayChoice $choice }
                 if (!$answer) { Write-SetupLog 'gateway choice cancelled'; exit 12 }
                 $mode = $answer
             } catch {
-                $choice = $null
-                Write-SetupLog 'gateway choice unavailable'
+                # Only the form raises errors here. Do not log inspection data, stack traces or file paths.
+                $exception = $_.Exception
+                $message = $exception.Message -replace '(?i)(?:[a-z]:\\|\\\\)[^\r\n"'']+', '[path]' -replace '[\x00-\x1f\x7f]+', ' '
+                Write-SetupLog "gateway choice unavailable: $($exception.GetType().FullName): $message"
+                exit 15 # NSIS asks for the mode and re-runs setup with -GatewayMode.
             }
         } elseif ($choice.presetMode -cin @('local', 'lan', 'remote')) {
             $mode = $choice.presetMode

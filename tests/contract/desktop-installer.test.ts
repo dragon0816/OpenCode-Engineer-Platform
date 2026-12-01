@@ -23,7 +23,7 @@ function setupFixture() {
   mkdirSync(install);
   mkdirSync(data);
   const env = { ...process.env, OEP_MAINTENANCE_TEST: '1', OEP_TEST_ISOLATED_INSTALL: '1',
-    OEP_DATA_DIR: data, TEMP: root, TMP: root };
+    OEP_DATA_DIR: data, LOCALAPPDATA: root, TEMP: root, TMP: root };
   const run = (args: string[], status = 0) => {
     const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-File', setup, '-Log', log,
       '-InstallRoot', install, '-DataRoot', data, ...args], { encoding: 'utf8', timeout: 30_000, env });
@@ -58,16 +58,16 @@ test('matching setup exits before opening the archive unless repairing or recove
   } finally { fixture.cleanup(); }
 });
 
-test('interactive setup owns and foregrounds the taskbar-visible gateway choice', () => {
+test('interactive setup foregrounds the gateway choice and falls back to native NSIS choices', () => {
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
   const script = readFileSync(setup, 'utf8');
-  assert.match(nsis, /-SetupWindow \$HWNDPARENT/);
-  assert.match(script, /IsWindow\(\[IntPtr\]\$SetupWindow\).*SetupOwner\]::new\(\[IntPtr\]\$SetupWindow\)/);
-  assert.match(script, /StartPosition = .*'CenterParent'/);
+  assert.match(nsis, /nsExec::ExecToLog .+ -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File .+ -SetupDirectory /);
+  assert.match(script, /StartPosition = 'CenterScreen'/);
   assert.match(script, /TopMost = \$true; ShowInTaskbar = \$true/);
-  assert.match(script, /Add_Shown.*\.Activate\(\).*SetForegroundWindow\(\$this\.Handle\)/);
-  assert.match(script, /\$form\.ShowDialog\(\$owner\)/);
-  assert.match(script, /if \(\$choice -and !\$Silent\)[\s\S]+Show-GatewayChoice \$choice/);
+  assert.match(script, /Add_Shown.*\.Activate\(\)/);
+  assert.match(script, /if \(!\$Silent\)[\s\S]+Show-GatewayChoice \$choice/);
+  assert.match(nsis, /\$0 == 15[\s\S]+MessageBox MB_YESNOCANCEL.*GatewayLocalChoice.*choose_local.*choose_network[\s\S]+MessageBox MB_YESNOCANCEL.*GatewayNetworkChoice.*choose_lan.*choose_remote/);
+  for (const mode of ['local', 'lan', 'remote']) assert.ok(nsis.includes(`StrCpy $GatewayMode "-GatewayMode ${mode}"`));
   assert.match(nsis, /\$\(FirewallRemovalText\)/);
 });
 
