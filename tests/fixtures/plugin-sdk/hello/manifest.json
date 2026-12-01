@@ -1,0 +1,38 @@
+{
+  "format": "oep.plugin/v1",
+  "id": "example.hello",
+  "version": "1.0.0",
+  "name": { "en": "Hello Plugin", "zh-TW": "外掛範例" },
+  "publisher": "Example Publisher",
+  "category": "tools",
+  "oepCompatibility": ">=1.0.15 <2.0.0",
+  "events": [{
+    "type": "example.hello.greeting",
+    "description": { "en": "The greeting is ready", "zh-TW": "問候訊息已準備好" },
+    "importance": "normal",
+    "handler": { "kind": "owner" }
+  }],
+  "permissions": {
+    "operations": ["worker.run"],
+    "dataScope": "none",
+    "workers": ["example.hello.greet"],
+    "modelBroker": "none",
+    "sourceBroker": "none"
+  },
+  "components": {
+    "skills": [],
+    "workflows": [],
+    "pythonWorkers": [{ "id": "example.hello.greet", "version": "1.0.0", "entry": "greet.py", "timeoutMs": 5000 }],
+    "dataSchemas": [],
+    "pages": [{
+      "id": "example.hello.page",
+      "version": "1.0.0",
+      "entry": "page.json",
+      "titleKey": "page.title",
+      "strings": { "en": "en.json", "zh-TW": "zh-tw.json" }
+    }],
+    "panels": [],
+    "reviewTypes": [],
+    "collections": []
+  }
+}

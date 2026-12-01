@@ -1,0 +1,5 @@
+{
+  "format": "oep.plugin.page/v1",
+  "paragraphs": ["page.instructions", "page.review"],
+  "actions": [{ "worker": "example.glossary.extract", "labelKey": "action.run", "reviewType": "example.glossary.review" }]
+}

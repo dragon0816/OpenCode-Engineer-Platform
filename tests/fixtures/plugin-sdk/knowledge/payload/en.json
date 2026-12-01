@@ -1,0 +1,6 @@
+{
+  "page.title": "Glossary Knowledge",
+  "page.instructions": "Choose a UTF-8 text file with one \"Term: definition\" per line, enter a draft title, then propose glossary cards.",
+  "page.review": "Each card quotes the selected file as evidence. Nothing is published until the owner approves it in Review.",
+  "action.run": "Propose glossary cards"
+}

@@ -1,0 +1,27 @@
+{
+  "format": "oep.plugin/v1",
+  "sdkVersion": "0.1.0",
+  "contractVersion": "1.0.0",
+  "hostCompatibility": ">=1.0.15 <2.0.0",
+  "sdkSource": "OEP-plugin repository, commit af5f390 (templates/hello, templates/knowledge, sdk/schema/manifest.schema.json)",
+  "templates": {
+    "hello": { "id": "example.hello", "version": "1.0.0", "sha256": "507b04fd585b05e4bf535d67912a1e01b0600165f5f87ddf797e84c59fdcde7e" },
+    "knowledge": { "id": "example.glossary", "version": "1.0.0", "sha256": "049ff07015d282db0e215a0d8f186e326ae19f4c324a9877c286c93286e64f07" }
+  },
+  "limits": { "archiveBytes": 16777216, "payloadFileBytes": 8388608, "manifestBytes": 131072 },
+  "rpcMethods": [
+    "components.list", "jobs.start", "jobs.status", "jobs.cancel",
+    "sources.list", "sources.read", "sources.reference", "sources.url",
+    "data.read", "data.write", "progress.emit", "models.complete",
+    "drafts.create", "reviews.propose", "reviews.status", "publish.request", "event.post"
+  ],
+  "hostRules": {
+    "files": [
+      "apps/adapter/src/plugins/package.ts",
+      "apps/adapter/src/plugins/zip.ts",
+      "apps/adapter/src/plugins/runtime.ts#call",
+      "apps/adapter/src/plugins/events.ts#eventPayload"
+    ],
+    "sha256": "1178aa1d5357555bc60ab11161d7c9a1a2ff4c0a87538936ca56627e9db6c7b0"
+  }
+}

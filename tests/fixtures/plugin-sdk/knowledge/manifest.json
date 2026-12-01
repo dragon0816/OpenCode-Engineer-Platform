@@ -1,0 +1,38 @@
+{
+  "format": "oep.plugin/v1",
+  "id": "example.glossary",
+  "version": "1.0.0",
+  "name": { "en": "Glossary Knowledge", "zh-TW": "詞彙知識範例" },
+  "publisher": "Example Publisher",
+  "category": "knowledge-building",
+  "oepCompatibility": ">=1.0.15 <2.0.0",
+  "events": [{
+    "type": "example.glossary.proposed",
+    "description": { "en": "Glossary cards are waiting for review", "zh-TW": "詞彙卡片等待審核" },
+    "importance": "normal",
+    "handler": { "kind": "owner" }
+  }],
+  "permissions": {
+    "operations": ["worker.run", "progress.emit", "review.submit", "publish.request"],
+    "dataScope": "none",
+    "workers": ["example.glossary.extract"],
+    "modelBroker": "none",
+    "sourceBroker": "approved-sources"
+  },
+  "components": {
+    "skills": [],
+    "workflows": [],
+    "pythonWorkers": [{ "id": "example.glossary.extract", "version": "1.0.0", "entry": "extract.py", "timeoutMs": 30000 }],
+    "dataSchemas": [{ "id": "example.glossary.schema", "version": "1.0.0", "entry": "schema.json" }],
+    "pages": [{
+      "id": "example.glossary.page",
+      "version": "1.0.0",
+      "entry": "page.json",
+      "titleKey": "page.title",
+      "strings": { "en": "en.json", "zh-TW": "zh-TW.json" }
+    }],
+    "panels": [],
+    "reviewTypes": [{ "id": "example.glossary.review", "version": "1.0.0", "schema": "example.glossary.schema" }],
+    "collections": []
+  }
+}
