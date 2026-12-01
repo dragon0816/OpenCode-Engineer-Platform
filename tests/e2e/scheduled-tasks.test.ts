@@ -166,7 +166,7 @@ test('runs both schedule types and a saved legacy schedule and shows bilingual h
           control.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
         await page.command('Page.navigate', { url: app.pairURL() });
-        await page.ready("document.querySelector('#open-jobs')?.checkVisibility()");
+        await page.ready("document.querySelector('#new-project')?.disabled === false && document.querySelector('#open-jobs')?.checkVisibility()");
         await click('#open-jobs');
         await page.ready(`document.querySelector('${toolbar} > button')`);
         await click(toolbar + ' > button:first-child');
