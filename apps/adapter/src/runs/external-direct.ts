@@ -98,7 +98,10 @@ function knownLocations(provider: Provider, environment: NodeJS.ProcessEnv) {
     names.flatMap((name) => ['.cmd', '.ps1', '.exe'].map((extension) => win32.join(folder, name + extension))));
   const npm = at(roaming, 'npm');
   if (provider === 'claude_code') return [...at(home, '.local', 'bin', 'claude.exe'), ...launchers(npm, ['claude'])];
-  if (provider === 'codex_cli') return [...launchers(npm, ['codex']), ...at(home, '.local', 'bin', 'codex.exe')];
+  // install-codex.ps1 (OEP's install for computers without npm) uses the Programs folder.
+  if (provider === 'codex_cli') {
+    return [...launchers(npm, ['codex']), ...at(home, '.local', 'bin', 'codex.exe'), ...at(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe')];
+  }
   if (provider === 'cursor_agent') {
     return [...launchers(at(local, 'cursor-agent'), commandNames.cursor_agent),
       ...at(home, '.local', 'bin', 'cursor-agent.exe')];
@@ -323,8 +326,9 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
       signal.throwIfAborted();
       const file = await findHelperCli(provider, owner, search, signal);
       if (!file) return { installation: 'missing' };
-      // OEP may still have an old PATH when the owner installs Node while the workbench is open.
-      const node = search && provider === 'gemini_cli' && userNodeFolders(owner)[0];
+      // OEP may still have an old PATH when the owner installs Node, or OEP installs an npm CLI, while the workbench is
+      // open. npm launchers need node.exe on PATH.
+      const node = search && provider !== 'cursor_agent' && userNodeFolders(owner)[0];
       const environment = (operation: 'probe' | 'login' | 'run') => {
         const env = helperEnvironment(provider, owner, operation);
         if (node) prependPath(env, node);
