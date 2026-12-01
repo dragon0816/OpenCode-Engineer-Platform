@@ -246,7 +246,7 @@ export function walkProjectFolder(root: string, budget: number, check: () => voi
       }
       if (!entry.isFile() || files.length >= helperFolderFiles) { skipped++; continue; }
       let data: Buffer;
-      try { data = openWorkspaceFile(root, name, fileLimit, undefined, true).data; }
+      try { data = openWorkspaceFile(root, name, fileLimit).data; }
       catch { skipped++; continue; }
       if (total + data.length > budget || blockedExternalText.test(data.toString('utf8'))) { skipped++; continue; }
       total += data.length;
