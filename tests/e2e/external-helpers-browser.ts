@@ -74,7 +74,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       await page.evaluate('document.querySelector("#open-settings").click()');
       await selectSetting('model');
       await chooseProvider('codex_cli');
-      await page.ready('document.querySelector(' + JSON.stringify(settings + ' input') + ')?.checkVisibility()');
+      await page.ready('document.querySelector(' + JSON.stringify(settings) + ')?.checkVisibility()');
       assert.equal(await page.evaluate('!!document.querySelector("#external-helper-strict, #external-helper-policy")'), false);
       if (locale === 'zh-TW' && width === 1440) {
         // Each helper shows its provider's logo, inline and in the vendor colours, also in the composer model menu.
@@ -105,7 +105,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
         document.querySelector('#provider-codex_cli-detail').innerText.includes(${JSON.stringify(direct)}) &&
         document.querySelector('#provider-codex_cli').innerText.includes('1.2.3')`));
       await chooseProvider('claude_code');
-      const notChecked = locale === 'zh-TW' ? '在這台電腦安裝 Claude Code 後按「重新檢查」' : 'Install Claude Code on this computer, then select Check again';
+      const notChecked = locale === 'zh-TW' ? '開啟「啟用」後，OEP 會為這台電腦目前的使用者自動安裝 Claude Code' :
+        'Turn on Enable and OEP installs Claude Code for the current user';
       assert.ok(await page.evaluate(`document.querySelector('#provider-claude_code-detail').innerText.includes(${JSON.stringify(notChecked)}) &&
         !document.querySelector('#provider-claude_code .provider-warning')`));
       const settingsText = await page.evaluate<string>(`document.querySelector('#external-helper-settings').innerText +
@@ -133,7 +134,15 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
       for (let tries = 0; tries < 100 && !await saved(); tries++) await new Promise(resolve => setTimeout(resolve, 100));
       assert.equal(await saved(), true);
       await page.ready('document.querySelector(' + JSON.stringify(toggle) + ')?.checked === true');
-      assert.equal(await page.evaluate('!!document.querySelector("dialog.external-dialog")'), false);
+      // No warning dialog. Only a Codex that is not signed in continues with the sign-in dialog.
+      if ((await json(await api.get('/api/settings/external-helpers')))[0].status.login === 'signedIn') {
+        assert.equal(await page.evaluate('!!document.querySelector("dialog.external-dialog")'), false);
+      } else {
+        await page.ready('document.querySelector("dialog.external-dialog[open]")?.textContent.includes("ChatGPT")');
+        assert.equal(await page.evaluate('document.querySelectorAll("dialog.external-dialog").length'), 1);
+        await escape();
+        await page.ready('!document.querySelector("dialog.external-dialog")');
+      }
       // The helper workspace has no classification control any more.
       assert.equal(await page.evaluate('!!document.querySelector(' + JSON.stringify(settings + ' .external-classification') + ')'), false);
       const name = 'public-' + locale + '-' + width + '.txt';
@@ -296,9 +305,11 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await selectSetting('model');
   await chooseProvider('claude_code');
   await activate(manage('claude_code'));
-  // Before the first check OEP has not looked for the CLI yet; it asks for a check, not an administrator setup.
+  // OEP checks for the CLI by itself; the dialog never asks for a manual check or an administrator setup.
+  await page.ready(`!${contains('Checking for the CLI')}`);
   const unchecked = await page.evaluate<string>(`document.querySelector('${dialog}').textContent`);
-  assert.match(unchecked, /Select Check again first so OEP can find this CLI\./);
+  assert.doesNotMatch(unchecked, /Check again first/);
+  assert.match(unchecked, /isn’t installed on this computer yet|Couldn’t confirm whether the CLI is installed/);
   assert.doesNotMatch(unchecked, /Setup-OEPExternalHelper|administrator|Confidential|Strict mode/);
   assert.equal(await page.evaluate(`document.querySelector('${accept}').disabled`), true);
   await escape();
@@ -418,7 +429,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     await page.ready(`document.querySelector('${geminiGroup} a')?.textContent === ${JSON.stringify(install)}`);
     assert.equal(await page.evaluate(`document.querySelector('${geminiGroup} a').href`), 'https://github.com/google-gemini/gemini-cli#readme');
     assert.equal(await page.evaluate("document.querySelector('#provider-gemini_cli-enabled').checked"), false);
-    assert.equal(await page.evaluate("document.querySelectorAll('#provider-gemini_cli-detail input[type=number]').length"), 1);
+    assert.equal(await page.evaluate("document.querySelectorAll('#provider-gemini_cli-detail input[type=number]').length"), 0);
     await activate(manage('gemini_cli'));
     await page.ready(contains(signIn));
     await activate(advanced + ' summary');
