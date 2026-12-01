@@ -108,7 +108,7 @@ test('Chromium sends a pasted PNG and omits a removed attachment in both locales
             const images = received.filter(part => part.type === 'image_url').map(part => part.image_url.url);
             assert.deepEqual(images, [source], 'The synthetic model received the exact PNG bytes as an image');
             assert.ok(!JSON.stringify(received).includes('SYNTHETIC_REMOVED_CONTENT'));
-            const names = await page.evaluate<string[]>(`fetch('/api/sessions/${session}').then(response => response.json())
+            const names = await page.evaluate<string[]>(`fetch('/api/sessions/${session}/state').then(response => response.json())
               .then(state => state.attachments.map(file => file.name))`);
             assert.equal(names.length, 1);
             assert.doesNotMatch(names[0], /omit\.txt/);
