@@ -1,10 +1,17 @@
 ﻿[CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Source,
+    [string]$Source,
     [Parameter(Mandatory)][string]$Log,
+    [string]$PackageSha256,
+    [string]$ManifestSha256,
+    [string]$ReleaseVersion,
+    [string]$ExtractTo,
+    [switch]$CheckOnly,
+    [switch]$LaunchInstalled,
     [string]$SetupDirectory,
     [switch]$DesktopShortcut,
     [switch]$Silent,
+    [switch]$Repair,
     [int]$InstallerLanguage,
     [long]$ProgressWindow,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
@@ -12,8 +19,7 @@ param(
 )
 # Bootstrap of the OEP desktop installer (setup.exe). It installs a first copy with
 # Install-OEP.ps1, or upgrades an existing installation, including the browser flavor,
-# with Upgrade-OEP.ps1, from the release files that setup.exe extracted. Both scripts keep
-# their own verification, backup, migration and rollback. Output goes to a UTF-8 log.
+# with Upgrade-OEP.ps1, from an archive verified with the checksum embedded by the release build.
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($true)
 $zh = if ($InstallerLanguage) { $InstallerLanguage -eq 1028 }
@@ -33,21 +39,27 @@ public static extern bool PostMessage(IntPtr window, uint message, UIntPtr posit
 # Fixed messages and integer counts are the only maintenance output shown in NSIS.
 # Positions reserve the first 25% for extraction. Optional steps can be skipped.
 $progressPhases = @{
-    'prepare'       = @(1, 25, 25, 'Check for an existing gateway', '檢查是否已有 Gateway')
-    'gateway'       = @(2, 30, 30, 'Install or update the built-in LLM gateway', '安裝或更新內建 LLM Gateway')
-    'verify'        = @(3, 50, 63, 'Verify installation files', '核對安裝檔案')
+    'verify'        = @(1, 25, 25, 'Verify the release archive SHA-256', '核對發行壓縮檔的 SHA-256')
+    'extract'       = @(2, 30, 30, 'Extract the verified release archive', '解開已核對的發行壓縮檔')
+    'prepare'       = @(3, 50, 50, 'Check for an existing gateway', '檢查是否已有 Gateway')
+    'gateway'       = @(3, 53, 53, 'Install or update the built-in LLM gateway', '安裝或更新內建 LLM Gateway')
+    'inventory'     = @(4, 56, 63, 'Check the extracted file inventory and sizes', '核對解開的檔案清單及大小')
     'prepare-copy'  = @(4, 63, 63, 'Prepare the installation', '準備安裝')
-    'installed'     = @(4, 63, 66, 'Verify the installed version', '核對已安裝版本')
-    'repair-copy'   = @(4, 63, 66, 'Copy repair files', '複製修復檔案')
-    'repair-verify' = @(4, 66, 69, 'Verify repair files', '核對修復檔案')
-    'backup'        = @(4, 69, 69, 'Back up data', '備份資料')
+    'installed'     = @(4, 63, 66, 'Check the file inventory and sizes of the previous version', '核對前一版的檔案清單及大小')
+    'repair-check'  = @(4, 63, 67, 'Check installed files for repair', '檢查需要修復的已安裝檔案')
+    'repair-copy'   = @(4, 67, 69, 'Stage files that need repair', '暫存需要修復的檔案')
+    'backup'        = @(5, 69, 69, 'Back up data', '備份資料')
     'copy'          = @(5, 74, 84, 'Copy installation files', '複製安裝檔案')
-    'staged'        = @(5, 84, 92, 'Verify copied files', '核對已複製檔案')
-    'repair-ready'  = @(5, 74, 92, 'Recheck the repair files', '再次核對修復檔案')
+    'stage'         = @(5, 84, 84, 'Move the release into place', '移入發行檔案')
+    'staged'        = @(5, 84, 90, 'Check copied file inventory and sizes', '核對複製的檔案清單及大小')
+    'publish'       = @(5, 91, 91, 'Publish the version folder', '發布版本目錄')
+    'repair-apply'  = @(5, 91, 91, 'Replace files that need repair', '替換需要修復的檔案')
     'migrate'       = @(5, 92, 92, 'Migrate and reconcile data', '遷移並比對資料')
     'recover'       = @(5, 92, 92, 'Recover the previous version', '回復先前版本')
     'apply'         = @(6, 96, 96, 'Configure the gateway connection', '設定 Gateway 連線')
+    'restart'       = @(6, 98, 98, 'Reopen OEP', '重新開啟 OEP')
     'complete'      = @(6, 99, 99, 'Installation complete', '安裝完成')
+    'already-installed' = @(6, 100, 100, 'OEP is already installed, nothing to do.', '已安裝相同版本的 OEP，無須再安裝。')
 }
 $script:setupPosition = 0
 function Write-SetupLog([string]$Text) { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
@@ -73,7 +85,7 @@ function Write-SetupProgress([string]$Phase, [int]$Done = 0, [int]$Total = 0) {
 }
 function Quote-SetupOEP([string]$Value) { "'" + $Value.Replace("'", "''") + "'" }
 function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
-    $path = Join-Path $Source "scripts\windows\$Script"
+    $path = Join-Path $payload "scripts\windows\$Script"
     $call = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & ' + (Quote-SetupOEP $path) + ' ' +
         (($Arguments | ForEach-Object { if ($_ -like '-*') { $_ } else { Quote-SetupOEP $_ } }) -join ' ') + '; exit $LASTEXITCODE'
     $info = [Diagnostics.ProcessStartInfo]::new($Shell)
@@ -91,6 +103,8 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         while ($null -ne ($line = $process.StandardOutput.ReadLine())) {
             if ($line -cmatch '^OEP-PROGRESS ([a-z-]+) ([0-9]{1,9}) ([0-9]{1,9})$') {
                 Write-SetupProgress $Matches[1] $Matches[2] $Matches[3]
+            } elseif ($line -ceq 'OEP-RESTART') {
+                $script:restartRequested = $true
             } elseif ($line -cnotlike 'OEP-PROGRESS *') {
                 Write-SetupLog $line
             }
@@ -103,6 +117,26 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
 }
 function Read-SetupJson($Path) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
 
+function Test-SetupAlreadyInstalled {
+    if ($Repair -or !$ReleaseVersion -or !$ManifestSha256 -or ![IO.File]::Exists($pointer)) { return $false }
+    $current = Read-SetupJson $pointer
+    if ($current.version -cne $ReleaseVersion -or $current.manifestSha256 -cne $ManifestSha256) { return $false }
+    $journalPath = Join-Path $InstallRoot 'upgrade.journal.json'
+    ![IO.File]::Exists($journalPath) -or (Read-SetupJson $journalPath).state -in @('committed','rolledBack')
+}
+
+function Start-InstalledOEP {
+    $current = Read-SetupJson $pointer
+    [void](Version-OEP $current.version)
+    $target = Root-OEP (Join-Path $InstallRoot $current.version)
+    $launch = Get-OEPLaunch $target $DataRoot
+    # Explorer's desktop view runs in Explorer's process. A new app then belongs to Explorer's process tree.
+    $shell = New-Object -ComObject Shell.Application
+    $handle = 0
+    $desktop = $shell.Windows().FindWindowSW(0, 0, 8, [ref]$handle, 1)
+    $desktop.Document.Application.ShellExecute($launch.executable, $launch.arguments, $target, 'open', 1)
+}
+
 function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments, [string]$Fallback) {
     $allowed = @('detected', 'pack-absent', 'pack-invalid', 'pack-hash-mismatch', 'pack-extract-failed',
         'installer-missing', 'installer-ok', 'sign-in-pending', 'health-failed', 'copy-failed', 'port-busy',
@@ -113,7 +147,6 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         'builtin-current', 'builtin-refreshed', 'builtin-refresh-failed', 'builtin-not-ours')
     $result = $Fallback
     try {
-        . "$PSScriptRoot/OEP-Maintenance.ps1"
         $tool = Join-Path $Root 'scripts\windows\gateway-handoff.ts'
         $output = @(Invoke-NodeOEP (Join-Path $Root 'OEP.exe') (@('--disable-warning=ExperimentalWarning', $tool, $Stage) + $Arguments) $Root |
             Where-Object { $_ -is [string] -and $allowed -ccontains $_ })
@@ -160,20 +193,60 @@ function Get-GatewayLanChoice([string]$Directory) {
     } catch { return $preset }
 }
 
+$payload = $null
+$writeSummary = !$LaunchInstalled
 try {
+    . "$PSScriptRoot/OEP-Maintenance.ps1"
+    if (!$ExtractTo) {
+        $InstallRoot = Root-OEP $InstallRoot
+        $DataRoot = Root-OEP $DataRoot
+        Guard-OEP $InstallRoot
+        Guard-OEP $DataRoot
+        Separate-OEP $InstallRoot $DataRoot
+        $pointer = Join-Path $InstallRoot 'current.json'
+        if ($LaunchInstalled) { Start-InstalledOEP; exit 0 }
+        if (Test-SetupAlreadyInstalled) {
+            Write-SetupProgress 'already-installed'
+            Write-SetupLog 'exit 0'
+            exit 0
+        }
+    }
+    if ($CheckOnly) { $writeSummary = $false; exit 10 }
     Write-SetupLog "OEP desktop setup $([DateTime]::Now.ToString('s'))"
-    $manifest = Read-SetupJson (Join-Path $Source 'config\release.manifest.json')
-    if ($manifest.variant -cne 'desktop') {
+    $archive = Root-OEP $Source
+    $payload = if ($ExtractTo) { Root-OEP $ExtractTo }
+        else { Root-OEP (Join-Path ([IO.Path]::GetTempPath()) ('OEP-setup-' + [guid]::NewGuid().ToString('N'))) }
+    Guard-OEP $payload
+    Separate-OEP $archive $payload
+    if ([IO.Directory]::Exists($payload)) { Fail-OEP '解壓縮目的地已存在。' $payload }
+    $SetupProgress = !$ExtractTo
+    $MaintenanceProgressHandler = ${function:Write-SetupProgress}
+    Expand-Release $archive $payload $PackageSha256 -SetupPhase 'verify'
+    $release = Read-ReleaseManifestOEP $payload
+    $manifest = $release.manifest
+    if ($manifest.variant -cne 'desktop' -or ($ReleaseVersion -and $ReleaseVersion -cne $manifest.version) -or
+        ($ManifestSha256 -and $ManifestSha256 -cne $release.hash)) {
         Write-SetupLog '這不是 OEP 桌面版發行套件。'
         exit 2
     }
-    $common = @('-Source', $Source, '-InstallRoot', $InstallRoot, '-DataRoot', $DataRoot, '-SetupProgress')
-    $pointer = Join-Path $InstallRoot 'current.json'
+    if ($ExtractTo) { exit 0 }
+    $ReleaseVersion = $manifest.version
+    $ManifestSha256 = $release.hash
+    if (Test-SetupAlreadyInstalled) {
+        Write-SetupProgress 'already-installed'
+        Write-SetupLog 'exit 0'
+        exit 0
+    }
+    $common = @('-Source', $payload, '-InstallRoot', $InstallRoot, '-DataRoot', $DataRoot, '-SetupProgress', '-VerifiedPayload')
     if ([IO.File]::Exists($pointer)) {
         $current = Read-SetupJson $pointer
         if ([version]$current.version -gt [version]$manifest.version) {
             Write-SetupLog "已安裝較新的 OEP $($current.version)。若要回到舊版，請依同事指南執行回退。"
             exit 3
+        }
+        if (($current.version -ceq $manifest.version -and $current.manifestSha256 -cne $release.hash) -or
+            ($Repair -and $current.version -cne $manifest.version)) {
+            Fail-OEP '同版本修復須使用原版發行套件。' 'current.json'
         }
         # Upgrades back up, migrate and verify data with PowerShell 7, like a manual upgrade.
         $pwsh = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
@@ -185,10 +258,11 @@ try {
             exit 4
         }
         $arguments = $common
-        if ([version]$current.version -eq [version]$manifest.version) { $arguments += '-AllowSameVersion' }
+        if ($Repair) { $arguments += '-Repair' }
         $shell = $pwsh
         $script = 'Upgrade-OEP.ps1'
     } else {
+        if ($Repair) { Fail-OEP '找不到可修復的 OEP。' 'current.json' }
         $arguments = $common
         if ($DesktopShortcut) { $arguments += '-DesktopShortcut' }
         $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -196,23 +270,22 @@ try {
     }
     if ($SetupDirectory) {
         Write-SetupProgress 'prepare'
-        $prepared = Invoke-GatewaySetup $Source 'prepare' @($SetupDirectory) 'installer-other'
+        $prepared = Invoke-GatewaySetup $payload 'prepare' @($SetupDirectory) 'installer-other'
     }
     # No gateway and no gateway pack: install OEP's built-in gateway when this release carries it.
     $builtin = $null
     if ($SetupDirectory -and $prepared -ceq 'pack-absent' -and
-        [IO.File]::Exists((Join-Path $Source 'vendor\llm-gateway\wheels.json'))) {
+        [IO.File]::Exists((Join-Path $payload 'vendor\llm-gateway\wheels.json'))) {
         Write-SetupProgress 'gateway'
         $lan = if (Get-GatewayLanChoice $SetupDirectory) { 'yes' } else { 'no' }
-        $builtin = Invoke-GatewaySetup $Source 'install-builtin' @($Source, $SetupDirectory, $lan, [string]$manifest.version) 'builtin-failed'
+        $builtin = Invoke-GatewaySetup $payload 'install-builtin' @($payload, $SetupDirectory, $lan, [string]$manifest.version) 'builtin-failed'
         if ($builtin -cne 'builtin-unavailable' -and $builtin -cne 'builtin-failed') { $prepared = 'installer-ok' }
     } elseif ($SetupDirectory -and $prepared -ceq 'detected' -and
-        [IO.File]::Exists((Join-Path $Source 'vendor\llm-gateway\wheels.json'))) {
+        [IO.File]::Exists((Join-Path $payload 'vendor\llm-gateway\wheels.json'))) {
         # An upgrade keeps OEP's own gateway current; other gateways are left alone. Logged only.
         Write-SetupProgress 'gateway'
-        [void](Invoke-GatewaySetup $Source 'refresh-builtin' @($Source) 'builtin-refresh-failed')
+        [void](Invoke-GatewaySetup $payload 'refresh-builtin' @($payload) 'builtin-refresh-failed')
     }
-    Write-SetupProgress 'verify'
     $code = Invoke-SetupScript $shell $script $arguments
     if ($code -eq 0 -and $SetupDirectory) {
         Write-SetupProgress 'apply'
@@ -232,10 +305,32 @@ try {
             }
         } catch { Write-SetupLog 'gateway apply settings-failed' }
     }
-    if ($code -eq 0) { Write-SetupProgress 'complete' }
-    Write-SetupLog "exit $code"
+    Clear-OEPArtifact $payload -Directory
+    $payload = $null
+    if ($restartRequested) {
+        $journalPath = Join-Path $InstallRoot 'upgrade.journal.json'
+        try {
+            if (![IO.File]::Exists($journalPath) -or (Read-SetupJson $journalPath).state -in @('committed','rolledBack')) {
+                Write-SetupProgress 'restart'
+                Start-InstalledOEP
+                Write-SetupLog 'restart requested through Explorer'
+                if ($code -eq 0 -and $InstallerLanguage) { $code = 11 }
+            }
+        } catch { Write-SetupLog 'OEP could not reopen through Explorer.' }
+    }
+    if ($code -in @(0,11)) { Write-SetupProgress 'complete'; Write-SetupLog 'exit 0' }
+    else { Write-SetupLog "exit $code" }
     exit $code
 } catch {
+    if ($LaunchInstalled) { $writeSummary = $true }
+    if ($script:failure) { Write-SetupLog $script:failure }
     Write-SetupLog "安裝程式無法完成：$($_.Exception.GetType().Name)"
     exit 1
+} finally {
+    if (!$ExtractTo -and $payload) { Clear-OEPArtifact $payload -Directory }
+    if ($writeSummary) {
+        $line = if ($zh) { "安裝紀錄：$Log" } else { "Setup log: $Log" }
+        Write-SetupLog $line
+        [Console]::WriteLine($line)
+    }
 }

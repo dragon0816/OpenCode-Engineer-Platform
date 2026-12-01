@@ -988,3 +988,12 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] OpenCode unavailable notice clears once OpenCode is back. Test: e2e `opencode-recovery-browser` (in `test:e2e:browser`).
 - [ ] Live re-check on the company test PC with 1.0.25: A4 Workflow build from the .docx and .xlsx, MXO MCP add without trust or restart, a quick follow-up message, helper project turn, contact export opened in Outlook and Excel.
 - [ ] Root cause of the ~20 s `turn-pending` window was not reproduced offline; confirm on the test PC that the follow-up now waits and runs.
+
+## 2026-12-01 Windows setup integrity and cold startup
+
+- [x] Verify the published ZIP once, check extracted and copied file metadata, and promote a same-volume staging directory by rename.
+- [x] Skip a matching installation. Support explicit selective repair through setup and Windows maintenance, with journal recovery.
+- [x] Reopen OEP through Explorer when setup stopped it. Continue a progressing OpenCode startup and cancel it on an explicit stop.
+- [x] Measure before and after with a synthetic 7,955-file release. Exercise NSIS silent no-op and detached repair restart, archive corruption, selective replacement, and a slow Windows Job. [Decisions and timings](DECISIONS.md#2026-12-01-verify-windows-release-archives-once)
+- [x] Isolated verification passed lint (835 files), typecheck, the full suite (457/457), scan (1,684 files, zero hits), desktop contracts (42/42), upgrade and rollback (5/5), and backup and restore (1/1).
+- [ ] Verify the released installer and its first start on the PC that encountered the slow scan.

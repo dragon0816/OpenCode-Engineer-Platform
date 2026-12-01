@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { zipSync } from 'fflate';
 
 test('rollback only removes the verified version staged by the failed upgrade', {
   skip: process.platform !== 'win32',
@@ -26,6 +27,11 @@ test('rollback only removes the verified version staged by the failed upgrade', 
     };
     const previous = release(join(install, '0.1.0'), '0.1.0', 'original');
     const next = release(source, '0.2.0', 'new release');
+    const archive = join(root, 'source.zip');
+    const zipped = zipSync({ LICENSE: readFileSync(join(source, 'LICENSE')),
+      'config/release.manifest.json': readFileSync(join(source, 'config/release.manifest.json')) });
+    writeFileSync(archive, zipped);
+    writeFileSync(join(root, 'SHA256SUMS'), createHash('sha256').update(zipped).digest('hex') + '  source.zip\n');
     const pointer = join(install, 'current.json');
     writeFileSync(pointer, JSON.stringify(previous));
     mkdirSync(data);
@@ -42,7 +48,7 @@ test('rollback only removes the verified version staged by the failed upgrade', 
       '$id = [guid]::NewGuid().ToString("N")',
       String.raw`$lock = [Threading.Mutex]::new($true, "Local\OEP.Maintenance.Test.$id")`,
       'try {',
-      '  $release = Read-ReleaseOEP $source $null',
+      '  $release = Read-ReleaseOEP $source (Join-Path (Split-Path $source) "extracted")',
       '  if (Test-UpgradeTarget $InstallRoot $release) { throw "Version exists before staging" }',
       '  $target = Root-OEP (Join-Path $InstallRoot $release.manifest.version)',
       '  $previous = Read-OEP (Join-Path $InstallRoot "current.json")',
@@ -53,12 +59,16 @@ test('rollback only removes the verified version staged by the failed upgrade', 
       '  $journalPath = Join-Path $InstallRoot "upgrade.journal.json"',
       '  Write-OEP $journalPath $journal',
       '  Stage-ReleaseOEP $release $target (Join-Path $InstallRoot ".install-$id")',
-      '  [IO.File]::WriteAllText((Join-Path $target "LICENSE"), "stale build")',
+      '  [IO.File]::WriteAllText((Join-Path $target "LICENSE"), "stale build with different size")',
       '  try { [void](Test-UpgradeTarget $InstallRoot $release); throw "Mismatched version passed" } catch {',
       '    if ($script:failure -notmatch "非目前版本.*移出安裝根目錄") { throw }',
       '  }',
-      '  if ([IO.File]::ReadAllText((Join-Path $target "LICENSE")) -ne "stale build") { throw "Mismatched version changed" }',
-      '  [IO.File]::Copy((Join-Path $source "LICENSE"), (Join-Path $target "LICENSE"), $true)',
+      '  if ([IO.File]::ReadAllText((Join-Path $target "LICENSE")) -ne "stale build with different size") { throw "Mismatched version changed" }',
+      '  [IO.File]::WriteAllText((Join-Path $target "LICENSE"), "stale build")',
+      '  if (!(Test-UpgradeTarget $InstallRoot $release)) { throw "Expected matching inventory" }',
+      '  $release = Read-ReleaseOEP $source (Join-Path (Split-Path $source) "extracted-again")',
+      '  Stage-ReleaseOEP $release $target (Join-Path $InstallRoot ".install-$id")',
+      '  if ([IO.File]::ReadAllText((Join-Path $target "LICENSE")) -ne "new release") { throw "Inactive version was not replaced" }',
       '  try {',
       '    Remove-FailedUpgradeVersion $InstallRoot ($journal + @{} | ForEach-Object { $_.next = $previous; $_ })',
       '    throw "Protection failed"',
@@ -69,7 +79,7 @@ test('rollback only removes the verified version staged by the failed upgrade', 
       'finally { $lock.ReleaseMutex(); $lock.Dispose() }',
     ].join('\n')], { encoding: 'utf8', timeout: 30_000, env: {
       ...process.env, OEP_MAINTENANCE_TEST: '1', OEP_TEST_INSTALL: install, OEP_TEST_DATA: data,
-      OEP_TEST_RELEASE_ROOT: source,
+      OEP_TEST_RELEASE_ROOT: archive,
     } });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);

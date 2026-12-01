@@ -47,6 +47,10 @@ export class PeerOwnershipTimeout extends ProbeTransportError {
   constructor() { super('OpenCode peer ownership not verified'); }
 }
 
+export class ListenerOwnershipUnverified extends ProbeTransportError {
+  constructor() { super('OpenCode listener ownership not verified'); }
+}
+
 export function ownsLinuxPeer(pid: number, { serverPort, clientPort }: PeerTuple): boolean {
   const socket = (port: number) => `0100007F:${port.toString(16).padStart(4, '0').toUpperCase()}`;
   const owned = socketInodes(pid);
@@ -66,7 +70,7 @@ export function ownsWindowsPeer(output: string, pid: number, { serverPort, clien
 
 export function ownerCheckedFetch(origin: string, ownsListener: (signal: AbortSignal) => boolean | Promise<boolean>,
   ownsPeer: (peer: PeerTuple, signal: AbortSignal) => boolean | Promise<boolean>,
-  beforeSend?: (request: Request, body: Buffer) => void): typeof fetch {
+  beforeSend?: (request: Request, body: Buffer) => void, peerTimeoutMs = () => 750): typeof fetch {
   return async (input, options) => {
     const request = new Request(input, options);
     const signal = request.signal;
@@ -74,7 +78,7 @@ export function ownerCheckedFetch(origin: string, ownsListener: (signal: AbortSi
     const url = new URL(request.url);
     const serverPort = Number(url.port);
     if (url.origin !== origin || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !serverPort || !await ownsListener(signal)) {
-      throw new ProbeTransportError('OpenCode listener ownership not verified');
+      throw new ListenerOwnershipUnverified();
     }
     const body = Buffer.from(await request.arrayBuffer());
     signal.throwIfAborted();
@@ -106,7 +110,7 @@ export function ownerCheckedFetch(origin: string, ownsListener: (signal: AbortSi
             deadline.throwIfAborted();
             throw error;
           }
-        }, 750);
+        }, peerTimeoutMs());
       } catch (error) {
         if (error instanceof ProbeDeadlineError) {
           signal.throwIfAborted();

@@ -37,7 +37,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 .\scripts\windows\Install-OEP.ps1 -Source 'C:\下載\OEP-0.0.0-windows-x64.zip'
 ~~~
 
-程式位於 %LOCALAPPDATA%\Programs\OEP\<版本>。current.json 記錄啟用版本、安裝時間和清單雜湊。安裝紀錄放在程式目錄，讓資料目錄保有原樣。也可傳入已解壓的發行資料夾。須指定 -AllowDowngrade 才能安裝較低版本。
+程式位於 %LOCALAPPDATA%\Programs\OEP\<版本>。current.json 記錄啟用版本、安裝時間和清單雜湊。安裝紀錄放在程式目錄，讓資料目錄保有原樣。傳入已解壓的發行資料夾時，請在資料夾旁保留原 ZIP 和 SHA256SUMS。須指定 -AllowDowngrade 才能安裝較低版本。
 
 ## 配對另一個測試瀏覽器
 
@@ -82,7 +82,7 @@ pwsh -NoProfile -File .\scripts\windows\Rollback-OEP.ps1 -WhatIf
 pwsh -NoProfile -File .\scripts\windows\Rollback-OEP.ps1
 ```
 
-請依實際版本調整 ZIP 檔名。預設需提供較新的版本。若需修復同一安裝版本，使用原版套件並加上 `-AllowSameVersion`。套件的發行清單雜湊必須和目前版本相同。預演驗證輸入及顯示操作目標。升級會檢查程式路徑，要求這一套的啟動器正常停止，並保留舊版資料夾。看見「偵測到其他 OpenCode。請先停止該服務。」時，請確認該服務可以停止，再從原本的介面停止。尚未支援升級停止要求的舊版，請先在網頁停止服務。
+請依實際版本調整 ZIP 檔名，並將發行的 `SHA256SUMS` 放在同一資料夾。升級前先核對 ZIP 的 SHA-256，再解壓縮並核對檔案清單及大小。已安裝的版本和發行清單雜湊相同時，重複執行會直接完成。要修復時，使用原版 ZIP 並加上 `-Repair`（也接受舊的 `-AllowSameVersion`），僅替換缺少或內容不符的檔案。預演驗證輸入及顯示操作目標。升級會檢查程式路徑，要求這一套的啟動器正常停止，並保留舊版資料夾。看見「偵測到其他 OpenCode。請先停止該服務。」時，請確認該服務可以停止，再從原本的介面停止。尚未支援升級停止要求的舊版，請先在網頁停止服務。
 
 安裝根目錄中的 `upgrade.journal.json` 記錄前後版本、資料根目錄、`upgrade-backups` 內的備份位置與清單 SHA-256，以及已遷移資料庫的前後 `user_version` 和筆數。成功訊息為「已升級至 <版本>。資料比對通過。」。失敗訊息格式為「【相對路徑】失敗的檢查」，可在主控台、維護日誌 `maintenance.log` 及已可寫入的升級紀錄 `failures` 欄位查看。`【.】` 表示檢查整個根目錄。外部套件及備份的檔案路徑以套件或備份根目錄為基準。
 
@@ -114,8 +114,8 @@ pwsh -NoProfile -File .\scripts\windows\Rollback-OEP.ps1
 ## Desktop application (Electron)
 
 - Build with `npm run build:desktop -- <version>`. It writes:
-  - `dist/OEP-<version>-windows-x64-desktop-setup.exe`: NSIS installer, solid LZMA. It extracts the verified release tree to a temporary folder and runs `scripts/windows/Install-OEPDesktop.ps1`, which calls `Install-OEP.ps1` (no OEP installed) or `Upgrade-OEP.ps1` (OEP installed, PowerShell 7 required). The log is `%TEMP%\OEP-setup-<version>.log`.
-  - `dist/OEP-<version>-windows-x64-desktop.zip`: the same release tree. It is a portable copy (run `OEP.exe`), an `Upgrade-OEP.ps1 -Source` input and, through `Install OEP.cmd`, a fallback when the installer is blocked.
+  - `dist/OEP-<version>-windows-x64-desktop-setup.exe` verifies the embedded release ZIP against the published SHA-256 before extracting it. Setup exits early when the installed version and manifest hash match. Use `/REPAIR` for selective repair and add `/S` for silent mode. Upgrades and repairs require PowerShell 7. If setup stopped a running OEP, it reopens the app through Windows Explorer. The final log line includes the log path, `%TEMP%\OEP-setup-<version>.log`.
+  - `dist/OEP-<version>-windows-x64-desktop.zip` is the portable copy (run `OEP.exe`) and the source for `Upgrade-OEP.ps1 -Source`. To install from the extracted folder using `Install OEP.cmd`, keep the original ZIP and its `SHA256SUMS` beside the extracted folder.
   - `dist/OEP-<version>-windows-x64-desktop.build.json`: sizes, hashes and the release manifest hash. `SHA256SUMS` lists both files.
   - The build runs `setup.exe /EXTRACT=<folder>` and checks every extracted file against `config/release.manifest.json`.
 - Downloads are pinned in `config/runtime.pin.json` and cached in `dist/.cache` by SHA-256: Electron (also checked against Electron's `SHASUMS256.txt`), Python, the wheels, OpenCode and NSIS.

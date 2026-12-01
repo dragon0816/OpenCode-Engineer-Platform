@@ -1,21 +1,24 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { skillDiscovery } from '../../adapter/src/runs/capability-library.ts';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { startLoopbackMcp } from '../../adapter/src/opencode/loopback-mcp.ts';
 import { delimiter, dirname, join } from 'node:path';
-import { openCodeEndpoint } from '../../adapter/src/opencode/client.ts';
+import { openCodeEndpoint, StartupListenerTableError } from '../../adapter/src/opencode/client.ts';
 import { providerID } from '../../adapter/src/opencode/gateway.ts';
 import { atRepo, repo, sha256 } from './paths.ts';
 import { startJob } from './job-object.ts';
-import { pause, retryReadiness, until } from '../../../scripts/phase0/probe-http.ts';
+import { pause, ProbeDeadlineError, ProbeTransportError, transportCause } from '../../../scripts/phase0/probe-http.ts';
+import { ListenerOwnershipUnverified, PeerOwnershipTimeout } from '../../../scripts/phase0/probe-listeners.ts';
 import { redactFields } from '../../../scripts/phase0/probe-redaction.ts';
 import { StartupFailure, atStartupStage } from './startup-failure.ts';
 
 
 const pin = () => JSON.parse(readFileSync(atRepo('config/opencode.pin.json'), 'utf8'));
+const execVersion = promisify(execFile);
 export type Supervisor = Awaited<ReturnType<typeof supervise>>;
 
 async function freePort() {
@@ -27,6 +30,34 @@ async function freePort() {
 }
 
 type McpRegistration = { name: string; config: Awaited<ReturnType<typeof startLoopbackMcp>>['config'] };
+const retryableStartupStatuses = [408, 425, 429, 500, 502, 503, 504];
+
+class StartupHttpStatus extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super('Unexpected startup status');
+    this.status = status;
+  }
+}
+
+export function readinessIssue(error: unknown): { reason: string; retry: boolean } {
+  const cause = transportCause(error);
+  if (cause instanceof StartupListenerTableError) return { reason: cause.reason, retry: true };
+  if (cause instanceof ListenerOwnershipUnverified) return { reason: 'listener-unverified', retry: true };
+  if (cause instanceof PeerOwnershipTimeout) return { reason: 'peer-ownership-timeout', retry: true };
+  if (cause instanceof ProbeTransportError) return { reason: 'connection-unavailable', retry: true };
+  const deadline = cause instanceof Error && cause.name === 'AbortError' ? cause.cause : cause;
+  if (deadline instanceof ProbeDeadlineError || deadline instanceof DOMException && deadline.name === 'TimeoutError') {
+    return { reason: 'request-timeout', retry: true };
+  }
+  const status = error instanceof StartupHttpStatus ? error.status :
+    error instanceof Error && error.name === 'ClientError' && 'reason' in error && error.reason === 'UnexpectedStatus'
+      ? (error.cause as { status?: number } | undefined)?.status : undefined;
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599) {
+    return { reason: 'http-' + status, retry: retryableStartupStatuses.includes(status) };
+  }
+  return { reason: 'unexpected-readiness-error', retry: false };
+}
 
 function config(relay: { baseURL: string; key: string }, aliases: readonly string[], web: boolean, mcp?: McpRegistration) {
   const template = JSON.parse(readFileSync(atRepo('config/opencode.example.jsonc'), 'utf8'));
@@ -51,7 +82,7 @@ function config(relay: { baseURL: string; key: string }, aliases: readonly strin
 }
 
 export async function supervise(root: string, relay: { baseURL: string; key: string; redact?(text: string): string }, aliases: readonly string[], profile?: string,
-  isolatedJob = false, mcp?: McpRegistration) {
+  isolatedJob = false, mcp?: McpRegistration, startupSignal?: AbortSignal) {
   if (process.platform !== 'win32' || process.arch !== 'x64' || process.versions.node.split('.')[0] !== '24') {
     throw new Error('OEP runtime requires Windows x64 and Node.js 24');
   }
@@ -71,19 +102,26 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
   const system = process.env.SystemRoot!;
   const baseEnv = { SystemRoot: system, WINDIR: system, SystemDrive: process.env.SystemDrive,
     COMSPEC: join(system, 'System32', 'cmd.exe'), PATH: [dirname(process.execPath), join(system, 'System32'), system].join(delimiter) };
-  let version: string;
-  try {
-    version = execFileSync(exe, ['--version'], {
-      encoding: 'utf8', env: baseEnv, windowsHide: true, timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim().replace(/^opencode v?/, '');
-  } catch (error) {
-    throw atStartupStage(error, (error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ?
-      'opencode-version-timeout' : 'opencode-version-failed');
+  let checkedVersion: string | undefined;
+  async function checkVersion() {
+    let version: string;
+    try {
+      const { stdout } = await execVersion(exe, ['--version'], {
+        encoding: 'utf8', env: baseEnv, windowsHide: true, timeout: 120_000, maxBuffer: 64 * 1024, signal: startupSignal,
+      });
+      version = stdout.trim().replace(/^opencode v?/, '');
+    } catch (error) {
+      startupSignal?.throwIfAborted();
+      throw atStartupStage(error, (error as { killed?: boolean }).killed ? 'opencode-version-timeout' : 'opencode-version-failed');
+    }
+    if (`v${version}` !== expected.tag) throw new StartupFailure({ stage: 'opencode-version-failed' });
+    return version;
   }
-  if (`v${version}` !== expected.tag) throw new StartupFailure({ stage: 'opencode-version-failed' });
 
   const testScope = isolatedJob ? randomBytes(16).toString('hex') : undefined;
   async function launch() {
+    startupSignal?.throwIfAborted();
+    const version = checkedVersion ??= await checkVersion();
     const control = mkdtempSync(join(root, 'server-'));
     const folder = (name: string) => { const path = join(control, name); mkdirSync(path); return path; };
     const persistent = (name: string) => {
@@ -109,36 +147,67 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
       OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1',
       OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_FLAGS: '-automations',
       OEP_JOB_EXE: exe, OEP_JOB_PORT: String(port), ...(testScope && { OEP_JOB_TEST_SCOPE: testScope }),
-    }, redact);
+    }, redact, startupSignal);
+    let phase = 'job-record';
+    let lastProbe: string | undefined;
+    let reason: string | undefined;
+    let starting = true;
+    async function ready<T>(step: string, probe: (signal: AbortSignal) => Promise<T>) {
+      phase = step;
+      lastProbe = undefined;
+      return job.waitForStartup(async (signal) => {
+        try { return { value: await probe(signal) }; }
+        catch (error) {
+          const issue = readinessIssue(error);
+          lastProbe = issue.reason;
+          if (!issue.retry) throw error;
+        }
+      });
+    }
     try {
       const { pid, members } = await job.ready();
-      const endpoint = openCodeEndpoint(port, pid, password, job.alive);
-      const info = await until(async (signal) => {
-        if (!job.alive()) throw await job.startupError();
-        try {
-          const result = await endpoint.client.server.info({ signal });
-          await endpoint.client.session.active({ signal });
-          return result;
-        } catch (error) { return retryReadiness(error); }
+      const endpoint = openCodeEndpoint(port, pid, password, job.alive, () => starting);
+      const { value: info } = await ready('server-info', signal => endpoint.client.server.info({ signal }));
+      if (info.version !== version) {
+        reason = 'version-mismatch';
+        throw new Error('Authenticated readiness mismatch');
+      }
+      await ready('session-active', signal => endpoint.client.session.active({ signal }));
+      const { value: unauthorized } = await ready('unauthenticated-probe', async signal => {
+        const response = await endpoint.request('/api/info', signal, false);
+        await response.body?.cancel();
+        if (retryableStartupStatuses.includes(response.status)) throw new StartupHttpStatus(response.status);
+        return response.status;
       });
-      const unauthorized = await endpoint.request('/api/info', AbortSignal.timeout(5_000), false);
-      await unauthorized.body?.cancel();
-      if (info.version !== version || unauthorized.status !== 401) throw new Error('Authenticated readiness mismatch');
+      if (unauthorized !== 401) {
+        reason = 'unexpected-unauthenticated-status-' + unauthorized;
+        throw new Error('Authenticated readiness mismatch');
+      }
       if (!job.alive()) throw await job.startupError();
+      starting = false;
       job.finishStartup();
-      return { endpoint, control, version, pid, members, unauthorized: unauthorized.status, stop: job.stop, finished: job.finished };
+      return { endpoint, control, version, pid, members, unauthorized, stop: job.stop, finished: job.finished };
     } catch (error) {
       const failure = error instanceof StartupFailure ? error : await job.startupError(error);
+      const report = failure instanceof StartupFailure ? failure.report : undefined;
+      const stopReason = startupSignal?.aborted ? 'stop-requested' : !job.alive() ? 'supervisor-exited' :
+        error instanceof ProbeDeadlineError ? 'startup-idle-timeout' : reason ?? lastProbe ?? 'job-start-failed';
+      try {
+        appendFileSync(join(control, 'startup.jsonl'), JSON.stringify({ event: 'startup-stop', phase, reason: stopReason,
+          ...(lastProbe && { lastProbe }), ...(report?.exitCode !== undefined && { exitCode: report.exitCode }) }) + '\n');
+      } catch { /* Diagnostics do not prevent Job cleanup. */ }
       const stopped = await job.stop().catch(cleanup => {
         throw new AggregateError([failure, cleanup], 'Job startup and cleanup failed', { cause: failure });
       });
       if (stopped.supervisorExit === 23) throw new Error('Existing OEP launcher');
+      startupSignal?.throwIfAborted();
       throw failure;
     }
   }
 
   try { return await launch(); }
   catch (error) {
+    startupSignal?.throwIfAborted();
     if (error instanceof Error && error.message === 'Existing OEP launcher') throw error;
     await pause(500);
     return launch();

@@ -217,7 +217,10 @@ function Test-PythonCacheFileOEP($Root, $File) {
         (Within-OEP $File.FullName (Join-Path $Root 'vendor\python'))
 }
 function Write-MaintenanceProgress($Phase, [int]$Done = 0, [int]$Total = 0) {
-    if ($SetupProgress) { [Console]::WriteLine("OEP-PROGRESS $Phase $Done $Total") }
+    if ($SetupProgress) {
+        if ($MaintenanceProgressHandler) { & $MaintenanceProgressHandler $Phase $Done $Total }
+        else { [Console]::WriteLine("OEP-PROGRESS $Phase $Done $Total") }
+    }
 }
 function Start-MaintenanceProgress($Phase, [int]$Total) {
     if (!$SetupProgress -or !$Phase) { return }
@@ -235,37 +238,43 @@ function Update-MaintenanceProgress($State, $Phase, [int]$Done, [int]$Total) {
         $State.clock.Restart()
     }
 }
-function Verify-OEP($Root, $Files, $Manifest, [switch]$PreviewPythonCache, [string]$SetupPhase) {
+function Verify-OEP($Root, $Files, $Manifest, [switch]$PreviewPythonCache, [string]$SetupPhase,
+    [switch]$MetadataOnly, [switch]$Repair) {
     $total = $Files.Count
     $done = 0
     $progress = Start-MaintenanceProgress $SetupPhase $total
-    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $paths = [Collections.Generic.List[string]]::new($total)
-    $manifestPath = Join-Path $Root $Manifest
+    $expected = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+    $manifestPath = Entry-OEP $Root $Manifest
     foreach ($entry in $Files) {
         $path = Entry-OEP $Root $entry.path
-        if ($path -eq $manifestPath -or !$expected.Add($path) -or $entry.sha256 -cnotmatch '^[a-f0-9]{64}$') {
+        if ($path -eq $manifestPath -or $expected.ContainsKey($path) -or
+            $entry.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $entry.size -notmatch '^\d+$') {
             Fail-OEP '檔案清單格式錯誤或含有重複項目。' $path $Root
         }
-        $paths.Add($path)
+        $expected.Add($path, $entry)
     }
-    foreach ($file in Tree-OEP $Root) {
+    $present = if ([IO.Directory]::Exists($Root)) { @(Tree-OEP $Root) }
+    foreach ($file in $present) {
         if ($file.FullName -eq $manifestPath) { continue }
-        if ($expected.Remove($file.FullName)) { continue }
-        if ($PreviewPythonCache -and (Test-PythonCacheFileOEP $Root $file)) { continue }
-        Fail-OEP '發現清單以外的檔案。' $file.FullName $Root
-    }
-    if ($expected.Count) { Fail-OEP '缺少清單列出的檔案。' ($expected | Sort-Object | Select-Object -First 1) $Root }
-    for ($index = 0; $index -lt $total; $index++) {
-        $entry = $Files[$index]
-        $path = $paths[$index]
-        Check-OEP '讀取檔案大小失敗。' $path $Root
-        if ([IO.FileInfo]::new($path).Length -ne $entry.size -or (Hash-OEP $path $Root) -cne $entry.sha256) {
-            Fail-OEP '檔案大小或 SHA-256 不符。' $path $Root
+        $entry = $null
+        if (!$expected.TryGetValue($file.FullName, [ref]$entry)) {
+            if ($PreviewPythonCache -and (Test-PythonCacheFileOEP $Root $file)) { continue }
+            Fail-OEP '發現清單以外的檔案。' $file.FullName $Root
+        }
+        [void]$expected.Remove($file.FullName)
+        if ($file.Length -ne $entry.size -or (!$MetadataOnly -and (Hash-OEP $file.FullName $Root) -cne $entry.sha256)) {
+            if (!$Repair) { Fail-OEP '檔案大小或 SHA-256 不符。' $file.FullName $Root }
+            $entry
         }
         if ($progress -and (((++$done) -band 15) -eq 0 -or $done -eq $total)) {
             Update-MaintenanceProgress $progress $SetupPhase $done $total
         }
+    }
+    if ($Repair) {
+        $expected.Values
+        if ($progress -and $expected.Count) { Update-MaintenanceProgress $progress $SetupPhase $total $total }
+    } elseif ($expected.Count) {
+        Fail-OEP '缺少清單列出的檔案。' ($expected.Keys | Sort-Object | Select-Object -First 1) $Root
     }
 }
 function Version-OEP($Value, $Path = 'current.json') {
@@ -342,9 +351,7 @@ function Publish-OEPUninstallEntry($Target, $InstallRoot, $DataRoot) {
     foreach ($name in @('NoModify', 'NoRepair')) { Set-ItemProperty -LiteralPath $key -Name $name -Value 1 -Type DWord }
     Set-ItemProperty -LiteralPath $key -Name 'EstimatedSize' -Value $size -Type DWord
 }
-function Publish-OEPShortcuts($Target, $DataRoot) {
-    $links = @(Links-OEP)
-    if (!$links.Count) { return }
+function Get-OEPLaunch($Target, $DataRoot) {
     $start = Join-Path $Target 'scripts/windows/Start-OEP.ps1'
     $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$start"" -DataRoot ""$DataRoot"""
     $launcher = WindowsPowerShell-OEP
@@ -361,6 +368,12 @@ function Publish-OEPShortcuts($Target, $DataRoot) {
         $arguments = """$start"" ""$DataRoot"""
     }
     if (!$taskArguments) { $taskArguments = $arguments }
+    @{ executable = $launcher; arguments = $arguments; taskArguments = $taskArguments }
+}
+function Publish-OEPShortcuts($Target, $DataRoot) {
+    $links = @(Links-OEP)
+    if (!$links.Count) { return }
+    $launch = Get-OEPLaunch $Target $DataRoot
     Check-OEP '建立捷徑管理物件失敗。' 'OEP.lnk'
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in $links) {
@@ -368,8 +381,8 @@ function Publish-OEPShortcuts($Target, $DataRoot) {
         Check-OEP '更新 OEP 捷徑失敗。' 'OEP.lnk'
         if ($link -eq $links[1] -and !$DesktopShortcut) { [IO.File]::Delete($link); continue }
         $shortcut = $shell.CreateShortcut($link)
-        $shortcut.TargetPath = $launcher
-        $shortcut.Arguments = $arguments
+        $shortcut.TargetPath = $launch.executable
+        $shortcut.Arguments = $launch.arguments
         $shortcut.WorkingDirectory = $Target
         $shortcut.Save()
     }
@@ -380,7 +393,7 @@ function Publish-OEPShortcuts($Target, $DataRoot) {
     $name = "OEP-Logon-$sid"
     Check-OEP '更新 OEP 登入排程失敗。' 'current.json'
     if ($AutoStart) {
-        $action = New-ScheduledTaskAction -Execute $launcher -Argument $taskArguments
+        $action = New-ScheduledTaskAction -Execute $launch.executable -Argument $launch.taskArguments
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $sid
         $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -434,8 +447,12 @@ function Invoke-NodeOEP($Node, [string[]]$Arguments, [string]$WorkingDirectory) 
         }
     } finally { $process.Dispose() }
 }
+function Maintenance-Root {
+    if ($script:maintenanceRoot) { $script:maintenanceRoot }
+    else { Split-Path (Split-Path $PSScriptRoot) }
+}
 function Maintenance-Node {
-    $root = Split-Path (Split-Path $PSScriptRoot)
+    $root = Maintenance-Root
     $node = Node-OEP $root
     if ($node -and (Within-OEP $node $root)) { return $node }
     if ($InstallRoot) {
@@ -478,16 +495,27 @@ function Check-Prerequisites($Release) {
     & $python -I -B -c "${imports}import sys,openpyxl,defusedxml; sys.exit(sys.version_info[:2] != (3,12))" 2>$null
     if ($LASTEXITCODE) { throw 'Maintenance failed' }
 }
-function Expand-Release($Archive, $Destination) {
-    $sums = Root-OEP (Join-Path (Split-Path $Archive) 'SHA256SUMS')
-    if (Test-Path -LiteralPath $sums) {
+function Expand-Release($Archive, $Destination, [string]$PackageSha256, [string]$SetupPhase) {
+    if (!$PackageSha256) {
+        $sums = Root-OEP (Join-Path (Split-Path $Archive) 'SHA256SUMS')
+        if (![IO.File]::Exists($sums)) { Fail-OEP 'ZIP 旁缺少 SHA256SUMS。' 'SHA256SUMS' }
         Check-OEP '讀取 ZIP 雜湊清單失敗。' $sums
         $pattern = '^([a-fA-F0-9]{64})  ' + [regex]::Escape([IO.Path]::GetFileName($Archive)) + '$'
         $matchesForZip = @(Get-Content -LiteralPath $sums | Where-Object { $_ -cmatch $pattern })
-        if ($matchesForZip.Count -ne 1 -or $matchesForZip[0].Substring(0,64) -ne (Hash-OEP $Archive)) {
-            Fail-OEP 'ZIP 的 SHA-256 與 SHA256SUMS 不符。' $Archive
-        }
+        if ($matchesForZip.Count -ne 1) { Fail-OEP 'ZIP 的 SHA-256 與 SHA256SUMS 不符。' $Archive }
+        $PackageSha256 = $matchesForZip[0].Substring(0,64)
     }
+    # Hold the file open with read sharing from verification until the extractor finishes.
+    Check-OEP '開啟 ZIP 失敗。' $Archive
+    $locked = [IO.File]::OpenRead($Archive)
+    try {
+        Write-MaintenanceProgress $SetupPhase
+        if ($PackageSha256 -ne (Hash-OEP $Archive)) { Fail-OEP 'ZIP 的 SHA-256 與 SHA256SUMS 不符。' $Archive }
+        Write-MaintenanceProgress 'extract'
+        Expand-VerifiedRelease $Archive $Destination
+    } finally { $locked.Dispose() }
+}
+function Expand-VerifiedRelease($Archive, $Destination) {
     Check-OEP '開啟 ZIP 失敗。' $Archive
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -502,49 +530,67 @@ function Expand-Release($Archive, $Destination) {
             if (!$entries.Add($path) -or ($mode -ne 0 -and $mode -ne 0x8000) -or ($entry.ExternalAttributes -band 0x450)) {
                 Fail-OEP '壓縮檔含有連結、目錄或重複項目。' $entry.FullName
             }
-            Check-OEP '解壓縮 ZIP 項目失敗。' $entry.FullName
-            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path)
         }
     } finally { $zip.Dispose() }
+    # The Windows inbox tar (libarchive) checks ZIP entry CRCs while writing files.
+    Check-OEP '解壓縮 ZIP 或核對 CRC 失敗。' $Archive
+    [void][IO.Directory]::CreateDirectory($Destination)
+    $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
+    & $tar -xf $Archive -C $Destination 2>$null
+    if ($LASTEXITCODE) { throw 'Maintenance failed' }
 }
-function Read-ReleaseOEP($sourcePath, $scratch, [string]$SetupPhase) {
-    if ([IO.File]::Exists($sourcePath)) {
-        Expand-Release $sourcePath $scratch
+function Read-ReleaseOEP($sourcePath, $scratch, [string]$SetupPhase, [switch]$VerifiedPayload) {
+    if ($VerifiedPayload) {
+        if (!(Within-OEP $PSScriptRoot $sourcePath)) { Fail-OEP '安裝程式的來源目錄不符。' $sourcePath }
+        $script:maintenanceRoot = $sourcePath
+    } else {
+        if (![IO.File]::Exists($sourcePath)) { Fail-OEP '請指定 ZIP 檔及同一目錄下的 SHA256SUMS。' $sourcePath }
+        Expand-Release $sourcePath $scratch -SetupPhase $SetupPhase
         $sourcePath = $scratch
     }
     $release = Read-ReleaseManifestOEP $sourcePath
-    Verify-OEP $sourcePath $release.manifest.files 'config/release.manifest.json' -SetupPhase $SetupPhase
+    Verify-OEP $sourcePath $release.manifest.files 'config/release.manifest.json' -MetadataOnly -SetupPhase 'inventory'
     $release
 }
 function Read-ReleaseManifestOEP($sourcePath) {
     $manifestName = 'config/release.manifest.json'
-    $manifestPath = Join-Path $sourcePath $manifestName
-    [void]@(Tree-OEP $sourcePath)
+    $manifestPath = Root-OEP (Join-Path $sourcePath $manifestName)
+    if ((Get-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue).LinkType -eq 'HardLink') {
+        Fail-OEP '發現檔案或目錄連結。' $manifestPath $sourcePath
+    }
     $manifest = Read-OEP $manifestPath $sourcePath
     if ($manifest.format -ne 1 -or $manifest.platform -cne 'windows-x64' -or !$manifest.files) {
         Fail-OEP '發行清單格式不符。' $manifestPath $sourcePath
     }
     $version = Version-OEP $manifest.version (Relative-OEP $manifestPath $sourcePath)
     $manifestHash = Hash-OEP $manifestPath $sourcePath
-    @{ root = $sourcePath; manifest = $manifest; version = $version; hash = $manifestHash }
+    @{ root = $sourcePath; manifest = $manifest; version = $version; hash = $manifestHash
+        manifestSize = [IO.FileInfo]::new($manifestPath).Length }
 }
-function Stage-ReleaseOEP($Release, $target, $stage, [switch]$RepairProgress) {
+function Stage-ReleaseOEP($Release, $target, $stage) {
     $manifestName = 'config/release.manifest.json'
     $manifest = $Release.manifest
-    $manifestHash = $Release.hash
     $sourcePath = $Release.root
-    $copyPhase = if ($RepairProgress) { 'repair-copy' } else { 'copy' }
-    $verifyPhase = if ($RepairProgress) { 'repair-verify' } else { 'staged' }
-    if (Test-Path -LiteralPath $target) {
-        Verify-StagedRelease $Release $target -SetupPhase $verifyPhase
-    } else {
-        Check-OEP '建立發行版本的安裝目錄失敗。' $target
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+    Check-OEP '建立發行版本的安裝目錄失敗。' $target
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+    $moved = $false
+    if ([IO.Path]::GetPathRoot($sourcePath) -eq [IO.Path]::GetPathRoot($stage)) {
+        Write-MaintenanceProgress 'stage'
+        Check-OEP '將已驗證的檔案移入暫存目錄失敗。' $stage
+        try {
+            [IO.Directory]::Move($sourcePath, $stage)
+            $moved = $true
+            if ($script:maintenanceRoot -eq $sourcePath) { $script:maintenanceRoot = $stage }
+        } catch [IO.IOException] {
+            # A scanner can temporarily hold the extracted directory open. Copy into an empty stage instead.
+            if (![IO.Directory]::Exists($sourcePath) -or [IO.Directory]::Exists($stage)) { throw }
+        }
+    }
+    if (!$moved) {
         $paths = @($manifest.files.path) + $manifestName
         $total = $paths.Count
         $done = 0
-        $progress = Start-MaintenanceProgress $copyPhase $total
+        $progress = Start-MaintenanceProgress 'copy' $total
         foreach ($relative in $paths) {
             $destination = Entry-OEP $stage $relative
             Check-OEP '複製或解除封鎖發行檔案失敗。' (Join-Path $target $relative)
@@ -554,17 +600,29 @@ function Stage-ReleaseOEP($Release, $target, $stage, [switch]$RepairProgress) {
             # desktop executable starts from its shortcut without a security prompt.
             if ($relative -match '\.(?:ps1|vbs|exe|dll)$') { Unblock-File -LiteralPath $destination }
             if ($progress -and (((++$done) -band 15) -eq 0 -or $done -eq $total)) {
-                Update-MaintenanceProgress $progress $copyPhase $done $total
+                Update-MaintenanceProgress $progress 'copy' $done $total
             }
         }
-        Verify-StagedRelease $Release $stage -SetupPhase $verifyPhase
-        Check-OEP '將暫存目錄移入發行版本目錄失敗。' $target
-        [IO.Directory]::Move($stage, $target)
+        Verify-OEP $stage $manifest.files $manifestName -MetadataOnly -SetupPhase 'staged'
+        if ([IO.FileInfo]::new((Entry-OEP $stage $manifestName)).Length -ne $Release.manifestSize) {
+            Fail-OEP '已複製的發行清單大小不符。' $manifestName
+        }
     }
+    Write-MaintenanceProgress 'publish'
+    $original = Root-OEP ($stage + '-original')
+    Check-OEP '將暫存目錄移入發行版本目錄失敗。' $target
+    if ([IO.Directory]::Exists($target)) { [IO.Directory]::Move($target, $original) }
+    try { [IO.Directory]::Move($stage, $target) }
+    catch {
+        if ([IO.Directory]::Exists($original)) { [IO.Directory]::Move($original, $target) }
+        throw
+    }
+    if ($script:maintenanceRoot -eq $stage) { $script:maintenanceRoot = $target }
+    Clear-OEPArtifact $original -Directory
 }
-function Verify-StagedRelease($Release, $Target, [string]$SetupPhase) {
+function Verify-StagedRelease($Release, $Target) {
     $manifestName = 'config/release.manifest.json'
-    Verify-OEP $Target $Release.manifest.files $manifestName -SetupPhase $SetupPhase
+    Verify-OEP $Target $Release.manifest.files $manifestName -MetadataOnly
     $path = Join-Path $Target $manifestName
     if ((Hash-OEP $path $Target) -cne $Release.hash) { Fail-OEP '相同版本的發行清單不同。' $path $Target }
 }

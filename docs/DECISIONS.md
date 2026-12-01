@@ -2349,3 +2349,46 @@ Branch `t3/fix-acceptance-workflow-mcp`. Findings from the live acceptance run o
 - **Business card export.** Approved contacts (every stored person; pending proposals are not stored) download as vCard 3.0 (RFC 2426 escaping and 75-octet folding) or UTF-8 CSV with a byte order mark. CSV cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading apostrophe (OWASP CSV injection guidance), so phone numbers starting with `+` show an apostrophe in Excel.
 - **Stale OpenCode notice after restart.** While a conversation reports OpenCode unavailable, or its state cannot be read, the page checks again after 2, 4 and 8 s, then every 15 s, and clears the notice on the first good answer.
 - Not changed, for the owner: the paused state of a local MCP server whose executable changed after it was trusted still needs 「重新信任此版本」.
+
+## 2026-12-01 Verify Windows release archives once
+
+- Desktop setup embeds the published ZIP and its SHA-256. A matching installed version and manifest hash ends setup before ZIP extraction, Gateway setup, stopping OEP, or writing a backup. A pending upgrade journal still enters recovery. Manual maintenance reads the checksum from the published `SHA256SUMS` beside the ZIP.
+- Windows tar checks ZIP entry CRCs during extraction. Installation checks the extracted inventory and sizes, then promotes a same-volume directory by rename. When it copies across volumes or a file scanner prevents a rename, setup checks the copied inventory and sizes before publishing. An existing inactive version with matching metadata is refreshed from the verified payload before activation. Backup and rollback retain their integrity checks.
+- `/REPAIR` and `-Repair` compare installed files to the original manifest once and stage only missing or mismatched files. The existing `-AllowSameVersion` spelling remains an alias. The repair journal records the replacements and saves the damaged files it replaces, so recovery can complete a partial repair.
+- When setup stopped a running OEP, Windows Explorer reopens the version selected by the final installation pointer with the same arguments as the shortcut. Explorer owns the reopened process. The setup log ends with its own path.
+
+A Windows benchmark used a synthetic 7,955-file release, one damaged file for repair, an empty data root, and separate temporary installation roots. Times are seconds. Extraction in the earlier implementation includes archive verification and initial inventory work before the first file progress event.
+
+| Operation and phase | Before | After |
+| --- | ---: | ---: |
+| Fresh install, archive preparation and extraction | 8.0 | 3.3 |
+| Fresh install, source file check | 3.7 | 1.4 |
+| Fresh install, copy or rename | 5.4 | 0.03 |
+| Fresh install, staged file rehash | 50.2 | Removed |
+| **Fresh install, end to end** | **68.4** | **7.6** |
+| Upgrade, archive preparation and extraction | 7.6 | 3.5 |
+| Upgrade, source file check | 4.2 | 1.7 |
+| Upgrade, previous version check | 3.4 | 1.6 |
+| Upgrade, backup | 1.4 | 1.5 |
+| Upgrade, copy or rename | 5.8 | 0.03 |
+| Upgrade, staged file rehash | 58.3 | Removed |
+| Upgrade, migration and reconciliation | 1.8 | 0.7 |
+| **Upgrade, end to end** | **84.7** | **11.5** |
+| Repair, archive preparation and extraction | 7.4 | 2.7 |
+| Repair, source file check | 4.5 | 1.5 |
+| Repair, installed file comparison | — | 56.9 |
+| Repair, copy replacements | 10.2 | <0.01 |
+| Repair, staged file rehash | 69.6 | Removed |
+| Repair, backup | 1.8 | 2.0 |
+| Repair, final rehash or apply | 3.9 | 0.14 |
+| Repair, migration and reconciliation | 2.1 | 2.1 |
+| **Explicit repair, end to end** | **102.3** | **68.1** |
+
+The 362.8 MiB desktop setup returned in 2.34 seconds with `/S` and a matching pointer in an isolated installation directory. A synthetic NSIS repair smoke test confirmed PowerShell `Start-Process -Wait` returned while the reopened shortcut command remained alive.
+
+## 2026-12-01 Keep progressing OpenCode startup attempts alive
+
+- The PowerShell Job supervisor previously waited 12 seconds for its child record, and the launcher allowed 15 seconds each for the Job record and authenticated HTTP readiness. A cold disk scan could make those timers write a stop request before OpenCode finished starting.
+- OpenCode Job startup and authenticated readiness now each allow up to 120 seconds without new progress. Supervisor, worker, child and Job records and new process output renew the wait. The worker writes an empty activity marker and discards the output bytes. MCP probe limits stay in their original path.
+- The version probe allows 120 seconds and participates in the existing single retry. Readiness still verifies Windows Job membership, the pinned version, authenticated access, and the unauthenticated 401. An explicit stop cancels readiness and closes the Job before returning.
+- Listener ownership, peer ownership and transient HTTP startup responses retry within the inactivity window. Startup allows up to five seconds to observe the connected peer. The regular runtime keeps its shorter peer check. Each stopped attempt writes a fixed reason and its last probe code to `web/launch-*/server-*/startup.jsonl`. Request data, credentials and raw exceptions stay out of that record.

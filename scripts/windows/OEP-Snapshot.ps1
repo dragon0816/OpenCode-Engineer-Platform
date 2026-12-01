@@ -10,8 +10,9 @@ function CredentialNames-OEP($Path) {
         Read-OEP $report
     } finally { Clear-OEPArtifact $report }
 }
+function Snapshot-ToolOEP { Join-Path (Maintenance-Root) 'scripts/windows/data-snapshot.mjs' }
 function CredentialStatus-OEP($Names) {
-    $gateway = Invoke-OEPDataTool (Maintenance-Node) "$PSScriptRoot/data-snapshot.mjs" @('gateway-credential-status') '讀取 Gateway 認證狀態失敗。' 'web/web.sqlite'
+    $gateway = Invoke-OEPDataTool (Maintenance-Node) (Snapshot-ToolOEP) @('gateway-credential-status') '讀取 Gateway 認證狀態失敗。' 'web/web.sqlite'
     $gateway = $gateway | ConvertFrom-Json
     Check-OEP '讀取使用者認證狀態失敗。' 'web/web.sqlite'
     foreach ($name in $Names) {
@@ -22,7 +23,7 @@ function CredentialStatus-OEP($Names) {
     }
 }
 function Invoke-Snapshot($Mode, $Source, $Destination) {
-    [void](Invoke-OEPDataTool (Maintenance-Node) "$PSScriptRoot/data-snapshot.mjs" @($Mode, $Source, $Destination) 'SQLite 快照或資料比對失敗。' 'scripts/windows/data-snapshot.mjs')
+    [void](Invoke-OEPDataTool (Maintenance-Node) (Snapshot-ToolOEP) @($Mode, $Source, $Destination) 'SQLite 快照或資料比對失敗。' 'scripts/windows/data-snapshot.mjs')
 }
 function Invoke-OEPDataTool($Node, $Program, $Arguments, $Fallback, $Path) {
     Check-OEP $Fallback $Path

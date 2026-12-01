@@ -21,6 +21,7 @@ import { litellmConfigPath, litellmPort, taskScriptFolders, writeDetectedHandoff
 import type { LocalGatewaySignals } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { webAPI } from '../e2e/web-api.ts';
+import { desktopSetupArchive } from '../fixtures/desktop-setup-archive.ts';
 
 const exec = promisify(execFile);
 const setup = resolve('scripts/windows/Install-OEPDesktop.ps1');
@@ -140,12 +141,10 @@ test('desktop setup installs OEP after each synthetic gateway pack outcome', { s
   const source = join(root, 'src');
   const windows = join(source, 'scripts', 'windows');
   mkdirSync(windows, { recursive: true });
-  mkdirSync(join(source, 'config'));
-  writeFileSync(join(source, 'config', 'release.manifest.json'), JSON.stringify({ variant: 'desktop', version: '1.0.0' }));
   copyFileSync(process.execPath, join(source, 'OEP.exe'));
   writeFileSync(join(source, 'package.json'), '{"type":"module"}');
   writeFileSync(join(windows, 'Install-OEP.ps1'), String.raw`
-param($Source, $InstallRoot, $DataRoot, [switch]$SetupProgress)
+param($Source, $InstallRoot, $DataRoot, [switch]$SetupProgress, [switch]$VerifiedPayload)
 $ErrorActionPreference = 'Stop'
 if (!$SetupProgress) { exit 78 }
 $target = Join-Path $InstallRoot '1.0.0'
@@ -155,7 +154,7 @@ New-Item -ItemType HardLink -Path "$target\OEP.exe" -Target "$Source\OEP.exe" | 
 Copy-Item -LiteralPath "$Source\package.json" -Destination $target
 Copy-Item -LiteralPath "$Source\scripts\windows\gateway-handoff.ts" -Destination "$target\scripts\windows"
 [IO.File]::WriteAllText("$InstallRoot\current.json", '{"version":"1.0.0"}')
-[Console]::WriteLine('OEP-PROGRESS verify 4200 13600')
+[Console]::WriteLine('OEP-PROGRESS inventory 4200 13600')
 [Console]::WriteLine('OEP-PROGRESS ' + $env:FIXTURE_SECRET + ' 1 2')
 Write-Output 'OEP fixture installed'
 `);
@@ -186,6 +185,7 @@ else {
   console.log(stage);
 }
 `);
+  const archiveArgs = desktopSetupArchive(root, source, '1.0.0');
   const marker = randomUUID();
   const calls: string[] = [];
   let modelListed = true;
@@ -254,7 +254,7 @@ exit ${scenario === 'sign-in' ? 10 : 0}
       }
       const zh = scenario === 'existing' || scenario === 'absent';
       const { stdout, stderr } = await exec(powerShell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-        '-File', setup, '-Source', source, '-SetupDirectory', folder, '-Log', log, '-InstallRoot', install, '-DataRoot', data,
+        '-File', setup, ...archiveArgs, '-SetupDirectory', folder, '-Log', log, '-InstallRoot', install, '-DataRoot', data,
         '-InstallerLanguage', zh ? '1028' : '1033', '-Silent'], {
         env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: local, OEP_DATA_DIR: data, OEP_REPO_ROOT: resolve('.'),
           FIXTURE_GATEWAY: origin, FIXTURE_SECRET: marker },
@@ -267,8 +267,8 @@ exit ${scenario === 'sign-in' ? 10 : 0}
       const expected = scenario === 'ok' || scenario === 'existing' ? 'configured' : scenario === 'missing-default' ? 'select-model' :
         scenario === 'already-attempted' ? 'already-attempted' : prepared;
       const lines = zh
-        ? ['步驟 1/6：檢查是否已有 Gateway', '步驟 3/6：核對安裝檔案 4,200 / 13,600（31%）', '步驟 6/6：設定 Gateway 連線']
-        : ['Step 1/6: Check for an existing gateway', 'Step 3/6: Verify installation files 4,200 / 13,600 (31%)',
+        ? ['步驟 3/6：檢查是否已有 Gateway', '步驟 4/6：核對解開的檔案清單及大小 4,200 / 13,600（31%）', '步驟 6/6：設定 Gateway 連線']
+        : ['Step 3/6: Check for an existing gateway', 'Step 4/6: Check the extracted file inventory and sizes 4,200 / 13,600 (31%)',
           'Step 6/6: Configure the gateway connection'];
       for (const line of lines) {
         assert.ok(stdout.includes(line), line);

@@ -68,7 +68,7 @@
     "test:release:determinism": "node --import ./tests/require-test-data.mjs --test scripts/release/determinism.test.mjs",
     "test:compliance": "node --import ./tests/require-test-data.mjs --test scripts/release/compliance.test.mjs",
     "test:release:bundled": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/bundled-release.test.ts",
-    "test:desktop": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/contract/desktop-service.test.ts tests/contract/desktop-shell.test.ts scripts/release/desktop.test.mjs",
+    "test:desktop": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/contract/desktop-service.test.ts tests/contract/desktop-shell.test.ts tests/contract/desktop-installer.test.ts scripts/release/desktop.test.mjs",
     "test:e2e:desktop": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/desktop-app.test.ts",
     "test:upgrade": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/upgrade-rollback.test.ts"
   },

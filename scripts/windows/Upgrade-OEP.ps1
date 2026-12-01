@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Source,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
     [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" }),
-    [switch]$AllowSameVersion,
+    [Alias('AllowSameVersion')][switch]$Repair,
+    [switch]$VerifiedPayload,
     [switch]$SetupProgress
 )
 . "$PSScriptRoot/OEP-Maintenance.ps1"
@@ -46,20 +47,25 @@ try {
         Fail-OEP '升級 ZIP 旁缺少 SHA256SUMS。' 'SHA256SUMS'
     }
     $scratch = Join-Path ([IO.Path]::GetTempPath()) ('OEP-release-' + [guid]::NewGuid())
-    $release = Read-ReleaseOEP $sourcePath $scratch -SetupPhase 'verify'
-    Check-Prerequisites $release
+    $release = Read-ReleaseOEP $sourcePath $scratch -SetupPhase 'verify' -VerifiedPayload:$VerifiedPayload
     $currentPath = Root-OEP (Join-Path $InstallRoot 'current.json')
     if (![IO.File]::Exists($currentPath)) { Fail-OEP '找不到已安裝的 OEP 版本。' $currentPath }
     $current = Read-OEP $currentPath
     $version = Version-OEP $current.version
-    if ($release.version -lt $version -or ($release.version -eq $version -and
-        (!$AllowSameVersion -or $release.hash -cne $current.manifestSha256))) {
-        Fail-OEP '升級需要較新版本。同版本修復須指定 -AllowSameVersion 且發行清單相同。' $currentPath
+    $sameVersion = $release.version -eq $version
+    if ($release.version -lt $version -or ($sameVersion -and $release.hash -cne $current.manifestSha256) -or
+        ($Repair -and !$sameVersion)) {
+        Fail-OEP '升級需要較新版本。同版本修復須指定 -Repair 且發行清單相同。' $currentPath
     }
-    $repair = $release.version -eq $version
+    if ($sameVersion -and !$Repair) {
+        Write-MaintenanceProgress 'already-installed'
+        Write-Output 'OEP is already installed, nothing to do.'
+        return
+    }
+    Check-Prerequisites $release
     $targetExists = $true
-    if (!$repair) {
-        if ($WhatIfPreference) { [void](Read-InstalledRelease $InstallRoot $current -PreviewPythonCache) }
+    if (!$Repair) {
+        if ($WhatIfPreference) { [void](Read-InstalledRelease $InstallRoot $current -PreviewPythonCache -MetadataOnly) }
         $targetExists = Test-UpgradeTarget $InstallRoot $release
     }
     $target = Root-OEP (Join-Path $InstallRoot $release.manifest.version)
@@ -70,32 +76,30 @@ try {
     Check-OEP '寫入升級執行標記失敗。' $marker
     [IO.File]::WriteAllText($marker, '')
     Stop-UpgradeLauncher $InstallRoot $current
-    if (!$repair) {
+    if (!$Repair) {
         Write-MaintenanceProgress 'installed'
-        [void](Read-InstalledRelease $InstallRoot $current -CleanPythonCache -SetupPhase 'installed')
+        [void](Read-InstalledRelease $InstallRoot $current -CleanPythonCache -MetadataOnly -SetupPhase 'installed')
     }
     $backupRoot = Root-OEP (Join-Path $InstallRoot 'upgrade-backups')
     $id = [guid]::NewGuid().ToString('N')
     $stage = Root-OEP (Join-Path $InstallRoot ".install-$id")
-    if ($repair) {
+    if ($Repair) {
         $repairReady = Root-OEP (Join-Path $InstallRoot ".repair-ready-$id")
-        Stage-ReleaseOEP $release $repairReady $stage -RepairProgress
+        $repairFiles = @(Stage-RepairOEP $release $target $repairReady)
     }
     Write-MaintenanceProgress 'backup'
     $backup = New-Backup $DataRoot $backupRoot $current.version
     $journal = @{
-        format = 1; id = $id; state = 'prepared'; repair = $repair; createdVersion = !$targetExists
+        format = 1; id = $id; state = 'prepared'; repair = [bool]$Repair; createdVersion = !$targetExists
         previous = $current; dataRoot = $DataRoot
         backup = $backup; backupHash = Hash-OEP (Join-Path $backup 'backup.manifest.json')
         next = @{ version = $release.manifest.version; manifestSha256 = $release.hash; installedAt = [DateTime]::UtcNow.ToString('o') }
     }
+    if ($Repair) { $journal.repairFiles = $repairFiles }
     Write-OEP $journalPath $journal
     $recover = $true
     Interrupt-Upgrade 'backup'
-    if ($repair) {
-        Write-MaintenanceProgress 'repair-ready'
-        Complete-Repair $InstallRoot $journal -SetupPhase 'repair-ready'
-    }
+    if ($Repair) { Complete-Repair $InstallRoot $journal }
     else { Stage-ReleaseOEP $release $target $stage }
     Write-MaintenanceProgress 'migrate'
     $result = Invoke-OEPDataTool (Node-OEP $target) (Entry-OEP $target $migration) @($DataRoot) '新版資料庫遷移失敗。' $migration
