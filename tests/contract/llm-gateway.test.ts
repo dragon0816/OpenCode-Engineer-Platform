@@ -84,6 +84,8 @@ test('first launch saves a stopped built-in gateway on its installed port and pr
     const audit = store.gatewayConnectionChanged();
     assert.equal(audit, true);
     assert.equal((await connect()).url, url);
+    rmSync(join(home, 'gateway.env'));
+    assert.ok((await connect()).key === undefined, 'A missing gateway key file must not use a stale stored key');
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -24,7 +24,8 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
       if (selected) rmSync(pending, { force: true });
       return local;
     }
-    if (builtin || selected) return previous;
+    if (builtin) return local;
+    if (selected) return previous;
   }
   if (unconfigured && homes.oep) {
     const { found } = await findGateway(join(homes.oep, 'handoff.json'), homes, fetchGateway);
