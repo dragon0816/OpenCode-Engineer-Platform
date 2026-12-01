@@ -861,7 +861,7 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [ ] `test:install` 在本機被已安裝並執行中的 OEP 擋下（「偵測到正在執行的 OEP 或 OpenCode」），未依規定停止它；需在 OEP 停止時重跑。
 - [x] OEP 升級時更新自己的 Gateway 環境：套件檔一律更新；`wheels.json` 改變時先停止 OEP 啟動的 Gateway、重建環境再啟動（金鑰、設定與自動啟動保留；其他產品的 Gateway 不動）。
 - [x] 解除安裝 OEP 時保留 Gateway 的登入自動啟動（擁有者決定，其他電腦可能在使用；行為不變，見[決策](DECISIONS.md#2026-11-30-license-allowlist-and-oep-uninstall-owner-decisions)）。
-- [x] Gateway LAN choice when a gateway already exists. Desktop setup offers the LAN checkbox for both new and existing OEP built-in gateways. The setup choice for another local gateway uses its existing network settings. [Installer choice](DECISIONS.md#2026-12-01-choose-the-gateway-during-desktop-setup)
+- [x] Gateway LAN choice when a gateway already exists. Desktop setup offers local-only and LAN choices for both new and existing OEP built-in gateways. Both choices can reuse another detected local gateway with its existing network settings. [Installer choice](DECISIONS.md#2026-12-01-choose-the-gateway-during-desktop-setup)
 
 ## 1.0.23 外部幫手直接執行（分支 `t3/run-helpers-without-isolation`）
 
@@ -998,6 +998,6 @@ Owner request: open the current session assistant's settings from the composer.
 
 ## 2026-12-01 Desktop gateway installation choice
 
-- [x] Offer one English and Traditional Chinese gateway dialog for interactive installation and upgrade. Default to the current connection, or to the built-in gateway on a fresh PC.
+- [x] Offer local-only, LAN sharing, and remote in one English and Traditional Chinese gateway dialog. Default to the working connection, or to local-only on a fresh PC. Report a refused LAN elevation on the finish page.
 - [x] Keep the remote connection, open Gateway settings on first start when a remote connection is needed, and preserve remote credentials for reuse when switching to a verified local gateway.
 - [x] Support silent keep and sidecar mode presets. Record the mode in the setup log. Cover the dialog defaults, explicit local selection, the once-per-root handoff, and LAN changes on an installed built-in gateway. [Decision](DECISIONS.md#2026-12-01-choose-the-gateway-during-desktop-setup)

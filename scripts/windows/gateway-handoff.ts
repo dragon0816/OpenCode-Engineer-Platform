@@ -13,7 +13,7 @@ import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { changeFirewallRule, firewallHelperScript } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, runtimeAvailable, runtimeChanged } from '../../apps/adapter/src/llm-gateway/runtime.ts';
-import { gatewaySettingsJson, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
+import { gatewayInstallMode, gatewaySettingsJson, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import type { GatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { gatewayCredentialEnvironment, gatewayCredentialNames, gatewayCredentialValues } from '../../apps/adapter/src/opencode/gateway.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -92,18 +92,18 @@ export async function inspectGatewayChoice(setupDir: string, handoffPath: string
   const address = gatewayAddress(currentAddress);
   const current = address ? new URL(address) : undefined;
   const preset = fields(await readJson(join(setupDir, gatewaySetupConfigFile)).catch(() => undefined));
-  const presetMode = preset?.mode === 'remote' || preset?.mode === 'local' ? preset.mode : undefined;
-  const presetLan = typeof preset?.allowLan === 'boolean' ? preset.allowLan : undefined;
+  const presetMode = gatewayInstallMode(preset?.mode);
   const installed = await isInstalled(homes.oep);
   const builtin = installed ? await findBuiltinGateway(homes.oep) : undefined;
   const currentMode: GatewayMode | undefined = !current ? undefined : !isLoopbackGateway(current) ? 'remote'
     : sameLocalGateway(address, builtin) ? 'local' : 'existing';
-  const detectOther = !silent || !currentMode && !presetMode;
+  const detectOther = !silent || presetMode !== 'remote' && (Boolean(presetMode) || !currentMode);
   const other = currentMode === 'existing' || detectOther && Boolean((await findOtherLocalGateway(handoffPath, homes, fetchGateway)).found);
   const lan = installed ? fields(await readJson(join(homes.oep!, 'gateway.json')).catch(() => undefined))?.allow_lan === true : false;
-  const defaultMode = currentMode ?? (other ? 'existing' : 'local');
-  return { currentMode, defaultMode, remoteHost: currentMode === 'remote' ? current?.hostname : undefined, other, installed,
-    allowLan: presetLan ?? lan, presetMode, presetLan };
+  const adoptOther = other && currentMode !== 'local';
+  const defaultMode = currentMode === 'remote' ? 'remote' : !adoptOther && lan ? 'lan' : 'local';
+  return { currentMode, defaultMode, remoteHost: currentMode === 'remote' ? current?.hostname : undefined, adoptOther, installed,
+    legacyLanPreset: preset?.allowLan === true, presetMode };
 }
 
 export function gatewayInstallerExit(code: number | null): GatewayHandoffStage {
@@ -166,7 +166,7 @@ export async function readGatewaySetupConfig(setupDir: string): Promise<GatewayS
     const value = await readJson(join(setupDir, gatewaySetupConfigFile));
     const preset = fields(value);
     if (preset && Object.keys(preset).every(name => name === 'mode' || name === 'allowLan') &&
-      (preset.mode === 'local' || preset.mode === 'remote' || preset.mode === undefined) &&
+      (gatewayInstallMode(preset.mode) || preset.mode === undefined) &&
       (preset.allowLan === undefined || typeof preset.allowLan === 'boolean')) return 'absent';
     return parseGatewaySetupConfig(value) ?? 'invalid';
   }
@@ -174,7 +174,7 @@ export async function readGatewaySetupConfig(setupDir: string): Promise<GatewayS
 }
 
 export type BuiltinInstallOptions = {
-  source: string; setupDir: string; home: string; version: string; allowLan: boolean;
+  source: string; setupDir: string; home: string; version: string; allowLan: boolean; silent?: boolean;
   cli?: GatewayCli; firewall?: CommandRunner; installRuntime?: typeof installGatewayRuntime;
 };
 
@@ -211,7 +211,7 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
   let lan: GatewayBuiltinStage | undefined;
   if (options.allowLan) {
     const outcome = await changeFirewallRule('add', typeof config === 'object' ? config.port : 4000,
-      join(source, firewallHelperScript), options.firewall);
+      join(source, firewallHelperScript), options.firewall, !options.silent);
     if (outcome === 'ok') {
       const result = await cli(['set', '--allow-lan', 'on']).catch(() => undefined);
       if (result?.json?.ok !== true) lan = 'builtin-lan-failed';
@@ -224,8 +224,8 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
     signedIn = refreshed?.json?.ok === true;
     if (signedIn) await cli(['start']).catch(() => undefined);
   }
-  if (config === 'invalid') return 'builtin-config-invalid';
   if (lan) return lan;
+  if (config === 'invalid') return 'builtin-config-invalid';
   if (!configured) return 'builtin-needs-upstream';
   return signedIn ? 'builtin-installed' : 'builtin-sign-in-pending';
 }
@@ -236,7 +236,8 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
  * and logon task are kept. A gateway without an OEP runtime (another product's, or a handoff) is left alone.
  */
 export async function refreshBuiltinGateway(options: { source: string; home: string; cli?: GatewayCli;
-  installRuntime?: typeof installGatewayRuntime; allowLan?: boolean; start?: boolean; firewall?: CommandRunner }): Promise<GatewayBuiltinStage> {
+  installRuntime?: typeof installGatewayRuntime; allowLan?: boolean; start?: boolean; firewall?: CommandRunner;
+  silent?: boolean }): Promise<GatewayBuiltinStage> {
   const { source, home } = options;
   const runtime = join(home, 'runtime');
   if (!runtimeAvailable(source) || !(await stat(join(runtime, 'runtime.json')).catch(() => undefined))?.isFile()) return 'builtin-not-ours';
@@ -249,16 +250,24 @@ export async function refreshBuiltinGateway(options: { source: string; home: str
     if (changed && running) await cli(['stop']);
     try { await install(source, home); }
     finally { if (changed && running) await cli(['start']).catch(() => undefined); }
-    if (options.allowLan !== undefined && status?.json?.allow_lan !== options.allowLan) {
+    let lanDeclined = false;
+    if (options.allowLan === false && status?.json?.allow_lan === true) {
+      // This install choice changes only the listen address. Firewall management stays in Settings.
+      const result = await cli(['set', '--allow-lan', 'off']);
+      if (result.json?.ok !== true) return 'builtin-lan-failed';
+      if (running && (await cli(['restart'])).json?.ok !== true) return 'builtin-lan-failed';
+    } else if (options.allowLan === true && status?.json?.allow_lan !== true) {
       const control = new BuiltinGateway({ home, cli, helper: join(source, firewallHelperScript), firewall: options.firewall });
-      const { outcome } = await control.setLan(options.allowLan);
-      if (outcome !== 'ok') return outcome === 'declined' ? 'builtin-lan-declined' : 'builtin-lan-failed';
+      const { outcome } = await control.setLan(true, !options.silent);
+      lanDeclined = outcome === 'declined';
+      if (outcome === 'failed') return 'builtin-lan-failed';
     }
     if (options.start && !running && status?.json?.configured === true) {
       const refreshed = await cli(['refresh-token']).catch(() => undefined);
-      if (refreshed?.json?.ok !== true) return 'builtin-sign-in-pending';
-      await cli(['start']).catch(() => undefined);
+      if (refreshed?.json?.ok === true) await cli(['start']).catch(() => undefined);
+      else if (!lanDeclined) return 'builtin-sign-in-pending';
     }
+    if (lanDeclined) return 'builtin-lan-declined';
     return changed ? 'builtin-refreshed' : 'builtin-current';
   } catch { return 'builtin-refresh-failed'; }
 }
@@ -320,15 +329,15 @@ if (import.meta.main) {
       console.log(JSON.stringify(await inspectGatewayChoice(location, path, configuredAddress(prior), gatewayHomes(), fetch,
         rest[0] === 'silent')));
     } else if (action === 'refresh-builtin') {
-      // refresh-builtin <release folder> <yes|no|keep for LAN access> <start|keep>
+      // refresh-builtin <release folder> <yes|no|keep for LAN access> <start|keep> <silent|interactive>
       const home = builtinGatewayHome();
-      console.log(home ? await refreshBuiltinGateway({ source: location, home, start: rest[0] === 'start',
+      console.log(home ? await refreshBuiltinGateway({ source: location, home, start: rest[0] === 'start', silent: rest[1] === 'silent',
         allowLan: prior === 'yes' ? true : prior === 'no' ? false : undefined }) : 'builtin-not-ours');
     } else if (action === 'install-builtin') {
-      // install-builtin <release folder> <setup folder> <yes|no for LAN access> <OEP version>
+      // install-builtin <release folder> <setup folder> <yes|no for LAN access> <OEP version> <silent|interactive>
       const home = builtinGatewayHome();
       console.log(home ? await installBuiltinGateway({ source: location, setupDir: prior, home, allowLan: rest[0] === 'yes',
-        version: rest[1] ?? '0.0.0' }) : 'builtin-failed');
+        version: rest[1] ?? '0.0.0', silent: rest[2] === 'silent' }) : 'builtin-failed');
     } else if (action === 'select-local') {
       const selected = localMode(prior);
       console.log(selected ? await selectLocalGateway(location, path, selected) : 'settings-failed');

@@ -50,6 +50,7 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowSetupResult
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "TradChinese"
 !insertmacro MUI_LANGUAGE "English"
@@ -58,6 +59,8 @@ LangString WelcomeText ${LANG_TRADCHINESE} "這會在你的帳號安裝或升級
 LangString WelcomeText ${LANG_ENGLISH} "This installs or upgrades the OEP ${VERSION} desktop app for your account. No administrator rights are needed.$\r$\n$\r$\nExisting OEP data and settings (%LOCALAPPDATA%\OEP) are kept. Upgrades back up first and roll back automatically on failure.$\r$\n$\r$\nIf OEP is running during an upgrade or repair, setup reopens it when finished."
 LangString RunText ${LANG_TRADCHINESE} "開啟 OEP"
 LangString RunText ${LANG_ENGLISH} "Open OEP"
+LangString LanDeclinedText ${LANG_TRADCHINESE} "OEP 已安裝。未取得 Windows 系統管理員核准，LLM Gateway 已設為僅供這台電腦使用。"
+LangString LanDeclinedText ${LANG_ENGLISH} "OEP is installed. Windows administrator approval was declined, so the LLM gateway was set up for this computer only."
 LangString AppSection ${LANG_TRADCHINESE} "OEP 桌面版"
 LangString AppSection ${LANG_ENGLISH} "OEP desktop app"
 LangString DesktopSection ${LANG_TRADCHINESE} "建立桌面捷徑（首次安裝）"
@@ -76,6 +79,7 @@ Var ExtractTo
 Var ProgressWindow
 Var Repair
 Var SkipLaunch
+Var LanDeclined
 
 Function .onInit
   ${GetParameters} $R0
@@ -148,7 +152,7 @@ Section "-Install"
   ${If} ${SectionIsSelected} ${SecDesktop}
     StrCpy $1 "-DesktopShortcut"
   ${EndIf}
-  ; Silent installs keep the current gateway or take the mode and LAN preset from oep-gateway.json.
+  ; Silent installs keep the current gateway or take the mode from oep-gateway.json.
   ${If} ${Silent}
     StrCpy $1 "$1 -Silent"
   ${EndIf}
@@ -161,7 +165,15 @@ Section "-Install"
     Quit
   ${EndIf}
   ${If} $0 == 11
+  ${OrIf} $0 == 14
     StrCpy $SkipLaunch 1
+  ${EndIf}
+  ${If} $0 == 13
+  ${OrIf} $0 == 14
+    StrCpy $LanDeclined 1
+  ${EndIf}
+  ${If} $0 == 11
+  ${OrIf} $LanDeclined == 1
     StrCpy $0 0
   ${EndIf}
   done:
@@ -177,6 +189,12 @@ Section "-Install"
     Abort "$(FailedShort)"
   ${EndIf}
 SectionEnd
+
+Function ShowSetupResult
+  ${If} $LanDeclined == 1
+    ${NSD_SetText} $mui.FinishPage.Text "$(LanDeclinedText)"
+  ${EndIf}
+FunctionEnd
 
 Function LaunchOEP
   ${If} $SkipLaunch != 1

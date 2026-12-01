@@ -12,7 +12,7 @@ import { BuiltinGateway, clipboardCommand, gatewayView, localGatewayFailure, loc
 import { describeTurnError } from '../../apps/adapter/src/http/messages.ts';
 import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
-import { firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import { changeFirewallRule, firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, parseWheelList, wheelMemberPath } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { classify, complianceArtifacts } from '../../scripts/release/compliance.mjs';
@@ -102,7 +102,7 @@ test('gateway detection follows handoff, AEP home, OEP home, then health', async
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('LAN firewall commands elevate one helper step for Domain and Private profiles only', () => {
+test('LAN firewall commands elevate one interactive helper step for Domain and Private profiles only', async () => {
   const helper = 'C:\\Program Files\\OEP\\scripts\\windows\\Set-OEPGatewayFirewall.ps1';
   const add = firewallElevationCommand('add', 4000, helper, 'powershell.exe');
   assert.deepEqual(add.slice(0, 6), ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command']);
@@ -116,6 +116,13 @@ test('LAN firewall commands elevate one helper step for Domain and Private profi
   assert.throws(() => firewallElevationCommand('add', 4000, 'C:\\a"b.ps1'));
   assert.match(firewallQueryCommand('powershell.exe')[6], /Get-NetFirewallRule -Name 'OEP-LLM-Gateway-LAN'/);
   assert.deepEqual([0, 1223, 1, null].map(lanOutcome), ['ok', 'declined', 'failed', 'failed']);
+  const silent: string[][] = [];
+  assert.equal(await changeFirewallRule('add', 4000, helper, async argv => {
+    silent.push(argv);
+    return { code: 1, stdout: '' };
+  }, false), 'failed');
+  assert.equal(silent.length, 1);
+  assert.deepEqual(silent[0].slice(-6), ['-File', helper, '-Action', 'Add', '-Port', '4000']);
   const script = readFileSync('scripts/windows/Set-OEPGatewayFirewall.ps1', 'utf8');
   const rule = script.split('\n').filter(line => /New-NetFirewallRule|-Direction|-Profile|-RemoteAddress/.test(line)).join('\n');
   assert.match(rule, /-Direction Inbound -Action Allow -Protocol TCP -LocalPort \$Port/);
@@ -397,7 +404,7 @@ import { join } from 'node:path';
 const [action, ...args] = process.argv.slice(2);
 const home = join(process.env.LOCALAPPDATA, 'oep-gateway');
 appendFileSync(join(process.env.LOCALAPPDATA, 'calls.txt'), [action, ...args.slice(2)].join(' ') + String.fromCharCode(10));
-if (action === 'inspect') console.log(JSON.stringify({ defaultMode: 'local', allowLan: true, presetMode: 'local', presetLan: true }));
+if (action === 'inspect') console.log(JSON.stringify({ defaultMode: 'local', presetMode: 'lan' }));
 else if (action === 'prepare') console.log('pack-absent');
 else if (action === 'install-builtin') {
   mkdirSync(home, { recursive: true });
@@ -410,7 +417,7 @@ else if (action === 'install-builtin') {
     const setupDir = join(root, 'setup');
     mkdirSync(local);
     mkdirSync(setupDir);
-    writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: origin, mode: 'local', allowLan: true }));
+    writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: origin, mode: 'lan' }));
     const data = join(root, 'data');
     const log = join(root, 'setup.log');
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
@@ -420,12 +427,13 @@ else if (action === 'install-builtin') {
     { env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: local, OEP_DATA_DIR: data }, windowsHide: true, timeout: 120_000 },
     error => error ? fail(error) : done()));
     const setupLog = readFileSync(log, 'utf8');
-    assert.match(setupLog, /gateway choice local\r?\nStep 3\/6: Install or update the built-in LLM gateway\r?\n/);
+    assert.match(setupLog, /gateway choice lan\r?\nStep 3\/6: Install or update the built-in LLM gateway\r?\n/);
     assert.match(setupLog, /gateway install-builtin builtin-lan-declined[\s\S]+> Install-OEP\.ps1/);
     assert.match(setupLog, /gateway apply configured/);
+    assert.match(setupLog, /Windows administrator approval was declined. The gateway was set up for this computer only./);
     const calls = readFileSync(join(local, 'calls.txt'), 'utf8').trim().split(/\r?\n/);
     // The fake apply step answers 'configured' only when setup passed 'installer-ok' after the built-in install.
-    assert.deepEqual(calls, ['inspect silent', 'install-builtin yes 1.0.22', 'apply local']);
+    assert.deepEqual(calls, ['inspect silent', 'install-builtin yes 1.0.22 silent', 'apply local']);
     assert.equal(readFileSync(join(data, 'gateway-builtin.status'), 'utf8'), 'builtin-lan-declined');
     assert.equal(readFileSync(join(data, 'gateway-handoff.status'), 'utf8'), 'configured');
   } finally {
@@ -567,14 +575,17 @@ test('setup can change LAN exposure for an existing built-in gateway', async () 
     const firewall: CommandRunner = async argv => {
       const command = argv.at(-1)!;
       if (command.includes('-Verb RunAs')) {
-        assert.match(command, /-Action Remove/);
-        actions.push('remove firewall rule');
+        assert.match(command, /-Action Add/);
+        actions.push('add firewall rule');
       }
       return { code: 0, stdout: 'present' };
     };
     assert.equal(await refreshBuiltinGateway({ source, home, cli, firewall, allowLan: true }), 'builtin-current');
     assert.deepEqual(actions, []);
     assert.equal(await refreshBuiltinGateway({ source, home, cli, firewall, allowLan: false }), 'builtin-current');
-    assert.deepEqual(actions, ['remove firewall rule', 'set --allow-lan off', 'restart']);
+    assert.deepEqual(actions, ['set --allow-lan off', 'restart']);
+    actions.length = 0;
+    assert.equal(await refreshBuiltinGateway({ source, home, cli, firewall, allowLan: true }), 'builtin-current');
+    assert.deepEqual(actions, ['add firewall rule', 'set --allow-lan on', 'restart']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

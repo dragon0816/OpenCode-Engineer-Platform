@@ -200,13 +200,13 @@ export class BuiltinGateway {
   }
 
   /** Turns LAN access on or off: firewall rule first (one UAC prompt), then the listen address, then a restart. */
-  setLan(on: boolean) {
+  setLan(on: boolean, elevate = true) {
     return this.exclusive(async () => {
       const current = await this.status();
       if (!current.installed || !this.home) throw new HttpError(409, 'llm-gateway-not-installed');
       if (!current.managed) throw new HttpError(409, 'llm-gateway-not-managed');
       const helper = this.options.helper ?? atRepo(firewallHelperScript);
-      const outcome: LanOutcome = await changeFirewallRule(on ? 'add' : 'remove', current.port, helper, this.options.firewall);
+      const outcome: LanOutcome = await changeFirewallRule(on ? 'add' : 'remove', current.port, helper, this.options.firewall, elevate);
       if (outcome !== 'ok') {
         // Declined or failed: the gateway keeps its current address. Turning off still stops listening on the network.
         if (on) return { outcome, status: await this.status() };

@@ -6,6 +6,10 @@
 export const gatewaySetupConfigFile = 'oep-gateway.json';
 export const defaultGatewayPort = 4000;
 
+export function gatewayInstallMode(value: unknown) {
+  return value === 'local' || value === 'lan' || value === 'remote' ? value : undefined;
+}
+
 export type GatewaySetupModel = { name: string; upstream: string };
 export type GatewaySetupConfig = {
   upstreamUrl: string; models: GatewaySetupModel[]; defaultModel: string; port: number; allowLan?: boolean;
@@ -38,7 +42,7 @@ export function parseGatewaySetupConfig(value: unknown): GatewaySetupConfig | un
   const input = value as Record<string, unknown>;
   if (Object.keys(input).some(name => !fields.has(name)) || input.formatVersion !== 1 ||
       input.authentication !== 'windows-integrated') return;
-  if (input.mode !== undefined && input.mode !== 'remote' && input.mode !== 'local') return;
+  if (input.mode !== undefined && !gatewayInstallMode(input.mode)) return;
   const upstreamUrl = gatewayUpstreamUrl(input.upstreamUrl);
   if (!upstreamUrl || !Array.isArray(input.models) || !input.models.length || input.models.length > 64) return;
   const models = input.models.map(model);
