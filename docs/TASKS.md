@@ -1020,3 +1020,13 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Install the built-in gateway for setup choices 1 and 2 and from Settings. Keep a running built-in gateway's port on upgrade and use the first free port from 4100–4199 if another program occupies 4000.
 - [x] Apply the chosen port to the LAN rule, built-in handoff, setup finish page and Settings. Keep the built-in key in `gateway.env` and verify the selected gateway before switching.
 - [x] Adopt an existing third-party local gateway with choice 3. Open the built-in settings card when its initial connection needs upstream configuration or sign-in. [Decision](DECISIONS.md#2026-12-01-let-the-built-in-gateway-coexist-with-another-local-gateway)
+
+## 2026-12-01 Automatic helper checks and install on enable (colleague report on 1.0.31)
+
+[Decision](DECISIONS.md#2026-12-01-check-helpers-automatically-and-install-any-missing-helper-when-it-is-turned-on-colleague-report-on-1031)
+
+- [x] Check all four helpers at OEP start and when the provider list opens; show 「正在檢查」 instead of 「尚未檢查」; the sign-in dialog checks by itself.
+- [x] 「啟用」 always clickable: missing CLI → install for the current user (Codex: npm or the official GitHub Windows build; Claude Code: native installer, npm fallback) → recheck → enable → sign-in dialog when not signed in.
+- [x] Install failures state the reason (network, blocked, permission) with the manual install guide link.
+- [x] Gates (speed mode, isolated `OEP_DATA_DIR` under `.phase0/`): lint, typecheck, helper contract tests 17/17, `test:e2e:external-helpers` 16/16 + 8/8, `helper-install-browser` 2/2.
+- [ ] Live check on a colleague PC without the CLIs: Codex and Claude Code install from the switch, including a PC where npm or GitHub is blocked.
