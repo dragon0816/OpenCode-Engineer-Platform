@@ -66,8 +66,15 @@ export function lanOutcome(code: number | null): LanOutcome {
   return code === 0 ? 'ok' : code === elevationDeclined ? 'declined' : 'failed';
 }
 
-export async function changeFirewallRule(action: LanAction, port: number, helper: string, run: CommandRunner = runCommand) {
-  try { return lanOutcome((await run(firewallElevationCommand(action, port, helper))).code); }
+export async function changeFirewallRule(action: LanAction, port: number, helper: string, run: CommandRunner = runCommand,
+  elevate = true) {
+  try {
+    checkPort(port);
+    const command = elevate ? firewallElevationCommand(action, port, helper)
+      : [powerShellPath(), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', helper, '-Action', action === 'add' ? 'Add' : 'Remove', '-Port', String(port)];
+    return lanOutcome((await run(command)).code);
+  }
   catch { return 'failed' as const; }
 }
 

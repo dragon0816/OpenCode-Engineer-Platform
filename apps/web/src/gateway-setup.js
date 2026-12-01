@@ -23,7 +23,7 @@ const handoffMessages = new Map([
   ['local-gateway-restarting', message('server.local-gateway-restarting')],
 ]);
 
-export function bindGatewaySetup(state, handoffStage, storedAddress) {
+export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup) {
   const find = (id) => document.getElementById(id);
   const dialog = find('gateway-setup');
   const address = find('gateway-url');
@@ -43,6 +43,11 @@ export function bindGatewaySetup(state, handoffStage, storedAddress) {
   let busy = false;
   let saved = state === 'saved';
   let restarting = false;
+  if (remoteSetup) {
+    setText(find('gateway-setup-title'), message('gateway.remote-title'));
+    setText(find('gateway-setup-intro'), message('gateway.remote-intro'));
+    find('gateway-detect').hidden = true;
+  }
 
   function controls() {
     for (const control of [address, key, test, skip, defaultModel, restart, ...options.querySelectorAll('input')]) control.disabled = busy;
@@ -190,6 +195,7 @@ export function bindGatewaySettings(openPanel, closePanel) {
     const key = find('gateway-editor-key');
     const replacement = find('gateway-editor-replacement');
     const replaceKey = find('gateway-editor-replace');
+    const useRemote = find('gateway-editor-saved-remote');
     const chooseDefault = find('gateway-editor-default-choice');
     const alias = find('gateway-editor-default');
     const status = find('gateway-editor-status');
@@ -202,13 +208,17 @@ export function bindGatewaySettings(openPanel, closePanel) {
     let busy = 'load';
     let tested;
     let failed = false;
+    let usingRemote = false;
 
     function draft() {
+      if (usingRemote) return { savedRemote: true };
       const url = address.value.trim();
       return { ...(url !== (initial?.url ?? '') && { url }), ...(key.value && { key: key.value }) };
     }
     function controls() {
       for (const field of [address, key, replaceKey, alias, test]) field.disabled = Boolean(busy) || !initial;
+      useRemote.hidden = !initial?.savedRemoteUrl || usingRemote;
+      useRemote.disabled = Boolean(busy);
       save.disabled = Boolean(busy) || !tested || !Object.keys(draft()).length || (tested.needsDefault && !alias.value);
       force.hidden = !failed || !Object.keys(draft()).length;
       force.disabled = Boolean(busy);
@@ -236,14 +246,31 @@ export function bindGatewaySettings(openPanel, closePanel) {
     }, { once: true });
     cancel.addEventListener('click', () => closePanel('gateway-settings'), { signal });
     replaceKey.addEventListener('click', () => {
+      if (usingRemote) {
+        usingRemote = false;
+        resetTest();
+        controls();
+      }
       replacement.hidden = false;
       replaceKey.setAttribute('aria-expanded', 'true');
       key.focus();
     }, { signal });
     for (const input of [address, key]) input.addEventListener('input', () => {
+      usingRemote = false;
       resetTest();
       setText(status, '');
       controls();
+    }, { signal });
+    useRemote.addEventListener('click', () => {
+      usingRemote = true;
+      address.value = initial.savedRemoteUrl;
+      key.value = '';
+      replacement.hidden = true;
+      replaceKey.setAttribute('aria-expanded', 'false');
+      resetTest();
+      setText(status, '');
+      controls();
+      test.focus();
     }, { signal });
     alias.addEventListener('change', controls, { signal });
     editor.addEventListener('submit', async (event) => {
@@ -310,7 +337,7 @@ export function bindGatewaySettings(openPanel, closePanel) {
  * "Detect local gateway": finds an installed gateway on this computer (handoff file, gateway homes, a LiteLLM process
  * or scheduled task), stores its address and key without showing the key, and restarts OEP.
  */
-export function bindGatewayDetect(buttonId, statusId) {
+export function bindGatewayDetect(buttonId, statusId, data = {}) {
   const button = document.getElementById(buttonId);
   const status = document.getElementById(statusId);
   if (!button || !status) return;
@@ -319,7 +346,7 @@ export function bindGatewayDetect(buttonId, statusId) {
     button.disabled = true;
     setText(status, message('gateway.detecting'));
     try {
-      const result = await request(gatewaySettingsPath + '/detect', { data: {} });
+      const result = await request(gatewaySettingsPath + '/detect', { data });
       if (result.state === 'restarting') {
         setText(status, message('gateway.detect-found'));
         void reloadAfterRestart(result, true);

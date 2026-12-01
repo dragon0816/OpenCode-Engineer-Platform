@@ -12,11 +12,12 @@ import { zipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { gatewaySetup } from '../../apps/adapter/src/http/gateway-setup.ts';
 import { describeTurnError } from '../../apps/adapter/src/http/messages.ts';
-import { gatewayAliases, gatewayCredentialNames, localGatewayRestartMessage, startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
+import { gatewayAliases, gatewayCredentialNames, localGatewayRestartMessage, savedRemoteGatewayNames, startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
-import { gatewayHandoffStatusFile } from '../../packages/contracts/src/gateway-handoff.ts';
-import { applyGatewayHandoff, findGateway, gatewayInstallerExit, parseGatewayHandoff, parseGatewayManifest, prepareGateway, readGatewayKey } from '../../scripts/windows/gateway-handoff.ts';
+import { gatewayHandoffStatusFile, gatewayRemoteSetupFile } from '../../packages/contracts/src/gateway-handoff.ts';
+import { applyGatewayHandoff, findGateway, gatewayInstallerExit, inspectGatewayChoice, parseGatewayHandoff, parseGatewayManifest,
+  prepareGateway, readGatewayKey, selectLocalGateway } from '../../scripts/windows/gateway-handoff.ts';
 import { litellmConfigPath, litellmPort, taskScriptFolders, writeDetectedHandoff } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { LocalGatewaySignals } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
@@ -161,14 +162,16 @@ Write-Output 'OEP fixture installed'
   writeFileSync(join(windows, 'gateway-handoff.ts'), `
 import { join } from 'node:path';
 import { readFile, writeFile } from 'node:fs/promises';
-import { applyGatewayHandoff, gatewayHomes, prepareGateway } from ${JSON.stringify(handoffTool)};
+import { applyGatewayHandoff, gatewayHomes, inspectGatewayChoice, prepareGateway } from ${JSON.stringify(handoffTool)};
 import { gatewayCredentialNames } from ${JSON.stringify(gatewayTool)};
 const [action, location, prior] = process.argv.slice(2);
 const path = join(process.env.LOCALAPPDATA, 'oep-gateway', 'handoff.json');
 // The fixture's homes live under the temporary LOCALAPPDATA; this computer's own processes and tasks stay out.
 const homes = { ...gatewayHomes(), signals: undefined };
-if (action === 'prepare') console.log(await prepareGateway(location, path, (target, init) =>
-  fetch(target === ${JSON.stringify(handoff.healthUrl)} ? process.env.FIXTURE_GATEWAY + '/not-ready' : target, init), homes));
+const fixtureFetch = (target, init) =>
+  fetch(target === ${JSON.stringify(handoff.healthUrl)} ? process.env.FIXTURE_GATEWAY + '/not-ready' : target, init);
+if (action === 'inspect') console.log(JSON.stringify(await inspectGatewayChoice(location, path, undefined, homes, fixtureFetch)));
+else if (action === 'prepare') console.log(await prepareGateway(location, path, fixtureFetch, homes));
 else {
   const values = {};
   const stage = await applyGatewayHandoff(location, path, prior, {
@@ -335,6 +338,231 @@ test('gateway first-run bootstrap reports the sign-in-pending result', async (t)
   assert.equal((await doctor.json()).values.handoffStage, 'sign-in-pending');
   const locale = readFileSync(new URL('../../apps/web/src/i18n/zh-TW.js', import.meta.url), 'utf8');
   assert.match(locale, /'gateway.handoff-sign-in-pending': "本機 Gateway 尚未登入公司帳號/);
+});
+
+test('setup defaults to the saved remote hostname or the available local gateway', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'handoff.json');
+  const fetchGateway: typeof fetch = async () => new Response(null, { status: 503 });
+  const inspect = (url?: string) => inspectGatewayChoice(root, path, url, {}, fetchGateway);
+  assert.equal((await inspect()).defaultMode, 'local');
+  const remote = await inspect('https://gateway.example.invalid:8443/gateway/v1');
+  assert.equal(remote.defaultMode, 'remote');
+  assert.equal(remote.remoteHost, 'gateway.example.invalid');
+  assert.ok(!JSON.stringify(remote).includes('/gateway/v1'));
+  writeFileSync(path, JSON.stringify(handoff));
+  assert.equal((await inspect()).defaultMode, 'local');
+  assert.equal((await inspect()).adoptOther, true);
+  assert.equal((await inspect('https://gateway.example.invalid/v1')).defaultMode, 'remote');
+  const builtin = join(root, 'builtin');
+  mkdirSync(join(builtin, 'runtime'), { recursive: true });
+  writeFileSync(join(builtin, 'runtime', 'runtime.json'), '{}');
+  writeFileSync(join(builtin, 'gateway.env'), '');
+  const builtInChoice = () => inspectGatewayChoice(root, path, 'http://127.0.0.1:4100', { oep: builtin }, fetchGateway);
+  writeFileSync(join(builtin, 'gateway.json'), '{"port":4100,"allow_lan":false}');
+  assert.equal((await builtInChoice()).defaultMode, 'local');
+  writeFileSync(join(builtin, 'gateway.json'), '{"port":4100,"allow_lan":true}');
+  assert.equal((await builtInChoice()).defaultMode, 'lan');
+});
+
+test('desktop setup chooses remote without running gateway preparation and opens remote settings at first start',
+  { skip: process.platform !== 'win32' }, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'gw-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const source = join(root, 'src');
+    const windows = join(source, 'scripts', 'windows');
+    mkdirSync(windows, { recursive: true });
+    mkdirSync(join(source, 'vendor', 'llm-gateway'), { recursive: true });
+    writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), '{}');
+    copyFileSync(process.execPath, join(source, 'OEP.exe'));
+    writeFileSync(join(source, 'package.json'), '{"type":"module"}');
+    const fixtureInstall = String.raw`
+param($Source, $InstallRoot, $DataRoot, [switch]$SetupProgress, [switch]$VerifiedPayload)
+[void][IO.Directory]::CreateDirectory("$InstallRoot\1.0.0\scripts\windows")
+[IO.File]::Copy("$Source\OEP.exe", "$InstallRoot\1.0.0\OEP.exe")
+[IO.File]::Copy("$Source\package.json", "$InstallRoot\1.0.0\package.json")
+[IO.File]::Copy("$Source\scripts\windows\gateway-handoff.ts", "$InstallRoot\1.0.0\scripts\windows\gateway-handoff.ts")
+[void][IO.Directory]::CreateDirectory($InstallRoot)
+[void][IO.Directory]::CreateDirectory($DataRoot)
+[IO.File]::WriteAllText("$InstallRoot\current.json", '{"version":"1.0.0"}')
+`;
+    writeFileSync(join(windows, 'Install-OEP.ps1'), fixtureInstall);
+    writeFileSync(join(windows, 'Upgrade-OEP.ps1'), fixtureInstall);
+    writeFileSync(join(windows, 'gateway-handoff.ts'), `
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { inspectGatewayChoice } from ${JSON.stringify(handoffTool)};
+const [action, setup] = process.argv.slice(2);
+appendFileSync(join(process.env.LOCALAPPDATA, 'calls.txt'), action + '\\n');
+if (action === 'inspect') {
+  const unavailable = async () => new Response(null, { status: 503 });
+  console.log(JSON.stringify(await inspectGatewayChoice(setup, join(setup, 'handoff.json'),
+    process.env.FIXTURE_REMOTE, {}, unavailable)));
+} else if (action === 'install-builtin' && process.env.FIXTURE_LOCAL === '1') console.log('builtin-needs-upstream');
+else if (action === 'select-local' && process.env.FIXTURE_LOCAL === '1') console.log('not-running');
+else if (action === 'apply' && process.argv.at(-1) === 'existing') console.log('configured');
+else throw new Error('Unexpected Gateway write');
+`);
+    const archiveArgs = desktopSetupArchive(root, source, '1.0.0', ['vendor/llm-gateway/wheels.json', 'scripts/windows/Upgrade-OEP.ps1']);
+    const fixtureSetup = join(root, 'Install-OEPDesktop.ps1');
+    const show = '$form.ShowDialog()';
+    const script = readFileSync(setup, 'utf8');
+    assert.ok(script.includes(show));
+    // Exercise the real form construction and radio controls, then select the remote row without a visible modal.
+    writeFileSync(fixtureSetup, script.replace(show, `$(
+        if (@($layout.Controls | Where-Object { $_ -is [Windows.Forms.RadioButton] }).Count -ne 3) {
+            throw 'Expected three gateway choices'
+        }
+        if ($env:FIXTURE_REMOTE) {
+            if (!$remote.Checked -or $remote.Text -notlike '*gateway.example.invalid*') { throw 'Remote was not selected' }
+        } elseif (!$local.Checked -or $lan.Checked) { throw 'Local-only was not selected' }
+        if ($env:FIXTURE_OTHER -eq '1') {
+            if ($local.Text -notlike '*already installed*' -or $lan.Text -notlike '*existing local*') {
+                throw 'Expected both choices to reuse the existing gateway'
+            }
+            if ($env:FIXTURE_LAN -eq '1') { $lan.Checked = $true }
+        } elseif ($env:FIXTURE_LOCAL -eq '1') {
+            $local.Checked = $true
+            if ($remote.Checked -or $lan.Checked) { throw 'Local-only was not selected' }
+        } else {
+            $remote.Checked = $true
+            if ($local.Checked -or $lan.Checked) { throw 'A second gateway was selected' }
+        }
+        [Windows.Forms.DialogResult]::OK
+    )`));
+    copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(root, 'OEP-Maintenance.ps1'));
+    const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+
+    for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'silent-preset', 'silent-keep',
+      'existing-local', 'existing-lan'] as const) {
+      await t.test(scenario, async () => {
+        const dir = join(root, scenario);
+        mkdirSync(dir);
+        const data = join(dir, 'data');
+        const log = join(dir, 'setup.log');
+        const silent = scenario.startsWith('silent');
+        const chooseLocal = scenario === 'choose-local';
+        const adoptOther = scenario.startsWith('existing-');
+        const hasRemote = scenario === 'keep-remote' || scenario === 'silent-keep' || chooseLocal;
+        const remote = hasRemote ? 'https://gateway.example.invalid:8443/private/path' : '';
+        const install = join(dir, 'app');
+        if (hasRemote) {
+          mkdirSync(install);
+          writeFileSync(join(install, 'current.json'), '{"version":"0.9.0"}');
+        }
+        if (chooseLocal) {
+          mkdirSync(data);
+          writeFileSync(join(data, gatewayHandoffStatusFile), 'existing-kept');
+        }
+        if (scenario === 'silent-preset') {
+          writeFileSync(join(dir, 'oep-gateway.json'), JSON.stringify({ mode: 'remote' }));
+        }
+        if (adoptOther) writeFileSync(join(dir, 'handoff.json'), JSON.stringify(handoff));
+        const { stdout, stderr } = await exec(powerShell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+          '-File', fixtureSetup, ...archiveArgs, '-SetupDirectory', dir, '-Log', log, '-InstallRoot', install,
+          '-DataRoot', data, '-InstallerLanguage', scenario === 'keep-remote' ? '1028' : '1033', ...(silent ? ['-Silent'] : [])], {
+          env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: dir, OEP_DATA_DIR: data, FIXTURE_REMOTE: remote,
+            FIXTURE_LOCAL: chooseLocal ? '1' : '0', FIXTURE_OTHER: adoptOther ? '1' : '0', FIXTURE_LAN: scenario === 'existing-lan' ? '1' : '0' },
+          encoding: 'utf16le', windowsHide: true,
+        });
+        const setupLog = readFileSync(log, 'utf8');
+        const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || adoptOther ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
+        assert.match(setupLog, new RegExp('gateway choice ' + mode));
+        assert.match(setupLog, hasRemote ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
+        assert.ok(![setupLog, stdout, stderr].some(output => output.includes('gateway.example.invalid')));
+        assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), chooseLocal ? 'inspect\ninstall-builtin\nselect-local\n'
+          : adoptOther ? 'inspect\napply\n' : 'inspect\n');
+        assert.equal(existsSync(join(dir, 'oep-gateway')), false);
+        if (adoptOther) {
+          assert.equal(readFileSync(join(data, gatewayHandoffStatusFile), 'utf8'), 'configured');
+          assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), false);
+          return;
+        }
+        if (chooseLocal) assert.equal(readFileSync(join(data, gatewayHandoffStatusFile), 'utf8'), 'existing-kept');
+        else assert.equal(existsSync(join(data, gatewayHandoffStatusFile)), false);
+        assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), !hasRemote);
+        if (hasRemote) return;
+
+        const web = join(data, 'web');
+        mkdirSync(web);
+        const store = new WebStore(join(web, 'web.sqlite'));
+        store.skipGatewaySetup(); // A fresh setup choice also reopens a wizard that was skipped before.
+        store.close();
+        const runtime = {
+          root: web, version: '2.3.2', alias: gatewayAliases[0], aliases: gatewayAliases, builtInAliases: gatewayAliases,
+          credentialsConfigured: false, aliasHealth: () => [], gatewayObservation: () => ({}),
+          redact: (value: string) => value, endpoint: { request: async () => new Response(null, { status: 503 }) },
+        } as unknown as Runtime;
+        const service = await startAdapter(web, runtime, () => {}, false, () => {}, undefined, undefined, undefined, undefined,
+          { dataRoot: data, builtinGateway: null,
+            gatewayCredentials: { readCredentials: () => ({}), writeCredential: () => assert.fail('Unexpected write') } });
+        try {
+          const api = await webAPI(service.pairURL());
+          const bootstrap = await (await api.get('/api/bootstrap')).json();
+          assert.equal(bootstrap.gatewaySetup, 'required');
+          assert.equal(bootstrap.gatewayRemoteSetup, true);
+          assert.equal((await api.post('/api/settings/gateway/skip', {})).status, 200);
+          assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), false);
+          assert.equal((await (await api.get('/api/bootstrap')).json()).gatewaySetup, 'skipped');
+        } finally { await service.close(); }
+      });
+    }
+  });
+
+test('explicit built-in selection keeps the remote credentials available in Gateway settings', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'gw-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const builtin = join(root, 'builtin');
+  const web = join(root, 'web');
+  mkdirSync(builtin);
+  mkdirSync(web);
+  const builtinKey = randomUUID();
+  const remoteKey = randomUUID();
+  const remote = 'https://gateway.example.invalid/v1';
+  const [activeUrl, activeKey] = gatewayCredentialNames;
+  const [savedUrl, savedKey] = savedRemoteGatewayNames;
+  const current: Record<string, string> = { [activeUrl]: remote, [activeKey]: remoteKey };
+  const credentials = {
+    readCredentials: (names: string[]) => Object.fromEntries(names.filter(name => current[name]).map(name => [name, current[name]])),
+    writeCredential: (name: string, value: string | null) => { if (value === null) delete current[name]; else current[name] = value; },
+  };
+  writeFileSync(join(builtin, 'gateway.env'), 'LITELLM_MASTER_KEY=' + builtinKey);
+  writeFileSync(join(builtin, 'gateway.json'), JSON.stringify({ default_model: defaultModel, port: 4100 }));
+  const path = join(root, 'handoff.json');
+  const status = join(root, gatewayHandoffStatusFile);
+  writeFileSync(status, 'existing-kept');
+  let healthy = false;
+  const fetchGateway: typeof fetch = async (target, options) => {
+    const url = new URL(String(target));
+    if (url.pathname === '/health/liveliness') return new Response(null, { status: healthy ? 200 : 503 });
+    const expected = url.hostname === '127.0.0.1' ? builtinKey : remoteKey;
+    const authorized = new Headers(options?.headers).get('authorization') === 'Bearer ' + expected;
+    if (authorized && url.pathname === '/v1/models') return Response.json({ object: 'list', data: [{ id: defaultModel }] });
+    if (authorized && options?.method === 'POST') return Response.json({ choices: [{ message: { content: 'fixture' } }] });
+    return new Response(null, { status: 404 });
+  };
+  assert.equal(await selectLocalGateway(root, path, 'local', credentials, fetchGateway, { oep: builtin }), 'not-running');
+  assert.equal(current[activeUrl], remote);
+  assert.equal(current[savedUrl], undefined);
+  healthy = true;
+  assert.equal(await selectLocalGateway(root, path, 'local', credentials, fetchGateway, { oep: builtin }), 'configured');
+  assert.equal(current[activeUrl], 'http://127.0.0.1:4100/');
+  assert.ok(current[activeKey] === builtinKey);
+  assert.equal(current[savedUrl], remote);
+  assert.ok(current[savedKey] === remoteKey);
+  assert.equal(readFileSync(status, 'utf8'), 'existing-kept');
+  assert.equal(existsSync(path), false);
+  const store = new WebStore(join(web, 'web.sqlite'));
+  try {
+    const settings = gatewaySetup(store, credentials, fetchGateway);
+    assert.equal(settings.savedRemoteAddress(), remote);
+    const remoteSelection = { savedRemote: true };
+    assert.deepEqual((await settings.testEdit('fixture', remoteSelection, defaultModel)).models, [defaultModel]);
+    settings.saveEdit('fixture', remoteSelection, gatewayAliases, defaultModel, save => save());
+    assert.equal(settings.state().url, remote);
+    assert.ok(current[activeKey] === remoteKey);
+  } finally { store.close(); }
 });
 
 test('first-run model selection can reuse the stored handoff key for the saved address', async (t) => {

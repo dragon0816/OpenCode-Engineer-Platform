@@ -861,9 +861,7 @@ B1-A（主機權限與 Office）合併到已含 B1-B 的 main。 [決策](DECISI
 - [ ] `test:install` 在本機被已安裝並執行中的 OEP 擋下（「偵測到正在執行的 OEP 或 OpenCode」），未依規定停止它；需在 OEP 停止時重跑。
 - [x] OEP 升級時更新自己的 Gateway 環境：套件檔一律更新；`wheels.json` 改變時先停止 OEP 啟動的 Gateway、重建環境再啟動（金鑰、設定與自動啟動保留；其他產品的 Gateway 不動）。
 - [x] 解除安裝 OEP 時保留 Gateway 的登入自動啟動（擁有者決定，其他電腦可能在使用；行為不變，見[決策](DECISIONS.md#2026-11-30-license-allowlist-and-oep-uninstall-owner-decisions)）。
-- [ ] Gateway LAN choice when a gateway already exists. 1.0.22 asks only when it installs OEP's own gateway, so a PC with an existing gateway (the colleague PC) never sees the question.
-  - 1.0.23: when setup or Settings detects an OEP or AEP gateway, show the LAN choice and apply it.
-  - When it detects a hand-installed gateway, show its current exposure (loopback or all addresses) and the firewall rule state in Settings, and let the owner add or remove the rule.
+- [x] Gateway LAN choice when a gateway already exists. Desktop setup offers local-only and LAN choices for both new and existing OEP built-in gateways. Both choices can reuse another detected local gateway with its existing network settings. [Installer choice](DECISIONS.md#2026-12-01-choose-the-gateway-during-desktop-setup)
 
 ## 1.0.23 外部幫手直接執行（分支 `t3/run-helpers-without-isolation`）
 
@@ -997,3 +995,9 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Measure before and after with a synthetic 7,955-file release. Exercise NSIS silent no-op and detached repair restart, archive corruption, selective replacement, and a slow Windows Job. [Decisions and timings](DECISIONS.md#2026-12-01-verify-windows-release-archives-once)
 - [x] Isolated verification passed lint (835 files), typecheck, the full suite (457/457), scan (1,684 files, zero hits), desktop contracts (42/42), upgrade and rollback (5/5), and backup and restore (1/1).
 - [ ] Verify the released installer and its first start on the PC that encountered the slow scan.
+
+## 2026-12-01 Desktop gateway installation choice
+
+- [x] Offer local-only, LAN sharing, and remote in one English and Traditional Chinese gateway dialog. Default to the working connection, or to local-only on a fresh PC. Report a refused LAN elevation on the finish page.
+- [x] Keep the remote connection, open Gateway settings on first start when a remote connection is needed, and preserve remote credentials for reuse when switching to a verified local gateway.
+- [x] Support silent keep and sidecar mode presets. Record the mode in the setup log. Cover the dialog defaults, explicit local selection, the once-per-root handoff, and LAN changes on an installed built-in gateway. [Decision](DECISIONS.md#2026-12-01-choose-the-gateway-during-desktop-setup)

@@ -19,7 +19,7 @@
         </select>
       </label>
       <h1 id="gateway-setup-title" data-i18n="gateway.title"></h1>
-      <p data-i18n="gateway.intro"></p>
+      <p id="gateway-setup-intro" data-i18n="gateway.intro"></p>
       <div id="gateway-connection" class="settings-form">
         <label>
           <span data-i18n="gateway.url"></span>
@@ -387,6 +387,7 @@
                       <button id="llm-gateway-test" type="button" data-i18n="llmGateway.test" hidden></button>
                       <button id="llm-gateway-refresh" type="button" data-i18n="llmGateway.refresh" hidden></button>
                       <button id="llm-gateway-copy-key" type="button" data-i18n="llmGateway.copy-key" hidden></button>
+                      <button id="llm-gateway-use" type="button" data-i18n="gateway.use-builtin" hidden></button>
                     </div>
                     <label hidden>
                       <input id="llm-gateway-lan-toggle" type="checkbox" role="switch">
@@ -1351,6 +1352,7 @@
     </main>
     <div id="gateway-editor-home" hidden>
       <form id="gateway-editor" class="settings-form" novalidate>
+        <button id="gateway-editor-saved-remote" type="button" data-i18n="gateway.use-saved-remote" hidden></button>
         <div>
           <label for="gateway-editor-url" data-i18n="gateway.url"></label>
           <input id="gateway-editor-url" type="url" maxlength="2048" autocomplete="off" spellcheck="false">

@@ -1,15 +1,21 @@
 import { createHash } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
-import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, gatewayPing, localGatewayRestarting, maxSelectedModels } from '../opencode/gateway.ts';
+import { isLoopbackGateway } from '../llm-gateway/detect.ts';
+import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, gatewayPing, localGatewayRestarting, maxSelectedModels, savedRemoteGatewayNames } from '../opencode/gateway.ts';
 import type { GatewayConnection, GatewayModelCatalog } from '../opencode/gateway.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { HttpError } from './errors.ts';
 
-function gatewayAddress(url: unknown) {
+export function gatewayAddress(url: unknown) {
   const raw = typeof url === 'string' && url.length <= 2048 ? url.trim() : '';
   const address = /^https?:\/\//i.test(raw) && !/[\u0000-\u0020\u007f\\?#]/.test(raw) ? URL.parse(raw) : null;
   return address && !address.username && !address.password ? address.href : undefined;
+}
+
+function isLocalAddress(url: unknown) {
+  const address = gatewayAddress(url);
+  return Boolean(address && isLoopbackGateway(new URL(address)));
 }
 
 function gatewayInput(input: Record<string, unknown>) {
@@ -69,11 +75,25 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       return { url: values[names[0]], key: values[names[1]] };
     } catch { throw new HttpError(503, 'credential-access'); }
   };
+  const savedRemote = () => {
+    try {
+      const [urlName, keyName] = savedRemoteGatewayNames;
+      const values = credentials.readCredentials([...savedRemoteGatewayNames]);
+      const url = gatewayAddress(values[urlName]);
+      if (url && !isLocalAddress(url) && values[keyName]) return { url, key: values[keyName] };
+    } catch { /* The active connection can still be used. */ }
+  };
   function edit(input: Record<string, unknown>, save = false) {
-    const fields = save ? ['url', 'key', 'alias', 'force'] : ['url', 'key'];
+    const fields = save ? ['url', 'key', 'alias', 'force', 'savedRemote'] : ['url', 'key', 'savedRemote'];
     if (Object.keys(input).some((name) => !fields.includes(name)) ||
         ('force' in input && input.force !== true) || ('alias' in input && typeof input.alias !== 'string')) {
       throw new HttpError(400, 'invalid-json');
+    }
+    if ('savedRemote' in input) {
+      if (input.savedRemote !== true || 'url' in input || 'key' in input) throw new HttpError(400, 'invalid-json');
+      const remote = savedRemote();
+      if (!remote) throw new HttpError(400, 'gateway-setup-address');
+      return gatewayInput(remote);
     }
     const previous = current();
     return gatewayInput({ ...previous, ...input });
@@ -102,8 +122,16 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     let previous: ReturnType<CredentialEnvironment['readCredentials']> = {};
     const written: string[] = [];
     try {
+      const active = current();
+      const remoteNames = [...savedRemoteGatewayNames];
+      const retainRemote = active.url && active.key && gatewayAddress(active.url) && !isLocalAddress(active.url) && isLocalAddress(url);
       previous = credentials.readCredentials(names);
-      for (const [name, value] of [[names[0], url], [names[1], key]]) {
+      const entries = [[names[0], url], [names[1], key]];
+      if (retainRemote) {
+        Object.assign(previous, credentials.readCredentials(remoteNames));
+        entries.unshift([remoteNames[0], active.url!], [remoteNames[1], active.key!]);
+      }
+      for (const [name, value] of entries) {
         if (previous[name] === value) continue;
         written.push(name);
         credentials.writeCredential(name, value);
@@ -118,10 +146,10 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     }
     tested.clear();
   }
-  function setupConnection(input: Record<string, unknown>) {
-    if ((input.key === '' || input.key === undefined) && store.gatewayHandoffNeedsModel()) {
-      const stored = current();
-      if (gatewayAddress(input.url) === gatewayAddress(stored.url)) return gatewayInput({ ...input, key: stored.key });
+  function setupConnection(input: Record<string, unknown>, remoteRequested: boolean) {
+    if (input.key === '' || input.key === undefined) {
+      const stored = remoteRequested ? savedRemote() : store.gatewayHandoffNeedsModel() ? current() : undefined;
+      if (stored?.url && gatewayAddress(input.url) === gatewayAddress(stored.url)) return gatewayInput({ ...input, key: stored.key });
     }
     return gatewayInput(input);
   }
@@ -147,6 +175,7 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       const { url, key } = current();
       return { url: gatewayAddress(url) ?? null, keyConfigured: Boolean(key) };
     },
+    savedRemoteAddress() { return savedRemote()?.url; },
     async testEdit(session: string, input: Record<string, unknown>, defaultAlias: string) {
       const catalog = await test('edit:' + session, edit(input), defaultAlias);
       return { models: catalog.ids, needsDefault: !catalog.ids.includes(defaultAlias) };
@@ -163,12 +192,12 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       const alias = result.catalog?.ids.includes(defaultAlias) ? defaultAlias : input.alias as string | undefined;
       apply(() => persist(connection, () => store.saveGatewayConnection(result.catalog, builtIns, alias)));
     },
-    async test(session: string, input: Record<string, unknown>) {
-      const catalog = await test(session, setupConnection(input));
+    async test(session: string, input: Record<string, unknown>, remoteRequested = false) {
+      const catalog = await test(session, setupConnection(input, remoteRequested));
       return { models: catalog.ids, maxSelected: maxSelectedModels };
     },
-    save(session: string, input: Record<string, unknown>) {
-      const connection = setupConnection(input);
+    save(session: string, input: Record<string, unknown>, remoteRequested = false) {
+      const connection = setupConnection(input, remoteRequested);
       const catalog = match(session, connection)?.catalog;
       if (!catalog) throw new HttpError(400, 'gateway-setup-retest');
       const { selected, alias, locale } = input;

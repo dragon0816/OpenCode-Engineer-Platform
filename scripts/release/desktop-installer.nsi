@@ -50,6 +50,7 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowSetupResult
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "TradChinese"
 !insertmacro MUI_LANGUAGE "English"
@@ -58,6 +59,8 @@ LangString WelcomeText ${LANG_TRADCHINESE} "這會在你的帳號安裝或升級
 LangString WelcomeText ${LANG_ENGLISH} "This installs or upgrades the OEP ${VERSION} desktop app for your account. No administrator rights are needed.$\r$\n$\r$\nExisting OEP data and settings (%LOCALAPPDATA%\OEP) are kept. Upgrades back up first and roll back automatically on failure.$\r$\n$\r$\nIf OEP is running during an upgrade or repair, setup reopens it when finished."
 LangString RunText ${LANG_TRADCHINESE} "開啟 OEP"
 LangString RunText ${LANG_ENGLISH} "Open OEP"
+LangString LanDeclinedText ${LANG_TRADCHINESE} "OEP 已安裝。未取得 Windows 系統管理員核准，LLM Gateway 已設為僅供這台電腦使用。"
+LangString LanDeclinedText ${LANG_ENGLISH} "OEP is installed. Windows administrator approval was declined, so the LLM gateway was set up for this computer only."
 LangString AppSection ${LANG_TRADCHINESE} "OEP 桌面版"
 LangString AppSection ${LANG_ENGLISH} "OEP desktop app"
 LangString DesktopSection ${LANG_TRADCHINESE} "建立桌面捷徑（首次安裝）"
@@ -76,6 +79,7 @@ Var ExtractTo
 Var ProgressWindow
 Var Repair
 Var SkipLaunch
+Var LanDeclined
 
 Function .onInit
   ${GetParameters} $R0
@@ -148,7 +152,7 @@ Section "-Install"
   ${If} ${SectionIsSelected} ${SecDesktop}
     StrCpy $1 "-DesktopShortcut"
   ${EndIf}
-  ; Silent installs take the built-in gateway's LAN choice from oep-gateway.json instead of asking.
+  ; Silent installs keep the current gateway or take the mode from oep-gateway.json.
   ${If} ${Silent}
     StrCpy $1 "$1 -Silent"
   ${EndIf}
@@ -156,8 +160,20 @@ Section "-Install"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
   nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow $1 $Repair'
   Pop $0
+  ${If} $0 == 12
+    SetErrorLevel 0
+    Quit
+  ${EndIf}
   ${If} $0 == 11
+  ${OrIf} $0 == 14
     StrCpy $SkipLaunch 1
+  ${EndIf}
+  ${If} $0 == 13
+  ${OrIf} $0 == 14
+    StrCpy $LanDeclined 1
+  ${EndIf}
+  ${If} $0 == 11
+  ${OrIf} $LanDeclined == 1
     StrCpy $0 0
   ${EndIf}
   done:
@@ -173,6 +189,12 @@ Section "-Install"
     Abort "$(FailedShort)"
   ${EndIf}
 SectionEnd
+
+Function ShowSetupResult
+  ${If} $LanDeclined == 1
+    ${NSD_SetText} $mui.FinishPage.Text "$(LanDeclinedText)"
+  ${EndIf}
+FunctionEnd
 
 Function LaunchOEP
   ${If} $SkipLaunch != 1

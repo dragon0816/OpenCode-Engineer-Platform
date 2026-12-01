@@ -3754,10 +3754,11 @@ try {
   gatewayConfigured = !bootstrap.gatewaySetup;
   await voice.loadSettings();
   void voice.refresh(true);
-  bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress);
+  bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress, bootstrap.gatewayRemoteSetup);
   bindGatewaySettings(openFeaturePreview, closeTab);
   bindGatewayDetect('detect-gateway', 'detect-gateway-status');
   bindGatewayDetect('gateway-detect', 'gateway-status');
+  bindGatewayDetect('llm-gateway-use', 'llm-gateway-message', { builtin: true });
   plugins.connect();
   setText(connection, message('chat.connected'));
   setText(model, bootstrap.alias);
