@@ -135,7 +135,9 @@ export class SharePublishing {
     if (!ready) return { ready, sources: [], unresolved: [], features };
     const { key } = this.account();
     const unresolved = this.journal().filter((attempt) => attempt.binding === key && attempt.status === 'unknown').map(({ family }) => family);
-    const editions = this.knowledge?.overview().filter(({ id, ready, marketplace }) => ready && !marketplace && id !== 'oep-synthetic-demo')
+    // A local edition (「在這台 OEP 使用」) goes out only after the owner presses Publish for its review.
+    const editions = this.knowledge?.overview().filter(({ id, ready, marketplace, revision }) => ready && !marketplace &&
+      id !== 'oep-synthetic-demo' && !this.portable?.localEdition?.(id, revision))
       .map(({ id, title, revision }) => ({ kind: 'bi_dataset' as const, id, title, revision })) ?? [];
     return { ready, sources: [...this.library.sharePublicationSources(), ...editions, ...this.itemSources()], unresolved, features };
   }
@@ -286,6 +288,7 @@ export class SharePublishing {
     let edition: ReturnType<KnowledgeStore['portableEdition']>;
     try { edition = this.knowledge.portableEdition(vault, revision, domains); }
     catch (error) { portableFailure(error); }
+    if (this.portable.localEdition?.(vault, revision)) throw invalid();
     if (input.visibility !== 'team') throw new HttpError(422, 'share-knowledge-private-unavailable');
     const credential = this.connection.credentialCheck();
     let bytes: Buffer;

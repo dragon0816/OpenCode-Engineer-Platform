@@ -5,7 +5,9 @@ import type { Domain } from '../../../../packages/knowledge/src/bi/domains.ts';
 import { HttpError } from './errors.ts';
 
 export type PortableContext = { domains: (vault: string) => Domain[]; secret: (text: string) => boolean;
-  benchmarkScore?: (vault: string, revision: string) => number | undefined };
+  benchmarkScore?: (vault: string, revision: string) => number | undefined;
+  /** An edition used only on this OEP (「在這台 OEP 使用」) is not committed to Git or offered to the marketplace. */
+  localEdition?: (vault: string, revision: string) => boolean };
 
 export function portableFailure(error: unknown): never {
   if (error instanceof PortableError) {

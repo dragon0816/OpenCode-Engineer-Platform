@@ -1,7 +1,9 @@
 import { errorText, request } from './api.js';
 import { message, setText } from './i18n.js';
 
-const endpoint = '/api/capabilities/knowledge/export';
+const publishedEndpoint = '/api/capabilities/knowledge/export';
+// An approved review exports before it is used or published (「匯出離線檔」, DECISIONS 2026-12-01).
+const reviewEndpoint = '/api/knowledge/reviews/export';
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -19,7 +21,9 @@ function checkbox(label, id) {
   return { control, field };
 }
 
+/** `edition` is `{ vault, revision }` for an active edition or `{ id }` for an approved review. */
 export async function openKnowledgeExport(openPanel, edition, opener) {
+  const endpoint = edition.id === undefined ? publishedEndpoint : reviewEndpoint;
   const { body, signal } = openPanel('knowledge-export', message('knowledge.export'), opener);
   const status = element('p', message('ui.loading-2'));
   status.setAttribute('role', 'status');
@@ -36,8 +40,8 @@ export async function openKnowledgeExport(openPanel, edition, opener) {
       download.disabled = true;
       setText(status, message('capabilities.working'));
       try {
-        const result = await request(endpoint, { data: { ...edition, includeOriginals: include.control.checked },
-          signal, download: true });
+        const data = edition.id === undefined ? { ...edition, includeOriginals: include.control.checked } : edition;
+        const result = await request(endpoint, { data, signal, download: true });
         if (signal.aborted) return;
         const link = element('a');
         link.href = URL.createObjectURL(result.blob);
@@ -50,7 +54,8 @@ export async function openKnowledgeExport(openPanel, edition, opener) {
     });
     const title = element('h3', preview.title);
     title.dataset.uiContent = '';
-    body.replaceChildren(title, element('p', message('knowledge.release-version', { version: edition.revision })));
+    body.replaceChildren(title, element('p', message('knowledge.release-version', { version: edition.revision ?? preview.revision })));
+    if (preview.published === false) body.append(element('p', message('knowledge.export-unpublished')));
     if (preview.originalCount) body.append(include.field);
     body.append(download, status);
     status.replaceChildren();

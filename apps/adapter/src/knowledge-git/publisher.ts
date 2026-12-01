@@ -73,6 +73,10 @@ export class KnowledgePublisher {
     this.clock = clock;
   }
 
+  private localEdition(vault: string, revision: string) {
+    return Boolean(this.context.localEdition?.(vault, revision));
+  }
+
   private repository(vault: string) {
     return join(this.root, 'pub', sha256(vault).slice(0, 16));
   }
@@ -134,7 +138,7 @@ export class KnowledgePublisher {
     const fields = Object.fromEntries(cardTypes.map(type => [type, [...new Set(snapshot.cards.filter(card => card.type === type)
       .flatMap(card => Object.keys(card.fields)))].sort()]));
     return {
-      available: this.git.available, revision, cardTypes, fields,
+      available: this.git.available, revision, cardTypes, fields, localEdition: this.localEdition(vault, revision),
       signer: this.state.signer() ? { fingerprint: fingerprint(this.state.signer()!.publicKey), publicKey: this.state.signer()!.publicKey } : null,
       settings: settings ? { remoteUrl: settings.remoteUrl, hasCredential: Boolean(settings.credentialRef), windowDays: settings.windowDays,
         dateFields: settings.dateFields, repositoryId: settings.repositoryId } : null,
@@ -191,6 +195,8 @@ export class KnowledgePublisher {
     const revision = snapshot.publication.revision;
     const existing = this.state.edition(vault, revision);
     if (existing) return existing;
+    // A local edition stays on this OEP until the owner publishes its review.
+    if (this.localEdition(vault, revision)) return;
     this.busy.add(vault);
     try {
       const preparedAt = this.clock().toISOString();
