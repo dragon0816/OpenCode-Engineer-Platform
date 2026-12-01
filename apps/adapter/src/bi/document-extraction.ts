@@ -60,6 +60,7 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   baseRevision?: string | null; reviewState?: string; staleReviewId?: string; vault?: string; title?: string; publication?: string;
   summary?: Counts;
   sourceRemoved?: boolean;
+  batchCount?: number;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
   benchmarkCurrent?: boolean; benchmarkFresh?: boolean; benchmarkDomain?: string; canBenchmark?: boolean;
   benchmarkRatings?: BenchmarkRatings;
@@ -83,7 +84,8 @@ type Checkpoint = { target: SchemaTarget; consent: boolean; settings: PipelineSe
   packDomain?: string; scheduled?: ScheduledReview };
 type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint; settingsKey?: string; testedWith?: string;
   conversionVersion?: number; reingesting?: string[]; reviewTesting?: PipelineSettings['testing']; selectedCandidates?: string[];
-  htmlCharset?: string };
+  htmlCharset?: string; batchSources?: { id: string; source: string; revision: number }[] };
+type ConvertedSegment = Projection['segments'][number] & { ref?: string };
 type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?: string; mode?: PipelineMode;
   scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; packDomain?: unknown; reconvert?: boolean; inbox?: InboxBuild };
 
@@ -675,6 +677,8 @@ export class DocumentExtraction {
         if (!status.checkpoint || status.sourceRemoved || status.vault !== vault ||
             vault !== target.vault && status.schema !== target.schema.id) throw new Error('BI source selection changed');
         items.push({ kind, id, name: status.source.title || status.source.ref });
+        invalidate ||= Boolean(this.database().prepare(`SELECT 1 FROM runs, json_each(status,'$.batchSources') AS source
+          WHERE json_extract(source.value,'$.id')=? LIMIT 1`).get(id));
         for (const card of status.candidates) developed.push(candidate(status, card.id, card.name || card.id));
         const review = status.reviewId ?? status.pending?.id;
         if (review) {
@@ -892,6 +896,7 @@ export class DocumentExtraction {
     this.refreshAssessmentIssues(stored);
     const { pending, checkpoint, settingsKey: _settingsKey, testedWith, conversionVersion: _conversionVersion,
       reingesting: _reingesting, reviewTesting: _reviewTesting, selectedCandidates: _selectedCandidates, htmlCharset: _htmlCharset,
+      batchSources: _batchSources,
       ...status } = stored;
     const document = status.source;
     if (status.vault && !status.scheduled && !document.url && document.sha256 && biDocumentFile(document.ref) === 'pdf') {
@@ -933,11 +938,12 @@ export class DocumentExtraction {
     if (review) status.reviewState = review.publication ? 'published' : review.status;
     if (review && review.publication) status.publication = review.publication;
     const source = this.conversionKey(stored);
-    const revision = source && this.knowledge.reviewStore.conversionRevision(source);
-    if (status.conversion && source && revision) {
-      const stale = revision.revision !== (stored.conversionVersion ?? 0) && stored.stage !== 'convert';
-      status.conversion = { ...status.conversion, revision: revision.revision, edited: revision.markdown !== null, stale,
-        ...(revision.markdown !== null && conversionPreview(editedSegments(revision.markdown, source, revision.revision))) };
+    const revision = source ? this.knowledge.reviewStore.conversionRevision(source) : undefined;
+    if (status.conversion && (revision || stored.batchSources)) {
+      const stale = !this.conversionCurrent(stored) && stored.stage !== 'convert';
+      const markdown = source && revision?.markdown;
+      status.conversion = { ...status.conversion, revision: revision?.revision, edited: revision?.markdown != null, stale,
+        ...(typeof markdown === 'string' && source && revision && conversionPreview(editedSegments(markdown, source, revision.revision))) };
       if (stale && !status.scheduled) {
         if (status.reviewId && !status.publication) status.staleReviewId = status.reviewId;
         status.state = 'converted';
@@ -967,6 +973,12 @@ export class DocumentExtraction {
   }
 
   private conversionCurrent(status: StoredStatus) {
+    if (status.batchSources) {
+      const store = this.knowledge.reviewStore;
+      const removed = new Set(store.biWorkingDeletions(status.vault!).items.filter(({ kind }) => kind === 'run').map(({ id }) => id));
+      return status.batchSources.every(({ id, source, revision }) =>
+        !removed.has(id) && (store.conversionRevision(source)?.revision ?? 0) === revision);
+    }
     const source = this.conversionKey(status);
     return !source || (this.knowledge.reviewStore.conversionRevision(source)?.revision ?? 0) === (status.conversionVersion ?? 0);
   }
@@ -1066,9 +1078,10 @@ export class DocumentExtraction {
     const markdown = value === null ? null : string(value, 'conversion Markdown', conversionMarkdownLimit).replace(/\r\n?/g, '\n');
     if (markdown !== null && (Buffer.byteLength(markdown) > conversionMarkdownLimit ||
         editedSegments(markdown, scope, 0).length > 1500)) throw new Error('Conversion Markdown exceeds the source limit');
-    const reviews = this.database().prepare(`SELECT status FROM runs
-      WHERE json_extract(status,'$.vault')=? AND json_extract(status,'$.source.documentId')=? AND json_extract(status,'$.source.ref')=?`)
-      .all(status.vault!, status.source.documentId!, status.source.ref).flatMap(({ status: body }) => {
+    const reviews = this.database().prepare(`SELECT status FROM runs WHERE json_extract(status,'$.vault')=? AND (
+      (json_extract(status,'$.source.documentId')=? AND json_extract(status,'$.source.ref')=?) OR
+      EXISTS (SELECT 1 FROM json_each(status,'$.batchSources') WHERE json_extract(value,'$.source')=?))`)
+      .all(status.vault!, status.source.documentId!, status.source.ref, scope).flatMap(({ status: body }) => {
         const { reviewId, pending } = JSON.parse(String(body)) as StoredStatus;
         // Pending receipts also cover an interruption between staging and recording the review.
         return [reviewId, pending?.id].filter((id): id is string => Boolean(id));
@@ -1292,7 +1305,7 @@ export class DocumentExtraction {
       else pending.draft.biEdition = edition;
       if (version !== undefined && working?.version !== version) throw new Error('BI working draft changed');
       const source = this.conversionKey(stored);
-      const dependency = source ? { source, revision: stored.conversionVersion ?? 0 } : undefined;
+      const dependency = stored.batchSources ?? (source ? { source, revision: stored.conversionVersion ?? 0 } : undefined);
       if ('repositorySnapshot' in pending.draft) store.stageBiWorkingSnapshot(pending.id, pending.draft, provenance, dependency);
       else stageReviewProposal(store, pending.id, pending.draft, provenance, dependency);
     }
@@ -1309,6 +1322,34 @@ export class DocumentExtraction {
     status.reviewId = reviewId;
     status.state = 'awaiting-review';
     this.save(status, receipt);
+  }
+
+  createBatch(id: string, sources: string[]) {
+    if (sources.length < 2) return sources[0];
+    const first = this.load(sources[0]);
+    const status: StoredStatus = { id, source: { ref: 'folder batch', domainHint: first.source.domainHint },
+      vault: first.vault, title: first.title, schema: first.schema, settingsKey: first.settingsKey, reviewDomain: first.reviewDomain,
+      checkpoint: first.checkpoint, mode: 'step', stage: 'convert', state: 'converted',
+      completedChunks: 0, totalChunks: 0, candidates: [] };
+    this.setBatchSources(status, sources);
+    this.save(status);
+    return id;
+  }
+
+  private setBatchSources(status: StoredStatus, ids: string[]) {
+    const store = this.knowledge.reviewStore;
+    let segments = 0;
+    status.batchSources = ids.flatMap(id => {
+      const run = this.load(id);
+      const source = this.conversionKey(run);
+      if (!source || run.sourceRemoved || run.vault !== status.vault) return [];
+      const revision = store.conversionRevision(source)?.revision ?? 0;
+      segments += this.convertedSegments({ ...run, conversionVersion: revision }).length;
+      return [{ id, source, revision }];
+    });
+    status.batchCount = status.batchSources.length;
+    if (!status.batchCount) throw new Error('No converted sources in the batch');
+    status.conversion = { segments, preview: [] };
   }
 
   start(input: DocumentInput, schema: unknown, consent: boolean, options?: BuildOptions, intakeVault?: string) {
@@ -1402,7 +1443,7 @@ export class DocumentExtraction {
   resume(id: string, options: BuildOptions) {
     const status = this.load(id);
     if (status.sourceRemoved && status.stage === 'convert') throw new Error('BI source has been removed');
-    const stale = Boolean(this.conversionKey(status)) && !this.conversionCurrent(status);
+    const stale = !this.conversionCurrent(status);
     if (stale && !status.checkpoint && status.vault) {
       const existing = [...this.targets()].find(([, target]) => target.vault === status.vault && target.schema.id === status.schema);
       const base = this.knowledge.reviewStore.reviewBase(status.vault);
@@ -1441,8 +1482,9 @@ export class DocumentExtraction {
     if (status.state === 'converted') {
       const scope = this.conversionKey(status);
       if (scope) status.conversionVersion = this.knowledge.reviewStore.conversionRevision(scope)?.revision;
-      const segments = this.convertedSegments(status);
-      this.run(status, options, (signal, worker) => this.ingest(segments, checkpoint, status, signal, worker));
+      if (status.batchSources) this.setBatchSources(status, status.batchSources.map(({ id }) => id));
+      const groups = this.convertedGroups(status);
+      this.run(status, options, (signal, worker) => this.ingest(groups.flat(), checkpoint, status, signal, worker, undefined, groups));
     } else return this.benchmark(id, options);
     return this.status(id)!;
   }
@@ -1455,7 +1497,17 @@ export class DocumentExtraction {
 
   private originalSegments(status: StoredStatus) { return this.originalProjection(status).segments; }
 
-  private convertedSegments(status: StoredStatus) {
+  private convertedGroups(status: StoredStatus): ConvertedSegment[][] {
+    if (!status.batchSources) return [this.convertedSource(status)];
+    return status.batchSources.map(({ id, revision }) => {
+      const run = this.load(id);
+      return this.convertedSource({ ...run, conversionVersion: revision }).map(segment => ({ ...segment, ref: run.source.ref }));
+    });
+  }
+
+  private convertedSegments(status: StoredStatus) { return this.convertedGroups(status).flat(); }
+
+  private convertedSource(status: StoredStatus) {
     const scope = this.conversionKey(status);
     const version = status.conversionVersion;
     const revision = scope && version && this.knowledge.reviewStore.conversionRevision(scope, version);
@@ -1469,8 +1521,8 @@ export class DocumentExtraction {
     if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= segments.length) {
       throw new Error('Unknown converted source passage');
     }
-    const { locator, text } = segments[index];
-    return { source: status.source.ref, locator, text, index, total: segments.length };
+    const { ref, locator, text } = segments[index];
+    return { source: ref ?? status.source.ref, locator, text, index, total: segments.length };
   }
 
   private editableCandidates(status: StoredStatus) {
@@ -1559,7 +1611,8 @@ export class DocumentExtraction {
     }
     const { schema, vault } = checkpoint.target;
     const type = biTemplate(schema)?.cardType ?? 'record';
-    const sources = new Map(this.convertedSegments(status).map((segment, index) => [String(index), { ...segment, ref: status.source.ref }]));
+    const sources = new Map(this.convertedSegments(status).map((segment, index) => [String(index),
+      { ...segment, ref: segment.ref ?? status.source.ref }]));
     const { errors, verified } = verifyCardMarkdown(card, schema, type, candidate.name, sources);
     const domains = this.domains(vault, schema);
     const domain = domains.find(({ id }) => id === card.domain);
@@ -1977,8 +2030,8 @@ export class DocumentExtraction {
     throw new ExtractionError('model');
   }
 
-  private async ingest(segments: Projection['segments'], checkpoint: Checkpoint, status: StoredStatus, signal: AbortSignal,
-    worker: typeof documentWorker, inbox?: InboxBuild) {
+  private async ingest(segments: ConvertedSegment[], checkpoint: Checkpoint, status: StoredStatus, signal: AbortSignal,
+    worker: typeof documentWorker, inbox?: InboxBuild, groups = [segments]) {
     signal.throwIfAborted();
     const { target, consent, settings } = checkpoint;
     let config = settings.ingest;
@@ -2010,7 +2063,8 @@ export class DocumentExtraction {
     checkpoint.settings = { ...settings, ingest: config };
     status.baseRevision = base.parent;
     const changedRules = canonical(config) !== canonical(defaults.ingest);
-    const receipt = sha256(canonical([vault, schema.sha256, status.source.documentId, status.source.ref,
+    const document = status.batchSources?.map(({ source, revision }) => [source, revision]) ?? status.source.documentId;
+    const receipt = sha256(canonical([vault, schema.sha256, document, status.source.ref,
       ...(status.conversionVersion ? [{ conversionRevision: status.conversionVersion }] : []),
       ...(status.source.domainHint ? [{ domain: status.source.domainHint.id }] : []),
       ...(changedRules ? [config] : []), ...(config.method === 'model' ? [sha256(instructions)] : []),
@@ -2048,22 +2102,31 @@ export class DocumentExtraction {
       this.save(status, receipt);
       return;
     }
-    const plan = await worker<Plan>(['plan'], json(segments), signal);
-    status.totalChunks = plan.chunks.length;
-    this.save(status);
     const allFields = schema.document.fields as string[];
     const definitions = new Map(allFields.map(field => [field, biFieldDefinition(schema, field)]));
     const fields = allFields.filter(field => definitions.get(field)?.basis !== 'metadata');
     const narrative = fields.filter(field => readingField(definitions.get(field)));
     const assessments = fields.filter(field => definitions.get(field)?.basis === 'assessment');
     const partials: ReturnType<typeof verifyCandidate>[] = [];
-    for (const chunk of plan.chunks) {
-      const extracted = config.method === 'rules' ? await worker<ReturnType<typeof modelCandidates>>(['rules'],
-        json({ chunk, fields, labels: config.labels }), signal) :
-        await this.extractChunk(plan.prompt, fields, chunk, signal, config, narrative, assessments, instructions, inbox);
-      partials.push(...extracted.map(candidate => verifyCandidate(candidate, chunk, segments, fields, definitions)));
-      status.completedChunks++;
-      this.save(status);
+    const plans: Plan[] = [];
+    for (const group of groups) plans.push(await worker<Plan>(['plan'], json(group), signal));
+    status.totalChunks = plans.reduce((total, plan) => total + plan.chunks.length, 0);
+    this.save(status);
+    let offset = 0;
+    for (const [index, plan] of plans.entries()) {
+      for (const sourceChunk of plan.chunks) {
+        const chunk = offset ? sourceChunk.map(({ id, text }) => {
+          const [segment, part] = id.split('.');
+          return { id: (Number(segment) + offset) + '.' + part, text };
+        }) : sourceChunk;
+        const extracted = config.method === 'rules' ? await worker<ReturnType<typeof modelCandidates>>(['rules'],
+          json({ chunk, fields, labels: config.labels }), signal) :
+          await this.extractChunk(plan.prompt, fields, chunk, signal, config, narrative, assessments, instructions, inbox);
+        partials.push(...extracted.map(candidate => verifyCandidate(candidate, chunk, segments, fields, definitions)));
+        status.completedChunks++;
+        this.save(status);
+      }
+      offset += groups[index].length;
     }
     status.state = 'validating';
     this.save(status);
@@ -2092,7 +2155,7 @@ export class DocumentExtraction {
     return status.candidates.filter(({ id, state }) => state === 'pass' && (!status.selectedCandidates || status.selectedCandidates.includes(id)));
   }
 
-  private async prepareCandidates(status: StoredStatus, segments: Projection['segments'], receipt: string, reviewId: string, signal: AbortSignal) {
+  private async prepareCandidates(status: StoredStatus, segments: ConvertedSegment[], receipt: string, reviewId: string, signal: AbortSignal) {
     const checkpoint = status.checkpoint!;
     const { target, consent } = checkpoint;
     const { vault, schema } = target;
@@ -2143,7 +2206,7 @@ export class DocumentExtraction {
           const bytes = Buffer.from(segments[segment].text);
           const hash = sha256(bytes);
           store.uploadReviewSource(hash, bytes);
-          draft.sources.push({ id: sourceId, ref: status.source.ref, sha256: hash, locator: ocrLocator(locator, ocr) });
+          draft.sources.push({ id: sourceId, ref: segments[segment].ref ?? status.source.ref, sha256: hash, locator: ocrLocator(locator, ocr) });
           uploads.set(segment, sourceId);
         }
         draft.evidence.push({ sourceId, cardId, field, start, end: start + quote.length });

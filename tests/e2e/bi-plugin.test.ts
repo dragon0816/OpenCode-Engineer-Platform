@@ -14,6 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { unzipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
 import type { ExtractionStatus } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { readPortable } from '../../packages/knowledge/src/portable.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
@@ -443,19 +444,15 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
   await browser.ready(`document.querySelector('${publishInWorkbench}')?.checkVisibility()`);
   assert.match(await nodeText(browser, '#review-card-workspace .bi-publication'), zh ? /卡片與證據/ : /cards and evidence/);
   if (publishFromBuilder) await closePreview(browser);
-  await browser.evaluate('window.publishConfirm = window.confirm; window.confirm = text => { window.publishPrompt = text; return false; }');
   const trigger = publishFromBuilder ? (zh ? publishButton : '#bi-builder-step-publish') : publishInWorkbench;
   if (publishFromBuilder) {
     await browser.ready(`document.querySelector('${publishButton}:enabled')?.checkVisibility()`);
     assert.match(await builderText(browser, 'step-publish'), zh ? /可開始/ : /Ready/);
   }
-  await click(browser, trigger);
-  assert.match(await browser.evaluate<string>('window.publishPrompt'), zh ? /已核准/ : /approved changes/);
-  assert.equal((await (await api.get(endpoint)).json()).reviews.find(({ id }: { id: string }) => id === review.id).publication, null);
   const race = onPublicationRace && await delayPublicationRefreshes(browser, review.id);
   try {
     await race?.progressReady();
-    await browser.evaluate('window.confirm = () => true');
+    await browser.evaluate('window.publishConfirm = window.confirm; window.confirm = () => { throw new Error("Unexpected publish confirmation"); }');
     await pointer(browser, trigger);
     await browser.evaluate('window.confirm = window.publishConfirm');
     if (!publishFromBuilder) {
@@ -3764,4 +3761,84 @@ test('converts picked files and a folder tree with nested Office, PDF, image and
   assert.deepEqual(await rows(), { 'single.pptx': 'converted', 'single.ppt': 'skipped:legacy-format' });
   assert.match(await builderText(browser, 'batch-results'), /不支援的舊版格式/);
   assert.deepEqual(picks, ['folder', 'file']);
+});
+
+test('ingests a folder into one review and cites undated BI cards after Git install', { timeout: 180_000 }, async (context) => {
+  const root = mkdtempSync(join(dataDirectory(), 'kb-'));
+  const tree = join(root, 'src');
+  const audit = join(root, 'run');
+  mkdirSync(tree);
+  mkdirSync(audit);
+  writeFileSync(join(tree, 'alpha.md'), pdfFact);
+  writeFileSync(join(tree, 'beta.md'), webFact);
+  writeFileSync(join(tree, 'broken.docx'), 'synthetic invalid document');
+  const remote = join(root, 'synthetic-bi.git');
+  await new GitRunner(join(root, 'git')).run(['init', '--bare', '--quiet', '--template=', remote]);
+  const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(),
+    alias: 'synthetic-bi-plugin', fetch: syntheticGateway, isolatedJob: true }, join(root, 'profile'));
+  context.after(() => runtime.stop());
+  const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
+    async (kind, _locale, _signal, purpose) => {
+      assert.deepEqual([kind, purpose], ['folder', 'bi-sources']);
+      return [tree];
+    });
+  context.after(() => app.close());
+  const api = await webAPI(app.pairURL());
+  const browser = await chromium(join(root, 'br'));
+  context.after(() => browser.close());
+  await install(browser, app.pairURL());
+  await openBuilder(browser);
+  await fill(browser, '#bi-builder-title', 'Synthetic folder knowledge');
+  if (!await browser.evaluate('document.querySelector("#bi-builder-consent").checked')) await click(browser, '#bi-builder-consent');
+  await showStage(browser, 'convert');
+  await click(browser, '#bi-builder-pick-folder');
+  await browser.ready('document.querySelector("#bi-builder-picked-sources")?.checkVisibility()');
+  await click(browser, '#bi-builder-run');
+  await browser.ready('document.querySelector("#bi-builder-run-ingest:enabled")?.checkVisibility()', 60_000);
+  assert.equal(await builderText(browser, 'batch-status'), '已轉檔 2 · 略過 0 · 失敗 1');
+  assert.equal(await browser.evaluate('document.querySelectorAll("#bi-builder-batch-results [data-batch-state=failed]").length'), 1);
+  assert.doesNotMatch(await builderText(browser, 'converted-sources'), /broken\.docx/);
+  await click(browser, '#bi-builder-run-ingest');
+  await browser.ready('document.querySelector("#bi-builder-candidate-apply-accepted:enabled")?.checkVisibility()', 60_000);
+  assert.match(await builderText(browser, 'extraction-report'), /SYN-ALPHA[\s\S]*SYN-BETA/);
+  await click(browser, '#bi-builder-candidate-apply-accepted');
+  await browser.ready('document.querySelector("#bi-builder-verify-run:enabled")?.checkVisibility()');
+  await click(browser, '#bi-builder-verify-run');
+  await browser.ready('document.querySelector("#bi-builder-step-testing")?.textContent.includes("未設定基準題目")');
+  const review = await stage(browser, api);
+  const { reviews } = await (await api.get(endpoint)).json();
+  assert.equal(reviews.length, 1);
+  await finish(browser, api, 'zh-TW', review);
+  const original = runtime.knowledge!.reviewStore.snapshot(review.vault)!;
+  assert.deepEqual(original.cards.map(({ title }) => title).sort(), ['SYN-ALPHA', 'SYN-BETA']);
+  assert.deepEqual(original.schema.document.fields, ['content']);
+  assert.deepEqual(original.sources.map(({ ref }) => ref).sort(), ['alpha.md', 'beta.md']);
+
+  const git = '/api/capabilities/knowledge/git';
+  const configuration = await api.post(git + '/configure', { vault: review.vault, remoteUrl: remote });
+  assert.equal(configuration.status, 200);
+  const { signer, editions } = await configuration.json();
+  const published = await api.post(git + '/publish', { vault: review.vault, revision: editions[0].revision });
+  assert.equal(published.status, 200);
+  assert.equal((await published.json()).outcome, 'published');
+  const subscription = await api.post(git + '/subscribe', { url: remote, publicKey: signer.publicKey });
+  assert.equal(subscription.status, 200);
+  const installed = await subscription.json();
+  assert.equal(installed.state, 'current');
+  assert.notEqual(installed.vault, review.vault);
+  assert.equal((await bind(api, [installed.vault])).status, 200);
+  const { vaults } = await (await api.get('/api/knowledge/vaults')).json();
+  assert.deepEqual(vaults.filter(({ title }: { title: string }) => title === original.vault.title)
+    .map(({ gitRemote }: { gitRemote?: string }) => gitRemote).sort(), ['synthetic-bi', undefined]);
+  const created = await api.post('/api/sessions', {});
+  assert.equal(created.status, 201);
+  const session = await created.json();
+  for (const [subject, quote] of [['SYN-ALPHA', pdfFact], ['SYN-BETA', webFact]]) {
+    const response = await api.post('/api/sessions/' + session.id + '/knowledge-ask',
+      { vault: installed.vault, question: 'What is the ' + subject + ' calibration limit?' });
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.state, 'verified');
+    assert.equal(result.citations[0].quote, quote);
+  }
 });

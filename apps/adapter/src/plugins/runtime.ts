@@ -89,7 +89,7 @@ export class PluginRuntime {
   private readonly jobs = new Map<string, Job>();
   private schemaProjection?: { grant: Grant; inputHash: string; result: unknown };
   // Folder and multi-file conversions: one runs at a time, the latest few stay readable for their result lists.
-  private readonly batches = new Map<string, { batch: SourceBatch; owner: string; rebind(next: Grant): void }>();
+  private readonly batches = new Map<string, { batch: SourceBatch; owner: string; build: Promise<string | undefined>; rebind(next: Grant): void }>();
   private readonly batchStop = new AbortController();
   private closed = false;
   private readonly registry: PluginRegistry;
@@ -423,10 +423,13 @@ export class PluginRuntime {
           },
         };
         const batch = new SourceBatch(roots, converter, documentFileLimit, this.batchStop.signal);
+        const build = batch.done.then(() => this.closed ? undefined : extraction.createBatch(batch.id,
+          batch.view().items.flatMap(({ state, run }) => state === 'converted' && run ? [run] : [])));
+        void build.catch(() => { /* The final progress request reports the failure. */ });
         grant.picks!.delete(String(params.selection));
         for (const [key, { batch: earlier }] of this.batches) if (!earlier.active() && this.batches.size >= 4) this.batches.delete(key);
         // Each progress request rebinds the batch to the newest page token, so a long batch outlives a renewed token.
-        this.batches.set(batch.id, { batch, owner: grant.owner, rebind: next => { current = next; } });
+        this.batches.set(batch.id, { batch, build, owner: grant.owner, rebind: next => { current = next; } });
         return batch.view();
       }
       case 'bi.batch':
@@ -435,7 +438,8 @@ export class PluginRuntime {
         requirePlugin(entry && entry.owner === grant.owner, 'runtime-forbidden');
         entry.rebind(grant);
         if (method === 'bi.cancelbatch') entry.batch.cancel();
-        return entry.batch.view();
+        const view = entry.batch.view();
+        return { ...view, ...(entry.batch.active() ? {} : { build: await entry.build }) };
       }
       case 'bi.schemas': {
         try { return await extraction.importSchemas(params.folder, signal, run); }
