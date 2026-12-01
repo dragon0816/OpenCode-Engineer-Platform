@@ -9,13 +9,14 @@ import { boundedWorkflowValue } from '../workflow-definition.ts';
 import { sandboxPath, type PythonSandbox } from '../python-sandbox.ts';
 import { BuildError, buildName } from './build-store.ts';
 import { patchOperationProblem } from './patch.ts';
+import { planArgsProblem, planSources, planTemplates, type ConversationFile } from './plan.ts';
 import { salesWorkbookFolder } from '../workflow-sales-workbook.ts';
 import type { Builder, BuilderContext } from './builder.ts';
 
 import { builderToolNames as names, pythonTool } from '../../opencode/permissions.ts';
 
 export const [catalogTool, formatTool, buildWriteTool, buildCheckTool, buildTrialTool, buildSubmitTool, buildStatusTool,
-  buildTemplateTool, buildPatchTool] = names;
+  buildTemplateTool, buildPatchTool, buildPlanTool, buildAssembleTool] = names;
 export const templateKinds = ['sales-orders'] as const;
 export { pythonTool };
 // `sales-orders` is a complete Sales OI Workflow template (CRM browser read, owner mapping, Owner x month EUR workbook).
@@ -217,6 +218,48 @@ export const builderTools = [{
       return problem && `Operation ${index}: ${problem}`;
     }).find(Boolean) : undefined) ??
     (!boundedWorkflowValue(args.operations, contentLimit) ? `operations are over ${contentLimit / 1024} KiB; split them into several calls.` : undefined),
+}, {
+  name: buildPlanTool, readOnly: false, required: ['title', 'steps'],
+  properties: { build: buildId, name: string(50, 'lowercase-kebab-case name for a new build'), title: string(120, 'Workflow title in the owner\'s words'),
+    template: { type: 'string', enum: [...planTemplates], description: 'The template the Workflow starts from (oep_capability_catalog templates); leave out when none fits' },
+    steps: { type: 'array', minItems: 1, maxItems: 20, description: 'The procedure in order, in the owner\'s words',
+      items: { type: 'object', properties: { text: string(300, 'What the step does, for example "Open the CRM and filter the orders by fiscal year"'),
+        capability: string(80, 'The capability from oep_capability_catalog that does it'),
+        template_step: { type: 'integer', minimum: 0, description: '0-based step of the template it uses' } }, required: ['text', 'capability'] } },
+    parameters: { type: 'array', maxItems: 20, description: 'Values the Workflow needs. Give value when the SOP, an attachment or the ' +
+      'owner states it; leave value out when unknown (OEP lists it as missing). For a template, OEP adds its other parameters ' +
+      'with their defaults and picks the attached mapping.',
+      items: { type: 'object', properties: { name: string(64), label: string(120), value: { type: ['string', 'number', 'boolean'] },
+        source: { type: 'string', enum: [...planSources] } }, required: ['name'] } },
+    questions: { type: 'array', maxItems: 10, items: string(300), description: 'What the SOP leaves unclear, as short questions to the owner' },
+    folder: string(2048, 'Absolute output folder when the owner gave one'),
+    operations: { type: 'array', maxItems: 20, items: { type: 'object' }, description: 'SOP-specific oep_build_patch operations applied ' +
+      'after the template (for example step 1 actions with the SOP\'s labels). Left out on a revised plan, the previous ones stay.' },
+    build_directly: { type: 'boolean', description: 'true when the owner said to build directly: then call oep_build_assemble right away' } },
+  description: 'Plan a Workflow from an SOP before building it. Send the steps (each with its capability and template step), the ' +
+    'values the Workflow needs (known or missing) and the open questions. OEP fills template defaults and the attached files and ' +
+    'shows the plan to the owner as a card with 「照這個計畫建置」. The owner can reply with changes: call it again with build and ' +
+    'the whole updated plan. Then oep_build_assemble builds it. Not an approval: when the owner said to build directly, assemble at once.',
+  validate: (args: Args) => !planArgsProblem(args) && optional(args.build, uuidText) && boundedWorkflowValue(args, contentLimit),
+  explain: (args: Args) => buildProblem(args, false) ?? planArgsProblem(args) ??
+    (!boundedWorkflowValue(args, contentLimit) ? `The plan is over ${contentLimit / 1024} KiB; send the SOP edits with oep_build_assemble operations.` : undefined),
+}, {
+  name: buildAssembleTool, readOnly: false, required: ['build'],
+  properties: { build: buildId, operations: { type: 'array', maxItems: 20, items: { type: 'object' },
+    description: 'oep_build_patch operations that replace the plan\'s SOP-specific edits' } },
+  description: 'Build the Workflow from its plan on the OEP side: the template with the plan\'s values, the plan\'s edits, the check ' +
+    'and a trial with this conversation\'s attachments. The result names the exact problem when a step fails (the patch operation, ' +
+    'the check findings, or the trial step, action, target and page); fix it and call again. A passing draft can be run by the owner at once.',
+  validate: (args: Args) => only(args, ['build', 'operations']) && uuidText(args.build) && optional(args.operations, value =>
+    Array.isArray(value) && value.length <= 20 && value.every(operation => !patchOperationProblem(operation)) &&
+    boundedWorkflowValue(value, contentLimit)),
+  explain: (args: Args) => unknownFields(args, ['build', 'operations']) ?? buildProblem(args) ??
+    (args.operations !== undefined && !(Array.isArray(args.operations) && args.operations.length <= 20)
+      ? 'operations is a list of up to 20 oep_build_patch operations.' : undefined) ??
+    (Array.isArray(args.operations) ? args.operations.map((operation, index) => {
+      const problem = patchOperationProblem(operation);
+      return problem && `Operation ${index}: ${problem}`;
+    }).find(Boolean) : undefined),
 }] as const;
 
 export const pythonToolDefinition = {
@@ -233,6 +276,8 @@ export const pythonToolDefinition = {
 export const builderToolNames = new Set<string>(builderTools.map(({ name }) => name));
 
 export type BuilderInvocation = BuilderContext & { readAttachment: (id: string, original?: boolean) => { name: string; data: Buffer };
+  /** The conversation's attachments (ID and file name, oldest first) for build plans and their trial. */
+  attachments?: () => ConversationFile[];
   /** OCR for sandbox Python (documents.ocr), built for this turn's assistant and classification. */
   ocr?: () => DocumentOcr };
 
@@ -249,6 +294,10 @@ const buildErrorMessages: Record<string, string> = {
   'build-trial-upload-invalid': 'uploads must name an upload parameter of the Workflow (single file) that parameters does not also set.',
   'build-attachment-missing': 'No attachment of this conversation has that ID or file name.',
   'build-patch-invalid': 'The patch was not applied.',
+  'build-plan-invalid': 'The plan was not saved.',
+  'build-plan-missing': 'This build has no plan yet: call oep_build_plan first (with build to add a plan to this draft).',
+  'build-plan-template-missing': 'This plan has no template, so OEP cannot assemble it. Write workflow.json with oep_build_write ' +
+    'following the plan steps, then oep_build_check and oep_build_trial.',
   'build-secret': 'Remove the credential or secret from the content.',
   'build-workflow-missing': 'Write workflow.json (UTF-8 JSON) first.',
   'build-append-missing': 'append adds to an existing file: write its first part without append.',
@@ -309,6 +358,9 @@ export async function invokeBuilderTool(name: string, args: Args, context: Build
       case buildStatusTool: return builder.statuses(context.owner, args.build as string | undefined);
       case buildTemplateTool: return builder.fromTemplate(context, args as Parameters<Builder['fromTemplate']>[1]);
       case buildPatchTool: return builder.patch(context, args as Parameters<Builder['patch']>[1]);
+      case buildPlanTool: return builder.plan(context, args as Parameters<Builder['plan']>[1], context.attachments?.() ?? []);
+      case buildAssembleTool: return await builder.assemble(context, args as Parameters<Builder['assemble']>[1],
+        context.attachments?.() ?? [], id => context.readAttachment(id, true));
     }
   } catch (error) { return failure(error); }
 }

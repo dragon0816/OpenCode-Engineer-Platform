@@ -66,7 +66,7 @@ import { workflowPythonFiles } from '../runs/workflow-python.ts';
 import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
 import { builderToolNames, pythonTool } from '../opencode/permissions.ts';
 import type { Builder } from '../runs/builder/builder.ts';
-import { invokeBuilderTool } from '../runs/builder/build-tools.ts';
+import { buildAssembleTool, buildPlanTool, invokeBuilderTool } from '../runs/builder/build-tools.ts';
 import { BuildError } from '../runs/builder/build-store.ts';
 import { ocrOptions, sandboxOcr } from '../runs/document-recognition.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
@@ -115,7 +115,39 @@ type ToolCard = SearchReport & {
   workflow?: { id: string; assistant: string; prefill: Record<string, unknown>; run?: string };
   python?: { env: string; run: string; files: { path: string; bytes: number; sha256: string }[] };
   officeFile?: { id: string; name: string; sha256: string };
+  /** A build plan card (oep_build_plan); `current` is false once a later plan revision replaced it. */
+  buildPlan?: BuildPlanCard;
+  /** The outcome of assembling a build from its plan (oep_build_assemble); `workflow` is set when the owner can run it now. */
+  buildResult?: BuildResultCard;
 };
+type BuildPlanCard = { build: string; revision: number; current: boolean; assembled: boolean; title: string; template?: string; buildDirectly: boolean;
+  steps: { text: string; capability: string }[]; questions: string[]; operations: number; folder?: string;
+  parameters: { name: string; label?: string; value?: string | number | boolean; source?: string; missing: boolean }[] };
+type BuildResultCard = { build: string; stage: string; result: 'pass' | 'fail' | 'skipped'; needs?: string[]; findings?: string[];
+  failure?: { step?: number; target?: string; reason?: string; action?: number; do?: string; actionTarget?: string; page?: string };
+  workflow?: { id: string; assistant: string } };
+const shortText = (value: unknown, max: number) => typeof value === 'string' ? value.slice(0, max) : undefined;
+const scalar = (value: unknown) => typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) ? value
+  : shortText(value, 2048);
+
+/** The broker's JSON result of a tool, plain or as OpenCode wraps a failed tool ({error: {message: "<JSON>"}}). */
+function brokerResult(texts: unknown[]): Record<string, unknown> | undefined {
+  for (const item of texts) {
+    let value: unknown = item;
+    for (let depth = 0; depth < 4; depth++) {
+      if (typeof value === 'string') {
+        try { value = JSON.parse(value); } catch { break; }
+        continue;
+      }
+      const record = objectRecord(value);
+      const inner = objectRecord(record?.error)?.message;
+      if (record && typeof inner === 'string' && inner.trim().startsWith('{')) { value = inner; continue; }
+      if (record) return record;
+      break;
+    }
+  }
+  return undefined;
+}
 
 function workflowOffer(content: string[], input: unknown): ToolCard['workflow'] {
   for (const text of content) {
@@ -501,6 +533,75 @@ export class ChatService {
     return {};
   }
 
+  /**
+   * The plan card of oep_build_plan and the outcome card of oep_build_assemble. The plan is the one OEP normalized and
+   * returned; whether it is still current and whether the draft can be run come from the build record, never from model text.
+   */
+  private buildCards(session: WebSession, name: string, texts: unknown[]): Pick<ToolCard, 'buildPlan' | 'buildResult'> {
+    const builder = this.building?.builder;
+    if (!builder || !(name.endsWith(buildPlanTool) || name.endsWith(buildAssembleTool))) return {};
+    const result = brokerResult(texts);
+    const sessionOwner = this.store.sessionOwner(session);
+    if (!result || !sessionOwner || typeof result.build !== 'string' || !uuid.test(result.build)) return {};
+    const owner = { agent: sessionOwner.agentID, project: session.project, session: session.id };
+    const redact = (value: string | undefined) => value === undefined ? undefined : this.runtime.redact(value);
+    if (name.endsWith(buildPlanTool)) {
+      const plan = objectRecord(result.plan);
+      if (!plan || !Number.isSafeInteger(plan.revision) || typeof plan.title !== 'string' || !Array.isArray(plan.steps)) return {};
+      const current = builder.planState(owner, result.build);
+      return { buildPlan: {
+        build: result.build, revision: Number(plan.revision), current: current?.revision === plan.revision,
+        assembled: current?.revision === plan.revision && current?.assembled === true,
+        title: redact(shortText(plan.title, 120))!, ...(typeof plan.template === 'string' && { template: shortText(plan.template, 40) }),
+        buildDirectly: plan.buildDirectly === true, operations: Number.isSafeInteger(plan.operations) ? Number(plan.operations) : 0,
+        ...(typeof plan.folder === 'string' && { folder: redact(shortText(plan.folder, 2048)) }),
+        steps: plan.steps.slice(0, 20).flatMap(item => {
+          const step = objectRecord(item);
+          return step && typeof step.text === 'string' && typeof step.capability === 'string'
+            ? [{ text: redact(shortText(step.text, 300))!, capability: shortText(step.capability, 80)! }] : [];
+        }),
+        parameters: (Array.isArray(plan.parameters) ? plan.parameters : []).slice(0, 20).flatMap(item => {
+          const parameter = objectRecord(item);
+          if (!parameter || typeof parameter.name !== 'string') return [];
+          const value = scalar(parameter.value);
+          return [{ name: shortText(parameter.name, 64)!, ...(typeof parameter.label === 'string' && { label: redact(shortText(parameter.label, 120)) }),
+            ...(value !== undefined && { value: typeof value === 'string' ? redact(value) : value }),
+            ...(typeof parameter.source === 'string' && { source: shortText(parameter.source, 20) }), missing: parameter.missing === true }];
+        }),
+        questions: (Array.isArray(plan.questions) ? plan.questions : []).slice(0, 10).flatMap(item =>
+          typeof item === 'string' ? [redact(item.slice(0, 300))!] : []),
+      } };
+    }
+    if (!['pass', 'fail', 'skipped'].includes(String(result.result))) {
+      // A tool error before assembly (no plan, invalid operations) has no stage: show it as a failed assembly.
+      if (typeof result.error !== 'string') return {};
+      return { buildResult: { build: result.build, stage: 'assemble', result: 'fail',
+        failure: { reason: redact(shortText(result.message ?? result.error, 500)) } } };
+    }
+    const failure = objectRecord(result.failure);
+    const detail = objectRecord(failure?.detail);
+    const offer = result.result === 'pass' ? builder.runOffer(owner, result.build) : undefined;
+    return { buildResult: {
+      build: result.build, stage: shortText(result.stage, 20) ?? 'done', result: result.result as BuildResultCard['result'],
+      ...(Array.isArray(result.needs) && { needs: result.needs.slice(0, 20).flatMap(item => typeof item === 'string' ? [item.slice(0, 64)] : []) }),
+      ...(Array.isArray(result.findings) && { findings: result.findings.slice(0, 5).flatMap(item => {
+        const message = objectRecord(item)?.message;
+        return typeof message === 'string' ? [redact(message.slice(0, 300))!] : [];
+      }) }),
+      ...(result.stage === 'patch' && typeof result.message === 'string' && { failure: { reason: redact(result.message.slice(0, 500)) } }),
+      ...(failure && { failure: {
+        ...(Number.isSafeInteger(failure.step) && { step: Number(failure.step) }),
+        ...(typeof failure.target === 'string' && { target: shortText(failure.target, 80) }),
+        ...(typeof failure.reason === 'string' && { reason: redact(shortText(failure.reason, 300)) }),
+        ...(Number.isSafeInteger(failure.action) && { action: Number(failure.action) }),
+        ...(typeof detail?.do === 'string' && { do: shortText(detail.do, 40) }),
+        ...(typeof detail?.target === 'string' && { actionTarget: redact(shortText(detail.target, 200)) }),
+        ...(typeof detail?.page === 'string' && { page: redact(shortText(detail.page, 300)) }),
+      } }),
+      ...(offer && { workflow: { id: offer.workflowId, assistant: sessionOwner.agentID } }),
+    } };
+  }
+
   async state(session: WebSession, readOnly = false, { fullTranscript = readOnly } = {}) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
@@ -545,6 +646,13 @@ export class ChatService {
             ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }),
             ...(status === 'done' && this.toolExtras(session, part.name, content)) }];
         });
+        for (const tool of tools) {
+          const part = message.content.find(item => item.type === 'tool' && item.id === tool.id);
+          if (part?.type !== 'tool' || tool.status === 'running' || tool.status === 'cancelled') continue;
+          const state = part.state as { content?: { type: string; text?: string }[]; error?: unknown };
+          Object.assign(tool, this.buildCards(session, part.name,
+            [...(state.content ?? []).flatMap(entry => entry.type === 'text' ? [entry.text] : []), state.error]));
+        }
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
           text: stripTransportText(this.runtime.redact(text)), createdAt: message.time?.created, tools }] : [];
       });
@@ -1332,6 +1440,7 @@ export class ChatService {
           const ocr = () => sandboxOcr(ocrOptions('auto', 'auto', this.ledger.agentModelSource(scope.agentID) === 'gateway'),
             this.runtime.knowledge, scope.model);
           return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal, ocr,
+            attachments: () => this.store.attachments(session.id).map(({ id, name: file }) => ({ id, name: file })),
             pairing: pairing && { owner: pairing.owner, current: pairing.current },
             current: () => { if (!liveScope()) throw new Error('Tool authorization changed'); toolSignal.throwIfAborted(); },
             readAttachment: (reference, original) => {
