@@ -193,13 +193,8 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           return { enabled };
         }
         if (action === 'preview' || action === 'run') {
-          if (input.fromChat === true && (!agent.enabled || action !== 'run')) throw new HttpError(404, 'workflow-unavailable');
-          const source = store.agentModelSource(agent.id);
-          const job = workflows.start(workflow, action, parameters, budget, { assistant: agent.id, model: agent.defaultModel ?? defaultModel(),
-            gateway: source === 'gateway', hostOwner: true,
-            current: () => store.agents().some(({ id, state }) => id === agent.id && state === 'active') &&
-              store.agentModelSource(agent.id) === source &&
-              (input.fromChat !== true || store.workflowStore().grants(agent.id).includes(workflow.id)) }, 'owner');
+          const job = workflows.startOwner(workflow, action, parameters, budget,
+            { assistant: agent.id, defaultModel: defaultModel(), fromChat: input.fromChat === true });
           return { id: job.id };
         }
         throw missing();

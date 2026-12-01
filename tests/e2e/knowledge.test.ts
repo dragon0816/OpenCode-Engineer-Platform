@@ -759,14 +759,12 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         await mapping.check('feature-jobs-history', preview, { selectors: ['li', 'details p'] });
         await closePreview();
         await clickLabel('#jobs-content', '新增排程');
-        await ready(`document.querySelector('${previewBody} input[type=checkbox]:disabled')`);
-        await selectors(preview, ['input[type=time]', 'textarea', 'select', 'fieldset legend', 'input[type=checkbox]:disabled']);
-        // One Save approves the schedule's actions (DECISIONS 2026-11-30, 1.0.23 gates).
+        await ready(`document.querySelector('${previewBody} select[name=type]')`);
+        await selectors(preview, ['input[type=time]', 'textarea', 'select[name=assistantId]', 'fieldset legend']);
         await labels(preview, ['儲存']);
         await inLocales(browser, async locale => {
-          const summary = await browser.evaluate<string>(`document.querySelector('${previewBody}').textContent`);
-          assert.ok(summary.includes(locale === 'en' ? 'Capabilities this run may use' : '這次工作可使用的能力'));
-          assert.ok(summary.includes(locale === 'en' ? 'RAG (coming in 1.0.16)' : 'RAG（1.0.16 推出）'));
+          const actions = await browser.evaluate<string[]>(`Array.from(document.querySelector('${previewBody} select[name=type]').options, option => option.text)`);
+          assert.deepEqual(actions, locale === 'en' ? ['Run a Workflow', 'Assign to an assistant'] : ['執行工作流程', '交給智能體']);
         });
         assert.equal(await browser.evaluate(`document.querySelector('${previewBody}').textContent.includes('JSON')`), false);
         await featureText(preview);

@@ -381,13 +381,13 @@ async function verifyChoiceGeometry() {
     await click('#open-jobs');
     await wait('#jobs-content > .knowledge-pager > button');
     await click('#jobs-content > .knowledge-pager > button');
-    await page.ready(`[...document.querySelectorAll('#chat-files form input[type=checkbox]')].filter(input => input.checkVisibility()).length > 2`);
+    await wait('#chat-files form select[name=recurrence]');
     await page.evaluate(`(() => {
       const weekly = document.querySelector('#chat-files form option[value=weekly]').parentElement;
       weekly.value = 'weekly';
       weekly.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
-    await assertChoiceGeometry(page, '#chat-files form', 10);
+    await assertChoiceGeometry(page, '#chat-files form', 7);
     await click('#close-files');
 
     await click('#open-capabilities');
@@ -587,7 +587,8 @@ async function verifyExplorer(db: WebStore) {
   writeFileSync(join(explorerFolder, 'docs', 'Read me.md'), '# Synthetic Markdown\n\nRead-only content.\n');
   writeFileSync(join(explorerFolder, 'existing.txt'), 'Synthetic original');
   writeFileSync(join(explorerFolder, 'schema.py'), '# Synthetic schema\ndef measure():\n    return 42\n');
-  writeFileSync(join(explorerFolder, 'large.py'), 'print("' + 'a'.repeat(70 * 1024) + '")\n');
+  const largeSource = ('# ' + 'a'.repeat(240) + '\n').repeat(300);
+  writeFileSync(join(explorerFolder, 'large.py'), largeSource);
   writeFileSync(join(explorerFolder, 'docs', 'View page.html'), `<!doctype html>
     <h2>Project HTML</h2>
     <a href="https://example.invalid/page" target="_top">Inactive link</a>
@@ -666,6 +667,21 @@ async function verifyExplorer(db: WebStore) {
   assert.equal(await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), 'Read me.md');
   assert.equal(await page.evaluate("document.querySelector('.project-markdown h2').textContent"), 'Synthetic Markdown');
   const active = '.feature-preview:not([hidden]) > .preview-body';
+  const fillsPanel = async (selector: string) => {
+    const dimensions = await page.evaluate<{ height: number; available: number; gap: number; panelOverflow: number; pageOverflow: string }>(`(() => {
+      const panel = document.querySelector('#chat-files');
+      const content = document.querySelector(${JSON.stringify(active + ' ' + selector)}).getBoundingClientRect();
+      const body = document.querySelector('${active}').getBoundingClientRect();
+      const root = document.documentElement;
+      return { height: content.height, available: body.bottom - content.top, gap: panel.getBoundingClientRect().bottom - content.bottom,
+        panelOverflow: panel.scrollHeight - panel.clientHeight, pageOverflow: getComputedStyle(root).overflow };
+    })()`);
+    assert.ok(dimensions.height > 0 && Math.abs(dimensions.height - dimensions.available) <= 1, JSON.stringify(dimensions));
+    assert.ok(dimensions.gap <= 30, JSON.stringify(dimensions));
+    assert.equal(dimensions.panelOverflow, 0);
+    assert.equal(dimensions.pageOverflow, 'hidden');
+  };
+  await fillsPanel('.project-markdown');
   const sourceMode = active + ' .project-preview-controls button:first-child';
   const previewMode = active + ' .project-preview-controls button:last-child';
   await click(sourceMode);
@@ -694,10 +710,33 @@ async function verifyExplorer(db: WebStore) {
   assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').textContent`),
     '# Synthetic schema\ndef measure():\n    return 42\n');
   assert.equal(await page.evaluate(`document.querySelector('${active} .project-line-numbers').textContent`), '1\n2\n3\n4');
+  const viewport = (width: number) => page.command('Emulation.setDeviceMetricsOverride',
+    { width, height: 840, deviceScaleFactor: 1, mobile: false });
+  for (const language of ['zh-TW', 'en']) {
+    await page.evaluate(`import('/i18n.js').then(({ setLocale }) => setLocale('${language}'))`);
+    for (const width of [390, 1440]) {
+      await viewport(width);
+      await fillsPanel('.project-code');
+    }
+  }
+  const panelWidth = () => page.evaluate<number>("document.querySelector('#chat-files').clientWidth");
+  const beforeResize = await panelWidth();
+  await key('#panel-splitter', 'ArrowLeft');
+  assert.notEqual(await panelWidth(), beforeResize);
+  await fillsPanel('.project-code');
   await openProjectFile('large.py');
   await wait(active + ' .project-code');
   assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').children.length`), 0);
-  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').textContent.length`), 70 * 1024 + 10);
+  assert.equal(await page.evaluate(`document.querySelector('${active} .project-source').textContent.length`), largeSource.length);
+  for (const width of [390, 1440]) {
+    await viewport(width);
+    assert.deepEqual(await page.evaluate(`(() => {
+      const code = document.querySelector('${active} .project-code');
+      code.scrollTop = code.scrollLeft = 100;
+      return [code.scrollTop, code.scrollLeft];
+    })()`), [100, 100]);
+    await fillsPanel('.project-code');
+  }
 
   await openProjectFile('docs/View page.html');
   await wait(active + ' .project-code');
@@ -706,6 +745,7 @@ async function verifyExplorer(db: WebStore) {
   assert.equal(await page.evaluate(`document.querySelector('${active} .project-source script')`), null);
   await click(previewMode);
   await wait(active + ' iframe[data-loaded=true]');
+  await fillsPanel('iframe');
   const iframe = await page.evaluate<{ sandbox: string; source: string }>(`(() => {
     const frame = document.querySelector('${active} iframe');
     return { sandbox: frame.getAttribute('sandbox'), source: frame.srcdoc };
@@ -751,6 +791,11 @@ async function verifyExplorer(db: WebStore) {
   assert.equal(readFileSync(join(explorerFolder, 'new.txt'), 'utf8'), 'Synthetic new');
   await click(item('sample.png') + ' .project-tree-line');
   await page.ready("document.querySelector('.project-preview-image')?.naturalWidth === 1");
+  assert.equal(await page.evaluate(`(() => {
+    const image = document.querySelector('${active} .project-preview-image').getBoundingClientRect();
+    const body = document.querySelector('${active}').getBoundingClientRect();
+    return image.width > 0 && image.height > 0 && image.right <= body.right && image.bottom <= body.bottom;
+  })()`), true);
   assert.equal(await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), 'sample.png');
   const api = await webAPI(server.pairURL());
   const escape = await api.post('/api/agents/' + entry.id + '/project-files', {

@@ -103,9 +103,11 @@ export class WorkflowStore {
     if (!result.changes) throw new HttpError(404, 'workflow-unavailable');
   }
 
-  start(id: string, workflow: Workflow, mode: WorkflowRun['mode'], assistant: string, origin: WorkflowRun['origin']) {
-    this.db.prepare(`INSERT INTO workflow_runs(id,workflow_id,digest,status,mode,assistant,origin,started_at)
+  start(id: string, workflow: Workflow, mode: WorkflowRun['mode'], assistant: string, origin: WorkflowRun['origin'], admit?: (id: string) => void) {
+    const insert = () => this.db.prepare(`INSERT INTO workflow_runs(id,workflow_id,digest,status,mode,assistant,origin,started_at)
       VALUES(?,?,?,'running',?,?,?,?)`).run(id, workflow.id, workflowDigest(workflow), mode, assistant, origin, Date.now());
+    if (!admit) { insert(); return; }
+    this.transaction(() => { insert(); admit(id); });
   }
 
   append(id: string, item: WorkflowLog) {

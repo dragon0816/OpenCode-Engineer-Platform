@@ -220,6 +220,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
     if (body.classList.contains('workflow-preview')) return;
     body.classList.add('workflow-preview');
     const send = (operation, data = {}) => request(`${endpoint}workflows/${operation}`, { data: { id, ...data }, signal });
+    const fromChat = Boolean(offer && !offer.projectKey && !offer.owner);
     const status = element('p');
     status.setAttribute('role', 'status');
     const definition = element('textarea');
@@ -355,7 +356,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       if (!await putDefinition()) return;
       const parameters = readParameters(true);
       if (!parameters) return;
-      const job = await send(operation, { assistant: chooser.value, parameters, ...(offer && !offer.projectKey && { fromChat: true }) });
+      const job = await send(operation, { assistant: chooser.value, parameters, ...(fromChat && { fromChat }) });
       preview = undefined;
       showRun(job.id);
     });
@@ -566,7 +567,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
             const resume = action(message('capabilities.workflow-resume'), () => void work(async () => {
               const parameters = readAnswer(true);
               if (!parameters) return;
-              await send('resume', { run: job.id, prompt, parameters, ...(offer && !offer.projectKey && { fromChat: true }) });
+              await send('resume', { run: job.id, prompt, parameters, ...(fromChat && { fromChat }) });
               showRun(job.id);
             }));
             resume.dataset.workflowAction = 'resume';

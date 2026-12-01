@@ -743,6 +743,16 @@ summary { cursor: pointer; }
 #project-create-preview { display: block; overflow-wrap: anywhere; }
 #project-dialog .settings-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 .project-consent ul { padding-inline-start: 1.5em; list-style: disc; }
+html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([hidden])) { overflow: hidden; }
+.files:has(.project-view:not([hidden])) { display: flex; flex-direction: column; overflow: hidden; }
+.files:has(.project-view:not([hidden])) > .panel-header { flex: none; }
+#file-preview:has(> .project-view:not([hidden])), .project-view, .project-view > .preview-body {
+  display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0;
+}
+.project-view > h2, .project-explorer-toolbar, .project-tree-status, .project-preview-controls { flex: none; }
+.project-view :is(.project-tree, .project-code, .project-markdown, .project-html) {
+  flex: 1; min-block-size: 0; min-inline-size: 0; overflow: auto; overscroll-behavior: contain;
+}
 .project-explorer-toolbar { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; margin-block-end: var(--space-2); }
 .project-tree-status:empty { display: none; }
 .preview-body :is(.project-tree, .project-tree ul) { list-style: none; padding-inline-start: 0; margin: 0; }
@@ -756,8 +766,8 @@ summary { cursor: pointer; }
 .project-tree-chevron { inline-size: 12px; flex: none; }
 .project-tree-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-file-marker { font-weight: 650; font-size: var(--text-xs); }
-.project-code { display: flex; min-inline-size: 0; max-block-size: 70dvh; overflow: auto; font-size: var(--text-sm); background: var(--code-surface); }
-.preview-body .project-code pre { font: 0.9em/1.5 ui-monospace, Consolas, monospace; tab-size: 4; margin: 0; padding: var(--space-2); white-space: pre; max-height: none; overflow: visible; }
+.project-code { display: flex; font-size: var(--text-sm); background: var(--code-surface); }
+.preview-body .project-code pre { flex: none; font: 0.9em/1.5 ui-monospace, Consolas, monospace; tab-size: 4; margin: 0; padding: var(--space-2); white-space: pre; max-height: none; overflow: visible; }
 .project-line-numbers { position: sticky; inset-inline-start: 0; text-align: end; color: var(--muted); background: var(--code-surface); }
 .project-source .hljs-keyword, .project-source .hljs-selector-tag, .project-source .hljs-doctag {
   color: light-dark(#77228b, #e7afe9);
@@ -773,9 +783,10 @@ summary { cursor: pointer; }
 .project-source .hljs-strong { font-weight: 700; }
 .project-preview-controls { display: flex; gap: var(--space-1); margin-block-end: var(--space-2); }
 .project-preview-controls [aria-pressed="true"] { color: var(--link); border-color: var(--link); background: var(--selected); }
-.project-markdown { overflow: auto; max-block-size: 70dvh; padding: var(--space-2); }
+.project-markdown { padding: var(--space-2); }
 .project-markdown pre { white-space: pre-wrap; }
-.project-preview-image { display: block; max-inline-size: 100%; max-block-size: 70dvh; object-fit: contain; }
+.project-view .project-html > .html-preview { block-size: 100%; }
+.project-view .project-preview-image { align-self: start; min-block-size: 0; max-block-size: 100%; }
 
 #new-session { width: 32px; flex: none; }
 #session-search::placeholder, #prompt::placeholder { color: var(--muted); opacity: 1; }

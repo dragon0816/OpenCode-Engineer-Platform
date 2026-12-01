@@ -74,6 +74,7 @@ function nonempty(value: unknown) {
 }
 
 export class WorkflowService {
+  private readonly web: WebStore;
   private readonly library;
   private readonly store;
   private readonly active = new Map<string, { cancel: AbortController; done: Promise<WorkflowRun> }>();
@@ -93,6 +94,7 @@ export class WorkflowService {
 
   constructor(store: WebStore, root: string, workerRoot: string, runtime: WorkflowService['runtime'], picker?: ReferencePicker,
     company?: CompanyWorkflowService, salesOrders?: SalesOrdersService, office?: OfficeCapabilities) {
+    this.web = store;
     this.library = store.capabilityLibrary();
     this.store = store.workflowStore();
     this.cards = store.businessCards();
@@ -366,6 +368,7 @@ export class WorkflowService {
 
   validateScheduledInputs(id: string, values: unknown) {
     const workflow = this.get(id);
+    if (!this.store.approved(workflow)) throw new HttpError(409, 'workflow-not-approved');
     if (checkWorkflow(workflow).plan.some(step => step.target === salesWorkbookTarget)) {
       throw new HttpError(403, 'office-confirmation-required');
     }
@@ -433,7 +436,23 @@ export class WorkflowService {
     throw unavailable();
   }
 
-  start(workflow: Workflow, mode: WorkflowRun['mode'], values: unknown, budget: unknown, context: Context, origin: WorkflowRun['origin']) {
+  startOwner(workflow: Workflow, mode: WorkflowRun['mode'], values: unknown, budget: unknown,
+    { assistant, defaultModel, fromChat = false, signal, current, admit }: Pick<Context, 'assistant' | 'signal' | 'current'> & {
+      defaultModel: string; fromChat?: boolean; admit?: (id: string) => void;
+    }) {
+    const active = () => this.web.agents().find(({ id, state }) => id === assistant && state === 'active');
+    const agent = active();
+    const granted = () => this.store.grants(assistant).includes(workflow.id);
+    if (!agent || fromChat && (mode !== 'run' || !granted())) throw unavailable();
+    const source = this.web.agentModelSource(assistant);
+    return this.start(workflow, mode, values, budget, { assistant, model: agent.defaultModel ?? defaultModel,
+      gateway: source === 'gateway', hostOwner: true, signal,
+      current: () => current?.() !== false && !!active() && this.web.agentModelSource(assistant) === source && (!fromChat || granted()),
+    }, 'owner', admit);
+  }
+
+  start(workflow: Workflow, mode: WorkflowRun['mode'], values: unknown, budget: unknown, context: Context, origin: WorkflowRun['origin'],
+    admit?: (id: string) => void) {
     if (this.closed || this.active.size >= 3) throw new HttpError(409, 'workflow-busy');
     if (mode === 'run' && !this.store.approved(workflow)) throw new HttpError(409, 'workflow-not-approved');
     if (context.current?.() === false) throw unavailable();
@@ -470,7 +489,7 @@ export class WorkflowService {
     const id = randomUUID();
     context.signal?.throwIfAborted();
     context = { ...context, origin };
-    this.store.start(id, workflow, mode, context.assistant, origin);
+    this.store.start(id, workflow, mode, context.assistant, origin, admit);
     return this.launch(id, checked, bound, mode, limits, context, workflowDigest(workflow), undefined, officeTrial);
   }
 

@@ -443,7 +443,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   });
   const mailbox = new PluginEvents(store.pluginEvents(), plugins,
     bindAgentTaskDispatch(agentTasks, workflows), runtime.redact);
-  const scheduled = new ScheduledTasks(store, dispatcher, agentTasks, chat, pluginOptions?.agentScheduleClock);
+  const scheduled = new ScheduledTasks(store, dispatcher, agentTasks, chat, workflows, () => runtime.alias, runtime.redact,
+    pluginOptions?.agentScheduleClock);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
   const knowledgeStore = runtime.knowledge?.reviewStore;
   const attention = new Attention(store.attention(), {
@@ -1953,12 +1954,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (path === '/api/jobs/agent-tasks/reviews' && method === 'GET') return send(response, 200, { history: scheduled.history(undefined, true) });
     if (path === '/api/jobs/agent-tasks' && method === 'POST') {
       const input = await body(request);
-      if (input.action === 'options') return send(response, 200,
-        scheduled.options(typeof input.assistantId === 'string' ? input.assistantId : undefined));
-      if (input.action === 'preview') return send(response, 200, scheduled.preview(input));
+      if (input.action === 'options') return send(response, 200, scheduled.options());
       if (input.action === 'save') return send(response, 200, scheduled.save(input));
       if (input.action === 'state') scheduled.state(input);
-      else if (input.action === 'review') scheduled.review(input);
       else throw new HttpError(422, 'scheduled-task-invalid');
       return send(response, 200, { updated: true });
     }

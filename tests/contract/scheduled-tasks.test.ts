@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,8 +9,10 @@ import type { ChatService } from '../../apps/adapter/src/http/chat.ts';
 import { writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { AgentTaskRunner, authorizeAgentTaskEffect } from '../../apps/adapter/src/runs/agent-task.ts';
 import type { AgentTaskEffect, AgentTaskRequest, AgentTaskPolicy, AgentTaskExecution } from '../../apps/adapter/src/runs/agent-task.ts';
+import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { migrateScheduledTasks } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { nextOccurrence, occurrences, recurrence } from '../../apps/adapter/src/runs/scheduled-recurrence.ts';
+import { ScheduledTasks } from '../../apps/adapter/src/runs/scheduled-tasks.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
 
@@ -56,7 +59,7 @@ test('once-only, interval anchoring across DST and invalid date rules', () => {
   assert.throws(() => recurrence({ kind: 'interval', zone: 'Unrecognized/Zone', hours: 1 }));
 });
 
-test('preapproved actions proceed unattended and review only authorizes a live invocation', async () => {
+test('plugin effects can use a stored approval or a live invocation review', async () => {
   const effect = { id: 'files', kind: 'files' } satisfies AgentTaskEffect;
   const signal = new AbortController().signal;
   let current = true;
@@ -105,7 +108,7 @@ test('runAgentTask accepts a verified plugin origin and executes the scoped inst
     let attached = false;
     let started = false;
     const workflows = { libraryEntries: () => [] } as unknown as WorkflowService;
-    const runner = new AgentTaskRunner(store, { redact: value => value, remoteMcp: undefined, toolTickets: undefined }, chat, workflows,
+    const runner = new AgentTaskRunner(store, { redact: value => value, remoteMcp: undefined }, chat, workflows,
       actual => { assert.equal(actual, session); attached = true; });
     const request = { assistantId: 'main', capabilities: { skills: [], mcp: [], knowledge: [] },
       instruction: 'Summarize the synthetic event.', origin: { kind: 'plugin', id: 'fixture-event' }, approvedEffects: [] } satisfies AgentTaskRequest;
@@ -137,7 +140,7 @@ test('migration copies the legacy BI definitions and history without changing th
   } finally { rmSync(dir, { recursive: true }); }
 });
 
-test('the scheduler form lists knowledge bases by title and keeps the ID as the value', () => {
+test('plugin task options list knowledge bases by title and keep their IDs', () => {
   const dir = mkdtempSync(join(tmpdir(), 'oep-task-knowledge-'));
   const store = new WebStore(join(dir, 'web.sqlite'));
   try {
@@ -147,7 +150,7 @@ test('the scheduler form lists knowledge bases by title and keeps the ID as the 
       return ['bi-work-synthetic', 'untitled-synthetic'];
     };
     const knowledge = { overview: () => [{ id: 'bi-work-synthetic', title: 'Synthetic Market Intel' }, { id: 'untitled-synthetic', title: '' }] };
-    const runner = new AgentTaskRunner(store, { redact: (value: string) => value.replace('Synthetic ', ''), remoteMcp: undefined, toolTickets: undefined,
+    const runner = new AgentTaskRunner(store, { redact: (value: string) => value.replace('Synthetic ', ''), remoteMcp: undefined,
       knowledge } as unknown as ConstructorParameters<typeof AgentTaskRunner>[1], {} as ChatService,
     { libraryEntries: () => [] } as unknown as WorkflowService, () => {});
     // The title is redacted like every other label; a base without a title falls back to its ID.
@@ -158,11 +161,71 @@ test('the scheduler form lists knowledge bases by title and keeps the ID as the 
   } finally { store.close(); rmSync(dir, { recursive: true }); }
 });
 
-test('the scheduler RAG placeholder names the same release as the project dialog in both locales', async () => {
+test('Workflow schedules list installed Workflows and save parameters without an assistant', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oep-workflow-schedule-'));
+  const store = new WebStore(join(dir, 'web.sqlite'));
+  try {
+    const clock = () => at('2026-12-01T10:00:00Z');
+    const values = { count: 2, enabled: true };
+    const workflow = 'synthetic/report@1.0.0';
+    const workflows = {
+      libraryEntries: () => [{ id: workflow, title: 'Synthetic report', state: 'installed' }, { id: 'synthetic/draft@1.0.0', state: 'draft' }],
+      validateScheduledInputs: (id: string, input: unknown) => { assert.equal(id, workflow); assert.deepEqual(input, values); },
+    } as unknown as WorkflowService;
+    const runner = { assistants: () => [] } as unknown as AgentTaskRunner;
+    const scheduled = new ScheduledTasks(store, new Dispatcher(store.workItems, clock), runner, {} as ChatService,
+      workflows, () => 'synthetic-model', text => text, clock);
+    assert.deepEqual(scheduled.options(), { assistants: [], workflows: [{ id: workflow, name: 'Synthetic report' }] });
+    const rule = { kind: 'once', zone: 'UTC', date: '2026-12-01', time: '10:15' };
+    const { id } = scheduled.save({ name: 'Synthetic schedule', type: 'workflow', workflow, input: values, recurrence: rule });
+    const [task] = scheduled.status();
+    assert.equal(task.id, id);
+    assert.equal(task.type, 'workflow');
+    assert.deepEqual(task.definition, { type: 'workflow', workflow, input: values, recurrence: rule });
+    assert.equal(task.next, at('2026-12-01T10:15:00Z'));
+    assert.throws(() => scheduled.save({ name: 'Bad schedule', type: 'agent', instruction: 'Check a report.', recurrence: rule }),
+      { detail: { code: 'scheduled-task-invalid', text: '請檢查工作、執行時間和日期。若只執行一次，請選擇未來的時間。' } });
+  } finally { store.close(); rmSync(dir, { recursive: true }); }
+});
+
+test('old stored schedule definitions preserve timing and take the current execution shape', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oep-legacy-schedule-'));
+  const file = join(dir, 'web.sqlite');
+  const store = new WebStore(file);
+  try {
+    const recurrence = { zone: 'UTC', kind: 'interval', hours: 2 };
+    const shared = { assistantId: 'main', recurrence, approvedEffects: [], capabilities: { skills: ['obsolete'], mcp: [], knowledge: [] } };
+    const workflow = 'synthetic/legacy@1.0.0';
+    const input = { enabled: false };
+    const workflowId = randomUUID();
+    const legacyAssistantId = 'synthetic-assistant';
+    {
+      using db = new DatabaseSync(file);
+      const insert = db.prepare('INSERT INTO scheduled_agent_tasks VALUES (?,?,?,?,?,?,?)');
+      insert.run('agent', 'Legacy assistant', JSON.stringify({ ...shared, instruction: 'Check a report.' }), 'active', 10, 20, 7);
+      insert.run(workflowId, 'Legacy Workflow', JSON.stringify({ ...shared, assistantId: legacyAssistantId, workflow, input }), 'paused', 15, 25, 2);
+    }
+    const schedules = store.scheduledTasks();
+    assert.deepEqual(schedules.get('agent'), { id: 'agent', name: 'Legacy assistant', state: 'active', anchor: 10, nextCheck: 20, revision: 7,
+      definition: { type: 'agent', assistantId: 'main', instruction: 'Check a report.', recurrence } });
+    const definition = { type: 'workflow', workflow, input, recurrence, legacyAssistantId };
+    assert.deepEqual(schedules.get(workflowId), { id: workflowId, name: 'Legacy Workflow', state: 'paused', anchor: 15, nextCheck: 25, revision: 2,
+      definition });
+    const clock = () => at('2026-12-01T10:00:00Z');
+    const workflows = { validateScheduledInputs: () => {} } as unknown as WorkflowService;
+    const scheduled = new ScheduledTasks(store, new Dispatcher(store.workItems, clock), {} as AgentTaskRunner,
+      {} as ChatService, workflows, () => 'synthetic-model', text => text, clock);
+    scheduled.save({ id: workflowId, revision: 2, name: 'Renamed Workflow', type: 'workflow', workflow, input, recurrence });
+    assert.deepEqual(schedules.get(workflowId), { id: workflowId, name: 'Renamed Workflow', state: 'paused', anchor: 15, nextCheck: 25, revision: 2,
+      definition });
+  } finally { store.close(); rmSync(dir, { recursive: true }); }
+});
+
+test('both locales name the schedule actions and the combined run history', async () => {
+  const expected = { en: ['Run a Workflow', 'Assign to an assistant', 'Run history'], 'zh-TW': ['執行工作流程', '交給智能體', '執行紀錄'] };
   for (const locale of ['en', 'zh-TW']) {
     const { default: text } = await import(`../../apps/web/src/i18n/${locale}.js`) as { default: Record<string, string> };
-    const release = /\d+\.\d+\.\d+/.exec(text['project.rag-soon'])?.[0];
-    assert.equal(release, '1.0.16', locale);
-    assert.equal(/\d+\.\d+\.\d+/.exec(text['scheduledTasks.rag'])?.[0], release, locale);
+    assert.deepEqual([text['scheduledTasks.run-workflow'], text['scheduledTasks.assign-agent'], text['jobs.run-history']],
+      expected[locale as keyof typeof expected]);
   }
 });

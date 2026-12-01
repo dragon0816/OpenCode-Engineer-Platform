@@ -8,9 +8,6 @@ const kinds = {
   once: message('scheduledTasks.once'), daily: message('scheduledTasks.daily'), weekly: message('scheduledTasks.weekly'),
   monthly: message('scheduledTasks.monthly'), interval: message('scheduledTasks.interval'),
 };
-const capabilities = {
-  skills: message('scheduledTasks.skills'), mcp: message('scheduledTasks.mcp'), knowledge: message('scheduledTasks.knowledge'),
-};
 const days = [
   message('scheduledTasks.sun'), message('scheduledTasks.mon'), message('scheduledTasks.tue'),
   message('scheduledTasks.wed'), message('scheduledTasks.thu'), message('scheduledTasks.fri'),
@@ -101,30 +98,24 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
   setText(status, message('ui.loading'));
   body.append(status);
   try {
-    const { assistants } = await send('options', {}, signal);
+    const { assistants, workflows } = await send('options', {}, signal);
     if (signal?.aborted) return;
-    if (!assistants.some(item => item.gateway)) {
-      setText(status, message('scheduledTasks.no-assistants'));
-      return;
-    }
     const form = element('form');
     form.className = 'workflow-fields';
     const saved = row?.definition;
+    const eligible = assistants.filter(item => item.gateway);
     const name = input(form, message('jobs.schedule-name'), 'text', row?.name, true);
+    name.name = 'name';
     name.maxLength = 160;
-    const assistant = select(form, message('scheduledTasks.assistant'), assistants.map(item => ({
-      id: item.id, name: item.name || (item.builtin === 'bi' ? message('scheduledTasks.bi-assistant') : message('scheduledTasks.main-assistant')),
-    })), saved?.assistantId ?? assistants.find(item => item.gateway).id);
-    for (const item of assistant.options) item.disabled = !assistants.find(entry => entry.id === item.value)?.gateway;
-    const grants = group(form, message('scheduledTasks.capabilities'));
-    const task = group(form, message('scheduledTasks.task'));
-    const type = select(task, message('scheduledTasks.task-type'), choices({ instruction: message('scheduledTasks.instruction'), workflow: message('scheduledTasks.workflow') }),
-      saved?.workflow ? 'workflow' : 'instruction');
+    const type = select(form, message('scheduledTasks.task-type'), choices({ workflow: message('scheduledTasks.run-workflow'),
+      agent: message('scheduledTasks.assign-agent') }), saved?.type ?? (eligible.length ? 'agent' : 'workflow'));
+    type.name = 'type';
     const fields = element('div');
-    task.append(fields);
+    form.append(fields);
     const timing = group(form, message('scheduledTasks.when'));
     const rule = saved?.recurrence;
     const kind = select(timing, message('scheduledTasks.repeat'), choices(kinds), rule?.kind ?? 'daily');
+    kind.name = 'recurrence';
     const date = input(timing, message('scheduledTasks.date'), 'date', rule?.date, true);
     const time = input(timing, message('jobs.local-time'), 'time', rule?.time ?? '09:00', true);
     const weekdayGroup = group(timing, message('scheduledTasks.weekdays'));
@@ -138,6 +129,7 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
     hours.min = '1';
     hours.max = '8760';
     const zone = select(timing, message('jobs.time-zone'), [], '');
+    zone.name = 'zone';
     const defaultZone = rule?.zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     zone.append(...[...new Set([defaultZone, 'UTC', ...Intl.supportedValuesOf('timeZone')])].map(id => {
       const option = optionText(id, id);
@@ -147,7 +139,6 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
     zone.value = defaultZone;
     const start = input(timing, message('scheduledTasks.start'), 'date', rule?.start);
     const end = input(timing, message('scheduledTasks.end'), 'date', rule?.end);
-    // One Save approves the task's actions (DECISIONS 2026-11-30, 1.0.23 gates): no separate review step.
     const actions = element('div');
     actions.className = 'plugin-actions';
     const save = button(message('ui.save'), () => void submit());
@@ -155,11 +146,10 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
     form.append(actions);
     body.append(form);
 
-    let options;
-    let selected = {};
     let readTask;
     let instruction = saved?.instruction ?? '';
-    let formRevision = 0;
+    let assistantId = saved?.assistantId ?? eligible[0]?.id;
+    let workflowId = saved?.workflow ?? workflows[0]?.id;
     let busy = false;
     function showTiming() {
       for (const [control, visible] of [[date, kind.value === 'once'], [time, kind.value !== 'interval'],
@@ -180,7 +170,7 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
       const supported = runtime.filter(item => !local(item));
       if (runtime.some(local)) container.before(element('p', message('scheduledTasks.workflow-local-input')));
       if (details.fields.some(item => item.scope === 'static')) {
-        container.before(button(message('capabilities.workflow-settings'), opener => openWorkflow(id, opener, { assistant: assistant.value, prefill: {} })));
+        container.before(button(message('capabilities.workflow-settings'), opener => openWorkflow(id, opener)));
       }
       const read = renderWorkflowFields(container, supported, firstValues, undefined, undefined,
         parameters => workflowApi(id, 'choices', { parameters }, signal).catch(report));
@@ -194,60 +184,52 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
     function showTask() {
       readTask = undefined;
       fields.replaceChildren();
-      if (type.value === 'instruction') {
+      if (type.value === 'agent') {
+        if (!eligible.length) {
+          fields.append(element('p', message('scheduledTasks.no-assistants')));
+          return;
+        }
+        const assistant = select(fields, message('scheduledTasks.assistant'), eligible.map(item => ({
+          id: item.id, name: item.name || (item.builtin === 'bi' ? message('scheduledTasks.bi-assistant') : message('scheduledTasks.main-assistant')),
+        })), assistantId);
+        assistant.name = 'assistantId';
+        assistant.required = true;
+        assistant.addEventListener('change', () => { assistantId = assistant.value; });
         const control = field(fields, message('scheduledTasks.instruction'), element('textarea'));
+        control.name = 'instruction';
         control.value = instruction;
         control.required = true;
         control.maxLength = 12_000;
         control.addEventListener('input', () => { instruction = control.value; });
-        readTask = () => ({ instruction: control.value });
+        readTask = () => ({ assistantId: assistant.value, instruction: control.value });
         return;
       }
-      if (!options?.workflows.length) {
+      if (!workflows.length) {
         fields.append(element('p', message('scheduledTasks.no-workflows')));
         return;
       }
-      const chooser = select(fields, message('scheduledTasks.workflow'), options.workflows,
-        options.workflows.some(({ id }) => id === saved?.workflow) ? saved.workflow : undefined);
+      const chooser = select(fields, message('scheduledTasks.workflow'), [{ id: '', name: '' }, ...workflows], workflowId);
+      chooser.name = 'workflow';
+      chooser.required = true;
       const area = element('div');
       fields.append(area);
       const load = async () => {
         readTask = undefined;
+        const id = workflowId = chooser.value;
+        area.replaceChildren();
+        if (!id) return;
         const container = element('div');
-        area.replaceChildren(container);
-        const id = chooser.value;
+        area.append(container);
         try {
           const read = await workflowFields(id, container, id === saved?.workflow ? saved.input : {});
           if (container.isConnected) readTask = read;
-        } catch (error) { report(error); }
+        } catch (error) { if (container.isConnected) report(error); }
       };
       chooser.addEventListener('change', () => void load());
       void load();
     }
-    async function loadAssistant() {
-      const revision = ++formRevision;
-      options = undefined;
-      grants.replaceChildren(element('legend', message('scheduledTasks.capabilities')));
-      showTask();
-      try {
-        const settings = await send('options', { assistantId: assistant.value }, signal);
-        if (revision !== formRevision || signal?.aborted) return;
-        options = settings;
-        selected = {};
-        for (const [key, title] of Object.entries(capabilities)) {
-          const section = group(grants, title);
-          selected[key] = options[key].map(({ id, name: title }) => [id,
-            checkbox(section, title, saved?.assistantId === assistant.value && saved.capabilities[key].includes(id))]);
-          if (!options[key].length) section.append(element('p', message('jobs.none')));
-        }
-        const rag = checkbox(grants, message('scheduledTasks.rag'), false);
-        rag.disabled = true;
-        rag.nextElementSibling.prepend(element('span', 'RAG'));
-        showTask();
-      } catch (error) { report(error); }
-    }
     async function submit() {
-      if (busy || !options || !form.reportValidity()) return;
+      if (busy || !form.reportValidity()) return;
       const taskValue = readTask?.();
       if (!taskValue) { setText(status, message('scheduledTasks.workflow-input-required')); return; }
       const recurrence = { kind: kind.value, zone: zone.value, start: start.value || undefined, end: end.value || undefined };
@@ -259,9 +241,7 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
         recurrence.days = weekdays.flatMap((control, index) => control.checked ? [index] : []);
         if (!recurrence.days.length) { setText(status, message('scheduledTasks.choose-day')); weekdays[0].focus(); return; }
       }
-      const data = { id: row?.id, revision: row?.revision, name: name.value, assistantId: assistant.value, ...taskValue, recurrence,
-        capabilities: Object.fromEntries(Object.entries(selected).map(([key, values]) =>
-          [key, values.filter(([, control]) => control.checked).map(([id]) => id)])) };
+      const data = { id: row?.id, revision: row?.revision, name: name.value, type: type.value, ...taskValue, recurrence };
       busy = save.disabled = true;
       setText(status, message('ui.loading'));
       try {
@@ -274,11 +254,10 @@ export async function scheduleEditor(body, row, { signal, updated, openWorkflow 
     }
     form.addEventListener('submit', event => { event.preventDefault(); void submit(); });
     kind.addEventListener('change', showTiming);
-    assistant.addEventListener('change', () => void loadAssistant());
     type.addEventListener('change', showTask);
     showTiming();
     setText(status, '');
-    void loadAssistant();
+    showTask();
   } catch (error) {
     if (!signal?.aborted) setText(status, errorText(error));
   }
@@ -316,22 +295,10 @@ export async function scheduleHistory(body, task, { signal, openConversation, op
           link.addEventListener('click', event => { event.preventDefault(); void openConversation(row).catch(report); });
           item.append(link);
         }
-        if (row.state === 'awaiting_input' && row.workflow) {
-          item.append(button(message('scheduledTasks.review-workflow'), opener => openWorkflow(row.workflow, opener,
-            { assistant: row.assistantId, prefill: {}, run: row.workflowRunId })));
-        }
-        if (row.review) {
-          const review = group(item, message('scheduledTasks.review-run'));
-          review.append(element('p', effectLabel(row.review.effect)));
-          if (row.review.effect.detail) review.append(element('p', row.review.effect.detail));
-          const answer = async decision => {
-            try {
-              await send('review', { id: row.review.id, decision }, signal);
-              await updated();
-              await load();
-            } catch (error) { report(error); }
-          };
-          review.append(button(message('scheduledTasks.allow-once'), () => void answer(true)), button(message('jobs.reject'), () => void answer(false)));
+        if (row.workflow && row.workflowRunId) {
+          const label = row.state === 'awaiting_input' ? message('scheduledTasks.review-workflow') : message('scheduledTasks.open-workflow-run');
+          item.append(button(label, opener => openWorkflow(row.workflow, opener,
+            { owner: true, assistant: row.assistantId, prefill: {}, run: row.workflowRunId })));
         }
         if (row.verification) {
           const verify = group(item, message('scheduledTasks.verify-run'));
