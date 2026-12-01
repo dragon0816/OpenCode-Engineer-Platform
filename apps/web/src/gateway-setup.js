@@ -32,7 +32,6 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
   const options = find('gateway-model-options');
   const defaultModel = find('gateway-default');
   const status = find('gateway-status');
-  const setup = find('open-gateway-setup');
   const skip = find('gateway-skip');
   const save = find('gateway-save');
   const test = find('gateway-test');
@@ -120,7 +119,6 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
 
   const connection = () => ({ url: address.value.trim(), key: key.value });
   dialog.addEventListener('cancel', (event) => event.preventDefault());
-  setup.addEventListener('click', open);
   language.addEventListener('change', () => {
     setLocale(language.value);
     find('menu-locale').value = getLocale();
@@ -153,24 +151,24 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
     address.value = key.value = '';
     dialog.close();
   }, message('chat.saving')));
-  setup.hidden = !state;
   if (!builtinSetup && (state === 'required' || saved)) open();
 }
 
 const gatewaySettingsPath = '/api/settings/model/gateway';
 const gatewayApplyKey = 'oep.gateway-applied';
-const overridable = new Set(['denied', 'unreachable', 'tls', 'redirect', 'models', 'completion'].map((code) => 'gateway-setup-' + code));
 
 export function confirmGatewayApply(instance) {
   const previous = sessionStorage.getItem(gatewayApplyKey);
-  if (!previous || previous === instance) return false;
+  if (!previous) return;
+  const [savedInstance, action] = previous.split(':');
+  if (savedInstance === instance) return;
   sessionStorage.removeItem(gatewayApplyKey);
-  return true;
+  return action;
 }
 
-export async function reloadAfterRestart({ instance }, showApplied = false) {
+export async function reloadAfterRestart({ instance }, action) {
   if (!instance) return;
-  if (showApplied) sessionStorage.setItem(gatewayApplyKey, instance);
+  if (action) sessionStorage.setItem(gatewayApplyKey, `${instance}:${action}`);
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 500));
@@ -184,10 +182,23 @@ export async function reloadAfterRestart({ instance }, showApplied = false) {
   }
 }
 
+export async function checkSavedGateway(status) {
+  status.hidden = false;
+  setText(status, message('gateway.saved-testing'));
+  try {
+    await request(gatewaySettingsPath + '/test', { data: {} });
+    setText(status, message('gateway.saved-passed'));
+  } catch (error) {
+    setText(status, joinText([message('gateway.saved-failed'), errorText(error)], ' '));
+  }
+}
+
 export function bindGatewaySettings(openPanel, closePanel) {
   const find = (id) => document.getElementById(id);
   const opener = find('open-gateway-settings');
   const editor = find('gateway-editor');
+  let pendingDraft;
+  let detecting;
   opener.addEventListener('click', async () => {
     const { body, signal } = openPanel('gateway-settings', message('gateway.settings-title'), opener);
     if (body.contains(editor)) return;
@@ -199,15 +210,11 @@ export function bindGatewaySettings(openPanel, closePanel) {
     const chooseDefault = find('gateway-editor-default-choice');
     const alias = find('gateway-editor-default');
     const status = find('gateway-editor-status');
-    const warning = find('gateway-editor-warning');
     const test = find('gateway-editor-test');
     const save = find('gateway-editor-save');
-    const force = find('gateway-editor-force');
     const cancel = find('gateway-editor-cancel');
     let initial;
     let busy = 'load';
-    let tested;
-    let failed = false;
     let usingRemote = false;
 
     function draft() {
@@ -219,15 +226,10 @@ export function bindGatewaySettings(openPanel, closePanel) {
       for (const field of [address, key, replaceKey, alias, test]) field.disabled = Boolean(busy) || !initial;
       useRemote.hidden = !initial?.savedRemoteUrl || usingRemote;
       useRemote.disabled = Boolean(busy);
-      save.disabled = Boolean(busy) || !tested || !Object.keys(draft()).length || (tested.needsDefault && !alias.value);
-      force.hidden = !failed || !Object.keys(draft()).length;
-      force.disabled = Boolean(busy);
-      warning.hidden = force.hidden;
+      save.disabled = Boolean(busy) || !initial || !Object.keys(draft()).length;
       cancel.disabled = busy === 'save';
     }
     function resetTest() {
-      tested = undefined;
-      failed = false;
       chooseDefault.hidden = true;
       alias.replaceChildren();
     }
@@ -241,6 +243,9 @@ export function bindGatewaySettings(openPanel, closePanel) {
     setText(status, '');
     body.append(editor);
     signal.addEventListener('abort', () => {
+      if (initial && Object.keys(draft()).length) {
+        pendingDraft = { ...draft(), replacement: !replacement.hidden };
+      } else if (initial) pendingDraft = undefined;
       address.value = key.value = '';
       find('gateway-editor-home').append(editor);
     }, { once: true });
@@ -283,7 +288,6 @@ export function bindGatewaySettings(openPanel, closePanel) {
       try {
         const result = await request(gatewaySettingsPath + '/test', { data: draft(), signal });
         if (signal.aborted) return;
-        tested = result;
         if (result.needsDefault) {
           alias.replaceChildren(optionText(message('gateway.pick-model'), ''), ...result.models.map((id) => optionText(id, id)));
           chooseDefault.hidden = false;
@@ -291,39 +295,51 @@ export function bindGatewaySettings(openPanel, closePanel) {
         setText(status, message('gateway.test-passed'));
       } catch (error) {
         if (signal.aborted) return;
-        failed = overridable.has(error.detail?.code);
         setText(status, errorText(error));
       } finally {
         if (!signal.aborted) { busy = undefined; controls(); }
       }
     }, { signal });
 
-    async function apply(override) {
+    async function apply() {
       busy = 'save';
       controls();
       setText(status, message('chat.saving'));
       try {
-        const result = await request(gatewaySettingsPath + '/save', { data: { ...draft(), ...(override && { force: true }),
-          ...(alias.value && { alias: alias.value }) } });
-        void reloadAfterRestart(result, true);
+        const result = await request(gatewaySettingsPath + '/save', { data: { ...draft(), ...(alias.value && { alias: alias.value }) } });
+        pendingDraft = undefined;
+        initial = undefined;
+        void reloadAfterRestart(result, 'check');
         if (signal.aborted) return;
         key.value = '';
         setText(status, message('gateway.restarting'));
       } catch (error) {
         if (signal.aborted) return;
         busy = undefined;
-        if (error.detail?.code === 'gateway-setup-retest') resetTest();
         controls();
         setText(status, errorText(error));
       }
     }
-    save.addEventListener('click', () => { if (!save.disabled) void apply(false); }, { signal });
-    force.addEventListener('click', () => { if (!force.disabled && !force.hidden) void apply(true); }, { signal });
+    save.addEventListener('click', () => { if (!save.disabled) void apply(); }, { signal });
 
     try {
-      initial = await request(gatewaySettingsPath, { signal });
+      const state = await request(gatewaySettingsPath, { signal });
       if (signal.aborted) return;
-      address.value = initial.url ?? '';
+      if (!state.url && !state.keyConfigured && !pendingDraft) {
+        setText(status, message('gateway.detecting'));
+        detecting ??= request(gatewaySettingsPath + '/detect', { data: { automatic: true } }).then((result) => {
+          if (result.state === 'restarting') void reloadAfterRestart(result, 'applied');
+          return result.state === 'restarting';
+        }).catch(() => false).finally(() => { detecting = undefined; });
+        if (await detecting || signal.aborted) return;
+        setText(status, '');
+      }
+      initial = state;
+      usingRemote = Boolean(pendingDraft?.savedRemote && initial.savedRemoteUrl);
+      address.value = usingRemote ? initial.savedRemoteUrl : pendingDraft?.url ?? initial.url ?? '';
+      key.value = pendingDraft?.key ?? '';
+      replacement.hidden = !pendingDraft?.replacement;
+      replaceKey.setAttribute('aria-expanded', String(!replacement.hidden));
       setText(find('gateway-editor-key-status'), initial.keyConfigured ? message('gateway.masked-key') : message('gateway.missing-key'));
     } catch (error) {
       if (!signal.aborted) setText(status, errorText(error));
@@ -349,7 +365,7 @@ export function bindGatewayDetect(buttonId, statusId, data = {}) {
       const result = await request(gatewaySettingsPath + '/detect', { data });
       if (result.state === 'restarting') {
         setText(status, message('gateway.detect-found'));
-        void reloadAfterRestart(result, true);
+        void reloadAfterRestart(result, 'applied');
         return;
       }
       setText(status, result.result === 'existing-kept' ? message('gateway.detect-existing-kept') :

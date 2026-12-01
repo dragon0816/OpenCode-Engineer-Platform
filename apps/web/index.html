@@ -265,19 +265,11 @@
                     <p id="model-credentials"></p>
                     <div class="settings-actions">
                       <button id="open-gateway-settings" type="button" data-i18n="gateway.edit-connection"></button>
-                      <button id="detect-gateway" type="button" data-i18n="gateway.detect"></button>
-                      <button id="open-gateway-setup" type="button" data-i18n="gateway.title" hidden></button>
                     </div>
-                    <p id="detect-gateway-status" role="status"></p>
-                    <form id="gateway-search-settings">
-                      <label for="gateway-search-default" data-i18n="web.search-default"></label>
-                      <div class="settings-actions">
-                        <select id="gateway-search-default" disabled></select>
-                        <button id="gateway-search-save" type="submit" data-i18n="ui.save" disabled></button>
-                        <button id="gateway-search-refresh" type="button" data-i18n="web.refresh-tools"></button>
-                      </div>
-                      <p id="gateway-search-status" role="status"></p>
-                    </form>
+                    <p id="gateway-saved-check" role="status" hidden></p>
+                    <div id="settings-gateway-sign-in" class="gateway-sign-in" hidden>
+                      <p role="status"></p><button type="button" data-i18n="llmGateway.sign-in"></button>
+                    </div>
                   </section>
                   <div id="gateway-default-review" class="mcp-restart" hidden>
                     <p data-i18n="gateway.review-default"></p>
@@ -320,6 +312,15 @@
                       <button id="test-search" type="button" data-i18n="web.test-search" disabled></button>
                     </div>
                     <p id="test-search-status" role="status"></p>
+                    <form id="gateway-search-settings">
+                      <label for="gateway-search-default" data-i18n="web.search-default"></label>
+                      <div class="settings-actions">
+                        <select id="gateway-search-default" disabled></select>
+                        <button id="gateway-search-save" type="submit" data-i18n="ui.save" disabled></button>
+                        <button id="gateway-search-refresh" type="button" data-i18n="web.refresh-tools"></button>
+                      </div>
+                      <p id="gateway-search-status" role="status"></p>
+                    </form>
                     <form id="browser-search-settings">
                       <label for="browser-search-engine" data-i18n="web.browser-search"></label>
                       <div class="settings-actions">
@@ -691,6 +692,9 @@
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></svg>
         </button>
       </header>
+      <div id="chat-gateway-sign-in" class="gateway-sign-in" hidden>
+        <p role="status"></p><button type="button" data-i18n="llmGateway.sign-in"></button>
+      </div>
       <div id="error" role="alert" hidden></div>
       <div id="turn-continue" role="status" hidden><p id="turn-continue-text"></p><button type="button" id="turn-continue-button" data-i18n="chat.continue-build"></button></div>
       <dialog id="chat-proposal-review">
@@ -1370,11 +1374,9 @@
           <select id="gateway-editor-default"></select>
         </div>
         <p id="gateway-editor-status" role="status"></p>
-        <p id="gateway-editor-warning" data-i18n="gateway.force-warning" hidden></p>
         <div class="settings-actions">
           <button id="gateway-editor-test" type="submit" data-i18n="gateway.test"></button>
-          <button id="gateway-editor-save" type="button" data-i18n="model.save-and-apply" disabled></button>
-          <button id="gateway-editor-force" type="button" aria-describedby="gateway-editor-warning" data-i18n="gateway.force-save" hidden></button>
+          <button id="gateway-editor-save" type="button" data-i18n="ui.save" disabled></button>
           <button id="gateway-editor-cancel" type="button" data-i18n="ui.cancel"></button>
         </div>
       </form>

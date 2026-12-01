@@ -137,7 +137,7 @@ export function findBuiltinGateway(home?: string) {
 export async function builtinGatewayConnection(home?: string) {
   const found = await findBuiltinGateway(home);
   const key = found?.keyFile && await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
-  return { url: found?.baseUrl, key };
+  return { url: found && new URL('/v1', found.baseUrl).href, key };
 }
 
 const keyPath = (path?: string) => path && win32.normalize(path).toLowerCase();

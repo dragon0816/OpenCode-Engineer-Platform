@@ -23,7 +23,7 @@ import { bindChatProposals } from './chat-proposals.js';
 import { bindSecretEntry } from './secret-entry.js';
 import { bindLlmGateway } from './llm-gateway.js';
 import { bindGatewayDetect, bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
-  searchFallbackText, searchIssueText } from './gateway-setup.js';
+  checkSavedGateway, reloadAfterRestart, searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
@@ -2990,7 +2990,21 @@ async function loadMcpSettings() {
   } catch { setText(status, message('chat.could-not-check-the-connection-refresh-the')); }
 }
 
-const loadLlmGateway = bindLlmGateway();
+const loadLlmGateway = bindLlmGateway(() => {
+  switchSettingsSection('model');
+  selectProvider('gateway');
+  showSettings();
+  find('llm-gateway-upstream-url').focus();
+}, async () => {
+  const refreshed = await updateModel('refresh');
+  if (refreshed && modelSettings.restartRequired && modelSettings.canRestart) {
+    try {
+      void reloadAfterRestart(await request('/api/settings/model/restart', { data: { keepPairing: true } }));
+      return;
+    } catch (error) { setText(modelStatus, errorText(error)); }
+  }
+  await updateModel('recheck');
+});
 const loadBrowserSearch = bindBrowserSearch();
 const loadGatewaySearch = bindGatewaySearch(loadBrowserSearch);
 bindWebLookupAudit();
@@ -3766,7 +3780,7 @@ try {
   bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress, bootstrap.gatewayRemoteSetup,
     bootstrap.gatewayBuiltinSetup);
   bindGatewaySettings(openFeaturePreview, closeTab);
-  bindGatewayDetect('detect-gateway', 'detect-gateway-status');
+  if (bootstrap.gatewayBuiltinActive) void loadLlmGateway();
   bindGatewayDetect('gateway-detect', 'gateway-status');
   bindGatewayDetect('llm-gateway-use', 'llm-gateway-message', { builtin: true });
   plugins.connect();
@@ -3839,11 +3853,14 @@ try {
   const recent = assistantSessions('main').at(-1);
   renderSessions();
   select(knownSessions.has(saved) ? saved : recent?.id);
-  if (confirmGatewayApply(bootstrap.instance) && gatewayConfigured) {
+  const gatewayApply = confirmGatewayApply(bootstrap.instance);
+  if (gatewayApply && gatewayConfigured) {
     find('menu-locale').value = getLocale();
     switchSettingsSection('model');
+    selectProvider('gateway');
     showSettings();
-    void modelBootstrap.then((value) => { if (value) setText(modelStatus, message('gateway.applied')); });
+    if (gatewayApply === 'check') void checkSavedGateway(find('gateway-saved-check'));
+    else void modelBootstrap.then((value) => { if (value) setText(modelStatus, message('gateway.applied')); });
   }
   if (pairedLaunch) void modelBootstrap.then((value) => value && confirmModelApply(value))
     .catch(() => { setText(modelStatus, message('chat.could-not-load-model-settings-refresh-the')); });

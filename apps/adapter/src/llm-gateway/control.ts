@@ -156,6 +156,15 @@ export class BuiltinGateway {
 
   start() { return this.exclusive(async () => { await this.run(['start']); return this.status(); }); }
 
+  async startOnLaunch() {
+    if (!this.installed() || !this.cli) return;
+    const { json } = await this.cli(['status']);
+    const view = gatewayView(json, 'unknown', true);
+    if (view.state === 'stopped' && view.managed && view.configured && view.tokenPresent && !view.tokenExpired) {
+      await this.run(['start', '--wait', '10']);
+    }
+  }
+
   stop() {
     return this.exclusive(async () => {
       const current = await this.status();
