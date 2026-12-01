@@ -1,5 +1,3 @@
-import { sse } from './probe-http.ts';
-
 export function redactFields(secrets: string[]) {
   const markers = [...new Set(secrets.filter(Boolean))];
   return (value: string) => {
@@ -26,6 +24,7 @@ export function redactJson(value: unknown, redact: Redact): unknown {
   return value;
 }
 
+/** Bounds a non-streamed upstream JSON body. */
 export const upstreamByteLimit = 2 * 1024 * 1024;
 
 export class UpstreamFormatError extends Error {}
@@ -73,14 +72,182 @@ export async function boundedUpstreamText(response: Response, received?: () => v
 type JsonObject = Record<string, unknown>;
 type Piece = { object: JsonObject; field: string; text: string };
 
-// The byte limit bounds a stream; a long tool-call argument (a Workflow file) arrives in many small frames.
+// Bounds of one streamed completion. A long tool-call argument (a Workflow file) arrives as thousands of frames of a few
+// hundred bytes each, most of it frame overhead: about 1.1 MB for a 12 KB Workflow, so the earlier 2 MB cap on the raw
+// stream rejected real Workflow writes. The raw stream is now bounded generously, consecutive text and argument pieces
+// are merged while reading, and the kept text and the kept frames are bounded separately.
+export const upstreamStreamByteLimit = 64 * 1024 * 1024;
+export const upstreamTextLimit = 16 * 1024 * 1024;
 export const upstreamFrameLimit = 65_536;
 
+/** Why a streamed completion could not be used. Fixed codes only: they reach run records, never upstream text. */
+export type CompletionIssue = 'stream-limit' | 'text-limit' | 'frame-limit' | 'invalid-json' | 'invalid-utf8' | 'error-frame' |
+  'invalid-frame' | 'incomplete';
+
+export class CompletionFormatError extends UpstreamFormatError {
+  readonly issue: CompletionIssue;
+  constructor(issue: CompletionIssue) {
+    super('Unusable upstream completion: ' + issue);
+    this.issue = issue;
+  }
+}
+
+async function* streamEvents(response: Response, received?: () => void) {
+  if (!response.body) throw new CompletionFormatError('incomplete');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const decode = (value?: Uint8Array) => {
+    try { return decoder.decode(value, { stream: value !== undefined }); }
+    catch (error) {
+      if (error instanceof TypeError && 'code' in error && error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') {
+        throw new CompletionFormatError('invalid-utf8');
+      }
+      throw error;
+    }
+  };
+  let bytes = 0;
+  let pending = '';
+  let cancel = true;
+  try {
+    for (;;) {
+      cancel = false;
+      const next = await reader.read();
+      cancel = !next.done;
+      if (!next.done) {
+        received?.();
+        bytes += next.value.byteLength;
+        if (bytes > upstreamStreamByteLimit) throw new CompletionFormatError('stream-limit');
+      }
+      pending += decode(next.done ? undefined : next.value) + (next.done ? '\n' : '');
+      for (let line = pending.indexOf('\n'); line !== -1; line = pending.indexOf('\n')) {
+        const content = pending.slice(0, line).trimEnd();
+        pending = pending.slice(line + 1);
+        // Only data lines carry frames; comments (": keep-alive"), event names and ids are ignored.
+        if (content.startsWith('data:')) yield content.slice(5).trimStart();
+      }
+      if (pending.length > upstreamTextLimit) throw new CompletionFormatError('text-limit');
+      if (next.done) return;
+    }
+  } finally {
+    try { if (cancel) await reader.cancel(); }
+    finally { reader.releaseLock(); }
+  }
+}
+
+const present = (value: unknown) => value !== undefined && value !== null;
+const liveKeys = (value: JsonObject) => Object.keys(value).filter(key => present(value[key]));
+const objectOf = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : undefined;
+
+type CallState = { calls: Map<number, { id?: unknown; name?: unknown }>; last: number };
+
+/**
+ * Brings the tool-call chunks of one choice into the shape OpenAI streams and OpenCode reads: the identity (id, type,
+ * name) only on the first chunk of a call, and an index on every chunk. Gateways differ here: some send nulls, some
+ * repeat the identity on every chunk, some omit the index.
+ */
+function normalizeToolCalls(delta: JsonObject, state: CallState) {
+  for (const key of ['tool_calls', 'function_call'] as const) if (delta[key] === null) delete delta[key];
+  if (!Array.isArray(delta.tool_calls)) return;
+  for (const item of delta.tool_calls) {
+    const chunk = objectOf(item);
+    if (!chunk) continue;
+    const fn = objectOf(chunk.function);
+    for (const key of ['id', 'type'] as const) if (chunk[key] === null) delete chunk[key];
+    if (fn) for (const key of ['name', 'arguments'] as const) if (fn[key] === null) delete fn[key];
+    if (chunk.index === undefined || chunk.index === null) {
+      const previous = state.calls.get(state.last);
+      chunk.index = typeof chunk.id === 'string' && chunk.id && (!previous || previous.id !== chunk.id)
+        ? (state.calls.size ? Math.max(...state.calls.keys()) + 1 : 0) : Math.max(state.last, 0);
+    }
+    if (!Number.isSafeInteger(chunk.index)) continue;
+    const index = chunk.index as number;
+    state.last = index;
+    const known = state.calls.get(index);
+    if (!known) { state.calls.set(index, { id: chunk.id, name: fn?.name }); continue; }
+    if (chunk.id !== undefined && chunk.id === known.id) delete chunk.id;
+    if (chunk.type === 'function') delete chunk.type;
+    if (fn && fn.name !== undefined && (fn.name === known.name || fn.name === '')) delete fn.name;
+  }
+}
+
+/** Appends `next` to `previous` when both carry one kind of streamed text for the same choice. Returns the added length. */
+function merge(previous: JsonObject | undefined, next: JsonObject) {
+  if (!previous || present(next.usage) || present(previous.usage) || !Array.isArray(previous.choices) ||
+      !Array.isArray(next.choices) || previous.choices.length !== 1 || next.choices.length !== 1) return 0;
+  const before = previous.choices[0] as JsonObject;
+  const after = next.choices[0] as JsonObject;
+  if (before.index !== after.index || present(before.finish_reason) || present(after.finish_reason) || present(before.logprobs) ||
+      !liveKeys(after).every(key => key === 'index' || key === 'delta')) return 0;
+  const a = objectOf(before.delta);
+  const b = objectOf(after.delta);
+  if (!a || !b) return 0;
+  const keys = liveKeys(b);
+  if (keys.length !== 1) return 0;
+  const [key] = keys;
+  if ((key === 'content' || key === 'reasoning_content') && typeof b[key] === 'string' && typeof a[key] === 'string' &&
+      !present(a.tool_calls)) {
+    a[key] += b[key] as string;
+    return (b[key] as string).length || 1;
+  }
+  if (key !== 'tool_calls' || !Array.isArray(b.tool_calls) || b.tool_calls.length !== 1 || !Array.isArray(a.tool_calls)) return 0;
+  const chunk = objectOf(b.tool_calls[0]);
+  const target = objectOf(a.tool_calls.at(-1));
+  const fn = objectOf(chunk?.function);
+  const targetFn = objectOf(target?.function);
+  if (!chunk || !fn || !target || !targetFn || liveKeys(chunk).some(name => name !== 'index' && name !== 'function') ||
+      liveKeys(fn).some(name => name !== 'arguments') || typeof fn.arguments !== 'string' || target.index !== chunk.index ||
+      !(typeof targetFn.arguments === 'string' || targetFn.arguments === undefined)) return 0;
+  targetFn.arguments = (targetFn.arguments ?? '') + fn.arguments;
+  return fn.arguments.length || 1;
+}
+
+/**
+ * Reads a streamed chat completion into frames and redacts secrets across frame boundaries. Consecutive text and
+ * tool-argument pieces are merged, so a long tool call takes few frames. Tool-call arguments that are not valid JSON stay
+ * text (redacted as text): the scoped relay answers such a call with an error the model can act on.
+ */
 export async function bufferedCompletion(response: Response, redact: Redact, received?: () => void) {
-  const source = await boundedUpstreamText(response, received);
   const frames: JsonObject[] = [];
-  const groups = new Map<string, Piece[]>();
+  const states = new Map<unknown, CallState>();
   let done = false;
+  let finished = false;
+  let text = 0;
+  for await (const data of streamEvents(response, received)) {
+    // Frames after [DONE] are never forwarded.
+    if (done || !data) continue;
+    if (data === '[DONE]') { done = true; continue; }
+    let frame: JsonObject | undefined;
+    try { frame = objectOf(JSON.parse(data)); }
+    catch { throw new CompletionFormatError('invalid-json'); }
+    if (!frame) throw new CompletionFormatError('invalid-frame');
+    if (present(frame.error)) throw new CompletionFormatError('error-frame');
+    // Metadata and usage frames may come without choices.
+    if (!present(frame.choices)) frame.choices = [];
+    if (!Array.isArray(frame.choices)) throw new CompletionFormatError('invalid-frame');
+    for (const value of frame.choices) {
+      const choice = objectOf(value);
+      if (!choice) throw new CompletionFormatError('invalid-frame');
+      if (!present(choice.index) && frame.choices.length === 1) choice.index = 0;
+      if (!Number.isSafeInteger(choice.index)) throw new CompletionFormatError('invalid-frame');
+      if (choice.message === null) delete choice.message;
+      if (present(choice.finish_reason)) finished = true;
+      const delta = objectOf(choice.delta);
+      if (delta) {
+        const state = states.get(choice.index) ?? { calls: new Map(), last: -1 };
+        states.set(choice.index, state);
+        normalizeToolCalls(delta, state);
+      }
+    }
+    const added = merge(frames.at(-1), frame);
+    text += added || data.length;
+    if (text > upstreamTextLimit) throw new CompletionFormatError('text-limit');
+    if (added) continue;
+    if (frames.length >= upstreamFrameLimit) throw new CompletionFormatError('frame-limit');
+    frames.push(frame);
+  }
+  // Some gateways end the stream without [DONE]; a finish reason still marks a complete answer.
+  if (!frames.length || !done && !finished) throw new CompletionFormatError('incomplete');
+  const groups = new Map<string, Piece[]>();
   const group = (value: unknown, path: string, field: string, parent: JsonObject) => {
     if (typeof value === 'string') {
       const key = JSON.stringify([path, field]);
@@ -100,27 +267,23 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
       for (const [key, child] of Object.entries(value)) group(child, `${path}/${field}`, key, value as JsonObject);
     }
   };
-  for await (const data of sse(new Response(source).body!)) {
-    if (done || frames.length >= upstreamFrameLimit) throw new UpstreamFormatError('unexpected upstream frame');
-    if (data === '[DONE]') { done = true; continue; }
-    const frame = upstreamJson(data) as JsonObject;
-    if (!frame || typeof frame !== 'object' || frame.error || !Array.isArray(frame.choices)) throw new UpstreamFormatError('invalid completion frame');
-    for (const choice of frame.choices as JsonObject[]) {
-      if (!choice || !Number.isSafeInteger(choice.index)) throw new UpstreamFormatError('invalid choice index');
-      group(choice.delta, `choice/${choice.index}`, 'delta', choice);
-    }
-    frames.push(frame);
+  for (const frame of frames) {
+    for (const choice of frame.choices as JsonObject[]) group(choice.delta, `choice/${choice.index}`, 'delta', choice);
   }
-  if (!done || !frames.length) throw new UpstreamFormatError('incomplete upstream stream');
   for (const pieces of groups.values()) {
     const joined = pieces.map((piece) => piece.text).join('');
     const first = pieces[0];
     let clean = redact(joined);
     if (first.field === 'arguments' && joined) {
-      const parsed = upstreamJson(joined);
-      const normalized = JSON.stringify(parsed);
-      const sanitized = JSON.stringify(redactJson(parsed, redact));
-      clean = sanitized === normalized ? (clean === joined ? joined : JSON.stringify('[redacted]')) : sanitized;
+      let parsed: unknown;
+      let readable = true;
+      try { parsed = JSON.parse(joined); }
+      catch { readable = false; }
+      if (readable) {
+        const normalized = JSON.stringify(parsed);
+        const sanitized = JSON.stringify(redactJson(parsed, redact));
+        clean = sanitized === normalized ? (clean === joined ? joined : JSON.stringify('[redacted]')) : sanitized;
+      }
     }
     if (clean !== joined) {
       first.object[first.field] = clean;

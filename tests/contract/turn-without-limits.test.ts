@@ -92,7 +92,10 @@ test('the relay only stops a model request that sends no bytes, never at a total
     const started = Date.now();
     const response = await post();
     assert.equal(response.status, 200);
-    assert.equal((await response.text()).match(/"content":"x"/g)?.length, 5_000);
+    // The relay merges consecutive text pieces into fewer frames; every piece arrives.
+    const relayed = (await response.text()).split('\n\n').filter(line => line.startsWith('data: {'))
+      .map(line => (JSON.parse(line.slice(6)) as { choices: { delta?: { content?: string } }[] }).choices[0]?.delta?.content ?? '').join('');
+    assert.equal(relayed, 'x'.repeat(5_000));
     assert.ok(Date.now() - started > 400, 'the stream outlasted the idle limit');
     assert.deepEqual(timers, [], 'no total request deadline is armed');
     // A model that goes silent past the idle limit is treated as a dead connection.

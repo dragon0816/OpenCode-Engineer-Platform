@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { ModelCall } from '../../../../packages/contracts/src/run.ts';
 import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
-import { boundedUpstreamText, bufferedCompletion, redactFields, redactJson, upstreamJson, UpstreamFormatError } from '../../../../scripts/phase0/probe-redaction.ts';
+import { boundedUpstreamText, bufferedCompletion, CompletionFormatError, redactFields, redactJson, upstreamJson } from '../../../../scripts/phase0/probe-redaction.ts';
 
 import { countModelTools, limitHistory } from './turn-limits.ts';
 import type { TurnBoundary } from './turn-limits.ts';
@@ -269,6 +269,7 @@ export async function startGateway(options: GatewayConnection & {
     let status = 500;
     let upstreamStatus: number | null = null;
     let error: GatewayTrace['error'];
+    let issue: GatewayTrace['issue'];
     let completion: ReturnType<typeof observeCompletion> | undefined;
     let idleTimer: NodeJS.Timeout | undefined;
     const abort = new AbortController();
@@ -343,18 +344,23 @@ export async function startGateway(options: GatewayConnection & {
           } else if (body.stream === true) {
             if (upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
               await upstream.body?.cancel().catch(() => undefined);
-              throw new UpstreamFormatError('Unexpected upstream content type');
+              issue = 'content-type';
+              throw new Error('Unexpected upstream content type');
             }
             // Validate the model's original argument fields before adding or masking relay metadata.
             let frames = await bufferedCompletion(upstream, redactSecrets, received);
             policy?.addTools?.(countModelTools(frames));
             signal.throwIfAborted();
             if (scope && definitions) {
-              if (turn !== policy || !scope.live()) throw new Error('Turn scope changed');
+              if (turn !== policy || !scope.live()) {
+                issue = 'scope-changed';
+                throw new Error('Turn scope changed');
+              }
               try { authorizeToolCalls(frames, definitions.names, scope); }
               catch {
-                // A tool this turn does not offer, or unreadable arguments: the calls are dropped, never run, and the turn
+                // A tool this turn does not offer, or a malformed call: the calls are dropped, never run, and the turn
                 // ends with a short note instead of failing (owner directive 2026-11-30).
+                issue = 'tool-calls-dropped';
                 frames = withoutToolCalls(frames);
               }
             }
@@ -376,6 +382,7 @@ export async function startGateway(options: GatewayConnection & {
         } else status = 400;
       }
     } catch (reason) {
+      if (reason instanceof CompletionFormatError) issue = reason.issue;
       status = abort.signal.aborted ? 499 : 502;
       error = abort.signal.aborted ? 'cancelled' :
         reason instanceof DOMException && reason.name === 'TimeoutError' ? 'timeout' :
@@ -384,7 +391,7 @@ export async function startGateway(options: GatewayConnection & {
     } finally {
       clearTimeout(idleTimer);
       outages.delete(abort);
-      options.trace({ request: id, status, upstreamStatus, elapsedMs: Date.now() - started, error, ...completion });
+      options.trace({ request: id, status, upstreamStatus, elapsedMs: Date.now() - started, error, ...(issue && { issue }), ...completion });
     }
     if (!response.destroyed && !response.headersSent) send(response, status, {
       error: { message: error === 'local-gateway-restarting' ? localGatewayRestartMessage : `OEP relay status ${status}` },
