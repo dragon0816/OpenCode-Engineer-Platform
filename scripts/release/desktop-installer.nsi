@@ -19,12 +19,17 @@ XPStyle on
 !include MUI2.nsh
 !include FileFunc.nsh
 !include LogicLib.nsh
+!include TextFunc.nsh
 !include WinMessages.nsh
+!include nsDialogs.nsh
 
 ; NSIS 3.11's InstFiles progress control uses positions 0 through 30000.
 !define InstallProgressControl 1004
 !define NsisProgressMaximum 30000
 !define SetupProgressMaximum 120000
+!define SetupPowerShell '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1"'
+!define SetupRelease '-Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath"'
+!define SetupTarget '-SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE'
 
 Name "OEP ${VERSION}"
 OutFile "${OUTFILE}"
@@ -49,6 +54,7 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchOEP
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
+Page custom ShowGatewayPage SaveGatewayChoice
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowSetupResult
 !insertmacro MUI_PAGE_FINISH
@@ -73,14 +79,30 @@ LangString Extracting ${LANG_TRADCHINESE} "正在準備安裝檔案…"
 LangString Extracting ${LANG_ENGLISH} "Preparing the installation files…"
 LangString Installing ${LANG_TRADCHINESE} "正在驗證並安裝 OEP，可能需要幾分鐘…"
 LangString Installing ${LANG_ENGLISH} "Verifying and installing OEP. This can take a few minutes…"
-LangString Failed ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成，原有的 OEP 與資料不受影響。原因已寫入紀錄檔：$\r$\n$LogPath$\r$\n$\r$\n要現在開啟紀錄檔嗎？"
-LangString Failed ${LANG_ENGLISH} "OEP was not installed or upgraded. The existing OEP and its data are unchanged. The reason is in the log:$\r$\n$LogPath$\r$\n$\r$\nOpen the log now?"
-LangString FailedShort ${LANG_TRADCHINESE} "安裝沒有完成。"
-LangString FailedShort ${LANG_ENGLISH} "Setup did not complete."
-LangString GatewayLocalChoice ${LANG_TRADCHINESE} "選擇 LLM Gateway。$\r$\n$\r$\n是：安裝內建 Gateway，僅供這台電腦使用。$\r$\n否：查看區域網路及現有 Gateway 選項。$\r$\n取消：結束安裝。"
-LangString GatewayLocalChoice ${LANG_ENGLISH} "Choose an LLM gateway.$\r$\n$\r$\nYes: Install the built-in gateway for this computer only.$\r$\nNo: See LAN and existing gateway options.$\r$\nCancel: Exit setup."
-LangString GatewayNetworkChoice ${LANG_TRADCHINESE} "是：安裝內建 Gateway 並分享給同一子網路，需要 Windows 系統管理員核准。$\r$\n否：使用這台或另一台電腦上的現有 Gateway。$\r$\n取消：結束安裝。"
-LangString GatewayNetworkChoice ${LANG_ENGLISH} "Yes: Install the built-in gateway and share it on the local subnet with Windows administrator approval.$\r$\nNo: Use a gateway already on this computer or another computer.$\r$\nCancel: Exit setup."
+LangString Failed ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成，詳細資訊請見紀錄檔。$\r$\n$LogPath$\r$\n$\r$\n要現在開啟紀錄檔嗎？"
+LangString Failed ${LANG_ENGLISH} "OEP setup did not complete. See the setup log for details.$\r$\n$LogPath$\r$\n$\r$\nOpen the log now?"
+LangString GatewayTitle ${LANG_TRADCHINESE} "選擇 LLM Gateway"
+LangString GatewayTitle ${LANG_ENGLISH} "Choose an LLM gateway"
+LangString GatewaySubtitle ${LANG_TRADCHINESE} "選擇 OEP 使用的 Gateway。"
+LangString GatewaySubtitle ${LANG_ENGLISH} "Choose the gateway OEP will use."
+LangString GatewayLocal ${LANG_TRADCHINESE} "安裝內建 Gateway，僅供這台電腦使用"
+LangString GatewayLocal ${LANG_ENGLISH} "Install the built-in gateway for this computer only"
+LangString GatewayLocalDetail ${LANG_TRADCHINESE} "無須系統管理員權限，也不會變更防火牆。"
+LangString GatewayLocalDetail ${LANG_ENGLISH} "No firewall changes or administrator approval needed."
+LangString GatewayLocalFirewall ${LANG_TRADCHINESE} "Windows 可能會要求系統管理員核准，以移除防火牆規則。"
+LangString GatewayLocalFirewall ${LANG_ENGLISH} "Windows may ask for administrator approval to remove the firewall rule."
+LangString GatewayLan ${LANG_TRADCHINESE} "安裝內建 Gateway，並透過區域網路分享"
+LangString GatewayLan ${LANG_ENGLISH} "Install the built-in gateway and share it on the local network"
+LangString GatewayLanDetail ${LANG_TRADCHINESE} "Windows 會要求系統管理員核准，開放同一子網路的存取。其他電腦需要 Gateway 金鑰。若未核准，Gateway 僅供本機使用。"
+LangString GatewayLanDetail ${LANG_ENGLISH} "Windows asks for administrator approval to allow access on the same subnet. Other computers need the gateway key. If declined, the gateway stays local."
+LangString GatewayRemote ${LANG_TRADCHINESE} "使用這台電腦或其他電腦上的現有 Gateway"
+LangString GatewayRemote ${LANG_ENGLISH} "Use an existing gateway on this or another computer"
+LangString GatewayRemoteNew ${LANG_TRADCHINESE} "首次開啟 OEP 時，可在 Gateway 設定中輸入網址和選填的金鑰。"
+LangString GatewayRemoteNew ${LANG_ENGLISH} "On first start, enter the address and optional key in Gateway settings."
+LangString GatewayRemoteExisting ${LANG_TRADCHINESE} "OEP 會自動連線到這台電腦上偵測到的 Gateway。"
+LangString GatewayRemoteExisting ${LANG_ENGLISH} "OEP will connect to the gateway it found on this computer."
+LangString GatewayRemoteKeep ${LANG_TRADCHINESE} "OEP 會保留目前的遠端 Gateway 連線。"
+LangString GatewayRemoteKeep ${LANG_ENGLISH} "OEP will keep your current remote gateway connection."
 
 Var LogPath
 Var ExtractTo
@@ -90,6 +112,12 @@ Var SkipLaunch
 Var LanDeclined
 Var GatewayPort
 Var GatewayMode
+Var GatewayLocalRadio
+Var GatewayLanRadio
+Var GatewayRemoteRadio
+Var GatewayLocalInfo
+Var GatewayRemoteInfo
+Var GatewayPrepared
 
 Function .onInit
   ${GetParameters} $R0
@@ -115,15 +143,137 @@ SectionEnd
 Section "$(DesktopSection)" SecDesktop
 SectionEnd
 
-Section "-Install"
+Function PrepareSetup
   InitPluginsDir
   StrCpy $LogPath "$TEMP\OEP-setup-${VERSION}.log"
+  Delete "$LogPath"
   SetOutPath "$PLUGINSDIR"
   SetDetailsPrint none
   File "${WINDOWS_SCRIPTS}\Install-OEPDesktop.ps1"
   File "${WINDOWS_SCRIPTS}\OEP-Maintenance.ps1"
   SetDetailsPrint both
-  Delete "$LogPath"
+FunctionEnd
+
+Function ExtractSetupArchive
+  DetailPrint "$(Extracting)"
+  SetOutPath "$PLUGINSDIR"
+  SetDetailsPrint none
+  ; The published ZIP stores files without compression. Keep the payload LZMA-compressed in setup.
+  File /oname=release.zip "${PAYLOAD}"
+  SetDetailsPrint both
+FunctionEnd
+
+Function CheckInstalled
+  StrCpy $0 10
+  ${If} $Repair == ""
+    ; A matching version needs neither extraction nor PowerShell 7.
+    nsExec::ExecToLog '${SetupPowerShell} -CheckOnly -Log "$LogPath" -InstallRoot "$INSTDIR\." -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow'
+    Pop $0
+  ${EndIf}
+FunctionEnd
+
+Function ShowGatewayPage
+  ; The wizard owns the controls. Hidden PowerShell only inspects the verified release.
+  ${If} $GatewayPrepared != 1
+    StrCpy $ProgressWindow 0
+    Call PrepareSetup
+    Call CheckInstalled
+    ${If} $0 == 0
+      StrCpy $SkipLaunch 1
+      Abort
+    ${EndIf}
+    !insertmacro MUI_HEADER_TEXT "$(GatewayTitle)" "$(Extracting)"
+    Call ExtractSetupArchive
+    nsExec::ExecToLog '${SetupPowerShell} ${SetupRelease} ${SetupTarget} -PrepareGatewayPage'
+    Pop $0
+    ${If} $0 != 0
+      Call FailSetup
+    ${EndIf}
+    ${IfNot} ${FileExists} "$PLUGINSDIR\gateway-choice.txt"
+      ; Another setup may have finished installing this version during preflight.
+      StrCpy $SkipLaunch 1
+      Abort
+    ${EndIf}
+    FileOpen $0 "$PLUGINSDIR\gateway-choice.txt" r
+    FileRead $0 $GatewayMode
+    FileRead $0 $GatewayLocalInfo
+    FileRead $0 $GatewayRemoteInfo
+    FileClose $0
+    ${TrimNewLines} $GatewayMode $GatewayMode
+    ${TrimNewLines} $GatewayLocalInfo $GatewayLocalInfo
+    ${TrimNewLines} $GatewayRemoteInfo $GatewayRemoteInfo
+    StrCpy $GatewayPrepared 1
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(GatewayTitle)" "$(GatewaySubtitle)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Call FailSetup
+  ${EndIf}
+  ${NSD_CreateRadioButton} 0 0 100% 12u "$(GatewayLocal)"
+  Pop $GatewayLocalRadio
+  ${If} $GatewayLocalInfo == "firewall"
+    StrCpy $0 "$(GatewayLocalFirewall)"
+  ${Else}
+    StrCpy $0 "$(GatewayLocalDetail)"
+  ${EndIf}
+  ${NSD_CreateLabel} 12u 14u 92% 23u "$0"
+  Pop $0
+  ${NSD_CreateRadioButton} 0 38u 100% 12u "$(GatewayLan)"
+  Pop $GatewayLanRadio
+  ${NSD_CreateLabel} 12u 52u 92% 32u "$(GatewayLanDetail)"
+  Pop $0
+  ${NSD_CreateRadioButton} 0 85u 100% 12u "$(GatewayRemote)"
+  Pop $GatewayRemoteRadio
+  ${If} $GatewayRemoteInfo == "existing"
+    StrCpy $0 "$(GatewayRemoteExisting)"
+  ${ElseIf} $GatewayRemoteInfo == "remote"
+    StrCpy $0 "$(GatewayRemoteKeep)"
+  ${Else}
+    StrCpy $0 "$(GatewayRemoteNew)"
+  ${EndIf}
+  ${NSD_CreateLabel} 12u 99u 92% 28u "$0"
+  Pop $0
+  ${If} $GatewayMode == "lan"
+    ${NSD_Check} $GatewayLanRadio
+  ${ElseIf} $GatewayMode == "remote"
+    ${NSD_Check} $GatewayRemoteRadio
+  ${Else}
+    ${NSD_Check} $GatewayLocalRadio
+  ${EndIf}
+  GetFunctionAddress $0 SaveGatewayChoice
+  nsDialogs::OnBack $0
+  nsDialogs::Show
+FunctionEnd
+
+Function SaveGatewayChoice
+  ${NSD_GetState} $GatewayLanRadio $0
+  ${NSD_GetState} $GatewayRemoteRadio $1
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $GatewayMode "lan"
+  ${ElseIf} $1 == ${BST_CHECKED}
+    StrCpy $GatewayMode "remote"
+  ${Else}
+    StrCpy $GatewayMode "local"
+  ${EndIf}
+FunctionEnd
+
+Function FailSetup
+  MessageBox MB_YESNO|MB_ICONSTOP "$(Failed)" /SD IDNO IDNO close
+  ExecShell "open" "$LogPath"
+  close:
+  SetErrorLevel 1
+  Quit
+FunctionEnd
+
+Section "-Install"
+  ${If} $SkipLaunch == 1
+    StrCpy $0 0
+    Goto done
+  ${EndIf}
+  ${If} $GatewayPrepared != 1
+    Call PrepareSetup
+  ${EndIf}
   ${If} $ExtractTo == ""
     StrCpy $ProgressWindow 0
     ${IfNot} ${Silent}
@@ -132,21 +282,17 @@ Section "-Install"
       ; Allocate the first quarter of the bar to NSIS extraction.
       SendMessage $ProgressWindow ${PBM_SETRANGE32} 0 ${SetupProgressMaximum}
     ${EndIf}
-    ${If} $Repair == ""
-      ; A matching version needs neither extraction nor PowerShell 7.
-      nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -CheckOnly -Log "$LogPath" -InstallRoot "$INSTDIR\." -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow'
-      Pop $0
+    ${If} $GatewayPrepared != 1
+      Call CheckInstalled
       ${If} $0 == 0
         StrCpy $SkipLaunch 1
         Goto done
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  DetailPrint "$(Extracting)"
-  SetDetailsPrint none
-  ; The published ZIP stores files without compression. Keep the payload LZMA-compressed in setup.
-  File /oname=release.zip "${PAYLOAD}"
-  SetDetailsPrint both
+  ${If} $GatewayPrepared != 1
+    Call ExtractSetupArchive
+  ${EndIf}
   ${If} $ExtractTo != ""
     nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ManifestSha256 "${MANIFEST_SHA256}" -ReleaseVersion "${VERSION}" -Log "$LogPath" -ExtractTo "$ExtractTo"'
     Pop $0
@@ -165,39 +311,17 @@ Section "-Install"
   ; Silent installs keep the current gateway or take the mode from oep-gateway.json.
   ${If} ${Silent}
     StrCpy $1 "$1 -Silent"
+  ${Else}
+    StrCpy $1 "$1 -UsePreparedPayload -GatewayMode $GatewayMode"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  run_setup:
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" $1 $Repair $GatewayMode'
+  nsExec::ExecToLog '${SetupPowerShell} ${SetupRelease} ${SetupTarget} -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" $1 $Repair'
   Pop $0
-  ${If} $0 == 15
-  ${AndIfNot} ${Silent}
-  ${AndIf} $GatewayMode == ""
-    MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "$(GatewayLocalChoice)" IDYES choose_local IDNO choose_network
-    Goto cancel_setup
-    choose_network:
-    MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "$(GatewayNetworkChoice)" IDYES choose_lan IDNO choose_remote
-    Goto cancel_setup
-    choose_local:
-    StrCpy $GatewayMode "-GatewayMode local"
-    Goto run_setup
-    choose_lan:
-    StrCpy $GatewayMode "-GatewayMode lan"
-    Goto run_setup
-    choose_remote:
-    StrCpy $GatewayMode "-GatewayMode remote"
-    Goto run_setup
-  ${EndIf}
   ${If} ${FileExists} "$PLUGINSDIR\gateway-port.txt"
     FileOpen $1 "$PLUGINSDIR\gateway-port.txt" r
     FileRead $1 $GatewayPort
     FileClose $1
-  ${EndIf}
-  ${If} $0 == 12
-    cancel_setup:
-    SetErrorLevel 0
-    Quit
   ${EndIf}
   ${If} $0 == 11
   ${OrIf} $0 == 14
@@ -217,11 +341,7 @@ Section "-Install"
     SendMessage $ProgressWindow ${PBM_SETRANGE32} 0 ${NsisProgressMaximum}
   ${EndIf}
   ${If} $0 != 0
-    MessageBox MB_YESNO|MB_ICONSTOP "$(Failed)" /SD IDNO IDNO skip
-    ExecShell "open" "$LogPath"
-    skip:
-    SetErrorLevel 1
-    Abort "$(FailedShort)"
+    Call FailSetup
   ${EndIf}
 SectionEnd
 

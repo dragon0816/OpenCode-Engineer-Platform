@@ -9,6 +9,8 @@ param(
     [switch]$CheckOnly,
     [switch]$LaunchInstalled,
     [string]$SetupDirectory,
+    [switch]$PrepareGatewayPage,
+    [switch]$UsePreparedPayload,
     [switch]$DesktopShortcut,
     [switch]$Silent,
     [switch]$Repair,
@@ -49,6 +51,7 @@ $progressPhases = @{
     'gateway'       = @(3, 53, 53, 'Install or update the built-in LLM gateway', '安裝或更新內建 LLM Gateway')
     'inventory'     = @(4, 56, 63, 'Check the extracted file inventory and sizes', '核對解開的檔案清單及大小')
     'prepare-copy'  = @(4, 63, 63, 'Prepare the installation', '準備安裝')
+    'app-stopped'   = @(4, 63, 63, 'OEP is closed during the upgrade and will reopen.', '升級期間 OEP 已關閉，完成後會重新開啟。')
     'installed'     = @(4, 63, 66, 'Check the file inventory and sizes of the previous version', '核對前一版的檔案清單及大小')
     'repair-check'  = @(4, 63, 67, 'Check installed files for repair', '檢查需要修復的已安裝檔案')
     'repair-copy'   = @(4, 67, 69, 'Stage files that need repair', '暫存需要修復的檔案')
@@ -57,6 +60,8 @@ $progressPhases = @{
     'stage'         = @(5, 84, 84, 'Move the release into place', '移入發行檔案')
     'staged'        = @(5, 84, 90, 'Check copied file inventory and sizes', '核對複製的檔案清單及大小')
     'publish'       = @(5, 91, 91, 'Publish the version folder', '發布版本目錄')
+    'publish-copy'  = @(5, 91, 91, 'Copy the release into a new staging folder', '將發行檔案複製到新的暫存目錄')
+    'publish-verify' = @(5, 91, 91, 'Check the new staging folder inventory and sizes', '核對新暫存目錄的檔案清單及大小')
     'repair-apply'  = @(5, 91, 91, 'Replace files that need repair', '替換需要修復的檔案')
     'migrate'       = @(5, 92, 92, 'Migrate and reconcile data', '遷移並比對資料')
     'recover'       = @(5, 92, 92, 'Recover the previous version', '回復先前版本')
@@ -110,6 +115,7 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
                 Write-SetupProgress $Matches[1] $Matches[2] $Matches[3]
             } elseif ($line -ceq 'OEP-RESTART') {
                 $script:restartRequested = $true
+                Write-SetupProgress 'app-stopped'
             } elseif ($line -cnotlike 'OEP-PROGRESS *') {
                 Write-SetupLog $line
             }
@@ -140,6 +146,24 @@ function Start-InstalledOEP {
     $handle = 0
     $desktop = $shell.Windows().FindWindowSW(0, 0, 8, [ref]$handle, 1)
     $desktop.Document.Application.ShellExecute($launch.executable, $launch.arguments, $target, 'open', 1)
+}
+
+function Restart-SetupOEP {
+    if (!$script:restartRequested) { return $false }
+    $script:restartRequested = $false
+    try {
+        $journalPath = Join-Path $InstallRoot 'upgrade.journal.json'
+        if ([IO.File]::Exists($journalPath) -and (Read-SetupJson $journalPath).state -notin @('committed','rolledBack')) {
+            return $false
+        }
+        Write-SetupProgress 'restart'
+        Start-InstalledOEP
+        Write-SetupLog 'restart requested through Explorer'
+        return $true
+    } catch {
+        Write-SetupLog 'OEP could not reopen through Explorer.'
+        return $false
+    }
 }
 
 function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments, [string]$Fallback) {
@@ -173,7 +197,7 @@ function Read-GatewayChoice {
             $choice = $result[0] | ConvertFrom-Json
             if ($choice.defaultMode -cin @('local', 'lan', 'remote')) { return $choice }
         }
-    } catch { } # The inspection result is for this dialog only.
+    } catch { } # Setup can still use the default choice if inspection is unavailable.
 }
 
 function Read-BuiltinGatewayPort {
@@ -188,92 +212,8 @@ function Read-BuiltinGatewayPort {
     } catch { } # Only a validated port number can leave the gateway helper.
 }
 
-function Show-GatewayChoice($Choice) {
-    Add-Type -AssemblyName System.Windows.Forms
-    $form = [Windows.Forms.Form]@{
-        Text = $(if ($zh) { '選擇 LLM Gateway' } else { 'Choose an LLM gateway' })
-        AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; AutoScaleMode = 'Dpi'
-        FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
-        StartPosition = 'CenterScreen'
-        TopMost = $true; ShowInTaskbar = $true
-    }
-    try {
-        $form.Add_Shown({ $this.Activate() })
-        $layout = [Windows.Forms.FlowLayoutPanel]@{
-            AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; FlowDirection = 'TopDown'
-            WrapContents = $false; Dock = 'Fill'; Padding = [Windows.Forms.Padding]::new(18)
-        }
-        $localText = if ($zh) { '安裝 OEP 內建的 LLM Gateway，僅供這台電腦使用' }
-        else { 'Install the built-in OEP LLM gateway for this computer only' }
-        $local = [Windows.Forms.RadioButton]@{ AutoSize = $true; Text = $localText }
-        $layout.Controls.Add($local)
-        $localDetail = [Windows.Forms.Label]@{
-            AutoSize = $true; MaximumSize = [Drawing.Size]::new(490, 0)
-            Margin = [Windows.Forms.Padding]::new(23, 0, 3, 12)
-            Text = $(if ($Choice.currentLan -or $Choice.firewallOpen) {
-                    if ($zh) { 'Gateway 會改為只在這台電腦上監聽。Windows 可能會要求系統管理員核准，以移除防火牆規則。' }
-                    else { 'The gateway will listen on this computer only. Windows may ask for administrator approval to remove the firewall rule.' }
-                } elseif ($zh) { '無須系統管理員權限，也不會變更防火牆。' }
-                else { 'No firewall changes or administrator approval needed.' })
-        }
-        $layout.Controls.Add($localDetail)
-
-        $lanText = if ($zh) { '安裝 OEP 內建的 LLM Gateway，並透過區域網路分享' }
-        else { 'Install the built-in OEP LLM gateway and share it on the local network' }
-        $lan = [Windows.Forms.RadioButton]@{ AutoSize = $true; Text = $lanText }
-        $layout.Controls.Add($lan)
-        $lanDetail = [Windows.Forms.Label]@{
-            AutoSize = $true; MaximumSize = [Drawing.Size]::new(490, 0)
-            Margin = [Windows.Forms.Padding]::new(23, 0, 3, 12)
-            Text = $(if ($zh) { 'Windows 會要求一次系統管理員核准，以開放同一子網路的防火牆存取。其他電腦仍需要 Gateway 金鑰。若未核准，Gateway 僅供本機使用。' }
-            else { 'Windows asks once for administrator approval to open the firewall for the same subnet. Other computers still need the gateway key. If approval is declined, the gateway is available on this computer only.' })
-        }
-        $layout.Controls.Add($lanDetail)
-
-        $remoteText = if ($zh) { '不安裝 Gateway，使用現有的 Gateway（這台電腦上的，或由另一台電腦分享的）' }
-        else { 'Do not install; use an existing gateway (on this computer or shared by another computer)' }
-        $remote = [Windows.Forms.RadioButton]@{ AutoSize = $true; Text = $remoteText; UseMnemonic = $false }
-        $layout.Controls.Add($remote)
-        $remoteDetail = [Windows.Forms.Label]@{
-            AutoSize = $true; MaximumSize = [Drawing.Size]::new(490, 0)
-            Margin = [Windows.Forms.Padding]::new(23, 0, 3, 12)
-            Text = $(if ($Choice.existingLocal) {
-                if ($zh) { 'OEP 偵測到這台電腦上已有的 Gateway，會自動使用它。' }
-                else { 'OEP found an existing gateway on this computer and will connect to it automatically.' }
-            } elseif ($Choice.currentMode -ceq 'remote') {
-                if ($zh) { 'OEP 會保留目前的遠端 Gateway 連線。' }
-                else { 'OEP will keep your current remote gateway connection.' }
-            } elseif ($zh) { '首次開啟 OEP 時，會自動開啟 Gateway 設定，讓你輸入網址。金鑰為選填。' }
-            else { 'OEP opens Gateway settings on first start so you can enter the address and an optional key.' })
-        }
-        $layout.Controls.Add($remoteDetail)
-        $buttons = [Windows.Forms.FlowLayoutPanel]@{
-            AutoSize = $true; FlowDirection = 'RightToLeft'; Dock = 'Fill'; Margin = [Windows.Forms.Padding]::new(0, 12, 0, 0)
-        }
-        $next = [Windows.Forms.Button]@{
-            AutoSize = $true; DialogResult = 'OK'; Text = $(if ($zh) { '繼續' } else { 'Continue' })
-        }
-        $cancel = [Windows.Forms.Button]@{
-            AutoSize = $true; DialogResult = 'Cancel'; Text = $(if ($zh) { '取消' } else { 'Cancel' })
-        }
-        $buttons.Controls.Add($next)
-        $buttons.Controls.Add($cancel)
-        $layout.Controls.Add($buttons)
-        $form.Controls.Add($layout)
-        $form.AcceptButton = $next
-        $form.CancelButton = $cancel
-        switch ($Choice.defaultMode) {
-            'remote' { $remote.Checked = $true; $form.ActiveControl = $remote }
-            'lan' { $lan.Checked = $true; $form.ActiveControl = $lan }
-            default { $local.Checked = $true; $form.ActiveControl = $local }
-        }
-        $result = $form.ShowDialog()
-        if ($result -ne [Windows.Forms.DialogResult]::OK) { return }
-        if ($remote.Checked) { 'remote' } elseif ($lan.Checked) { 'lan' } else { 'local' }
-    } finally { $form.Dispose() }
-}
-
 $payload = $null
+$keepPayload = $false
 $writeSummary = !$LaunchInstalled
 try {
     . "$PSScriptRoot/OEP-Maintenance.ps1"
@@ -294,14 +234,27 @@ try {
     if ($CheckOnly) { $writeSummary = $false; exit 10 }
     Write-SetupLog "OEP desktop setup $([DateTime]::Now.ToString('s'))"
     $archive = Root-OEP $Source
+    $privatePayload = $PrepareGatewayPage -or $UsePreparedPayload
+    if ($privatePayload -and ($ExtractTo -or $Silent -or !$SetupDirectory -or !$ManifestSha256 -or !$PackageSha256 -or
+        ($PrepareGatewayPage -and $UsePreparedPayload) -or
+        $archive -ne (Join-Path $PSScriptRoot 'release.zip'))) {
+        Fail-OEP '安裝程式的暫存來源目錄不符。'
+    }
     $payload = if ($ExtractTo) { Root-OEP $ExtractTo }
+        elseif ($privatePayload) { Root-OEP (Join-Path $PSScriptRoot 'payload') }
         else { Root-OEP (Join-Path ([IO.Path]::GetTempPath()) ('OEP-setup-' + [guid]::NewGuid().ToString('N'))) }
     Guard-OEP $payload
     Separate-OEP $archive $payload
-    if ([IO.Directory]::Exists($payload)) { Fail-OEP '解壓縮目的地已存在。' $payload }
     $SetupProgress = !$ExtractTo
     $MaintenanceProgressHandler = ${function:Write-SetupProgress}
-    Expand-Release $archive $payload $PackageSha256 -SetupPhase 'verify'
+    $pageState = Join-Path $PSScriptRoot 'gateway-choice.txt'
+    if ($UsePreparedPayload) {
+        if (![IO.File]::Exists($pageState) -or !$GatewayMode) { Fail-OEP '找不到已驗證的安裝套件或 Gateway 選項。' }
+        [IO.File]::Delete($pageState)
+    } else {
+        if ([IO.Directory]::Exists($payload)) { Fail-OEP '解壓縮目的地已存在。' $payload }
+        Expand-Release $archive $payload $PackageSha256 -SetupPhase 'verify'
+    }
     $release = Read-ReleaseManifestOEP $payload
     $manifest = $release.manifest
     if ($manifest.variant -cne 'desktop' -or ($ReleaseVersion -and $ReleaseVersion -cne $manifest.version) -or
@@ -315,6 +268,18 @@ try {
     if (Test-SetupAlreadyInstalled) {
         Write-SetupProgress 'already-installed'
         Write-SetupLog 'exit 0'
+        exit 0
+    }
+    if ($PrepareGatewayPage) {
+        Write-SetupProgress 'prepare'
+        $choice = Read-GatewayChoice
+        $defaultMode = if ($choice) { $choice.defaultMode } else { 'local' }
+        $localDetail = if ($choice.currentLan -or $choice.firewallOpen) { 'firewall' } else { 'local' }
+        $remoteDetail = if ($choice.existingLocal) { 'existing' }
+            elseif ($choice.currentMode -ceq 'remote') { 'remote' } else { 'new' }
+        [IO.File]::WriteAllLines($pageState, [string[]]@($defaultMode, $localDetail, $remoteDetail), [Text.Encoding]::ASCII)
+        $keepPayload = $true
+        $writeSummary = $false
         exit 0
     }
     $common = @('-Source', $payload, '-InstallRoot', $InstallRoot, '-DataRoot', $DataRoot, '-SetupProgress', '-VerifiedPayload')
@@ -354,19 +319,9 @@ try {
     if ($SetupDirectory) {
         Write-SetupProgress 'prepare'
         $choice = Read-GatewayChoice
-        if (!$Silent) {
+        if (!$Silent -and $GatewayMode) {
             if (!$choice) { $choice = @{ defaultMode = 'local' } }
-            try {
-                $answer = if ($GatewayMode) { $GatewayMode } else { Show-GatewayChoice $choice }
-                if (!$answer) { Write-SetupLog 'gateway choice cancelled'; exit 12 }
-                $mode = $answer
-            } catch {
-                # Only the form raises errors here. Do not log inspection data, stack traces or file paths.
-                $exception = $_.Exception
-                $message = $exception.Message -replace '(?i)(?:[a-z]:\\|\\\\)[^\r\n"'']+', '[path]' -replace '[\x00-\x1f\x7f]+', ' '
-                Write-SetupLog "gateway choice unavailable: $($exception.GetType().FullName): $message"
-                exit 15 # NSIS asks for the mode and re-runs setup with -GatewayMode.
-            }
+            $mode = $GatewayMode
         } elseif ($choice.presetMode -cin @('local', 'lan', 'remote')) {
             $mode = $choice.presetMode
         }
@@ -452,17 +407,7 @@ try {
     }
     Clear-OEPArtifact $payload -Directory
     $payload = $null
-    if ($restartRequested) {
-        $journalPath = Join-Path $InstallRoot 'upgrade.journal.json'
-        try {
-            if (![IO.File]::Exists($journalPath) -or (Read-SetupJson $journalPath).state -in @('committed','rolledBack')) {
-                Write-SetupProgress 'restart'
-                Start-InstalledOEP
-                Write-SetupLog 'restart requested through Explorer'
-                if ($code -eq 0 -and $InstallerLanguage) { $code = 11 }
-            }
-        } catch { Write-SetupLog 'OEP could not reopen through Explorer.' }
-    }
+    if ((Restart-SetupOEP) -and $code -eq 0 -and $InstallerLanguage) { $code = 11 }
     if ($code -in @(0,11)) {
         if ($builtinPort -and $builtinPort -ne 4000) {
             $line = if ($zh) { "內建 LLM Gateway 連接埠 $builtinPort" } else { "Built-in LLM gateway port $builtinPort" }
@@ -488,7 +433,8 @@ try {
     Write-SetupLog "安裝程式無法完成：$($_.Exception.GetType().Name)"
     exit 1
 } finally {
-    if (!$ExtractTo -and $payload) { Clear-OEPArtifact $payload -Directory }
+    if (!$ExtractTo -and !$keepPayload -and $payload) { Clear-OEPArtifact $payload -Directory }
+    [void](Restart-SetupOEP)
     if ($writeSummary) {
         $line = if ($zh) { "安裝紀錄：$Log" } else { "Setup log: $Log" }
         Write-SetupLog $line

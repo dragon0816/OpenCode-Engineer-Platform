@@ -459,36 +459,11 @@ else throw new Error('Unexpected Gateway write');
 `);
     const archiveArgs = desktopSetupArchive(root, source, '1.0.0', ['vendor/llm-gateway/wheels.json', 'scripts/windows/Upgrade-OEP.ps1']);
     const fixtureSetup = join(root, 'Install-OEPDesktop.ps1');
-    const show = '$form.ShowDialog()';
-    const script = readFileSync(setup, 'utf8');
-    assert.ok(script.includes(show));
-    // Exercise the real form construction and radio controls, then select the remote row without a visible modal.
-    writeFileSync(fixtureSetup, script.replace(show, `$(
-        if ([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') { throw 'Expected STA' }
-        if ($env:FIXTURE_CHOICE_FAILURE) { throw [InvalidOperationException]::new('Synthetic dialog failure at C:\\synthetic-private\\choice.cs') }
-        if (@($layout.Controls | Where-Object { $_ -is [Windows.Forms.RadioButton] }).Count -ne 3) {
-            throw 'Expected three gateway choices'
-        }
-        if ($env:FIXTURE_REMOTE) {
-            if (!$remote.Checked) { throw 'Remote was not selected' }
-        } elseif (!$local.Checked -or $lan.Checked) { throw 'Local-only was not selected' }
-        if ($env:FIXTURE_OTHER -eq '1' -and ($local.Text -notlike '*built-in*' -or $lan.Text -notlike '*built-in*')) {
-            throw 'Both local choices must install the built-in gateway'
-        }
-        if ($env:FIXTURE_LAN -eq '1') { $lan.Checked = $true }
-        elseif ($env:FIXTURE_LOCAL -eq '1') {
-            $local.Checked = $true
-            if ($remote.Checked -or $lan.Checked) { throw 'Local-only was not selected' }
-        } else {
-            $remote.Checked = $true
-            if ($local.Checked -or $lan.Checked) { throw 'A second gateway was selected' }
-        }
-        [Windows.Forms.DialogResult]::OK
-    )`));
+    copyFileSync(setup, fixtureSetup);
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(root, 'OEP-Maintenance.ps1'));
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 
-    for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'fallback-remote', 'silent-preset', 'silent-keep',
+    for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'silent-preset', 'silent-keep',
       'existing-local', 'existing-lan', 'existing-adopt'] as const) {
       await t.test(scenario, async () => {
         const dir = join(root, scenario);
@@ -517,33 +492,43 @@ else throw new Error('Unexpected Gateway write');
           writeFileSync(keyFile, 'LITELLM_MASTER_KEY=fixture');
           writeFileSync(join(dir, 'handoff.json'), JSON.stringify({ ...handoff, keyFile }));
         }
-        const args = ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+        const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
           '-File', fixtureSetup, ...archiveArgs, '-SetupDirectory', dir, '-Log', log, '-InstallRoot', install,
           '-DataRoot', data, '-InstallerLanguage', scenario === 'keep-remote' ? '1028' : '1033',
           '-ProgressWindow', '0', ...(silent ? ['-Silent'] : [])];
         const options = {
           env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: dir, OEP_DATA_DIR: data, FIXTURE_REMOTE: remote,
-            FIXTURE_LOCAL: chooseLocal || scenario === 'existing-local' ? '1' : '0', FIXTURE_OTHER: adoptOther ? '1' : '0',
-            FIXTURE_LAN: scenario === 'existing-lan' ? '1' : '0', FIXTURE_CHOICE_FAILURE: scenario === 'fallback-remote' ? '1' : '' },
+            FIXTURE_OTHER: adoptOther ? '1' : '0' },
           encoding: 'utf16le' as const, windowsHide: true, cwd: root, timeout: 30_000,
         };
-        if (scenario === 'fallback-remote') {
-          await assert.rejects(exec(powerShell, args, options), { code: 15 });
-          const failed = readFileSync(log, 'utf8');
-          assert.match(failed, /gateway choice unavailable: System\.InvalidOperationException: Synthetic dialog failure at \[path\]/);
-          assert.doesNotMatch(failed, /synthetic-private|gateway choice keep|> Install-OEP/);
-          args.push('-GatewayMode', 'remote');
+        const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || scenario === 'existing-local' ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
+        const pageState = join(root, 'gateway-choice.txt');
+        if (!silent) {
+          const preflight = [...args, '-PrepareGatewayPage'];
+          if (scenario === 'fresh-remote') {
+            await exec(powerShell, ['-NoProfile', '-NonInteractive', '-Command',
+              'exit (Start-Process -FilePath $env:OEP_TEST_SHELL -ArgumentList $env:OEP_TEST_SHELL_ARGS -WindowStyle Hidden -Wait -PassThru).ExitCode'],
+            { ...options, env: { ...options.env, OEP_TEST_SHELL: powerShell,
+              OEP_TEST_SHELL_ARGS: preflight.map(arg => '"' + arg + '"').join(' ') } });
+          } else await exec(powerShell, preflight, options);
+          assert.deepEqual(readFileSync(pageState, 'utf8').trim().split(/\r?\n/),
+            [hasRemote ? 'remote' : 'local', 'local', adoptOther ? 'existing' : hasRemote ? 'remote' : 'new']);
+          assert.ok(!existsSync(join(install, '1.0.0')));
+          assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), 'inspect\n');
+          args.push('-UsePreparedPayload', '-GatewayMode', mode);
         }
         const { stdout, stderr } = await exec(powerShell, args, options);
         const setupLog = readFileSync(log, 'utf8');
-        const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || scenario === 'existing-local' ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
+        assert.equal(existsSync(pageState), false);
+        assert.equal(existsSync(join(root, 'payload')), false);
+        assert.equal((setupLog.match(/release archive SHA-256|發行壓縮檔的 SHA-256/g) ?? []).length, 1);
         assert.match(setupLog, new RegExp('gateway choice ' + mode));
         assert.match(setupLog, hasRemote ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
         assert.ok(![setupLog, stdout, stderr].some(output => output.includes('gateway.example.invalid')));
         const freshBuiltin = scenario === 'existing-local' || scenario === 'existing-lan';
-        assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), chooseLocal ? 'inspect\ninstall-builtin\nbuiltin-port\nselect-local\n'
-          : freshBuiltin ? 'inspect\ninstall-builtin\nbuiltin-port\napply\n' : adoptOther ? 'inspect\napply\n'
-          : scenario === 'fallback-remote' ? 'inspect\ninspect\n' : 'inspect\n');
+        assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), (silent ? '' : 'inspect\n') +
+          (chooseLocal ? 'inspect\ninstall-builtin\nbuiltin-port\nselect-local\n'
+            : freshBuiltin ? 'inspect\ninstall-builtin\nbuiltin-port\napply\n' : adoptOther ? 'inspect\napply\n' : 'inspect\n'));
         if (chooseLocal || freshBuiltin) {
           assert.equal(readFileSync(join(data, gatewayBuiltinSetupFile), 'utf8'), 'local');
           assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), false);

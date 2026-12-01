@@ -2509,6 +2509,12 @@ Branch `t3/fix-workflow-builder-reliability`. Live A4 on the company test PC (1.
 - A WinForms exception in 1.0.34 led setup to preserve the gateway mode and discard the diagnostic. The hidden NSIS launch reproduced STA and a working dialog on the test host. The field log did not capture the underlying exception. Setup now requests STA explicitly, opens the taskbar dialog without the runtime-compiled cross-process window owner, and logs the exception type and message with paths redacted. If the dialog fails, the wizard asks for the same three modes and resumes with the selected mode.
 - Newly saved local MCP servers retry their broker connection with backoff for up to two minutes and display Connecting while it runs. A successful manual test refreshes the card and can replace a failed badge with Connection test passed. The Connected badge reflects a live broker connection.
 
+## 2026-12-02 Make the gateway choice a native setup page
+
+- In four interactive installs of 1.0.35 and 1.0.36, Windows applied the hidden PowerShell process's startup show state to its first WinForms window. The window existed and never became visible. The bilingual NSIS wizard now shows the three gateway choices on its own page. A hidden PowerShell preflight verifies the ZIP once, extracts it into setup's private directory, and returns fixed mode and status values for the page. The install step reuses the verified extraction. Silent setup still follows the saved mode or sidecar preset.
+- Release publishing retries a directory rename after delays of 1, 2, 4, 8, 15 and 30 seconds and records the Windows exception. If the staging folder remains locked and readable, setup copies the release into a fresh staging folder, verifies the file list and sizes, then publishes that folder by rename. Setup attempts to delete the old stage and logs any cleanup failure. The version pointer only changes after publication.
+- The setup details show when OEP has closed for an upgrade. Explorer reopens the version selected by the final pointer after a successful upgrade or rollback. After an error, setup offers to open the log and closes when the user answers.
+
 ## 2026-12-01 Use a knowledge base in this OEP or as an offline file without publishing (owner request)
 
 Owner request: a private knowledge base must be usable by this OEP's assistants, and movable to another OEP, without Git or the marketplace. The builder's Publish step and the review page now offer three ways out of an approved review: 「在這台 OEP 使用」, 「匯出離線檔」 and 「發布」 (unchanged).
