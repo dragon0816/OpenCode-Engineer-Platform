@@ -3006,6 +3006,7 @@ export default {
   'ui.ask-knowledge-base': "Ask Knowledge Base",
   'ui.ask-the-selected-knowledge-base-a-question': "Ask the selected Knowledge Base a question and review the passages cited in the answer.",
   'ui.assistant': "Assistant",
+  'ui.assistant-settings': "Assistant settings",
   'ui.assistant-avatar': "Assistant avatar",
   'ui.assistant-instructions': "Assistant instructions",
   'ui.assistant-name': "Assistant name",

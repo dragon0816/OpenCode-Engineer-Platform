@@ -55,6 +55,7 @@ const sessionPath = (id) => {
 };
 const sessionAgent = (id) => assistantEntries.find(({ id: agentId }) => agentId === sessionScopes.get(id)?.agentId);
 const pick = find('pick');
+const composerAgentSettings = find('composer-agent-settings');
 const attachMenu = find('attach-menu');
 const fileInput = find('file-input');
 const chatView = find('chat-view');
@@ -172,6 +173,7 @@ function setControls() {
     chatView.classList.remove('dragging');
     setAttachMenu(false);
   }
+  composerAgentSettings.disabled = !assistant || stopped;
   prompt.disabled = !current || stopped || inactive;
   find('session-alias').disabled = !current || !modelSettings || Boolean(current.aliasUpdating) || stopped || inactive;
   voice.update();
@@ -2151,6 +2153,10 @@ function openAgentSettings(section) {
   return true;
 }
 
+composerAgentSettings.addEventListener('click', () => {
+  const id = sessionAgent(current?.id)?.id;
+  if (id) openAgent(id, false, composerAgentSettings);
+});
 find('new-agent').addEventListener('click', (event) => openAgent(undefined, false, event.currentTarget));
 find('open-main-agent').addEventListener('click', (event) => openAgent('main', false, event.currentTarget));
 find('open-project-handover').addEventListener('click', (event) => openAgent('main', false, event.currentTarget, 'project'));

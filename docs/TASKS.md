@@ -943,3 +943,12 @@ Owner reports on 1.0.23 (desktop, colleague PC). [Review and publishing](DECISIO
 - [x] Gates (each with a fresh OEP_DATA_DIR, run serially): lint 828 files; typecheck passed; test 444/444; scan 1,676 files, 0 hits; e2e bi-plugin 14/14; bi-extraction 7/7; bi-ocr 6/6; bi-parity 2/2; plugins 21/21; e2e knowledge 3/3; e2e browser 10 test files 26/26 plus two standalone scripts (first run stopped on a stale preview-choice count from a828e88, fixed and rerun); desktop 36/36.
 - [ ] Walk through on the installed desktop build: pick a real-looking synthetic folder with .pptx/.docx, convert, ingest, review with the bulk buttons, publish.
 - [ ] Session file chips above the composer: a composer attachment removed with × must not appear in the session file list. Each chip in that list also gets its own × to remove the file from the session. Reported by the owner on 1.0.24, 2026-12-01.
+
+## Composer assistant settings button (branch `t3/composer-assistant-settings`)
+
+Owner request: open the current session assistant's settings from the composer.
+
+- [x] Gear button 「智能體設定」/「Assistant settings」 right after 「開始聽寫」. It opens the same right-side settings panel as the sidebar ⋯ → 設定, for the session's assistant (project assistants included), on the 基本 tab. Disabled without a session; shown when dictation is off.
+- [x] Chromium test `composer-assistant-settings` (main and project assistant sessions, zh-TW and en, 390 px and 1440 px, keyboard focus, light and dark) added to `test:e2e:browser`.
+- [x] Gates (run serially, fresh data and temp folders): lint 833 files; typecheck passed; test 447/447; scan 1,682 files, 0 hits; e2e browser 12 test files 29/29 plus two standalone scripts.
+- [ ] Walk through the button in the installed desktop build after the next upgrade.
