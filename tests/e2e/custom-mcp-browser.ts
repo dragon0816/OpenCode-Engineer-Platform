@@ -25,6 +25,13 @@ const marker = process.argv.includes('--leaks') ? 'synthetic-mcp-' + randomUUID(
 const secretMarkers = marker ? [marker] : [];
 const pidFile = join(root, 'mcp-fixture-pid');
 const credentials = new Map<string, string>();
+const mcpCredentials = {
+  readCredentials: (names: string[]) => Object.fromEntries(names.map((name) => [name, credentials.get(name)])),
+  writeCredential(name: string, value: string | null) {
+    if (value === null) credentials.delete(name);
+    else credentials.set(name, value);
+  },
+};
 const powershell = (script: string) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 const noMarker = (value: string | Buffer) => {
@@ -57,6 +64,7 @@ async function openRuntime() {
   store.close();
   runtime = await startRuntime(audit, {
     url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-mcp-browser', isolatedJob: true,
+    mcpCredentials,
     fetch: async (_target, init) => {
       const { model, messages, tools } = JSON.parse(String(init?.body)) as WireRequest;
       const text = JSON.stringify(messages.at(-1)?.content);
@@ -72,13 +80,7 @@ async function openRuntime() {
     },
   }, profile, definitions);
   restart = Promise.withResolvers<void>();
-  adapter = await startAdapter(root, runtime, () => undefined, false, () => restart.resolve(), undefined, undefined, {
-    readCredentials: (names) => Object.fromEntries(names.map((name) => [name, credentials.get(name)])),
-    writeCredential(name, value) {
-      if (value === null) credentials.delete(name);
-      else credentials.set(name, value);
-    },
-  });
+  adapter = await startAdapter(root, runtime, () => undefined, false, () => restart.resolve(), undefined, undefined, mcpCredentials);
 }
 async function closeRuntime() {
   try { await adapter?.close(); } finally {
@@ -300,7 +302,7 @@ try {
   await page.command('Input.insertText', { text: process.execPath });
   await press('Tab', 9);
   const args = [resolve('tests/fixtures/mcp/stdio.mjs')];
-  if (marker) args.push(createHash('sha256').update(marker).digest('hex'), pidFile);
+  if (marker) args.push(createHash('sha256').update(marker).digest('hex'), pidFile, '--probe-only-catalog');
   await page.command('Input.insertText', { text: args.join('\n') });
   await press('Tab', 9);
   await page.command('Input.insertText', { text: root });
@@ -365,6 +367,9 @@ try {
     // The credential is applied to the running server at once.
     assert.deepEqual(JSON.parse(result), { configured: true, restartRequired: false });
     assert.ok(credentials.get(`OEP_MCP_${id.toUpperCase()}_SYNTHETIC_MCP`) === marker, 'Credential reached the isolated store');
+    // The synthetic server supplies an invalid schema to the broker and a valid catalog to the isolated probe.
+    await click('#settings-open-mcp');
+    await page.ready("document.querySelector('.mcp-card')?.dataset.capabilityState === 'failed'");
   }
   let probePid: string | undefined;
   await screenshots('restart');
@@ -372,6 +377,8 @@ try {
   await page.ready("document.querySelector('.mcp-result').textContent.includes('synthetic_catalog')", 22_000);
   await assertUiTextInThemes(page, '#capability-mcp-panel');
   if (marker) {
+    await page.ready("document.querySelector('.mcp-card')?.dataset.capabilityState === 'tested'");
+    assert.match(await evaluate<string>("document.querySelector('.mcp-badges').textContent"), /連線測試成功/);
     assert.ok(existsSync(pidFile), 'Credential reached the child environment');
     probePid = readFileSync(pidFile, 'utf8');
     const pid = Number(probePid);
@@ -415,8 +422,7 @@ try {
     assert.doesNotMatch(detail, /Synthetic catalog read/);
     noMarker(detail);
     const snapshot = await evaluate<string>("import('/api.js').then(async ({ request }) => JSON.stringify(await request('/api/settings/mcp/custom')))");
-    // Trusted on add, so the runtime starts it for assistants instead of pausing it. (This harness gives the credential
-    // to the adapter only, so the runtime's start ends without it; the paused state is what matters here.)
+    // Trusted on add, so the runtime attempts to connect instead of pausing it.
     assert.notEqual(JSON.parse(snapshot).servers[0].status, 'paused');
     assert.match(snapshot, /"configured":true/);
     noMarker(snapshot);

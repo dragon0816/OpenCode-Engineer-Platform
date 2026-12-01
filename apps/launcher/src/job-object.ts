@@ -92,7 +92,10 @@ export function startJob(control: string, workspace: string, env: NodeJS.Process
       catch { /* Startup progress never blocks a running job. */ }
     },
     waitForStartup,
-    ready: () => env.OEP_JOB_MCP_PROBE && !connectionTest ? until(jobRecord, 15_000) : waitForStartup(jobRecord),
+    ready: () => env.OEP_JOB_MCP_PROBE && !connectionTest ? until(() => {
+      startupSignal?.throwIfAborted();
+      return jobRecord();
+    }, 15_000) : waitForStartup(jobRecord),
     async stop(): Promise<JobStop> {
       if (!exited) {
         writeFileSync(join(control, 'stop'), '');

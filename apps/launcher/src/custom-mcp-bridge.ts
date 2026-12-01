@@ -9,7 +9,9 @@ import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-cr
 import { mcpExecutableIdentity } from '../../adapter/src/runs/mcp-trust.ts';
 import { startJob } from './job-object.ts';
 
-export async function startCustomMcpBridge(definition: CustomStdioMcp, readCredentials?: CredentialEnvironment['readCredentials']) {
+export async function startCustomMcpBridge(definition: CustomStdioMcp, readCredentials?: CredentialEnvironment['readCredentials'],
+  startupSignal?: AbortSignal) {
+  startupSignal?.throwIfAborted();
   const original = mcpExecutableIdentity(definition.command[0]);
   const token = randomBytes(32).toString('hex');
   const circle = Promise.withResolvers<Socket>();
@@ -83,12 +85,18 @@ export async function startCustomMcpBridge(definition: CustomStdioMcp, readCrede
       HOME: control, USERPROFILE: control, APPDATA: control, LOCALAPPDATA: control, TEMP: control, TMP: control,
       OEP_JOB_MCP_PROBE: 'bridge', OEP_JOB_TEST_SCOPE: randomBytes(16).toString('hex'),
       ...(injected && Object.fromEntries(names.map((name) => [name, injected[name]]))),
-    });
+    }, undefined, startupSignal);
     await job.ready();
+    startupSignal?.throwIfAborted();
     const socket = await new Promise<Socket>((resolve, reject) => {
       const clock = setTimeout(() => reject(new Error('Local MCP bridge timed out')), Math.min(definition.timeouts.startup, 15_000));
+      const abort = () => reject(startupSignal?.reason);
+      startupSignal?.addEventListener('abort', abort, { once: true });
       void Promise.race([circle.promise, job!.finished.then(() => { throw new Error('Local MCP bridge closed'); })])
-        .then(resolve, reject).finally(() => clearTimeout(clock));
+        .then(resolve, reject).finally(() => {
+          clearTimeout(clock);
+          startupSignal?.removeEventListener('abort', abort);
+        });
     });
     let nextId = 0;
     const current = () => {

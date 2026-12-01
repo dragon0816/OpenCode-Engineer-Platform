@@ -77,6 +77,10 @@ LangString Failed ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成，原有�
 LangString Failed ${LANG_ENGLISH} "OEP was not installed or upgraded. The existing OEP and its data are unchanged. The reason is in the log:$\r$\n$LogPath$\r$\n$\r$\nOpen the log now?"
 LangString FailedShort ${LANG_TRADCHINESE} "安裝沒有完成。"
 LangString FailedShort ${LANG_ENGLISH} "Setup did not complete."
+LangString GatewayLocalChoice ${LANG_TRADCHINESE} "選擇 LLM Gateway。$\r$\n$\r$\n是：安裝內建 Gateway，僅供這台電腦使用。$\r$\n否：查看區域網路及現有 Gateway 選項。$\r$\n取消：結束安裝。"
+LangString GatewayLocalChoice ${LANG_ENGLISH} "Choose an LLM gateway.$\r$\n$\r$\nYes: Install the built-in gateway for this computer only.$\r$\nNo: See LAN and existing gateway options.$\r$\nCancel: Exit setup."
+LangString GatewayNetworkChoice ${LANG_TRADCHINESE} "是：安裝內建 Gateway 並分享給同一子網路，需要 Windows 系統管理員核准。$\r$\n否：使用這台或另一台電腦上的現有 Gateway。$\r$\n取消：結束安裝。"
+LangString GatewayNetworkChoice ${LANG_ENGLISH} "Yes: Install the built-in gateway and share it on the local subnet with Windows administrator approval.$\r$\nNo: Use a gateway already on this computer or another computer.$\r$\nCancel: Exit setup."
 
 Var LogPath
 Var ExtractTo
@@ -85,6 +89,7 @@ Var Repair
 Var SkipLaunch
 Var LanDeclined
 Var GatewayPort
+Var GatewayMode
 
 Function .onInit
   ${GetParameters} $R0
@@ -163,14 +168,34 @@ Section "-Install"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE -SetupWindow $HWNDPARENT -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" $1 $Repair'
+  run_setup:
+  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" $1 $Repair $GatewayMode'
   Pop $0
+  ${If} $0 == 15
+  ${AndIfNot} ${Silent}
+  ${AndIf} $GatewayMode == ""
+    MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "$(GatewayLocalChoice)" IDYES choose_local IDNO choose_network
+    Goto cancel_setup
+    choose_network:
+    MessageBox MB_YESNOCANCEL|MB_ICONQUESTION "$(GatewayNetworkChoice)" IDYES choose_lan IDNO choose_remote
+    Goto cancel_setup
+    choose_local:
+    StrCpy $GatewayMode "-GatewayMode local"
+    Goto run_setup
+    choose_lan:
+    StrCpy $GatewayMode "-GatewayMode lan"
+    Goto run_setup
+    choose_remote:
+    StrCpy $GatewayMode "-GatewayMode remote"
+    Goto run_setup
+  ${EndIf}
   ${If} ${FileExists} "$PLUGINSDIR\gateway-port.txt"
     FileOpen $1 "$PLUGINSDIR\gateway-port.txt" r
     FileRead $1 $GatewayPort
     FileClose $1
   ${EndIf}
   ${If} $0 == 12
+    cancel_setup:
     SetErrorLevel 0
     Quit
   ${EndIf}

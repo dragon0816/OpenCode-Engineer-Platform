@@ -3014,6 +3014,8 @@ export default {
   'tools.service-credential-fields': "機密標頭／Token",
   'tools.test-connection': "測試連線",
   'tools.testing-connection': "正在測試連線…",
+  'tools.connecting': "連線中…",
+  'tools.connection-test-passed': "連線測試成功",
   'tools.this-tool-name-is-read-only': "此工具名稱僅供查看。",
   'ui.about': "關於",
   'ui.activity': "進行狀況",

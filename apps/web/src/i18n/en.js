@@ -3014,6 +3014,8 @@ export default {
   'tools.service-credential-fields': "Secret headers / tokens",
   'tools.test-connection': "Test connection",
   'tools.testing-connection': "Testing connection…",
+  'tools.connecting': "Connecting…",
+  'tools.connection-test-passed': "Connection test passed",
   'tools.this-tool-name-is-read-only': "This tool name is read-only.",
   'ui.about': "About",
   'ui.activity': "Activity",

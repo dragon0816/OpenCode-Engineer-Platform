@@ -13,7 +13,7 @@ import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { ModelSeat } from '../../adapter/src/opencode/model-seat.ts';
 import { startBrokerMcp } from '../../adapter/src/opencode/broker-mcp.ts';
 import { discoverRemoteMcp } from '../../adapter/src/opencode/remote-mcp-broker.ts';
-import type { RemoteMcpBroker, RemoteMcpTransport } from '../../adapter/src/opencode/remote-mcp-broker.ts';
+import type { InitialMcpConnection, RemoteMcpBroker, RemoteMcpTransport } from '../../adapter/src/opencode/remote-mcp-broker.ts';
 import { ToolTickets } from '../../adapter/src/opencode/tool-tickets.ts';
 import { brokerMcpName } from '../../adapter/src/opencode/permissions.ts';
 import { McpOAuth } from '../../adapter/src/opencode/mcp-oauth.ts';
@@ -109,16 +109,24 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   let broker: Awaited<ReturnType<typeof startBrokerMcp>> | undefined;
   let remoteMcp: RemoteMcpBroker | undefined;
   let customDefinitions = customMcp;
-  const discoverCustomMcp = (definitions: readonly CustomMcp[]) => discoverRemoteMcp(definitions, relay.redact,
+  const discoverCustomMcp = (definitions: readonly CustomMcp[], initial?: InitialMcpConnection) => discoverRemoteMcp(definitions, relay.redact,
     synthetic?.isolatedJob && synthetic.fetch ? synthetic.remoteMcpTransport : undefined, mcpOAuth,
-    { trusted: monitorMcpTrust(mcpFingerprint), open: (definition) => startCustomMcpBridge(definition, synthetic?.mcpCredentials?.readCredentials) },
-    synthetic?.mcpCredentials?.readCredentials);
+    { trusted: monitorMcpTrust(mcpFingerprint), open: (definition, signal) =>
+      startCustomMcpBridge(definition, synthetic?.mcpCredentials?.readCredentials, signal) },
+    synthetic?.mcpCredentials?.readCredentials, initial);
   // Applies the owner's custom MCP changes without restarting OpenCode: OpenCode reaches custom tools only through
   // OEP's broker, so the broker starts the new servers, serves their tools and stops the old processes.
   let reloading = Promise.resolve();
-  const reloadCustomMcp = (definitions: readonly CustomMcp[]) => reloading = reloading.catch(() => {}).then(async () => {
+  const mcpLifetime = new AbortController();
+  const reloadCustomMcp = (definitions: readonly CustomMcp[], initial?: InitialMcpConnection) => reloading = reloading.catch(() => {}).then(async () => {
     if (!broker || !remoteMcp) throw new Error('Custom MCP is unavailable');
-    const next = await discoverCustomMcp(definitions);
+    const signal = initial ? AbortSignal.any([initial.signal, mcpLifetime.signal]) : mcpLifetime.signal;
+    signal.throwIfAborted();
+    const next = await discoverCustomMcp(definitions, initial && { id: initial.id, signal });
+    if (signal.aborted) {
+      await next.close();
+      signal.throwIfAborted();
+    }
     const previous = remoteMcp;
     broker.replace(next);
     remoteMcp = next;
@@ -135,6 +143,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   const searxng = synthetic?.isolatedJob ? synthetic.searxng : searxngOptions &&
     new LocalSearxng({ ...searxngOptions, contact: process.env.OEP_SEARXNG_CONTACT || undefined });
   async function closeRelays() {
+    mcpLifetime.abort();
+    await reloading.catch(() => {});
     toolTickets?.close();
     mcpOAuth?.close();
     const results = await Promise.allSettled([broker?.close(), remoteMcp?.close(), knowledge?.close(), relay.close(),
@@ -163,6 +173,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   }
   let stopped: ReturnType<typeof supervisor.stop> | undefined;
   const stop = () => stopped ??= (async () => {
+    mcpLifetime.abort();
     toolTickets?.close();
     try {
       const result = await supervisor.stop();
