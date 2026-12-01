@@ -63,6 +63,8 @@ test('Chromium sends a pasted PNG and omits a removed attachment in both locales
             const count = (value: number) => locale === 'zh-TW' ? `已選附件 ${value}` : `Selected attachments: ${value}`;
             const counter = "document.querySelector('#manage-attachments').textContent";
             await page.ready(`${image}?.querySelector('img')?.naturalWidth === 20 && ${omit}`);
+            const thumbnailWidth = await page.evaluate<number>(`${image}.querySelector('img').getBoundingClientRect().width`);
+            assert.ok(thumbnailWidth >= 64 && thumbnailWidth <= 96, 'the composer shows a readable thumbnail');
             assert.equal(await page.evaluate(counter), count(2));
             assert.equal(await page.evaluate("getComputedStyle(document.documentElement).colorScheme"), 'dark');
             assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
@@ -106,6 +108,10 @@ test('Chromium sends a pasted PNG and omits a removed attachment in both locales
             const images = received.filter(part => part.type === 'image_url').map(part => part.image_url.url);
             assert.deepEqual(images, [source], 'The synthetic model received the exact PNG bytes as an image');
             assert.ok(!JSON.stringify(received).includes('SYNTHETIC_REMOVED_CONTENT'));
+            const names = await page.evaluate<string[]>(`fetch('/api/sessions/${session}').then(response => response.json())
+              .then(state => state.attachments.map(file => file.name))`);
+            assert.equal(names.length, 1);
+            assert.doesNotMatch(names[0], /omit\.txt/);
             assert.equal(await page.evaluate(counter), count(0));
             assert.equal(await page.evaluate("document.querySelector('#composer-attachment-chips').hidden"), true);
           }
