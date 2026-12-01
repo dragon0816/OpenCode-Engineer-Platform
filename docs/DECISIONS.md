@@ -2321,3 +2321,45 @@ Branch `t3/fix-bi-review-publishing-convert`.
 - Successful conversions in a single selection can feed one ingest, benchmark and review. The combined build records the source conversion revisions and keeps per-file evidence references. Failed files stay in the conversion results.
 - Git retrieval uses a mapped event date when the card provides one. An undated card uses the edition's publication date. Both use the same UTC window. The Git remote name distinguishes an installed edition in Knowledge and assistant choices.
 - A benchmark with no configured questions displays as unconfigured. Knowledge and Git publishing run on the publish click. Composer thumbnails are 72 px and removing a newly uploaded draft attachment also removes it from the session.
+
+## 2026-12-01 Verify Windows release archives once
+
+- Desktop setup embeds the published ZIP and its SHA-256. A matching installed version and manifest hash ends setup before ZIP extraction, Gateway setup, stopping OEP, or writing a backup. A pending upgrade journal still enters recovery. Manual maintenance reads the checksum from the published `SHA256SUMS` beside the ZIP.
+- Windows tar checks ZIP entry CRCs during extraction. Installation checks the extracted inventory and sizes, then promotes a same-volume directory by rename. When it copies across volumes or a file scanner prevents a rename, setup checks the copied inventory and sizes before publishing. An existing inactive version with matching metadata is refreshed from the verified payload before activation. Backup and rollback retain their integrity checks.
+- `/REPAIR` and `-Repair` compare installed files to the original manifest once and stage only missing or mismatched files. The existing `-AllowSameVersion` spelling remains an alias. The repair journal records the replacements and saves the damaged files it replaces, so recovery can complete a partial repair.
+- When setup stopped a running OEP, Windows Explorer reopens the version selected by the final installation pointer with the same arguments as the shortcut. Explorer owns the reopened process. The setup log ends with its own path.
+
+A Windows benchmark used a synthetic 7,955-file release, one damaged file for repair, an empty data root, and separate temporary installation roots. Times are seconds. Extraction in the earlier implementation includes archive verification and initial inventory work before the first file progress event.
+
+| Operation and phase | Before | After |
+| --- | ---: | ---: |
+| Fresh install, archive preparation and extraction | 8.0 | 3.3 |
+| Fresh install, source file check | 3.7 | 1.4 |
+| Fresh install, copy or rename | 5.4 | 0.03 |
+| Fresh install, staged file rehash | 50.2 | Removed |
+| **Fresh install, end to end** | **68.4** | **7.6** |
+| Upgrade, archive preparation and extraction | 7.6 | 3.5 |
+| Upgrade, source file check | 4.2 | 1.7 |
+| Upgrade, previous version check | 3.4 | 1.6 |
+| Upgrade, backup | 1.4 | 1.5 |
+| Upgrade, copy or rename | 5.8 | 0.03 |
+| Upgrade, staged file rehash | 58.3 | Removed |
+| Upgrade, migration and reconciliation | 1.8 | 0.7 |
+| **Upgrade, end to end** | **84.7** | **11.5** |
+| Repair, archive preparation and extraction | 7.4 | 2.7 |
+| Repair, source file check | 4.5 | 1.5 |
+| Repair, installed file comparison | — | 56.9 |
+| Repair, copy replacements | 10.2 | <0.01 |
+| Repair, staged file rehash | 69.6 | Removed |
+| Repair, backup | 1.8 | 2.0 |
+| Repair, final rehash or apply | 3.9 | 0.14 |
+| Repair, migration and reconciliation | 2.1 | 2.1 |
+| **Explicit repair, end to end** | **102.3** | **68.1** |
+
+The new NSIS silent no-op returned in 2.4 seconds with a synthetic installer. A separate NSIS repair smoke test confirmed PowerShell `Start-Process -Wait` returned while the reopened shortcut command remained alive.
+
+## 2026-12-01 Keep progressing OpenCode startup attempts alive
+
+- The PowerShell Job supervisor previously waited 12 seconds for its child record, and the launcher allowed 15 seconds each for the Job record and authenticated HTTP readiness. A cold disk scan could make those timers write a stop request before OpenCode finished starting.
+- OpenCode Job startup and authenticated readiness now each allow up to 120 seconds without new progress. Supervisor, worker, child and Job records and new process output renew the wait. The worker writes an empty activity marker and discards the output bytes. MCP probe limits stay in their original path.
+- The version probe allows 120 seconds and participates in the existing single retry. Readiness still verifies Windows Job membership, the pinned version, authenticated access, and the unauthenticated 401. An explicit stop cancels readiness and closes the Job before returning.

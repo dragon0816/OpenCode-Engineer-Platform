@@ -65,8 +65,10 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     return;
   }
   const stop = Promise.withResolvers<void>();
-  const requestStop = () => { stopping = true; stop.resolve(); };
+  const stopStartup = new AbortController();
+  const requestStop = () => { stopping = true; stopStartup.abort(); stop.resolve(); };
   let stopping = false;
+  const stoppedForMaintenance = () => install && existsSync(join(install, 'stop-' + process.pid + '.request'));
   process.once('SIGINT', requestStop);
   process.once('SIGTERM', requestStop);
   let current: { pairURL(): string } | undefined;
@@ -94,8 +96,10 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       catch { gateway = { url: undefined, key: undefined }; } // Keep first-run setup available when Windows credential access fails.
       const settings = gateway.url && gateway.key ? { url: gateway.url, key: gateway.key } : undefined;
       if (!settings) preferUserCredentials = true;
+      const checkStartupStop = install && setInterval(() => { if (stoppedForMaintenance()) requestStop(); }, 1_000);
       const runtime = await startRuntime(mkdtempSync(join(root, 'launch-')), undefined, profile, customMcp,
-        { gateway: settings && { ...settings, fetch: test?.fetchGateway }, isolatedJob: Boolean(test) || Boolean(process.env.NODE_TEST_CONTEXT) });
+        { gateway: settings && { ...settings, fetch: test?.fetchGateway }, isolatedJob: Boolean(test) || Boolean(process.env.NODE_TEST_CONTEXT),
+          startupSignal: stopStartup.signal }).finally(() => { if (checkStartupStop) clearInterval(checkStartupStop); });
       let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
       let reopen: NodeJS.Timeout | undefined;
       let attention: NodeJS.Timeout | undefined;
@@ -130,7 +134,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         }
         reopen = setInterval(() => {
           try {
-            if (install && existsSync(join(install, 'stop-' + process.pid + '.request'))) requestStop();
+            if (stoppedForMaintenance()) requestStop();
             else if (requestedReopen(root, service.pairURL)) {
               if (desktop) void desktop.reopen();
               else void handoff(service.pairURL()).catch(() => console.error('OEP could not reopen the browser'));
@@ -157,6 +161,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       }
     }
   } catch (error) {
+    if (error === stopStartup.signal.reason && stopping) return;
     if (!stage) throw error;
     const failure = atStartupStage(error, stage);
     writeStartupFailure(root, { stage: failure.report.stage, executionPolicyBlocked: failure.report.executionPolicyBlocked });

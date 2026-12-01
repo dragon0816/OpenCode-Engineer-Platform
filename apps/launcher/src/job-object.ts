@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { nodeChildEnvironment } from '../../adapter/src/node-child.ts';
 import { atRepo } from './paths.ts';
-import { until, waitForExit } from '../../../scripts/phase0/probe-http.ts';
+import { ProbeDeadlineError, until, waitForExit } from '../../../scripts/phase0/probe-http.ts';
 import { StartupFailure, atStartupStage } from './startup-failure.ts';
 
 export type JobStop = { supervisorExit: number | null; childExit: number | null; members: number; orphans: number | null };
@@ -13,7 +14,10 @@ export function isPowerShellPolicyFailure(stderr: string) {
   return /runningscriptsisdisabled|PSSecurityException|about_Execution_Policies/i.test(stderr.replace(/\s/g, ''));
 }
 
-export function startJob(control: string, workspace: string, env: NodeJS.ProcessEnv, redactStderr?: (text: string) => string) {
+const startupIdleMs = 120_000;
+
+export function startJob(control: string, workspace: string, env: NodeJS.ProcessEnv, redactStderr?: (text: string) => string,
+  startupSignal?: AbortSignal) {
   const powershell = process.env.OEP_PWSH || join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const processHandle = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/runtime-job.ps1')], {
     cwd: workspace, windowsHide: true, stdio: ['ignore', 'ignore', redactStderr ? 'pipe' : 'ignore'],
@@ -49,15 +53,45 @@ export function startJob(control: string, workspace: string, env: NodeJS.Process
     const path = join(control, `${name}.json`);
     return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as T : undefined;
   };
+  const milestones = ['supervisor.json', 'worker.json', 'child.json', 'job.json', 'startup-output']
+    .map(name => join(control, name));
+  const progress = () => milestones.map(path => statSync(path, { throwIfNoEntry: false })?.mtimeMs).join('/');
+  async function waitForStartup<T>(check: (signal: AbortSignal) => Promise<T | undefined>, idleMs = startupIdleMs): Promise<T> {
+    let observed = progress();
+    let lastProgress = performance.now();
+    for (;;) {
+      startupSignal?.throwIfAborted();
+      if (exited) throw await startupError();
+      const current = progress();
+      if (current !== observed) {
+        observed = current;
+        lastProgress = performance.now();
+      }
+      const remaining = Math.ceil(idleMs - (performance.now() - lastProgress));
+      if (remaining <= 0) throw new ProbeDeadlineError();
+      const deadline = AbortSignal.timeout(Math.min(5_000, remaining));
+      const signal = startupSignal ? AbortSignal.any([startupSignal, deadline]) : deadline;
+      const result = await check(signal);
+      startupSignal?.throwIfAborted();
+      if (result !== undefined) return result;
+      await delay(Math.min(100, remaining), undefined, { signal: startupSignal });
+    }
+  }
+  const jobRecord = async () => {
+    if (exited) throw await startupError();
+    return record<{ pid: number; members: number }>('job');
+  };
   return {
     alive: () => !exited,
     finished,
     startupError,
-    finishStartup: () => { startupStderr = undefined; },
-    ready: () => until(async () => {
-      if (exited) throw await startupError();
-      return record<{ pid: number; members: number }>('job');
-    }, 15_000),
+    finishStartup: () => {
+      startupStderr = undefined;
+      try { writeFileSync(join(control, 'startup-ready'), ''); }
+      catch { /* Startup progress never blocks a running job. */ }
+    },
+    waitForStartup,
+    ready: () => env.OEP_JOB_MCP_PROBE ? until(jobRecord, 15_000) : waitForStartup(jobRecord),
     async stop(): Promise<JobStop> {
       if (!exited) {
         writeFileSync(join(control, 'stop'), '');

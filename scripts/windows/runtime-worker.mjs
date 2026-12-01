@@ -14,8 +14,26 @@ const command = probe
   ? [process.execPath, [join(import.meta.dirname, probe === 'bridge' ? 'custom-mcp-bridge.mjs' : 'custom-mcp-probe.mjs'), control]]
   : [executable, ['serve', '--stdio', '--hostname', '127.0.0.1', '--port', port]];
 const child = spawn(...command, {
-  env: probe ? { ...env, ...readCustomMcpCredentials(names) } : env, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true,
+  env: probe ? { ...env, ...readCustomMcpCredentials(names) } : env,
+  stdio: probe ? ['pipe', 'ignore', 'ignore'] : ['pipe', 'pipe', 'pipe'], windowsHide: true,
 });
+if (!probe) {
+  const progress = join(control, 'startup-output');
+  const ready = join(control, 'startup-ready');
+  let nextUpdate = 0;
+  let starting = true;
+  const noteOutput = () => {
+    const now = Date.now();
+    if (!starting || now < nextUpdate) return;
+    nextUpdate = now + 500;
+    starting = !existsSync(ready);
+    if (!starting) return;
+    // Record activity only. OpenCode output can contain private paths or credentials.
+    try { writeFileSync(progress, ''); } catch { /* The caller also observes startup milestones. */ }
+  };
+  child.stdout.on('data', noteOutput);
+  child.stderr.on('data', noteOutput);
+}
 function record(name, value) {
   const path = join(control, name);
   writeFileSync(`${path}.tmp`, JSON.stringify(value));
@@ -34,6 +52,8 @@ child.once('spawn', () => record('child', { pid: child.pid }));
 child.once('error', () => { clearInterval(poll); process.exitCode = 1; });
 child.once('exit', (code, signal) => {
   clearInterval(poll);
+  child.stdout?.destroy();
+  child.stderr?.destroy();
   const requested = existsSync(stop);
   record('exit', { code, signal, requested });
   if (code !== 0 || !requested) process.exitCode = 1;

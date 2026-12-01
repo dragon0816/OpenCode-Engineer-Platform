@@ -45,13 +45,14 @@ type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web'
   searxng?: LocalSearxng;
 };
 
-type WebRuntime = { gateway?: GatewayConnection; isolatedJob?: boolean };
+type WebRuntime = { gateway?: GatewayConnection; isolatedJob?: boolean; startupSignal?: AbortSignal };
 
 export async function startRuntime(root: string, synthetic?: SyntheticGateway, profile?: string, customMcp: readonly CustomMcp[] = [],
   web?: WebRuntime) {
   const startup: { stage: StartupStage } = { stage: profile ? 'profile' : 'other' };
   try { return await createRuntime(startup, root, synthetic, profile, customMcp, web); }
   catch (error) {
+    web?.startupSignal?.throwIfAborted();
     const failure = atStartupStage(error, startup.stage);
     writeStartupFailure(root, failure.report);
     throw failure;
@@ -139,7 +140,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     }
     startup.stage = 'other';
     supervisor = await supervise(root, relay, aliases, profile, synthetic?.isolatedJob ?? web?.isolatedJob,
-      broker && { name: brokerMcpName, config: broker.config });
+      broker && { name: brokerMcpName, config: broker.config }, web?.startupSignal);
     startupReadiness.runtime();
   } catch (error) {
     try { await closeRelays(); }

@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { skillDiscovery } from '../../adapter/src/runs/capability-library.ts';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -10,12 +11,13 @@ import { openCodeEndpoint } from '../../adapter/src/opencode/client.ts';
 import { providerID } from '../../adapter/src/opencode/gateway.ts';
 import { atRepo, repo, sha256 } from './paths.ts';
 import { startJob } from './job-object.ts';
-import { pause, retryReadiness, until } from '../../../scripts/phase0/probe-http.ts';
+import { pause, retryReadiness } from '../../../scripts/phase0/probe-http.ts';
 import { redactFields } from '../../../scripts/phase0/probe-redaction.ts';
 import { StartupFailure, atStartupStage } from './startup-failure.ts';
 
 
 const pin = () => JSON.parse(readFileSync(atRepo('config/opencode.pin.json'), 'utf8'));
+const execVersion = promisify(execFile);
 export type Supervisor = Awaited<ReturnType<typeof supervise>>;
 
 async function freePort() {
@@ -51,7 +53,7 @@ function config(relay: { baseURL: string; key: string }, aliases: readonly strin
 }
 
 export async function supervise(root: string, relay: { baseURL: string; key: string; redact?(text: string): string }, aliases: readonly string[], profile?: string,
-  isolatedJob = false, mcp?: McpRegistration) {
+  isolatedJob = false, mcp?: McpRegistration, startupSignal?: AbortSignal) {
   if (process.platform !== 'win32' || process.arch !== 'x64' || process.versions.node.split('.')[0] !== '24') {
     throw new Error('OEP runtime requires Windows x64 and Node.js 24');
   }
@@ -71,19 +73,26 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
   const system = process.env.SystemRoot!;
   const baseEnv = { SystemRoot: system, WINDIR: system, SystemDrive: process.env.SystemDrive,
     COMSPEC: join(system, 'System32', 'cmd.exe'), PATH: [dirname(process.execPath), join(system, 'System32'), system].join(delimiter) };
-  let version: string;
-  try {
-    version = execFileSync(exe, ['--version'], {
-      encoding: 'utf8', env: baseEnv, windowsHide: true, timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim().replace(/^opencode v?/, '');
-  } catch (error) {
-    throw atStartupStage(error, (error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ?
-      'opencode-version-timeout' : 'opencode-version-failed');
+  let checkedVersion: string | undefined;
+  async function checkVersion() {
+    let version: string;
+    try {
+      const { stdout } = await execVersion(exe, ['--version'], {
+        encoding: 'utf8', env: baseEnv, windowsHide: true, timeout: 120_000, maxBuffer: 64 * 1024, signal: startupSignal,
+      });
+      version = stdout.trim().replace(/^opencode v?/, '');
+    } catch (error) {
+      startupSignal?.throwIfAborted();
+      throw atStartupStage(error, (error as { killed?: boolean }).killed ? 'opencode-version-timeout' : 'opencode-version-failed');
+    }
+    if (`v${version}` !== expected.tag) throw new StartupFailure({ stage: 'opencode-version-failed' });
+    return version;
   }
-  if (`v${version}` !== expected.tag) throw new StartupFailure({ stage: 'opencode-version-failed' });
 
   const testScope = isolatedJob ? randomBytes(16).toString('hex') : undefined;
   async function launch() {
+    startupSignal?.throwIfAborted();
+    const version = checkedVersion ??= await checkVersion();
     const control = mkdtempSync(join(root, 'server-'));
     const folder = (name: string) => { const path = join(control, name); mkdirSync(path); return path; };
     const persistent = (name: string) => {
@@ -109,36 +118,37 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
       OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1',
       OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_FLAGS: '-automations',
       OEP_JOB_EXE: exe, OEP_JOB_PORT: String(port), ...(testScope && { OEP_JOB_TEST_SCOPE: testScope }),
-    }, redact);
+    }, redact, startupSignal);
     try {
       const { pid, members } = await job.ready();
       const endpoint = openCodeEndpoint(port, pid, password, job.alive);
-      const info = await until(async (signal) => {
-        if (!job.alive()) throw await job.startupError();
+      const readiness = await job.waitForStartup(async (signal) => {
         try {
           const result = await endpoint.client.server.info({ signal });
           await endpoint.client.session.active({ signal });
-          return result;
+          const unauthorized = await endpoint.request('/api/info', signal, false);
+          await unauthorized.body?.cancel();
+          return { version: result.version, unauthorized: unauthorized.status };
         } catch (error) { return retryReadiness(error); }
       });
-      const unauthorized = await endpoint.request('/api/info', AbortSignal.timeout(5_000), false);
-      await unauthorized.body?.cancel();
-      if (info.version !== version || unauthorized.status !== 401) throw new Error('Authenticated readiness mismatch');
+      if (readiness.version !== version || readiness.unauthorized !== 401) throw new Error('Authenticated readiness mismatch');
       if (!job.alive()) throw await job.startupError();
       job.finishStartup();
-      return { endpoint, control, version, pid, members, unauthorized: unauthorized.status, stop: job.stop, finished: job.finished };
+      return { endpoint, control, version, pid, members, unauthorized: readiness.unauthorized, stop: job.stop, finished: job.finished };
     } catch (error) {
       const failure = error instanceof StartupFailure ? error : await job.startupError(error);
       const stopped = await job.stop().catch(cleanup => {
         throw new AggregateError([failure, cleanup], 'Job startup and cleanup failed', { cause: failure });
       });
       if (stopped.supervisorExit === 23) throw new Error('Existing OEP launcher');
+      startupSignal?.throwIfAborted();
       throw failure;
     }
   }
 
   try { return await launch(); }
   catch (error) {
+    startupSignal?.throwIfAborted();
     if (error instanceof Error && error.message === 'Existing OEP launcher') throw error;
     await pause(500);
     return launch();

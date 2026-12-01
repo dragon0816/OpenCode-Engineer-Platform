@@ -966,3 +966,11 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Ingest converted folder sources in one build and review. Cover the resulting undated cards through Git publish, subscribe, bind and cite.
 - [x] Distinguish Git editions in Knowledge and assistant choices. Remove the Knowledge and Git publish prompts and label unconfigured benchmark questions.
 - [x] Enlarge composer thumbnails and remove discarded draft uploads from session files.
+
+## 2026-12-01 Windows setup integrity and cold startup
+
+- [x] Verify the published ZIP once, check extracted and copied file metadata, and promote a same-volume staging directory by rename.
+- [x] Skip a matching installation. Support explicit selective repair through setup and Windows maintenance, with journal recovery.
+- [x] Reopen OEP through Explorer when setup stopped it. Continue a progressing OpenCode startup and cancel it on an explicit stop.
+- [x] Measure before and after with a synthetic 7,955-file release. Exercise NSIS silent no-op and detached repair restart, archive corruption, selective replacement, and a slow Windows Job. [Decisions and timings](DECISIONS.md#2026-12-01-verify-windows-release-archives-once)
+- [ ] Verify the released installer and its first start on the PC that encountered the slow scan.

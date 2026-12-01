@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { nodeChildEnvironment } from '../../apps/adapter/src/node-child.ts';
@@ -10,6 +10,7 @@ import { desktopChannel, shellMessage, type ServiceMessage } from '../../apps/la
 import { isPowerShellPolicyFailure, startJob } from '../../apps/launcher/src/job-object.ts';
 import { StartupFailure, writeStartupFailure } from '../../apps/launcher/src/startup-failure.ts';
 import { startupFailure } from '../../apps/launcher/src/web.ts';
+import { ProbeDeadlineError } from '../../scripts/phase0/probe-http.ts';
 import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
@@ -63,6 +64,45 @@ test('the startup marker records an early Windows Job exit and redacts its first
       assert.deepEqual(JSON.parse(readFileSync(join(control, 'startup-failed'), 'utf8')), error.report);
       return true;
     });
+  });
+
+test('a slow OpenCode job stays alive as startup output advances the readiness deadline',
+  { skip: process.platform !== 'win32', timeout: 45_000 }, async () => {
+    const data = requireTestDataDir();
+    mkdirSync(data, { recursive: true });
+    const control = mkdtempSync(join(data, 'slow-job-'));
+    const ready = join(control, 'fake-ready');
+    const progress = join(control, 'startup-output');
+    const idleMs = 1_800;
+    const signal = new AbortController();
+    writeFileSync(join(control, 'serve'), [
+      "const { writeFileSync } = process.getBuiltinModule('node:fs');",
+      "const progress = setInterval(() => { console.log('synthetic output'); console.error('synthetic diagnostics'); }, 100);",
+      `const ready = setTimeout(() => { clearInterval(progress); writeFileSync(${JSON.stringify(ready)}, ''); }, 3800);`,
+      "process.stdin.on('end', () => { clearTimeout(ready); clearInterval(progress); });",
+      'process.stdin.resume();',
+    ].join('\n'));
+    const job = startJob(control, control, { SystemRoot: process.env.SystemRoot, TEMP: control, TMP: control,
+      OEP_JOB_EXE: process.execPath, OEP_JOB_PORT: '1', OEP_JOB_TEST_SCOPE: randomBytes(16).toString('hex') }, undefined, signal.signal);
+    try {
+      await job.ready();
+      const started = performance.now();
+      await job.waitForStartup(async () => existsSync(ready) || undefined, idleMs);
+      assert.ok(performance.now() - started > idleMs);
+      assert.ok(job.alive());
+      assert.ok(!existsSync(join(control, 'stop')));
+      assert.equal(statSync(progress).size, 0, 'Startup activity stores no process output');
+      job.finishStartup();
+      await assert.rejects(job.waitForStartup(async () => undefined, 250), ProbeDeadlineError);
+      const waiting = job.waitForStartup(async () => undefined);
+      signal.abort();
+      await assert.rejects(waiting, { name: 'AbortError' });
+    } finally {
+      const stopped = await job.stop();
+      rmSync(control, { recursive: true, force: true });
+      assert.equal(stopped.supervisorExit, 0);
+      assert.equal(stopped.orphans, 0);
+    }
   });
 
 class FakePort extends EventEmitter {

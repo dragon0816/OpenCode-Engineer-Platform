@@ -22,15 +22,18 @@ try {
     try { $locked = $mutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $locked = $true }
     if (!$locked) { exit 23 }
+    $mcpProbe = $env:OEP_JOB_MCP_PROBE
+    if (!$mcpProbe) { Write-Record 'supervisor' @{ pid=$PID } }
     Add-Type -Path (Join-Path $PSScriptRoot '../phase0/windows-job.cs')
     $job = [PhaseZeroJob]::new()
     $workerId = $job.Start($node, (Join-Path $PSScriptRoot 'runtime-worker.mjs'), $PWD.Path, $true)
     $worker = Get-Process -Id $workerId
     $null = $worker.Handle
+    if (!$mcpProbe) { Write-Record 'worker' @{ pid=$workerId } }
     $childRecord = Join-Path $control 'child.json'
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while (!(Test-Path -LiteralPath $childRecord)) {
-        if ($owner.HasExited -or $worker.WaitForExit(50) -or $watch.ElapsedMilliseconds -ge 12000) {
+        if ($owner.HasExited -or $worker.WaitForExit(50) -or ($mcpProbe -and $watch.ElapsedMilliseconds -ge 12000)) {
             throw 'OpenCode process did not start.'
         }
     }
