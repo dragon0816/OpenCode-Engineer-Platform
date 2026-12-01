@@ -103,6 +103,27 @@ test('workspace opens by identity and refuses traversal, UNC, ADS, reparse paths
   assert.throws(() => openWorkspaceFile(inside, 'file.txt', 20, identity));
 });
 
+test('Windows workspace and project previews read the main stream of a tagged workbook', { skip: process.platform !== 'win32' }, () => {
+  const root = directory();
+  try {
+    const name = 'mapping.xlsx';
+    const path = join(root, name);
+    const main = readFileSync('tests/fixtures/attachments/table.xlsx');
+    writeFileSync(path, main);
+    writeFileSync(path + ':sec.endpointdlp', 'Synthetic tag');
+    writeFileSync(path + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3');
+    assert.deepEqual(openWorkspaceFile(root, name, main.length).data, main);
+    assert.throws(() => openWorkspaceFile(root, name + ':sec.endpointdlp', 64), /unsafe/);
+    const { dev, ino, birthtimeNs } = checkDirectory(root);
+    const project = spawnSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', 'workers/files/windows_project.py',
+      'explore', root, [dev, ino, birthtimeNs].join(':')], {
+      input: JSON.stringify({ path: name, action: 'read' }), encoding: 'utf8', windowsHide: true, timeout: 8000,
+    });
+    assert.equal(project.status, 0, project.stderr);
+    assert.deepEqual(JSON.parse(project.stdout), { kind: 'bytes', base64: main.toString('base64') });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('XLSX conversion keeps both worksheet names, all fixture cells and row locations, with bounded parsing', async () => {
   const source = readFileSync('tests/fixtures/attachments/table.xlsx');
   const expected = [

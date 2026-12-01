@@ -70,7 +70,7 @@ export function readSkillFolder(folder: string) {
     let total = 0;
     let entries = 0;
     function visit(prefix: string) {
-      checkDirectory(join(root, prefix), true);
+      checkDirectory(join(root, prefix));
       for (const entry of readdirSync(join(root, prefix), { withFileTypes: true })) {
         const name = prefix + entry.name;
         if (++entries > maxFiles || !payloadPath(name)) throw invalidSkill();

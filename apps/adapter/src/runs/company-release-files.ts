@@ -42,8 +42,8 @@ function branchName(value: unknown) {
 }
 
 function confirmMarker(root: string, name: string) {
-  checkDirectory(root, true);
-  if (openWorkspaceFile(root, name, 64, undefined, true).data.toString('utf8').trim() !== isolation) throw companyConnectorError();
+  checkDirectory(root);
+  if (openWorkspaceFile(root, name, 64).data.toString('utf8').trim() !== isolation) throw companyConnectorError();
 }
 
 function validateRemote(value: unknown) {
@@ -66,8 +66,8 @@ function publishFile(root: string, name: string, data: Buffer) {
   const destination = scopedPath(root, name);
   const parent = dirname(destination);
   if (!existsSync(parent)) mkdirSync(parent);
-  checkDirectory(parent, true);
-  if (existsSync(destination)) openWorkspaceFile(root, name, maxFile, undefined, true);
+  checkDirectory(parent);
+  if (existsSync(destination)) openWorkspaceFile(root, name, maxFile);
   const temporary = join(parent, 'oep-stage-' + randomUUID());
   try {
     writeFileSync(temporary, data, { flag: 'wx' });
@@ -78,7 +78,7 @@ function publishFile(root: string, name: string, data: Buffer) {
 function manifestFiles(inbox: string, assets: ReturnType<typeof releaseAssets>) {
   let total = 0;
   return assets.map(asset => {
-    const { data } = openWorkspaceFile(inbox, asset.name, maxFile, undefined, true);
+    const { data } = openWorkspaceFile(inbox, asset.name, maxFile);
     total += data.byteLength;
     if (total > 32 * 1024 * 1024) throw companyConnectorError();
     return { destination: validateFile(asset.destination), sha256: digest(data), data };
@@ -159,7 +159,7 @@ export class CompanyReleaseFiles implements CompanyConnectors {
     const source = prepare ? local.previewCheckout! : checkout;
     const state = await inspectCheckout(this.git, source, signal);
     if ((prepare || location.isolated) && state.status || !prepare && location.isolated && state.branch !== branch) throw companyStale();
-    const releaseYaml = openWorkspaceFile(source, 'release.yaml', 16_000, undefined, true).data;
+    const releaseYaml = openWorkspaceFile(source, 'release.yaml', 16_000).data;
     const files = digests(manifestFiles(local.inbox!, releaseAssets(local.config.assets)));
     return { location, state, releaseYaml, files, revision: hash([state.head, state.status, digest(releaseYaml), files]) };
   }
@@ -177,11 +177,11 @@ export class CompanyReleaseFiles implements CompanyConnectors {
     const state = await inspectCheckout(this.git, checkout, signal);
     if (state.branch !== branch) throw companyStale();
     await this.verifyRemote(checkout, repoUrl, signal);
-    const receipt = record(JSON.parse(openWorkspaceFile(metadata, packageReceipt, 32_000, undefined, true).data.toString('utf8')));
+    const receipt = record(JSON.parse(openWorkspaceFile(metadata, packageReceipt, 32_000).data.toString('utf8')));
     const files = rows(receipt.files, 77, raw => {
       const item = record(raw);
       const destination = validateFile(string(item.destination, 160));
-      const { data } = openWorkspaceFile(checkout, destination, maxFile, undefined, true);
+      const { data } = openWorkspaceFile(checkout, destination, maxFile);
       if (digest(data) !== item.sha256) throw companyStale();
       return { destination, sha256: item.sha256 };
     });
@@ -255,7 +255,7 @@ export class CompanyReleaseFiles implements CompanyConnectors {
         if (state.status || state.branch !== branch || parent !== verified.head ||
           hash(committedFiles.split('\0').filter(Boolean).sort()) !== hash(verified.changedFiles)) throw companyStale();
         const metadata = join(checkout, '.git');
-        const saved = record(JSON.parse(openWorkspaceFile(metadata, packageReceipt, 32_000, undefined, true).data.toString('utf8')));
+        const saved = record(JSON.parse(openWorkspaceFile(metadata, packageReceipt, 32_000).data.toString('utf8')));
         publishFile(metadata, packageReceipt, Buffer.from(JSON.stringify({ ...saved, commit: state.head })));
         return { applied: true, receipt: 'release-commit-' + runId, commit: state.head };
       }
@@ -265,11 +265,11 @@ export class CompanyReleaseFiles implements CompanyConnectors {
       const assets = manifestFiles(local.inbox!, releaseAssets(local.config.assets));
       if (hash(digests(assets)) !== hash(snapshot.files)) throw companyStale();
       if (prepare) {
-        checkDirectory(workRoot!, true);
+        checkDirectory(workRoot!);
         mkdirSync(checkout);
         await this.git(workRoot!, ['clone', '--template=', '--no-recurse-submodules', '--', repoUrl!, portable(checkout)], signal);
         const state = await inspectCheckout(this.git, checkout, signal);
-        const template = openWorkspaceFile(checkout, 'release.yaml', 16_000, undefined, true).data;
+        const template = openWorkspaceFile(checkout, 'release.yaml', 16_000).data;
         if (state.head !== snapshot.state.head || state.status || digest(template) !== digest(snapshot.releaseYaml)) throw companyStale();
         await git(['switch', '-c', branch]);
         writeFileSync(join(checkout, '.git', checkoutMarker), isolation, { flag: 'wx' });

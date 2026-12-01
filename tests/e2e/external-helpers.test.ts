@@ -379,15 +379,27 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       assert.throws(() => verifiedExternalOutput(job.copy, manifestSha256, index), { code: 'external-changed' });
     });
 
-    await t.test('floods, malformed output, nonzero exit and alternate streams publish no changes', async () => {
+    await t.test('floods, malformed output and nonzero exit publish no changes', async () => {
       for (const [task, reason] of [['output flood', 'external-cli-output-limit'], ['bad output', 'external-cli-invalid-output'],
-        ['nonzero', 'external-cli-failed'], ['alternate stream', 'external-copy-unsafe']]) {
+        ['nonzero', 'external-cli-failed']]) {
         const job = intake('codex_cli', task);
         const result = (await settle(job)).result;
         assert.equal(result && result.reasonCode, reason);
         assert.equal(existsSync(job.copy), false);
         assert.equal(fake.receipts.at(-1)?.orphans, 0);
       }
+    });
+
+    await t.test('helper changes use the main stream and exclude alternate stream content', async () => {
+      const job = intake('codex_cli', 'alternate stream');
+      const { receipt, result } = await settle(job);
+      assert.equal(receipt.status, 'succeeded');
+      const manifest = JSON.parse(readFileSync(join(job.copy, 'changed-files.json'), 'utf8')) as { path: string }[];
+      const index = manifest.findIndex(({ path }) => path === 'added.txt');
+      assert.ok(index >= 0);
+      assert.ok(manifest.every(({ path }) => !path.includes(':')));
+      assert.ok(result && result.changes);
+      assert.equal(verifiedExternalOutput(job.copy, result.changes.manifestSha256, index)?.data.toString(), 'Synthetic added file');
     });
 
     await t.test('owner cancel and helper deadline kill live synthetic subagents and grandchildren', async () => {

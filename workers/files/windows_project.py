@@ -16,7 +16,6 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from windows_write import REPARSE, api, check, child, flush, inode, pinned, publish, set_info, verify, win, write_file
-from windows_probe import check_streams
 
 
 FILE_LIMIT = 512 * 1024
@@ -121,7 +120,6 @@ def explore(root, expected_inode, request):
             path = ntpath.join(directory, parts[-1])
             with child(parent, parts[-1], False, read=True) as handle:
                 info = verify(handle, path, False)
-                check_streams(path)
                 size = info.size_hi << 32 | info.size_lo
                 if size > FILE_LIMIT:
                     return {"kind": "large"}

@@ -27,7 +27,7 @@ function isolatedOfficeFolder(value: unknown) {
   const path = string(value, 2048);
   if (!isAbsolute(path)) throw companyConnectorError();
   const folder = canonicalWorkspaceDirectory(path);
-  if (openWorkspaceFile(folder, 'oep-office-isolated.txt', 64, undefined, true).data.toString('utf8').trim() !==
+  if (openWorkspaceFile(folder, 'oep-office-isolated.txt', 64).data.toString('utf8').trim() !==
     'OEP_OFFICE_ISOLATED_V1') throw companyConnectorError();
   return folder;
 }

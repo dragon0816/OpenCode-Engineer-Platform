@@ -430,7 +430,7 @@ export class WorkflowService {
     if (!receipt) throw unavailable();
     try {
       const { data, identity } = openWorkspaceFile(scopedPath(this.root, id), name,
-        receipt.classification === 'confidential' ? officeFileLimit : workflowFileLimit, undefined, true);
+        receipt.classification === 'confidential' ? officeFileLimit : workflowFileLimit);
       if (identity.sha256 === receipt.sha256 && data.length === receipt.bytes) return data;
     } catch { /* Report a fixed error without the local path. */ }
     throw unavailable();

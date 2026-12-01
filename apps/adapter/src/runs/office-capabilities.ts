@@ -38,7 +38,7 @@ async function officeCom(plan: Result, stage: string, signal: AbortSignal) {
         PATH: join(SystemRoot, 'System32'), TEMP: stage, TMP: stage } }, error => error ? reject(unavailable()) : resolve());
     });
   } finally { signal.removeEventListener('abort', cancel); }
-  return JSON.parse(openWorkspaceFile(stage, 'receipt.json', 256 * 1024, undefined, true).data.toString('utf8')) as unknown;
+  return JSON.parse(openWorkspaceFile(stage, 'receipt.json', 256 * 1024).data.toString('utf8')) as unknown;
 }
 
 export function officeNeeds(call: OfficeCall) {
@@ -79,14 +79,14 @@ export class OfficeCapabilities {
     const id = randomUUID();
     const output = join(this.root, 'office-output');
     mkdirSync(output, { recursive: true });
-    checkDirectory(output, true);
+    checkDirectory(output);
     return { id, ...new ControlledFiles(output, id, officeFileLimit).writeBytes(file.name, file.data) };
   }
 
   download(id: string, name: string, sha256: string) {
     if (!uuid.test(id) || !/^[a-z\d][a-z\d._-]{0,89}\.docx$/.test(name) || !/^[a-f\d]{64}$/.test(sha256)) throw unavailable();
     try {
-      const { data, identity } = openWorkspaceFile(join(this.root, 'office-output', id), name, officeFileLimit, undefined, true);
+      const { data, identity } = openWorkspaceFile(join(this.root, 'office-output', id), name, officeFileLimit);
       if (identity.sha256 === sha256) return { data, sha256, name };
     } catch { /* Keep internal paths out of errors. */ }
     throw unavailable();
@@ -106,7 +106,7 @@ export class OfficeCapabilities {
   private async stage<T>(work: (stage: string) => Promise<T>) {
     const parent = join(this.root, 'office-staging');
     mkdirSync(parent, { recursive: true });
-    checkDirectory(parent, true);
+    checkDirectory(parent);
     const stage = mkdtempSync(join(parent, 'operation-'));
     try { return await work(stage); }
     finally { rmSync(stage, { force: true, recursive: true }); }
@@ -149,7 +149,7 @@ export class OfficeCapabilities {
       limits: { memoryBytes: 512 * 1024 * 1024, cpuMs: 60_000, cpuRate: 50 },
       collect: workspace => {
         if (operation === 'excel-write' || call.target === officeTargets.word && call.request.output) {
-          data = openWorkspaceFile(join(workspace, 'output'), output, officeFileLimit, undefined, true).data;
+          data = openWorkspaceFile(join(workspace, 'output'), output, officeFileLimit).data;
         }
       },
     });
@@ -213,7 +213,7 @@ export class OfficeCapabilities {
         for (const need of needs) this.grants.require(need);
         const { sheet, range, values, recalculate = false } = call.request;
         const result = await (this.options.com ?? officeCom)({ operation, file: name, sheet, range, values, recalculate }, stage, context.signal);
-        return { result, data: writing ? openWorkspaceFile(stage, name, officeFileLimit, undefined, true).data : undefined };
+        return { result, data: writing ? openWorkspaceFile(stage, name, officeFileLimit).data : undefined };
       }) : await this.sandbox(call, source.data, context, operation);
       current();
       for (const need of needs) this.grants.require(need);
