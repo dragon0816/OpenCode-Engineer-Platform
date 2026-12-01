@@ -1028,5 +1028,5 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Check all four helpers at OEP start and when the provider list opens; show 「正在檢查」 instead of 「尚未檢查」; the sign-in dialog checks by itself.
 - [x] 「啟用」 always clickable: missing CLI → install for the current user (Codex: npm or the official GitHub Windows build; Claude Code: native installer, npm fallback) → recheck → enable → sign-in dialog when not signed in.
 - [x] Install failures state the reason (network, blocked, permission) with the manual install guide link.
-- [x] Gates (speed mode, isolated `OEP_DATA_DIR` under `.phase0/`): lint, typecheck, helper contract tests 17/17, `test:e2e:external-helpers` 16/16 + 8/8, `helper-install-browser` 2/2.
+- [x] Gates (speed mode, isolated `OEP_DATA_DIR` under `.phase0/`): lint, typecheck, helper contract tests 17/17, `test:e2e:external-helpers` 16/16 + 8/8, `helper-install-browser` 2/2, `web-browser.test.ts` passed (its external helper section also had two checks for limit fields removed earlier by the turn-limit change; corrected).
 - [ ] Live check on a colleague PC without the CLIs: Codex and Claude Code install from the switch, including a PC where npm or GitHub is blocked.
