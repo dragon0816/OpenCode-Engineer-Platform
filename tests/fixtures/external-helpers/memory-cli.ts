@@ -1,9 +1,11 @@
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { ExternalExecutor, type ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 
 export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalLauncher | undefined) {
   const launched: string[] = [];
+  // The files each run found in its work folder, as relative paths with forward slashes.
+  const seen: string[][] = [];
   const launcher: ExternalLauncher = {
     async connect(provider, signal) {
       const cursor = provider === 'cursor_agent';
@@ -26,6 +28,8 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
           beforeRelease?.();
           await release();
           launched.push(prompt);
+          seen.push(readdirSync(work.root, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+            .map(entry => join(entry.parentPath, entry.name).slice(work.root.length + 1).replaceAll(sep, '/')).sort());
           writeFileSync(join(work.root, 'synthetic-result.txt'), 'Synthetic verified output\n');
           const reply = 'Synthetic external reply';
           const stdout = provider === 'codex_cli' ? [
@@ -38,5 +42,5 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
       };
     },
   };
-  return { executor: new ExternalExecutor(root, launcher), launched };
+  return { executor: new ExternalExecutor(root, launcher), launched, seen };
 }

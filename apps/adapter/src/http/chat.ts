@@ -857,7 +857,7 @@ export class ChatService {
       if (project && proposed?.length) {
         await this.ledger.assistantProjects!.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local',
           proposed, project.revision, signal, {
-            sessionId: session.id, projectFiles: input.projectFiles!, task: this.runtime.redact(input.text),
+            sessionId: session.id, projectFiles: input.projectFiles ?? [], task: this.runtime.redact(input.text),
           });
       }
       check();

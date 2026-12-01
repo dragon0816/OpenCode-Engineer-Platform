@@ -1997,7 +1997,7 @@ export default {
   'project.state-reverting': 'Reverting',
   'project.state-reverted': 'Reverted',
   'project.state-interrupted': 'Interrupted',
-  'project.helper-files': 'Project files for this helper run (one relative path per line)',
+  'project.helper-files': 'Limit this helper run to these project files (one relative path per line; leave empty for the whole project folder)',
   'agents.delegation-settings': "Set delegation budgets in Assistants and channels.",
   'agents.defaultModel': "Default model",
   'agents.follow-global': "Follow global default",

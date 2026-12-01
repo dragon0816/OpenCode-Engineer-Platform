@@ -1997,7 +1997,7 @@ export default {
   'project.state-reverting': '還原中',
   'project.state-reverted': '已還原',
   'project.state-interrupted': '已中斷',
-  'project.helper-files': '此次提供給外部幫手的專案檔案（每行一個相對路徑）',
+  'project.helper-files': '只提供這些專案檔案給外部幫手（每行一個相對路徑；留空則提供整個專案資料夾）',
   'agents.delegation-settings': "請在「智能體與通道」設定交辦額度。",
   'agents.defaultModel': "預設模型",
   'agents.follow-global': "跟隨全域預設",

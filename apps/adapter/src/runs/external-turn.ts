@@ -14,7 +14,11 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   if (!original || ledger.agentModelSource(original.agentID) !== provider) throw new DelegationError('external-settings-changed');
   if (!ledger.external.settings(provider).enabled) throw new DelegationError('external-disabled');
   if (input.workbook) throw new DelegationError('external-workbook-unavailable');
-  const binding = input.projectFiles?.length ? ledger.assistantProjects?.get(original.agentID) : undefined;
+  // A project assistant's helper gets the project folder by default; listed files narrow it to those files. It works
+  // in a copy, and its edits come back as project changes for the owner to apply.
+  const bound = ledger.assistantProjects?.get(original.agentID);
+  const wholeProject = !input.projectFiles?.length && Boolean(bound) && original.origin === 'web';
+  const binding = input.projectFiles?.length || wholeProject ? bound : undefined;
   let content: Map<string, Buffer> | undefined;
   if (input.projectFiles?.length) {
     if (!binding || original.origin !== 'web') throw new DelegationError('external-provenance-missing');
@@ -22,6 +26,8 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
       throw new DelegationError('external-secret', 'project file');
     }
     content = await ledger.assistantProjects!.input(original.agentID, input.projectFiles, signal);
+  } else if (wholeProject) {
+    content = (await ledger.assistantProjects!.folderInput(original.agentID, maxExternalInput / 2, signal)).files;
   }
   signal.throwIfAborted();
   const owner = store.sessionOwner(session);
