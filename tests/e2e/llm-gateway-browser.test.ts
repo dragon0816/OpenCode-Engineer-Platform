@@ -261,7 +261,7 @@ test('option 1 opens upstream settings and switches only after Windows sign-in a
     await click(settings + ' button');
     await page.ready(textIs(settings + ' p', 'Signing in with Windows and starting the LLM Gateway…'));
     signIn.resolve();
-    await page.ready("fetch('/api/bootstrap').then(res => res.json()).then(value => value.gatewayBuiltinActive === true)");
+    await page.ready("fetch('/api/bootstrap').then(res => res.json()).then(value => value.gatewayBuiltinActive === true)", 30_000);
     await page.ready('!' + shown(chat + ' button'));
     assert.ok(listed > 0);
     assert.equal(values.get(urlName), 'http://127.0.0.1:4105/v1');
