@@ -532,12 +532,40 @@ function Expand-VerifiedRelease($Archive, $Destination) {
             }
         }
     } finally { $zip.Dispose() }
-    # The Windows inbox tar (libarchive) checks ZIP entry CRCs while writing files.
+    # The Windows inbox tar (libarchive) checks ZIP entry CRCs while writing files. Some company PCs block or lack
+    # tar.exe, or it fails on long paths; the archive SHA-256 is already verified, so fall back to .NET extraction.
     Check-OEP '解壓縮 ZIP 或核對 CRC 失敗。' $Archive
     [void][IO.Directory]::CreateDirectory($Destination)
     $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
-    & $tar -xf $Archive -C $Destination 2>$null
-    if ($LASTEXITCODE) { throw 'Maintenance failed' }
+    $extracted = $false
+    if ([IO.File]::Exists($tar)) {
+        try {
+            $tarOutput = & $tar -xf $Archive -C $Destination 2>&1
+            $extracted = $LASTEXITCODE -eq 0
+            if (!$extracted -and $tarOutput -and (Get-Command Write-SetupLog -ErrorAction SilentlyContinue)) {
+                Write-SetupLog ('tar: ' + (($tarOutput | Select-Object -Last 3) -join ' | '))
+            }
+        } catch { $extracted = $false }
+    }
+    if (!$extracted) {
+        if (Get-Command Write-SetupLog -ErrorAction SilentlyContinue) { Write-SetupLog 'extract: using .NET ZIP extraction' }
+        [IO.Directory]::Delete($Destination, $true)
+        [void][IO.Directory]::CreateDirectory($Destination)
+        $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+        try {
+            foreach ($entry in $zip.Entries) {
+                if ($entry.FullName.EndsWith('/')) { continue }
+                $path = [IO.Path]::GetFullPath((Join-Path $Destination $entry.FullName))
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+                $source = $entry.Open()
+                try {
+                    $target = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                    try { $source.CopyTo($target) } finally { $target.Dispose() }
+                } finally { $source.Dispose() }
+                if ([IO.FileInfo]::new($path).Length -ne $entry.Length) { throw 'Maintenance failed' }
+            }
+        } finally { $zip.Dispose() }
+    }
 }
 function Read-ReleaseOEP($sourcePath, $scratch, [string]$SetupPhase, [switch]$VerifiedPayload) {
     if ($VerifiedPayload) {
