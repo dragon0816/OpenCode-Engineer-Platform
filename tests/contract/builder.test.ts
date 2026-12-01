@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
@@ -8,9 +8,11 @@ import { builderToolNames, pythonTool, sessionPermissions } from '../../apps/ada
 import { Builder, staticPython, workflowFile } from '../../apps/adapter/src/runs/builder/builder.ts';
 import { builderTools, invokeBuilderTool, pythonToolDefinition } from '../../apps/adapter/src/runs/builder/build-tools.ts';
 import { BuildStore } from '../../apps/adapter/src/runs/builder/build-store.ts';
+import { installedSalesScript } from '../../apps/adapter/src/runs/builder/sales-template.ts';
 import { ChatProposals, type StagedDraft } from '../../apps/adapter/src/runs/chat-proposals.ts';
 import { targets } from '../../apps/adapter/src/runs/workflow-definition.ts';
 import { WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
+import { salesWorkbookTarget } from '../../apps/adapter/src/runs/workflow-sales-workbook.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
 const owner = { agent: 'main', project: 'default', session: 'session-a' };
@@ -158,7 +160,10 @@ test('a Workflow build is checked, trialed and submitted as an unapproved draft 
     assert.equal(result.result, expected, JSON.stringify(result.findings));
     return result.findings.map(item => item.id);
   };
-  assert.deepEqual(check('fail'), ['static.format']);
+  // An empty draft gets one finding per missing part, each naming the field to fix.
+  assert.deepEqual([...new Set(check('fail'))], ['static.format']);
+  assert.deepEqual(builder.check(context, build).findings.map(item => item.message.split(' ')[0]),
+    ['metadata.identity', 'description', 'steps']);
   builder.write(context, { build, path: workflowFile, content: JSON.stringify(workflowDefinition('oep/other@1.0.0')) });
   assert.ok(check('fail').includes('workflow.identity'));
   builder.write(context, { build, path: workflowFile, content: JSON.stringify(workflowDefinition(id, { source: 'run', path: ['value'] })) });
@@ -289,4 +294,114 @@ test('the Python static check rejects process, native, network and dynamic execu
   for (const expected of ['bad.py:static.python.import', 'bad.py:static.python.process', 'bad.py:static.python.dynamic', 'broken.py:static.python.syntax']) {
     assert.ok(ids.includes(expected), expected);
   }
+});
+
+// Live acceptance A4 (1.0.32): the model wrote a placeholder Sales OI draft (one fixed sample row, no CRM browser steps) and
+// the check answered only "invalid at sales-workbook". The check now names the broken rule, and the builder offers a complete
+// template built from the hand-built sales-orders Workflow.
+test('a Sales OI draft gets the exact failing rule, and the sales-orders template passes the check as written', async (t) => {
+  const { builder, context } = fixture(t);
+  const created = builder.write(context, { kind: 'workflow', name: 'sales-oi', path: workflowFile, content: '{}' });
+  const build = created.build;
+  const identity = created.workflowId!;
+  const placeholder = {
+    kind: 'workflow', metadata: { identity, title: 'Sales workbook test' }, description: 'Test.',
+    parameters: [{ name: 'mapping', label: 'Mapping', kind: 'upload', required: true, accept: ['.xlsx'] },
+      { name: 'date_from', label: 'From', kind: 'date', required: true }, { name: 'date_to', label: 'To', kind: 'date', required: true }],
+    steps: [
+      { capability: targets.checkpoint, inputs: { prompt: fixed('Continue?'), fields: fixed([{ name: 'proceed', label: 'Continue', kind: 'boolean', required: true }]) } },
+      { capability: salesWorkbookTarget, inputs: { mapping: { source: 'run', path: ['mapping'] }, settings: { source: 'run', path: [] },
+        browser: fixed({}), table: fixed('rows'), sample: fixed([{ ID: '1' }]), approved: { source: 'step', step_index: 0, path: ['proceed'] } } },
+    ],
+  };
+  builder.write(context, { build, path: workflowFile, content: JSON.stringify(placeholder) });
+  const placeholderCheck = builder.check(context, build);
+  assert.equal(placeholderCheck.result, 'fail');
+  assert.match(placeholderCheck.findings[0].message, /^Invalid Workflow definition at sales-workbook: The graph has 2 steps; it must have 3 or 4\./);
+  assert.match(placeholderCheck.findings[0].message, /oep_capability_format kind "sales-orders"/);
+
+  // A browser step that only reads cannot be the CRM search.
+  const readOnly = { ...placeholder, steps: [placeholder.steps[0],
+    { capability: targets.web, inputs: { actions: fixed([{ do: 'open', url: 'https://crm.example.com/' },
+      { do: 'read_table', table: 'table', key_column: 'ID', save_as: 'rows' }]) } }, placeholder.steps[1]] };
+  builder.write(context, { build, path: workflowFile, content: JSON.stringify(readOnly) });
+  assert.match(builder.check(context, build).findings[0].message, /The CRM step \(step 2\) must search the CRM/);
+
+  // Unknown inputs, a bad binding and a broken browser action each name the place.
+  const badInputs = { ...placeholder, steps: [{ ...placeholder.steps[0], inputs: { ...placeholder.steps[0].inputs, title: fixed('x') } }] };
+  builder.write(context, { build, path: workflowFile, content: JSON.stringify(badInputs) });
+  assert.match(builder.check(context, build).findings[0].message,
+    /Step 1 \(oep\/request-input@1\.0\.0\): unknown inputs title\. Required: prompt, fields; optional: proposal, summary\./);
+  const badBinding = { ...placeholder, steps: [{ capability: targets.value, inputs: { value: { source: 'run', path: ['missing'] } } }] };
+  builder.write(context, { build, path: workflowFile, content: JSON.stringify(badBinding) });
+  assert.match(builder.check(context, build).findings[0].message, /run path starts with "missing", which is not a declared parameter/);
+  const badAction = { ...placeholder, steps: [{ capability: targets.web, inputs: { actions: fixed([{ do: 'open', url: 'https://crm.example.com/' },
+    { do: 'type', target: { label: 'Search' } }]) } }] };
+  builder.write(context, { build, path: workflowFile, content: JSON.stringify(badAction) });
+  assert.match(builder.check(context, build).findings[0].message, /Action 1 has an unknown do; use one of open, reload, wait_for/);
+  builder.write(context, { build, path: workflowFile, content: '{"kind":"workflow","metadata":' });
+  assert.match(builder.check(context, build).findings[0].message, /^workflow\.json is not valid JSON \(/);
+
+  // The template from the format tool, written as a JSON object in two parts, passes the check unchanged.
+  const format = await invokeBuilderTool('oep_capability_format', { kind: 'sales-orders' }, { ...context, readAttachment: () => assert.fail() },
+    builder) as unknown as { source: string; guide: string; template: Record<string, unknown> & { steps: { capability: string; inputs: Record<string, { value?: unknown }> }[] } };
+  assert.equal(format.source, 'synthetic example');
+  assert.match(format.guide, /sample` holds synthetic rows that only previews use/);
+  const template = { ...format.template, metadata: { ...format.template.metadata as object, identity } };
+  assert.deepEqual(template.steps.map(step => step.capability), [targets.checkpoint, targets.web, salesWorkbookTarget]);
+  const actions = template.steps[1].inputs.actions.value as { do: string }[];
+  assert.deepEqual([...new Set(actions.map(action => action.do))], ['open', 'wait_for', 'click', 'fill', 'click_wait_network', 'read_table']);
+  const text = JSON.stringify(template, null, 2);
+  const half = Math.floor(text.length / 2);
+  const tools = (args: Record<string, unknown>) => invokeBuilderTool('oep_build_write', args, { ...context, readAttachment: () => assert.fail() }, builder);
+  assert.deepEqual(await tools({ build, path: 'other.json', content: 'x', append: true }),
+    { isError: true, error: 'build-append-missing', message: 'append adds to an existing file: write its first part without append.' });
+  await tools({ build, path: workflowFile, content: text.slice(0, half) });
+  assert.match(builder.check(context, build).findings[0].message, /not valid JSON/);
+  await tools({ build, path: workflowFile, content: text.slice(half), append: true });
+  const passed = builder.check(context, build);
+  assert.equal(passed.result, 'pass', JSON.stringify(passed.findings));
+  const writeTool = builderTools.find(tool => tool.name === 'oep_build_write')!;
+  assert.equal(writeTool.validate({ build, path: workflowFile, content: template }), false);
+  assert.match(writeTool.explain({ build, path: workflowFile, content: template })!, /content must be text: for workflow\.json, the JSON as a string/);
+  assert.match(writeTool.explain({ build, kind: 'workflow', path: workflowFile, content: '{}' })!, /leave out kind, name and revise/);
+  assert.match(writeTool.explain({ kind: 'workflow', name: 'Sales_OI', path: workflowFile, content: '{}' })!, /lowercase kebab-case/);
+  assert.match(writeTool.explain({ path: workflowFile, content: '{}' })!, /To start a new draft pass kind/);
+  const trialTool = builderTools.find(tool => tool.name === 'oep_build_trial')!;
+  assert.equal(trialTool.validate({ build, case: '正常案例 (FY2026)' }), true, 'A case name may use any language');
+  assert.match(trialTool.explain({ build, case: 'x', uploads: { mapping: 'not-an-id' } })!, /uploads maps up to 4 upload parameter names/);
+});
+
+test('the sales-orders template adapts the installed hand-built browser script from the local company profile', async (t) => {
+  const { root, store, workflows, proposals, builds, context } = fixture(t);
+  const crm = 'https://crm.synthetic.example';
+  const sso = 'https://sso.synthetic.example';
+  writeFileSync(join(root, 'company-workflows.json'), JSON.stringify({ sales: {
+    'sales.browser': { allowedOrigins: [crm], identityOrigins: [sso], actions: [
+      { do: 'open', url: crm + '/app' },
+      { do: 'fill', target: { css: '#from' }, value: '{from}' },
+      { do: 'fill', target: { css: '#to' }, value: '{to}' },
+      { do: 'click_wait_network', target: { label: 'Search', kind: 'button' } },
+      { do: 'read_table', table: '#orders', key_column: 'ID', save_as: 'sales_orders_all_pages' },
+    ] },
+    'sales.report': { dateFrom: '2026-07-01', dateTo: '2027-06-30', rates: { EUR: '1', USD: '0.9', TWD: '0.028' } },
+  } }));
+  const builder = new Builder({ store: builds, library: () => store.capabilityLibrary(), workflowStore: () => store.workflowStore(),
+    workflows, proposals, environment: () => 'unused', workflowsEnabled: () => true, redact: text => text,
+    salesScript: () => installedSalesScript(root) });
+  const example = builder.salesOrdersExample();
+  assert.match(example.source, /installed sales-orders Workflow/);
+  const template = example.template;
+  assert.deepEqual(template.web.origins, [crm, sso]);
+  const actions = (template.steps[1].inputs as { actions: { value: { value?: string }[] } }).actions.value;
+  assert.deepEqual(actions.map(action => action.value).filter(Boolean), ['{crm_from}', '{crm_to}']);
+  const defaults = Object.fromEntries(template.parameters.map(field => [field.name, (field as { default?: unknown }).default]));
+  assert.deepEqual(defaults, { date_from: '2026-07-01', date_to: '2027-06-30', crm_from: '01.07.2026', crm_to: '30.06.2027',
+    usd: 0.9, twd: 0.028, mapping: undefined });
+  const created = builder.write(context, { kind: 'workflow', name: 'sales-from-profile', path: workflowFile, content: '{}' });
+  builder.write(context, { build: created.build, path: workflowFile,
+    content: JSON.stringify({ ...template, metadata: { ...template.metadata, identity: created.workflowId } }) });
+  const checked = builder.check(context, created.build);
+  assert.equal(checked.result, 'pass', JSON.stringify(checked.findings));
+  assert.equal(installedSalesScript(join(root, 'missing')), undefined);
 });

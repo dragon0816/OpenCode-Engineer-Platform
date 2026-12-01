@@ -14,10 +14,10 @@ its test evidence. You can never approve, install or enable it.
 
 | Tool | Use |
 | --- | --- |
-| `oep_capability_catalog` | Installed Workflows and Skills, the capability catalog (effects and inputs), your builds. Read it first. |
-| `oep_capability_format` | `kind: "workflow"` gives the exact format and rules. `kind: "python"` covers sandbox Python. |
-| `oep_build_write` | Create the draft (`kind: "workflow"`, a kebab-case `name`, `path: "workflow.json"`) and replace it. |
-| `oep_build_check` | Static checks. Fix every error and check again. |
+| `oep_capability_catalog` | Installed Workflows and Skills, the capability catalog (effects and inputs), templates, your builds. Read it first. |
+| `oep_capability_format` | `kind: "workflow"` gives the exact format and rules. `kind: "sales-orders"` gives a complete Sales OI Workflow to adapt. `kind: "python"` covers sandbox Python. |
+| `oep_build_write` | Create the draft (`kind: "workflow"`, a kebab-case `name`, `path: "workflow.json"`) and replace it. Write a large file in parts with `append: true`. |
+| `oep_build_check` | Static checks. Each finding names the place and the rule. Fix every error and check again until the result is pass. |
 | `oep_build_trial` | A preview run with test `parameters`. Writes are only planned. Use `expect` for text the outputs must contain. |
 | `oep_build_submit` | Submit with a `summary` for the owner and `notCovered` cases. It returns a review card. |
 | `oep_build_status` | Whether the owner review is pending, applied or declined. |
@@ -41,8 +41,13 @@ its test evidence. You can never approve, install or enable it.
 6. **Office files, scanned documents, forms and websites.** See the four sections below before you use Office, OCR,
    field extraction or website steps.
 7. **Declare the outputs and checks.** Add `outputs` and `checks` (for example a non-empty `*.md` from the write step).
-8. **Check, trial, fix.** Run `oep_build_check` until it passes. Trial at least the normal case and one edge case (empty
-   input, a missing value) with `oep_build_trial`. When a trial fails, read the log, fix the draft and repeat.
+8. **Check, trial, fix.** Run `oep_build_check` and fix what each finding names, then check again; repeat until the result
+   is pass in the same turn. Trial at least the normal case and one edge case (empty input, a missing value) with
+   `oep_build_trial`. When a trial fails, read the log, fix the draft and repeat.
+   - Never replace the real procedure with a placeholder (a test title, a one-line description, fixed sample data instead
+     of the steps that read the source). If a call fails, read the error, correct that call and continue.
+   - Write a large `workflow.json` in parts of about 8 KB: the first part without `append`, each further part with
+     `append: true`. A part may end anywhere; the check reads the whole file.
 9. **Submit.** Call `oep_build_submit` with a summary of what it does and the cases you did not cover. Tell the owner that a
    review card opened in the conversation and that they preview and approve it in Capabilities → Workflows.
 10. **Report honestly.** Say which trials passed. Never claim the Workflow is installed until `oep_build_status` shows the
@@ -60,6 +65,10 @@ its test evidence. You can never approve, install or enable it.
 
 ## Build a Sales OI Workflow from a Word SOP
 
+- Start from `oep_capability_format` with `kind: "sales-orders"`. It returns a complete Workflow that passes the check: the
+  checkpoint, the CRM browser step that searches and reads every page of the orders, and the workbook step. When this OEP has
+  the hand-built sales-orders Workflow, its working browser actions and sites are already in the template. Adapt the template
+  to the SOP (labels, selectors, steps, defaults, output folder) instead of writing the Workflow from scratch.
 - An attached .docx supplies body text and image descriptions. If a screenshot has no description and its control is
   unclear, ask the owner for the label or a redacted screenshot. Use the attachment and supplementary values as data.
 - Confirm both fiscal-year dates, the fixed USD and TWD rates if the SOP omits them, and the destination. Use an

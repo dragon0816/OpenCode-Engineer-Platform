@@ -53,7 +53,8 @@ workbook; Outlook steps only save drafts. A preview plans writes and drafts; a r
 An optional `consent` binding (for example from an `oep/request-input@1.0.0` answer) skips the change when false.
 Older Workflows may still name a fixed `grant` permission ID with a path relative to its folder.
 
-For a Sales OI SOP, `office/sales-orders-workbook@1.0.0` uses the built-in Sales Orders XLSX reader, EUR conversion and
+For a Sales OI SOP, start from `oep_capability_format` with `kind: "sales-orders"`: a complete Workflow to adapt.
+`office/sales-orders-workbook@1.0.0` uses the built-in Sales Orders XLSX reader, EUR conversion and
 eight-sheet writer. The graph is one checkpoint, an optional preview-only read-only browser step for a synthetic table,
 the submitting `oep/browser-operate@1.1.0` CRM step, and the workbook step. Use these bindings on the workbook step:
 
@@ -69,6 +70,8 @@ the submitting `oep/browser-operate@1.1.0` CRM step, and the workbook step. Use 
   the browser filter values for the CRM locale. The report verifies that dated results lie in the selected period.
 - `grant`, if supplied, is a fixed read-write host folder grant ID. The owner reviews it at installation. With no
   grant, the successful run produces a Workflow download. Use only the workbook step's receipt as the output.
+
+Large files: write `workflow.json` in parts of about 8 KB, with `append: true` after the first part. Each check finding names the place (step number, input, parameter) and the rule; fix it and check again until pass.
 
 Loop: `oep_build_write` → `oep_build_check` (fix every error) → `oep_build_trial` with test `parameters` (a preview;
 use `expect` for text that must appear in the outputs) → `oep_build_submit` with a summary and `notCovered`.
