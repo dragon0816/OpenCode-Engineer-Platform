@@ -71,7 +71,8 @@ export async function changeFirewallRule(action: LanAction, port: number, helper
   try {
     checkPort(port);
     const command = elevate ? firewallElevationCommand(action, port, helper)
-      : [powerShellPath(), ...powerShellSwitches, '-File', helper, '-Action', action === 'add' ? 'Add' : 'Remove', '-Port', String(port)];
+      : [powerShellPath(), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', helper, '-Action', action === 'add' ? 'Add' : 'Remove', '-Port', String(port)];
     return lanOutcome((await run(command)).code);
   }
   catch { return 'failed' as const; }
