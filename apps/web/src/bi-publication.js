@@ -2,6 +2,7 @@ import { message, setText } from './i18n.js';
 
 export const reviewEndpoint = '/api/knowledge/reviews';
 export const publishedVersion = version => message('review.biPublishedVersion', { version });
+export const localVersion = version => message('review.localVersion', { version });
 
 export function knowledgeLink(vault, openKnowledge) {
   const link = document.createElement('button');

@@ -157,7 +157,7 @@ const messages = {
   'knowledge-git-not-found': "找不到這個 Git 訂閱。",
   'knowledge-git-catalog-unavailable': "Share Platform 目錄訂閱尚未開放，請直接輸入 Git 庫位置。",
   'knowledge-git-failed': "Git 操作失敗。請稍後再試。",
-  'knowledge-package-invalid': "請選擇有效的已發布知識庫檔案（.oepkb、JSON 或 gzip）。",
+  'knowledge-package-invalid': "請選擇有效的知識庫檔案（.oepkb、JSON 或 gzip）。",
   'reference-unavailable': "無法存取這個本機位置。請選擇允許的本機檔案或資料夾。",
   'reference-not-found': "這個本機參照已移除或不屬於此會話。",
   'reference-changed': "本機檔案或資料夾已變更。請在附加資料中重新確認。",

@@ -1,5 +1,5 @@
 import { errorText, request } from './api.js';
-import { agentName } from './agents.js';
+import { agentName, vaultChoiceName } from './agents.js';
 import { getLocale, message, optionText, setText, t } from './i18n.js';
 import { providerLogo } from './provider-logos.js';
 
@@ -99,7 +99,7 @@ export function bindProjectDialog(onSaved) {
     grantList('mcpGrants', message('project.mcp'), snapshot.tools.filter(tool =>
       tool.enabled && !tool.paused && tool.projects.includes('default') || entry?.mcpGrants.includes(tool.id)), entry?.mcpGrants, true);
     grantList('knowledgeReads', message('agents.read-vaults'),
-      snapshot.vaults.map(({ id, title }) => ({ id, name: title })), entry?.knowledgeReads, true);
+      snapshot.vaults.map(vault => ({ id: vault.id, name: vaultChoiceName(vault) })), entry?.knowledgeReads, true);
     const rag = grantGroup(message('project.rag'), message('project.rag-soon'));
     rag.disabled = true;
     rag.dataset.group = 'rag';

@@ -97,6 +97,8 @@ import { PythonEnvironments } from './runs/python-env.ts';
 import { PythonSandbox } from './runs/python-sandbox.ts';
 import { OfficeCapabilities } from './runs/office-capabilities.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
+import { publishReviewEdition, reviewExport, withLocalEdition } from './http/knowledge-local.ts';
+import { LocalKnowledgeEditions } from './knowledge-local.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
@@ -466,6 +468,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     pluginOptions?.agentScheduleClock);
   const uploadAudit = join(runtime.root, 'web-uploads.jsonl');
   const knowledgeStore = runtime.knowledge?.reviewStore;
+  const localEditions = new LocalKnowledgeEditions(root);
+  const localEdition = (vault: string, revision: string) => localEditions.isLocal(vault, revision);
   const attention = new Attention(store.attention(), {
     knowledgeReviews: knowledgeStore && (() => (knowledgeStore.reviews() as { id: string; vault: string; status: string;
       publication: unknown; staleSource: unknown; draft: string }[])
@@ -514,7 +518,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     return [[vault, runtime.redact(name)] as const];
   }));
   const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets,
-    gitRemoteNames });
+    gitRemoteNames, localEdition });
   const terminals = new ProjectTerminals();
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
@@ -528,7 +532,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     { workflow: id => builder.proofForWorkflow(id), skillRevision: (name, revision) => builder.proofForSkillRevision(name, revision) });
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
     benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
-    secret: (value) => runtime.redact(value) !== value };
+    secret: (value) => runtime.redact(value) !== value, localEdition };
   const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins);
   const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext);
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
@@ -1120,6 +1124,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         approved?.finish(true);
         send(response, 200, result);
       } finally { approved?.finish(false); }
+      return;
+    }
+    if (knowledgeStore && method === 'POST' &&
+        (path === '/api/knowledge/reviews/export' || path === '/api/knowledge/reviews/export-preview')) {
+      const result = reviewExport(knowledgeStore, localEditions, portableContext, await body(request, 4096), path.endsWith('/export-preview'));
+      if (result.download) {
+        response.setHeader('Cache-Control', 'no-store');
+        sendDownload(response, result.download);
+      } else send(response, 200, result.preview);
       return;
     }
     if (knowledgeStore && method === 'POST' &&
@@ -2193,7 +2206,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (runtime.knowledge && path === '/api/knowledge/reviews') {
       const reviewStore = runtime.knowledge.reviewStore;
       if (method === 'GET') {
-        send(response, 200, { reviews: reviewStore.reviews(), ...reviewStore.reconciliation() });
+        send(response, 200, { reviews: (reviewStore.reviews() as { vault?: unknown; publication?: unknown }[])
+          .map(row => withLocalEdition(localEditions, row)), ...reviewStore.reconciliation() });
       } else {
         const input = await body(request);
         try {
@@ -2218,8 +2232,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
               reviewStore.setReviewDomain(id, input.edit, String(input.card), { ...selected, basis: 'owner' });
               send(response, 200, { id });
             } else send(response, 200, { ...comparison, domains });
+          } else if (input.action === 'progress') {
+            const id = String(input.id);
+            send(response, 200, withLocalEdition(localEditions, reviewAction(reviewStore, input) as { publication?: unknown },
+              reviewStore.reviewStatus(id)?.vault));
+          } else if (input.action === 'use-locally') {
+            // 「在這台 OEP 使用」: the same reviewed edition as Publish, kept out of Git publishing and the marketplace.
+            send(response, 200, publishReviewEdition(reviewStore, localEditions, String(input.id), true));
           } else {
-            const result = reviewAction(reviewStore, input);
+            const result = input.action === 'publish' ? publishReviewEdition(reviewStore, localEditions, String(input.id), false) :
+              reviewAction(reviewStore, input);
             if (input.action === 'publish') void knowledgeGit?.afterLocalPublish();
             if (input.action === 'publish' && typeof input.id === 'string') {
               const parent = store.delegations.publicationParent(input.id);
@@ -2328,7 +2350,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, { vaults: runtime.knowledge.overview().map((vault) => {
         const classification = knowledgeStore?.vaultClassification(vault.id)?.label;
         const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
-        return { ...vault, classification, benchmarkScore, gitRemote: names.get(vault.id) };
+        return { ...vault, classification, benchmarkScore, gitRemote: names.get(vault.id),
+          ...(localEdition(vault.id, vault.revision) && { localEdition: true }) };
       }) });
       return;
     }

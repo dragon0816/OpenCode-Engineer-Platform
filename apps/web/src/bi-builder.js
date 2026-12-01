@@ -10,7 +10,7 @@ import { highlightQuote, sourceLocation } from './bi-source-passage.js';
 import { ratingSummary } from './bi-benchmark-review.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
-import { knowledgeLink, publishedVersion, reviewEndpoint } from './bi-publication.js';
+import { knowledgeLink, localVersion, publishedVersion, reviewEndpoint } from './bi-publication.js';
 import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
 
 // Stage navigation and shared progress adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
@@ -878,12 +878,24 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const publishButton = button(message('review.publish'), 'publish-review', publishCurrentReview);
   publishButton.className = 'bi-primary';
   publishButton.setAttribute('aria-describedby', publishReason.id);
+  // Three ways out of the builder (DECISIONS 2026-12-01): use the edition only on this OEP, download an offline
+  // file, or publish. The first two never reach Git or the marketplace.
+  const useLocallyButton = button(message('review.useLocally'), 'use-locally', useCurrentReviewLocally);
+  useLocallyButton.setAttribute('aria-describedby', publishReason.id);
+  const exportOffline = button(message('review.exportOffline'), 'export-offline', event => {
+    const id = reviewId();
+    if (id && canPublish()) void openKnowledgeExport(openPanel, { id }, event.currentTarget);
+  });
+  const waysOut = element('p', message('review.waysOutHint'), 'ways-out');
   const publicationLink = element('div');
   const publishStatus = element('p');
   publishStatus.setAttribute('role', 'status');
+  const outActions = element('div');
+  outActions.className = 'bi-actions';
+  outActions.append(useLocallyButton, exportOffline, publishButton);
   const actionsList = element('ol');
   for (const [label, ...content] of [[message('biBuilder.review'), review], [message('jobs.approve'), progressLabel, approvalLink],
-    [message('biBuilder.publish'), publishReason, publishButton, publicationLink, publishStatus]]) {
+    [message('biBuilder.publish'), publishReason, waysOut, outActions, publicationLink, publishStatus]]) {
     const step = element('li');
     step.append(element('strong', label), ...content);
     actionsList.append(step);
@@ -1062,9 +1074,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }, { once: true });
 
   function publication() { return reviewProgress?.publication || current?.publication; }
+  // The current review's edition is used only on this OEP and not published yet.
+  function localEdition() { return Boolean(reviewProgress?.publication && reviewProgress.localEdition); }
 
   function publishBlock() {
     if (current?.staleReviewId) return message('review.biStaleSource');
+    if (localEdition()) return localVersion(reviewProgress.publicationVersion);
     if (reviewProgress?.publication) return publishedVersion(reviewProgress.publicationVersion);
     if (current?.publication) return message('jobs.published');
     if (!reviewProgress) return message('review.biReviewLoading');
@@ -1077,6 +1092,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function canPublish() { return Boolean(reviewId() && !busy && !publishBlock()); }
+  // Publish turns a local edition into a published one.
+  function canPromote() { return Boolean(reviewId() && !busy && localEdition() && !current?.staleReviewId); }
 
   function drawReviewProgress() {
     nextActions.hidden = !reviewId();
@@ -1093,8 +1110,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     review.disabled = approvalLink.disabled = busy;
     approvalLink.hidden = state !== 'pending';
-    publishButton.disabled = !canPublish();
-    publishButton.hidden = Boolean(publication());
+    publishButton.disabled = !canPublish() && !canPromote();
+    publishButton.hidden = Boolean(publication()) && !localEdition();
+    useLocallyButton.disabled = exportOffline.disabled = !canPublish();
+    useLocallyButton.hidden = exportOffline.hidden = waysOut.hidden = Boolean(publication());
     const vault = publication() ? current.vault : undefined;
     if (vault !== linkedVault) {
       publicationLink.replaceChildren(...(vault ? [knowledgeLink(vault, openKnowledge)] : []));
@@ -1151,7 +1170,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   function publishCurrentReview() {
-    if (!canPublish() || signal.aborted) return;
+    if (!canPublish() && !canPromote() || signal.aborted) return;
     return perform(async () => {
       const id = reviewId();
       try { await request(reviewEndpoint, { data: { action: 'publish', id }, signal }); }
@@ -1159,6 +1178,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       draw(await api.call('bi.status', { id: current.id }));
       setText(publishStatus, '');
     }, { status: publishStatus });
+  }
+
+  function useCurrentReviewLocally() {
+    if (!canPublish() || signal.aborted) return;
+    return perform(async () => {
+      const id = reviewId();
+      try { await request(reviewEndpoint, { data: { action: 'use-locally', id }, signal }); }
+      finally { await refreshReview(true); }
+      draw(await api.call('bi.status', { id: current.id }));
+      setText(publishStatus, message('review.usedLocally'));
+    }, { status: publishStatus, announce: false });
   }
 
   function selectedTarget() { return choices.find(item => item.id === schema.value); }

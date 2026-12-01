@@ -13,6 +13,7 @@ import { classificationControl } from './external-helpers.js';
 const tabPreference = 'oep.knowledge.tab';
 const vaultPreference = 'oep.knowledge.vault';
 const vaultTitle = (item) => item.id === sampleKnowledgeID ? message('knowledge.sample-knowledge-base') :
+  item.localEdition ? message('knowledge.local-edition-title', { title: item.title }) :
   item.gitRemote === undefined ? item.title : message('knowledge.git-edition-title', { title: item.title, remote: item.gitRemote });
 const find = (id) => document.getElementById(id);
 const label = (tag, value) => {
@@ -181,6 +182,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       ['description', description], ['ranking', ranking], ['use-cases', cases], ['developer', developer],
     ]) details.append(label('dt', message('knowledge.intro-' + term)), node);
     for (const [term, value] of [
+      ...(selected.localEdition ? [[message('knowledge.edition-status'), message('knowledge.local-edition')]] : []),
       ...(selected.tag && selected.id !== sampleKnowledgeID ? [[message('knowledge.release-tag'), selected.tag]] : []),
       [message('knowledge.published-at'), formatDate(selected.publishedAt)],
       [message('knowledge.contents'), message('knowledge.cards-cards-sources-sources-evidence-passages-passages', { cards: selected.cards, sources: selected.sources, passages: selected.passages, relationships: selected.relationships })],

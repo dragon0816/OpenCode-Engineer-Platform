@@ -113,6 +113,8 @@ export function bindKnowledgeGit(container, refreshVaults) {
     if (!live()) return;
     body.append(element('h3', message('knowledge.git-offline-title')), element('p', message('knowledge.git-offline-help')),
       element('h3', message('knowledge.git-section')));
+    // A local edition (「在這台 OEP 使用」) is never committed; Publish on its review makes it available here.
+    if (view.localEdition) body.append(element('p', message('knowledge.git-local-edition'), 'knowledge-git-local'));
     if (!view.available) { body.append(element('p', message('knowledge.git-missing'))); return; }
     const settings = view.settings;
     const form = element('form', undefined, 'knowledge-git-settings');

@@ -443,11 +443,18 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
   const publishInWorkbench = '#review-card-workspace [data-bi-review-publish].bi-primary';
   await browser.ready(`document.querySelector('${publishInWorkbench}')?.checkVisibility()`);
   assert.match(await nodeText(browser, '#review-card-workspace .bi-publication'), zh ? /卡片與證據/ : /cards and evidence/);
+  // The other two ways out sit next to Publish (DECISIONS 2026-12-01).
+  assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('#review-card-workspace .bi-publication button')]
+    .filter(control => control.checkVisibility()).map(control => control.textContent)`),
+  zh ? ['在這台 OEP 使用', '匯出離線檔', '發布'] : ['Use in this OEP', 'Export offline file', 'Publish']);
   if (publishFromBuilder) await closePreview(browser);
   const trigger = publishFromBuilder ? (zh ? publishButton : '#bi-builder-step-publish') : publishInWorkbench;
   if (publishFromBuilder) {
     await browser.ready(`document.querySelector('${publishButton}:enabled')?.checkVisibility()`);
     assert.match(await builderText(browser, 'step-publish'), zh ? /可開始/ : /Ready/);
+    for (const id of ['#bi-builder-use-locally', '#bi-builder-export-offline']) {
+      assert.equal(await browser.evaluate(`document.querySelector('${id}:enabled')?.checkVisibility()`), true, id);
+    }
   }
   const race = onPublicationRace && await delayPublicationRefreshes(browser, review.id);
   try {
@@ -463,6 +470,7 @@ async function finish(browser: Browser, api: API, locale: Locale, review: { id: 
     await browser.ready('document.querySelector("#bi-builder-publish-panel")?.checkVisibility()');
     await browser.ready('document.querySelector("#bi-builder-summary")?.textContent.includes(' +
       JSON.stringify(locale === 'en' ? 'published' : '已發布') + ')');
+    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-use-locally").checkVisibility()'), false);
     if (race) {
       await browser.ready('document.querySelector("#bi-builder-export-knowledge:enabled")?.checkVisibility()');
       await browser.ready('document.querySelector("#bi-builder-publish-reason")?.textContent.includes("Published v1")');

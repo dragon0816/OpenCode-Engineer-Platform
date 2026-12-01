@@ -3,6 +3,12 @@ import { errorText, request } from './api.js';
 import { classificationControl, gatewayModelOption, groupModelOptions, modelChoice, openExternalLogin } from './external-helpers.js';
 import { cancelTelegramSetup, setupReady, telegramSetup } from './telegram-setup.js';
 
+/** Knowledge choices name a Git edition's remote and mark an edition used only on this OEP (DECISIONS 2026-12-01). */
+export function vaultChoiceName({ title, gitRemote, localEdition }) {
+  if (localEdition) return resolveText(message('knowledge.local-edition-title', { title }));
+  return gitRemote === undefined ? title : resolveText(message('knowledge.git-edition-title', { title, remote: gitRemote }));
+}
+
 const steps = ['basic', 'model', 'knowledge', 'ability', 'channel', 'trigger', 'confirm'];
 const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability', 'project'];
 const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch', 'projectFolder'];
@@ -385,8 +391,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   }
 
   function knowledge(parent) {
-    selections(parent, 'knowledgeReads', snapshot.vaults.map(({ id, title, gitRemote }) => ({ id,
-      name: gitRemote === undefined ? title : resolveText(message('knowledge.git-edition-title', { title, remote: gitRemote })) })),
+    selections(parent, 'knowledgeReads', snapshot.vaults.map(vault => ({ id: vault.id, name: vaultChoiceName(vault) })),
       message('agents.read-vaults'), message('agents.no-vaults'));
     if (entry?.writeTargets.length) {
       parent.append(node('p', message('agents.proposal-only', { vaults: entry.writeTargets.map(({ id }) =>

@@ -83,7 +83,7 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
       await browser.ready('document.querySelector("#vault-details")?.textContent.includes("90 / 100") && document.querySelector("#vault").selectedOptions[0]?.label.includes("Synthetic instrument setup")');
       await inLocales(browser, async locale => {
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export").textContent'),
-          locale === 'en' ? 'Export .oepkb' : '匯出 .oepkb');
+          locale === 'en' ? 'Export offline file' : '匯出離線檔');
         await browser.evaluate('document.querySelector("#knowledge-export").click()');
         await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
         assert.equal(await browser.evaluate('!!document.querySelector("#knowledge-export-confirm-confidential")'), false);

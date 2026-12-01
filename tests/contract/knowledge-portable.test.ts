@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { knowledgeLocalFile, LocalKnowledgeEditions } from '../../apps/adapter/src/knowledge-local.ts';
 import { KnowledgeAsk } from '../../packages/knowledge/src/ask.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { assemblePortable, portableFrame, readPortable, writePortable } from '../../packages/knowledge/src/portable.ts';
@@ -120,4 +123,46 @@ test('a confidential domain exports without a second confirmation and its import
     assert.equal(store.vaultClassification(id)?.label, 'public');
     assert.ok(store.exportPortable(id, revision, {}).length);
   } finally { store.close(); }
+});
+
+test('an approved review exports offline without publishing, and the later local edition is the same edition', (context) => {
+  const store = new KnowledgeStore(':memory:');
+  context.after(() => store.close());
+  const vault = { id: 'synthetic-offline', kind: 'bi' as const, title: 'Synthetic offline notes' };
+  const schema = store.installReviewSchema(vault.id, vault.id, '1', ['setting']).sha256;
+  const quote = 'SYN-OFF-2 setting Amber';
+  store.stage('offline-1', { vault, schema, sources: [{ id: 's', ref: 'offline.md', original: quote, markdown: quote }],
+    cards: [{ id: 'c', key: 'c', type: 'record', title: 'SYN-OFF-2', version: '1', fields: { setting: quote } }],
+    relationships: [], evidence: [{ sourceId: 's', cardId: 'c', field: 'setting', start: 0, end: quote.length }] });
+  // Only an approved review leaves the builder.
+  assert.throws(() => store.exportReviewPortable('offline-1', { publishedAt: date }), /approval/);
+  store.decideReview('offline-1', 0, 'approved');
+  const exported = store.exportReviewPortable('offline-1', { publishedAt: date });
+  assert.equal(exported.published, false);
+  assert.equal(store.snapshot(vault.id), undefined);
+  const file = readPortable(exported.data);
+  assert.equal(file.snapshot.publication.publishedAt, date);
+  assert.equal(file.manifest.revision, 'review-' + sha256('offline-1'));
+  // Using it locally later with the pinned time produces the exported edition.
+  assert.equal(store.publishReview('offline-1', undefined, date).revision, file.manifest.revision);
+  const later = store.exportReviewPortable('offline-1', { publishedAt: '2026-12-01T00:00:00.000Z' });
+  assert.equal(later.published, true);
+  assert.equal(readPortable(later.data).editionHash, file.editionHash);
+
+  // The local-edition record survives a restart and fails closed when the file is unreadable.
+  mkdirSync('.phase0/tmp', { recursive: true });
+  const root = mkdtempSync(join('.phase0', 'tmp', 'kb-local-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const editions = new LocalKnowledgeEditions(root);
+  assert.equal(editions.isLocal(vault.id, 'r1'), false);
+  editions.markLocal(vault.id, 'r1');
+  editions.recordExport('offline-1', date);
+  editions.recordExport('offline-1', '2026-12-01T00:00:00.000Z');
+  const reopened = new LocalKnowledgeEditions(root);
+  assert.equal(reopened.isLocal(vault.id, 'r1'), true);
+  assert.equal(reopened.exportedAt('offline-1'), date);
+  reopened.clearLocal(vault.id, 'r1');
+  assert.equal(reopened.isLocal(vault.id, 'r1'), false);
+  writeFileSync(join(root, knowledgeLocalFile), '{');
+  assert.throws(() => reopened.isLocal(vault.id, 'r1'));
 });

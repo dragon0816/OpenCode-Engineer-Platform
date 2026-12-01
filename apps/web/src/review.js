@@ -2,7 +2,8 @@ import { bindFilePicker, joinText, LocalizedError, message, optionText, setText 
 import { errorText, request, sampleKnowledgeID } from './api.js';
 import { drawCardReview } from './card-review.js';
 import { sourceLocation } from './bi-source-passage.js';
-import { knowledgeLink, publishedVersion, reviewEndpoint } from './bi-publication.js';
+import { knowledgeLink, localVersion, publishedVersion, reviewEndpoint } from './bi-publication.js';
+import { openKnowledgeExport } from './knowledge-export.js';
 
 const element = (tag, text) => {
   const node = document.createElement(tag);
@@ -235,7 +236,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         try {
           await submit({ action: name, id, edit: row.edit, ...extra() });
           await refresh();
-          if (['publish', 'rollback', 'reactivate'].includes(name)) await onPublish();
+          if (['publish', 'use-locally', 'rollback', 'reactivate'].includes(name)) await onPublish();
           if (!signal.aborted && !feedback.isConnected && !document.activeElement.closest('#chat-files')) {
             body.querySelector('[tabindex="-1"]')?.focus({ preventScroll: true });
           }
@@ -324,32 +325,59 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         action('reject', message('jobs.reject'));
         if (kind === 'wiki') action('discard', message('review.discard-draft'));
       } else if (row.publication && (row.active || row.inactive)) {
+        if (kind === 'wiki' && row.localEdition && row.active) action('publish', message('review.publish'));
         const more = element('details');
         more.className = 'feature-more';
         more.append(element('summary', message('ui.more')));
         controls.append(more);
         if (row.active) action('rollback', message('review.restore-previous-release'), undefined, more);
         if (row.inactive) action('reactivate', message('review.re-enable'), undefined, more);
-      } else if (kind === 'wiki' && row.status === 'approved' && !row.publication && !row.staleSource) action('publish', message('review.publish'));
+      } else if (kind === 'wiki' && row.status === 'approved' && !row.publication && !row.staleSource) waysOut(controls);
+
+      // 「在這台 OEP 使用」, 「匯出離線檔」 and 「發布」 for an approved review (DECISIONS 2026-12-01).
+      function waysOut(parent, notice = feedback) {
+        parent.append(element('p', message('review.waysOutHint')));
+        const local = button(parent, message('review.useLocally'), async () => {
+          if (!signal.aborted) await mutate('use-locally', () => ({}));
+        }, notice);
+        local.dataset.reviewUseLocally = '';
+        const offline = button(parent, message('review.exportOffline'),
+          () => openKnowledgeExport(openPreview, { id }, offline), notice);
+        offline.dataset.reviewExportOffline = '';
+        const publish = button(parent, message('review.publish'), async () => {
+          if (!signal.aborted) await mutate('publish', () => ({}));
+        }, notice);
+        publish.className = 'bi-primary';
+        publish.dataset.biReviewPublish = '';
+        mutationButtons.push(local, offline, publish);
+        return publish;
+      }
 
       function publicationSection() {
         if (kind !== 'bi') return;
         const section = element('section');
         section.className = 'bi-publication';
         if (row.publication) {
-          section.append(element('strong', publishedVersion(row.publicationVersion)), knowledgeLink(row.vault, openKnowledge));
+          section.append(element('strong', row.localEdition ? localVersion(row.publicationVersion) : publishedVersion(row.publicationVersion)),
+            knowledgeLink(row.vault, openKnowledge));
+          if (row.localEdition && row.active) {
+            const notice = element('p');
+            notice.setAttribute('role', 'status');
+            const publish = button(section, message('review.publish'), async () => {
+              if (!signal.aborted) await mutate('publish', () => ({}));
+            }, notice);
+            publish.className = 'bi-primary';
+            publish.dataset.biReviewPublish = '';
+            mutationButtons.push(publish);
+            section.append(notice);
+          }
         } else if (row.status === 'approved' && (row.staleSource || row.staleBase)) {
           section.append(element('p', message(row.staleSource ? 'review.biStaleSource' : 'review.biStaleBase')));
         } else if (row.status === 'approved') {
           section.append(element('strong', message('jobs.approved')), element('p', message('review.biPublishExplanation')));
           const notice = element('p');
           notice.setAttribute('role', 'status');
-          const publish = button(section, message('review.publish'), async () => {
-            if (!signal.aborted) await mutate('publish', () => ({}));
-          }, notice);
-          publish.className = 'bi-primary';
-          publish.dataset.biReviewPublish = '';
-          mutationButtons.push(publish);
+          waysOut(section, notice);
           section.append(notice);
         } else return;
         return section;
@@ -367,7 +395,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
     }
 
     function displayedState(row) {
-      return row.inactive ? message('chat.disabled') : row.publication ? message('jobs.published') :
+      return row.inactive ? message('chat.disabled') : row.publication ? (row.localEdition ? message('review.localState') : message('jobs.published')) :
         row.staleSource ? message('biMarkdown.stale') : statuses[row.status];
     }
 
