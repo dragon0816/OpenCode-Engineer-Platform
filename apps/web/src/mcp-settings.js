@@ -720,7 +720,7 @@ export function bindMcpSettings(projects) {
     try {
       // The restart keeps this paired tab; it reloads once the new runtime answers.
       const result = await request(endpoint + '/restart', { data: {} });
-      setText(status, message(result.instance ? 'tools.restarting-this-tab-reloads' : 'tools.restarting-continue-in-the-oep-tab-that'));
+      setText(status, result.instance ? message('tools.restarting-this-tab-reloads') : message('tools.restarting-continue-in-the-oep-tab-that'));
       void reloadAfterRestart(result);
     } catch (error) { setText(status, errorText(error)); restart.disabled = false; }
   });
