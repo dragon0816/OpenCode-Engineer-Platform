@@ -65,7 +65,7 @@ const messageKey = (value: unknown) => {
   return text;
 };
 
-const locales = ['zh-TW', 'en'] as const;
+export const locales = ['zh-TW', 'en'] as const;
 type Locale = typeof locales[number];
 type Localized = Record<Locale, string>;
 export const intakeSources = ['telegram', 'web', 'schedule', 'delegation'] as const;
@@ -79,7 +79,13 @@ const localized = (value: unknown) => {
   const labels = object(value, locales);
   return { 'zh-TW': string(labels['zh-TW'], 240), en: string(labels.en, 240) };
 };
-const operations = ['data.read', 'data.write', 'worker.run', 'review.submit', 'publish.request', 'progress.emit'] as const;
+export const operations = ['data.read', 'data.write', 'worker.run', 'review.submit', 'publish.request', 'progress.emit'] as const;
+export const categories = ['knowledge-building', 'workflow-automation', 'channels', 'dashboard', 'tools'] as const;
+export const dataScopes = ['none', 'plugin-workspace'] as const;
+export const modelBrokers = ['none', 'approved-gateway'] as const;
+export const sourceBrokers = ['none', 'approved-sources'] as const;
+export const eventImportance = ['normal', 'important'] as const;
+export const handlerKinds = ['owner', 'assistant', 'skill', 'workflow'] as const;
 type Operation = typeof operations[number];
 
 function choice<T extends string>(value: unknown, choices: readonly T[]): T {
@@ -99,8 +105,7 @@ export function parseManifest(raw: Buffer) {
   requirePlugin(pluginID.test(id));
   const label = manifest.name === undefined ? undefined : object(manifest.name, locales);
   const name: Localized = label ? { 'zh-TW': string(label['zh-TW']), en: string(label.en) } : { 'zh-TW': id, en: id };
-  const category = manifest.category === undefined ? undefined : choice(manifest.category,
-    ['knowledge-building', 'workflow-automation', 'channels', 'dashboard', 'tools'] as const);
+  const category = manifest.category === undefined ? undefined : choice(manifest.category, categories);
   const publisher = string(manifest.publisher);
   const oepCompatibility = string(manifest.oepCompatibility, 256);
   requirePlugin(semver.validRange(oepCompatibility) !== null);
@@ -127,7 +132,7 @@ export function parseManifest(raw: Buffer) {
   const events = array(manifest.events === undefined ? [] : manifest.events, (value) => {
     const event = object(value, ['type', 'description', 'importance', 'handler'], ['effects']);
     const handler = object(event.handler, ['kind'], ['assistantId', 'skill', 'workflow']);
-    const kind = choice(handler.kind, ['owner', 'assistant', 'skill', 'workflow'] as const);
+    const kind = choice(handler.kind, handlerKinds);
     let target: EventHandler;
     if (kind === 'owner') {
       object(handler, ['kind']);
@@ -154,17 +159,17 @@ export function parseManifest(raw: Buffer) {
     unique(effects ?? []);
     requirePlugin(!effects?.length || kind !== 'owner');
     return { type: componentID(event.type), description: localized(event.description),
-      importance: choice(event.importance, ['normal', 'important'] as const), handler: target,
+      importance: choice(event.importance, eventImportance), handler: target,
       ...(effects?.length && { effects }) };
   }, 16);
   unique(events.map(({ type }) => type));
   const requested = object(manifest.permissions, ['operations', 'dataScope', 'workers', 'modelBroker', 'sourceBroker'], ['intakeSources']);
   const permissions = {
     operations: array(requested.operations, (operation): Operation => choice(operation, operations)),
-    dataScope: choice(requested.dataScope, ['none', 'plugin-workspace']),
+    dataScope: choice(requested.dataScope, dataScopes),
     workers: array(requested.workers, componentID),
-    modelBroker: choice(requested.modelBroker, ['none', 'approved-gateway']),
-    sourceBroker: choice(requested.sourceBroker, ['none', 'approved-sources']),
+    modelBroker: choice(requested.modelBroker, modelBrokers),
+    sourceBroker: choice(requested.sourceBroker, sourceBrokers),
     ...(requested.intakeSources !== undefined && { intakeSources: array(requested.intakeSources, value => choice(value, intakeSources), 4) }),
   };
   unique(permissions.operations);
