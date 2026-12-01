@@ -967,7 +967,6 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Distinguish Git editions in Knowledge and assistant choices. Remove the Knowledge and Git publish prompts and label unconfigured benchmark questions.
 - [x] Enlarge composer thumbnails and remove discarded draft uploads from session files.
 
-<<<<<<< HEAD
 ### Office conversion, sales mapping and weekly report
 
 - [x] Convert picked Office files up to 500 MiB and report per-file results. Cover a 525-slide synthetic deck with large embedded media and an oversized text projection.
@@ -976,7 +975,6 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Use modern Windows folder dialogs and accept pasted BI folder paths.
 - [x] Windows worktree gates with isolated test data. Lint checked 833 files, typecheck passed, unit and contract tests passed 459/459, and the secret scan checked 1,682 files with 0 hits. The synthetic sales Workflow passed 4/4 with the tagged mapping workbook.
 - [ ] Repeat the live acceptance steps using the updated build on the owner's PC.
-=======
 ## 2026-12-01 1.0.24 acceptance fixes (branch `t3/fix-acceptance-workflow-mcp`)
 
 [Decision record](DECISIONS.md#2026-12-01-fix-seven-1024-acceptance-findings-workflow-build-mcp-chat-helpers-contacts)
@@ -990,4 +988,3 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] OpenCode unavailable notice clears once OpenCode is back. Test: e2e `opencode-recovery-browser` (in `test:e2e:browser`).
 - [ ] Live re-check on the company test PC with 1.0.25: A4 Workflow build from the .docx and .xlsx, MXO MCP add without trust or restart, a quick follow-up message, helper project turn, contact export opened in Outlook and Excel.
 - [ ] Root cause of the ~20 s `turn-pending` window was not reproduced offline; confirm on the test PC that the follow-up now waits and runs.
->>>>>>> t3/fix-acceptance-workflow-mcp
