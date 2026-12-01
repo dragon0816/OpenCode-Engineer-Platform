@@ -1041,3 +1041,11 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Bring the owned gateway choice to the foreground. Remove the LAN rule through Windows elevation when switching to loopback and show a retry in Model Providers if the rule stays enabled.
 - [x] Check lint, typecheck, gateway tests (54/54), Gateway settings contracts (9/9), desktop installer contracts (4/4), and Gateway browser tests (3/3) with isolated data. Compile NSIS and extract a synthetic payload.
 - [ ] Check Windows sign-in and firewall elevation on the PC that reported the setup problem.
+
+## 2026-12-01 Workbench acceptance follow-up
+
+- [x] Default custom MCP workspace assignment and verify connection test cleanup with a lingering fixture.
+- [x] Show helper changes in chat and carry pending edits into follow-up turns. Cover staged file creation, editing, deletion, review and apply.
+- [x] Cover repeat CSV and vCard downloads and Office file selection and upload with synthetic fixtures.
+- [x] Isolated Windows verification passed lint (850 files), typecheck, scan (1,699 files, zero hits), MCP (six segments), helper runs (16/16), helper installers (8/8), and the acceptance tests (3/3). Unit and contract tests passed 492/495. The three Workflow failures and the main Chromium Workflow checkpoint timeout also reproduced on unchanged main.
+- [ ] Recheck on the installed build on the PC that reported the issue.

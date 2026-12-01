@@ -2452,3 +2452,9 @@ Branch `t3/remove-chat-turn-limits`. Supersedes the turn limit part of "Fix seve
 - For an unconfigured built-in gateway, setup checks the sidecar beside setup, then AEP's local gateway settings, then the detected LiteLLM configuration. LiteLLM import uses chat models with a common upstream and environment variable reference. The credential stays on the PC in the built-in gateway's token file.
 - Keep the active connection while the built-in gateway is pending. If necessary, restore a saved remote connection or adopt a verified local handoff. Apply the built-in selection after its health check and authenticated model list succeed. With no upstream configured, Sign in opens the upstream form. With an address configured, Sign in uses Windows authentication.
 - The bilingual gateway choice opens in a foreground taskbar window owned by setup. Local-only setup switches the listener to loopback and uses the existing Windows elevation flow to remove an existing LAN rule. Model Providers shows an enabled rule separately and offers a removal retry. Silent setup uses its existing mode presets and process rights.
+
+## 2026-12-01 Workbench acceptance follow-up
+
+- New custom MCP servers select the current workspace by default. An intentionally unassigned server is saved without connecting and shows its assignment state. Connection tests end their dedicated Windows Job and wait for zero remaining processes before returning the catalog.
+- Chat shows staged helper edits beside the reply with Review and Apply. A follow-up in the same conversation and helper overlays compatible pending edits, including deletions, on the working copy. Subsequent edits update the pending diff against the live project. Applying from a stale view requires the current diff to be loaded first.
+- Contact exports use direct same-origin downloads. The composer offers Word, Excel, PowerPoint and PDF. PowerPoint uploads use the existing slide text converter.
