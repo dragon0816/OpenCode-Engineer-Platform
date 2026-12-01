@@ -3006,6 +3006,7 @@ export default {
   'ui.ask-knowledge-base': "詢問知識庫",
   'ui.ask-the-selected-knowledge-base-a-question': "使用目前選取的知識庫回答問題，並查看答案引用的段落。",
   'ui.assistant': "智能體",
+  'ui.assistant-settings': "智能體設定",
   'ui.assistant-avatar': "智能體頭像",
   'ui.assistant-instructions': "智能體指示",
   'ui.assistant-name': "智能體名稱",
