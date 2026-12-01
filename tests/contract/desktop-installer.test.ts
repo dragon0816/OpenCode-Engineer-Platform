@@ -58,6 +58,19 @@ test('matching setup exits before opening the archive unless repairing or recove
   } finally { fixture.cleanup(); }
 });
 
+test('interactive setup owns and foregrounds the taskbar-visible gateway choice', () => {
+  const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+  const script = readFileSync(setup, 'utf8');
+  assert.match(nsis, /-SetupWindow \$HWNDPARENT/);
+  assert.match(script, /IsWindow\(\[IntPtr\]\$SetupWindow\).*SetupOwner\]::new\(\[IntPtr\]\$SetupWindow\)/);
+  assert.match(script, /StartPosition = .*'CenterParent'/);
+  assert.match(script, /TopMost = \$true; ShowInTaskbar = \$true/);
+  assert.match(script, /Add_Shown.*\.Activate\(\).*SetForegroundWindow\(\$this\.Handle\)/);
+  assert.match(script, /\$form\.ShowDialog\(\$owner\)/);
+  assert.match(script, /if \(\$choice -and !\$Silent\)[\s\S]+Show-GatewayChoice \$choice/);
+  assert.match(nsis, /\$\(FirewallRemovalText\)/);
+});
+
 test('setup checks the ZIP SHA-256 before extraction and the extractor rejects a bad CRC', { skip: !windows }, () => {
   const fixture = setupFixture();
   try {

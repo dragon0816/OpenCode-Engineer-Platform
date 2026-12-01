@@ -13,7 +13,9 @@ param(
     [switch]$Silent,
     [switch]$Repair,
     [string]$GatewayPortFile,
+    [string]$GatewayFirewallPendingFile,
     [int]$InstallerLanguage,
+    [long]$SetupWindow,
     [long]$ProgressWindow,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
     [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" })
@@ -146,6 +148,7 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         'installer-other', 'installer-timeout', 'handoff-missing', 'handoff-invalid', 'key-unavailable',
         'settings-failed', 'configured', 'select-model', 'models-failed', 'local-gateway-restarting', 'not-running', 'existing-kept',
         'builtin-installed', 'builtin-needs-upstream', 'builtin-sign-in-pending', 'builtin-lan-declined', 'builtin-lan-failed',
+        'builtin-firewall-removal-pending',
         'builtin-config-invalid', 'builtin-unavailable', 'builtin-failed', 'builtin-port-busy',
         'builtin-current', 'builtin-refreshed', 'builtin-refresh-failed', 'builtin-not-ours')
     $result = $Fallback
@@ -187,12 +190,28 @@ function Read-BuiltinGatewayPort {
 
 function Show-GatewayChoice($Choice) {
     Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+namespace OEP {
+    public sealed class SetupOwner : IWin32Window {
+        public SetupOwner(IntPtr handle) { Handle = handle; }
+        public IntPtr Handle { get; private set; }
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    }
+}
+'@
+    $owner = if ([OEP.SetupOwner]::IsWindow([IntPtr]$SetupWindow)) { [OEP.SetupOwner]::new([IntPtr]$SetupWindow) }
     $form = [Windows.Forms.Form]@{
         Text = $(if ($zh) { '選擇 LLM Gateway' } else { 'Choose an LLM gateway' })
         AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; AutoScaleMode = 'Dpi'
         FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
-        StartPosition = 'CenterScreen'; TopMost = $true; ShowInTaskbar = $false
+        StartPosition = $(if ($owner) { 'CenterParent' } else { 'CenterScreen' })
+        TopMost = $true; ShowInTaskbar = $true
     }
+    $form.Add_Shown({ $this.Activate(); [void][OEP.SetupOwner]::SetForegroundWindow($this.Handle) })
     try {
         $layout = [Windows.Forms.FlowLayoutPanel]@{
             AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; FlowDirection = 'TopDown'
@@ -205,7 +224,10 @@ function Show-GatewayChoice($Choice) {
         $localDetail = [Windows.Forms.Label]@{
             AutoSize = $true; MaximumSize = [Drawing.Size]::new(490, 0)
             Margin = [Windows.Forms.Padding]::new(23, 0, 3, 12)
-            Text = $(if ($zh) { '無須系統管理員權限，也不會變更防火牆。' }
+            Text = $(if ($Choice.currentLan -or $Choice.firewallOpen) {
+                    if ($zh) { 'Gateway 會改為只在這台電腦上監聽。Windows 可能會要求系統管理員核准，以移除防火牆規則。' }
+                    else { 'The gateway will listen on this computer only. Windows may ask for administrator approval to remove the firewall rule.' }
+                } elseif ($zh) { '無須系統管理員權限，也不會變更防火牆。' }
                 else { 'No firewall changes or administrator approval needed.' })
         }
         $layout.Controls.Add($localDetail)
@@ -259,7 +281,8 @@ function Show-GatewayChoice($Choice) {
             'lan' { $lan.Checked = $true; $form.ActiveControl = $lan }
             default { $local.Checked = $true; $form.ActiveControl = $local }
         }
-        if ($form.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { return }
+        $result = if ($owner) { $form.ShowDialog($owner) } else { $form.ShowDialog() }
+        if ($result -ne [Windows.Forms.DialogResult]::OK) { return }
         if ($remote.Checked) { 'remote' } elseif ($lan.Checked) { 'lan' } else { 'local' }
     } finally { $form.Dispose() }
 }
@@ -386,7 +409,7 @@ try {
         Write-SetupProgress 'gateway'
         if ($choice.installed) {
             $start = if ($localSelected) { 'start' } else { 'keep' }
-            $builtin = Invoke-GatewaySetup $payload 'refresh-builtin' @($payload, $allowLan, $start, $interaction) 'builtin-refresh-failed'
+            $builtin = Invoke-GatewaySetup $payload 'refresh-builtin' @($payload, $allowLan, $start, $interaction, $SetupDirectory) 'builtin-refresh-failed'
         } else {
             $builtin = Invoke-GatewaySetup $payload 'install-builtin' @($payload, $SetupDirectory, $allowLan, [string]$manifest.version, $interaction) 'builtin-failed'
         }
@@ -460,6 +483,9 @@ try {
         if ($builtin -ceq 'builtin-lan-declined') {
             Write-SetupProgress 'lan-declined'
             if ($InstallerLanguage -and !$Silent) { $code = if ($code -eq 11) { 14 } else { 13 } }
+        }
+        if ($builtin -ceq 'builtin-firewall-removal-pending' -and $GatewayFirewallPendingFile) {
+            try { [IO.File]::WriteAllText($GatewayFirewallPendingFile, 'pending') } catch { }
         }
         Write-SetupProgress 'complete'
         Write-SetupLog 'exit 0'
