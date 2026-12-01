@@ -17,7 +17,7 @@ import { isLocalAbsoluteFolder, RepositoryFolder } from '../../../../packages/kn
 import { canonical, sha256, snapshotFormat, string } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { Snapshot } from '../../../../packages/knowledge/src/snapshot.ts';
 import { stageReviewProposal } from '../http/review.ts';
-import { projectOfficeText } from '../runs/attachments.ts';
+import { officeFileLimit, OfficeProjectionError, projectOfficeText, type OfficeFile, type OfficeFormat } from '../runs/attachments.ts';
 import { defaultOcr, documentFileLimit, documentOcr, ocrLocator } from './document-ocr.ts';
 import type { OcrOptions } from './document-ocr.ts';
 import { checkProposal, consolidate, modelCandidates, readingField, verifyCandidate } from './document-validation.ts';
@@ -42,9 +42,8 @@ import { editReviewCard, reviewCardDocument } from './review-card-markdown.ts';
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image';
 // Office Open XML files are projected to text on the host (workers/office/xlsx_to_text.py), then cited as text passages.
-type OfficeKind = 'docx' | 'pptx' | 'xlsx';
-const officeKinds: ReadonlySet<string> = new Set<OfficeKind>(['docx', 'pptx', 'xlsx']);
-export type DocumentInput = { ref: string; bytes: Buffer } | { url: string };
+export type LocalDocument = { ref: string; bytes: Buffer } | { ref: string; office: OfficeFile };
+export type DocumentInput = LocalDocument | { url: string };
 export type BiStep = 'receive' | 'read' | 'convert' | 'extract' | 'review';
 export type BiProgress = (step: BiStep) => void;
 export type InboxBuild = { ownerSelected?: boolean; untargeted?: boolean; progress?: BiProgress;
@@ -54,7 +53,7 @@ type Source = { ref: string; title?: string; url?: string; requestedUrl?: string
 type SchemaTarget = { vault: string; title: string; schema: Snapshot['schema']; install: boolean };
 type State = 'converting' | 'converted' | 'extracting' | 'validating' | 'ingested' | 'testing' | 'validated' |
   'awaiting-review' | 'needs-attention' | 'failed';
-type Cause = WorkerIssue | 'link' | 'model' | 'interrupted' | 'base-changed' | 'no-candidates' | 'isolation-unavailable';
+type Cause = WorkerIssue | OfficeProjectionError['issue'] | 'link' | 'model' | 'interrupted' | 'base-changed' | 'no-candidates' | 'isolation-unavailable';
 export type ExtractionStatus = { id: string; source: Source; schema: string; state: State; completedChunks: number;
   totalChunks: number; candidates: DocumentCandidate[]; pages?: PageStatus[]; issue?: Cause; reviewId?: string; reused?: boolean;
   baseRevision?: string | null; reviewState?: string; staleReviewId?: string; vault?: string; title?: string; publication?: string;
@@ -90,11 +89,14 @@ type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?
   scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; packDomain?: unknown; reconvert?: boolean; inbox?: InboxBuild };
 
 export { documentFileLimit };
-const typeForExtension = new Map<string, FileKind | OfficeKind>([
+const typeForExtension = new Map<string, FileKind | OfficeFormat>([
   ['.pdf', 'pdf'], ['.html', 'html'], ['.htm', 'html'], ['.txt', 'text'], ['.md', 'text'], ['.markdown', 'text'], ['.csv', 'text'],
   ['.png', 'image'], ['.jpeg', 'image'], ['.jpg', 'image'], ['.docx', 'docx'], ['.pptx', 'pptx'], ['.xlsx', 'xlsx'],
 ]);
 export const biDocumentFile = (name: string) => typeForExtension.get(extname(name).toLowerCase());
+export const biOfficeFormat = (kind: ReturnType<typeof biDocumentFile>): kind is OfficeFormat =>
+  kind === 'docx' || kind === 'pptx' || kind === 'xlsx';
+export const biDocumentLimit = (name: string) => biOfficeFormat(biDocumentFile(name)) ? officeFileLimit : documentFileLimit;
 const fallback = reviewSchema('document-note', '1', ['content']);
 const htmlExtractorVersion = 'v6';
 const htmlExtractor = 'html-' + htmlExtractorVersion;
@@ -115,6 +117,13 @@ function validImage(type: string, bytes: Buffer) {
   if (type === 'image/jpeg') return bytes.subarray(0, 3).toString('hex') === 'ffd8ff';
   if (type === 'image/gif') return /^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('ascii'));
   return type === 'image/webp' && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP';
+}
+
+function officeProjection(bytes: Buffer, sha256: string): Projection {
+  const text = bytes.toString('utf8').replace(/\r\n?/g, '\n').replace(/[^\S\n]+$/gm, '').trim();
+  const segments = text.split(/\n[ \t]*\n+/).flatMap((body, index) =>
+    body.trim() ? [{ locator: `paragraph:${index + 1}`, text: body }] : []);
+  return { title: '', sha256, segments, pages: [] };
 }
 const conversionPreview = (segments: Projection['segments']) => ({
   segments: segments.length, preview: segments.flatMap(({ locator, text, ocr, title }, index) => {
@@ -1365,8 +1374,12 @@ export class DocumentExtraction {
     }
     const ref = 'url' in input ? this.publicUrl(input.url) : input.ref;
     string(ref, 'source', 2048);
-    if ('bytes' in input && (!biDocumentFile(ref) || !input.bytes.length || input.bytes.length > documentFileLimit)) {
-      throw new Error('Unsupported input');
+    if ('ref' in input) {
+      const size = 'office' in input ? input.office.size : input.bytes.length;
+      const kind = biDocumentFile(ref);
+      if (!kind || ('office' in input && !biOfficeFormat(kind)) || size <= 0 || size > biDocumentLimit(ref)) {
+        throw new Error('Unsupported input');
+      }
     }
     const domains = options && this.domains(target.vault, target.schema);
     const hint = domains && options?.domain !== undefined ? domains.find(item => item.id === options.domain) : undefined;
@@ -1879,6 +1892,7 @@ export class DocumentExtraction {
     const { source } = status;
     let bytes: Buffer;
     let kind: FileKind;
+    let office = false;
     let charset = '';
     if ('url' in input) {
       progress?.('read');
@@ -1896,15 +1910,18 @@ export class DocumentExtraction {
       kind = fetched.type === 'text/html' || fetched.type === 'application/xhtml+xml' ? 'html' : 'text';
       if (kind === 'html' && fetched.charset.toLowerCase() !== 'utf-8') charset = fetched.charset.toLowerCase();
     } else {
-      bytes = input.bytes;
       const type = biDocumentFile(input.ref)!;
-      if (officeKinds.has(type)) {
-        bytes = await projectOfficeText(bytes, type as OfficeKind, 60_000, signal).catch(() => {
+      if (biOfficeFormat(type)) {
+        bytes = await projectOfficeText('office' in input ? input.office : input.bytes, type, 60_000, signal).catch(error => {
           signal.throwIfAborted();
-          throw new ExtractionError('invalid');
+          throw new ExtractionError(error instanceof OfficeProjectionError ? error.issue : 'office-invalid');
         });
         kind = 'text';
-      } else kind = type as FileKind;
+        office = true;
+      } else if ('bytes' in input) {
+        bytes = input.bytes;
+        kind = type;
+      } else throw new ExtractionError('invalid');
     }
     progress?.('convert');
     if (settings.reader !== 'auto' && settings.reader !== kind) throw new ExtractionError('invalid');
@@ -1922,7 +1939,8 @@ export class DocumentExtraction {
     const reuse = !reconvert && cached && (kind !== 'html' || cached.htmlVersion === htmlExtractorVersion) &&
       (!rasterCapable || (cached.pages?.length && cached.pages.every(({ status }) => status === 'text-layer')));
     const args = ['convert', kind, charset, ...(kind === 'html' && !removeClutter ? ['keep-clutter'] : [])];
-    const projection = reuse ? cached : await worker<Projection>(args, bytes, signal, recognize &&
+    // Office has already been projected to bounded UTF-8 on the host. Preserve its slide/paragraph blocks.
+    const projection = reuse ? cached : office ? officeProjection(bytes, source.sha256) : await worker<Projection>(args, bytes, signal, recognize &&
       (async (params, workerSignal) => {
         const { status: pageStatus, warning, ocr, ...result } = await recognize(params, workerSignal);
         const page = { locator: `page:${params.page}`, status: pageStatus, warning, ocr };

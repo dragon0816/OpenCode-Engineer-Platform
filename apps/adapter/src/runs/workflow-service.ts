@@ -430,7 +430,7 @@ export class WorkflowService {
     if (!receipt) throw unavailable();
     try {
       const { data, identity } = openWorkspaceFile(scopedPath(this.root, id), name,
-        receipt.classification === 'confidential' ? officeFileLimit : workflowFileLimit, undefined, true);
+        receipt.classification === 'confidential' ? officeFileLimit : workflowFileLimit);
       if (identity.sha256 === receipt.sha256 && data.length === receipt.bytes) return data;
     } catch { /* Report a fixed error without the local path. */ }
     throw unavailable();
@@ -1023,12 +1023,15 @@ export class WorkflowService {
       const error = !(thrown instanceof HttpError) && stepError ? stepError : thrown;
       const sales = error instanceof HttpError && ['sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile',
         'workflow-web-blocked'].includes(error.detail.code) ? error.detail.params : undefined;
+      const setting = error instanceof HttpError && error.detail.code === 'company-workflow-setting' ? error.detail.params?.setting : undefined;
       if (running) this.store.append(id, { ...running, state: 'failed', ...(sales && {
-        reason: String(sales.reason), ...(typeof sales.action === 'number' && { action: sales.action }) }) });
+        reason: String(sales.reason), ...(typeof sales.action === 'number' && { action: sales.action }) }),
+        ...(typeof setting === 'string' && { reason: setting }) });
       if (error instanceof PluginError && error.code === 'isolation-unavailable') failure = 'workflow-isolation-unavailable';
       if (error instanceof HttpError && ['business-card-input', 'business-card-stale', 'workflow-upload-invalid', 'ncc-plan-input',
         'project-folder-invalid', 'project-folder-conflict', 'project-change-invalid', 'project-folder-git-required',
-        'project-change-busy', 'project-file-conflict', 'company-workflow-input', 'company-workflow-connector', 'company-workflow-stale', 'workflow-checkpoint-channel',
+        'project-change-busy', 'project-file-conflict', 'company-workflow-input', 'company-workflow-connector', 'company-workflow-setting',
+        'company-workflow-stale', 'workflow-checkpoint-channel',
         'sales-orders-browser', 'sales-orders-report', 'sales-orders-reconcile', 'ocr-input-invalid', 'ocr-no-text',
         'extract-fields-invalid', 'extract-fields-too-uncertain', 'extract-fields-review-required', 'workflow-web-unavailable',
         'workflow-web-blocked', 'workflow-web-handoff', 'host-grant-required', 'office-confirmation-required',

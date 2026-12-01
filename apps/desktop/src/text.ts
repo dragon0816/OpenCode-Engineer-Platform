@@ -1,4 +1,15 @@
 // User-facing text of the desktop shell. The web workbench keeps its own translations.
+import type { PickerPurpose } from '../../adapter/src/runs/reference-picker.ts';
+
+const folderTitles = {
+  en: { 'bi-export': 'Select a BI export folder', 'bi-schema': 'Select the BI export root or its schemas folder',
+    'bi-sources': 'Choose a folder to convert (subfolders included)', reference: 'Choose a folder' },
+  'zh-TW': { 'bi-export': '選擇 BI 匯出資料夾', 'bi-schema': '選擇 BI 匯出根目錄或 schemas 資料夾',
+    'bi-sources': '選擇要轉檔的資料夾（含子資料夾）', reference: '選擇資料夾' },
+};
+
+export const folderDialogTitle = (locale: 'en' | 'zh-TW', purpose?: PickerPurpose) =>
+  folderTitles[locale][purpose ?? 'reference'];
 
 const zh = {
   open: '開啟 OEP',

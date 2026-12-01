@@ -12,6 +12,7 @@ import { repo } from './paths.ts';
 import { startRuntime } from './runtime.ts';
 import { gatewayCredentialValues, gatewayCredentialEnvironment } from '../../adapter/src/opencode/gateway.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
+import { pickLocalReference, type ReferencePicker } from '../../adapter/src/runs/reference-picker.ts';
 import type { SecretStore } from '../../adapter/src/runs/secret-entry.ts';
 import type { StartupStage } from '../../../packages/contracts/src/startup.ts';
 import { StartupFailure, atStartupStage, logStartupFailure, writeStartupFailure } from './startup-failure.ts';
@@ -42,6 +43,8 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     process.env.PYTHONDONTWRITEBYTECODE = '1';
   }
   const credentials = test?.credentials ?? gatewayCredentialEnvironment;
+  const picker: ReferencePicker | undefined = desktop && ((kind, locale, signal, purpose) =>
+    kind === 'folder' ? desktop.pickFolder(locale, signal, purpose) : pickLocalReference(kind, locale, signal, purpose));
   // The packaged desktop gate starts the real service in a separate process. Keep its project secrets in memory.
   let projectSecretStore: SecretStore | undefined;
   if (desktop && process.env.NODE_TEST_CONTEXT && process.env.OEP_DESKTOP_E2E === '1') {
@@ -111,7 +114,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
           ...(!synthetic && !desktopTest && process.platform === 'win32' && { installHelper: externalHelperInstaller() }),
         };
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
-          undefined, external, undefined, undefined, { dataRoot: dirname(root), gatewayCredentials: credentials,
+          undefined, external, undefined, picker, { dataRoot: dirname(root), gatewayCredentials: credentials,
             gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore, listener });
         stage = 'other';
         requestedReopen(root, service.pairURL);

@@ -101,7 +101,7 @@ export class SalesOrdersService {
     let projection: string;
     try {
       const folder = canonicalWorkspaceDirectory(join(settings.mapping, '..'));
-      const { data } = openWorkspaceFile(folder, settings.mapping.slice(settings.mapping.search(/[^\\/]+$/)), mappingLimit, undefined, true);
+      const { data } = openWorkspaceFile(folder, settings.mapping.slice(settings.mapping.search(/[^\\/]+$/)), mappingLimit);
       projection = (await (this.options.convert ?? convertWorkbook)(data)).toString('utf8');
     } catch { throw reportFailure('sales-mapping-unavailable'); }
     signal.throwIfAborted();
@@ -129,7 +129,7 @@ export class SalesOrdersService {
       const output = canonicalWorkspaceDirectory(settings.output);
       // The writer never replaces an existing file, so every run creates a new workbook.
       identity = writeWorkspaceFile({ root: output, inode: String(checkDirectory(output).ino) }, name, bytes, reportLimit, 'external-copy');
-      const written = openWorkspaceFile(output, name, reportLimit, undefined, true);
+      const written = openWorkspaceFile(output, name, reportLimit);
       if (written.identity.sha256 !== createHash('sha256').update(bytes).digest('hex')) throw new Error('Report changed after writing');
     } catch { throw reportFailure('sales-output-unavailable'); }
     return { ...result, written: true, file: name, bytes: bytes.length, sha256: identity.sha256 };

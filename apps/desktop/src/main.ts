@@ -11,7 +11,7 @@ import { desktopOptions } from './options.ts';
 import { downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, sameOrigin } from './policy.ts';
 import { ServiceProcess } from './service.ts';
 import { DesktopShell } from './shell.ts';
-import { desktopText } from './text.ts';
+import { desktopText, folderDialogTitle } from './text.ts';
 
 const options = desktopOptions(process.argv, process.env, process.execPath);
 // The end-to-end test drives the packaged app over a loopback DevTools port and records
@@ -245,6 +245,11 @@ function start() {
     busy: () => desktop.onBusy(),
     failed: (message, startup) => desktop.onFailed(message, startup),
     attention: (update) => attention.update(update),
+    pickFolder: async (locale, purpose) => {
+      const picker: Parameters<typeof dialog.showOpenDialog>[1] = { title: folderDialogTitle(locale, purpose), properties: ['openDirectory'] };
+      const result = window && !window.isDestroyed() ? await dialog.showOpenDialog(window, picker) : await dialog.showOpenDialog(picker);
+      return result.canceled ? [] : result.filePaths;
+    },
     exit: (code, requested) => void desktop.onServiceExit(code, requested),
   });
 }

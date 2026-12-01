@@ -190,7 +190,7 @@ function readImage(root: string, name: string): Image | null {
       }
       throw error;
     }
-    return image(openWorkspaceFile(root, name, fileLimit, undefined, true).data);
+    return image(openWorkspaceFile(root, name, fileLimit).data);
   } catch { throw conflict(); }
 }
 
@@ -210,7 +210,7 @@ export function readProjectInputs(binding: Binding, dataRoot: string, grant: Gra
   return names.map(name => {
     check();
     projectPath(root, name);
-    return [name, openWorkspaceFile(root, name, fileLimit, undefined, true).data] as const;
+    return [name, openWorkspaceFile(root, name, fileLimit).data] as const;
   });
 }
 

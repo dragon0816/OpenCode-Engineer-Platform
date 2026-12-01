@@ -34,7 +34,7 @@ export function requestedReopen(data: string, pairURL: () => string) {
   let reopen = false;
   for (const request of requests) {
     try {
-      const { data: bytes, identity } = openWorkspaceFile(data, request.name, 4096, undefined, true);
+      const { data: bytes, identity } = openWorkspaceFile(data, request.name, 4096);
       if (!bytes.length) reopen = true;
       else if (Date.now() - Number(BigInt(identity.modified) / 1_000_000n) < pairLifetime) {
         const { pairUrlFile } = JSON.parse(bytes.toString('utf8'));

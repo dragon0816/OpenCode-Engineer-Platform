@@ -41,6 +41,7 @@ test('the sales orders report Workflow reads the synthetic CRM and writes the ei
     const mapping = join(company, 'owner-map.xlsx');
     writeFileSync(mapping, styledWorkbook([{ name: 'Owners', rows: [['Pers.No.', 'Employee', 'Sales Name / Owner', 'Sub-Dept.'],
       ['1', 'A', 'Avery Stone', 'North'], ['2', 'B', 'Blake Rivers', 'South'], ['3', 'C', 'casey  moreno', 'West'], ['4', 'D', 'Drew Lin', 'East']] }]));
+    if (process.platform === 'win32') writeFileSync(mapping + ':sec.endpointdlp', 'Synthetic tag');
     const site = await startFakeCrm(fakeOrders());
     const report = { dateFrom: '2026-07-01', dateTo: '2027-06-30', rates: { EUR: '1', USD: '0.92', TWD: '0.0285' }, mapping, output };
     const profile = (browser: object, settings: object = report) => writeFileSync(join(root, 'company-workflows.json'),

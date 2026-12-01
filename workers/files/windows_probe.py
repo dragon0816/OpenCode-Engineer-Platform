@@ -1,4 +1,4 @@
-"""Check Windows path components and optionally check for streams or expand DOS short names."""
+"""Check Windows path components or expand DOS short names."""
 
 import ctypes
 import json
@@ -11,7 +11,6 @@ PREFIX = SLASH * 2 + "?" + SLASH
 UNC_PREFIX = PREFIX + "UNC" + SLASH
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
-ERROR_HANDLE_EOF = 38
 BATCH_INPUT_LIMIT = 1024 * 1024
 
 
@@ -31,31 +30,6 @@ def check_ancestry(path):
         if result == INVALID_FILE_ATTRIBUTES or result & FILE_ATTRIBUTE_REPARSE_POINT:
             return False
     return True
-
-
-def check_streams(path):
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    first, next_stream, close = kernel.FindFirstStreamW, kernel.FindNextStreamW, kernel.FindClose
-    first.argtypes = [ctypes.c_wchar_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
-    first.restype = ctypes.c_void_p
-    next_stream.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    close.argtypes = [ctypes.c_void_p]
-
-    class Stream(ctypes.Structure):
-        _fields_ = [("size", ctypes.c_int64), ("name", ctypes.c_wchar * 296)]
-
-    stream = Stream()
-    handle = first(namespaced(path), 0, ctypes.byref(stream), 0)
-    if handle == ctypes.c_void_p(-1).value:
-        if ctypes.get_last_error() != ERROR_HANDLE_EOF:
-            sys.exit(1)
-        return
-    try:
-        if (stream.name != "::$DATA" or next_stream(handle, ctypes.byref(stream))
-                or ctypes.get_last_error() != ERROR_HANDLE_EOF):
-            sys.exit(1)
-    finally:
-        close(handle)
 
 
 def expand(path):
@@ -93,7 +67,5 @@ if __name__ == "__main__":
         drive_type.restype = ctypes.c_uint32
         if drive_type(os.path.splitdrive(path)[0] + SLASH) not in (2, 3, 5, 6):
             sys.exit(1)
-    if mode in ("plain", "local"):
-        check_streams(path)
     elif mode == "expand":
         sys.stdout.buffer.write(expand(path).encode("utf-8"))

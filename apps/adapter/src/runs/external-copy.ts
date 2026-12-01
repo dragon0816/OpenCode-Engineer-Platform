@@ -17,7 +17,7 @@ const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.cursor$|
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
 export function verifiedExternalChanges(directory: string, sha: string) {
-  const file = openWorkspaceFile(directory, 'changed-files.json', maxUpload, undefined, true);
+  const file = openWorkspaceFile(directory, 'changed-files.json', maxUpload);
   if (file.identity.sha256 !== sha) throw new DelegationError('external-changed');
   return JSON.parse(utf8.decode(file.data)) as Change[];
 }
@@ -31,7 +31,7 @@ function readChangedFile(directory: string, selection: Change) {
   if (!selection?.after) return;
   const work = scopedPath(directory, 'work');
   checkedPath(work, selection.path);
-  const file = openWorkspaceFile(work, selection.path, maxUpload, undefined, true);
+  const file = openWorkspaceFile(work, selection.path, maxUpload);
   if (file.identity.sha256 !== selection.after) throw new DelegationError('external-changed', selection.path);
   return { name: selection.path.split('/').at(-1)!, ...file, sha256: selection.after };
 }
@@ -61,7 +61,7 @@ function ensure(parent: string | OutputDirectory, name: string) {
 }
 
 function verifyDirectory({ root, inode }: OutputDirectory) {
-  if (String(checkDirectory(root, true).ino) !== inode) throw new DelegationError('external-copy-unsafe');
+  if (String(checkDirectory(root).ino) !== inode) throw new DelegationError('external-copy-unsafe');
 }
 
 export function createExternalCopy(root: string, runId: string, provider: Snapshot['provider'], dedicatedRoot = false) {
@@ -164,11 +164,11 @@ export class ExternalCopy {
     for (const [path, before] of copy.fixedInputs) {
       check();
       // The boundary may change Windows security metadata while mounting the read-only input tree.
-      const { identity } = openWorkspaceFile(copy.inputs.root, path, maxUpload, undefined, true);
+      const { identity } = openWorkspaceFile(copy.inputs.root, path, maxUpload);
       if (identity.device !== before.device || identity.inode !== before.inode || identity.created !== before.created ||
           identity.bytes !== before.bytes || identity.sha256 !== before.sha256) throw new DelegationError('external-copy-unsafe');
     }
-    const baseline = openWorkspaceFile(this.run.root, 'baseline.json', maxUpload, copy.baselineIdentity, true);
+    const baseline = openWorkspaceFile(this.run.root, 'baseline.json', maxUpload, copy.baselineIdentity);
     if (baseline.data.toString('utf8') !== JSON.stringify(copy.baseline)) throw new DelegationError('external-copy-unsafe');
     const before = new Map(copy.baseline.map(({ path, sha256: hash }) => [path, hash]));
     const changes: Change[] = [];
@@ -183,8 +183,8 @@ export class ExternalCopy {
         const key = relative.toLowerCase();
         if (seen.has(key) || seen.size >= maxFiles) throw new DelegationError('external-output-limit');
         seen.add(key);
-        if (lstatSync(full).isDirectory()) { checkDirectory(full, true); walk(relative); continue; }
-        const file = openWorkspaceFile(copy.work.root, relative, Math.min(maxUpload, maxTreeBytes - total), undefined, true);
+        if (lstatSync(full).isDirectory()) { checkDirectory(full); walk(relative); continue; }
+        const file = openWorkspaceFile(copy.work.root, relative, Math.min(maxUpload, maxTreeBytes - total));
         total += file.data.length;
         const prior = before.get(relative) ?? null;
         if (prior !== file.identity.sha256) {

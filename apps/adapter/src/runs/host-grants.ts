@@ -125,7 +125,7 @@ export class HostGrants {
       const { resource } = this.require(need);
       const file = scopedPath(resource, name, 'project-preview');
       this.assertUnprotected(file);
-      checkDirectory(dirname(file), true);
+      checkDirectory(dirname(file));
       return { resource, file };
     } catch { throw denied(); }
   }

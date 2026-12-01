@@ -332,7 +332,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     notify: (destination, receipt) => telegram.notifyIntake(destination, receipt),
   });
   const companyConnectors = pluginOptions?.companyConnectors ?? new CompanyReleaseFiles(pluginRoot,
-    new CompanyOffice(pluginRoot, new LiveCompanyConnectors(pluginRoot, (pluginOptions?.gatewayCredentials ?? mcpCredentials)?.readCredentials)));
+    new CompanyOffice(pluginRoot, new LiveCompanyConnectors(pluginRoot, mcpCredentials?.readCredentials)));
   const companyWorkflows = new CompanyWorkflowService(companyConnectors, profile => loadChipsetMap(pluginRoot, profile));
   const hostGrants = store.hostGrants([root, pluginRoot]);
   const office = new OfficeCapabilities(hostGrants, pluginRoot);

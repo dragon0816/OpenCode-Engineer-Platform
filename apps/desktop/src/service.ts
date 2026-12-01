@@ -1,6 +1,7 @@
 // Supervises the OEP Node service that the desktop shell starts on Electron's own Node.
 
 import { isStartupStage, type StartupStatus } from '../../../packages/contracts/src/startup.ts';
+import type { PickerPurpose } from '../../adapter/src/runs/reference-picker.ts';
 
 export type ChildLike = {
   readonly pid?: number;
@@ -19,6 +20,7 @@ export type ServiceEvents = {
   busy(): void;
   failed(message: string, startup?: StartupStatus): void;
   attention(update: unknown): void;
+  pickFolder?(locale: 'en' | 'zh-TW', purpose?: PickerPurpose): Promise<string[]>;
   exit(code: number | null, requested: boolean): void;
 };
 
@@ -70,7 +72,21 @@ export class ServiceProcess {
         break;
       }
       case 'attention': this.#events.attention(message.update); break;
+      case 'pick-folder': {
+        const { id, locale, purpose } = message;
+        if (typeof id !== 'number' || !Number.isSafeInteger(id) || (locale !== 'en' && locale !== 'zh-TW') ||
+            (purpose !== undefined && purpose !== 'bi-export' && purpose !== 'bi-schema' && purpose !== 'bi-sources')) break;
+        void this.#pickFolder(id, locale, purpose);
+        break;
+      }
     }
+  }
+
+  async #pickFolder(id: number, locale: 'en' | 'zh-TW', purpose?: PickerPurpose) {
+    let paths: string[] | null = null;
+    try { paths = await this.#events.pickFolder?.(locale, purpose) ?? null; }
+    catch { /* An unavailable chooser has the same response as a shell without a picker. */ }
+    this.#send({ type: 'picked-folder', id, paths });
   }
 
   #exit(code: number | null) {

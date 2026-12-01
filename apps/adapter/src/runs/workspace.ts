@@ -41,7 +41,7 @@ function windowsProbe(args: string[], timeout: number, input?: string) {
   });
 }
 
-function windowsAttributes(path: string, mode?: 'expand' | 'plain' | 'local') {
+function windowsAttributes(path: string, mode?: 'expand' | 'local') {
   if (process.platform !== 'win32') return path;
   // libuv recognises symlinks and junctions. Check the Windows attribute for other reparse tags too.
   const args = mode ? [path, mode] : [path];
@@ -67,9 +67,9 @@ function inspectPath(full: string, directory: boolean, expected = full) {
   return file;
 }
 
-export function checkDirectory(path: string, plain: boolean | 'local' = false) {
+export function checkDirectory(path: string, mode?: 'local') {
   const full = resolve(path);
-  windowsAttributes(full, plain === 'local' ? plain : plain ? 'plain' : undefined);
+  windowsAttributes(full, mode);
   return inspectPath(full, true);
 }
 
@@ -121,9 +121,9 @@ const same = (a: ReturnType<typeof metadata>, b: ReturnType<typeof metadata>) =>
 type ExpectedIdentity = Omit<FileIdentity, 'changed'> & { changed?: string };
 
 export function openWorkspaceFile(root: string, name: string, maximum: number, expected?: ExpectedIdentity,
-  plain: boolean | 'python-payload' | 'project-preview' = false): OpenFile {
-  const path = resolve(scopedPath(root, name, typeof plain === 'string' ? plain : undefined));
-  windowsAttributes(path, plain === true || plain === 'project-preview' ? 'plain' : undefined);
+  kind?: 'python-payload' | 'project-preview'): OpenFile {
+  const path = resolve(scopedPath(root, name, kind));
+  windowsAttributes(path);
   return readWorkspaceFile(path, maximum, expected);
 }
 

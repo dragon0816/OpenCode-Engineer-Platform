@@ -176,6 +176,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   };
   const pickFiles = button(message('biBuilder.pickFiles'), 'pick-files', () => pickSources('file'));
   const pickFolder = button(message('biBuilder.pickFolder'), 'pick-folder', () => pickSources('folder'));
+  const folderPath = element('input', undefined, 'folder-path');
+  folderPath.maxLength = 2048;
+  const useFolderPath = button(message('biBuilder.useFolderPath'), 'use-folder-path', () => pickSources('folder', folderPath.value));
+  folderPath.addEventListener('input', () => controls());
+  folderPath.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    if (!useFolderPath.disabled) void pickSources('folder', folderPath.value);
+  });
   url.addEventListener('input', () => { draft.url = url.value; });
   file.addEventListener('change', () => {
     if (!file.files.length) return;
@@ -387,8 +396,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   cancelBatch.hidden = true;
   const batchResults = element('ol', undefined, 'batch-results');
   batchResults.setAttribute('aria-label', resolveText(message('biBuilder.batchResults')));
-  const batchMore = element('p', undefined, 'batch-more');
-  batchSection.append(batchStatus, batchCurrent, batchProgress, cancelBatch, batchResults, batchMore);
+  batchResults.tabIndex = 0;
+  batchSection.append(batchStatus, batchCurrent, batchProgress, cancelBatch, batchResults);
   const candidateList = element('ul', undefined, 'candidate-list');
   candidateList.setAttribute('aria-label', resolveText(message('biBuilder.candidates')));
   const discardedGroup = element('details', undefined, 'discarded-candidates');
@@ -753,8 +762,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const pickActions = element('div', undefined, 'pick-actions');
   pickActions.className = 'bi-actions';
   pickActions.append(pickFiles, pickFolder);
+  const pathActions = element('div');
+  pathActions.className = 'bi-actions bi-folder-path';
+  pathActions.append(field(message('biBuilder.folderPath'), folderPath), useFolderPath);
   areas[0].append(element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file), pickActions, pickedStatus,
-    field(message('biDocument.url'), url), convertActions, batchSection, deleteSources, sourceSplit, moreSources);
+    pathActions, field(message('biDocument.url'), url), convertActions, batchSection, deleteSources, sourceSplit, moreSources);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
   const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [
@@ -1556,6 +1568,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const save of [saveConvert, saveIngest, saveTesting, saveDashboard, run, auto, pickFiles, pickFolder]) {
       save.disabled = busy || !schema.value || !settings;
     }
+    useFolderPath.disabled = pickFolder.disabled || !folderPath.value.trim();
     for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
     createWorkspace.disabled ||= !title.value.trim();
     saveDomain.disabled = busy || domainManager.hidden;
@@ -2338,9 +2351,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     } finally { clearInterval(progressTimer); }
   }
 
-  function pickSources(kind) {
+  function pickSources(kind, path) {
     return perform(async () => {
-      const result = await api.call('bi.picksources', { locale: getLocale(), kind });
+      const result = await api.call('bi.picksources', { locale: getLocale(), kind, ...(path !== undefined && { path }) });
       if (result.cancelled) {
         setText(feedback, kind === 'file' ? message('biBuilder.filePickerCancelled') : message('biBuilder.pickerCancelled'));
         return;
@@ -2350,6 +2363,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         file.dispatchEvent(new Event('change'));
       }
       url.value = draft.url = '';
+      folderPath.value = '';
       picked = result;
       const names = element('small');
       names.dataset.uiContent = '';
@@ -2358,21 +2372,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       pickedStatus.append(' ', names);
       pickedStatus.hidden = false;
       setText(feedback, '');
-    }, { pending: kind === 'file' ? message('biBuilder.openingFilePicker') : message('biBuilder.openingPicker') });
+    }, { pending: path !== undefined ? message('biBuilder.working') :
+      kind === 'file' ? message('biBuilder.openingFilePicker') : message('biBuilder.openingPicker') });
   }
 
   const skipReasons = {
     hidden: message('biBuilder.skip.hidden'), system: message('biBuilder.skip.system'), link: message('biBuilder.skip.link'),
     unreadable: message('biBuilder.skip.unreadable'), depth: message('biBuilder.skip.depth'),
     unsupported: message('biBuilder.skip.unsupported'), 'legacy-format': message('biBuilder.skip.legacy-format'),
-    empty: message('biBuilder.skip.empty'), 'too-large': message('biBuilder.skip.too-large'), limit: message('biBuilder.skip.limit'),
+    empty: message('biBuilder.skip.empty'), limit: message('biBuilder.skip.limit'),
   };
-  const batchListLimit = 200;
-
   function batchItemText(item) {
     if (item.state === 'converted') return message('biBuilder.batchConverted');
-    if (item.state === 'skipped') return message('biBuilder.batchSkipped', { reason: skipReasons[item.reason] ?? skipReasons.unsupported });
-    if (item.state === 'failed') return message('biBuilder.batchFailed', { reason: biDocumentIssues[item.reason] ?? biDocumentIssues.invalid });
+    if (item.state === 'skipped') return message('biBuilder.batchSkipped', { reason: item.reason === 'too-large' ?
+      message('biBuilder.skip.too-large', { size: item.limitMiB }) : skipReasons[item.reason] ?? skipReasons.unsupported });
+    if (item.state === 'failed') return message('biBuilder.batchFailed', { reason: biDocumentIssues[item.reason] ??
+      skipReasons[item.reason] ?? biDocumentIssues.invalid });
     return item.state === 'converting' ? message('biBuilder.batchConverting') : message('biBuilder.batchWaiting');
   }
 
@@ -2389,8 +2404,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (status.state === 'listing') batchProgress.removeAttribute('value');
     else batchProgress.value = status.done;
     cancelBatch.hidden = !running;
-    // Rows update in place; long folders list the first rows and a count of the rest.
-    const shown = status.items.slice(0, batchListLimit);
+    // Rows update in place, so every item's outcome stays available throughout the batch.
+    const shown = status.items;
     while (batchResults.childElementCount > shown.length) batchResults.lastElementChild.remove();
     shown.forEach((item, index) => {
       let row = batchResults.children[index];
@@ -2410,9 +2425,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       row.firstElementChild.textContent = item.name;
       setText(row.lastElementChild, batchItemText(item));
     });
-    const rest = status.items.length - shown.length;
-    batchMore.hidden = rest <= 0;
-    if (rest > 0) setText(batchMore, message('biBuilder.batchMore', { count: rest }));
   }
 
   async function startBatch() {

@@ -1,4 +1,4 @@
-import { badCompanyInput, companyConnectorError, companyEndpoint, readConnectorResponse, record, rows, string,
+import { badCompanyInput, companyConnectorError, companyEndpoint, readConnectorResponse, record, requireCompanySetting, rows, string,
   type RecordValue } from './company-connectors.ts';
 
 const repositoryPattern = /^[a-z\d][a-z\d-]{0,99}\/[a-z\d_][a-z\d_.-]{0,99}$/i;
@@ -11,16 +11,18 @@ export function githubSettings(value: unknown, board: boolean) {
   const graphql = companyEndpoint(settings.graphqlEndpoint ?? endpoint.replace(/\/api\/v3$/, '/api') + '/graphql');
   const offsetMinutes = settings.offsetMinutes ?? 0;
   if (typeof offsetMinutes !== 'number' || !Number.isInteger(offsetMinutes) || Math.abs(offsetMinutes) > 840) throw badCompanyInput();
-  const repositories = rows(settings.repositories ?? [], 100, value => {
+  const repositories = rows(board ? settings.repositories ?? [] :
+    requireCompanySetting(settings, 'repositories', 'weekly.github.repositories'), 100, value => {
     const repo = string(value, 201);
     if (!repositoryPattern.test(repo) || repo.endsWith('.')) throw badCompanyInput();
     return repo.toLowerCase();
   });
-  const projectId = board ? string(settings.projectId, 256) : '';
+  const projectId = board ? string(requireCompanySetting(settings, 'projectId', 'weekly.github.projectId'), 256) : '';
   if (board && !/^[\w+=/-]+$/.test(projectId)) throw badCompanyInput();
   const fieldMap = record(settings.fields ?? {});
   const fields = Object.fromEntries(mappedFields.map(key => [key, string(fieldMap[key] ?? key[0].toUpperCase() + key.slice(1), 120)])) as Record<Field, string>;
-  return { endpoint, graphql, offsetMinutes, repositories, projectId, fields, credential: string(settings.credential) };
+  return { endpoint, graphql, offsetMinutes, repositories, projectId, fields,
+    credential: string(requireCompanySetting(settings, 'credential', 'weekly.github.credential')) };
 }
 
 const projectQuery = 'query WeeklyProject($project: ID!, $cursor: String, $status: String!, $company: String!, $sales: String!, ' +

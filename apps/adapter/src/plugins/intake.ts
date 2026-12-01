@@ -8,7 +8,8 @@ import type { PluginRegistry } from './registry.ts';
 import { PluginError, requirePlugin } from './zip.ts';
 
 export type IntakeFile = { name: string; size?: number; mime?: string; read(limit: number, signal: AbortSignal): Promise<Uint8Array> };
-type Item = { text?: string; file?: IntakeFile; confidential?: boolean };
+type IntakeMatch = { text?: string; file?: Pick<IntakeFile, 'name' | 'size' | 'mime'> & Partial<Pick<IntakeFile, 'read'>>; confidential?: boolean };
+type Item = IntakeMatch & { file?: IntakeFile };
 type ProjectedRule = { plugin: string; rule: IntakeRule; enabled: boolean };
 type Progress = (percent: number) => void;
 type Execute = (plugin: string, rule: IntakeRule, input: IntakeInput, bytes: Buffer, settings: Record<string, string>,
@@ -26,7 +27,7 @@ const webLink = (text: string) => /^https?:\/\//i.test(text);
 const tokenPattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/;
 export const parseIntakeCallback = (value: string) => value.match(/^oepin:([a-f\d-]{36}):(\d{1,2})$/);
 
-function describeInput({ text = '', file, confidential = true }: Item): IntakeInput {
+function describeInput({ text = '', file, confidential = true }: IntakeMatch): IntakeInput {
   if (file) return { kind: 'file', name: file.name, mime: file.mime?.toLowerCase(), size: file.size, confidential };
   return { kind: webLink(text) ? 'url' : 'text', size: Buffer.byteLength(text), confidential };
 }
@@ -87,13 +88,13 @@ export class IntakeDispatcher {
       .filter(entry => matchesSource(entry, context));
   }
 
-  private matching(context: IntakeContext, item: Item, pipeline?: 'bi') {
+  private matching(context: IntakeContext, item: IntakeMatch, pipeline?: 'bi') {
     const input = describeInput(item);
     return this.rules(context, pipeline).filter(({ rule }) => matchesInput(rule, input, item.text ?? ''));
   }
 
   // Earlier BI versions and a missing BI installation use the same legacy inbox.
-  bi(context: IntakeContext, item: Item) {
+  bi(context: IntakeContext, item: IntakeMatch) {
     const declared = this.registry.list().find(({ id }) => id === reserved)?.intake;
     return !declared?.length || this.matching(context, item, 'bi').length > 0;
   }
