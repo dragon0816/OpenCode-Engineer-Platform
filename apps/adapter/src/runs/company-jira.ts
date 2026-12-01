@@ -1,5 +1,5 @@
 // Adapted from AEP integrations/jira.py and weekly_report/rules.py.
-import { companyConnectorError, companyEndpoint, record, rows, string, readConnectorResponse,
+import { companyConnectorError, companyEndpoint, record, requireCompanySetting, rows, string, readConnectorResponse,
   type RecordValue } from './company-connectors.ts';
 
 const optionalField = (value: unknown) => {
@@ -10,10 +10,10 @@ const optionalField = (value: unknown) => {
 
 export function jiraSettings(value: unknown) {
   const config = record(value);
-  const endpoint = companyEndpoint(config.endpoint).replace(/\/+$/, '');
-  const mode = config.mode;
+  const endpoint = companyEndpoint(requireCompanySetting(config, 'endpoint', 'weekly.jira.endpoint')).replace(/\/+$/, '');
+  const mode = requireCompanySetting(config, 'mode', 'weekly.jira.mode');
   const auth = config.auth ?? 'bearer';
-  const jql = string(config.jql, 3000).trim();
+  const jql = string(requireCompanySetting(config, 'jql', 'weekly.jira.jql'), 3000).trim();
   const offsetMinutes = config.offsetMinutes ?? 0;
   if (!jql || /\border\s+by\b/i.test(jql) || mode !== 'cloud' && mode !== 'data-center' ||
       auth !== 'bearer' && auth !== 'basic' || typeof offsetMinutes !== 'number' || !Number.isInteger(offsetMinutes) ||
@@ -21,7 +21,8 @@ export function jiraSettings(value: unknown) {
   const map = record(config.fields ?? {});
   const fields = Object.fromEntries(['company', 'sales', 'account', 'instruments'].flatMap(name =>
     Object.hasOwn(map, name) ? [[name, optionalField(map[name])]] : []));
-  return { endpoint, mode, auth, jql, offsetMinutes, fields, credential: string(config.credential, 64) };
+  return { endpoint, mode, auth, jql, offsetMinutes, fields,
+    credential: string(requireCompanySetting(config, 'credential', 'weekly.jira.credential')) };
 }
 
 function display(value: unknown): string {

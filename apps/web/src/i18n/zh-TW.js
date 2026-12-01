@@ -731,6 +731,7 @@ export default {
   'capabilities.workflow-import-aep-company': "匯入 AEP 公司工作流程",
   'server.company-workflow-input': "請確認公司工作流程的輸入、來源資料和規則。",
   'server.company-workflow-connector': "無法使用公司連接器或驗證其回覆。請檢查設定與連接器的執行紀錄。",
+  'server.company-workflow-setting': "缺少工作流程設定或其儲存的憑證：{setting}。",
   'server.company-workflow-stale': "連接設定或來源已變更。請開啟新執行並重新審核。",
   'server.sales-orders-browser': "OEP 無法在 Edge 中讀完銷售訂單。請依執行紀錄中的原因代碼檢查登入狀態與本機設定的網址和頁面選取器。",
   'server.sales-orders-report': "無法產生銷售訂單報表。請依執行紀錄中的原因代碼檢查本機設定、對照活頁簿或輸出資料夾。",

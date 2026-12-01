@@ -3,8 +3,9 @@
 import { execFile } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
+import { HttpError } from '../http/errors.ts';
 import { uuid } from './attachments.ts';
-import { companyConnectorError, companyStale, hash, readCompanyProfile, record, rows, string, type CompanyConnectors,
+import { companyConnectorError, companyStale, hash, readCompanyProfile, record, requireCompanySetting, rows, string, type CompanyConnectors,
   type CompanyOperation, type CompanyWrite, type RecordValue } from './company-connectors.ts';
 import { canonicalWorkspaceDirectory, openWorkspaceFile } from './workspace.ts';
 
@@ -52,7 +53,7 @@ export class CompanyOffice implements CompanyConnectors {
       if (outlook === undefined) return;
       const config = record(outlook);
       if (process.platform !== 'win32' || config.allowDraft !== true) throw companyConnectorError();
-      return { output: isolatedOfficeFolder(config.output) };
+      return { output: isolatedOfficeFolder(requireCompanySetting(config, 'output', 'weekly.outlook.output')) };
     }
     const kind = operation === 'weekly.workbook' || operation === 'weekly.apply' ? 'weekly' :
       operation === 'chipset.snapshot' || operation === 'chipset.apply' ? 'chipset' : undefined;
@@ -62,13 +63,13 @@ export class CompanyOffice implements CompanyConnectors {
     try {
       if (process.platform !== 'win32') throw companyConnectorError();
       const config = record(raw);
-      const file = workbook(config.workbook);
-      const scratch = sheet(config.sheet);
+      const file = workbook(requireCompanySetting(config, 'workbook', kind + '.office.workbook'));
+      const scratch = sheet(requireCompanySetting(config, 'sheet', kind + '.office.sheet'));
       const outputValue = string(config.output ?? '', 2048);
       let output: string | undefined;
       if (operation.endsWith('.apply')) {
         if (config.allowApply !== true) throw companyConnectorError();
-        output = isolatedOfficeFolder(outputValue);
+        output = isolatedOfficeFolder(kind === 'weekly' ? requireCompanySetting(config, 'output', 'weekly.office.output') : outputValue);
       }
       if (kind === 'weekly') {
         const seedSheet = config.seedSheet === undefined ? undefined : sheet(config.seedSheet);
@@ -91,7 +92,10 @@ export class CompanyOffice implements CompanyConnectors {
       const backup = output ? isolatedOfficeFolder(config.backup) : undefined;
       if (backup && backup.toLowerCase() === output!.toLowerCase()) throw companyConnectorError();
       return { workbook: file, sheet: scratch, targetSheet, baselineSheet, sources, columns: labels(config.columns), output, backup };
-    } catch { throw companyConnectorError(); }
+    } catch (error) {
+      if (error instanceof HttpError && error.detail.code === 'company-workflow-setting') throw error;
+      throw companyConnectorError();
+    }
   }
 
   identity(profile: string, operation: CompanyOperation) {

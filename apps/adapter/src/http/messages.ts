@@ -120,6 +120,7 @@ const messages = {
   'workflow-input-unavailable': "工作流程的步驟無法讀取或使用輸入。",
   'company-workflow-input': "請確認公司工作流程的輸入、來源資料和規則。",
   'company-workflow-connector': "無法使用公司連接器或驗證其回覆。請檢查設定與連接器的執行紀錄。",
+  'company-workflow-setting': '缺少工作流程設定或其儲存的憑證：{setting}。',
   'company-workflow-stale': "連接設定或來源已變更。請開啟新執行並重新審核。",
   'sales-orders-browser': "OEP 無法在 Edge 中讀完銷售訂單。請依執行紀錄中的原因代碼檢查登入狀態與本機設定的網址和頁面選取器。",
   'sales-orders-report': "無法產生銷售訂單報表。請依執行紀錄中的原因代碼檢查本機設定、對照活頁簿或輸出資料夾。",

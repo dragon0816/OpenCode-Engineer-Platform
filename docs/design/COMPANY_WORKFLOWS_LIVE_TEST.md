@@ -17,7 +17,7 @@ A synthetic profile for the repository Issues report has this structure.
 {
   "weekly-test": {
     "weekly.github": {
-      "credential": "OEP_COMPANY_WEEKLY_TEST",
+      "credential": "SAMPLE_WEEKLY_TOKEN",
       "repositories": ["example/synthetic-repository"]
     }
   }
@@ -28,7 +28,7 @@ A synthetic profile for the repository Issues report has this structure.
 
 | Setting | Enter on the company PC |
 | --- | --- |
-| `weekly.github.credential` | An `OEP_COMPANY_` credential name. Set a Windows User-scope environment variable with that name for OEP’s credential reader. Give it read access to the Project, linked repositories and comments, and the repository Issues used by v2. |
+| `weekly.github.credential` | The existing credential name in OEP’s Windows User-scope credential reader. Give it read access to the Project, linked repositories and comments, and the repository Issues used by v2. |
 | `weekly.github.projectId` | The GraphQL node ID of the Projects v2 board. Required for the original report. |
 | `weekly.github.repositories` | Allowlisted `owner/repository` identifiers. Required for v2. |
 | `weekly.github.endpoint`, `weekly.github.graphqlEndpoint` | Optional HTTPS REST and GraphQL roots for the approved instance. Omit for GitHub.com. Include the enterprise API prefix in the REST root when applicable. |

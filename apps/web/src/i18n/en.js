@@ -731,6 +731,7 @@ export default {
   'capabilities.workflow-import-aep-company': "Import AEP company Workflows",
   'server.company-workflow-input': "Check the company Workflow input, source data, and rules.",
   'server.company-workflow-connector': "The company connector failed or its response could not be verified. Check its configuration and run log.",
+  'server.company-workflow-setting': "Missing Workflow setting or stored credential: {setting}.",
   'server.company-workflow-stale': "The connector settings or source changed. Start a new run and review it again.",
   'server.sales-orders-browser': "OEP could not finish reading the sales orders in Edge. Use the reason code in the run log to check the sign-in and the local profile's addresses and page selectors.",
   'server.sales-orders-report': "The sales orders report could not be built. Use the reason code in the run log to check the local profile, the mapping workbook or the output folder.",

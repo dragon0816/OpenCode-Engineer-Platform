@@ -1,19 +1,27 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
+import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { LiveCompanyConnectors } from '../../apps/adapter/src/runs/company-connectors.ts';
+import { companyIds } from '../../apps/adapter/src/runs/company-workflows.ts';
+import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
+import { webAPI } from '../e2e/web-api.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
 test('company Jira reader pages and maps a synthetic issue and its comments', async () => {
   const root = mkdtempSync(join(requireTestDataDir(), 'co-jira-'));
   writeFileSync(join(root, 'company-workflows.json'), JSON.stringify({ synthetic: { 'weekly.jira': {
     endpoint: 'https://tracking.example.invalid', mode: 'cloud', jql: 'project = SYN',
-    credential: 'OEP_COMPANY_SYNTHETIC', offsetMinutes: 480, fields: { instruments: 'instrument_option' },
+    credential: 'sample.jira-token', offsetMinutes: 480, fields: { instruments: 'instrument_option' },
   } } }));
   const requests: string[] = [];
-  const adapter = new LiveCompanyConnectors(root, () => ({ OEP_COMPANY_SYNTHETIC: 'synthetic-value' }), async (resource, init) => {
+  const adapter = new LiveCompanyConnectors(root, names => {
+    assert.deepEqual(names, ['sample.jira-token']);
+    return { 'sample.jira-token': 'synthetic-value' };
+  }, async (resource, init) => {
     const { pathname, search } = new URL(String(resource));
     assert.equal(init?.redirect, 'error');
     assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer synthetic-value');
@@ -67,11 +75,14 @@ test('company GitHub Projects takes precedence over optional Jira and reads boar
   const root = mkdtempSync(join(requireTestDataDir(), 'co-project-'));
   writeFileSync(join(root, 'company-workflows.json'), JSON.stringify({ synthetic: {
     'weekly.github': { endpoint: 'https://api.example.invalid', graphqlEndpoint: 'https://api.example.invalid/graphql',
-      credential: 'OEP_COMPANY_SYNTHETIC', projectId: 'synthetic-project', offsetMinutes: 480, fields: { status: 'Lane' } },
+      credential: 'SAMPLE_GITHUB_TOKEN', projectId: 'synthetic-project', offsetMinutes: 480, fields: { status: 'Lane' } },
     'weekly.jira': { endpoint: 'https://tracking.example.invalid' },
   } }));
   const calls: string[] = [];
-  const adapter = new LiveCompanyConnectors(root, () => ({ OEP_COMPANY_SYNTHETIC: 'synthetic-value' }), async (url, init) => {
+  const adapter = new LiveCompanyConnectors(root, names => {
+    assert.deepEqual(names, ['SAMPLE_GITHUB_TOKEN']);
+    return { SAMPLE_GITHUB_TOKEN: 'synthetic-value' };
+  }, async (url, init) => {
     const endpoint = new URL(String(url));
     calls.push(endpoint.pathname);
     assert.equal(init?.redirect, 'error');
@@ -107,6 +118,72 @@ test('company GitHub Projects takes precedence over optional Jira and reads boar
     instruments: ['Synthetic rig', 'Synthetic probe'], comments: [{ created: '2026-01-04T16:30:00Z', body: 'Completed: sample item' }],
   }]);
   assert.deepEqual(calls, ['/graphql', '/graphql', '/repos/sample/board/issues/17/comments', '/repos/sample/board/issues/17/comments']);
+});
+
+test('company HTTPS connectors use the stored credential by name and redact it from replies', async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'co-auth-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const credential = 'Existing/Synthetic connector';
+  const token = 'synthetic-connector-value';
+  writeFileSync(join(root, 'company-workflows.json'), JSON.stringify({ synthetic: { 'weekly.issues': {
+    endpoint: 'https://connector.example.invalid/issues', credential,
+  } } }));
+  const adapter = new LiveCompanyConnectors(root, names => {
+    assert.deepEqual(names, [credential]);
+    return { [credential]: token };
+  }, async (_resource, init) => {
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer ' + token);
+    assert.equal(JSON.parse(String(init?.body)).operation, 'weekly.issues');
+    assert.ok(!String(init?.body).includes(token));
+    return Response.json({ summary: 'Received Bearer ' + token, items: [] });
+  });
+  assert.deepEqual(await adapter.read('weekly.issues', 'synthetic', {}, AbortSignal.timeout(5000)), { summary: '[redacted]', items: [] });
+});
+
+test('weekly Workflow failure names the missing setting in its step log', async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'co-setting-'));
+  const profileFile = join(root, 'company-workflows.json');
+  const runtime = { root, version: '2.3.2', alias: 'synthetic', aliases: ['synthetic'], builtInAliases: ['synthetic'],
+    credentialsConfigured: true, redact: (value: string) => value,
+    endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
+  const wanted: string[][] = [];
+  const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, {
+    readCredentials(names) { wanted.push(names); return {}; },
+    writeCredential() { assert.fail('The workflow should only read its referenced credential'); },
+  }, undefined, { gatewayCredentials: {
+    readCredentials() { assert.fail('The workflow should not use the Gateway credential reader'); },
+    writeCredential() { assert.fail('The workflow should not use the Gateway credential reader'); },
+  } });
+  t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  const api = await webAPI(app.pairURL());
+  const id = companyIds.weeklyV2;
+  const post = async (action: string, data: Record<string, unknown> = {}) => {
+    const response = await api.post('/api/capabilities/workflows/' + action, data);
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    return result;
+  };
+  await post('import-aep-company');
+  await post('settings', { id, values: { profile: 'synthetic' } });
+  const parameters = { github_repo: 'sample/repository', week: '2026_02' };
+  for (const [config, missing] of [
+    [{}, 'weekly.github'],
+    [{ 'weekly.github': {} }, 'weekly.github.repositories'],
+    [{ 'weekly.github': { repositories: ['sample/repository'] } }, 'weekly.github.credential'],
+    [{ 'weekly.github': { repositories: ['sample/repository'], credential: 'Sample_Remote_Token' } }, 'weekly.github.credential'],
+  ] as const) {
+    writeFileSync(profileFile, JSON.stringify({ synthetic: config }));
+    const { id: run } = await post('preview', { id, parameters });
+    const result = await until(async () => {
+      const state = await post('status', { run });
+      return state.status === 'running' ? undefined : state;
+    }, 20_000);
+    assert.equal(result.status, 'failed', JSON.stringify(result));
+    assert.equal(result.error, 'company-workflow-setting');
+    assert.equal(result.log.at(-1)?.reason, missing);
+    assert.doesNotMatch(JSON.stringify(result), /Sample_Remote_Token/);
+  }
+  assert.deepEqual(wanted, [['Sample_Remote_Token']]);
 });
 
 test('company GitHub repository Issues enforce the allowlist and exclude pull requests', async () => {

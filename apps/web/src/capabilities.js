@@ -588,7 +588,10 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
           }
           result.dataset.workflowResult = job.status;
           setText(result, stateLabels[job.status]);
-          if (job.error) result.append(document.createTextNode(' · '), element('span', message('server.' + job.error)));
+          if (job.error) {
+            const params = job.error === 'company-workflow-setting' ? { setting: job.log.findLast(item => item.reason)?.reason ?? '' } : undefined;
+            result.append(document.createTextNode(' · '), element('span', message('server.' + job.error, params)));
+          }
           log.replaceChildren(...job.log.map(item => {
             const line = element('li');
             const target = element('code', item.target);
