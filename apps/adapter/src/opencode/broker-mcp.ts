@@ -1,7 +1,7 @@
 import { startLoopbackMcp } from './loopback-mcp.ts';
 import { biQueryTool, brokerMcpName, knowledgeTool, readFileTool, statusTool, workflowTool, writeFileTool, writeWorkbookTool } from './permissions.ts';
 import { stripTransport, transportField } from './tool-transport.ts';
-import type { ToolTickets } from './tool-tickets.ts';
+import type { RejectedCall, ToolTickets } from './tool-tickets.ts';
 import { fileReadArgs, fileWriteArgs, fileWriteLimit, workbookInput } from '../runs/controlled-files.ts';
 import { referenceReadSchema } from '../runs/local-references.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
@@ -26,6 +26,21 @@ const schema = (properties: Record<string, unknown>, required: string[] = []) =>
 });
 const readOnly = { readOnlyHint: true, destructiveHint: false };
 
+/** The tool result for a call OEP did not run because its arguments could not be used. It tells the model how to fix it. */
+export function rejectedToolResult(tool: string, rejected: RejectedCall, inputSchema?: unknown) {
+  const schema = objectRecord(inputSchema);
+  const fields = Object.keys(objectRecord(schema?.properties) ?? {}).filter(name => name !== transportField);
+  const required = (Array.isArray(schema?.required) ? schema.required : []).filter(name => name !== transportField);
+  const reason = rejected.issue === 'arguments-truncated'
+    ? 'The arguments were cut off at the model output limit, so they are not complete JSON. Send a smaller call; ' +
+      'for a large build file, write it in parts (oep_build_write with append: true for each further part).'
+    : rejected.issue === 'arguments-unreadable' ? 'The arguments are not valid JSON. Send one JSON object with the fields below.'
+    : 'The arguments do not fit this tool.' + (rejected.detail ? ' ' + rejected.detail : '');
+  const shape = fields.length ? ` Fields: ${fields.join(', ')}.` + (required.length ? ` Required: ${required.join(', ')}.` : '') : '';
+  return { isError: true, error: 'tool-arguments-invalid', tool,
+    message: `OEP did not run ${tool}. ${reason}${shape} Correct the call and try again.` };
+}
+
 export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBroker) {
   // Custom MCP tools can change while OEP runs (the owner adds or edits a server); OEP's own tools stay fixed.
   let remote = initial;
@@ -41,7 +56,7 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
   for (const { name, validate } of [...webTools, searxngToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of browserTools) tickets.register(name, validate);
   for (const { name, validate } of [...productTools, secretToolDefinition]) tickets.register(name, validate);
-  for (const { name, validate } of capabilityTools) tickets.register(name, validate);
+  for (const tool of capabilityTools) tickets.register(tool.name, tool.validate, 'explain' in tool ? tool.explain : undefined);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
   // Keep the broker's tool timeout unchanged: raising it to 620 s broke external-helper delegation turns
   // (web-browser e2e). In-chat sandbox calls are capped below it instead (sandboxChatSeconds).
@@ -106,6 +121,11 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
       const grant = tickets.consume(tool, args);
       const active = AbortSignal.any([signal, grant.signal]);
       active.throwIfAborted();
+      if (grant.rejected) {
+        const definition = [...ownTools, ...customTools()].find(item => item.name === name);
+        return { content: [{ type: 'text', text: JSON.stringify(rejectedToolResult(tool, grant.rejected, definition?.inputSchema)) }],
+          isError: true };
+      }
       const result = tool === statusTool ? { agent: grant.scope.name || 'OEP', workspace: grant.scope.workspaceName }
         : await grant.invoke?.(tool, grant.args, active) ?? await remote.invoke(tool, grant.args, active);
       active.throwIfAborted();

@@ -1,11 +1,13 @@
 import { allowedModelTool, delegateTool } from './permissions.ts';
 import type { Permission } from './permissions.ts';
+import type { RejectedCall } from './tool-tickets.ts';
 import { containsTransport, nonceMarker, objectRecord, transportField } from './tool-transport.ts';
 
 export type RelayScope = { nonce: string; model: string; permissions: readonly Permission[]; live: () => boolean;
   rejectedSkills?: ReadonlySet<string>;
   brokered?: (name: string) => boolean;
-  issue?: (tool: string, callID: string, args: unknown) => string };
+  issue?: (tool: string, callID: string, args: unknown) => string;
+  reject?: (tool: string, callID: string, issue: RejectedCall['issue'], args: unknown, sent: Record<string, unknown>) => string };
 
 export function matchesNonce(content: unknown, nonce: string): boolean {
   if (typeof content === 'string') return content.endsWith(nonceMarker(nonce));
@@ -21,7 +23,8 @@ export function hideRejectedSkills(text: string, rejected: ReadonlySet<string>) 
 
 export function allowedToolDefinitions(input: unknown, scope: RelayScope) {
   const names = new Set<string>();
-  if (input === undefined) return { tools: undefined, names };
+  const schemas = new Map<string, Record<string, unknown>>();
+  if (input === undefined) return { tools: undefined, names, schemas };
   if (!Array.isArray(input)) throw new Error('Invalid tool definitions');
   const tools = input.flatMap((item) => {
     const tool = objectRecord(item);
@@ -34,6 +37,7 @@ export function allowedToolDefinitions(input: unknown, scope: RelayScope) {
           !Array.isArray(schema.required) || !schema.required.includes(transportField)) throw new Error('Invalid broker tool schema');
     }
     names.add(name);
+    if (schema) schemas.set(name, schema);
     if (name === delegateTool && schema && Object.hasOwn(schema, 'oneOf')) {
       // The Gateway rejects top-level composition. The broker still enforces both input modes.
       const { oneOf: _oneOf, ...parameters } = schema;
@@ -44,7 +48,23 @@ export function allowedToolDefinitions(input: unknown, scope: RelayScope) {
     }
     return [item];
   });
-  return { tools, names };
+  return { tools, names, schemas };
+}
+
+/**
+ * Arguments that pass OpenCode's schema check for a call whose own arguments could not be read: the required fields with
+ * empty values of their type. The call then reaches the broker, which answers with the reason and runs nothing.
+ */
+export function standInArguments(schema: Record<string, unknown> | undefined) {
+  const properties = objectRecord(schema?.properties) ?? {};
+  const required = Array.isArray(schema?.required) ? schema.required.filter(name => typeof name === 'string' && name !== transportField) : [];
+  return Object.fromEntries(required.map(name => {
+    const property = objectRecord(properties[name]) ?? {};
+    const value = Array.isArray(property.enum) && property.enum.length ? property.enum[0]
+      : property.type === 'boolean' ? false : property.type === 'integer' || property.type === 'number' ? Math.max(0, Number(property.minimum ?? 0))
+      : property.type === 'object' ? {} : property.type === 'array' ? [] : 'x'.repeat(Math.max(0, Number(property.minLength ?? 0)));
+    return [name, value];
+  }));
 }
 
 type Call = { name?: string; id?: string; pieces: Record<string, unknown>[] };
@@ -72,13 +92,23 @@ export function withoutToolCalls(frames: Record<string, unknown>[], note = refus
     { ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }];
 }
 
-export function authorizeToolCalls(frames: Record<string, unknown>[], allowed: Set<string>, scope: RelayScope) {
+/**
+ * Checks the tool calls of a buffered completion before OpenCode sees them, and binds each OEP tool call to a ticket.
+ * A call of an offered OEP tool whose arguments cannot be used (not JSON, cut off at the output limit, or not fitting the
+ * tool) is kept with a rejection ticket: the broker answers it with the reason and runs nothing, so the model can correct
+ * the call in the same turn. Anything else that is not allowed throws, and the relay drops the calls (withoutToolCalls).
+ * Returns the number of rejected calls.
+ */
+export function authorizeToolCalls(frames: Record<string, unknown>[], allowed: Set<string>, scope: RelayScope,
+  schemas: ReadonlyMap<string, Record<string, unknown>> = new Map()) {
   const calls = new Map<string, Call>();
+  let truncated = false;
   for (const frame of frames) {
     if (!Array.isArray(frame.choices)) throw new Error('Invalid tool completion');
     for (const choice of frame.choices) {
       const delta = objectRecord(choice.delta);
       if (choice.message !== undefined || delta?.function_call !== undefined) throw new Error('Invalid tool completion');
+      if (choice.finish_reason === 'length') truncated = true;
       const chunks = delta?.tool_calls;
       if (chunks === undefined) continue;
       if (!Array.isArray(chunks)) throw new Error('Invalid tool completion');
@@ -104,22 +134,57 @@ export function authorizeToolCalls(frames: Record<string, unknown>[], allowed: S
   }
   const ids = new Set<string>();
   const brokerCalls: { call: Call; args: Record<string, unknown>; id: string }[] = [];
+  const rejected: { call: Call; id: string; issue: RejectedCall['issue']; args?: unknown }[] = [];
   for (const call of calls.values()) {
     if (!call.id || !call.name || ids.has(call.id) || !allowed.has(call.name)) throw new Error('Tool not authorized');
     ids.add(call.id);
-    const args = objectRecord(JSON.parse(call.pieces.map((part) => part.arguments ?? '').join('')));
-    if (!args || containsTransport(args)) throw new Error('Invalid tool arguments');
+    const brokered = scope.brokered?.(call.name) === true;
+    const text = call.pieces.map((part) => part.arguments ?? '').join('');
+    let parsed: unknown;
+    let readable = true;
+    // A tool without inputs may stream no argument text at all.
+    try { parsed = text.trim() ? JSON.parse(text) : {}; }
+    catch { readable = false; }
+    const args = readable ? objectRecord(parsed) : undefined;
+    if (args && containsTransport(args)) throw new Error('Invalid tool arguments');
+    if (!args) {
+      if (!brokered || !scope.reject) throw new Error('Invalid tool arguments');
+      rejected.push({ call, id: call.id, issue: readable ? 'arguments-invalid' : truncated ? 'arguments-truncated' : 'arguments-unreadable' });
+      continue;
+    }
     if (call.name === 'skill' && (typeof args.id !== 'string' || Object.keys(args).length !== 1 ||
       !scope.permissions.some(({ action, resource, effect }) => action === 'skill' && resource === args.id && effect === 'allow'))) {
       throw new Error('Skill not authorized');
     }
-    if (scope.brokered?.(call.name)) {
+    if (brokered) {
       if (!scope.issue) throw new Error('Invalid broker tool arguments');
       brokerCalls.push({ call, args, id: call.id });
-    }
+    } else if (!text.trim()) call.pieces[0].arguments = '{}';
   }
   for (const { call, args, id } of brokerCalls) {
-    call.pieces[0].arguments = JSON.stringify({ ...args, [transportField]: scope.issue!(call.name!, id, args) });
+    let token: string;
+    try { token = scope.issue!(call.name!, id, args); }
+    catch (error) {
+      // The arguments do not fit the tool (its own validation). Answer with the reason instead of dropping the turn.
+      if (!scope.reject) throw error;
+      rejected.push({ call, id, issue: 'arguments-invalid', args });
+      continue;
+    }
+    call.pieces[0].arguments = JSON.stringify({ ...args, [transportField]: token });
     for (const piece of call.pieces.slice(1)) piece.arguments = '';
   }
+  for (const { call, id, issue, args } of rejected) {
+    // The model's own arguments when they are an object (OpenCode's schema check may answer first, which is also a
+    // readable error), otherwise stand-in values so the call reaches the broker and its reason.
+    const sent = objectRecord(args) ?? standInArguments(schemas.get(call.name!));
+    call.pieces[0].arguments = JSON.stringify({ ...sent, [transportField]: scope.reject!(call.name!, id, issue, args, sent) });
+    for (const piece of call.pieces.slice(1)) piece.arguments = '';
+  }
+  // A call cut off at the output limit is answered like any other call, so the turn goes on to the next model request.
+  if (rejected.length && truncated) {
+    for (const frame of frames) for (const choice of frame.choices as Record<string, unknown>[]) {
+      if (choice.finish_reason === 'length') choice.finish_reason = 'tool_calls';
+    }
+  }
+  return rejected.length;
 }

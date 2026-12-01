@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { delegationTools } from '../../apps/adapter/src/opencode/delegation-tools.ts';
 import { delegateTool, sessionPermissions, statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
-import { allowedToolDefinitions, refusedToolNote, withoutToolCalls } from '../../apps/adapter/src/opencode/scoped-completion.ts';
+import { rejectedToolResult } from '../../apps/adapter/src/opencode/broker-mcp.ts';
+import { allowedToolDefinitions, authorizeToolCalls, refusedToolNote, withoutToolCalls } from '../../apps/adapter/src/opencode/scoped-completion.ts';
+import { builderTools } from '../../apps/adapter/src/runs/builder/build-tools.ts';
 import { ToolTickets } from '../../apps/adapter/src/opencode/tool-tickets.ts';
 import { nonceMarker, stripTransport, transportField } from '../../apps/adapter/src/opencode/tool-transport.ts';
 
@@ -117,4 +119,81 @@ test('a tool call the turn cannot run is dropped and the turn ends with a note i
     .join(''), 'Working on it.' + refusedToolNote);
   assert.deepEqual(rewritten.at(-1)?.choices, [{ index: 0, delta: {}, finish_reason: 'stop' }]);
   assert.equal(rewritten.filter(frame => (frame.choices as { finish_reason?: string }[]).some(choice => choice.finish_reason)).length, 1);
+});
+
+// Live acceptance A4 (1.0.32): a builder call whose arguments failed the tool's own validation was dropped and the turn ended
+// with "OEP did not run the requested tool ... its arguments could not be read". Such a call now reaches the broker with a
+// rejection ticket, the broker answers with the reason, and the model corrects the call in the same turn.
+test('a call of an offered OEP tool with unusable arguments is answered with the reason instead of ending the turn', () => {
+  const writeTool = builderTools.find(tool => tool.name === 'oep_build_write')!;
+  const permissions = sessionPermissions({ agentID: 'main', origin: 'web', builder: true, status: true });
+  const scope = { ...initial, agentID: 'main', permissions };
+  const tickets = new ToolTickets();
+  tickets.register(writeTool.name, writeTool.validate, writeTool.explain);
+  const attempt = tickets.begin({ ...identity, scope }, new AbortController().signal, () => scope);
+  const relay = { nonce: attempt.nonce, model: scope.model, permissions, live: () => true,
+    brokered: (name: string) => tickets.brokered(name), issue: attempt.issue, reject: attempt.reject };
+  const allowed = new Set([writeTool.name, statusTool, 'skill']);
+  const schemas = new Map([[writeTool.name, { type: 'object', properties: { path: { type: 'string' }, append: { type: 'boolean' },
+    [transportField]: { type: 'string' } }, required: ['path', transportField] }]]);
+  const frames = (calls: { id: string; name: string; args: string }[], finish = 'tool_calls') => [
+    { id: 'chunk', choices: [{ index: 0, delta: { role: 'assistant', content: '', tool_calls: calls.map((call, index) =>
+      ({ index, id: call.id, type: 'function', function: { name: call.name, arguments: call.args.slice(0, 7) } })) }, finish_reason: null }] },
+    ...calls.map((call, index) => ({ id: 'chunk', choices: [{ index: 0, delta: { tool_calls: [{ index, function: { arguments: call.args.slice(7) } }] },
+      finish_reason: null }] })),
+    { id: 'chunk', choices: [{ index: 0, delta: {}, finish_reason: finish }] },
+  ] as Record<string, unknown>[];
+  const sent = (rewritten: Record<string, unknown>[]) => {
+    const calls = new Map<number, string>();
+    for (const frame of rewritten) for (const choice of frame.choices as { delta?: { tool_calls?: { index: number; function: { arguments?: string } }[] } }[]) {
+      for (const chunk of choice.delta?.tool_calls ?? []) calls.set(chunk.index, (calls.get(chunk.index) ?? '') + (chunk.function.arguments ?? ''));
+    }
+    return [...calls.values()].map(text => JSON.parse(text) as Record<string, unknown>);
+  };
+  try {
+    // A builder write that passes kind together with build (the tool's own validation refuses it), next to a valid status call.
+    const original = { build: '0d6c1c8e-6a52-4d6e-9f39-9a1b6e1d2c3f', kind: 'workflow', path: 'workflow.json', content: 'x' };
+    const invalid = frames([{ id: 'call-write', name: writeTool.name, args: JSON.stringify(original) },
+      { id: 'call-status', name: statusTool, args: '' }]);
+    assert.equal(authorizeToolCalls(invalid, allowed, relay, schemas), 1);
+    const [rejected, status] = sent(invalid);
+    // The model's own arguments travel on, so OpenCode's schema check passes and the broker gives the reason.
+    assert.deepEqual(Object.keys(rejected), [...Object.keys(original), transportField]);
+    assert.deepEqual(Object.keys(status), [transportField]);
+    assert.throws(() => tickets.consume(writeTool.name, { ...rejected, path: 'other.json' }), 'The ticket binds the arguments sent');
+    const answer = tickets.consume(writeTool.name, rejected);
+    assert.equal(answer.rejected?.issue, 'arguments-invalid');
+    assert.match(answer.rejected?.detail ?? '', /leave out kind, name and revise/);
+    assert.deepEqual(tickets.consume(statusTool, status).rejected, undefined);
+    const result = rejectedToolResult(writeTool.name, answer.rejected!, { properties: { build: {}, path: {}, [transportField]: {} },
+      required: ['path', transportField] });
+    assert.equal(result.isError, true);
+    assert.match(result.message, /^OEP did not run oep_build_write\. The arguments do not fit this tool\. To change an existing draft/);
+    assert.match(result.message, /Fields: build, path\. Required: path\./);
+    assert.doesNotMatch(result.message, new RegExp(transportField));
+
+    // Arguments cut off at the output limit: answered as truncated, and the turn goes on to the next request.
+    const cut = frames([{ id: 'call-cut', name: writeTool.name, args: '{"build":"0d6c1c8e-6a52-4d6e-9f39-9a1b6e1d2c3f","path":"workflow.json","content":"{\\"kind' }],
+      'length');
+    assert.equal(authorizeToolCalls(cut, allowed, relay, schemas), 1);
+    // Unreadable arguments are replaced by stand-in values of the required fields, so OpenCode's schema check passes.
+    assert.deepEqual(Object.keys(sent(cut)[0]), ['path', transportField]);
+    assert.equal(sent(cut)[0].path, '');
+    assert.equal(tickets.consume(writeTool.name, sent(cut)[0]).rejected?.issue, 'arguments-truncated');
+    assert.equal((cut.at(-1)!.choices as { finish_reason: string }[])[0].finish_reason, 'tool_calls');
+    assert.match(rejectedToolResult(writeTool.name, { issue: 'arguments-truncated' }).message, /append: true/);
+
+    const unreadable = frames([{ id: 'call-garbled', name: writeTool.name, args: '{"path": workflow.json}' }]);
+    assert.equal(authorizeToolCalls(unreadable, allowed, relay, schemas), 1);
+    assert.equal(tickets.consume(writeTool.name, sent(unreadable)[0]).rejected?.issue, 'arguments-unreadable');
+
+    // A tool the turn does not offer, a disallowed Skill and smuggled transport fields are still dropped.
+    assert.throws(() => authorizeToolCalls(frames([{ id: 'call-bash', name: 'bash', args: '{"command":"whoami"}' }]), allowed, relay));
+    assert.throws(() => authorizeToolCalls(frames([{ id: 'call-skill', name: 'skill', args: '{"id":"not-enabled"}' }]), allowed, relay));
+    assert.throws(() => authorizeToolCalls(frames([{ id: 'call-smuggle', name: writeTool.name,
+      args: JSON.stringify({ path: 'a.md', content: 'x', [transportField]: 'oep-ticket-' + '0'.repeat(64) }) }]), allowed, relay));
+    // Without a reject hook (older callers) unusable arguments still drop the calls.
+    assert.throws(() => authorizeToolCalls(frames([{ id: 'call-old', name: writeTool.name, args: '{"path": 1}' }]), allowed,
+      { ...relay, reject: undefined }));
+  } finally { tickets.close(); }
 });

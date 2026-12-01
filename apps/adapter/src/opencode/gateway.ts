@@ -356,8 +356,10 @@ export async function startGateway(options: GatewayConnection & {
                 issue = 'scope-changed';
                 throw new Error('Turn scope changed');
               }
-              try { authorizeToolCalls(frames, definitions.names, scope); }
-              catch {
+              try {
+                // Calls of offered OEP tools with unusable arguments come back to the model as an error it can fix.
+                if (authorizeToolCalls(frames, definitions.names, scope, definitions.schemas)) issue = 'tool-arguments-rejected';
+              } catch {
                 // A tool this turn does not offer, or a malformed call: the calls are dropped, never run, and the turn
                 // ends with a short note instead of failing (owner directive 2026-11-30).
                 issue = 'tool-calls-dropped';
