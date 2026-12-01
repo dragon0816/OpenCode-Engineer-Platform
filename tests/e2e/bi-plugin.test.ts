@@ -3760,6 +3760,15 @@ test('converts picked files and a folder tree with nested Office, PDF, image and
   await browser.ready('document.querySelector("#bi-builder-batch-status")?.textContent === "已轉檔 1 · 略過 1 · 失敗 0"', 120_000);
   assert.deepEqual(await rows(), { 'single.pptx': 'converted', 'single.ppt': 'skipped:legacy-format' });
   assert.match(await builderText(browser, 'batch-results'), /不支援的舊版格式/);
+
+  // Explorer's Copy as path includes quotes. Submit it without reopening the native chooser.
+  await fill(browser, '#bi-builder-folder-path', '"' + join(tree, 'decks', 'q3') + '"');
+  await pointer(browser, '#bi-builder-use-folder-path');
+  await browser.ready('document.querySelector("#bi-builder-picked-sources")?.textContent.includes("q3")');
+  await pointer(browser, '#bi-builder-run');
+  await browser.ready('document.querySelector("#bi-builder-batch-results li")?.firstElementChild.textContent === "archive.doc"');
+  await browser.ready('document.querySelector("#bi-builder-batch-status")?.textContent === "已轉檔 1 · 略過 1 · 失敗 0"');
+  assert.deepEqual(await rows(), { 'archive.doc': 'skipped:legacy-format', 'plan.docx': 'converted' });
   assert.deepEqual(picks, ['folder', 'file']);
 });
 

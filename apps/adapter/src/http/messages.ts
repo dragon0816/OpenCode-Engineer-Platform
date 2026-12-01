@@ -169,6 +169,7 @@ const messages = {
   'reference-picker-busy': "已有 Windows 檔案選擇視窗開啟。",
   'reference-tools-unavailable': "目前的智能體無法讀取本機參照。",
   'bi-document-format': "請選擇 PDF、PNG、JPEG、文字、Markdown、CSV 或 HTML 檔。",
+  'bi-source-folder': '請輸入現有資料夾的完整路徑。',
   'bi-document-import': "找不到可匯入的卡片結構。請選擇 BI 匯出根目錄或其 schemas 資料夾。",
   'bi-document-input': "請確認來源及所選的卡片結構。",
   'bi-document-busy': "請等候目前的擷取工作完成。",

@@ -2321,3 +2321,10 @@ Branch `t3/fix-bi-review-publishing-convert`.
 - Successful conversions in a single selection can feed one ingest, benchmark and review. The combined build records the source conversion revisions and keeps per-file evidence references. Failed files stay in the conversion results.
 - Git retrieval uses a mapped event date when the card provides one. An undated card uses the edition's publication date. Both use the same UTC window. The Git remote name distinguishes an installed edition in Knowledge and assistant choices.
 - A benchmark with no configured questions displays as unconfigured. Knowledge and Git publishing run on the publish click. Composer thumbnails are 72 px and removing a newly uploaded draft attachment also removes it from the session.
+
+## 2026-12-01 Convert Office seminar files and use existing Workflow credentials
+
+- BI native file and folder selection accepts Office Open XML files up to 500 MiB. The converter seeks within the open file, projects slide text, image descriptions and speaker notes, and leaves embedded media unread. It bounds the XML, slide count and extracted text. BI reports the applicable size limit, an unreadable or unsupported file, or a conversion timeout per source.
+- OEP reads the main data stream of files with NTFS metadata, including tagged sales mapping workbooks and files in the project viewer. Path and reparse checks still apply. When helper changes are collected, only each file's main data stream becomes part of the result.
+- Company Workflow profiles use the configured credential's existing name in the Windows User credential reader. The Gateway uses its separate credential reader. Connector authorization stays in request headers, and echoed secrets are redacted before results enter the Workflow. The run log names the missing weekly-report setting when configuration is incomplete.
+- BI folders can be picked using Electron's directory dialog or Windows' modern folder dialog in the browser installation. The BI Convert step also accepts a pasted folder path, including the quoted form copied from Explorer.

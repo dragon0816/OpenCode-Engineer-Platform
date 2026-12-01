@@ -966,3 +966,11 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Ingest converted folder sources in one build and review. Cover the resulting undated cards through Git publish, subscribe, bind and cite.
 - [x] Distinguish Git editions in Knowledge and assistant choices. Remove the Knowledge and Git publish prompts and label unconfigured benchmark questions.
 - [x] Enlarge composer thumbnails and remove discarded draft uploads from session files.
+
+### Office conversion, sales mapping and weekly report
+
+- [x] Convert picked Office files up to 500 MiB and report per-file results. Cover a 525-slide synthetic deck with large embedded media and an oversized XML/text projection.
+- [x] Read the main stream of NTFS files with DLP and Zone.Identifier tags. Cover the sales mapping path, project preview and collected helper output with synthetic data.
+- [x] Use existing named company Workflow credentials and identify missing weekly-report settings in the step log.
+- [x] Use modern Windows folder dialogs and accept pasted BI folder paths.
+- [ ] Repeat the live acceptance steps using the updated build on the owner's PC.

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
@@ -14,6 +14,17 @@ export const MiB = 1024 * 1024;
 export const maxUpload = 20 * MiB;
 const quota = 200 * MiB;
 export const maxProjection = MiB;
+export const officeFileLimit = 500 * MiB;
+export type OfficeFormat = 'xlsx' | 'docx' | 'pptx';
+export type OfficeFile = { fd: number; size: number };
+export class OfficeProjectionError extends Error {
+  readonly issue: 'office-invalid' | 'office-limit' | 'office-timeout';
+
+  constructor(issue: OfficeProjectionError['issue']) {
+    super(issue);
+    this.issue = issue;
+  }
+}
 const workbookType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 export const wordType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 export const proposalPackageType = 'application/x-oep-install-package';
@@ -94,24 +105,41 @@ export function convertWorkbook(data: Buffer): Promise<Buffer> {
 }
 
 function convertOfficeAttachment(data: Buffer, word: boolean): Promise<Buffer> {
-  return projectOfficeText(data, word ? 'docx' : 'xlsx').catch((error: { killed?: boolean }) => {
-    throw new HttpError(422, word ? 'word-conversion-unavailable' : error.killed ? 'excel-conversion-limit' : 'excel-conversion-unavailable');
+  return projectOfficeText(data, word ? 'docx' : 'xlsx').catch((error: unknown) => {
+    throw new HttpError(422, word ? 'word-conversion-unavailable' : error instanceof OfficeProjectionError && error.issue === 'office-timeout'
+      ? 'excel-conversion-limit' : 'excel-conversion-unavailable');
   });
 }
 
 /** Projects an Office Open XML file to bounded UTF-8 text without opening Office: CSV rows, Word paragraphs or slides. */
-export function projectOfficeText(data: Buffer, format: 'xlsx' | 'docx' | 'pptx', timeout = 10_000, signal?: AbortSignal): Promise<Buffer> {
+export function projectOfficeText(data: Buffer | OfficeFile, format: OfficeFormat, timeout = 10_000, signal?: AbortSignal): Promise<Buffer> {
+  const buffered = Buffer.isBuffer(data);
+  const deadline = AbortSignal.timeout(timeout);
+  const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
   return new Promise((resolve, reject) => {
-    const worker = execFile(process.env.OEP_PYTHON || 'python',
-      ['-I', '-B', atRepo('workers/office/xlsx_to_text.py'), ...format === 'docx' ? ['--word'] : format === 'pptx' ? ['--pptx'] : []], {
-      windowsHide: true, timeout, maxBuffer: maxProjection + 4096, encoding: 'buffer', signal,
+    stop.throwIfAborted();
+    const worker = spawn(process.env.OEP_PYTHON || 'python',
+      ['-I', '-B', atRepo('workers/office/xlsx_to_text.py'), ...format === 'docx' ? ['--word'] : format === 'pptx' ? ['--pptx'] : [],
+        ...buffered ? [] : ['--file-stdin']], {
+      windowsHide: true, signal: stop, stdio: [buffered ? 'pipe' : data.fd, 'pipe', 'ignore'],
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
-    }, (error, output) => {
-      if (error) reject(error);
-      else resolve(output);
+    });
+    const parts: Buffer[] = [];
+    let size = 0;
+    worker.stdout!.on('data', (part: Buffer) => {
+      size += part.length;
+      if (size > maxProjection) worker.kill();
+      else parts.push(part);
+    });
+    worker.on('error', () => { /* The close event also fires after a spawn failure or abort. */ });
+    worker.once('close', code => {
+      if (deadline.aborted) reject(new OfficeProjectionError('office-timeout'));
+      else if (size > maxProjection || code === 2) reject(new OfficeProjectionError('office-limit'));
+      else if (code !== 0 || stop.aborted) reject(new OfficeProjectionError('office-invalid'));
+      else resolve(Buffer.concat(parts, size));
     });
     worker.stdin?.on('error', () => { /* The worker exit controls the result. */ });
-    worker.stdin?.end(data);
+    if (buffered) worker.stdin?.end(data);
   });
 }
 

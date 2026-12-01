@@ -3,6 +3,7 @@
 import csv
 import io
 import math
+import os
 import posixpath
 import re
 import sys
@@ -10,6 +11,9 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 MIB = 1024 * 1024
+ARCHIVE_LIMIT = 500 * MIB
+XML_PART_LIMIT = 16 * MIB
+XML_TOTAL_LIMIT = 100 * MIB
 NEWLINE = chr(10)
 NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -21,13 +25,25 @@ class NoDtd(ET.TreeBuilder):
         raise ValueError("DTD is unsupported")
 
 
-def read_xml(archive, name):
-    with archive.open(name) as stream:
-        entry = archive.getinfo(name)
-        data = stream.read(entry.file_size + 1)
-    if len(data) != entry.file_size:
-        raise ValueError("invalid ZIP entry")
-    return ET.fromstring(data, parser=ET.XMLParser(target=NoDtd()))
+class ConversionLimit(ValueError):
+    pass
+
+
+class OfficeArchive(ZipFile):
+    def __init__(self, source):
+        super().__init__(source)
+        self.xml_left = XML_TOTAL_LIMIT
+
+    def xml(self, name):
+        entry = self.getinfo(name)
+        if entry.file_size > min(XML_PART_LIMIT, self.xml_left):
+            raise ConversionLimit("XML expansion limit")
+        self.xml_left -= entry.file_size
+        with self.open(entry) as stream:
+            data = stream.read(entry.file_size + 1)
+        if len(data) != entry.file_size:
+            raise ValueError("invalid ZIP entry")
+        return ET.fromstring(data, parser=ET.XMLParser(target=NoDtd()))
 
 
 PACKAGES = {
@@ -40,11 +56,9 @@ PACKAGES = {
 def validate_archive(archive, word=False, package=None):
     package = package or ("docx" if word else "xlsx")
     links = package != "xlsx"
-    # Decks carry many slide parts and embedded chart workbooks; the projection reads slide XML only.
-    deck = package == "pptx"
     entries = archive.infolist()
-    if len(entries) > (4096 if deck else 512) or sum(entry.file_size for entry in entries) > 100 * MIB:
-        raise ValueError("archive expansion limit")
+    if len(entries) > 20_000:
+        raise ConversionLimit("ZIP entry count limit")
     names = {entry.filename for entry in entries}
     if len(names) != len(entries):
         raise ValueError("duplicate ZIP entry")
@@ -52,15 +66,15 @@ def validate_archive(archive, word=False, package=None):
         name = entry.filename
         if (entry.flag_bits & 1 or re.search(r"[\\:%?#\x00-\x1f]", name)
                 or set(name.rstrip("/").split("/")) & {"", ".", ".."}
-                or re.search(r"(^|/)(externalLinks|activeX|vbaProject[^/]*)(/|$)", name, re.I)
-                or not deck and re.search(r"(^|/)embeddings(/|$)", name, re.I)):
+                or re.search(r"(^|/)(externalLinks|activeX|vbaProject[^/]*)(/|$)", name, re.I)):
             raise ValueError("unsupported ZIP entry")
-        if name.endswith(".rels"):
-            for link in read_xml(archive, name):
+        # Never inflate embedded media or objects. Only relationship and document XML count toward the XML budget.
+        if name.endswith(".rels") and not re.search(r"(^|/)(media|embeddings)(/|$)", name, re.I):
+            for link in archive.xml(name):
                 if (link.get("TargetMode", "Internal") != "Internal" and
                         not (links and link.get("Type") == DOC + "/hyperlink")):
                     raise ValueError("external relationships are unsupported")
-    manifest = read_xml(archive, "[Content_Types].xml")
+    manifest = archive.xml("[Content_Types].xml")
     main, kind = PACKAGES[package]
     if not any(item.get("PartName") == main and item.get("ContentType") ==
                f"application/vnd.openxmlformats-officedocument.{kind}.main+xml" for item in manifest):
@@ -71,9 +85,9 @@ def validate_archive(archive, word=False, package=None):
 def project_word(source):
     word = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     drawing = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
-    with ZipFile(io.BytesIO(source)) as archive:
+    with OfficeArchive(source) as archive:
         validate_archive(archive, word=True)
-        document = read_xml(archive, "word/document.xml")
+        document = archive.xml("word/document.xml")
         body = document.find(word + "body")
         if document.tag != word + "document" or body is None:
             raise ValueError("invalid Word document")
@@ -92,8 +106,10 @@ def project_word(source):
                     parts.append(f" [Image: {label}]" if label else " [Image: no alternative text]")
             lines.append("".join(parts).strip())
         data = "\n".join(lines).strip().encode("utf-8")
-        if not data or len(data) > MIB:
-            raise ValueError("Word text projection limit")
+        if not data:
+            raise ValueError("empty Word document")
+        if len(data) > MIB:
+            raise ConversionLimit("Word text projection limit")
         return data
 
 
@@ -114,7 +130,7 @@ def project_presentation(source):
         rels = posixpath.join(posixpath.dirname(part), "_rels", posixpath.basename(part) + ".rels")
         if rels not in names:
             return {}
-        return {link.get("Id"): link for link in read_xml(archive, rels).findall(REL + "Relationship")
+        return {link.get("Id"): link for link in archive.xml(rels).findall(REL + "Relationship")
                 if link.get("TargetMode", "Internal") == "Internal"}
 
     def lines(root):
@@ -128,34 +144,38 @@ def project_presentation(source):
                 result.append(f"[Image: {node.get('descr').strip()}]")
         return result
 
-    with ZipFile(io.BytesIO(source)) as archive:
+    with OfficeArchive(source) as archive:
         names = validate_archive(archive, package="pptx")
-        presentation = read_xml(archive, "ppt/presentation.xml")
+        presentation = archive.xml("ppt/presentation.xml")
         if presentation.tag != deck + "presentation":
             raise ValueError("invalid presentation")
         links = relationships(archive, "ppt/presentation.xml", names)
         order = presentation.findall(f"{deck}sldIdLst/{deck}sldId")
-        if not 0 < len(order) <= 500:
-            raise ValueError("slide count limit")
+        if not order:
+            raise ValueError("empty presentation")
+        if len(order) > 2000:
+            raise ConversionLimit("slide count limit")
         blocks = []
+        remaining = MIB
         for number, slide in enumerate(order, 1):
             link = links.get(slide.get(related + "id"))
             if link is None or link.get("Type") != DOC + "/slide":
                 raise ValueError("invalid slide relationship")
             part = target("ppt/presentation.xml", link.get("Target", ""))
-            body = lines(read_xml(archive, part))
+            body = lines(archive.xml(part))
             for note in relationships(archive, part, names).values():
                 if note.get("Type") == DOC + "/notesSlide":
-                    notes = [line for line in lines(read_xml(archive, target(part, note.get("Target", ""))))
+                    notes = [line for line in lines(archive.xml(target(part, note.get("Target", ""))))
                              if not re.fullmatch(r"\d+", line)]
                     if notes:
                         body.append("Notes: " + " ".join(notes))
-            blocks.append(NEWLINE.join([f"Slide {number}", *body]))
+            block = NEWLINE.join([f"Slide {number}", *body]).encode("utf-8")
+            remaining -= len(block) + (2 if blocks else 0)
+            if remaining < 0:
+                raise ConversionLimit("PowerPoint text projection limit")
+            blocks.append(block)
         # A blank line separates slides, so each slide becomes one cited passage.
-        data = (NEWLINE * 2).join(blocks).encode("utf-8")
-        if len(data) > MIB:
-            raise ValueError("PowerPoint text projection limit")
-        return data
+        return b"\n\n".join(blocks)
 
 
 def cell_value(cell, shared):
@@ -188,18 +208,18 @@ def project(content):
 def project_stream(source):
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\r\n")
-    with ZipFile(source) as archive:
+    with OfficeArchive(source) as archive:
         names = validate_archive(archive)
         shared = []
         if "xl/sharedStrings.xml" in names:
             shared = ["".join(node.text or "" for node in item.findall(f".//{NS}t"))
-                      for item in read_xml(archive, "xl/sharedStrings.xml").findall(NS + "si")]
-        book = read_xml(archive, "xl/workbook.xml")
+                      for item in archive.xml("xl/sharedStrings.xml").findall(NS + "si")]
+        book = archive.xml("xl/workbook.xml")
         sheets = book.findall(f"{NS}sheets/{NS}sheet")
         if not 0 < len(sheets) <= 10:
             raise ValueError("worksheet count limit")
         links = {}
-        for link in read_xml(archive, "xl/_rels/workbook.xml.rels").findall(REL + "Relationship"):
+        for link in archive.xml("xl/_rels/workbook.xml.rels").findall(REL + "Relationship"):
             if link.get("Type") != DOC + "/worksheet":
                 continue
             target = link.attrib["Target"]
@@ -216,7 +236,7 @@ def project_stream(source):
             if not title or title in seen or target in seen:
                 raise ValueError("duplicate worksheet")
             seen.update((title, target))
-            worksheet = read_xml(archive, target)
+            worksheet = archive.xml(target)
             data = worksheet.findall(NS + "sheetData")
             if worksheet.tag != NS + "worksheet" or len(data) != 1:
                 raise ValueError("invalid worksheet")
@@ -241,22 +261,32 @@ def project_stream(source):
                     values.append(cell_value(cell, shared))
                 writer.writerow([f"Row {index}", *values])
                 if output.tell() > MIB:
-                    raise ValueError("CSV projection limit")
+                    raise ConversionLimit("CSV projection limit")
             writer.writerow([])
     data = output.getvalue().encode("utf-8", errors="strict")
     if len(data) > MIB:
-        raise ValueError("CSV projection limit")
+        raise ConversionLimit("CSV projection limit")
     return data
 
 
 if __name__ == "__main__":
     try:
-        source = sys.stdin.buffer.read(20 * MIB + 1)
-        if len(source) > 20 * MIB:
-            raise ValueError("upload limit")
         mode = sys.argv[1:]
+        if "--file-stdin" in mode:
+            mode.remove("--file-stdin")
+            source = sys.stdin.buffer
+            if os.fstat(source.fileno()).st_size > ARCHIVE_LIMIT:
+                raise ConversionLimit("Office file size limit")
+        else:
+            data = sys.stdin.buffer.read(ARCHIVE_LIMIT + 1)
+            if len(data) > ARCHIVE_LIMIT:
+                raise ConversionLimit("Office file size limit")
+            source = io.BytesIO(data)
         sys.stdout.buffer.write(project_word(source) if mode == ["--word"] else
-                                project_presentation(source) if mode == ["--pptx"] else project(source))
+                                project_presentation(source) if mode == ["--pptx"] else project_stream(source))
+    except ConversionLimit:
+        sys.stderr.write("Office conversion limit exceeded.\n")
+        sys.exit(2)
     except Exception:
-        sys.stderr.write("Unsupported Office file or conversion limit exceeded.\n")
+        sys.stderr.write("Invalid or unsupported Office file.\n")
         sys.exit(1)

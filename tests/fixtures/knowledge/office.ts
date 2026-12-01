@@ -23,7 +23,7 @@ export function syntheticDocx(paragraphs: string[]) {
 export type SyntheticSlide = { lines: string[]; notes?: string[]; image?: string };
 
 /** Slides are listed in show order; their part names run backwards so the projection must follow the show order. */
-export function syntheticPptx(slides: SyntheticSlide[], options: { embedding?: boolean; externalImage?: boolean } = {}) {
+export function syntheticPptx(slides: SyntheticSlide[], options: { embedding?: boolean; externalImage?: boolean; media?: boolean } = {}) {
   const count = slides.length;
   const part = (index: number) => `slide${count - index}.xml`;
   const files: Record<string, Uint8Array> = {};
@@ -31,6 +31,7 @@ export function syntheticPptx(slides: SyntheticSlide[], options: { embedding?: b
     ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`).join('');
   files['[Content_Types].xml'] = strToU8(`<Types xmlns="${types}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
     <Default Extension="xml" ContentType="application/xml"/>
+    ${options.media ? '<Default Extension="png" ContentType="image/png"/><Default Extension="mp4" ContentType="video/mp4"/>' : ''}
     <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
     ${overrides}</Types>`);
   files['_rels/.rels'] = strToU8(`<Relationships xmlns="${packageRelationships}"><Relationship Id="deck" Type="${relationships}/officeDocument"
@@ -54,6 +55,10 @@ export function syntheticPptx(slides: SyntheticSlide[], options: { embedding?: b
     }
     if (options.externalImage && index === 0) {
       rels.push(`<Relationship Id="x" Type="${relationships}/image" Target="https://synthetic.invalid/a.png" TargetMode="External"/>`);
+    }
+    if (options.media && index === 0) {
+      rels.push(`<Relationship Id="image" Type="${relationships}/image" Target="../media/image1.png"/>`,
+        `<Relationship Id="video" Type="${relationships}/video" Target="../media/video1.mp4"/>`);
     }
     if (rels.length) files[`ppt/slides/_rels/${part(index)}.rels`] = strToU8(`<Relationships xmlns="${packageRelationships}">${rels.join('')}</Relationships>`);
   });

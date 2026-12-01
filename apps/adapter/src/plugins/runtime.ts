@@ -8,11 +8,11 @@ import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts'
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import type { AssistModel } from '../bi/assist.ts';
 import { biDocumentFile, type DocumentExtraction, type DocumentInput } from '../bi/document-extraction.ts';
-import { documentFileLimit, ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
+import { ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
 import type { DocumentOcr } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
 import { documentResult } from '../bi/document-worker.ts';
-import { SourceBatch, type PickedRoot } from '../bi/source-batch.ts';
+import { SourceBatch, sourceFolder, type BatchConverter, type PickedRoot } from '../bi/source-batch.ts';
 import { workingRepositoryLimit } from '../bi/working-repository.ts';
 import { HttpError } from '../http/errors.ts';
 import { proposeReview } from '../http/review.ts';
@@ -388,11 +388,12 @@ export class PluginRuntime {
         return { folder: (await picker('folder', params.locale, signal, purpose))[0] };
       }
       case 'bi.picksources': {
-        // The owner's native file or folder choice; the page only ever gets a handle and the names, never reads a path back.
+        // The page keeps the selection handle and names, including for a folder path the owner supplied.
         requirePlugin(params.locale === 'en' || params.locale === 'zh-TW', 'runtime-input');
         requirePlugin(params.kind === 'file' || params.kind === 'folder', 'runtime-input');
         const kind = params.kind;
-        const paths = await picker(kind, params.locale, signal, 'bi-sources');
+        requirePlugin(params.path === undefined || kind === 'folder', 'runtime-input');
+        const paths = params.path === undefined ? await picker(kind, params.locale, signal, 'bi-sources') : [sourceFolder(params.path)];
         if (!paths.length) return { cancelled: true };
         const pick = randomUUID();
         grant.picks ??= new Map();
@@ -410,19 +411,21 @@ export class PluginRuntime {
         const allowModel = params.allowModel;
         const { domain, packDomain } = params;
         let current = grant;
-        const converter = {
+        const converter: BatchConverter = {
           supported: (name: string) => Boolean(biDocumentFile(name)),
           busy: () => extraction.busy(),
           status: (key: string) => extraction.status(key),
-          start: ({ ref, bytes }: { ref: string; bytes: Buffer }) => {
+          start: (input, batchSignal) => {
+            // Web intake matching checks file metadata only. Office bytes are read by the host converter.
+            const size = 'office' in input ? input.office.size : input.bytes.length;
             requirePlugin(!this.intake || this.intake.bi({ type: 'web', plugin: current.id, page: current.page },
-              { file: { name: ref, size: bytes.length, read: async () => bytes } }), 'runtime-forbidden');
+              { file: { name: input.ref, size } }), 'runtime-forbidden');
             const access = this.biAccess(current);
-            return extraction.start({ ref, bytes }, schema, allowModel,
-              { worker: access.run, signal: current.stop.signal, title, mode: 'step', domain, packDomain });
+            return extraction.start(input, schema, allowModel,
+              { worker: access.run, signal: AbortSignal.any([current.stop.signal, batchSignal]), title, mode: 'step', domain, packDomain });
           },
         };
-        const batch = new SourceBatch(roots, converter, documentFileLimit, this.batchStop.signal);
+        const batch = new SourceBatch(roots, converter, this.batchStop.signal);
         const build = batch.done.then(() => this.closed ? undefined : extraction.createBatch(batch.id,
           batch.view().items.flatMap(({ state, run }) => state === 'converted' && run ? [run] : [])));
         void build.catch(() => { /* The final progress request reports the failure. */ });
