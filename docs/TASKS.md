@@ -18,6 +18,11 @@
 - [x] 合成 Excel、Word、Outlook COM 替身與四種語言和寬度組合的 Chromium 測試。
 - [ ] 發行驗收時以隔離資料與合成檔案確認 Excel COM 在支援的 Office 版本上的行為。
 
+### 1.0.24 工作台回報
+
+- [x] 專案檔案右側面板填滿可用高度。Chromium 驗證 390 px 和 1440 px、面板寬度調整、原始碼內部捲動、Markdown、HTML 和圖片預覽。
+- [x] 新增「執行工作流程」和「交給智能體」排程動作。前者使用已安裝工作流程的型別化參數，後者沿用智能體的能力。保留舊排程、下次執行時間、執行紀錄和檢查點通知，並以模擬時鐘和雙語介面驗證。 [決策紀錄](DECISIONS.md#2026-12-01-fill-the-project-viewer-and-schedule-workflows-directly)
+
 ### 桌面版（Electron，2026-11-28；已整合進 1.0.15 main，分支 `t3/integrate-electron-desktop`，1.0.16）
 
 設計見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-application-design-electron-thin-shell-1016-track)，操作見 [OPERATIONS](OPERATIONS.md#desktop-application-electron)。

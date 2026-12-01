@@ -1,5 +1,11 @@
 # OEP 決策紀錄
 
+## 2026-12-01 Fill the project viewer and schedule Workflows directly
+
+- The active project tab uses a flex column inside the side panel. The file tree, source, Markdown and HTML preview use the remaining height. Long source files scroll on both axes with the line numbers pinned on the left. Standalone images fit the available space.
+- 「執行工作流程」 uses the installed Workflow library and its typed inputs. Scheduled runs use the same owner runner and default model context as a manual run from Capabilities. The run and its scheduled occurrence are recorded together before execution. An input checkpoint appears once in the existing attention list and can be resumed from schedule history.
+- 「交給智能體」 uses the assistant's current chat capabilities. Tools that require a paired browser still follow the chat runtime's pairing rules. The scheduler reads old definitions using their existing timing, revision and instructions, and disregards the old capability and effect lists. Older Workflow schedules use the same direct owner runner as new Workflow schedules.
+
 ## 2026-11-30 Stream desktop installer progress
 
 - NSIS 3.11's bundled Unicode `nsExec::ExecToLog` streams setup progress into the details list. Setup passes its UI language to PowerShell. Each localized line also goes to the existing UTF-8 setup log, including with `/S`. The details list receives fixed labels and file counts. The log also keeps maintenance diagnostics and fixed gateway status codes. [NSIS 3.11 nsExec source](https://github.com/NSIS-Dev/nsis/blob/v311/Contrib/nsExec/nsexec.c)
