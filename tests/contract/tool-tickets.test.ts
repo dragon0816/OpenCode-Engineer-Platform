@@ -197,3 +197,51 @@ test('a call of an offered OEP tool with unusable arguments is answered with the
       { ...relay, reject: undefined }));
   } finally { tickets.close(); }
 });
+
+// Live A4 on 1.0.34: the model resent one oversized oep_build_write 51 times after the first cut-off answer.
+test('the second cut-off call of a tool in a turn is answered with the exact size and the template or 8 KB parts', () => {
+  const writeTool = builderTools.find(tool => tool.name === 'oep_build_write')!;
+  const permissions = sessionPermissions({ agentID: 'main', origin: 'web', builder: true, status: true });
+  const scope = { ...initial, agentID: 'main', permissions };
+  const tickets = new ToolTickets();
+  tickets.register(writeTool.name, writeTool.validate, writeTool.explain);
+  const begin = () => {
+    const attempt = tickets.begin({ ...identity, scope }, new AbortController().signal, () => scope);
+    return { nonce: attempt.nonce, model: scope.model, permissions, live: () => true, close: attempt.close,
+      brokered: (name: string) => tickets.brokered(name), issue: attempt.issue, reject: attempt.reject };
+  };
+  const allowed = new Set([writeTool.name, statusTool]);
+  const schemas = new Map([[writeTool.name, { type: 'object', properties: { path: { type: 'string' }, [transportField]: { type: 'string' } },
+    required: ['path', transportField] }]]);
+  const args = '{"build":"0d6c1c8e-6a52-4d6e-9f39-9a1b6e1d2c3f","path":"workflow.json","content":"{\\"kind\\":\\"workflow\\",\\"steps\\":[';
+  const cut = (id: string) => [
+    { id: 'chunk', choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id, type: 'function',
+      function: { name: writeTool.name, arguments: args } }] }, finish_reason: null }] },
+    { id: 'chunk', choices: [{ index: 0, delta: {}, finish_reason: 'length' }] },
+  ] as Record<string, unknown>[];
+  const answer = (relay: ReturnType<typeof begin>, id: string) => {
+    const frames = cut(id);
+    assert.equal(authorizeToolCalls(frames, allowed, relay, schemas), 1);
+    const call = ((frames[0].choices as { delta: { tool_calls: { function: { arguments: string } }[] } }[])[0].delta.tool_calls[0]).function.arguments;
+    const rejected = tickets.consume(writeTool.name, JSON.parse(call)).rejected!;
+    return rejectedToolResult(writeTool.name, rejected);
+  };
+  try {
+    const relay = begin();
+    const bytes = Buffer.byteLength(args);
+    const first = answer(relay, 'cut-1');
+    assert.ok(first.message.includes(`cut off at the model output limit after ${bytes} bytes`), first.message);
+    assert.match(first.message, /append: true[\s\S]*oep_build_from_template/);
+    const second = answer(relay, 'cut-2');
+    assert.equal(second.message, `OEP did not run oep_build_write: your call was cut at ${bytes} bytes; use oep_build_from_template or append parts ≤ 8 KB`);
+    assert.equal(answer(relay, 'cut-3').message, second.message, 'every further repeat gets the same instruction');
+    relay.close();
+    // A new turn starts counting again.
+    const next = begin();
+    assert.doesNotMatch(answer(next, 'cut-4').message, /your call was cut at/);
+    next.close();
+    // Other tools get the same size, with a smaller call as the way out.
+    assert.equal(rejectedToolResult('oep_file_write', { issue: 'arguments-truncated', bytes: 9000, repeat: 2 }).message,
+      'OEP did not run oep_file_write: your call was cut at 9000 bytes; send a smaller call');
+  } finally { tickets.close(); }
+});
