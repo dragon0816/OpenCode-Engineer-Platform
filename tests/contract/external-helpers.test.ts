@@ -293,7 +293,7 @@ test('snapshots pin selected bytes, inherit provenance, ignore classification an
   }
 });
 
-test('helper checks run one at a time and a start checks only the enabled helpers', async () => {
+test('helper checks run one at a time and a start checks every helper', async () => {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-helper-checks-')));
   const root = join(folder, 'web');
   mkdirSync(root);
@@ -324,18 +324,22 @@ test('helper checks run one at a time and a start checks only the enabled helper
     for (const status of statuses) assert.deepEqual(status, { installation: 'missing', login: 'unknown' });
     // Without the start option nothing is checked by itself.
     store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
-    manual.checkEnabled();
+    manual.checkAll();
+    assert.equal(manual.checking('codex_cli'), false);
     await manual.close();
     assert.deepEqual(seen, providers);
     seen.splice(0);
     const started = new ExternalDelegations(store, dispatchers[1], sources, () => {}, { executor, checkOnStart: true });
-    started.checkEnabled();
+    // A start checks the helpers that are turned off too, so Settings never shows one as unchecked.
+    started.checkAll();
+    assert.equal(started.checking('gemini_cli'), true);
     await started.refresh('cursor_agent');
-    assert.deepEqual(seen, ['codex_cli', 'cursor_agent']);
+    assert.deepEqual(seen, [...providers, 'cursor_agent']);
+    for (const name of providers) assert.equal(started.checking(name), false);
     assert.equal(most, 1);
     await started.close();
     await started.refresh('claude_code');
-    assert.deepEqual(seen, ['codex_cli', 'cursor_agent']);
+    assert.deepEqual(seen, [...providers, 'cursor_agent']);
   } finally {
     for (const dispatcher of dispatchers) await dispatcher.close();
     store.close();

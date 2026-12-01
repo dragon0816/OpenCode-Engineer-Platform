@@ -19,7 +19,8 @@ export type ExternalWorkerOptions = {
   synthetic?: (snapshot: Snapshot) => void;
   intakeFixture?: (provider: Provider) => HelperStatus | undefined;
   installHelper?: HelperInstaller;
-  // Check the enabled helpers in the background when the adapter starts, as after an upgrade or a settings restart.
+  // Check every helper in the background when the adapter starts, as after an upgrade or a settings restart, so Settings
+  // never shows a helper as unchecked.
   checkOnStart?: boolean;
 };
 
@@ -31,6 +32,8 @@ export class ExternalDelegations {
   private readonly options: ExternalWorkerOptions;
   private readonly active = new Map<string, { stop: AbortController; checkPolicy: () => void }>();
   private checks: Promise<unknown> = Promise.resolve();
+  // Checks queued or running per helper, so Settings can show 「正在檢查」 instead of an unchecked helper.
+  private readonly pendingChecks = new Map<Provider, number>();
   private installing = false;
   private readonly closing = new AbortController();
 
@@ -219,18 +222,36 @@ export class ExternalDelegations {
   // Checks run one at a time, so 「全部重新檢查」 does not start every helper CLI at once on a slow computer. Each check
   // gets its own deadline when its turn comes.
   private check(provider: Provider, signal = this.closing.signal) {
+    if (this.options.executor) this.pendingChecks.set(provider, (this.pendingChecks.get(provider) ?? 0) + 1);
     const turn = this.checks.then(() => signal.aborted ? undefined :
       this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal])));
     this.checks = turn.catch(() => {});
-    return turn;
+    return turn.finally(() => {
+      if (!this.options.executor) return;
+      const left = (this.pendingChecks.get(provider) ?? 1) - 1;
+      if (left > 0) this.pendingChecks.set(provider, left);
+      else this.pendingChecks.delete(provider);
+    });
   }
 
-  // A start or restart forgets every check, so the helpers the owner enabled are checked again in the background.
-  checkEnabled() {
+  // Whether a check of this helper is queued or running.
+  checking(provider: Provider) {
+    return this.pendingChecks.has(provider);
+  }
+
+  // Starts a background check of a helper that has never been checked (for example when Settings reads the list before
+  // the start checks reached it again after an interrupted check).
+  checkUnknown(provider: Provider) {
+    if (!this.options.executor || this.options.intakeFixture || this.checking(provider) || this.closing.signal.aborted) return;
+    const status = this.status(provider);
+    if (status.installation === 'unknown' && !status.issue) void this.check(provider).catch(() => {});
+  }
+
+  // A start or restart forgets every check, so every helper is checked again in the background. Helpers that are not
+  // enabled are checked too, so Settings shows whether their CLI is installed without a manual 「重新檢查」.
+  checkAll() {
     if (!this.options.checkOnStart || !this.options.executor) return;
-    for (const provider of Object.keys(helpers) as Provider[]) {
-      if (this.store.external.settings(provider).enabled) void this.check(provider).catch(() => {});
-    }
+    for (const provider of Object.keys(helpers) as Provider[]) void this.check(provider).catch(() => {});
   }
 
   close() {

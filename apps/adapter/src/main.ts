@@ -1309,10 +1309,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         });
       }
       send(response, 200, (Object.keys(helpers) as Provider[]).map((provider) => {
+        external.checkUnknown(provider);
         const status = external.status(provider);
         // Saved run deadlines and turn counts of older versions stay in the store and are no longer used.
         const { timeoutSeconds: _timeoutSeconds, maxTurns: _maxTurns, ...settings } = store.external.settings(provider);
-        return { ...settings, available: settings.enabled && helperReady(status), status,
+        return { ...settings, available: settings.enabled && helperReady(status), status, checking: external.checking(provider),
           name: helpers[provider].name, targetId: helpers[provider].id };
       }));
       return;
@@ -2704,7 +2705,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     throw error;
   }
   knowledgeGit?.start();
-  external.checkEnabled();
+  external.checkAll();
   const trustTimer = setInterval(() => {
     try { refreshLocalMcpTrust(); } catch { /* Request-driven refresh will retry. */ }
   }, 2000);
