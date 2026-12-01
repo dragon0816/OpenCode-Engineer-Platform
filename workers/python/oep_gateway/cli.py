@@ -57,6 +57,7 @@ def parser() -> argparse.ArgumentParser:
     changed.add_argument("--upstream")
     changed.add_argument("--models", help="comma-separated model names")
     changed.add_argument("--default-model")
+    changed.add_argument("--port", type=int)
     changed.add_argument("--allow-lan", choices=("on", "off"))
     actions.add_parser("status")
     for name in ("start", "restart"):
@@ -97,6 +98,8 @@ def changed_settings(args: argparse.Namespace, current: GatewaySettings) -> Gate
             updates["default_model"] = names[0] if names else ""
     if args.default_model is not None:
         updates["default_model"] = args.default_model.strip()
+    if args.port is not None:
+        updates["port"] = args.port
     if args.allow_lan is not None:
         updates["allow_lan"] = args.allow_lan == "on"
     return replace(current, **updates)  # type: ignore[arg-type]
@@ -153,9 +156,11 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if action == "refresh-token":
         result = token_refresh.refresh(paths, load_settings(paths), force=args.force)
-        if result.ok and result.code == "renewed" and args.restart:
-            control.stop(paths)
-            control.start(paths)
+        if result.ok and args.restart:
+            current = control.status(paths)
+            if result.code == "renewed" and current.ours:
+                control.stop(paths)
+            control.start(paths, wait_seconds=30.0)
         emit(result.to_json())
         return 0 if result.ok else 1
     if action == "autostart":

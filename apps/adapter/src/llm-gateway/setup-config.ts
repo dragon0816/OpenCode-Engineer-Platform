@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 // The non-secret oep-gateway.json an administrator places next to the OEP setup file (DECISIONS 2026-11-30
 // "Port AEP's built-in LLM gateway into OEP"). It names the upstream chat service and its models, so the public
 // repository never carries them. Parsed strictly: an unknown field, a non-https address or a credential in the
@@ -62,4 +65,14 @@ export function parseGatewaySetupConfig(value: unknown): GatewaySetupConfig | un
 export function gatewaySettingsJson(config: GatewaySetupConfig) {
   return { port: config.port, upstream: config.upstreamUrl, default_model: config.defaultModel,
     models: config.models.map(({ name, upstream }) => ({ name, upstream, note: '' })) };
+}
+
+export async function readGatewaySetupConfig(setupDir: string): Promise<GatewaySetupConfig | 'absent' | 'invalid'> {
+  try {
+    const value = JSON.parse((await readFile(join(setupDir, gatewaySetupConfigFile), 'utf8')).replace(/^\uFEFF/, ''));
+    if (value && typeof value === 'object' && Object.keys(value).every(name => name === 'mode' || name === 'allowLan') &&
+        (value.mode === undefined || gatewayInstallMode(value.mode)) &&
+        (value.allowLan === undefined || typeof value.allowLan === 'boolean')) return 'absent';
+    return parseGatewaySetupConfig(value) ?? 'invalid';
+  } catch (error) { return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'absent' : 'invalid'; }
 }

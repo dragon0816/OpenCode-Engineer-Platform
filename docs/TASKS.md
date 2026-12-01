@@ -1001,3 +1001,9 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Offer local-only, LAN sharing, and remote in one English and Traditional Chinese gateway dialog. Default to the working connection, or to local-only on a fresh PC. Report a refused LAN elevation on the finish page.
 - [x] Keep the remote connection, open Gateway settings on first start when a remote connection is needed, and preserve remote credentials for reuse when switching to a verified local gateway.
 - [x] Support silent keep and sidecar mode presets. Record the mode in the setup log. Cover the dialog defaults, explicit local selection, the once-per-root handoff, and LAN changes on an installed built-in gateway. [Decision](DECISIONS.md#2026-12-01-choose-the-gateway-during-desktop-setup)
+
+## 2026-12-01 Built-in gateway port fallback
+
+- [x] Install the built-in gateway for setup choices 1 and 2 and from Settings. Keep a running built-in gateway's port on upgrade and use the first free port from 4100–4199 if another program occupies 4000.
+- [x] Apply the chosen port to the LAN rule, built-in handoff, setup finish page and Settings. Keep the built-in key in `gateway.env` and verify the selected gateway before switching.
+- [x] Adopt an existing third-party local gateway with choice 3. Open the built-in settings card when its initial connection needs upstream configuration or sign-in. [Decision](DECISIONS.md#2026-12-01-let-the-built-in-gateway-coexist-with-another-local-gateway)

@@ -15,6 +15,8 @@ import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { changeFirewallRule, firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, parseWheelList, wheelMemberPath } from '../../apps/adapter/src/llm-gateway/runtime.ts';
+import { builtinGatewayConnection } from '../../apps/adapter/src/llm-gateway/detect.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { classify, complianceArtifacts } from '../../scripts/release/compliance.mjs';
 import { gatewayWheelFiles, pypiName } from '../../scripts/release/llm-gateway.mjs';
 import { gatewaySettingsJson, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
@@ -204,7 +206,7 @@ function setupCli(home: string, calls: string[][]): GatewayCli {
   };
 }
 
-test('setup installs the built-in gateway and fills OEP settings from its token file', async () => {
+test('setup leaves the foreign gateway on 4000 and hands off the built-in gateway on 4100', async () => {
   const root = scratch();
   const marker: { key?: string } = {};
   const server = createServer((request, response) => {
@@ -217,7 +219,8 @@ test('setup installs the built-in gateway and fills OEP settings from its token 
   });
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
   try {
-    const port = (server.address() as AddressInfo).port;
+    const fixturePort = (server.address() as AddressInfo).port;
+    const port = 4100;
     const source = fakeRelease(root, {});
     const setupDir = join(root, 'setup');
     mkdirSync(setupDir);
@@ -225,29 +228,50 @@ test('setup installs the built-in gateway and fills OEP settings from its token 
     const home = join(root, 'home');
     const calls: string[][] = [];
     const elevations: string[][] = [];
-    const stage = await installBuiltinGateway({ source, setupDir, home, version: '1.0.22', allowLan: false,
+    const probed: number[] = [];
+    const stage = await installBuiltinGateway({ source, setupDir, home, version: '1.0.22', allowLan: true, silent: true,
       cli: setupCli(home, calls), installRuntime: async () => 'installed',
+      portAvailable: async candidate => { probed.push(candidate); return candidate === port; },
       firewall: async (argv) => { elevations.push(argv); return { code: 0, stdout: '' }; } });
     assert.equal(stage, 'builtin-installed');
-    assert.deepEqual(calls.map(args => args[0]), ['init', 'autostart', 'refresh-token', 'start']);
-    assert.deepEqual(elevations, []);
+    assert.deepEqual(probed, [4000, 4100]);
+    assert.deepEqual(calls.map(args => args[0]), ['init', 'set', 'autostart', 'refresh-token', 'start']);
+    assert.deepEqual(elevations[0].slice(-2), ['-Port', '4100']);
     assert.ok(!existsSync(join(home, 'setup-settings.json')));
     const settings = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
-    assert.deepEqual([settings.port, settings.upstream, settings.allow_lan, settings.default_model], [port, config.upstreamUrl, false, 'model-a']);
+    assert.deepEqual([settings.port, settings.upstream, settings.allow_lan, settings.default_model], [port, config.upstreamUrl, true, 'model-a']);
     marker.key = keyLine(home);
     assert.match(marker.key, /^sk-oep-[a-f0-9]{32}$/);
 
     const values: Record<string, string | null> = {};
     const credentials = { readCredentials: () => ({ ...values }), writeCredential: (name: string, value: string | null) => { values[name] = value; } };
     const data = join(root, 'data');
-    const applied = await applyGatewayHandoff(data, join(home, 'handoff.json'), 'installer-ok', credentials as never, fetch, {});
+    const builtinHandoff = JSON.parse(readFileSync(join(home, 'handoff.json'), 'utf8'));
+    assert.equal(new URL(builtinHandoff.healthUrl).port, '4100');
+    const foreignFile = join(root, 'foreign.env');
+    writeFileSync(foreignFile, 'LITELLM_MASTER_KEY=foreign-fixture');
+    const handoff = join(root, 'handoff.json');
+    writeFileSync(handoff, JSON.stringify({ ...builtinHandoff, keyFile: foreignFile,
+      baseUrl: 'http://127.0.0.1:4000', healthUrl: 'http://127.0.0.1:4000/health/liveliness' }));
+    const fetchGateway: typeof fetch = async (target, options) => {
+      const url = new URL(String(target));
+      assert.equal(url.port, '4100', 'Built-in selection must never probe the foreign listener');
+      url.port = String(fixturePort);
+      return fetch(url, options);
+    };
+    const applied = await applyGatewayHandoff(data, handoff, 'installer-ok', credentials as never, fetchGateway, { oep: home }, 'local');
     assert.equal(applied, 'configured');
     assert.equal(values[gatewayCredentialNames[0]], 'http://127.0.0.1:' + port + '/');
-    assert.equal(values[gatewayCredentialNames[1]], marker.key);
+    assert.ok(!values[gatewayCredentialNames[1]]);
+    const active = await builtinGatewayConnection(home);
+    assert.ok(active.key === marker.key);
+    assert.equal(new URL(active.url!).port, '4100');
+    const store = new WebStore(join(data, 'web', 'web.sqlite'));
+    try { assert.equal(store.gatewayUsesBuiltin(), true); } finally { store.close(); }
 
     // A reinstall keeps the key every client already holds.
     await installBuiltinGateway({ source, setupDir, home, version: '1.0.23', allowLan: false, cli: setupCli(home, []),
-      installRuntime: async () => 'current' });
+      installRuntime: async () => 'current', portAvailable: async candidate => candidate === port });
     assert.equal(keyLine(home), marker.key);
     for (const name of readdirSync(home, { recursive: true }).map(String)) {
       if (name.startsWith('gateway.env') || !existsSync(join(home, name)) || !name.includes('.')) continue;
@@ -271,7 +295,7 @@ test('a declined UAC prompt keeps the built-in gateway on loopback', async () =>
     const elevations: string[][] = [];
     const declined: CommandRunner = async (argv) => { elevations.push(argv); return { code: 1223, stdout: '' }; };
     const stage = await installBuiltinGateway({ source, setupDir, home, version: '1.0.22', allowLan: true, cli: setupCli(home, calls),
-      installRuntime: async () => 'installed', firewall: declined });
+      installRuntime: async () => 'installed', portAvailable: async () => true, firewall: declined });
     assert.equal(stage, 'builtin-lan-declined');
     assert.equal(elevations.length, 1);
     assert.match(elevations[0].at(-1)!, /-Verb RunAs/);
@@ -281,7 +305,8 @@ test('a declined UAC prompt keeps the built-in gateway on loopback', async () =>
 
     const accepted = join(root, 'home2');
     const stage2 = await installBuiltinGateway({ source, setupDir, home: accepted, version: '1.0.22', allowLan: true,
-      cli: setupCli(accepted, []), installRuntime: async () => 'installed', firewall: async () => ({ code: 0, stdout: '' }) });
+      cli: setupCli(accepted, []), installRuntime: async () => 'installed', portAvailable: async () => true,
+      firewall: async () => ({ code: 0, stdout: '' }) });
     assert.equal(stage2, 'builtin-installed');
     assert.equal(JSON.parse(readFileSync(join(accepted, 'gateway.json'), 'utf8')).allow_lan, true);
 
@@ -289,12 +314,12 @@ test('a declined UAC prompt keeps the built-in gateway on loopback', async () =>
     const bare = join(root, 'home3');
     const bareCalls: string[][] = [];
     assert.equal(await installBuiltinGateway({ source, setupDir, home: bare, version: '1.0.22', allowLan: false,
-      cli: setupCli(bare, bareCalls), installRuntime: async () => 'installed' }), 'builtin-needs-upstream');
+      cli: setupCli(bare, bareCalls), installRuntime: async () => 'installed', portAvailable: async () => true }), 'builtin-needs-upstream');
     assert.deepEqual(bareCalls.map(args => args[0]), ['init', 'autostart']);
     assert.match(keyLine(bare), /^sk-oep-/);
     writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: 'http://llm.example.com' }));
     assert.equal(await installBuiltinGateway({ source, setupDir, home: join(root, 'home4'), version: '1.0.22', allowLan: false,
-      cli: setupCli(join(root, 'home4'), []), installRuntime: async () => 'installed' }), 'builtin-config-invalid');
+      cli: setupCli(join(root, 'home4'), []), installRuntime: async () => 'installed', portAvailable: async () => true }), 'builtin-config-invalid');
     assert.equal(await installBuiltinGateway({ source: join(root, 'missing'), setupDir, home: join(root, 'home5'), version: '1', allowLan: false }),
       'builtin-unavailable');
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -410,7 +435,8 @@ else if (action === 'install-builtin') {
   mkdirSync(home, { recursive: true });
   writeFileSync(join(home, 'gateway.env'), ['LITELLM_MASTER_KEY', 'fixture'].join('='));
   console.log('builtin-lan-declined');
-} else console.log(args[1] === 'installer-ok' ? 'configured' : 'settings-failed');
+} else if (action === 'builtin-port') console.log('4100');
+else console.log(args[1] === 'installer-ok' ? 'configured' : 'settings-failed');
 `);
     const archiveArgs = desktopSetupArchive(root, source, '1.0.22', ['vendor/llm-gateway/wheels.json']);
     const local = join(root, 'local');
@@ -420,10 +446,11 @@ else if (action === 'install-builtin') {
     writeFileSync(join(setupDir, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: origin, mode: 'lan' }));
     const data = join(root, 'data');
     const log = join(root, 'setup.log');
+    const portResult = join(root, 'port.txt');
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     await new Promise<void>((done, fail) => execFile(powerShell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', resolve('scripts/windows/Install-OEPDesktop.ps1'), ...archiveArgs, '-SetupDirectory', setupDir, '-Log', log,
-      '-InstallRoot', join(root, 'app'), '-DataRoot', data, '-InstallerLanguage', '1033', '-Silent'],
+      '-InstallRoot', join(root, 'app'), '-DataRoot', data, '-InstallerLanguage', '1033', '-GatewayPortFile', portResult, '-Silent'],
     { env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: local, OEP_DATA_DIR: data }, windowsHide: true, timeout: 120_000 },
     error => error ? fail(error) : done()));
     const setupLog = readFileSync(log, 'utf8');
@@ -433,7 +460,9 @@ else if (action === 'install-builtin') {
     assert.match(setupLog, /Windows administrator approval was declined. The gateway was set up for this computer only./);
     const calls = readFileSync(join(local, 'calls.txt'), 'utf8').trim().split(/\r?\n/);
     // The fake apply step answers 'configured' only when setup passed 'installer-ok' after the built-in install.
-    assert.deepEqual(calls, ['inspect silent', 'install-builtin yes 1.0.22 silent', 'apply local']);
+    assert.deepEqual(calls, ['inspect silent', 'install-builtin yes 1.0.22 silent', 'builtin-port', 'apply local']);
+    assert.match(setupLog, /Built-in LLM gateway port 4100/);
+    assert.equal(readFileSync(portResult, 'utf8'), '4100');
     assert.equal(readFileSync(join(data, 'gateway-builtin.status'), 'utf8'), 'builtin-lan-declined');
     assert.equal(readFileSync(join(data, 'gateway-handoff.status'), 'utf8'), 'configured');
   } finally {
@@ -537,13 +566,16 @@ test('an OEP upgrade refreshes only its own gateway runtime and restarts it when
     const calls: string[][] = [];
     const cli: GatewayCli = async (args) => {
       calls.push(args);
-      return { code: 0, json: { ok: true, state: 'serving', ours: true } };
+      return { code: 0, json: { ok: true, state: 'serving', ours: true, port: 4000 } };
     };
     assert.equal(await refreshBuiltinGateway({ source, home, cli }), 'builtin-not-ours');
     await installGatewayRuntime(source, home);
     writeFileSync(join(home, 'runtime', 'oep_gateway', 'cli.py'), 'stale');
     assert.equal(await refreshBuiltinGateway({ source, home, cli }), 'builtin-current');
     assert.deepEqual(calls, [], 'an unchanged wheel list refreshes package files without a restart');
+    assert.equal(await refreshBuiltinGateway({ source, home, cli, start: true,
+      portAvailable: async () => assert.fail('The running OEP gateway keeps port 4000') }), 'builtin-current');
+    assert.deepEqual(calls.splice(0), [['status']]);
     assert.notEqual(readFileSync(join(home, 'runtime', 'oep_gateway', 'cli.py'), 'utf8'), 'stale');
     const updated = fakeRelease(join(root, 'next'), { 'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 2\n' } });
     assert.equal(await refreshBuiltinGateway({ source: updated, home, cli }), 'builtin-refreshed');

@@ -61,6 +61,8 @@ LangString RunText ${LANG_TRADCHINESE} "開啟 OEP"
 LangString RunText ${LANG_ENGLISH} "Open OEP"
 LangString LanDeclinedText ${LANG_TRADCHINESE} "OEP 已安裝。未取得 Windows 系統管理員核准，LLM Gateway 已設為僅供這台電腦使用。"
 LangString LanDeclinedText ${LANG_ENGLISH} "OEP is installed. Windows administrator approval was declined, so the LLM gateway was set up for this computer only."
+LangString GatewayPortText ${LANG_TRADCHINESE} "內建 LLM Gateway 連接埠 $GatewayPort"
+LangString GatewayPortText ${LANG_ENGLISH} "Built-in LLM gateway port $GatewayPort"
 LangString AppSection ${LANG_TRADCHINESE} "OEP 桌面版"
 LangString AppSection ${LANG_ENGLISH} "OEP desktop app"
 LangString DesktopSection ${LANG_TRADCHINESE} "建立桌面捷徑（首次安裝）"
@@ -80,6 +82,7 @@ Var ProgressWindow
 Var Repair
 Var SkipLaunch
 Var LanDeclined
+Var GatewayPort
 
 Function .onInit
   ${GetParameters} $R0
@@ -158,8 +161,13 @@ Section "-Install"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow $1 $Repair'
+  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" $1 $Repair'
   Pop $0
+  ${If} ${FileExists} "$PLUGINSDIR\gateway-port.txt"
+    FileOpen $1 "$PLUGINSDIR\gateway-port.txt" r
+    FileRead $1 $GatewayPort
+    FileClose $1
+  ${EndIf}
   ${If} $0 == 12
     SetErrorLevel 0
     Quit
@@ -192,8 +200,14 @@ SectionEnd
 
 Function ShowSetupResult
   ${If} $LanDeclined == 1
-    ${NSD_SetText} $mui.FinishPage.Text "$(LanDeclinedText)"
+    StrCpy $0 "$(LanDeclinedText)"
+  ${Else}
+    ${NSD_GetText} $mui.FinishPage.Text $0
   ${EndIf}
+  ${If} $GatewayPort != ""
+    StrCpy $0 "$0$\r$\n$\r$\n$(GatewayPortText)"
+  ${EndIf}
+  ${NSD_SetText} $mui.FinishPage.Text $0
 FunctionEnd
 
 Function LaunchOEP

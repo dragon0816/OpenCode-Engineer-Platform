@@ -27,7 +27,7 @@ export function bindLlmGateway() {
   const toggle = find('llm-gateway-lan-toggle');
   const useForOep = find('llm-gateway-use');
   const buttons = {
-    start: find('llm-gateway-start'), stop: find('llm-gateway-stop'), test: find('llm-gateway-test'),
+    install: find('llm-gateway-install'), start: find('llm-gateway-start'), stop: find('llm-gateway-stop'), test: find('llm-gateway-test'),
     refresh: find('llm-gateway-refresh'), 'copy-key': find('llm-gateway-copy-key'),
   };
   let view;
@@ -37,11 +37,12 @@ export function bindLlmGateway() {
   function update() {
     const installed = Boolean(view?.installed);
     const managed = installed && view.managed;
+    buttons.install.hidden = installed || !view?.installAvailable;
     buttons.start.hidden = !managed || view.state !== 'stopped';
     buttons.stop.hidden = !view?.ours;
     buttons.test.hidden = !view || view.state === 'absent';
     useForOep.hidden = !managed || !view.configured || view.state !== 'serving';
-    buttons.refresh.hidden = !managed;
+    buttons.refresh.hidden = !managed || !view.configured;
     buttons['copy-key'].hidden = !installed;
     toggle.closest('label').hidden = !managed;
     upstream.hidden = !managed || view.configured;
@@ -93,6 +94,7 @@ export function bindLlmGateway() {
   }
 
   buttons.start.addEventListener('click', () => void act('start'));
+  buttons.install.addEventListener('click', () => void act('install'));
   buttons.stop.addEventListener('click', () => void act('stop'));
   buttons.test.addEventListener('click', () => void act('test', {}, (result) =>
     setText(note, (result.passed ? message('llmGateway.test-passed') : message('llmGateway.test-failed')))));
