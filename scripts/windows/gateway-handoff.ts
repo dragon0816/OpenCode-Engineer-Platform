@@ -260,7 +260,7 @@ if (import.meta.main) {
     const home = builtinGatewayHome();
     const path = home ? join(home, 'handoff.json') : '';
     if (action === 'inspect') {
-      // inspect <setup folder> <data root> <silent|interactive>; setup captures the host for its interactive form only.
+      // inspect <setup folder> <data root> <silent|interactive>; setup receives mode and status only.
       const silent = rest[0] === 'silent';
       const choice = await inspectGatewayChoice(location, path, configuredAddress(prior), gatewayHomes(), fetch, silent);
       const firewallOpen = !silent && choice.installed && await firewallRuleState() === 'present';

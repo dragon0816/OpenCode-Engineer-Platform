@@ -114,12 +114,10 @@ function Remove-FailedUpgradeVersion($InstallRoot, $Journal) {
         Check-OEP '將失敗版本移入回退暫存目錄失敗。' $target
         [IO.Directory]::Move($target, $discard)
     }
-    foreach ($temp in @($discard, (Root-OEP (Join-Path $InstallRoot ".install-$($Journal.id)")))) {
-        if ([IO.Directory]::Exists($temp)) {
-            [void]@(Tree-OEP $temp)
-            Check-OEP '移除失敗升級的暫存目錄失敗。' $temp
-            [IO.Directory]::Delete($temp, $true)
-        }
+    if ([IO.Directory]::Exists($discard)) {
+        [void]@(Tree-OEP $discard)
+        Check-OEP '移除失敗升級的暫存目錄失敗。' $discard
+        [IO.Directory]::Delete($discard, $true)
     }
 }
 
@@ -248,8 +246,10 @@ function Restore-Upgrade($InstallRoot, $DataRoot, $JournalPath, $Journal) {
     Verify-OEP $DataRoot $manifest.inventory 'backup.manifest.json'
     Select-OEPVersion $InstallRoot $DataRoot $Journal.previous
     Remove-FailedUpgradeVersion $InstallRoot $Journal
-    if (!$Journal.repair -and $Journal.createdVersion -eq $false) {
-        Clear-OEPArtifact (Root-OEP (Join-Path $InstallRoot ".install-$($Journal.id)")) -Directory
+    if (!$Journal.repair) {
+        $versionStage = Root-OEP (Join-Path $InstallRoot ".install-$($Journal.id)")
+        Clear-OEPArtifact $versionStage -Directory -BestEffort
+        Clear-OEPArtifact (Root-OEP "$versionStage-copy") -Directory -BestEffort
     }
     Log-OEP $InstallRoot 'ROLLBACK OK'
     Check-OEP '移除升級執行標記失敗。' 'upgrade.active'
