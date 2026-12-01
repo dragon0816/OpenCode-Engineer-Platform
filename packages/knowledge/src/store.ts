@@ -1204,21 +1204,52 @@ const schema = this.reviewSchema(vault, base);
     return selectReviewedCards(previous, candidate, new Set([...decisions].filter(([, decision]) => decision === 'accepted').map(([card]) => card)));
   }
 
-  publishReview(id: string, fault?: (point: 'before-blob' | 'mid-commit' | 'after-commit') => void) {
+  /**
+   * The edition an approved, unpublished review publishes. `publishedAt` pins the publication time, so an offline
+   * export made before the review is used or published has the same content as the later edition.
+   */
+  private approvedReviewEdition(review: Record<string, unknown>, id: string, publishedAt?: string) {
+    if (review.status !== 'approved') throw new Error('Human approval is required');
+    this.currentReview(id);
+    const vault = String(review.vault);
+    const parent = this.publication(vault)?.revision;
+    if ((parent ?? null) !== review.parent) throw new Error('Published base has changed');
+    const revision = 'review-' + sha256(id);
+    if (this.publication(vault, revision)) throw new Error('Revision already exists');
+    const draft = JSON.parse(String(review.draft)) as ReviewDraft;
+    const decisions = draft.vault.kind === 'bi' ? this.cardDecisions(id) : new Map<string, CardDecision>();
+    const snapshot = decisions.size ? this.reviewPublication(draft, id, parent, decisions) :
+      this.reviewSnapshot(draft, revision, parent, 'decision');
+    return { vault, revision, draft, snapshot: publishedAt === undefined ? snapshot :
+      validateSnapshot({ ...snapshot, publication: { ...snapshot.publication, publishedAt } }) };
+  }
+
+  /**
+   * Exports an approved review as an offline `.oepkb` without publishing it. A review that is already published
+   * exports its edition while that edition is active.
+   */
+  exportReviewPortable(id: string, options: { publishedAt: string; domains?: Parameters<typeof editionDomains>[1];
+    secret?: (value: string) => boolean; benchmarkScore?: number }) {
+    const review = this.review(id);
+    const vault = String(review.vault);
+    const title = (JSON.parse(String(review.draft)) as ReviewDraft).vault.title;
+    if (review.publication) {
+      return { vault, title, revision: String(review.publication), published: true,
+        data: this.exportPortable(vault, String(review.publication), options) };
+    }
+    const { revision, snapshot } = this.approvedReviewEdition(review, id, options.publishedAt);
+    const domains = editionDomains(snapshot, options.domains);
+    const classification = this.vaultClassification(vault)?.label ?? 'unclassified';
+    const data = writePortable(snapshot, { domains, classification, introduction: this.introduction(vault),
+      benchmarks: this.benchmarkSets(vault) ?? [], benchmarkScore: options.benchmarkScore, secret: options.secret });
+    return { vault, title, revision, published: false, data };
+  }
+
+  publishReview(id: string, fault?: (point: 'before-blob' | 'mid-commit' | 'after-commit') => void, publishedAt?: string) {
     const result = this.transaction(() => {
       const review = this.review(id);
       if (review.publication) return { revision: String(review.publication), replay: true };
-      if (review.status !== 'approved') throw new Error('Human approval is required');
-      this.currentReview(id);
-      const vault = String(review.vault);
-      const parent = this.publication(vault)?.revision;
-      if ((parent ?? null) !== review.parent) throw new Error('Published base has changed');
-      const revision = 'review-' + sha256(id);
-      if (this.publication(vault, revision)) throw new Error('Revision already exists');
-      const draft = JSON.parse(String(review.draft)) as ReviewDraft;
-      const decisions = draft.vault.kind === 'bi' ? this.cardDecisions(id) : new Map<string, CardDecision>();
-      const snapshot = decisions.size ? this.reviewPublication(draft, id, parent, decisions) :
-        this.reviewSnapshot(draft, revision, parent, 'decision');
+      const { vault, revision, draft, snapshot } = this.approvedReviewEdition(review, id, publishedAt);
       fault?.('before-blob');
       this.writeSnapshot(snapshot, Buffer.from(String(review.draft)), draft.allowModel === true,
         id, () => fault?.('mid-commit'));
