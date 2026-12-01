@@ -966,3 +966,17 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Ingest converted folder sources in one build and review. Cover the resulting undated cards through Git publish, subscribe, bind and cite.
 - [x] Distinguish Git editions in Knowledge and assistant choices. Remove the Knowledge and Git publish prompts and label unconfigured benchmark questions.
 - [x] Enlarge composer thumbnails and remove discarded draft uploads from session files.
+
+## 2026-12-01 1.0.24 acceptance fixes (branch `t3/fix-acceptance-workflow-mcp`)
+
+[Decision record](DECISIONS.md#2026-12-01-fix-seven-1024-acceptance-findings-workflow-build-mcp-chat-helpers-contacts)
+
+- [x] A4 Workflow build from attachments: 30 min default turn limit, progress-aware limit, relay idle timeout and frame cap, kept drafts with 「繼續建置」. Tests: `turn-progress` (fake slow model and slow stream), `web-turn-limits`.
+- [x] Custom MCP: trusted on add or edit, legacy untrusted servers adopted at start, changes applied without a restart, MCP restart keeps pairing. Tests: `mcp-adopt`, `tests/e2e/custom-mcp-live.ts` (pinned OpenCode), updated `custom-mcp-browser.ts`.
+- [x] 409 `turn-pending`: next message queues behind the running turn; composer retries. Test: `chat-turn-queue`.
+- [x] Workflow draft runs on the owner's Run click and is installed by that run. Test: `workflow-run-draft`; e2e `capabilities` adjusted.
+- [x] External helpers get the project folder by default. Tests: `helper-project-folder`, e2e `external-helpers`.
+- [x] Business card contacts export as vCard and CSV. Test: `business-card-export`.
+- [x] OpenCode unavailable notice clears once OpenCode is back. Test: e2e `opencode-recovery-browser` (in `test:e2e:browser`).
+- [ ] Live re-check on the company test PC with 1.0.25: A4 Workflow build from the .docx and .xlsx, MXO MCP add without trust or restart, a quick follow-up message, helper project turn, contact export opened in Outlook and Excel.
+- [ ] Root cause of the ~20 s `turn-pending` window was not reproduced offline; confirm on the test PC that the follow-up now waits and runs.
