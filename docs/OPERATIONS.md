@@ -37,7 +37,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
 .\scripts\windows\Install-OEP.ps1 -Source 'C:\下載\OEP-0.0.0-windows-x64.zip'
 ~~~
 
-程式位於 %LOCALAPPDATA%\Programs\OEP\<版本>。current.json 記錄啟用版本、安裝時間和清單雜湊。安裝紀錄放在程式目錄，讓資料目錄保有原樣。也可傳入已解壓的發行資料夾。須指定 -AllowDowngrade 才能安裝較低版本。
+程式位於 %LOCALAPPDATA%\Programs\OEP\<版本>。current.json 記錄啟用版本、安裝時間和清單雜湊。安裝紀錄放在程式目錄，讓資料目錄保有原樣。傳入已解壓的發行資料夾時，請在資料夾旁保留原 ZIP 和 SHA256SUMS。須指定 -AllowDowngrade 才能安裝較低版本。
 
 ## 配對另一個測試瀏覽器
 

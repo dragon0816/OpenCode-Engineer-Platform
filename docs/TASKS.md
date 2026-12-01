@@ -973,4 +973,5 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Skip a matching installation. Support explicit selective repair through setup and Windows maintenance, with journal recovery.
 - [x] Reopen OEP through Explorer when setup stopped it. Continue a progressing OpenCode startup and cancel it on an explicit stop.
 - [x] Measure before and after with a synthetic 7,955-file release. Exercise NSIS silent no-op and detached repair restart, archive corruption, selective replacement, and a slow Windows Job. [Decisions and timings](DECISIONS.md#2026-12-01-verify-windows-release-archives-once)
+- [x] Isolated verification passed lint (835 files), typecheck, the full suite (457/457), scan (1,684 files, zero hits), desktop contracts (42/42), upgrade and rollback (5/5), and backup and restore (1/1).
 - [ ] Verify the released installer and its first start on the PC that encountered the slow scan.
