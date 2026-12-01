@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { attentionVersion, hostGrantsVersion, projectsRootVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { gatewayRemoteSetupFile } from '../../packages/contracts/src/gateway-handoff.ts';
 import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
 import { currentVault, seedCurrentBrowserFixture } from '../fixtures/upgrade/current-browser.ts';
@@ -287,6 +288,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
   const executable = join(releaseRoot, 'OEP.exe');
   const data = join(root, 'data');
   mkdirSync(data);
+  writeFileSync(join(data, gatewayRemoteSetupFile), 'remote');
   const appData = join(process.env.APPDATA!, 'OEP');
   const appDataBefore = existsSync(appData);
   const first = launch(executable, data, [], true);
@@ -294,6 +296,17 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
   try {
     page = await attach(first.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
     const origin = new URL(page.url).origin;
+    await t.test('remote choice opens Gateway settings on first launch', async () => {
+      await page!.ready(`(() => {
+        const title = document.querySelector('#gateway-setup-title')?.textContent;
+        return document.querySelector('#gateway-setup')?.open && document.querySelector('#gateway-detect')?.hidden &&
+          (title === '設定遠端 Gateway' || title === 'Set up your remote gateway');
+      })()`);
+      assert.equal(await page!.evaluate("document.querySelector('#gateway-key').value"), '');
+      await page!.evaluate("document.querySelector('#gateway-skip').click(); true");
+      await page!.ready("!document.querySelector('#gateway-setup').open");
+      assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), false);
+    });
     await page.ready('document.querySelector("#stop")?.disabled === false', 90_000);
     assert.equal(await page.evaluate('location.origin'), origin);
     assert.ok(await page.evaluate('screenX + outerWidth < -1000 && screenY + outerHeight < -1000'), 'desktop test window is off-screen');

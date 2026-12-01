@@ -25,6 +25,7 @@ export function bindLlmGateway() {
   const note = find('llm-gateway-message');
   const upstream = find('llm-gateway-upstream');
   const toggle = find('llm-gateway-lan-toggle');
+  const useForOep = find('llm-gateway-use');
   const buttons = {
     start: find('llm-gateway-start'), stop: find('llm-gateway-stop'), test: find('llm-gateway-test'),
     refresh: find('llm-gateway-refresh'), 'copy-key': find('llm-gateway-copy-key'),
@@ -39,6 +40,7 @@ export function bindLlmGateway() {
     buttons.start.hidden = !managed || view.state !== 'stopped';
     buttons.stop.hidden = !view?.ours;
     buttons.test.hidden = !view || view.state === 'absent';
+    useForOep.hidden = !managed || !view.configured || view.state !== 'serving';
     buttons.refresh.hidden = !managed;
     buttons['copy-key'].hidden = !installed;
     toggle.closest('label').hidden = !managed;

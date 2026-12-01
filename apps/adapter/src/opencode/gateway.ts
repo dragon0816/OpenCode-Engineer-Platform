@@ -24,9 +24,12 @@ export type GatewayModelCatalog = {
 };
 
 export const gatewayCredentialNames = ['OEP_LITELLM_BASE_URL', 'OEP_LITELLM_API_KEY'] as const;
+export const savedRemoteGatewayNames = ['OEP_SAVED_REMOTE_GATEWAY_URL', 'OEP_SAVED_REMOTE_GATEWAY_KEY'] as const;
 export const gatewayCredentialEnvironment = windowsCredentials({
   [gatewayCredentialNames[0]]: 'OEP/Gateway/base-url',
   [gatewayCredentialNames[1]]: 'OEP/Gateway/api-key',
+  [savedRemoteGatewayNames[0]]: 'OEP/Gateway/saved-remote-url',
+  [savedRemoteGatewayNames[1]]: 'OEP/Gateway/saved-remote-key',
 });
 
 export function gatewayCredentialValues(credentials?: CredentialEnvironment) {

@@ -82,9 +82,13 @@ export async function healthy(url: string, fetchGateway: typeof fetch) {
 export function localGatewayHealth(found: FoundGateway, fetchGateway: typeof fetch) {
   const base = new URL(found.baseUrl);
   const health = new URL(found.healthUrl);
-  const host = health.hostname;
-  return base.origin === health.origin && (host === 'localhost' || host === 'localhost.' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host))
+  return base.origin === health.origin && isLoopbackGateway(health)
     ? healthy(health.href, fetchGateway) : Promise.resolve(false);
+}
+
+export function isLoopbackGateway(url: URL) {
+  const host = url.hostname;
+  return host === 'localhost' || host === 'localhost.' || host === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(host);
 }
 
 /** What the operating system reports about local processes, listeners and scheduled tasks. Tests pass a fake. */
@@ -122,6 +126,10 @@ async function homeGateway(home: string, source: 'aep' | 'oep'): Promise<FoundGa
     ...(nonempty(settings.default_model) && { defaultModel: settings.default_model }) };
 }
 
+export function findBuiltinGateway(home?: string) {
+  return home ? homeGateway(home, 'oep') : undefined;
+}
+
 const absoluteWindows = (value: string) => /^[a-z]:[\\/]/i.test(value) && !/[\u0000-\u001f"*?<>|]/.test(value.slice(2));
 
 /** The `--config` value of a command line when it names `litellm-config.yaml` by absolute path. */
@@ -146,7 +154,7 @@ function folderGateway(source: 'process' | 'task', folder: string, listenPort: n
   return { source, baseUrl, healthUrl: baseUrl + healthPath, keyFile: join(folder, '.env'), keyName: masterKeyName, installDir: folder };
 }
 
-async function processGateway(signals: LocalGatewaySignals): Promise<FoundGateway | undefined> {
+async function processGateway(signals: LocalGatewaySignals, accept: (found: FoundGateway) => boolean): Promise<FoundGateway | undefined> {
   const [processes, listeners] = await Promise.all([signals.processes(), signals.listeners()]);
   const byPid = new Map(processes.map(item => [item.pid, item]));
   for (const item of processes) {
@@ -157,7 +165,8 @@ async function processGateway(signals: LocalGatewaySignals): Promise<FoundGatewa
     const listening = listeners.some(({ port: listenPort, pid }) => listenPort === wanted &&
       (pid === item.pid || byPid.get(pid)?.parentPid === item.pid || item.parentPid === pid));
     const folder = win32.dirname(config);
-    if (listening && await gatewayFolder(folder)) return folderGateway('process', folder, wanted);
+    const found = folderGateway('process', folder, wanted);
+    if (listening && accept(found) && await gatewayFolder(folder)) return found;
   }
 }
 
@@ -175,12 +184,11 @@ export function taskScriptFolders(action: { execute: string; arguments?: string;
   return [...folders];
 }
 
-async function taskGateway(signals: LocalGatewaySignals): Promise<FoundGateway | undefined> {
+async function taskGateway(signals: LocalGatewaySignals, accept: (found: FoundGateway) => boolean): Promise<FoundGateway | undefined> {
   for (const action of await signals.tasks()) {
     for (const folder of taskScriptFolders(action)) {
-      if (await gatewayFolder(folder)) {
-        return folderGateway('task', folder, litellmPort(action.arguments ?? '') ?? defaultGatewayPort);
-      }
+      const found = folderGateway('task', folder, litellmPort(action.arguments ?? '') ?? defaultGatewayPort);
+      if (accept(found) && await gatewayFolder(folder)) return found;
     }
   }
 }
@@ -189,24 +197,40 @@ async function taskGateway(signals: LocalGatewaySignals): Promise<FoundGateway |
  * The detection order of DECISIONS 2026-11-30: the handoff file, AEP's gateway home, OEP's gateway home, a local
  * LiteLLM process or scheduled task, then the health route on port 4000 (which finds a gateway without its key).
  */
-export async function findGateway(handoffPath: string, homes: GatewayHomes, fetchGateway: typeof fetch = fetch, probe = true):
+export async function findGateway(handoffPath: string, homes: GatewayHomes, fetchGateway: typeof fetch = fetch, probe = true,
+  accept: (found: FoundGateway) => boolean = () => true):
   Promise<{ found?: FoundGateway; handoffStage?: 'handoff-missing' | 'handoff-invalid' }> {
   const { handoff, stage } = await readHandoff(handoffPath);
-  if (handoff) return { found: { source: 'handoff', ...handoff } };
+  if (handoff) {
+    const found = { source: 'handoff', ...handoff } as const;
+    if (accept(found)) return { found };
+  }
   for (const [source, home] of [['aep', homes.aep], ['oep', homes.oep]] as const) {
     const found = home ? await homeGateway(home, source) : undefined;
-    if (found) return { found, handoffStage: stage };
+    if (found && accept(found)) return { found, handoffStage: stage };
   }
   if (homes.signals) {
     // Operating system queries fail soft: a missing cmdlet or a timeout means "not found here".
-    const found = await processGateway(homes.signals).catch(() => undefined) ?? await taskGateway(homes.signals).catch(() => undefined);
+    const found = await processGateway(homes.signals, accept).catch(() => undefined) ??
+      await taskGateway(homes.signals, accept).catch(() => undefined);
     if (found) return { found, handoffStage: stage };
   }
-  if (probe && await healthy(defaultHealth, fetchGateway)) {
-    return { found: { source: 'health', baseUrl: loopback(defaultGatewayPort), healthUrl: defaultHealth,
-      keyName: masterKeyName }, handoffStage: stage };
+  const health = { source: 'health', baseUrl: loopback(defaultGatewayPort), healthUrl: defaultHealth, keyName: masterKeyName } as const;
+  if (probe && accept(health) && await healthy(defaultHealth, fetchGateway)) {
+    return { found: health, handoffStage: stage };
   }
   return { handoffStage: stage };
+}
+
+export async function findOtherLocalGateway(path: string, homes: GatewayHomes, fetchGateway = fetch) {
+  const builtin = await findBuiltinGateway(homes.oep);
+  const keyPath = (path?: string) => path && win32.normalize(path).toLowerCase();
+  return findGateway(path, homes, fetchGateway, true, found => {
+    if (found.source === 'oep' || !isLoopbackGateway(new URL(found.baseUrl))) return false;
+    if (!builtin) return true;
+    return found.keyFile ? keyPath(found.keyFile) !== keyPath(builtin.keyFile)
+      : new URL(found.baseUrl).origin !== new URL(builtin.baseUrl).origin;
+  });
 }
 
 /**

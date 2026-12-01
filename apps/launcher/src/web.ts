@@ -11,7 +11,7 @@ import { acquireBrowserLauncher, openBrowser, requestedReopen } from './browser.
 import { desktopChannel, type DesktopChannel } from './desktop-channel.ts';
 import { repo } from './paths.ts';
 import { startRuntime } from './runtime.ts';
-import { gatewayCredentialValues, gatewayCredentialEnvironment } from '../../adapter/src/opencode/gateway.ts';
+import { gatewayCredentialValues, gatewayCredentialEnvironment, gatewayCredentialNames } from '../../adapter/src/opencode/gateway.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
 import { pickLocalReference, type ReferencePicker } from '../../adapter/src/runs/reference-picker.ts';
 import type { SecretStore } from '../../adapter/src/runs/secret-entry.ts';
@@ -43,12 +43,18 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     process.env.OEP_PYTHON = bundledPython;
     process.env.PYTHONDONTWRITEBYTECODE = '1';
   }
-  const credentials = test?.credentials ?? gatewayCredentialEnvironment;
+  const desktopTest = Boolean(desktop && process.env.NODE_TEST_CONTEXT && process.env.OEP_DESKTOP_E2E === '1');
+  let credentials = test?.credentials ?? gatewayCredentialEnvironment;
   const picker: ReferencePicker | undefined = desktop && ((kind, locale, signal, purpose) =>
     kind === 'folder' ? desktop.pickFolder(locale, signal, purpose) : pickLocalReference(kind, locale, signal, purpose));
-  // The packaged desktop gate starts the real service in a separate process. Keep its project secrets in memory.
+  // The packaged desktop gate starts the real service in a separate process. Keep its fixture credentials in memory.
   let projectSecretStore: SecretStore | undefined;
-  if (desktop && process.env.NODE_TEST_CONTEXT && process.env.OEP_DESKTOP_E2E === '1') {
+  if (desktopTest) {
+    const gateway = new Map(gatewayCredentialNames.map(name => [name as string, process.env[name]]));
+    credentials = {
+      readCredentials: names => Object.fromEntries(names.map(name => [name, gateway.get(name)])),
+      writeCredential: (name, value) => { if (value === null) gateway.delete(name); else gateway.set(name, value); },
+    };
     const secrets = new Map<string, string>();
     projectSecretStore = {
       read: target => secrets.get(target),
@@ -83,7 +89,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     const profile = join(root, 'profile');
     mkdirSync(profile, { recursive: true });
     checkDirectory(profile);
-    let preferUserCredentials = Boolean(test);
+    let preferUserCredentials = Boolean(test) || desktopTest;
     while (!stopping) {
       stage = 'profile';
       const restart = Promise.withResolvers<boolean>();
@@ -113,7 +119,6 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         if (stopping) break;
         // Helpers run directly as the owner. Tests never look for CLIs installed on the test computer: only the
         // packaged desktop test runs helpers, and only the fake CLIs it names by their configured paths.
-        const desktopTest = process.env.OEP_DESKTOP_E2E === '1';
         const synthetic = Boolean(process.env.NODE_TEST_CONTEXT);
         const external = test || synthetic && !desktopTest ? undefined : {
           executor: new ExternalExecutor(root, directExternalHelpers({ search: !synthetic && !desktopTest })), checkOnStart: true,

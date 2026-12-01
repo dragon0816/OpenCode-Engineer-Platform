@@ -1,4 +1,5 @@
 export const gatewayHandoffStatusFile = 'gateway-handoff.status';
+export const gatewayRemoteSetupFile = 'gateway-remote-setup.pending';
 /** The built-in gateway install result (Install-OEPDesktop.ps1 writes it beside the handoff status). */
 export const gatewayBuiltinStatusFile = 'gateway-builtin.status';
 

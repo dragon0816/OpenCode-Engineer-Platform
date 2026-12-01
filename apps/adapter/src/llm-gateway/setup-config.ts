@@ -12,7 +12,7 @@ export type GatewaySetupConfig = {
 };
 
 const modelName = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const fields = new Set(['formatVersion', 'upstreamUrl', 'models', 'defaultModel', 'authentication', 'port', 'allowLan']);
+const fields = new Set(['formatVersion', 'upstreamUrl', 'models', 'defaultModel', 'authentication', 'port', 'allowLan', 'mode']);
 
 /** An https address without user name, query or fragment; plain http only to this computer (test doubles). */
 export function gatewayUpstreamUrl(value: unknown) {
@@ -38,6 +38,7 @@ export function parseGatewaySetupConfig(value: unknown): GatewaySetupConfig | un
   const input = value as Record<string, unknown>;
   if (Object.keys(input).some(name => !fields.has(name)) || input.formatVersion !== 1 ||
       input.authentication !== 'windows-integrated') return;
+  if (input.mode !== undefined && input.mode !== 'remote' && input.mode !== 'local') return;
   const upstreamUrl = gatewayUpstreamUrl(input.upstreamUrl);
   if (!upstreamUrl || !Array.isArray(input.models) || !input.models.length || input.models.length > 64) return;
   const models = input.models.map(model);

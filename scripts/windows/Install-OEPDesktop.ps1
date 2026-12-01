@@ -158,39 +158,96 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
     $result
 }
 
-# LAN access for the built-in gateway (DECISIONS 2026-11-30 "Optional LAN access for the built-in gateway"). Silent
-# installs take allowLan from oep-gateway.json next to the setup file (default no); interactive installs ask once.
-function Get-GatewayLanChoice([string]$Directory) {
-    $preset = $false
+function Read-GatewayChoice {
     try {
-        $path = Join-Path $Directory 'oep-gateway.json'
-        if ([IO.File]::Exists($path)) {
-            $value = (Read-SetupJson $path).allowLan
-            if ($value -is [bool]) { $preset = $value }
+        $tool = Join-Path $payload 'scripts\windows\gateway-handoff.ts'
+        $interaction = if ($Silent) { 'silent' } else { 'interactive' }
+        $result = @(Invoke-NodeOEP (Join-Path $payload 'OEP.exe') @(
+            '--disable-warning=ExperimentalWarning', $tool, 'inspect', $SetupDirectory, $DataRoot, $interaction) $payload)
+        if ($LASTEXITCODE -eq 0 -and $result.Count -eq 1 -and $result[0] -is [string]) {
+            $choice = $result[0] | ConvertFrom-Json
+            if ($choice.defaultMode -cin @('remote', 'local', 'existing')) { return $choice }
         }
-    } catch { }
-    if ($Silent) { return $preset }
+    } catch { } # The inspection result is for this dialog only.
+}
+
+function Show-GatewayChoice($Choice) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $form = [Windows.Forms.Form]@{
+        Text = $(if ($zh) { '選擇 LLM Gateway' } else { 'Choose an LLM gateway' })
+        AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; AutoScaleMode = 'Dpi'
+        FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false
+        StartPosition = 'CenterScreen'; TopMost = $true; ShowInTaskbar = $false
+    }
     try {
-        Add-Type -AssemblyName System.Windows.Forms
-        if ([Globalization.CultureInfo]::CurrentUICulture.Name -like 'zh*') {
-            $title = 'OEP LLM Gateway'
-            $text = "要讓同一個區域網路的其他電腦也能使用這台電腦的 LLM Gateway 嗎？`n`n" +
-                "選「是」：Windows 會請你同意一次系統管理員權限，只對公司網域與私人網路上的同一子網路開放。其他電腦仍需要這台 Gateway 的金鑰。`n" +
-                "選「否」：只有這台電腦可以使用（建議）。之後可以在 OEP 設定中更改。"
-        } else {
-            $title = 'OEP LLM gateway'
-            $text = "Allow other computers on your local network to use this computer's LLM gateway?`n`n" +
-                "Yes: Windows asks once for administrator approval, and only the same subnet on domain and private networks can connect. Other computers still need this gateway's key.`n" +
-                "No: only this computer can use it (recommended). You can change this later in OEP Settings."
+        $layout = [Windows.Forms.FlowLayoutPanel]@{
+            AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; FlowDirection = 'TopDown'
+            WrapContents = $false; Dock = 'Fill'; Padding = [Windows.Forms.Padding]::new(18)
         }
-        $owner = New-Object Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }
-        try {
-            $default = if ($preset) { [Windows.Forms.MessageBoxDefaultButton]::Button1 } else { [Windows.Forms.MessageBoxDefaultButton]::Button2 }
-            $answer = [Windows.Forms.MessageBox]::Show($owner, $text, $title, [Windows.Forms.MessageBoxButtons]::YesNo,
-                [Windows.Forms.MessageBoxIcon]::Question, $default)
-        } finally { $owner.Dispose() }
-        return $answer -eq [Windows.Forms.DialogResult]::Yes
-    } catch { return $preset }
+        $remoteText = if ($Choice.remoteHost) {
+            if ($zh) { "保留目前的遠端 Gateway（$($Choice.remoteHost)）" }
+            else { "Keep the current remote gateway ($($Choice.remoteHost))" }
+        } elseif ($zh) { '使用遠端 LLM Gateway（另一台電腦或公司 Gateway）' }
+        else { 'Use a remote LLM gateway (another computer or a company gateway)' }
+        $remote = [Windows.Forms.RadioButton]@{ AutoSize = $true; Text = $remoteText; UseMnemonic = $false }
+        $layout.Controls.Add($remote)
+        if (!$Choice.remoteHost) {
+            $detail = [Windows.Forms.Label]@{
+                AutoSize = $true; MaximumSize = [Drawing.Size]::new(490, 0)
+                Margin = [Windows.Forms.Padding]::new(23, 0, 3, 12)
+                Text = $(if ($zh) { '首次開啟 OEP 時，會自動開啟 Gateway 設定，讓你輸入網址和金鑰。' }
+                    else { 'OEP opens Gateway settings on first start so you can enter the URL and key.' })
+            }
+            $layout.Controls.Add($detail)
+        }
+        $local = [Windows.Forms.RadioButton]@{
+            AutoSize = $true; Text = $(if ($zh) { '在這台電腦安裝或使用內建 LLM Gateway' }
+                else { 'Install or use the built-in LLM gateway on this computer' })
+        }
+        $layout.Controls.Add($local)
+        $lan = [Windows.Forms.CheckBox]@{
+            AutoSize = $true; Checked = $Choice.allowLan -eq $true; Margin = [Windows.Forms.Padding]::new(23, 0, 3, 3)
+            Text = $(if ($zh) { '允許同一區域網路上的其他電腦使用' } else { 'Allow other computers on the local network to connect' })
+        }
+        $layout.Controls.Add($lan)
+        $lanDetail = [Windows.Forms.Label]@{
+            AutoSize = $true; MaximumSize = [Drawing.Size]::new(490, 0)
+            Margin = [Windows.Forms.Padding]::new(23, 0, 3, 12)
+            Text = $(if ($zh) { '變更區域網路存取時，Windows 可能要求系統管理員權限以更新防火牆。' }
+                else { 'Windows may ask for administrator approval to update the firewall when LAN access changes.' })
+        }
+        $layout.Controls.Add($lanDetail)
+        $existing = [Windows.Forms.RadioButton]@{
+            AutoSize = $true; Text = $(if ($zh) { '使用這台電腦上已有的 Gateway' }
+                else { 'Use the gateway already on this computer' })
+        }
+        if ($Choice.other) { $layout.Controls.Add($existing) }
+        $buttons = [Windows.Forms.FlowLayoutPanel]@{
+            AutoSize = $true; FlowDirection = 'RightToLeft'; Dock = 'Fill'; Margin = [Windows.Forms.Padding]::new(0, 12, 0, 0)
+        }
+        $next = [Windows.Forms.Button]@{
+            AutoSize = $true; DialogResult = 'OK'; Text = $(if ($zh) { '繼續' } else { 'Continue' })
+        }
+        $cancel = [Windows.Forms.Button]@{
+            AutoSize = $true; DialogResult = 'Cancel'; Text = $(if ($zh) { '取消' } else { 'Cancel' })
+        }
+        $buttons.Controls.Add($next)
+        $buttons.Controls.Add($cancel)
+        $layout.Controls.Add($buttons)
+        $form.Controls.Add($layout)
+        $form.AcceptButton = $next
+        $form.CancelButton = $cancel
+        $local.add_CheckedChanged({ $lan.Enabled = $lanDetail.Enabled = $local.Checked })
+        switch ($Choice.defaultMode) {
+            'remote' { $remote.Checked = $true; $form.ActiveControl = $remote }
+            'existing' { $existing.Checked = $true; $form.ActiveControl = $existing }
+            default { $local.Checked = $true; $form.ActiveControl = $local }
+        }
+        $lan.Enabled = $lanDetail.Enabled = $local.Checked
+        if ($form.ShowDialog() -ne [Windows.Forms.DialogResult]::OK) { return }
+        $mode = if ($remote.Checked) { 'remote' } elseif ($existing.Checked) { 'existing' } else { 'local' }
+        @{ mode = $mode; allowLan = $lan.Checked }
+    } finally { $form.Dispose() }
 }
 
 $payload = $null
@@ -268,38 +325,89 @@ try {
         $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $script = 'Install-OEP.ps1'
     }
+    $choice = $null
+    $mode = 'keep'
+    $allowLan = 'keep'
     if ($SetupDirectory) {
         Write-SetupProgress 'prepare'
-        $prepared = Invoke-GatewaySetup $payload 'prepare' @($SetupDirectory) 'installer-other'
+        $choice = Read-GatewayChoice
+        if ($choice -and !$Silent) {
+            try {
+                $answer = Show-GatewayChoice $choice
+                if (!$answer) { Write-SetupLog 'gateway choice cancelled'; exit 12 }
+                $mode = $answer.mode
+                $allowLan = if ($answer.allowLan) { 'yes' } else { 'no' }
+            } catch {
+                $choice = $null
+                Write-SetupLog 'gateway choice unavailable'
+            }
+        } elseif ($choice.presetMode -cin @('remote', 'local')) {
+            $mode = $choice.presetMode
+            if ($choice.presetLan -is [bool]) { $allowLan = if ($choice.presetLan) { 'yes' } else { 'no' } }
+        }
+        Write-SetupLog "gateway choice $mode"
     }
-    # No gateway and no gateway pack: install OEP's built-in gateway when this release carries it.
+
+    $prepared = $null
+    $target = $null
     $builtin = $null
-    if ($SetupDirectory -and $prepared -ceq 'pack-absent' -and
-        [IO.File]::Exists((Join-Path $payload 'vendor\llm-gateway\wheels.json'))) {
-        Write-SetupProgress 'gateway'
-        $lan = if (Get-GatewayLanChoice $SetupDirectory) { 'yes' } else { 'no' }
-        $builtin = Invoke-GatewaySetup $payload 'install-builtin' @($payload, $SetupDirectory, $lan, [string]$manifest.version) 'builtin-failed'
-        if ($builtin -cne 'builtin-unavailable' -and $builtin -cne 'builtin-failed') { $prepared = 'installer-ok' }
-    } elseif ($SetupDirectory -and $prepared -ceq 'detected' -and
-        [IO.File]::Exists((Join-Path $payload 'vendor\llm-gateway\wheels.json'))) {
-        # An upgrade keeps OEP's own gateway current; other gateways are left alone. Logged only.
-        Write-SetupProgress 'gateway'
-        [void](Invoke-GatewaySetup $payload 'refresh-builtin' @($payload) 'builtin-refresh-failed')
+    $hasBuiltinPayload = [IO.File]::Exists((Join-Path $payload 'vendor\llm-gateway\wheels.json'))
+    if ($choice -and $mode -ceq 'local') {
+        $target = 'local'
+        $prepared = 'pack-absent'
+    } elseif ($choice -and $mode -ceq 'existing') {
+        $target = 'existing'
+        $prepared = 'detected'
+    } elseif ($choice -and $mode -ceq 'keep' -and !$choice.currentMode) {
+        # Preserve the legacy sidecar-pack deployment when there is no active OEP connection or explicit preset.
+        $prepared = Invoke-GatewaySetup $payload 'prepare' @($SetupDirectory) 'installer-other'
+        if ($prepared -ceq 'pack-absent' -or ($prepared -ceq 'detected' -and $choice.installed -and !$choice.other)) {
+            $target = 'local'
+            if ($choice.allowLan) { $allowLan = 'yes' }
+        }
     }
+
+    if ($hasBuiltinPayload -and $target -ceq 'local') {
+        Write-SetupProgress 'gateway'
+        if ($choice.installed) {
+            $start = if ($mode -ceq 'local') { 'start' } else { 'keep' }
+            $builtin = Invoke-GatewaySetup $payload 'refresh-builtin' @($payload, $allowLan, $start) 'builtin-refresh-failed'
+        } else {
+            $builtin = Invoke-GatewaySetup $payload 'install-builtin' @($payload, $SetupDirectory, $allowLan, [string]$manifest.version) 'builtin-failed'
+        }
+        if ($builtin -cnotin @('builtin-unavailable', 'builtin-failed')) { $prepared = 'installer-ok' }
+    } elseif ($hasBuiltinPayload -and $choice.installed -and $mode -ceq 'keep' -and $choice.currentMode -ceq 'local') {
+        Write-SetupProgress 'gateway'
+        [void](Invoke-GatewaySetup $payload 'refresh-builtin' @($payload, 'keep', 'keep') 'builtin-refresh-failed')
+    }
+
     $code = Invoke-SetupScript $shell $script $arguments
     if ($code -eq 0 -and $SetupDirectory) {
-        Write-SetupProgress 'apply'
         try {
             $current = Read-SetupJson $pointer
             if ($current.version -ceq $manifest.version) {
                 $installed = Join-Path $InstallRoot $manifest.version
                 $handoffStatus = Join-Path $DataRoot 'gateway-handoff.status'
-                # A recorded attempt belongs to this data root. Later detection is an explicit workbench action.
-                if ([IO.File]::Exists($handoffStatus)) {
-                    Write-SetupLog 'gateway apply already-attempted'
-                } else {
-                    $stage = Invoke-GatewaySetup $installed 'apply' @($DataRoot, $prepared) 'settings-failed'
-                    [IO.File]::WriteAllText($handoffStatus, $stage)
+                $remoteSetup = Join-Path $DataRoot 'gateway-remote-setup.pending'
+                if ($mode -ceq 'remote' -and $choice.currentMode -cne 'remote') {
+                    [IO.File]::WriteAllText($remoteSetup, 'remote')
+                } elseif ($prepared -and (!$target -or $target -cne $choice.currentMode)) {
+                    Write-SetupProgress 'apply'
+                    # The handoff gets one attempt per data root. An explicit switch can select a verified local connection.
+                    if ([IO.File]::Exists($handoffStatus)) {
+                        Write-SetupLog 'gateway apply already-attempted'
+                        if ($mode -cin @('local', 'existing')) {
+                            [void](Invoke-GatewaySetup $installed 'select-local' @($DataRoot, $target) 'settings-failed')
+                        }
+                    } else {
+                        $applyArgs = @($DataRoot, $prepared)
+                        if ($target) { $applyArgs += $target }
+                        $stage = Invoke-GatewaySetup $installed 'apply' $applyArgs 'settings-failed'
+                        [IO.File]::WriteAllText($handoffStatus, $stage)
+                    }
+                }
+                if ($mode -cin @('local', 'existing') -or ($mode -ceq 'remote' -and $choice.currentMode -ceq 'remote')) {
+                    [IO.File]::Delete($remoteSetup)
                 }
                 if ($builtin) { [IO.File]::WriteAllText((Join-Path $DataRoot 'gateway-builtin.status'), $builtin) }
             }
