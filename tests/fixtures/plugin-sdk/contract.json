@@ -3,10 +3,10 @@
   "sdkVersion": "0.2.0",
   "contractVersion": "1.1.0",
   "hostCompatibility": ">=1.0.37 <2.0.0",
-  "sdkSource": "OEP-plugin repository commit af5f390, with the host 1.1.0 changes pending in OEP-plugin",
+  "sdkSource": "OEP-plugin repository commit 4aef94c2da6fbb77c3db10d458f9cf89000a69c1",
   "templates": {
     "hello": { "id": "example.hello", "version": "1.0.0", "sha256": "2e2e2167ea63d6bdc17c1474d784e037e28da22d530bb3bf792807e4f2c2f297" },
-    "knowledge": { "id": "example.glossary", "version": "1.0.0", "sha256": "074d5ad9b48f76efffe066c4fed613f65060f8735fcd64da062ef2d80ebbc296" }
+    "knowledge": { "id": "example.glossary", "version": "1.0.0", "sha256": "8dcecdf670a60e890ef69fdf4d69c8c7d678be365ee8e2cdb1931808d6c30b9a" }
   },
   "limits": { "archiveBytes": 16777216, "payloadFileBytes": 8388608, "manifestBytes": 131072 },
   "rpcMethods": [

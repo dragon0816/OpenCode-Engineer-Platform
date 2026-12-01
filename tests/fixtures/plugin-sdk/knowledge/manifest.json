@@ -13,7 +13,7 @@
     "handler": { "kind": "owner" }
   }],
   "permissions": {
-    "operations": ["worker.run", "progress.emit", "review.submit", "publish.request", "knowledge.read"],
+    "operations": ["worker.run", "progress.emit", "review.submit", "publish.request"],
     "dataScope": "none",
     "workers": ["example.glossary.extract"],
     "modelBroker": "none",
