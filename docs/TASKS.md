@@ -942,3 +942,11 @@ Owner reports on 1.0.23 (desktop, colleague PC). [Review and publishing](DECISIO
 - [x] Tests: contract `bi-source-batch` (projection, walker with junction and hidden/system files, batch results and cancel); e2e `bi-plugin` (12-card bulk buttons and publish with pointer clicks; folder and picked-file conversion); Skill assistant helper count fixed (three turns since 583909d).
 - [x] Gates (each with a fresh OEP_DATA_DIR, run serially): lint 828 files; typecheck passed; test 444/444; scan 1,676 files, 0 hits; e2e bi-plugin 14/14; bi-extraction 7/7; bi-ocr 6/6; bi-parity 2/2; plugins 21/21; e2e knowledge 3/3; e2e browser 10 test files 26/26 plus two standalone scripts (first run stopped on a stale preview-choice count from a828e88, fixed and rerun); desktop 36/36.
 - [ ] Walk through on the installed desktop build: pick a real-looking synthetic folder with .pptx/.docx, convert, ingest, review with the bulk buttons, publish.
+
+## 2026-12-01 Follow-up to the 1.0.24 acceptance run
+
+- [x] Keep a working Gateway during setup and manual detection. Require a healthy local listener and a key that can list models before applying a local connection.
+- [x] Cover restart with a handoff status file and preserve the paired browser session when applying Gateway settings.
+- [x] Ingest converted folder sources in one build and review. Cover the resulting undated cards through Git publish, subscribe, bind and cite.
+- [x] Distinguish Git editions in Knowledge and assistant choices. Remove the Knowledge and Git publish prompts and label unconfigured benchmark questions.
+- [x] Enlarge composer thumbnails and remove discarded draft uploads from session files.
