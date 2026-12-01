@@ -781,7 +781,7 @@
                   <button id="attach-git" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-git"></button>
                 </div>
               </div>
-              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m,.zip,.oepplugin,.oepkb" multiple hidden>
+              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.docx,.pptx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m,.zip,.oepplugin,.oepkb" multiple hidden>
               <span id="attachment-help" hidden data-i18n="chat.attachment-help"></span>
               <button id="manage-attachments" type="button" aria-controls="chat-files" hidden data-i18n="ui.selected-attachments"></button>
             </div>
@@ -853,8 +853,8 @@
           <div data-workflow-review hidden>
             <h3 data-i18n="review.business-cards"></h3>
             <div class="plugin-actions" id="business-export">
-              <button type="button" data-business-export="vcf" data-i18n="review.business-export-vcf"></button>
-              <button type="button" data-business-export="csv" data-i18n="review.business-export-csv"></button>
+              <a href="/api/business-cards/contacts.vcf" download data-business-export="vcf" data-i18n="review.business-export-vcf"></a>
+              <a href="/api/business-cards/contacts.csv" download data-business-export="csv" data-i18n="review.business-export-csv"></a>
             </div>
             <ul id="review-business-pending" class="feature-list"></ul>
           </div>

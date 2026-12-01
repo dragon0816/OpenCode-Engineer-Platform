@@ -27,6 +27,12 @@ export class OfficeProjectionError extends Error {
 }
 const workbookType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 export const wordType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const slidesType = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+const officeTypes = new Map<string, { format: OfficeFormat; description: string }>([
+  [workbookType, { format: 'xlsx', description: 'sheet/row CSV' }],
+  [wordType, { format: 'docx', description: 'Word text and image descriptions' }],
+  [slidesType, { format: 'pptx', description: 'PowerPoint slide text' }],
+]);
 export const proposalPackageType = 'application/x-oep-install-package';
 const proposalExtensions = new Set(['.zip', '.oepplugin', '.oepkb']);
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -37,7 +43,7 @@ const media = (mime: string) => isAttachmentImage(mime) || mime === 'application
 const files = new Map([
   ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
   ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.pdf', 'application/pdf'],
-  ['.xlsx', workbookType], ['.docx', wordType],
+  ['.xlsx', workbookType], ['.docx', wordType], ['.pptx', slidesType],
 ]);
 const textExtensions = new Set([
   '.txt', '.md', '.csv', '.htm', '.json', '.jsonc', '.yaml', '.yml', '.xml', '.log', '.ini', '.cfg', '.conf', '.toml', '.tsv',
@@ -101,12 +107,14 @@ function startsWith(data: Buffer, signature: Buffer | string) {
 }
 
 export function convertWorkbook(data: Buffer): Promise<Buffer> {
-  return convertOfficeAttachment(data, false);
+  return convertOfficeAttachment(data, 'xlsx');
 }
 
-function convertOfficeAttachment(data: Buffer, word: boolean): Promise<Buffer> {
-  return projectOfficeText(data, word ? 'docx' : 'xlsx').catch((error: unknown) => {
-    throw new HttpError(422, word ? 'word-conversion-unavailable' : error instanceof OfficeProjectionError && error.issue === 'office-timeout'
+function convertOfficeAttachment(data: Buffer, format: OfficeFormat): Promise<Buffer> {
+  return projectOfficeText(data, format).catch((error: unknown) => {
+    if (format === 'docx') throw new HttpError(422, 'word-conversion-unavailable');
+    if (format === 'pptx') throw new HttpError(422, 'slides-conversion-unavailable');
+    throw new HttpError(422, error instanceof OfficeProjectionError && error.issue === 'office-timeout'
       ? 'excel-conversion-limit' : 'excel-conversion-unavailable');
   });
 }
@@ -151,7 +159,7 @@ export function validateAttachment(data: Buffer, mime: string) {
     mime === 'image/webp' && !(startsWith(data, 'RIFF') && data.subarray(8, 12).toString() === 'WEBP' &&
       ['VP8 ', 'VP8L', 'VP8X'].includes(data.subarray(12, 16).toString())) ||
     mime === 'application/pdf' && !startsWith(data, '%PDF-') ||
-    (mime === workbookType || mime === wordType) && !startsWith(data, Buffer.from('504b0304', 'hex')) ||
+    officeTypes.has(mime) && !startsWith(data, Buffer.from('504b0304', 'hex')) ||
     mime === proposalPackageType && !startsWith(data, Buffer.from('504b0304', 'hex')) && !startsWith(data, 'OEPKB/1\n')) {
     throw new HttpError(415, 'attachment-type-mismatch');
   }
@@ -212,7 +220,8 @@ export class AttachmentService {
     try {
       const data = await body();
       validateAttachment(data, mime);
-      const projection = mime === workbookType || mime === wordType ? await convertOfficeAttachment(data, mime === wordType) : undefined;
+      const office = officeTypes.get(mime);
+      const projection = office && await convertOfficeAttachment(data, office.format);
       authorize?.();
       if (this.store.attachmentBytes(sessionID) + data.length + (projection?.length ?? 0) > quota) {
         throw new HttpError(413, 'session-storage-full');
@@ -285,8 +294,8 @@ export class AttachmentService {
         continue;
       }
       if (decoded === undefined) parts.push({ uri: `data:${record.mime};base64,${data.toString('base64')}`, name: record.name });
-      else text.push(`Attachment ${JSON.stringify(record.name)} (${record.mime === wordType ? 'Word text and image descriptions' :
-        projection ? 'sheet/row CSV' : 'UTF-8 text'}):\n${decoded}`);
+      else text.push(`Attachment ${JSON.stringify(record.name)} (${officeTypes.get(record.mime)?.description ??
+        (projection ? 'sheet/row CSV' : 'UTF-8 text')}):\n${decoded}`);
     }
     return { files: parts, text: text.join('\n\n') };
   }

@@ -2149,6 +2149,7 @@ export default {
   'server.excel-conversion-limit': "Excel conversion timed out or exceeded its output limit.",
   'server.excel-conversion-unavailable': "Couldn’t convert the Excel file. Check its format, size, and Python setup.",
   'server.word-conversion-unavailable': "The Word file could not be read or exceeds the extraction limit.",
+  'server.slides-conversion-unavailable': "The PowerPoint file could not be read or exceeds the extraction limit.",
   'server.file-not-found': "File not found.",
   'server.file-unreadable': "No readable file was found.",
   'server.filename-invalid': "The file name is invalid.",

@@ -2149,6 +2149,7 @@ export default {
   'server.excel-conversion-limit': "Excel 轉換逾時或超過輸出上限。",
   'server.excel-conversion-unavailable': "無法轉換 Excel 檔案。請檢查檔案格式、大小及 Python 設定。",
   'server.word-conversion-unavailable': "無法讀取 Word 檔案，或檔案超出擷取上限。",
+  'server.slides-conversion-unavailable': "無法讀取 PowerPoint 檔案，或檔案超出擷取上限。",
   'server.file-not-found': "找不到檔案。",
   'server.file-unreadable': "找不到可讀取的檔案。",
   'server.filename-invalid': "檔名無效。",
