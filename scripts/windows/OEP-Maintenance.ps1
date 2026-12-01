@@ -548,10 +548,19 @@ function Expand-VerifiedRelease($Archive, $Destination) {
         } catch { $extracted = $false }
     }
     if (!$extracted) {
-        if (Get-Command Write-SetupLog -ErrorAction SilentlyContinue) { Write-SetupLog 'extract: using .NET ZIP extraction' }
-        [IO.Directory]::Delete($Destination, $true)
+        $note = { param([string]$Text) if (Get-Command Write-SetupLog -ErrorAction SilentlyContinue) { Write-SetupLog $Text } }
+        & $note 'extract: using .NET ZIP extraction'
+        # Antivirus can hold files that tar just wrote; retry the cleanup briefly.
+        for ($attempt = 1; [IO.Directory]::Exists($Destination); $attempt++) {
+            try { [IO.Directory]::Delete($Destination, $true) }
+            catch { if ($attempt -ge 10) { & $note ('extract: cleanup failed: ' + $_.Exception.Message); throw }; Start-Sleep -Milliseconds 500 }
+        }
         [void][IO.Directory]::CreateDirectory($Destination)
-        if (!('OEP.ZipCrc' -as [type])) {
+        # Entry CRCs are checked when a compiled helper is allowed; some company PCs block compiling. The archive SHA-256
+        # was already verified, so extraction continues without the per-entry CRC then.
+        $crcChecked = [bool]('OEP.ZipCrc' -as [type])
+        if (!$crcChecked) {
+            try {
             Add-Type -Namespace OEP -Name ZipCrc -MemberDefinition @'
 static readonly uint[] Table = BuildTable();
 static uint[] BuildTable() {
@@ -567,30 +576,42 @@ public static uint Copy(System.IO.Stream source, System.IO.Stream target) {
     }
     return crc ^ 0xFFFFFFFFu;
 }
-public static uint Expected(System.IO.Compression.ZipArchiveEntry entry) {
-    var property = entry.GetType().GetProperty("Crc32");
-    if (property != null) return System.Convert.ToUInt32(property.GetValue(entry, null));
-    var field = entry.GetType().GetField("_crc32", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-    return System.Convert.ToUInt32(field.GetValue(entry));
+/// The entry's stored CRC-32, or -1 when this .NET version does not expose it.
+public static long Expected(System.IO.Compression.ZipArchiveEntry entry) {
+    try {
+        var property = entry.GetType().GetProperty("Crc32");
+        if (property != null) return System.Convert.ToUInt32(property.GetValue(entry, null));
+        var field = entry.GetType().GetField("_crc32", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        return field == null ? -1L : (long)System.Convert.ToUInt32(field.GetValue(entry));
+    } catch { return -1; }
 }
-'@ -ReferencedAssemblies System.IO.Compression
+'@ -ReferencedAssemblies System.IO.Compression -ErrorAction Stop
+                $crcChecked = $true
+            } catch { & $note ('extract: CRC helper unavailable, relying on the verified archive SHA-256: ' + $_.Exception.Message) }
         }
-        $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+        $name = ''
         try {
-            foreach ($entry in $zip.Entries) {
-                if ($entry.FullName.EndsWith('/')) { continue }
-                $path = [IO.Path]::GetFullPath((Join-Path $Destination $entry.FullName))
-                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
-                $source = $entry.Open()
-                try {
-                    $target = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-                    try { $crc = [OEP.ZipCrc]::Copy($source, $target) } finally { $target.Dispose() }
-                } finally { $source.Dispose() }
-                if ([IO.FileInfo]::new($path).Length -ne $entry.Length -or $crc -ne [OEP.ZipCrc]::Expected($entry)) {
-                    throw 'Maintenance failed'
+            $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+            try {
+                foreach ($entry in $zip.Entries) {
+                    $name = $entry.FullName
+                    if ($name.EndsWith('/')) { continue }
+                    $path = [IO.Path]::GetFullPath((Join-Path $Destination $name))
+                    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+                    $source = $entry.Open()
+                    try {
+                        $target = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+                        try { if ($crcChecked) { $crc = [OEP.ZipCrc]::Copy($source, $target) } else { $source.CopyTo($target) } }
+                        finally { $target.Dispose() }
+                    } finally { $source.Dispose() }
+                    if ([IO.FileInfo]::new($path).Length -ne $entry.Length) { throw 'size mismatch' }
+                    if ($crcChecked) { $expected = [OEP.ZipCrc]::Expected($entry); if ($expected -ge 0 -and $crc -ne $expected) { throw 'CRC mismatch' } }
                 }
-            }
-        } finally { $zip.Dispose() }
+            } finally { $zip.Dispose() }
+        } catch {
+            & $note ('extract: failed at ' + $name + ': ' + $_.Exception.Message)
+            throw 'Maintenance failed'
+        }
     }
 }
 function Read-ReleaseOEP($sourcePath, $scratch, [string]$SetupPhase, [switch]$VerifiedPayload) {
