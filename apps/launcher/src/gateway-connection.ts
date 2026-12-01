@@ -2,7 +2,7 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gatewayBuiltinSetupFile, gatewayRemoteSetupFile } from '../../../packages/contracts/src/gateway-handoff.ts';
 import { gatewaySetup, prepareLocalGateway } from '../../adapter/src/http/gateway-setup.ts';
-import { findBuiltinGateway, findGateway, isBuiltinHandoff } from '../../adapter/src/llm-gateway/detect.ts';
+import { findBuiltinGateway, findGateway, isBuiltinHandoff, isLoopbackGateway, readGatewayKey, sameLocalGateway } from '../../adapter/src/llm-gateway/detect.ts';
 import type { GatewayHomes } from '../../adapter/src/llm-gateway/detect.ts';
 import { gatewayAliases, gatewayCredentialValues } from '../../adapter/src/opencode/gateway.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
@@ -16,9 +16,14 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
   const pending = join(data, gatewayBuiltinSetupFile);
   const selected = existsSync(pending);
   const unconfigured = !previous.url && !preferStored && !store.gatewaySetupSkipped();
+  const previousAddress = previous.url ? URL.parse(previous.url) : null;
+  const legacyAddress = previous.key && previousAddress && isLoopbackGateway(previousAddress) ? previousAddress.href : undefined;
   const setup = gatewaySetup(store, credentials, fetchGateway, previous);
-  if (builtin || selected || unconfigured) {
-    const found = await findBuiltinGateway(homes.oep);
+  const found = builtin || selected || unconfigured || legacyAddress ? await findBuiltinGateway(homes.oep) : undefined;
+  // Older installs stored the built-in URL and key without recording a connection source.
+  const legacyBuiltin = !builtin && !selected && found?.keyFile && found.keyName && sameLocalGateway(legacyAddress, found) &&
+    await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined) === previous.key;
+  if (builtin || selected || unconfigured || legacyBuiltin) {
     if (found) {
       const result = await prepareLocalGateway(setup, found, fetchGateway, true);
       if (result.save) {

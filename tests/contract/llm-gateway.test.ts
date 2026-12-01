@@ -65,7 +65,7 @@ test('first launch verifies the built-in gateway without its legacy key and can 
   const store = new WebStore(join(root, 'web.sqlite'));
   let healthy = false;
   let models = false;
-  const connect = () => startupGatewayConnection(root, store, credentials, true, { oep: home }, async (input, init) => {
+  const connect = (workbench = store) => startupGatewayConnection(root, workbench, credentials, true, { oep: home }, async (input, init) => {
     const url = new URL(String(input));
     const builtin = url.hostname === '127.0.0.1';
     if (url.pathname === '/health/liveliness') return new Response(null, { status: healthy ? 200 : 503 });
@@ -98,6 +98,13 @@ test('first launch verifies the built-in gateway without its legacy key and can 
     const audit = store.gatewayConnectionChanged();
     assert.equal(audit, true);
     assert.equal((await connect()).url, url);
+    const legacy = new WebStore(join(root, 'legacy.sqlite'));
+    values.set(keyName, key);
+    try {
+      assert.ok((await connect(legacy)).key === '');
+      assert.ok(values.get(keyName) === '');
+      assert.equal(legacy.gatewayUsesBuiltin(), true);
+    } finally { legacy.close(); }
     models = false;
     assert.equal((await connect()).url, remoteUrl);
     assert.equal(values.get(keyName), '');
