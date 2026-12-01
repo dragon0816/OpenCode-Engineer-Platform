@@ -2,6 +2,7 @@
 // at /api/settings/llm-gateway. The key is copied on the server to this computer's clipboard and never reaches the page.
 import { errorText, request } from './api.js';
 import { message, setText } from './i18n.js';
+import { reloadAfterRestart } from './gateway-setup.js';
 
 const route = '/api/settings/llm-gateway';
 const refreshMessages = {
@@ -22,6 +23,7 @@ export function bindLlmGateway(openUpstream, recheckModels) {
   const token = find('llm-gateway-token');
   const lan = find('llm-gateway-lan');
   const firewall = find('llm-gateway-firewall');
+  const removeFirewall = find('llm-gateway-firewall-remove');
   const note = find('llm-gateway-message');
   const upstream = find('llm-gateway-upstream');
   const toggle = find('llm-gateway-lan-toggle');
@@ -39,27 +41,31 @@ export function bindLlmGateway(openUpstream, recheckModels) {
   let poll;
   let signInNote;
   let startingAfterSignIn = false;
+  let applying = false;
 
-  const needsSignIn = () => view?.active && view.managed && view.state === 'stopped' && (!view.tokenPresent || view.tokenExpired);
+  const needsSignIn = () => (view?.active || view?.pending) && view.managed && view.state === 'stopped' &&
+    (!view.upstreamConfigured || !view.tokenPresent || view.tokenExpired);
 
   function update() {
     const installed = Boolean(view?.installed);
     const managed = installed && view.managed;
     buttons.install.hidden = installed || !view?.installAvailable;
     const needed = needsSignIn();
-    buttons.start.hidden = !managed || view.state !== 'stopped' || needed;
+    buttons.start.hidden = !managed || !view.configured || view.state !== 'stopped' || needed;
     buttons.stop.hidden = !view?.ours;
     buttons.test.hidden = !view || view.state === 'absent';
     useForOep.hidden = !managed || view.active || !view.configured || view.state !== 'serving';
-    buttons.refresh.hidden = !managed || !view.configured || needed;
+    buttons.refresh.hidden = !managed || !view.upstreamConfigured || needed;
     buttons['copy-key'].hidden = !installed;
     toggle.closest('label').hidden = !managed;
     upstream.hidden = !managed || view.configured;
-    for (const button of [...Object.values(buttons), toggle, ...upstream.elements]) button.disabled = busy;
+    removeFirewall.hidden = !managed || view.allowLan || view.firewallRule !== 'present';
+    for (const button of [...Object.values(buttons), toggle, removeFirewall, ...upstream.elements]) button.disabled = busy;
     token.hidden = !installed || needed;
     for (const { notice, text, button } of signInNotices) {
       notice.hidden = !needed && !signInNote;
-      setText(text, signInNote ?? (needed ? message('llmGateway.needs-sign-in') : ''));
+      setText(text, signInNote ?? (needed ? view.upstreamConfigured ? message('llmGateway.needs-sign-in')
+        : message('llmGateway.upstream-required') : ''));
       button.hidden = !needed;
       button.disabled = busy;
     }
@@ -76,20 +82,39 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     firewall.hidden = !next.installed || next.firewallRule === 'unknown';
     if (next.installed) {
       setText(token, next.tokenExpired ? message('llmGateway.token-expired') : next.tokenDays !== null
-        ? message('llmGateway.token-days', { days: next.tokenDays }) : message('llmGateway.token-missing'));
+        ? message('llmGateway.token-days', { days: next.tokenDays }) : next.tokenPresent ? message('llmGateway.token-present')
+          : message('llmGateway.token-missing'));
       setText(lan, (next.allowLan ? message('llmGateway.lan-on') : message('llmGateway.lan-off')));
-      setText(firewall, (next.firewallRule === 'present' ? message('llmGateway.firewall-present') : message('llmGateway.firewall-absent')));
+      setText(firewall, next.firewallRule === 'present' ? next.allowLan ? message('llmGateway.firewall-present')
+        : message('llmGateway.firewall-still-open') : message('llmGateway.firewall-absent'));
       toggle.checked = next.allowLan;
     }
     clearTimeout(poll);
     const signInFinished = startingAfterSignIn && next.state !== 'starting';
     if (signInFinished) {
       startingAfterSignIn = false;
-      signInNote = next.state === 'serving' ? message('llmGateway.signed-in') : message('llmGateway.sign-in-start-failed');
+      signInNote = next.state === 'serving' ? message('llmGateway.signed-in') : next.configured
+        ? message('llmGateway.sign-in-start-failed') : message('llmGateway.refresh-no-upstream');
     }
-    if (next.state === 'serving' && (signInFinished || next.active && wasStarting)) void recheckModels();
-    if (next.state === 'starting' && (next.active || !card.closest('[hidden]'))) poll = setTimeout(() => void load(), 2000);
+    if (next.state === 'serving' && next.pending) void applyPending();
+    else if (next.state === 'serving' && (signInFinished || next.active && wasStarting)) void recheckModels();
+    if (next.pending || next.state === 'starting' && (next.active || !card.closest('[hidden]'))) {
+      poll = setTimeout(() => void load(), next.state === 'starting' ? 2000 : 5000);
+    }
     update();
+  }
+
+  async function applyPending() {
+    if (applying) return;
+    applying = true;
+    try {
+      const result = await request('/api/settings/model/gateway/detect', { data: { automatic: true } });
+      if (result.state === 'restarting') {
+        clearTimeout(poll);
+        await reloadAfterRestart(result, 'applied');
+      }
+    } catch { /* Active work or a failed probe leaves the selection pending for the next check. */ }
+    finally { applying = false; }
   }
 
   async function load() {
@@ -119,6 +144,12 @@ export function bindLlmGateway(openUpstream, recheckModels) {
 
   async function signIn() {
     if (busy) return;
+    if (!view?.upstreamConfigured) {
+      signInNote = message('llmGateway.refresh-no-upstream');
+      update();
+      openUpstream();
+      return;
+    }
     busy = true;
     signInNote = message('llmGateway.signing-in');
     update();
@@ -161,11 +192,16 @@ export function bindLlmGateway(openUpstream, recheckModels) {
   toggle.addEventListener('change', () => {
     const on = toggle.checked;
     toggle.checked = !on;
-    void act('lan', { on }, (result) => {
-      if (result.outcome === 'declined') setText(note, message('llmGateway.lan-declined'));
-      else if (result.outcome === 'failed') setText(note, (on ? message('llmGateway.lan-failed') : message('llmGateway.lan-off-failed')));
-    });
+    void changeLan(on);
   });
+  removeFirewall.addEventListener('click', () => void changeLan(false));
+  function changeLan(on) {
+    return act('lan', { on }, ({ outcome }) => {
+      if (outcome === 'ok') return;
+      setText(note, !on ? message('llmGateway.lan-off-failed') : outcome === 'declined'
+        ? message('llmGateway.lan-declined') : message('llmGateway.lan-failed'));
+    });
+  }
   upstream.addEventListener('submit', (event) => {
     event.preventDefault();
     signInNote = undefined;

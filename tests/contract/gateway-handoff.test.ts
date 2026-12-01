@@ -65,7 +65,7 @@ test('gateway pack manifest requires the contract fields and safe Windows paths'
 
 test('gateway handoff requires absolute keyFile and HTTP addresses, with an optional default model', () => {
   assert.deepEqual(parseGatewayHandoff(handoff), {
-    baseUrl: handoff.baseUrl, healthUrl: handoff.healthUrl, keyFile: handoff.keyFile, keyName, defaultModel,
+    baseUrl: handoff.baseUrl, healthUrl: handoff.healthUrl, keyFile: handoff.keyFile, keyName, defaultModel, installDir: handoff.installDir,
   });
   assert.ok(parseGatewayHandoff({ ...handoff, defaultModel: undefined }));
   for (const key of Object.keys(handoff).filter(name => name !== 'defaultModel')) {
@@ -766,7 +766,7 @@ test('a detected gateway is stored in Credential Manager and recorded as a hando
   assert.doesNotMatch(written, /keep-out/);
   assert.deepEqual(parseGatewayHandoff(JSON.parse(written)), { baseUrl: 'http://127.0.0.1:' + port,
     healthUrl: 'http://127.0.0.1:' + port + '/health/liveliness', keyFile: join(folder, '.env'), keyName: 'LITELLM_MASTER_KEY',
-    defaultModel: undefined });
+    defaultModel: undefined, installDir: folder });
   // A valid handoff file is kept as it is.
   assert.equal(await writeDetectedHandoff(handoffPath, { source: 'task', baseUrl: 'http://127.0.0.1:4000',
     healthUrl: 'http://127.0.0.1:4000/health/liveliness', keyFile: join(root, 'x.env'), keyName: 'K', installDir: root }), false);

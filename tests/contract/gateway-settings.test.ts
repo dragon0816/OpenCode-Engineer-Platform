@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -9,6 +9,7 @@ import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { gatewayAliases, gatewayCredentialNames, savedRemoteGatewayNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { gatewayBuiltinSetupFile } from '../../packages/contracts/src/gateway-handoff.ts';
 import { webAPI } from '../e2e/web-api.ts';
 
 const endpoint = '/api/settings/model/gateway';
@@ -17,11 +18,21 @@ const newUrl = 'https://next-gateway.example/service';
 const normalizedUrl = newUrl + '/v1';
 const [urlName, keyName] = gatewayCredentialNames;
 
-async function fixture(options: { missingDefault?: boolean; writeFailure?: boolean } = {}) {
+async function fixture(options: { missingDefault?: boolean; writeFailure?: boolean; pendingBuiltin?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'oep-gateway-api-'));
   const oldKey = randomUUID();
   const newKey = randomUUID();
   const values = new Map<string, string>([[urlName, oldUrl], [keyName, oldKey]]);
+  const builtinKey = randomUUID();
+  const builtin = join(root, 'builtin');
+  const pending = join(root, gatewayBuiltinSetupFile);
+  const builtinState = { healthy: false, models: false };
+  if (options.pendingBuiltin) {
+    mkdirSync(builtin);
+    writeFileSync(join(builtin, 'gateway.json'), '{"port":4100,"default_model":"fixture-chat"}');
+    writeFileSync(join(builtin, 'gateway.env'), 'LITELLM_MASTER_KEY=' + builtinKey);
+    writeFileSync(pending, 'local');
+  }
   const ids = options.missingDefault ? ['new-model-a', 'new-model-b'] : [...gatewayAliases];
   const calls: { method?: string; model?: string }[] = [];
   const writes: string[] = [];
@@ -36,6 +47,7 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
   } as unknown as Runtime;
   const server = await startAdapter(root, runtime, () => {}, false, () => { restarts++; },
     undefined, undefined, undefined, undefined, {
+      ...(options.pendingBuiltin && { dataRoot: root, gatewayDetect: { handoffPath: join(builtin, 'handoff.json'), homes: { oep: builtin } } }),
       gatewayCredentials: {
         readCredentials: (names) => Object.fromEntries(names.map((name) => [name, values.get(name)])),
         writeCredential(name, value) {
@@ -47,6 +59,13 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
       },
       async fetchGateway(input, init) {
         const url = new URL(String(input));
+        if (options.pendingBuiltin && url.port === '4100') {
+          if (url.pathname === '/health/liveliness') return new Response(null, { status: builtinState.healthy ? 200 : 503 });
+          if (url.pathname === '/v1/models' && builtinState.models && new Headers(init?.headers).get('authorization') === 'Bearer ' + builtinKey) {
+            return Response.json({ object: 'list', data: [{ id: 'fixture-chat' }] });
+          }
+          return new Response(null, { status: 401 });
+        }
         if (url.hostname === '127.0.0.1' && url.port === '4101') throw new TypeError('Connection refused', { cause: { code: 'ECONNREFUSED' } });
         if (url.hostname === 'slow.example' && init?.method === 'POST') {
           await new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
@@ -72,7 +91,7 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
       },
     });
   const api = await webAPI(server.pairURL());
-  const forbidden = [oldKey, newKey, oldUrl, newUrl];
+  const forbidden = [oldKey, newKey, builtinKey, oldUrl, newUrl];
   function checkRedacted(value: string) {
     assert.ok(forbidden.every((marker) => !value.includes(marker)), 'Gateway credentials were exposed');
   }
@@ -91,7 +110,7 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
     finally { db.close(); }
   }
   return {
-    root, api, ids, calls, writes, values, oldKey, newKey, post, audit, checkRedacted, server,
+    root, api, ids, calls, writes, values, oldKey, newKey, post, audit, checkRedacted, server, builtinState, pending,
     restarts: () => restarts, checking, checkDone,
     async close() {
       checkDone.resolve({ alias: gatewayAliases[0], healthy: true });
@@ -100,6 +119,27 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
     },
   };
 }
+
+test('automatic built-in selection keeps the working connection until health and authorized models pass', async (t) => {
+  const f = await fixture({ pendingBuiltin: true });
+  t.after(() => f.close());
+  const detect = (status: number) => f.post('detect', { automatic: true }, status);
+  assert.equal((await detect(200)).result, 'not-running');
+  f.builtinState.healthy = true;
+  assert.equal((await detect(200)).result, 'models-failed');
+  assert.equal(f.values.get(urlName), oldUrl);
+  assert.ok(f.values.get(keyName) === f.oldKey);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.restarts(), 0);
+  assert.ok(existsSync(f.pending));
+
+  f.builtinState.models = true;
+  assert.equal((await detect(202)).state, 'restarting');
+  assert.equal(f.values.get(urlName), 'http://127.0.0.1:4100/v1');
+  assert.equal(f.values.get(savedRemoteGatewayNames[0]), oldUrl);
+  assert.equal(existsSync(f.pending), false);
+  assert.equal(f.restarts(), 1);
+});
 
 for (const change of ['url', 'key', 'both'] as const) {
   test('Gateway settings API saves a ' + change + ' update without a prerequisite test', async (t) => {

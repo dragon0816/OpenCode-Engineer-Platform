@@ -54,13 +54,13 @@ import { workbookMime } from './runs/web-workbook.ts';
 import { previewFeatures, projects, WebStore } from './runs/web-store.ts';
 import { AgentTaskRunner } from './runs/agent-task.ts';
 import { ScheduledTasks } from './runs/scheduled-tasks.ts';
-import { gatewaySetup } from './http/gateway-setup.ts';
+import { gatewaySetup, prepareLocalGateway } from './http/gateway-setup.ts';
 import { gatewayBuiltinSetupFile, gatewayBuiltinStage, gatewayBuiltinStatusFile, gatewayHandoffStage, gatewayHandoffStatusFile,
   gatewayRemoteSetupFile } from '../../../packages/contracts/src/gateway-handoff.ts';
 import { BuiltinGateway, useBuiltinGateway } from './llm-gateway/control.ts';
 import { installBuiltinGateway } from './llm-gateway/install.ts';
 import { runtimeAvailable } from './llm-gateway/runtime.ts';
-import { builtinGatewayConnection, findBuiltinGateway, findGateway, gatewayHomes, isBuiltinHandoff, localGatewayHealth, readGatewayKey,
+import { findBuiltinGateway, findGateway, gatewayHomes, isBuiltinHandoff,
   writeDetectedHandoff } from './llm-gateway/detect.ts';
 import type { GatewayHomes } from './llm-gateway/detect.ts';
 import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
@@ -1226,7 +1226,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/llm-gateway' && method === 'GET') {
       return send(response, 200, builtinGateway ? { available: true, installAvailable: builtinInstallAvailable,
-        active: store.gatewayUsesBuiltin() && !remoteSetup, ...await builtinGateway.status() } : { available: false });
+        active: store.gatewayUsesBuiltin() && !remoteSetup, pending: builtinSetupPending() && !remoteSetup,
+        ...await builtinGateway.status() } : { available: false });
     }
     if (path === '/api/settings/llm-gateway/install' && method === 'POST') {
       if (Object.keys(await body(request, 1024)).length) throw new HttpError(400, 'invalid-json');
@@ -1637,7 +1638,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const explicitBuiltin = input.builtin === true && Object.keys(input).length === 1;
       const automatic = input.automatic === true && Object.keys(input).length === 1;
       if (!explicitBuiltin && !automatic && Object.keys(input).length) throw new HttpError(400, 'invalid-json');
-      if (automatic && (remoteSetup || store.gatewaySetupSkipped() || gateway.state().keyConfigured)) {
+      const pendingBuiltin = builtinSetupPending();
+      if (automatic && (remoteSetup || !pendingBuiltin && (store.gatewaySetupSkipped() || gateway.state().keyConfigured))) {
         return send(response, 200, { result: 'existing-kept' });
       }
       const builtin = explicitBuiltin || store.gatewayUsesBuiltin() || builtinSetupPending();
@@ -1646,26 +1648,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const homes = pluginOptions?.gatewayDetect?.homes ?? (process.env.NODE_TEST_CONTEXT ? {} : gatewayHomes());
       const handoffPath = pluginOptions?.gatewayDetect?.handoffPath ?? (homes.oep ? join(homes.oep, 'handoff.json') : '');
       const builtinHome = builtinGateway?.home ?? homes.oep;
-      if (automatic) {
-        const { url, key } = await builtinGatewayConnection(builtinHome);
-        if (url && key) {
-          restartRuntime(response, () => { gateway.wireBuiltin({ url, key }); finishBuiltinSetup(); }, { result: 'configured', source: 'oep' }, true);
-          return;
-        }
-      }
-      const { found } = builtin ? { found: await findBuiltinGateway(builtinHome) }
+      const foundBuiltin = builtin || automatic ? await findBuiltinGateway(builtinHome) : undefined;
+      const { found } = builtin || foundBuiltin ? { found: foundBuiltin }
         : handoffPath ? await findGateway(handoffPath, homes,
           pluginOptions?.fetchGateway ?? fetch) : {};
       if (!found) return send(response, 200, { result: 'not-found' });
-      if (found.source !== 'health' && !await localGatewayHealth(found, pluginOptions?.fetchGateway ?? fetch)) {
-        return send(response, 200, { result: 'not-running', source: found.source });
-      }
-      const key = found.keyFile && await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined);
-      if (!key) return send(response, 200, { result: 'key-unavailable', source: found.source });
-      const { stage, save } = await gateway.prepareHandoff({ url: found.baseUrl, key, defaultModel: found.defaultModel,
-        builtin: builtin || await isBuiltinHandoff(found, builtinHome) });
-      if (!save) return send(response, 200, { result: stage, source: found.source });
-      restartRuntime(response, () => { save(); finishBuiltinSetup(); }, { result: stage, source: found.source }, true);
+      const result = await prepareLocalGateway(gateway, found, pluginOptions?.fetchGateway ?? fetch,
+        builtin || await isBuiltinHandoff(found, builtinHome));
+      const { save } = result;
+      if (!save) return send(response, 200, { result: result.stage, source: found.source });
+      if (automatic && pendingBuiltin && !builtinSetupPending()) return send(response, 200, { result: 'existing-kept' });
+      restartRuntime(response, () => { save(); finishBuiltinSetup(); }, { result: result.stage, source: found.source }, true);
       await writeDetectedHandoff(handoffPath, found);
       return;
     }

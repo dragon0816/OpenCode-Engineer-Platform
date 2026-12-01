@@ -61,6 +61,8 @@ LangString RunText ${LANG_TRADCHINESE} "開啟 OEP"
 LangString RunText ${LANG_ENGLISH} "Open OEP"
 LangString LanDeclinedText ${LANG_TRADCHINESE} "OEP 已安裝。未取得 Windows 系統管理員核准，LLM Gateway 已設為僅供這台電腦使用。"
 LangString LanDeclinedText ${LANG_ENGLISH} "OEP is installed. Windows administrator approval was declined, so the LLM gateway was set up for this computer only."
+LangString FirewallRemovalText ${LANG_TRADCHINESE} "Gateway 已設為僅供這台電腦使用。Windows 防火牆規則仍然開啟，可在 OEP 的模型提供者設定中重試移除。"
+LangString FirewallRemovalText ${LANG_ENGLISH} "The gateway listens on this computer only. Its Windows Firewall rule is still open. You can retry removal in OEP Model Providers."
 LangString GatewayPortText ${LANG_TRADCHINESE} "內建 LLM Gateway 連接埠 $GatewayPort"
 LangString GatewayPortText ${LANG_ENGLISH} "Built-in LLM gateway port $GatewayPort"
 LangString AppSection ${LANG_TRADCHINESE} "OEP 桌面版"
@@ -161,7 +163,7 @@ Section "-Install"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" $1 $Repair'
+  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath" -SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE -SetupWindow $HWNDPARENT -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" $1 $Repair'
   Pop $0
   ${If} ${FileExists} "$PLUGINSDIR\gateway-port.txt"
     FileOpen $1 "$PLUGINSDIR\gateway-port.txt" r
@@ -206,6 +208,9 @@ Function ShowSetupResult
   ${EndIf}
   ${If} $GatewayPort != ""
     StrCpy $0 "$0$\r$\n$\r$\n$(GatewayPortText)"
+  ${EndIf}
+  ${If} ${FileExists} "$PLUGINSDIR\gateway-firewall-pending.txt"
+    StrCpy $0 "$0$\r$\n$\r$\n$(FirewallRemovalText)"
   ${EndIf}
   ${NSD_SetText} $mui.FinishPage.Text $0
 FunctionEnd

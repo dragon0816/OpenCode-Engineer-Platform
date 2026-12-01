@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import type { GatewayBuiltinStage } from '../../../../packages/contracts/src/gateway-handoff.ts';
 import { pythonGatewayCli } from './control.ts';
 import type { GatewayCli } from './control.ts';
+import type { GatewayHomes } from './detect.ts';
+import { importGatewayUpstream, startConfiguredGateway } from './import-upstream.ts';
 import { changeFirewallRule, firewallHelperScript } from './lan.ts';
 import type { CommandRunner } from './lan.ts';
 import { builtinGatewayPort, chooseGatewayPort } from './port.ts';
@@ -12,7 +14,7 @@ import { gatewaySettingsJson, readGatewaySetupConfig } from './setup-config.ts';
 export type BuiltinInstallOptions = {
   source: string; setupDir?: string; home: string; version: string; allowLan: boolean; silent?: boolean;
   cli?: GatewayCli; firewall?: CommandRunner; installRuntime?: typeof installGatewayRuntime;
-  portAvailable?: (port: number) => Promise<boolean>;
+  portAvailable?: (port: number) => Promise<boolean>; homes?: GatewayHomes;
 };
 
 /** Install the runtime and initialize the home before starting the gateway or registering it at logon. */
@@ -23,7 +25,7 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
   const runtime = join(home, 'runtime');
   const cli = options.cli ?? pythonGatewayCli(join(runtime, 'python.exe'), join(runtime, 'oep_gateway_run.py'), home);
   const settingsFile = join(home, 'setup-settings.json');
-  let configured: boolean;
+  let upstream: Record<string, unknown>;
   let port: number;
   try {
     await (options.installRuntime ?? installGatewayRuntime)(source, home);
@@ -35,7 +37,10 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
     await writeFile(settingsFile, JSON.stringify({ ...settings, port, allow_lan: false }) + '\n');
     const result = await cli(['init', '--python', join(runtime, 'python.exe'), '--version', version, '--settings-json', settingsFile]);
     if (result.json?.ok !== true) return 'builtin-failed';
-    configured = result.json.configured === true;
+    upstream = result.json;
+    if (upstream.configured !== true) {
+      upstream = await importGatewayUpstream(home, cli, setupDir, options.homes) ?? upstream;
+    }
   } catch { return 'builtin-failed'; }
   finally { await rm(settingsFile, { force: true }).catch(() => {}); }
 
@@ -48,14 +53,10 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
     } else lan = outcome === 'declined' ? 'builtin-lan-declined' : 'builtin-lan-failed';
   }
   await cli(['autostart', '--on']).catch(() => undefined);
-  let signedIn = false;
-  if (configured) {
-    const refreshed = await cli(['refresh-token']).catch(() => undefined);
-    signedIn = refreshed?.json?.ok === true;
-    if (signedIn) await cli(['start', '--wait', '30']).catch(() => undefined);
-  }
+  const configured = upstream.configured === true;
+  const signedIn = configured && await startConfiguredGateway(cli, upstream);
   if (lan) return lan;
-  if (config === 'invalid') return 'builtin-config-invalid';
+  if (config === 'invalid' && !configured) return 'builtin-config-invalid';
   if (!configured) return 'builtin-needs-upstream';
   return signedIn ? 'builtin-installed' : 'builtin-sign-in-pending';
 }

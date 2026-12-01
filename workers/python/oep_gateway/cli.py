@@ -32,6 +32,7 @@ from oep_gateway.config import (
     GatewayModel,
     GatewayPaths,
     GatewaySettings,
+    TOKEN_VARIABLE,
     default_home,
     init_home,
     load_settings,
@@ -59,6 +60,9 @@ def parser() -> argparse.ArgumentParser:
     changed.add_argument("--default-model")
     changed.add_argument("--port", type=int)
     changed.add_argument("--allow-lan", choices=("on", "off"))
+    changed.add_argument("--import-settings")
+    changed.add_argument("--upstream-token-file")
+    changed.add_argument("--upstream-token-name")
     actions.add_parser("status")
     for name in ("start", "restart"):
         started = actions.add_parser(name)
@@ -130,12 +134,29 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if action == "set":
         current = load_settings(paths)
-        updated = changed_settings(args, current)
-        save_settings(paths, updated)
+        if args.import_settings:
+            updated = settings_from_file(args.import_settings, current)
+            if (not current.managed or current.configured or not updated.configured
+                    or (current.upstream and current.upstream != updated.upstream)
+                    or (current.models and current.models != updated.models)):
+                emit({"ok": False, "code": "config"})
+                return 1
+            if not updated.secrets_file and args.upstream_token_file and args.upstream_token_name:
+                try:
+                    token = secrets_file.read(Path(args.upstream_token_file)).get(args.upstream_token_name)
+                except (OSError, UnicodeError):
+                    token = None
+                if token and not any(char.isspace() for char in token):
+                    secrets_file.set_value(paths.secrets, TOKEN_VARIABLE, token)
+        else:
+            updated = changed_settings(args, current)
+        if not updated.configured:
+            save_settings(paths, updated)
         init_home(paths, updated if updated.configured else None, force=updated.configured)
         if updated.managed:
             write_handoff(paths, updated, "0.0.0" if not paths.handoff.exists() else _version(paths))
-        emit({"ok": True, "configured": updated.configured, "allow_lan": updated.allow_lan})
+        token_info = secrets_file.token_info(secrets_file.read(updated.secrets_path(paths)).get(TOKEN_VARIABLE))
+        emit({"ok": True, "configured": updated.configured, "allow_lan": updated.allow_lan, "token": token_info.to_json()})
         return 0
     if action == "status":
         emit({"ok": True, **control.status(paths, autostart_query=_autostart_query).to_json()})
@@ -155,8 +176,9 @@ def run(args: argparse.Namespace) -> int:
         emit({"ok": all(result.ok for result in results), "results": [r.to_json() for r in results]})
         return 0
     if action == "refresh-token":
-        result = token_refresh.refresh(paths, load_settings(paths), force=args.force)
-        if result.ok and args.restart:
+        settings = load_settings(paths)
+        result = token_refresh.refresh(paths, settings, force=args.force)
+        if result.ok and args.restart and settings.configured:
             current = control.status(paths)
             if result.code == "renewed" and current.ours:
                 control.stop(paths)
