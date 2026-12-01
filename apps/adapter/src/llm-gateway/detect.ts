@@ -93,7 +93,7 @@ export function isLoopbackGateway(url: URL) {
 
 /** What the operating system reports about local processes, listeners and scheduled tasks. Tests pass a fake. */
 export type LocalGatewaySignals = {
-  processes(): Promise<{ pid: number; parentPid?: number; commandLine: string }[]>;
+  processes(): Promise<{ pid: number; parentPid?: number; commandLine: string; executablePath?: string }[]>;
   listeners(): Promise<{ port: number; pid: number }[]>;
   tasks(): Promise<{ execute: string; arguments?: string; workingDirectory?: string }[]>;
 };
@@ -139,6 +139,21 @@ export function litellmConfigPath(commandLine: string) {
   return value && absoluteWindows(value) && /[\\/]litellm-config\.yaml$/i.test(value) ? value : undefined;
 }
 
+/**
+ * A relative `--config litellm-config.yaml` (e.g. `python gateway.py --config litellm-config.yaml`) resolved against the
+ * folder that holds the process's virtual environment (`<folder>\.venv\Scripts\python.exe`).
+ */
+export function relativeLitellmConfig(commandLine: string, executablePath?: string) {
+  const match = /(?:^|\s)--config(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/i.exec(commandLine);
+  const value = match?.[1] ?? match?.[2] ?? match?.[3];
+  if (!value || absoluteWindows(value) || !/^(?:\.[\\/])?litellm-config\.yaml$/i.test(value)) return undefined;
+  if (!executablePath || !absoluteWindows(executablePath)) return undefined;
+  const scripts = win32.dirname(executablePath);
+  const venv = /^(?:\.?venv|env)$/i.test(win32.basename(win32.dirname(scripts))) && /^scripts$/i.test(win32.basename(scripts))
+    ? win32.dirname(win32.dirname(scripts)) : undefined;
+  return venv ? win32.join(venv, 'litellm-config.yaml') : undefined;
+}
+
 export function litellmPort(commandLine: string) {
   const match = /(?:^|\s)--port(?:\s+|=)["']?(\d{2,5})["']?(?:\s|$)/i.exec(commandLine);
   return match ? port(Number(match[1])) : undefined;
@@ -158,7 +173,7 @@ async function processGateway(signals: LocalGatewaySignals, accept: (found: Foun
   const [processes, listeners] = await Promise.all([signals.processes(), signals.listeners()]);
   const byPid = new Map(processes.map(item => [item.pid, item]));
   for (const item of processes) {
-    const config = litellmConfigPath(item.commandLine);
+    const config = litellmConfigPath(item.commandLine) ?? relativeLitellmConfig(item.commandLine, item.executablePath);
     if (!config) continue;
     const wanted = litellmPort(item.commandLine) ?? defaultGatewayPort;
     // The listener is the process itself, a worker it started, or the launcher that started it.
@@ -251,7 +266,7 @@ export async function writeDetectedHandoff(path: string, found: FoundGateway) {
 const signalScript = [
   "$ErrorActionPreference = 'SilentlyContinue'",
   "$processes = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'litellm-config\\.yaml' } |",
-  '  ForEach-Object { @{ pid = [int]$_.ProcessId; parentPid = [int]$_.ParentProcessId; commandLine = [string]$_.CommandLine } })',
+  '  ForEach-Object { @{ pid = [int]$_.ProcessId; parentPid = [int]$_.ParentProcessId; commandLine = [string]$_.CommandLine; executablePath = [string]$_.ExecutablePath } })',
   '$listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalAddress -in @(\'127.0.0.1\', \'0.0.0.0\', \'::\', \'::1\') } |',
   '  ForEach-Object { @{ port = [int]$_.LocalPort; pid = [int]$_.OwningProcess } })',
   '$tasks = @(Get-ScheduledTask | ForEach-Object { $_.Actions } | Where-Object { $_.Execute } |',
@@ -271,7 +286,8 @@ export function windowsGatewaySignals(run: CommandRunner = argv => runCommand(ar
   const number = (value: unknown) => typeof value === 'number' && Number.isInteger(value) ? value : -1;
   return {
     processes: async () => (await read()).processes.map(fields).filter(Boolean)
-      .map(item => ({ pid: number(item!.pid), parentPid: number(item!.parentPid), commandLine: text(item!.commandLine) })),
+      .map(item => ({ pid: number(item!.pid), parentPid: number(item!.parentPid), commandLine: text(item!.commandLine),
+        executablePath: text(item!.executablePath) || undefined })),
     listeners: async () => (await read()).listeners.map(fields).filter(Boolean)
       .map(item => ({ port: number(item!.port), pid: number(item!.pid) })),
     tasks: async () => (await read()).tasks.map(fields).filter(Boolean)

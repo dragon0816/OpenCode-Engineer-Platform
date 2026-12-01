@@ -635,6 +635,16 @@ test('detection finds a hand-installed gateway from its listening process, then 
     listeners: async () => [{ port: 4100, pid: 11 }],
   }) }, down, false);
   assert.deepEqual(found.found, { source: 'process', ...expected });
+  // A venv launcher started in the gateway folder with a relative config (`gateway.py --config litellm-config.yaml`).
+  const relative = 'gateway.py --config litellm-config.yaml --port 4100';
+  found = await findGateway(handoffPath, { signals: fakeSignals({
+    processes: async () => [
+      { pid: 20, parentPid: 1, commandLine: '"' + join(folder, '.venv', 'Scripts', 'python.exe') + '" ' + relative,
+        executablePath: join(folder, '.venv', 'Scripts', 'python.exe') },
+      { pid: 21, parentPid: 20, commandLine: 'python.exe ' + relative, executablePath: 'C:\Python312\python.exe' }],
+    listeners: async () => [{ port: 4100, pid: 21 }],
+  }) }, down, false);
+  assert.deepEqual(found.found, { source: 'process', ...expected });
   // A process with the config but nothing listening on its port is not enough.
   found = await findGateway(handoffPath, { signals: fakeSignals({
     processes: async () => [{ pid: 10, commandLine: command }], listeners: async () => [{ port: 4000, pid: 10 }],
