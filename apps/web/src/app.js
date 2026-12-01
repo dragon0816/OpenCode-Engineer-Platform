@@ -444,6 +444,8 @@ function render(context) {
     showError(detail ? limitErrors[detail.code] ?? serverText(detail) : state.stateError || latest?.error);
   }
   showContinue(latest);
+  if (state.stateErrorDetail?.code === 'session-unavailable') recheckLater(context);
+  else context.recheckDelay = undefined;
   renderPanel(context);
   updateNotes(context);
   setControls();
@@ -1002,6 +1004,18 @@ function updateProgress() {
 }
 setInterval(updateProgress, 1000);
 
+// After OEP restarts, OpenCode can answer a moment later than OEP itself, and no event follows when it does. While a
+// conversation reports OpenCode unavailable (or cannot be read), check again with a growing delay so the notice
+// clears as soon as OpenCode is back.
+function recheckLater(context) {
+  if (context.recheck || context !== current || stopped) return;
+  context.recheckDelay = Math.min((context.recheckDelay ?? 1000) * 2, 15_000);
+  context.recheck = setTimeout(() => {
+    context.recheck = undefined;
+    refresh(context);
+  }, context.recheckDelay);
+}
+
 function refresh(context) {
   if (context !== current || stopped) return;
   if (context.refreshing) { context.dirty = true; return; }
@@ -1024,7 +1038,10 @@ function refresh(context) {
       context.state = state;
       render(context);
     } catch (error) {
-      if (current === context && !stopped) showError(error);
+      if (current === context && !stopped) {
+        showError(error);
+        if (!(error instanceof RequestError) || error.status >= 500 || error.detail?.code === 'session-unavailable') recheckLater(context);
+      }
     } finally {
       context.refreshing = false;
       if (context.dirty) { context.dirty = false; refresh(context); }
