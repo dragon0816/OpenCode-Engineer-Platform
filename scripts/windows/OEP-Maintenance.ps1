@@ -551,6 +551,30 @@ function Expand-VerifiedRelease($Archive, $Destination) {
         if (Get-Command Write-SetupLog -ErrorAction SilentlyContinue) { Write-SetupLog 'extract: using .NET ZIP extraction' }
         [IO.Directory]::Delete($Destination, $true)
         [void][IO.Directory]::CreateDirectory($Destination)
+        if (!('OEP.ZipCrc' -as [type])) {
+            Add-Type -Namespace OEP -Name ZipCrc -MemberDefinition @'
+static readonly uint[] Table = BuildTable();
+static uint[] BuildTable() {
+    var t = new uint[256];
+    for (uint i = 0; i < 256; i++) { uint c = i; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1; t[i] = c; }
+    return t;
+}
+public static uint Copy(System.IO.Stream source, System.IO.Stream target) {
+    var buffer = new byte[1 << 20]; uint crc = 0xFFFFFFFFu; int read;
+    while ((read = source.Read(buffer, 0, buffer.Length)) > 0) {
+        for (int i = 0; i < read; i++) crc = Table[(crc ^ buffer[i]) & 0xFF] ^ (crc >> 8);
+        target.Write(buffer, 0, read);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+public static uint Expected(System.IO.Compression.ZipArchiveEntry entry) {
+    var property = entry.GetType().GetProperty("Crc32");
+    if (property != null) return System.Convert.ToUInt32(property.GetValue(entry, null));
+    var field = entry.GetType().GetField("_crc32", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+    return System.Convert.ToUInt32(field.GetValue(entry));
+}
+'@ -ReferencedAssemblies System.IO.Compression
+        }
         $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
         try {
             foreach ($entry in $zip.Entries) {
@@ -560,9 +584,11 @@ function Expand-VerifiedRelease($Archive, $Destination) {
                 $source = $entry.Open()
                 try {
                     $target = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-                    try { $source.CopyTo($target) } finally { $target.Dispose() }
+                    try { $crc = [OEP.ZipCrc]::Copy($source, $target) } finally { $target.Dispose() }
                 } finally { $source.Dispose() }
-                if ([IO.FileInfo]::new($path).Length -ne $entry.Length) { throw 'Maintenance failed' }
+                if ([IO.FileInfo]::new($path).Length -ne $entry.Length -or $crc -ne [OEP.ZipCrc]::Expected($entry)) {
+                    throw 'Maintenance failed'
+                }
             }
         } finally { $zip.Dispose() }
     }

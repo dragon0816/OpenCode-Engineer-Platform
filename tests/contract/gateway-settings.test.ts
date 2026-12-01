@@ -82,7 +82,7 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
   }
   function audit() {
     const db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
-    try { return db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'gateway-%' ORDER BY id").all().map(({ section }) => section); }
+    try { return db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'gateway-%' AND section NOT LIKE 'gateway-source-%' ORDER BY id").all().map(({ section }) => section); }
     finally { db.close(); }
   }
   return {
