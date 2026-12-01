@@ -141,13 +141,13 @@ def run(args: argparse.Namespace) -> int:
                     or (current.models and current.models != updated.models)):
                 emit({"ok": False, "code": "config"})
                 return 1
-            if args.upstream_token_file and args.upstream_token_name:
+            if not updated.secrets_file and args.upstream_token_file and args.upstream_token_name:
                 try:
                     token = secrets_file.read(Path(args.upstream_token_file)).get(args.upstream_token_name)
                 except (OSError, UnicodeError):
                     token = None
                 if token and not any(char.isspace() for char in token):
-                    secrets_file.set_value(updated.secrets_path(paths), TOKEN_VARIABLE, token)
+                    secrets_file.set_value(paths.secrets, TOKEN_VARIABLE, token)
         else:
             updated = changed_settings(args, current)
         if not updated.configured:

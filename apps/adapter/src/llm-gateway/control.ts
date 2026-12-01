@@ -240,8 +240,8 @@ export class BuiltinGateway {
         await this.run(['set', '--allow-lan', on ? 'on' : 'off']);
         if (current.ours && current.state !== 'stopped') await this.run(['restart']);
       }
-      const ruleExists = current.firewallRule === 'present' || current.firewallRule === 'disabled';
-      if (!on && (ruleExists || current.allowLan && current.firewallRule === 'unknown')) {
+      const removeRule = current.firewallRule === 'present' || current.allowLan && current.firewallRule !== 'absent';
+      if (!on && removeRule) {
         outcome = await changeFirewallRule('remove', current.port, helper, this.options.firewall, elevate);
       }
       this.firewallCache = undefined;
