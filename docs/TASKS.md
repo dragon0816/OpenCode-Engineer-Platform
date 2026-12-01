@@ -1060,3 +1060,10 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Cover repeat CSV and vCard downloads and Office file selection and upload with synthetic fixtures.
 - [x] Isolated Windows verification passed lint (850 files), typecheck, scan (1,699 files, zero hits), MCP (six segments), helper runs (16/16), helper installers (8/8), and the acceptance tests (3/3). Unit and contract tests passed 492/495. The three Workflow failures and the main Chromium Workflow checkpoint timeout also reproduced on unchanged main.
 - [ ] Recheck on the installed build on the PC that reported the issue.
+
+## 2026-12-01 Optional Gateway access keys
+
+- [x] Use the built-in gateway through loopback without a client key in both modes. Require the LAN key from other computers, and preserve upstream token handling.
+- [x] Apply the authentication change to existing built-in gateways. Update setup, handoff and Settings to accept an empty external gateway key and prompt when a keyless test returns 401.
+- [x] Cover keyless model calls, LAN authentication, local upgrades, mode switches, keyless handoffs, Settings persistence and the 401 prompt. [Decision](DECISIONS.md#2026-12-01-require-a-client-key-only-for-built-in-lan-sharing)
+- [x] Verify with isolated data. Gateway contracts passed 55/55, including 35 Python cases. Gateway Settings contracts passed 11/11 and Gateway browser tests passed 3/3. The pinned runtime passed keyless loopback requests, LAN authentication and the synthetic upstream completion.
