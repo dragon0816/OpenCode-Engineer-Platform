@@ -226,6 +226,14 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': '550b33b8a5fac69b4dcc805bf8c299ebd324c4424c5ab03a34d967e1e7540c74',
   },
+}, {
+  // The release after 1.0.36 plans SOP requests first (oep_build_plan, plan card, oep_build_assemble; proposal SOP
+  // plan-then-build). Only the untouched copy shipped by 1.0.36 is refreshed.
+  marker: 'oep-workflow-builder-plan-first-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': 'fe44444966c13000574073221dd16fbc7b7ceb5c2396fefd8531ff3dd3bd26df',
+  },
 }];
 
 function terminalSkillRefreshes(): BundledRefresh[] {
