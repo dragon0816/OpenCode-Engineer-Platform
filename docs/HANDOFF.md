@@ -778,3 +778,32 @@ Branch `t3/integrate-electron-desktop` (from local main dfe1d89 plus 043f8a6). D
 - Setup SHA-256 b5f6ae6d…, 360.2 MiB.
 - The agent sent to the colleague PC (Cursor provider) declined to start. It would not download and silently run an unsigned installer from a temporary tunnel URL, or wire credentials, SSO and a push target, on instructions relayed from another machine that claimed the owner's approval. That caution is reasonable, so the request was not repeated or reworded.
 - Next, with the owner present: the owner installs 1.0.24 on the colleague PC (double-click the setup), then starts the acceptance runs from that PC's own T3 chat, or confirms there, so the approval comes directly from the owner. The setup steps and runs are listed in `docs/validation/live-acceptance.md` and in the TASKS plan.
+
+## 2026-12-01 OpenLab01 1.0.24 acceptance
+
+Live run on the installed 1.0.24 (owner data root `%LOCALAPPDATA%\OEP`), driven through a headless Edge paired with `Get-OEPPairUrl.ps1`. Test items start with "OEP-ACC-". Synthetic material: `C:\Users\OpenLab\Documents\OEP-acceptance\bi-src` (2 PPTX, DOCX, PDF, PNG, HTML, nested `lab\procedures`, unsupported `.wfm`, hidden `.md`, plus a corrupt DOCX for the failed path). Git target: `C:\Users\OpenLab\Documents\OEP-acceptance\kb-remote.git`.
+
+- **Blocker found first: 1.0.24 setup replaced a working Gateway with a dead one.** Setup step 6 (`gateway apply local-gateway-restarting`, 08:34:56) stored AEP's local Gateway (loopback port 4000, AEP master key) in Credential Manager. On this PC that Gateway cannot start (`gateway.env` has no upstream token; last refresh `no_kerberos_ticket`). The owner's previous remote Gateway (user env) still answers (HTTP 200, 12 models). Result: first-run 「設定公司 Gateway」 dialog on every start and all 8 models 「無法通過檢查」. I restored the remote Gateway through Settings → 編輯連線 (test passed, 儲存並套用).
+- **Unexplained revert:** at 09:39:29 the stored Gateway was rewritten to loopback:4000 again and OEP restarted, with no Gateway action from this run. Only the 「偵測本機 Gateway」 endpoint writes that outside setup; the desktop window's first-run dialog is a candidate. I restored it a second time (09:43:32); it was still the remote one at 09:48. Needs investigation.
+- Check 1 BI Knowledge: **fail (Git-installed knowledge is not citable).**
+  - Convert via 「選擇資料夾…」: 已轉檔 6 · 略過 2 (hidden, unsupported) · 失敗 1 (corrupt docx, "invalid"), 18 s, all facts present (PNG OCR read "H1" as "HI").
+  - Friction: ingest acts on one source only. The other 5 needed source → 「接續這次建置」 → 「執行擷取入庫」 each. Reviews are per source too. The failed DOCX still appears in the converted-source list.
+  - Card review toolbar with real clicks: 全選 (selected 0→2), 清除選取 (→0), 選取篩選結果 with a filter (→1), 套用選取卡片 (adopted 1), 刪除選取卡片 (excluded 1). No dialogs.
+  - Testing passed trivially (「這個領域沒有基準題目」). Publish v1 needed a native confirm. Git publish (sequence 1, commit `8f5f840`) needed a second native confirm. Subscription 「已是最新，已驗證」.
+  - Bound the Git copy to Main and asked twice: **no-evidence.** Cause: `packages/knowledge/src/store.ts:1409` only retrieves dated cards in the window, and BI 「record」 cards have only `content`, so no date field can be chosen. With the source copy temporarily bound, Main answered 「低於 8%」 citing the card and passage. The temporary binding was removed.
+  - Friction: the KB dropdown and the binding list show two identical 「OEP-ACC-Oscilloscope Power」 entries.
+- Check 2 gates: **pass.**
+  - No consent step on binding or chat.
+  - Label 機密 → 未分級 → 公開 with no prompt; restored to 未分級.
+  - Main already had 31 Skills. Adding 2 (→33) saved with no warning; reverted, and the set is identical.
+  - A link in an answer opened the reader panel; 「在瀏覽器開啟」 opened the owner's Edge with no prompt.
+  - About shows only 工作流 and 自我成長 previews. Toggling Claude Code off and on showed no terms checkbox.
+- Check 3 image paste: **pass.** Two pasted PNGs showed thumbnails, × removed one, and the turn read only the remaining image. Friction: thumbnails display 30 px wide; the removed image still lists in the session files.
+- Check 4 project terminal (oep-verify-project): **pass.** `Get-Location` printed the path. On the light theme, bright yellow #6B4A00 is about 7.0:1 and bright green bold #17613A about 6.5:1.
+- Check 5 Gateway: **fail as installed, pass after manual restore.** 「偵測本機 Gateway」 once returned 「已找到本機 Gateway 並儲存設定，OEP 正在重新啟動」 even though nothing listens on port 4000, and every Gateway save needs a re-pair (new OEP tab). After restore: 已驗證, 7 of 8 selected models 可用, qwen-36-27b 無法通過檢查.
+- Left in place: OEP running (started by this run, main PID 70768); KB 「OEP-ACC-Oscilloscope Power」 (source and Git copy, Git copy bound to Main); 5 chat sessions with "OEP-ACC" prompts; an Example Domain tab in the owner's Edge; Gateway set to the owner's remote Gateway.
+- Suggested next steps:
+  1. Stop setup and 「偵測本機 Gateway」 from adopting a local Gateway that fails its health check, or one that would replace a working Gateway.
+  2. Find what rewrote the Gateway at 09:39:29.
+  3. Make Git-installed BI knowledge citable when card types have no date field, for example by using the edition date or showing a warning at publish.
+  4. Ingest all sources of a folder batch in one action.
