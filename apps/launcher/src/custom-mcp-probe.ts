@@ -52,7 +52,7 @@ export async function testCustomMcp(server: CustomMcp, readCredentials?: Credent
       catalog = await until(async () => {
         if (!job.alive()) return { reason: 'exited' };
         if (existsSync(resultPath)) return JSON.parse(readFileSync(resultPath, 'utf8')) as Catalog;
-      });
+      }, 25_000);
     } catch { catalog = { reason: 'timeout' }; }
     finally {
       const cleanup = await job.stop();
@@ -62,6 +62,6 @@ export async function testCustomMcp(server: CustomMcp, readCredentials?: Credent
     return 'reason' in catalog ? { ok: false as const, reason: reasons[catalog.reason] }
       : { ok: true as const, tools: catalog.tools };
   } finally {
-    rmSync(control, { recursive: true, force: true });
+    rmSync(control, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }

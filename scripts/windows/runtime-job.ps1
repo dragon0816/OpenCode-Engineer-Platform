@@ -23,6 +23,7 @@ try {
     catch [Threading.AbandonedMutexException] { $locked = $true }
     if (!$locked) { exit 23 }
     $mcpProbe = $env:OEP_JOB_MCP_PROBE
+    $connectionTest = $mcpProbe -eq '1'
     if (!$mcpProbe) { Write-Record 'supervisor' @{ pid=$PID } }
     Add-Type -Path (Join-Path $PSScriptRoot '../phase0/windows-job.cs')
     $job = [PhaseZeroJob]::new()
@@ -31,9 +32,11 @@ try {
     $null = $worker.Handle
     if (!$mcpProbe) { Write-Record 'worker' @{ pid=$workerId } }
     $childRecord = Join-Path $control 'child.json'
+    $stopFile = Join-Path $control 'stop'
     $watch = [Diagnostics.Stopwatch]::StartNew()
+    $startupLimit = if ($connectionTest) { 30000 } else { 12000 }
     while (!(Test-Path -LiteralPath $childRecord)) {
-        if ($owner.HasExited -or $worker.WaitForExit(50) -or ($mcpProbe -and $watch.ElapsedMilliseconds -ge 12000)) {
+        if ($owner.HasExited -or $worker.WaitForExit(50) -or ($mcpProbe -and $watch.ElapsedMilliseconds -ge $startupLimit)) {
             throw 'OpenCode process did not start.'
         }
     }
@@ -41,15 +44,18 @@ try {
     $members = @($job.Members())
     if ($childId -notin $members -or $workerId -notin $members) { throw 'OpenCode Job membership failed.' }
     Write-Record 'job' @{ pid=$childId; members=$members.Count; memberPIDs=$members; supervisorPID=$PID }
-    while (!$worker.WaitForExit(100)) {
+    # The connection test only needs its published result. End its dedicated job even if a server holds pipes open.
+    while (!$worker.WaitForExit(100) -and !($connectionTest -and (Test-Path -LiteralPath $stopFile))) {
         if ($owner.HasExited) { throw 'OEP launcher exited.' }
     }
-    $code = $worker.ExitCode
-    $stopped = $job.TerminateAndWait(3000)
+    $cleanTest = $connectionTest -and (Test-Path -LiteralPath $stopFile)
+    $code = if ($worker.HasExited) { $worker.ExitCode } else { $null }
+    $cleanupLimit = if ($connectionTest) { 20000 } else { 3000 }
+    $stopped = $job.TerminateAndWait($cleanupLimit)
     $job.Dispose()
     $job = $null
     Write-Record 'stopped' @{ members=$stopped.Item1; orphans=$stopped.Item2 }
-    if ($null -eq $code -or $code -ne 0 -or $stopped.Item2) { exit 1 }
+    if ((!$cleanTest -and ($null -eq $code -or $code -ne 0)) -or $stopped.Item2) { exit 1 }
 } finally {
     if ($job) { $job.Dispose() }
     if ($worker) { $worker.Dispose() }

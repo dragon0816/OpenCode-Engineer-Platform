@@ -2973,7 +2973,7 @@ function renderSettingsSection() {
 }
 renderSettingsSection();
 
-const loadCustomMcp = bindMcpSettings(() => projects);
+const loadCustomMcp = bindMcpSettings(() => projects, () => project);
 const loadHostGrants = bindHostGrants();
 
 async function loadMcpSettings() {

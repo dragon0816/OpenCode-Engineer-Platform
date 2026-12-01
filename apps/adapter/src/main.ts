@@ -811,7 +811,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       JSON.stringify(value) === JSON.stringify(entry[key as keyof typeof entry])));
   const definitionChanged = (server: CustomMcp) => !appliedMcp(server) || changedCredentials.has(server.id) ||
     server.transport === 'stdio' && Boolean(server.trust && !server.trust.changed && server.enabled &&
-      !runtime.remoteMcp?.status.has(server.id));
+      server.appliesToProjects.length && !runtime.remoteMcp?.status.has(server.id));
   const restartNeededMcp = (servers: readonly CustomMcp[]) => servers.some(definitionChanged) ||
     (runtime.customMcp ?? []).some(({ id }) => !servers.some(server => server.id === id)) || changedCredentials.size > 0;
   let benchmarksInFlight = 0;
@@ -1979,7 +1979,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           ...server, restartRequired: definitionChanged(server) || Boolean(oauthStatuses.get(server.id)?.needsRestart),
           baseRestartRequired: definitionChanged(server),
           oauthStatus: oauthStatuses.get(server.id),
-          status: assistantMcpPaused(server) ? 'paused' : !server.enabled ? 'disabled' :
+          status: assistantMcpPaused(server) ? 'paused' : !server.enabled ? 'disabled' : !server.appliesToProjects.length ? 'unassigned' :
             appliedMcp(server) ? runtime.remoteMcp?.status.get(server.id) ?? 'pending' : 'pending',
           environment: server.environment.map(({ name, reference }) => ({ name, configured: configured.has(reference) })),
         })),

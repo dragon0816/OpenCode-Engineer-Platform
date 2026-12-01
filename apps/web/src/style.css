@@ -1476,6 +1476,8 @@ option .provider-logo { margin-inline-end: var(--space-1); }
 #mcp-form fieldset p { margin: 0 0 var(--space-2); }
 #mcp-form label { margin-block: var(--space-1); }
 #mcp-form label:not(:has(> input[type="checkbox"])) { display: block; }
+#mcp-projects { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+#mcp-projects label { display: inline-flex; align-items: center; gap: var(--space-1); }
 #mcp-form :is(input:not([type="checkbox"], [type="radio"]), textarea, select) {
   display: block; width: 100%; color: inherit; background: var(--surface);
 }
