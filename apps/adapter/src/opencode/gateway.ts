@@ -377,15 +377,17 @@ export async function startGateway(options: GatewayConnection & {
   const key = randomBytes(32).toString('hex');
   // Secrets the owner enters in OEP during this run (secure secret entry) join the fixed markers at once.
   const added = new Set<string>();
-  // Only credentials count for prefix withholding in cut-off text. The gateway URL and host are replaced when they
-  // appear whole, but their prefixes ("h", "http", "1", "127.") are ordinary text and reveal nothing.
+  // Only credentials count for prefix withholding. The gateway URL and host are replaced when they appear whole, but
+  // their prefixes ("h", "http", "1", "127.") are ordinary text and reveal nothing.
   const credentials = () => [options.key, key, ...added];
   let redactSecrets = redactFields([...markers, key], credentials());
-  /** Complete text: transport markers are stripped, then whole secrets are replaced. */
-  const redact = (value: string) => safeModelText(value, redactSecrets);
-  /** Text that was cut off (an interrupted stream, a truncated slice): also withholds a trailing credential prefix. */
-  const redactPartialText = (value: string) => safeModelText(value, redactSecrets.partial);
-  const cutRedaction = { text: redactPartialText, other: (value: string) => redactSecrets.partial(value) };
+  /**
+   * Text someone wrote, complete or cut off: transport markers are stripped, whole secrets are replaced, and an end that
+   * is a meaningful prefix of a credential is withheld (see redactFields). One rule for every text.
+   */
+  const redact = (value: string) => safeModelText(value, redactSecrets.text);
+  /** Fixed values of a completion (identifiers, names, roles): whole secrets are replaced and nothing is cut. */
+  const redactValue = (value: string) => safeModelText(value, redactSecrets);
   const addMarker = (value: string) => {
     // Very short values would mask unrelated text, so only values of 8 characters or more become markers.
     if (typeof value !== 'string' || value.length < 8 || added.has(value)) return;
@@ -624,16 +626,17 @@ export async function startGateway(options: GatewayConnection & {
             const partial: string[] = [];
             const interrupted = () => {
               if (partial.length) {
-                const text = redactPartialText(partial.join(''));
+                const text = redact(partial.join(''));
                 if (text) policy?.interruptedText?.(text);
               }
             };
             policy?.signal.addEventListener('abort', interrupted, { once: true });
             let frames: Awaited<ReturnType<typeof bufferedCompletion>>;
             try {
-              // A choice the provider cut off (finish reason `length`, `content_filter`, none) is cut-off text too.
+              // The model's text and tool-call arguments are cleaned alike for every finish reason: text can end inside
+              // a credential where the provider cut it, where the model stopped, and where it turned to a tool.
               frames = await bufferedCompletion(upstream, redactSecrets, received,
-                policy?.interruptedText ? text => partial.push(text) : undefined, redact, cutRedaction);
+                policy?.interruptedText ? text => partial.push(text) : undefined, redact, redactSecrets.text);
             } finally { policy?.signal.removeEventListener('abort', interrupted); }
             policy?.addTools?.(countModelTools(frames));
             signal.throwIfAborted();
@@ -657,12 +660,12 @@ export async function startGateway(options: GatewayConnection & {
             await forward('text/event-stream', `${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`, frames);
             return;
           } else {
-            const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)), redact, cutRedaction);
+            const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)), redact, redactSecrets.text);
             policy?.addTools?.(countModelTools([value]));
             signal.throwIfAborted();
             completion = observeCompletion([value]);
             status = 200;
-            const sent = redactJson(value, redact);
+            const sent = redactJson(value, redactValue);
             await forward('application/json', JSON.stringify(sent), [sent]);
             return;
           }
@@ -693,7 +696,7 @@ export async function startGateway(options: GatewayConnection & {
     server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
   });
   return {
-    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key, redact, redactPartialText, addMarker, ping,
+    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key, redact, addMarker, ping,
     requestCursor: () => requests,
     /** Adds a running turn and returns the function that ends it; without a turn, ends every turn. */
     setTurnBoundary: (value?: TurnBoundary) => {

@@ -249,7 +249,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
   Partial<Pick<Runtime, 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'exaSearch' | 'webSearch' | 'browserSearch' | 'logWebSearch' |
-    'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness' | 'redactPartialText'>>;
+    'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
 type Pairing = { owner: string; current: () => boolean };
 type SubmitResult = (ReturnType<typeof publicRun> & { modelFallback?: string }) | ReturnType<ChatService['routedResult']>;
 /** Why a turn has not started yet: all turn seats are taken, or another turn is changing the same project folder. */
@@ -278,8 +278,8 @@ export class ChatService {
    * Sanitizes assistant text before it is shown or saved. Complete text only has whole secrets replaced. `cut` marks text
    * that was cut off (a reply still streaming, a truncated slice), where a trailing credential prefix is withheld too.
    */
-  private safeReply = (text: string, cut = false) => cut && this.runtime.redactPartialText
-    ? this.runtime.redactPartialText(text) : safeModelText(text, this.runtime.redact);
+  /** Assistant and helper text, complete or cut off: one rule (see redactFields). */
+  private safeReply = (text: string) => safeModelText(text, this.runtime.redact);
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
   private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean; product: boolean }>();
@@ -1677,7 +1677,7 @@ export class ChatService {
           publish: text => {
             if (active.aborted) return;
             // The helper is still writing, so this text can end in the middle of anything.
-            this.externalReplies.set(run.id, this.safeReply(text.slice(0, 24_000), true));
+            this.externalReplies.set(run.id, this.safeReply(text.slice(0, 24_000)));
             this.notify(session.id);
           } });
       };
@@ -1688,7 +1688,7 @@ export class ChatService {
         { pool: poolStatus, project: waiting => this.markProjectWait(session, run.id, projectIdentity, waiting) })
         : this.modelSeat.run(execute, signal, poolStatus));
       const { copyDirectory, changes, manifestSha256, proposed } = result;
-      const reply = this.safeReply(result.reply.slice(0, 24_000), result.reply.length > 24_000);
+      const reply = this.safeReply(result.reply.slice(0, 24_000));
       if (project && proposed.length) await timing.measure('proposalMs', async () => {
         const folders = this.ledger.assistantProjects!;
         const files = proposed.map(({ path, before, after }) => ({ path, before, after: after && Buffer.from(after) }));
@@ -2693,7 +2693,7 @@ export class ChatService {
         }
         if (delegation && answer) {
           const whole = toolText(answer.trim(), text => this.safeReply(text));
-          const summary = this.safeReply(whole.slice(0, 2000), whole.length > 2000);
+          const summary = this.safeReply(whole.slice(0, 2000));
           const outputs: (OpenFile & { name: string; mime?: string })[] = files.outputs().filter(({ name }) => name !== workbookInput);
           if (result.artifact?.identity) outputs.push({ name: workbookName, mime: workbookMime,
             ...openWorkspaceFile(scopedPath(join(this.sessionRoot(session), 'artifacts'), run.id), workbookName, workbookLimit, result.artifact.identity) });

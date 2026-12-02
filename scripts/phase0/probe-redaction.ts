@@ -1,31 +1,45 @@
 /**
- * `secrets` are replaced when a value contains one of them whole. `.partial` is for text that was cut off (an interrupted
- * stream, a truncated slice): it also withholds a trailing prefix of a credential in `keys`, because the rest of that
- * credential may have been cut away. Complete text must use the plain form: a trailing "h" or "1" is not a leak.
+ * How many leading characters of a key count as part of it: eight, or half of a key shorter than sixteen characters,
+ * and never fewer than four. Fewer characters are ordinary text ("h", "1", "s", "sk-") and give nothing away.
  */
-export function redactFields(secrets: string[], keys: string[] = secrets) {
+export const keyPrefixFloor = (key: string) => Math.max(4, Math.min(8, Math.ceil(key.length / 2)));
+
+type Redact = (value: string) => string;
+
+/**
+ * `secrets` are replaced when a value contains one of them whole. `.text` is for text someone wrote (an answer, the
+ * arguments of a tool call, a helper reply), whether it is complete or was cut off. It also withholds the end of the
+ * text when that end is the start of a credential in `keys` and at least `keyPrefixFloor` characters long, because the
+ * rest of the credential may have been cut away or may follow somewhere else. This is the only prefix rule: there is no
+ * separate one for cut-off text. The plain form is for identifiers, names and other fixed values, which are never cut.
+ */
+export function redactFields(secrets: string[], keys: string[] = secrets): Redact & { text: Redact } {
   const fold = (values: string[]) => [...new Set(values.filter(Boolean))].map(value => value.toLowerCase());
   const lower = fold(secrets);
-  const prefixes = fold(keys);
-  const maxLength = prefixes.reduce((length, secret) => Math.max(length, secret.length), 0);
-  const redact = (value: string, partial = false) => {
+  const prefixes = fold(keys).map(key => ({ key, floor: keyPrefixFloor(key) })).filter(({ key, floor }) => key.length > floor);
+  const longest = prefixes.reduce((length, { key }) => Math.max(length, key.length), 0);
+  const shortest = prefixes.reduce((length, { floor }) => Math.min(length, floor), Infinity);
+  /** The length of the longest key prefix `text` ends with, or 0 when it ends with none that counts. */
+  const keyPrefixAtEnd = (text: string) => {
+    for (let length = Math.min(text.length, longest); length >= shortest; length--) {
+      const tail = text.slice(-length).toLowerCase();
+      if (prefixes.some(({ key, floor }) => length >= floor && key.startsWith(tail))) return length;
+    }
+    return 0;
+  };
+  const redact = (value: string, written = false) => {
     let decoded = value;
     let safe = value;
     for (let layer = 0; layer < 8; layer++) {
       const folded = decoded.toLowerCase();
       if (lower.some(secret => folded.includes(secret))) return '[redacted]';
-      if (partial && prefixes.length) {
-        // The cut can split a credential or an escape sequence at the very end.
-        const end = decoded.replace(/(?:%[a-f\d]?|\\(?:u[a-f\d]{0,3})?)$/i, '');
-        for (let length = Math.min(end.length, maxLength); length > 0; length--) {
-          const tail = end.slice(-length).toLowerCase();
-          if (prefixes.some(secret => secret.startsWith(tail))) {
-            safe = end.slice(0, -length);
-            break;
-          }
-        }
-        if (safe === value && end !== decoded) safe = end;
-        decoded = end;
+      if (written && prefixes.length) {
+        // The text can also end inside an escape sequence of the credential ("%2", "\u00"): look in front of it. An
+        // unfinished escape with no key prefix in front of it is ordinary text ("50%", "C:\") and stays.
+        const escape = /(?:%[a-f\d]?|\\(?:u[a-f\d]{0,3})?)$/i.exec(decoded.slice(-5))?.[0].length ?? 0;
+        const end = escape ? decoded.slice(0, -escape) : decoded;
+        const length = keyPrefixAtEnd(end);
+        if (length) safe = end.slice(0, -length);
       }
       const next = decoded.replace(/(?:%[a-f\d]{2})+/gi, (part) => {
         try { return decodeURIComponent(part); }
@@ -37,10 +51,9 @@ export function redactFields(secrets: string[], keys: string[] = secrets) {
     }
     return '[redacted]';
   };
-  return Object.assign((value: string) => redact(value), { partial: (value: string) => redact(value, true) });
+  return Object.assign((value: string) => redact(value), { text: (value: string) => redact(value, true) });
 }
 
-type Redact = (value: string) => string;
 export function redactJson(value: unknown, redact: Redact): unknown {
   if (typeof value === 'string') return redact(value);
   if (Array.isArray(value)) return value.map((item) => redactJson(item, redact));
@@ -94,7 +107,7 @@ export async function boundedUpstreamText(response: Response, received?: () => v
 }
 
 type JsonObject = Record<string, unknown>;
-type Piece = { object: JsonObject; field: string; text: string; assistantText: boolean; choice: unknown };
+type Piece = { object: JsonObject; field: string; text: string; assistantText: boolean };
 
 // Bounds of one streamed completion. A long tool-call argument (a Workflow file) arrives as thousands of frames of a few
 // hundred bytes each, most of it frame overhead: about 1.1 MB for a 12 KB Workflow, so the earlier 2 MB cap on the raw
@@ -173,20 +186,6 @@ function completionMessage(value: unknown) {
   return message;
 }
 
-/**
- * Finish reasons after which a choice holds everything the model meant to send. Any other reason (`length`,
- * `content_filter`, a value this relay does not know) and a choice that ends without one mean the output was cut off:
- * its last characters can be the start of something whose rest was cut away.
- */
-const completeFinish = new Set(['stop', 'tool_calls', 'function_call']);
-export const cutOff = (finishReason: unknown) => typeof finishReason !== 'string' || !completeFinish.has(finishReason);
-
-/**
- * Redaction for a choice that was cut off: `text` for the assistant's text fields, `other` for tool-call arguments.
- * Both also withhold a trailing credential prefix (see redactFields).
- */
-export type CutRedaction = { text: Redact; other: Redact };
-
 /** The argument strings of a message's tool calls, each with the object that holds it. */
 function argumentHolders(message: JsonObject) {
   const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
@@ -194,7 +193,26 @@ function argumentHolders(message: JsonObject) {
     .filter((holder): holder is JsonObject => typeof holder?.arguments === 'string');
 }
 
-export function validateCompletion(value: unknown, redactText: Redact, cut?: CutRedaction) {
+/**
+ * Cleans the arguments of one tool call with `redact`. Valid JSON keeps its shape and has every string in it cleaned.
+ * A secret that only shows across the JSON structure replaces the arguments as a whole. Arguments that are not valid
+ * JSON (cut off, or garbled) are cleaned as the text they are.
+ */
+function cleanArguments(joined: string, redact: Redact) {
+  const clean = redact(joined);
+  let parsed: unknown;
+  try { parsed = JSON.parse(joined); }
+  catch { return clean; }
+  const normalized = JSON.stringify(parsed);
+  const sanitized = JSON.stringify(redactJson(parsed, redact));
+  return sanitized === normalized ? (clean === joined ? joined : JSON.stringify('[redacted]')) : sanitized;
+}
+
+/**
+ * Checks a whole (not streamed) completion and cleans what the model wrote in it: its text with `redactText` and its
+ * tool-call arguments with `redactArguments`. Every choice is treated alike, whatever its finish reason.
+ */
+export function validateCompletion(value: unknown, redactText: Redact, redactArguments: Redact = redactText) {
   const completion = objectOf(value);
   if (!completion || present(completion.error) || !Array.isArray(completion.choices) ||
       !completion.choices.length) throw new CompletionFormatError('invalid-frame');
@@ -203,13 +221,11 @@ export function validateCompletion(value: unknown, redactText: Redact, cut?: Cut
     if (!choice || present(choice.index) && !Number.isSafeInteger(choice.index) ||
         present(choice.finish_reason) && typeof choice.finish_reason !== 'string') throw new CompletionFormatError('invalid-frame');
     const message = completionMessage(choice.message);
-    const partial = cut && cutOff(choice.finish_reason) ? cut : undefined;
     for (const field of completionTextFields) {
       const text = message[field];
-      if (typeof text === 'string') message[field] = (partial?.text ?? redactText)(text);
+      if (typeof text === 'string') message[field] = redactText(text);
     }
-    // Arguments that were cut are not valid JSON any more, so they are cleaned as the text they are.
-    if (partial) for (const holder of argumentHolders(message)) holder.arguments = partial.other(holder.arguments as string);
+    for (const holder of argumentHolders(message)) holder.arguments = cleanArguments(holder.arguments as string, redactArguments);
   }
   return completion;
 }
@@ -280,16 +296,17 @@ function merge(previous: JsonObject | undefined, next: JsonObject) {
 /**
  * Reads a streamed chat completion into frames and redacts secrets across frame boundaries. Consecutive text and
  * tool-argument pieces are merged, so a long tool call takes few frames. Tool-call arguments that are not valid JSON stay
- * text (redacted as text): the scoped relay answers such a call with an error the model can act on. With `cut`, the text
- * and arguments of a choice that was cut off (see cutOff) are cleaned as cut-off text. A stream without any choice is
- * no completion.
+ * text (redacted as text): the scoped relay answers such a call with an error the model can act on. What the model wrote
+ * is cleaned as a whole per choice, whatever its finish reason: its text with `redactText` and its tool-call arguments
+ * with `redactArguments`. Everything else (identifiers, names, roles) goes through `redact`. A stream without any
+ * choice is no completion.
  */
 export async function bufferedCompletion(response: Response, redact: Redact, received?: () => void, textDelta?: (text: string) => void,
-  redactText = redact, cut?: CutRedaction) {
+  redactText = redact, redactArguments = redact) {
   const frames: JsonObject[] = [];
   const states = new Map<unknown, CallState>();
-  /** The last finish reason of each choice the stream carried; undefined while it has none. */
-  const finish = new Map<unknown, unknown>();
+  /** The choices the stream carried. */
+  const choices = new Set<unknown>();
   let done = false;
   let finished = false;
   let text = 0;
@@ -311,11 +328,10 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
       if (!present(choice.index) && frame.choices.length === 1) choice.index = 0;
       if (!Number.isSafeInteger(choice.index)) throw new CompletionFormatError('invalid-frame');
       if (choice.message === null) delete choice.message;
-      if (!finish.has(choice.index)) finish.set(choice.index, undefined);
+      choices.add(choice.index);
       if (present(choice.finish_reason)) {
         if (typeof choice.finish_reason !== 'string') throw new CompletionFormatError('invalid-frame');
         finished = true;
-        finish.set(choice.index, choice.finish_reason);
       }
       if (present(choice.message)) completionMessage(choice.message);
       if (present(choice.delta)) {
@@ -339,25 +355,25 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
   }
   // Some gateways end the stream without [DONE]; a finish reason still marks a complete answer. A stream that carried
   // no choice at all (only usage or metadata frames) answered nothing, whatever its status and its [DONE].
-  if (!frames.length || !finish.size || !done && !finished) throw new CompletionFormatError('incomplete');
+  if (!frames.length || !choices.size || !done && !finished) throw new CompletionFormatError('incomplete');
   const groups = new Map<string, Piece[]>();
-  const group = (value: unknown, path: string, field: string, parent: JsonObject, choice: unknown, assistantText = false) => {
+  const group = (value: unknown, path: string, field: string, parent: JsonObject, assistantText = false) => {
     if (typeof value === 'string') {
       const key = JSON.stringify([path, field]);
       const pieces = groups.get(key) ?? [];
-      pieces.push({ object: parent, field, text: value, assistantText, choice });
+      pieces.push({ object: parent, field, text: value, assistantText });
       groups.set(key, pieces);
     } else if (Array.isArray(value)) {
       for (const [index, item] of value.entries()) {
         const semanticIndex = item && typeof item === 'object' && Number.isSafeInteger((item as JsonObject).index)
           ? (item as JsonObject).index : index;
-        if (typeof item === 'string') group(item, `${path}/${field}`, String(index), value as unknown as JsonObject, choice);
+        if (typeof item === 'string') group(item, `${path}/${field}`, String(index), value as unknown as JsonObject);
         else if (item && typeof item === 'object') for (const [key, child] of Object.entries(item)) {
-          group(child, `${path}/${field}/${semanticIndex}`, key, item as JsonObject, choice);
+          group(child, `${path}/${field}/${semanticIndex}`, key, item as JsonObject);
         }
       }
     } else if (value && typeof value === 'object') {
-      for (const [key, child] of Object.entries(value)) group(child, `${path}/${field}`, key, value as JsonObject, choice);
+      for (const [key, child] of Object.entries(value)) group(child, `${path}/${field}`, key, value as JsonObject);
     }
   };
   for (const frame of frames) {
@@ -366,7 +382,7 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
         const message = objectOf(choice[kind]);
         if (!message) continue;
         for (const [field, value] of Object.entries(message)) {
-          group(value, `choice/${choice.index}/${kind}`, field, message, choice.index, completionTextFields.includes(field));
+          group(value, `choice/${choice.index}/${kind}`, field, message, completionTextFields.includes(field));
         }
       }
     }
@@ -374,20 +390,9 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
   for (const pieces of groups.values()) {
     const joined = pieces.map((piece) => piece.text).join('');
     const first = pieces[0];
-    // The cut-off rule applies to what the model wrote (its text and its tool-call arguments), not to identifiers.
-    const partial = cut && cutOff(finish.get(first.choice)) && (first.assistantText || first.field === 'arguments') ? cut : undefined;
-    let clean = (first.assistantText ? partial?.text ?? redactText : partial?.other ?? redact)(joined);
-    if (first.field === 'arguments' && joined) {
-      let parsed: unknown;
-      let readable = true;
-      try { parsed = JSON.parse(joined); }
-      catch { readable = false; }
-      if (readable) {
-        const normalized = JSON.stringify(parsed);
-        const sanitized = JSON.stringify(redactJson(parsed, redact));
-        clean = sanitized === normalized ? (clean === joined ? joined : JSON.stringify('[redacted]')) : sanitized;
-      }
-    }
+    // What the model wrote can end inside a credential: its text where it stops or turns to a tool, and its arguments.
+    const clean = first.assistantText ? redactText(joined)
+      : first.field === 'arguments' ? cleanArguments(joined, redactArguments) : redact(joined);
     if (clean !== joined) {
       first.object[first.field] = clean;
       for (const piece of pieces.slice(1)) piece.object[piece.field] = '';

@@ -6,13 +6,19 @@ import type { GatewayTrace } from '../../apps/adapter/src/opencode/gateway.ts';
 import { bufferedCompletion, CompletionFormatError, redactFields } from '../../scripts/phase0/probe-redaction.ts';
 import { nonceMarker, safeModelText } from '../../apps/adapter/src/opencode/tool-transport.ts';
 
-test('interrupted redaction withholds a case-insensitive or escaped credential prefix', () => {
+test('text redaction withholds a case-insensitive or escaped credential prefix of eight characters or more', () => {
   const redact = redactFields(['sample-value-complete']);
-  assert.equal(redact.partial('Output: SAMPLE-VAL'), 'Output: ');
-  assert.equal(redact.partial('Output: %73%61%6'), 'Output: ');
-  assert.equal(redact.partial(String.raw`Output: \u0073ample-valu`), 'Output: ');
-  assert.equal(redact.partial('Output: sample-value-complete'), '[redacted]');
-  assert.equal(redact.partial('Output: safe answer.'), 'Output: safe answer.');
+  assert.equal(redact.text('Output: SAMPLE-VAL'), 'Output: ');
+  // "sample-v" percent-encoded, ending inside the next escape.
+  assert.equal(redact.text('Output: %73%61%6d%70%6c%65%2d%76%6'), 'Output: ');
+  // Fewer than eight characters of the key are ordinary text, and so is an unfinished escape behind them.
+  for (const text of ['Output: sample-', 'Output: %73%61%6', 'Progress: 50%', 'Saved to C:' + '\\', 's']) {
+    assert.equal(redact.text(text), text);
+  }
+  assert.equal(redact.text(String.raw`Output: \u0073ample-valu`), 'Output: ');
+  assert.equal(redact.text('Output: sample-value-complete'), '[redacted]');
+  assert.equal(redact.text('Output: safe answer.'), 'Output: safe answer.');
+  // The plain form is for identifiers and never cuts.
   assert.equal(redact('Output: SAMPLE-VAL'), 'Output: SAMPLE-VAL');
 });
 
@@ -209,7 +215,7 @@ test('Gateway stream variations are accepted: no choices, no index, no [DONE], r
 });
 test('the model-text sanitizer handles transport markers, full values, and withheld suffixes in order', () => {
   const marker = nonceMarker('b'.repeat(64));
-  const redact = redactFields(['SAMPLE-VALUE-XYZ']).partial;
+  const redact = redactFields(['SAMPLE-VALUE-XYZ']).text;
   const safe = (value: string) => safeModelText(value, redact);
   for (const [value, expected] of [
     ['Synthetic output: SAMPLE-VAL' + marker, 'Synthetic output: '],
