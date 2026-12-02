@@ -81,7 +81,11 @@ function bindInput(value: unknown) {
 
 export const projectGitFolder = 'project-git';
 export type AgentManagementOptions = { secrets?: Secrets; git?: ProjectGit; dataRoot?: string; gitRemoteNames?: () => Map<string, string>;
-  localEdition?: (vault: string, revision: string) => boolean; importedEdition?: (vault: string, revision: string) => boolean };
+  localEdition?: (vault: string, revision: string) => boolean; importedEdition?: (vault: string, revision: string) => boolean;
+  /** Stops the assistant's unfinished turns before it is archived or deleted. */
+  stopAgentWork?: (id: string) => Promise<void>;
+  /** Closes the project terminals of the assistant before it is archived or deleted. */
+  closeProjectTerminals?: (id: string) => Promise<unknown> };
 
 export function agentManagement(root: string, store: WebStore, runtime: Runtime, telegram: ReturnType<typeof startTelegram>,
   external: ExternalDelegations, options: AgentManagementOptions = {}) {
@@ -329,7 +333,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision)) throw invalid();
     const keys = Object.keys(changes);
     const undo: (() => void)[] = [];
-    const removeProject = () => projects.remove(id, undo);
+    const removeProject = () => { projects.remove(id); };
     try {
       if (action === 'project-handover') {
         const { target, targetRevision } = changes;
@@ -359,11 +363,27 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         if (latest?.revision !== revision) throw stale();
         store.updateAgent(id, revision, settings, telegram.agentStatus(id), false,
           project === undefined ? undefined : () => projects.configure(id, project, undo, cloned));
+      } else if (action === 'delete' || action === 'archive') {
+        if (keys.length) throw invalid();
+        const current = store.agents().find((agent) => agent.id === id);
+        if (!current) throw new HttpError(404, 'agent-not-found');
+        if (current.revision !== revision) throw stale();
+        if (current.state !== 'active') throw new HttpError(409, 'agent-inactive');
+        if (current.builtin) throw new HttpError(409, 'agent-builtin');
+        // Archiving keeps a bound bot, so refuse before stopping anything; deleting unbinds it.
+        if (action === 'archive' && telegram.channels().some(({ agentId, state }) => agentId === id && state === 'enabled')) {
+          throw new HttpError(409, 'agent-channel-bound');
+        }
+        // Stop the assistant's own turns and terminals so nothing keeps running once it leaves the lists.
+        await options.stopAgentWork?.(id);
+        await options.closeProjectTerminals?.(id);
+        // Archiving keeps every record, including the project folder binding and its access, so restoring brings the
+        // project back as it was (DECISIONS 2026-12-02 Project archive). Deleting an assistant still detaches its folder.
+        if (action === 'archive') store.updateAgent(id, revision, null, telegram.agentStatus(id), false);
+        else telegram.archiveAgent(id, revision, telegram.agentStatus(id), removeProject);
       } else {
         if (keys.length) throw invalid();
-        if (action === 'archive') store.updateAgent(id, revision, null, telegram.agentStatus(id), false, removeProject);
-        else if (action === 'delete') telegram.archiveAgent(id, revision, telegram.agentStatus(id), removeProject);
-        else if (action === 'restore') store.restoreAgent(id, revision);
+        if (action === 'restore') store.restoreAgent(id, revision);
         else throw invalid();
       }
     } catch (error) {

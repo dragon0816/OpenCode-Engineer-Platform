@@ -1110,6 +1110,31 @@ export class ChatService {
     this.modelSeat.release(item.id);
   }
 
+  /**
+   * Stops an assistant's unfinished turns before the owner deletes it: queued turns are cancelled, running ones are
+   * stopped like the stop button, and turns whose outcome stayed unknown (for example a helper turn interrupted by a
+   * restart, which never resolves on its own) are closed as cancelled.
+   */
+  async stopAgentWork(agentID: string) {
+    for (const { session: sessionID, run } of this.store.agentOpenTurns(agentID)) {
+      const session = this.store.sessions(true, sessionID)[0];
+      if (!session) continue;
+      const current = this.store.get(run);
+      if (active.has(current.state)) await this.cancel(session, run);
+      const latest = this.store.get(run);
+      if (latest.state === 'verified' || latest.state === 'failed' || latest.state === 'cancelled' || this.executing.has(run)) continue;
+      const work = this.dispatcher.items.byRun(this.store.runStore, run);
+      // Work another process step just claimed or settled keeps its own outcome.
+      if (work?.state === 'running' ||
+          work?.state === 'indeterminate' && !(work.leaseId && this.dispatcher.items.resolve(work.id, work.leaseId, 'cancelled')) ||
+          work?.state === 'queued' && !this.dispatcher.cancel(work.id)) continue;
+      if (work) this.modelSeat.release(work.id);
+      this.store.change(run, 'cancelled', { finishedAt: Date.now(),
+        errors: [...latest.errors ?? [], 'Stopped because the owner deleted the assistant'] });
+      this.notify(session.id);
+    }
+  }
+
   async cancel(session: WebSession, id: string) {
     const run = this.store.turn(session.id, id)?.run;
     if (!run) throw new HttpError(404, 'turn-not-found');

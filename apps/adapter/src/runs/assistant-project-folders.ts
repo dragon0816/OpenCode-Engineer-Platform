@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -106,6 +106,23 @@ function worker(args: string[], input?: string) {
 function acl(path: string, identity: string, operation: 'plan' | 'change' | 'verify', old?: Grant, next?: Grant): Grant {
   const result = worker([operation, path, identity], JSON.stringify({ old, next }));
   return JSON.parse(result) as Grant;
+}
+
+// Windows rewrites the inherited rules of every entry below the folder, so a release on a large tree
+// (for example after `npm install`) takes far longer than the 8 second limit of a settings request.
+const releaseSeconds = 30 * 60;
+
+/** Removes OEP's rules from a project folder without blocking the adapter. */
+function releaseAcl(path: string, identity: string, grant: Grant, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(process.env.OEP_PYTHON || 'python', ['-I', '-B', atRepo('workers/files/windows_project.py'), 'change', path, identity], {
+      env: { ...env(), OEP_ACL_TIMEOUT_SECONDS: String(releaseSeconds) }, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'],
+      signal, timeout: (releaseSeconds + 60) * 1000,
+    });
+    child.on('error', reject);
+    child.on('close', (code) => code === 0 ? resolve() : reject(conflict()));
+    child.stdin.end(JSON.stringify({ old: grant }));
+  });
 }
 
 function gitRoot(path: string) {
@@ -443,6 +460,9 @@ export class ProjectFolders {
   private readonly audit: (event: string) => void;
   /** Reads the remote of an existing checkout. Without Git, OEP records no remote. */
   git?: Pick<ProjectGit, 'checkoutRemote'>;
+  private readonly releasing = new Map<string, Promise<void>>();
+  private readonly closed = new AbortController();
+  private releaseQueued = false;
 
   constructor(db: DatabaseSync, root: string, transaction: <T>(operation: () => T) => T, audit: (event: string) => void) {
     this.db = db;
@@ -494,7 +514,8 @@ export class ProjectFolders {
   }
 
   hasLegacyHelperReads() {
-    return Boolean(this.db.prepare("SELECT 1 FROM assistant_project_grants WHERE helper_access='read' LIMIT 1").get());
+    return Boolean(this.db.prepare(`SELECT 1 FROM assistant_project_grants g WHERE helper_access='read'
+      AND EXISTS (SELECT 1 FROM assistant_project_folders f WHERE f.path_key=g.path_key) LIMIT 1`).get());
   }
 
   // SQL changes are sealed by the caller's agent settings transaction. A failed
@@ -515,7 +536,7 @@ export class ProjectFolders {
     if (current && this.busy(current.identity)) throw conflict();
     if (!selection && !current) return;
     if (!selection) {
-      this.detach(agent, current!, undo);
+      this.detach(agent, current!);
       return;
     }
     const { path, key, identity } = validateProjectDirectory(selection.path, this.root);
@@ -532,7 +553,7 @@ export class ProjectFolders {
     const defaultBranch = selection.defaultBranch === undefined ? sameFolder ? current.default_branch : null : selection.defaultBranch;
     if (selection.mode === 'direct' && !gitRoot(path)) throw new HttpError(400, 'project-folder-git-required');
     const existing = this.grant(key);
-    if (existing?.helper_access === 'read') {
+    if (existing?.helper_access === 'read' && this.referenced(key)) {
       this.revokeLegacyHelperRead(path, identity, key, existing, undo);
     }
     const repository = this.repository(agent, path, sameFolder, cloned);
@@ -542,13 +563,18 @@ export class ProjectFolders {
       return;
     }
     if (current && (current.path_key !== key || current.identity !== identity || current.classification !== selection.classification)) {
-      this.detach(agent, current, undo);
+      this.detach(agent, current);
     } else if (current) this.db.prepare('DELETE FROM assistant_project_folders WHERE agent_id=?').run(agent);
-    if (!this.grant(key)) {
+    const shared = this.grant(key);
+    // A grant no binding uses is waiting for its background release. Replace its rules instead of reusing them,
+    // because the folder at this path may be a different physical folder or a partly released one.
+    if (!shared || !sameFolder && !this.referenced(key)) {
+      if (this.releasing.has(key)) throw new HttpError(409, 'project-folder-releasing');
       const next = this.planGrant(path, identity);
-      acl(path, identity, 'change', undefined, next);
-      undo.push(() => { acl(path, identity, 'change', next); });
-      this.db.prepare('INSERT INTO assistant_project_grants VALUES (?,?,?,?,?)')
+      acl(path, identity, 'change', shared, next);
+      undo.push(() => { acl(path, identity, 'change', next, shared); });
+      this.db.prepare(`INSERT INTO assistant_project_grants VALUES (?,?,?,?,?) ON CONFLICT(path_key) DO UPDATE SET
+        profile=excluded.profile,runtime_sid=excluded.runtime_sid,helper_sid=excluded.helper_sid,helper_access=excluded.helper_access`)
         .run(key, next.profile, next.runtime_sid, next.helper_sid || null, next.helper_access);
     }
     const revision = Number(this.db.prepare('SELECT config_revision FROM agents WHERE id=?').get(agent)?.config_revision);
@@ -611,13 +637,75 @@ export class ProjectFolders {
     this.db.prepare("UPDATE assistant_project_grants SET helper_access='deny' WHERE path_key=?").run(key);
   }
 
-  remove(agent: string, undo: (() => void)[]) {
+  /** Removes the binding in the caller's transaction. OEP's folder rules are released afterwards in the background. */
+  remove(agent: string) {
     const current = this.get(agent);
     if (current) {
-      if (this.busy(current.identity)) throw conflict();
-      this.detach(agent, current, undo);
+      if (this.busy(current.identity)) throw new HttpError(409, 'project-change-busy');
+      this.detach(agent, current);
     }
+    return current;
   }
+
+  private referenced(key: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM assistant_project_folders WHERE path_key=? LIMIT 1').get(key));
+  }
+
+  /** Releases, after the current transaction, the folder rules of grants that no binding uses any more. */
+  releaseLater() {
+    if (this.releaseQueued || this.closed.signal.aborted) return;
+    this.releaseQueued = true;
+    setImmediate(() => {
+      this.releaseQueued = false;
+      void this.releaseGrants();
+    });
+  }
+
+  /**
+   * Revokes OEP's rules on folders that no project uses. A folder that was deleted, moved or replaced no longer holds
+   * this grant at its path, so only the record is removed. A failed release keeps the record and retries on the next
+   * removal or start.
+   */
+  async releaseGrants() {
+    if (this.closed.signal.aborted) return;
+    const orphans = this.db.prepare(`SELECT path_key,profile,runtime_sid,helper_sid,helper_access FROM assistant_project_grants g
+      WHERE NOT EXISTS (SELECT 1 FROM assistant_project_folders f WHERE f.path_key=g.path_key)`).all() as (Grant & { path_key: string })[];
+    await Promise.all(orphans.map(({ path_key: key, ...grant }) => {
+      const running = this.releasing.get(key);
+      if (running) return running;
+      const task = this.release(key, grant).finally(() => this.releasing.delete(key));
+      this.releasing.set(key, task);
+      return task;
+    }));
+  }
+
+  private async release(key: string, grant: Grant) {
+    const failed = () => {
+      if (this.closed.signal.aborted) return;
+      this.audit('project-folder-release-failed:' + grant.profile);
+      console.error('OEP could not release a project folder permission. It will retry on the next start.');
+    };
+    let directory: ReturnType<typeof inspectWorkspaceDirectory> | undefined;
+    try { directory = inspectWorkspaceDirectory(key); }
+    catch {
+      // Only a folder that is gone or replaced by something else drops the record without a release.
+      const entry = lstatSync(key, { throwIfNoEntry: false });
+      if (entry?.isDirectory() && !entry.isSymbolicLink()) return failed();
+    }
+    if (directory) {
+      const { path, info: { dev, ino, birthtimeNs } } = directory;
+      try { await releaseAcl(path, [dev, ino, birthtimeNs].join(':'), grant, this.closed.signal); }
+      catch { return failed(); }
+    }
+    if (this.closed.signal.aborted) return;
+    this.transaction(() => {
+      if (this.referenced(key)) return;
+      this.db.prepare('DELETE FROM assistant_project_grants WHERE path_key=? AND profile=?').run(key, grant.profile);
+      this.audit('project-folder-released:' + grant.profile + ':' + (directory ? 'revoked' : 'missing'));
+    });
+  }
+
+  close() { this.closed.abort(); }
 
   private busy(identity: string) {
     return Boolean(this.db.prepare("SELECT 1 FROM assistant_project_changes WHERE binding_identity=? AND state IN ('applying','reverting') LIMIT 1").get(identity));
@@ -628,16 +716,13 @@ export class ProjectFolders {
       .get(key) as Grant | undefined;
   }
 
-  private detach(agent: string, binding: Binding, undo: (() => void)[]) {
+  // The detached folder may be missing, moved or very large. The ACL release runs after the transaction
+  // (DECISIONS 2026-12-02 Project archive), so none of these can block removing the project from OEP.
+  private detach(agent: string, binding: Binding) {
     this.db.prepare('DELETE FROM assistant_project_folders WHERE agent_id=?').run(agent);
     this.db.prepare('DELETE FROM assistant_project_locations WHERE agent_id=?').run(agent);
     this.audit('project-folder-detached:' + agent);
-    if (this.db.prepare('SELECT 1 FROM assistant_project_folders WHERE path_key=?').get(binding.path_key)) return;
-    const grant = this.grant(binding.path_key);
-    if (!grant) throw conflict();
-    acl(binding.path, binding.identity, 'change', grant);
-    undo.push(() => { acl(binding.path, binding.identity, 'change', undefined, grant); });
-    this.db.prepare('DELETE FROM assistant_project_grants WHERE path_key=?').run(binding.path_key);
+    if (!this.referenced(binding.path_key)) this.releaseLater();
   }
 
   recover() {

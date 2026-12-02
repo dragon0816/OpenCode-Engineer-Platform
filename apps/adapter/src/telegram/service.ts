@@ -196,6 +196,7 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
     channels: () => accounts.list(),
     configureChannel: (input: Record<string, unknown>, browser: string, createAgent?: () => void) => accounts.configure(input, browser, createAgent),
     archiveAgent: (id: string, revision: number, status: string, removeProject?: () => void) => accounts.archiveAgent(id, revision, status, removeProject),
+    stopAgentWork: (id: string) => chat.stopAgentWork(id),
     async archivedHistory(agentId: string, sessionId?: string) {
       const owned = sessions.sessions(false, sessionId).filter((session) => {
         const owner = sessions.sessionOwner(session);

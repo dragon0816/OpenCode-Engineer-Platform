@@ -210,6 +210,11 @@ export class ProjectTerminals {
     return this.destroy(this.session(project, owner, id));
   }
 
+  /** Closes every terminal of a project before OEP removes it, so no shell keeps working in its folder. */
+  closeProject(project: string) {
+    return Promise.all([...this.sessions.values()].filter(session => session.project === project).map(session => this.destroy(session)));
+  }
+
   reconcile(bound: (project: string) => Binding | undefined, paired: (owner: string) => boolean) {
     return Promise.all([...this.sessions.values()].filter(session =>
       !paired(session.owner) || bound(session.project)?.revision !== session.revision).map(session => this.destroy(session)));

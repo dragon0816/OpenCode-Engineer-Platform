@@ -229,3 +229,40 @@ test('both locales name the schedule actions and the combined run history', asyn
       expected[locale as keyof typeof expected]);
   }
 });
+
+test('an archived project pauses its schedules without changing them and resumes after restore', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oep-archived-schedule-'));
+  const file = join(dir, 'web.sqlite');
+  const store = new WebStore(file);
+  try {
+    const assistant = 'synthetic-archived-project';
+    store.createAgent(store.agentCreation(assistant, { name: 'Synthetic archived project' }, () => {}));
+    const recurrence = { kind: 'interval', hours: 1, zone: 'UTC' };
+    {
+      using db = new DatabaseSync(file);
+      db.prepare('INSERT INTO scheduled_agent_tasks VALUES (?,?,?,?,?,?,?)').run('hourly', 'Synthetic hourly check',
+        JSON.stringify({ type: 'agent', assistantId: assistant, instruction: 'Check the synthetic report.', recurrence }), 'active',
+        at('2026-12-01T09:00:00Z'), at('2026-12-01T09:00:00Z'), 1);
+    }
+    let now = at('2026-12-01T10:00:30Z');
+    const scheduled = new ScheduledTasks(store, new Dispatcher(store.workItems, () => now), {} as AgentTaskRunner, {} as ChatService,
+      {} as WorkflowService, () => 'synthetic-model', text => text, () => now);
+    const queued = () => {
+      using db = new DatabaseSync(file);
+      return Number(db.prepare("SELECT COUNT(*) AS count FROM agent_work_items WHERE source='schedule'").get()?.count);
+    };
+    const before = store.scheduledTasks().get('hourly')!;
+    store.updateAgent(assistant, 1, null, 'available');
+    scheduled.tick();
+    assert.equal(queued(), 0);
+    const paused = store.scheduledTasks().get('hourly')!;
+    assert.deepEqual({ ...paused, nextCheck: before.nextCheck }, before, 'archiving leaves the schedule itself unchanged');
+    assert.equal(paused.nextCheck, at('2026-12-01T10:01:00Z'));
+    store.restoreAgent(assistant, 2);
+    scheduled.tick();
+    assert.equal(queued(), 0, 'the occurrence missed while archived does not fire');
+    now = at('2026-12-01T11:00:30Z');
+    scheduled.tick();
+    assert.equal(queued(), 1);
+  } finally { store.close(); rmSync(dir, { recursive: true }); }
+});

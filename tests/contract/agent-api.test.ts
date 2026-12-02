@@ -181,8 +181,12 @@ test('paired agent management validates revisions and grants and keeps session o
     const record = { id: run, state: 'accepted', createdAt: Date.now(), workspace: '', mode: 'synthetic', retries: 0, errors: [] };
     fixture.prepare('INSERT INTO runs VALUES (?,?,?)').run(run, record.state, JSON.stringify(record));
     fixture.prepare('INSERT INTO web_turns VALUES (?,?,?)').run(specialist.id, run, 'synthetic');
-    await expect(await write('/api/agents/' + agent.id, archive), 409, 'agent-busy');
-    await expect(await write('/api/agents/' + agent.id, { ...archive, action: 'delete' }), 409, 'agent-busy');
+    // Archiving and deleting stop the assistant's own turns (tests/contract/project-archive.test.ts), but a stale request
+    // stops nothing.
+    for (const action of ['archive', 'delete']) {
+      await expect(await write('/api/agents/' + agent.id, { action, revision: agent.revision - 1 }), 409, 'agent-revision-conflict');
+    }
+    assert.equal(fixture.prepare('SELECT state FROM runs WHERE id=?').get(run)?.state, 'accepted');
     fixture.prepare('DELETE FROM web_turns WHERE run_id=?').run(run);
     fixture.prepare('DELETE FROM runs WHERE id=?').run(run);
     const removed = await write('/api/agents/' + agent.id, archive);

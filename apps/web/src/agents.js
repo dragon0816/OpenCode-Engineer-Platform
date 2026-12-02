@@ -76,7 +76,7 @@ async function encodeAvatar(file) {
 }
 
 export function bindAgents({ onChange, close, afterCreate, openProjectChanges, openProjectWorkflow, openChannels, manageChannel,
-  openMcp, openSkills, openDelegationBudgets, deleteAgent, restoreAgent, openSecretEntry }) {
+  openMcp, openSkills, openDelegationBudgets, deleteAgent, restoreAgent, archiveProject, unarchiveProject, openSecretEntry }) {
   const view = document.getElementById('agent-view');
   const title = document.getElementById('agent-title');
   const tabs = document.getElementById('agent-tabs');
@@ -621,6 +621,15 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       const help = node('small', message('agents.builtin-delete-help'));
       help.id = 'builtin-agent-help';
       actions.append(help);
+    } else if (entry.state === 'archived' && entry.projectFolder) {
+      // An archived project keeps its folder binding; restoring is 取消封存 (DECISIONS 2026-12-02 Project archive).
+      const restore = agentButton(message('project.unarchive'), async () => {
+        restore.disabled = true;
+        try { await unarchiveProject(entry); }
+        finally { restore.disabled = false; }
+      });
+      restore.id = 'restore-agent';
+      actions.append(restore);
     } else if (entry.state === 'archived') {
       const restore = agentButton(message('agents.restore'), async () => {
         restore.disabled = true;
@@ -630,6 +639,14 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       });
       restore.id = 'restore-agent';
       actions.append(restore);
+    } else if (entry.projectFolder) {
+      const archive = agentButton(message('project.archive-project'), async () => {
+        archive.disabled = true;
+        try { await archiveProject(entry); }
+        finally { archive.disabled = false; }
+      });
+      archive.id = 'archive-project';
+      actions.append(archive);
     } else {
       const remove = agentButton(message('agents.delete'), () => deleteAgent(entry, remove));
       remove.id = 'delete-agent';

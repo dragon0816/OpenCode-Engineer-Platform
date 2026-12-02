@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -203,8 +203,84 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     await assert.rejects(() => stage(randomUUID(), 'local', 'remote proposal', 'prohibited', 'bi', 'helper'),
       error('project-folder-conflict'));
     configure('bi', null);
+    // The folder rules are released after the transaction (DECISIONS 2026-12-02 Project archive).
+    await settings.releaseGrants();
     assert.equal(dacl(), prior);
+    assert.equal(record.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count, 0);
     assert.equal(read(), 'original');
+  } finally { record.close(); store.close(); }
+});
+
+test('removing a project never waits on its folder: missing, moved and failed releases', {
+  skip: process.platform !== 'win32',
+}, async (t) => {
+  const { root, file } = scaffold();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const store = new WebStore(file);
+  const settings = store.assistantProjects!;
+  const record = new DatabaseSync(file);
+  const sddl = (folder: string) => {
+    const script = '([IO.DirectoryInfo]::new($env:OEP_TEST_PROJECT_FOLDER).GetAccessControl()).GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)';
+    const bin = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const command = spawnSync(bin, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      env: { ...process.env, OEP_TEST_PROJECT_FOLDER: folder }, encoding: 'utf8', windowsHide: true,
+    });
+    assert.equal(command.status, 0, command.stderr);
+    return command.stdout.trim();
+  };
+  const grants = () => Number(record.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count);
+  const audit = (prefix: string) => record.prepare('SELECT section FROM web_settings_audit WHERE section LIKE ? ORDER BY id')
+    .all(prefix + '%').map(({ section }) => String(section));
+  const bind = (id: string, folder: string) => {
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'source.txt'), 'synthetic source ' + id);
+    store.createAgent(store.agentCreation(id, { name: id }, () => {}));
+    const undo: (() => void)[] = [];
+    store.updateAgent(id, 1, {}, 'available', false, () => settings.configure(id,
+      { path: folder, mode: 'review', classification: 'unclassified', confirm: true }, undo));
+    return String(record.prepare('SELECT g.runtime_sid AS sid FROM assistant_project_grants g JOIN assistant_project_folders f ON f.path_key=g.path_key WHERE f.agent_id=?')
+      .get(id)?.sid);
+  };
+  const remove = (id: string) => {
+    const revision = store.agents().find((agent) => agent.id === id)!.revision;
+    store.updateAgent(id, revision, null, 'available', false, () => { settings.remove(id); });
+  };
+  try {
+    const missing = join(root, 'Missing project');
+    bind('synthetic-missing', missing);
+    rmSync(missing, { recursive: true, force: true });
+    const moved = join(root, 'Moved project');
+    const movedSid = bind('synthetic-moved', moved);
+    renameSync(moved, moved + ' renamed');
+    const failing = join(root, 'Failing project');
+    const failingSid = bind('synthetic-failing', failing);
+    assert.ok(sddl(failing).includes(failingSid));
+    // Before this change each removal ran the ACL worker inside the request and failed with project-folder-conflict.
+    const python = process.env.OEP_PYTHON;
+    process.env.OEP_PYTHON = join(root, 'missing-python.exe');
+    try {
+      for (const id of ['synthetic-missing', 'synthetic-moved', 'synthetic-failing']) remove(id);
+      assert.deepEqual(store.agents().filter(({ id }) => id.startsWith('synthetic-')).map(({ state }) => state), ['archived', 'archived', 'archived']);
+      assert.equal(grants(), 3);
+      await settings.releaseGrants();
+    } finally {
+      if (python === undefined) delete process.env.OEP_PYTHON;
+      else process.env.OEP_PYTHON = python;
+    }
+    // The missing and moved folders no longer hold the rules at their path; the failed release keeps its record.
+    assert.equal(grants(), 1);
+    assert.deepEqual(audit('project-folder-release-failed:'), ['project-folder-release-failed:' +
+      String(record.prepare('SELECT profile FROM assistant_project_grants').get()?.profile)]);
+    assert.equal(audit('project-folder-released:').length, 2);
+    assert.ok(audit('project-folder-released:').every((event) => event.endsWith(':missing')));
+    assert.ok(sddl(failing).includes(failingSid));
+    await settings.releaseGrants();
+    assert.equal(grants(), 0);
+    assert.equal(sddl(failing).includes(failingSid), false);
+    assert.equal(readFileSync(join(failing, 'source.txt'), 'utf8'), 'synthetic source synthetic-failing');
+    // A renamed folder keeps OEP's inert rules; the owner's files are never touched.
+    assert.ok(sddl(moved + ' renamed').includes(movedSid));
+    assert.equal(readFileSync(join(moved + ' renamed', 'source.txt'), 'utf8'), 'synthetic source synthetic-moved');
   } finally { record.close(); store.close(); }
 });
 

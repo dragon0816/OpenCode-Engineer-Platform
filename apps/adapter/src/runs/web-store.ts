@@ -285,6 +285,11 @@ export class WebStore extends Ledger {
     }
   }
 
+  override close() {
+    this.assistantProjects?.close();
+    super.close();
+  }
+
   pluginRegistry(dataRoot: string, oepVersion: string) {
     return new PluginRegistry(this.db, dataRoot, oepVersion);
   }
@@ -495,6 +500,12 @@ export class WebStore extends Ledger {
     const rows = this.db.prepare(`SELECT DISTINCT r.state FROM session_ownership o JOIN web_turns t ON t.session_id=o.session_id
       JOIN runs r ON r.id=t.run_id WHERE o.agent_id=? AND r.state NOT IN ('verified','failed','cancelled')`).all(agentID);
     return rows.some(({ state }) => state !== 'accepted') ? 'busy' : rows.length ? 'queued' : 'available';
+  }
+
+  agentOpenTurns(agentID: string) {
+    return this.db.prepare(`SELECT o.session_id AS session, r.id AS run FROM session_ownership o JOIN web_turns t ON t.session_id=o.session_id
+      JOIN runs r ON r.id=t.run_id WHERE o.agent_id=? AND r.state NOT IN ('verified','failed','cancelled') ORDER BY r.rowid`)
+      .all(agentID) as { session: string; run: string }[];
   }
 
   agentAvatar(id: string) {
