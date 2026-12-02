@@ -715,6 +715,8 @@ summary { cursor: pointer; }
 .tool-card summary { padding: var(--space-2) var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .tool-details { border-top: 1px solid var(--line); padding: var(--space-2); min-width: 0; }
 .tool-details pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--assistant); }
+.turn-timing { margin-block: var(--space-1) 0; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
+.turn-timing p { margin: var(--space-1) 0 0; }
 .build-plan-card, .build-result-card {
   margin-block: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: 8px;
   background: var(--surface); min-width: 0; overflow-wrap: anywhere;
