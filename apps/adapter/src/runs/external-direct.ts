@@ -322,10 +322,11 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
         finish(exit);
       }, 3_000);
     });
-    if (job && launch.onJob && child.pid) {
+    if (launch.onJob && child.pid) {
       try {
         launch.onJob(child.pid);
-        child.stdin.write('1');
+        // The Windows Job wrapper starts the helper only after its PID is recorded.
+        if (job) child.stdin.write('1');
       } catch {
         stop();
         child.stdin.end();

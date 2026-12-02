@@ -31,6 +31,7 @@ import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
 import { defaultTurnConcurrency, ModelSeat, type ModelSeatLease } from '../opencode/model-seat.ts';
 import { nonceMarker, objectRecord, safeModelText, stripTransportText, transportField } from '../opencode/tool-transport.ts';
+import { endRecordedProcess, recordedProcess } from '../runs/process-identity.ts';
 import { isAttachmentImage, AttachmentService, proposalPackageType, publicAttachment, uuid } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
 import type { LocalReference } from '../runs/reference-ledger.ts';
@@ -265,6 +266,8 @@ export class ChatService {
   private readonly reconciling = new Map<string, Promise<void>>();
   private readonly externalSnapshots = new Map<string, Awaited<ReturnType<typeof externalTurnSnapshot>>>();
   private readonly externalReplies = new Map<string, string>();
+  /** Helper turns whose process is over although its PID may answer: the owner stopped the turn, or the PID was reused. */
+  private readonly endedHelpers = new Set<string>();
   /**
    * Sanitizes assistant text before it is shown or saved. Complete text only has whole secrets replaced. `cut` marks text
    * that was cut off (a reply still streaming, a truncated slice), where a trailing credential prefix is withheld too.
@@ -1613,7 +1616,8 @@ export class ChatService {
           this.store.change(run.id, 'running', helperJob ? { external: { ...item, helperJob } } : {});
           this.notify(session.id);
         }, capture, { timing, writerJob,
-          onJob: writerJob ? undefined : pid => this.store.change(run.id, 'running', { external: { ...item, helperJob: { pid, projectIdentity } } }),
+          onJob: writerJob ? undefined : pid => this.store.change(run.id, 'running',
+            { external: { ...item, helperJob: { pid, startedAt: Date.now(), projectIdentity } } }),
           resume: native?.scope === scope ? native.id : undefined,
           publish: text => {
             if (active.aborted) return;
@@ -1657,8 +1661,9 @@ export class ChatService {
   }
 
   private helperStopped(run: RunRecord) {
+    if (this.endedHelpers.has(run.id)) return true;
     const job = run.external?.helperJob;
-    if (!job) return false; // Older launchers did not record an owned job.
+    if (!job) return false; // No owned process was recorded: an older launcher, or OEP stopped before the PID was saved.
     if (job.id) return this.ledger.assistantProjects?.writerJobs.has(job.id) === false;
     if (job.pid === undefined) return true; // The wrapper cannot start its child until its PID is recorded.
     try { process.kill(job.pid, 0); }
@@ -1668,7 +1673,13 @@ export class ChatService {
 
   private recheckHelper(workId: string, run: RunRecord, session?: WebSession) {
     if (!run.external?.helperJob || this.helperRechecks.has(workId) || this.stop.signal.aborted) return;
+    const { pid, startedAt } = run.external.helperJob;
+    let ticks = 0;
     const timer = setInterval(() => {
+      // A PID that still answers may belong to an unrelated process by now. The start time settles it.
+      if (pid !== undefined && startedAt !== undefined && ticks++ % 15 === 0 && !this.helperStopped(run)) {
+        void recordedProcess({ pid, startedAt }).then(state => { if (state === 'gone') this.endedHelpers.add(run.id); });
+      }
       const work = this.dispatcher.items.get(workId);
       if (work?.state === 'running') return;
       if (this.store.get(run.id).state === 'indeterminate') {
@@ -1763,6 +1774,7 @@ export class ChatService {
     }
     this.modelSeat.release(item.id);
     this.ledger.assistantProjects?.writers.release(run.id);
+    this.endedHelpers.delete(run.id);
     clearInterval(this.helperRechecks.get(item.id));
     this.helperRechecks.delete(item.id);
   }
@@ -1802,7 +1814,7 @@ export class ChatService {
       const session = this.store.sessions(true, sessionID)[0];
       if (!session) continue;
       const current = this.store.get(run);
-      if (active.has(current.state) || current.state === 'indeterminate' && current.external?.helperJob?.id) await this.cancel(session, run);
+      if (active.has(current.state) || current.state === 'indeterminate' && current.external) await this.cancel(session, run);
       const work = this.dispatcher.items.byRun(this.store.runStore, run);
       if (work?.state === 'running' && active.has(current.state)) await this.dispatcher.wait(work.id);
       const latest = this.store.get(run);
@@ -1831,17 +1843,26 @@ export class ChatService {
         this.notify(session.id);
       } else await execution.done;
     } else if (run.state === 'indeterminate' && run.external) {
-      const job = run.external.helperJob?.id;
-      if (job && !await this.ledger.assistantProjects?.writerJobs.stop(job).catch(() => false)) {
-        throw new HttpError(409, 'external-stop-unverified');
+      const job = run.external.helperJob;
+      if (job?.id) {
+        // Refused only while Windows itself reports live processes in the helper's Job: the folder still has a writer.
+        if (!await this.ledger.assistantProjects?.writerJobs.stop(job.id).catch(() => false)) {
+          throw new HttpError(409, 'external-stop-unverified');
+        }
+      } else {
+        // No Job to ask: a helper outside a project folder, a host without Jobs, or a record without a process. The
+        // owner's Stop is the way out. The recorded process is ended when it is verifiably the helper, and the turn
+        // closes either way so that the messages waiting behind it run.
+        if (job?.pid !== undefined) await endRecordedProcess({ pid: job.pid, startedAt: job.startedAt }).catch(() => undefined);
+        this.endedHelpers.add(id);
       }
-      if (!this.helperStopped(run)) throw new HttpError(409, 'external-stop-unverified');
       let work = this.dispatcher.items.byRun(this.store.runStore, id);
       if (work?.state === 'running') work = await this.dispatcher.wait(work.id);
       if (work?.state === 'indeterminate' && work.leaseId) await this.dispatcher.resolve(work.id, work.leaseId, 'cancelled');
       else if ((!work || work.state === 'cancelled') && this.store.get(id).state === 'indeterminate') {
         this.store.change(id, 'cancelled', { finishedAt: Date.now(), external: { ...run.external, issue: undefined } });
         this.ledger.assistantProjects?.writers.release(id);
+        this.endedHelpers.delete(id);
         this.notify(session.id);
         this.releaseRouted(session, id);
       }

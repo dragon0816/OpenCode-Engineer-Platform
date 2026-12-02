@@ -16,6 +16,7 @@ import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.
 import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
+import { recordedProcess } from '../../apps/adapter/src/runs/process-identity.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { canonicalWorkspaceDirectory } from '../../apps/adapter/src/runs/workspace.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
@@ -241,6 +242,28 @@ test('under an owner cap of one, a helper turn runs in its place ahead of Gatewa
     assert.equal(done.state, 'verified', 'the helper turn is not starved');
     assert.ok(done.finishedAt! <= starts['gateway-2'], 'the helper ran when its turn came, before the Gateway turns behind it');
     assert.ok(starts['gateway-2'] <= starts['gateway-3'] && starts['gateway-3'] <= starts['gateway-4']);
+  } finally { await helper.close(); }
+});
+
+test('a helper outside a project folder records its process with its start time', { timeout: 60_000 }, async () => {
+  const helper = await helperChat('codex_cli');
+  try {
+    const agent = 'folderless-synthetic';
+    helper.store.createAgent(helper.store.agentCreation(agent, { name: 'Folderless synthetic assistant' }, () => {}));
+    helper.store.updateAgent(agent, helper.store.agents().find(({ id }) => id === agent)!.revision,
+      { modelSource: 'codex_cli' }, 'available');
+    const session = await helper.create(agent);
+    const turn = await helper.submit('3000', session);
+    const job = await until(async () => {
+      const recorded = helper.store.get(turn.id).external?.helperJob;
+      return recorded?.pid !== undefined ? recorded : undefined;
+    }, 20_000);
+    assert.equal(job.id, undefined, 'no project folder, so no writer Job');
+    assert.equal(typeof job.startedAt, 'number');
+    // The record identifies the running helper, and would not match a later process that received its PID.
+    assert.equal(await recordedProcess({ pid: job.pid!, startedAt: job.startedAt }), 'running');
+    assert.equal(await recordedProcess({ pid: job.pid!, startedAt: job.startedAt! - 3_600_000 }), 'gone');
+    assert.equal((await turn.complete).state, 'verified');
   } finally { await helper.close(); }
 });
 

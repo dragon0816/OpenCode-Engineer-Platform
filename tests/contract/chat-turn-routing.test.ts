@@ -621,23 +621,35 @@ test('a Gateway merge with a workbook, native attachment or quote queues the ful
   assert.equal((store.workItems.byRun('web', workbookRun)?.payload.input as typeof workbook).workbook, true);
 });
 
-test('a recovered helper job cannot be stopped while alive, frees other conversations and clears when the job is gone', async t => {
-  const { chat, store, restart, turn, running, runtime } = await harness(t);
+test('the owner can always stop a recovered helper that has no Job, and a reused PID is not taken for the helper', { timeout: 60_000 }, async t => {
+  const { chat, store, restart, turn, running, runtime, prompts } = await harness(t);
   runtime.modelSeat.setCapacity(1);
-  const sessions = [await chat.create('inspector'), await chat.create('inspector')];
-  const commands = sessions.map(() => spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000)'], { windowsHide: true, stdio: 'ignore' }));
+  // Four helper turns that were running when OEP stopped. None has a Job identity.
+  const kinds = ['recorded', 'reused', 'no-start-time', 'no-process'] as const;
+  const sessions = await Promise.all(kinds.map(() => chat.create('inspector')));
+  const commands = kinds.map(() => spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000)'], { windowsHide: true, stdio: 'ignore' }));
+  await Promise.all(commands.map(child => once(child, 'spawn')));
+  const spawned = Date.now();
+  const alive = (child: typeof commands[number]) => child.exitCode === null && child.signalCode === null;
   t.after(async () => {
-    await Promise.all(commands.filter(child => child.exitCode === null && child.signalCode === null).map(async child => {
+    await Promise.all(commands.filter(alive).map(async child => {
       const done = once(child, 'exit');
       child.kill();
       await done;
     }));
   });
+  const helperJobs = {
+    recorded: { pid: commands[0].pid!, startedAt: spawned, projectIdentity: 'synthetic-folder' },
+    // The helper started an hour before the process that answers on this PID now.
+    reused: { pid: commands[1].pid!, startedAt: spawned - 3_600_000, projectIdentity: 'synthetic-folder' },
+    'no-start-time': { pid: commands[2].pid! },
+    'no-process': undefined,
+  };
   const ids = sessions.map((session, index) => {
     const input = turn('Synthetic helper waiting for recovery');
     store.saveTurn(session.id, { id: input.id, mode: 'external-chat', state: 'accepted', workspace: '', createdAt: Date.now(),
       sessionID: session.upstreamID, retries: 0, errors: [], external: { provider: 'codex_cli', text: input.text,
-        digest: 'synthetic', includesSources: false, helperJob: { pid: commands[index].pid!, projectIdentity: 'synthetic-folder' } } }, input.id, undefined,
+        digest: 'synthetic', includesSources: false, helperJob: helperJobs[kinds[index]] } }, input.id, undefined,
     { agentId: 'main', source: 'direct', sourceKey: 'web:' + input.id, effectClass: 'verified_read',
       run: { store: 'web', id: input.id }, payload: { kind: 'web-turn', sessionId: session.id, serialKey: 'web:' + session.id, input } });
     const lease = store.workItems.claim(item => item.runId === input.id)!;
@@ -645,29 +657,46 @@ test('a recovered helper job cannot be stopped while alive, frees other conversa
     store.change(input.id, 'running');
     return input.id;
   });
+  // A message the owner queued behind the first helper turn.
+  const queued = turn('Synthetic message queued behind the helper');
+  store.routedMessages().insert({ id: queued.id, sessionId: sessions[0].id, targetRun: ids[0], decision: 'queue', reason: 'owner-queue',
+    decidedBy: 'owner', state: 'pending', hash: 'synthetic', input: queued, createdAt: Date.now(), latencyMs: 0 });
   const resumed = await restart();
   await until(() => ids.every(id => resumed.store.workItems.byRun('web', id)?.state === 'indeterminate'));
   const writers = resumed.store.assistantProjects!.writers;
   assert.equal(writers.holder('synthetic-folder'), ids[0]);
   let admitted = false;
-  const next = writers.run('synthetic-folder', 'new-writer', AbortSignal.timeout(8000), () => { admitted = true; });
-  await assert.rejects(resumed.chat.cancel(sessions[0], ids[0]), { status: 409 });
+  const next = writers.run('synthetic-folder', 'new-writer', AbortSignal.timeout(30_000), () => { admitted = true; });
+  // Unverified helper turns do not hold the pool: another conversation runs meanwhile.
   const independent = await resumed.chat.create('inspector');
   const input = turn('Synthetic independent conversation');
   await resumed.chat.submit(independent, input);
   await running(independent, input.text);
-  for (const [index, child] of commands.entries()) {
-    const gone = once(child, 'exit');
-    child.kill();
-    await gone;
-    if (index === 0) assert.equal((await resumed.chat.cancel(sessions[index], ids[index])).state, 'cancelled');
-    else await until(() => resumed.store.get(ids[index]).state === 'cancelled');
-    assert.equal(resumed.store.workItems.byRun('web', ids[index])?.state, 'cancelled');
-    assert.equal(resumed.store.get(ids[index]).external?.issue, undefined);
-    if (index === 0) assert.equal(admitted, false, 'the other recovered process still owns the folder');
-  }
+  await until(() => resumed.store.get(input.id).state === 'verified');
+
+  // A PID that now belongs to a later process is not the helper: the turn closes by itself and that process is left alone.
+  await until(() => resumed.store.get(ids[1]).state === 'cancelled', 20_000);
+  assert.equal(alive(commands[1]), true);
+  assert.equal(admitted, false, 'the first helper still owns the folder');
+
+  // Stop ends the helper it can identify, closes the turn, and the queued message runs.
+  const ended = once(commands[0], 'exit');
+  assert.equal((await resumed.chat.cancel(sessions[0], ids[0])).state, 'cancelled');
+  await ended;
   await next;
   assert.equal(admitted, true);
+  await running(sessions[0], queued.text);
+  assert.ok(prompts.some(prompt => prompt.session === sessions[0].upstreamID && prompt.text === queued.text));
+
+  // Without a recorded start time the PID cannot be identified, so nothing is signalled; the turn still closes.
+  assert.equal((await resumed.chat.cancel(sessions[2], ids[2])).state, 'cancelled');
+  assert.equal(alive(commands[2]), true);
+  // A turn with no recorded process at all closes too.
+  assert.equal((await resumed.chat.cancel(sessions[3], ids[3])).state, 'cancelled');
+  for (const id of ids) {
+    assert.equal(resumed.store.workItems.byRun('web', id)?.state, 'cancelled');
+    assert.equal(resumed.store.get(id).external?.issue, undefined);
+  }
   await until(() => runtime.modelSeat.taken === 0);
 });
 
