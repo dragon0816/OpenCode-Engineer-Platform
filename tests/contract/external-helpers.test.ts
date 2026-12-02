@@ -95,11 +95,22 @@ test('Claude Code runs without a turn count unless a caller asks for one bounded
   assert.throws(() => cliArgs('claude_code', 'run', 0), code('budget-unavailable'));
 });
 
+test('Codex chooses the native search setting supported by its detected version', () => {
+  for (const [version, search] of [['0.81.0', 'features.web_search_request=true'], ['0.82.0', 'web_search="live"'],
+    ['1.2.3', 'web_search="live"']] as const) {
+    const args = cliArgs('codex_cli', 'run', undefined, {}, version);
+    assert.deepEqual(args.filter(flag => flag.startsWith('web_search=') || flag.startsWith('features.web_search_request=')), [search]);
+    assert.ok(args.includes('sandbox_workspace_write.network_access=false'));
+  }
+});
+
 test('Gemini CLI runs headless with excluded tools and parses only its own sign-in and result protocol', () => {
   assert.deepEqual(cliArgs('gemini_cli', 'version'), ['--version']);
   assert.deepEqual(cliArgs('gemini_cli', 'login'), []);
   assert.deepEqual(cliArgs('gemini_cli', 'run', 40), ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust',
-    '--extensions', 'none', '--exclude-tools', 'run_shell_command,web_fetch,google_web_search,save_memory']);
+    '--extensions', 'none', '--exclude-tools', 'run_shell_command,save_memory']);
+  assert.equal(cliArgs('gemini_cli', 'run', undefined, undefined, '0.59.0').at(-1), 'run_shell_command,save_memory,web_fetch');
+  assert.equal(cliArgs('gemini_cli', 'run', undefined, undefined, '0.60.0').at(-1), 'run_shell_command,save_memory');
   assert.deepEqual(cliAuthArgs('gemini_cli', 'cli'), ['--list-models', '--output-format', 'json']);
   for (const action of ['key', 'logout', 'device'] as const) assert.deepEqual(cliAuthArgs('gemini_cli', action), []);
   // Helpers run with the owner's own environment, as in a terminal, minus OEP's own variables.

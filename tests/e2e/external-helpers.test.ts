@@ -8,7 +8,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
-import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
@@ -22,7 +21,7 @@ import { canonicalWorkspaceDirectory } from '../../apps/adapter/src/runs/workspa
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { directCliFixture, processGone } from '../fixtures/external-helpers/direct-cli.ts';
-import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
+import { helperAdapterRuntime, memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { helperChat } from '../fixtures/external-helpers/chat.ts';
 import { externalTurnSnapshot } from '../../apps/adapter/src/runs/external-turn.ts';
 import { LocalReferences } from '../../apps/adapter/src/runs/local-references.ts';
@@ -107,6 +106,8 @@ for (const provider of ['codex_cli', 'claude_code'] as const) {
       assert.deepEqual(helper.folders.detail(helper.agent, first.id).files, [{ path: 'draft.txt', before: null, after: 'Updated draft' }]);
 
       const state = await helper.chat.state(helper.session);
+      assert.deepEqual(state.messages?.filter(message => message.runId === next.id).map(message => message.text),
+        ['Review draft', 'Synthetic reply with a finding. [Source](https://example.test/source)']);
       const timings = state.runs.find(run => run.id === next.id)!.helperTiming!;
       assert.equal(timings.webSearchMs, 0);
       assert.ok(timings.cliMs! >= 900 && timings.spawnToOutputMs! < timings.cliMs!);
@@ -132,13 +133,8 @@ for (const provider of ['codex_cli', 'claude_code'] as const) {
 test('the adapter answers health requests during external project work', { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();
   const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-responsive-project-'));
-  const launch = join(root, 'launch');
-  const profile = join(root, 'profile');
-  mkdirSync(launch);
-  mkdirSync(profile);
   writeFileSync(join(project, 'example.txt'), 'Synthetic project input');
-  const runtime = await startRuntime(launch, { url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-project',
-    aliases: ['synthetic-project'], isolatedJob: true, fetch: async () => Response.json({ data: [] }) }, profile);
+  const runtime = helperAdapterRuntime(root, 'synthetic-project');
   let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
   const helper = memoryHelper(root, undefined, undefined, (work, prompt) => {
     const result = join(work, 'synthetic-result.txt');
@@ -271,7 +267,6 @@ test('the adapter answers health requests during external project work', { timeo
     assert.deepEqual((await json(await api.get(route + '/state'))).projectChanges, []);
   } finally {
     await adapter?.close();
-    await runtime.stop();
     rmSync(project, { recursive: true, force: true });
   }
 });
@@ -395,12 +390,12 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       assert.deepEqual(await external.refresh('codex_cli'), { installation: 'unsupported', login: 'unknown' });
       fake.mode('signed-out');
       const status = await external.refresh('claude_code');
-      assert.deepEqual(status, { installation: 'detected', version: '1.2.3', login: 'signedOut' });
+      assert.deepEqual(status, { installation: 'detected', version: '2.1.248', login: 'signedOut' });
       assert.equal('isolation' in status || 'issue' in status || 'pinnedVersion' in status, false);
       assert.throws(() => external.requiresReady('claude_code'), { code: 'external-cli-login-unavailable' });
       assert.equal((await external.refresh('cursor_agent')).login, 'signedOut');
       assert.throws(() => external.requiresReady('cursor_agent'), { code: 'external-cli-login-unavailable' });
-      assert.deepEqual(await external.refresh('gemini_cli'), { installation: 'detected', version: '1.2.3', login: 'signedOut' });
+      assert.deepEqual(await external.refresh('gemini_cli'), { installation: 'detected', version: '0.72.0', login: 'signedOut' });
       assert.throws(() => external.requiresReady('gemini_cli'), { code: 'external-cli-login-unavailable' });
       fake.mode('normal');
       assert.equal((await external.refresh('gemini_cli')).account, 'synthetic@example.test');
@@ -435,6 +430,7 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         const info = await settle(job);
         const receipt = fake.receipts.at(-1);
         assert.equal(info.receipt.status, 'succeeded', JSON.stringify({ result: info.result, receipt }));
+        assert.equal(info.result && info.result.summary, 'The sample source describes a public test page. [Source](https://example.test/source)');
         // The CLI ran under the test's own Windows account, in the run's work folder with the project files, and saw the
         // owner's own settings, as in a terminal.
         const run = fake.runs().at(-1)!;
@@ -457,13 +453,40 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         assert.deepEqual(JSON.parse(manifest.toString()).find(({ path: name }: { path: string }) => name === 'folder/Example.txt'),
           { path: 'folder/Example.txt', before: sha256(original), after: sha256('Synthetic verified modification\r\n') });
         if (provider === 'cursor_agent' || provider === 'gemini_cli') {
-          assert.equal(info.result && info.result.summary, 'Synthetic summary');
           const download = info.result && info.result.files?.find(({ name }) => name === 'added.txt');
           assert.ok(download);
           assert.equal(delegations.exportFile(job.id, download.fileId)?.data.toString(), 'Synthetic added file');
         }
         assert.equal(readFileSync(path, 'utf8'), original);
         assert.equal(existsSync(join(job.copy, 'scratch')), false);
+      }
+    });
+
+    await t.test('the detected older Codex uses its legacy native search flag', async () => {
+      fake.mode('legacy-codex');
+      try {
+        const info = await settle(intake('codex_cli', 'research a public source'));
+        assert.equal(info.receipt.status, 'succeeded', JSON.stringify({ result: info.result, receipt: fake.receipts.at(-1) }));
+        assert.equal(info.result && info.result.summary, 'The sample source describes a public test page. [Source](https://example.test/source)');
+      } finally {
+        fake.mode('normal');
+      }
+    });
+
+    await t.test('Gemini keeps native search for legacy or proxy-configured runs', async () => {
+      const envFile = join(fake.environment.USERPROFILE!, '.gemini', '.env');
+      try {
+        for (const mode of ['legacy-gemini', 'gemini-proxy', 'gemini-env-file']) {
+          fake.mode(mode);
+          if (mode === 'gemini-proxy') fake.environment.HTTPS_PROXY = 'http://proxy.example.test:8080';
+          else delete fake.environment.HTTPS_PROXY;
+          if (mode === 'gemini-env-file') writeFileSync(envFile, 'HTTPS_PROXY=http://proxy.example.test:8080\n');
+          const info = await settle(intake('gemini_cli', 'research a public source'));
+          assert.equal(info.receipt.status, 'succeeded', JSON.stringify({ result: info.result, receipt: fake.receipts.at(-1) }));
+        }
+      } finally {
+        delete fake.environment.HTTPS_PROXY;
+        fake.mode('normal');
       }
     });
 

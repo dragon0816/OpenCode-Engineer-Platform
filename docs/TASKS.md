@@ -10,6 +10,12 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 外部幫手原生網路搜尋（2026-12-02）
+
+- [x] 恢復 Codex、Claude Code 和 Gemini CLI 的原生搜尋，確認 Cursor Agent 使用自己的搜尋設定。以模擬 CLI 驗證參數、Claude 網址拒絕規則及工具呼叫後顯示附來源的完整答覆。 [決策紀錄](DECISIONS.md#2026-12-02-restore-native-web-search-for-external-helpers)
+- [x] 關卡通過。lint 檢查 905 個檔案，typecheck 通過，`npm test` 582 項通過、1 項跳過，機密掃描 1,760 個檔案零命中。`test:e2e:external-helpers` 的兩個測試段分別通過 20/20 和 8/8，皆使用測試資料目錄與模擬 CLI。
+- [ ] 在 OEP 以四個已登入的 CLI 搜尋公開主題並要求附來源，確認聊天與委派都顯示摘要。以 Claude Code 及直接連線的 Gemini CLI 讀取公開網頁，並用合成端點驗證 loopback、私有網段及重新導向的阻擋行為。使用代理伺服器時確認 Gemini 仍可搜尋。
+
 ### 公司版桌面安裝程式（2026-12-02 擁有者決定）
 
 - [x] 從儲存庫與工作樹外讀取、驗證 Gateway 設定，再嵌入公司版安裝程式。外部同名設定優先，精靈預選設定檔指定的模式。建置摘要分開列出公司版的 SHA-256 與內部發行標示。 [決策紀錄](DECISIONS.md#2026-12-02-build-a-company-edition-of-desktop-setup)

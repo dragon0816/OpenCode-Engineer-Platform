@@ -32,18 +32,24 @@ export const helperDoctorState = (status: HelperStatus) => helperReady(status) ?
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];
 // Restricted mode requires Claude Code 2.1.248 or later, where the tool is named Agent.
-const claudeTools = 'Read,Glob,Grep,Edit,Write,Agent';
+const claudeTools = 'Read,Glob,Grep,Edit,Write,Agent,WebSearch,WebFetch';
+const claudeWebDeny = [
+  'localhost', 'localhost.', '*.localhost', '*.localhost.', '0.*.*.*', '127.0.0.1', '127.*.*.*',
+  '10.*.*.*', '192.168.*.*', '169.254.*.*',
+  ...Array.from({ length: 16 }, (_, index) => `172.${16 + index}.*.*`),
+  '[::]', '[::1]', '[::ffff:*]', '[fc*]', '[fd*]', '[fe8*]', '[fe9*]', '[fea*]', '[feb*]',
+].map((host) => `WebFetch(domain:${host})`);
 const codexConfig = [
   'features.hooks=false', 'features.plugins=false', 'features.apps=false', 'features.memories=false',
-  'features.goals=false', 'features.multi_agent=true', 'web_search="disabled"', 'mcp_servers={}',
+  'features.goals=false', 'features.multi_agent=true', 'mcp_servers={}',
   'sandbox_workspace_write.network_access=false', 'check_for_update_on_startup=false', 'windows.sandbox="mxc"',
 ];
-// Gemini CLI runs headless from the piped task. Edits are approved automatically; the shell, web and memory tools are
-// excluded. The work folder is trusted for the session because Gemini refuses untrusted folders in headless mode; it
-// never contains .gemini, GEMINI.md or .env files.
-const geminiExcludedTools = 'run_shell_command,web_fetch,google_web_search,save_memory';
-const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none',
-  '--exclude-tools', geminiExcludedTools];
+function cliBefore(version: CliVersion | undefined, minorVersion: number) {
+  const [major, minor] = version?.split('.').map(Number) ?? [];
+  return major === 0 && minor < minorVersion;
+}
+const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none'];
+const geminiExcludedTools = 'run_shell_command,save_memory';
 // Gemini CLI has no sign-in command. Signing in with Google runs a model listing, which needs the account, and ends
 // without a model turn. Gemini CLI also has no status or sign-out command: OEP answers both from the files Gemini keeps
 // in the owner's profile, so they take no arguments.
@@ -72,17 +78,21 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
 }
 
 // Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
-export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }) {
+export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion) {
   const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;
   if (operation === 'version') return ['--version'];
-  if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun];
+  // Gemini 0.60 added a resolver and connector that validate direct fetch destinations, including redirects.
+  if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun, '--exclude-tools',
+    cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools];
   if (provider === 'cursor_agent') {
     if (operation === 'login') return ['status', '--format', 'json'];
     return ['--print', '--output-format', 'json', '--sandbox', 'disabled'];
   }
   if (provider === 'codex_cli') {
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];
-    return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]),
+    // Native search is hosted separately from the shell sandbox. Codex 0.82 added the top-level search mode.
+    const search = cliBefore(version, 82) ? 'features.web_search_request=true' : 'web_search="live"';
+    return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]), '-c', search,
       'exec', '--json', ...(!chat ? ['--ephemeral'] : []), '--ignore-user-config', '--ignore-rules',
       '--sandbox', 'workspace-write', '--skip-git-repo-check', ...(resume ? ['resume', resume] : []), '-'];
   }
@@ -92,7 +102,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
     ...(chat ? ['--verbose', '--include-partial-messages'] : ['--no-session-persistence']),
     ...(resume ? ['--resume', resume] : []), '--safe-mode',
     '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools, '--allowedTools', claudeTools,
-    '--disallowedTools', 'mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)',
+    '--disallowedTools', 'mcp__*', 'Bash', 'PowerShell', ...claudeWebDeny,
     ...(turns === undefined ? [] : ['--max-turns', String(turns)])];
 }
 
@@ -186,6 +196,11 @@ export function checkCliResult(provider: Provider, output: string) {
 
 const sessionId = (value: unknown) => typeof value === 'string' && uuid.test(value) ? value : undefined;
 
+function codexMessage(item: unknown) {
+  const message = item as Record<string, unknown> | undefined;
+  return message?.type === 'agent_message' && typeof message.text === 'string' && message.text.trim() ? message.text : undefined;
+}
+
 export function parsedCliResult(provider: Provider, output: string, streamingClaude = false): { reply: string; session?: string } {
   try {
     if (provider === 'gemini_cli') {
@@ -202,11 +217,10 @@ export function parsedCliResult(provider: Provider, output: string, streamingCla
           events.filter(({ type }) => type === 'turn.started').length === 1 &&
           events.filter(({ type }) => type === 'turn.completed').length === 1 &&
           events.every(({ type }) => typeof type === 'string' && type !== 'error' && type !== 'turn.failed')) {
-        const reply = events.flatMap(({ type, item }) => {
-          if (type !== 'item.completed' || !item || typeof item !== 'object') return [];
-          const message = item as Record<string, unknown>;
-          return message.type === 'agent_message' && typeof message.text === 'string' ? [message.text] : [];
-        }).join('\n');
+        let reply = '';
+        for (const { type, item } of events) {
+          if (type === 'item.completed') reply = codexMessage(item) ?? reply;
+        }
         return { reply, session: sessionId(events[0].thread_id) };
       }
     }
@@ -217,9 +231,8 @@ export function parsedCliResult(provider: Provider, output: string, streamingCla
 // Stream only assistant text. Tool arguments, diagnostics and other protocol frames stay out of the transcript.
 export function cliTextStream(provider: Provider, publish: (text: string) => void) {
   const decoder = new StringDecoder('utf8');
-  const messages = new Map<string, string>();
   let pending = '';
-  let claudeMessage = '';
+  let current = '';
   let last = '';
   let dropping = false;
   let sawResult = false;
@@ -227,22 +240,17 @@ export function cliTextStream(provider: Provider, publish: (text: string) => voi
     try {
       const item = object(line);
       if (provider === 'codex_cli' && (item.type === 'item.updated' || item.type === 'item.completed')) {
-        const message = item.item as Record<string, unknown> | undefined;
-        if (message?.type === 'agent_message' && typeof message.id === 'string' && typeof message.text === 'string') {
-          messages.set(message.id, message.text.slice(0, 24_000));
-        }
+        current = codexMessage(item.item)?.slice(0, 24_000) ?? current;
       } else if (provider === 'claude_code' && item.type === 'stream_event' && !item.parent_tool_use_id) {
         const event = item.event as { type?: string; delta?: { type?: string; text?: string } } | undefined;
-        if (event?.type === 'message_start') claudeMessage = '';
+        if (event?.type === 'message_start') current = '';
         if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
-          claudeMessage = (claudeMessage + event.delta.text).slice(0, 24_000);
-          messages.set('claude', claudeMessage);
+          current = (current + event.delta.text).slice(0, 24_000);
         }
-      } else if (item.type === 'result' && item.is_error === false && typeof item.result === 'string') {
-        messages.set('result', item.result.slice(0, 24_000));
-        messages.delete('claude');
+      } else if (item.type === 'result' && item.subtype === 'success' && item.is_error === false && typeof item.result === 'string') {
+        current = item.result.slice(0, 24_000);
       } else if (provider === 'gemini_cli' && typeof item.response === 'string' && item.error === undefined) {
-        messages.set('result', item.response.slice(0, 24_000));
+        current = item.response.slice(0, 24_000);
       }
       sawResult ||= item.type === 'result';
       return sawResult;
@@ -265,8 +273,7 @@ export function cliTextStream(provider: Provider, publish: (text: string) => voi
       else retained.push(pending);
       pending = '';
     }
-    const text = [...messages.values()].join('\n').slice(0, 24_000);
-    if (text !== last) { last = text; publish(text); }
+    if (current !== last) { last = current; publish(current); }
     return Buffer.from(retained.join(''));
   };
   return {

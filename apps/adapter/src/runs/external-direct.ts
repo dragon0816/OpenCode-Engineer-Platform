@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, win32 } from 'node:path';
+import { dirname, isAbsolute, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
 import { cliVersion, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
@@ -323,6 +323,32 @@ function geminiFolder(environment: NodeJS.ProcessEnv) {
   return join(environmentValue(environment, 'GEMINI_CLI_HOME') || environmentValue(environment, 'USERPROFILE') || homedir(), '.gemini');
 }
 
+const geminiProxyVariables = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'];
+
+function mayConfigureGeminiProxy(environment: Record<string, string>, cwd: string) {
+  if (geminiProxyVariables.some(name => environmentValue(environment, name))) return true;
+  const hasEnvFile = (folder: string) => existsSync(join(folder, '.env')) || existsSync(join(folder, '.gemini', '.env'));
+  if (hasEnvFile(ownerHome(environment)) || existsSync(join(geminiFolder(environment), '.env'))) return true;
+  for (let folder = cwd; ; folder = dirname(folder)) {
+    if (hasEnvFile(folder)) return true;
+    if (dirname(folder) === folder) return false;
+  }
+}
+
+function geminiDirectRunArgs(args: string[], environment: Record<string, string>, cwd: string) {
+  const index = args.indexOf('--exclude-tools') + 1;
+  if (index === 0 || !args[index] || args[index].split(',').includes('web_fetch')) return args;
+  // Gemini's direct fetch dispatcher checks and pins public addresses. Its proxy dispatcher does not validate
+  // redirect targets, so keep search available but exclude fetch when the CLI can load a proxy from its environment.
+  if (mayConfigureGeminiProxy(environment, cwd)) return args.with(index, `${args[index]},web_fetch`);
+  // Keep the direct dispatcher if an environment file appears between this check and Gemini loading its settings.
+  for (const name of geminiProxyVariables) {
+    environment[name] = '';
+    if (process.platform !== 'win32') environment[name.toLowerCase()] = '';
+  }
+  return args;
+}
+
 function geminiStatus(environment: NodeJS.ProcessEnv): CliReceipt {
   const receipt = (value: object, exit: number) => ({ exit, stdout: JSON.stringify(value), members: 0, orphans: 0 });
   if (environmentValue(environment, 'GEMINI_API_KEY') || environmentValue(environment, 'GOOGLE_API_KEY')) {
@@ -415,7 +441,9 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           stop.throwIfAborted();
           await release();
           stop.throwIfAborted();
-          return runHelperProcess({ file, args, cwd: copy.work.root, environment: environment('run'), signal: stop,
+          const env = environment('run');
+          const runArgs = provider === 'gemini_cli' ? geminiDirectRunArgs(args, env, copy.work.root) : args;
+          return runHelperProcess({ file, args: runArgs, cwd: copy.work.root, environment: env, signal: stop,
             timeoutMs, input: copy.prompt, job, jobRunner, ...streaming });
         },
       };

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { zipSync } from 'fflate';
+import { windowsPowerShell } from '../../apps/adapter/src/runs/external-direct.ts';
 import { installFailureReason, type HelperInstallResult, type InstallStage } from '../../apps/adapter/src/runs/external-install.ts';
 import { cursorVersion, helperSettings, installerSecret, success, withHelperInstaller } from './helper-install-fixture.ts';
 import { dataDirectory } from './test-data.ts';
@@ -167,8 +168,12 @@ test('install-codex.ps1 copies the Windows build of a release into the user fold
     const temp = join(root, 'temp');
     mkdirSync(temp);
     const script = fileURLToPath(new URL('../../scripts/windows/install-codex.ps1', import.meta.url));
-    const env = { ...process.env, TEMP: temp, TMP: temp, NO_PROXY: '127.0.0.1' };
-    const run = (destination: string, release: string) => promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive',
+    const powershell = windowsPowerShell(process.env);
+    const env: NodeJS.ProcessEnv = { ...process.env, TEMP: temp, TMP: temp, NO_PROXY: '127.0.0.1' };
+    // The synthetic installer only needs system modules for the Windows PowerShell version it runs.
+    for (const name of Object.keys(env)) if (name.toLowerCase() === 'psmodulepath') delete env[name];
+    env.PSModulePath = win32.join(win32.dirname(powershell), 'Modules');
+    const run = (destination: string, release: string) => promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive',
       '-ExecutionPolicy', 'Bypass', '-File', script, '-Destination', destination, '-ReleaseUrl', origin + release], { env, windowsHide: true });
     const destination = join(root, 'local', 'Programs', 'OpenAI', 'Codex', 'bin');
     const { stdout } = await run(destination, '/release');
