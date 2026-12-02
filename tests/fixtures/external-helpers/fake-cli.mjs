@@ -11,8 +11,11 @@ const [provider, mode, ...flags] = process.argv.slice(2);
 const file = fileURLToPath(import.meta.url);
 const cursor = provider === 'cursor_agent';
 const gemini = provider === 'gemini_cli';
+const legacyCodex = mode === 'legacy-codex';
+const legacyGemini = mode === 'legacy-gemini';
 const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none',
-  '--exclude-tools', 'run_shell_command,web_fetch,google_web_search,save_memory'];
+  '--exclude-tools'];
+const reply = 'The sample source describes a public test page. [Source](https://example.test/source)';
 if (provider === 'grandchild') {
   if (mode === 'edit') writeFileSync('subagent.txt', 'Synthetic subagent change');
   setInterval(() => {}, 1000);
@@ -22,7 +25,8 @@ if (provider === 'grandchild') {
   setInterval(() => {}, 1000);
 } else if (flags.includes('--version')) {
   if (mode === 'no-version') console.log('synthetic unrecognized version');
-  else console.log(cursor ? '2026.11.22-e9042b2' : provider === 'codex_cli' ? 'codex-cli 1.2.3' : gemini ? '1.2.3' : '1.2.3 (Claude Code)');
+  else console.log(cursor ? '2026.11.22-e9042b2' : provider === 'codex_cli' ? (legacyCodex ? 'codex-cli 0.81.0' : 'codex-cli 1.2.3') :
+    gemini ? (legacyGemini ? '0.59.0' : '0.72.0') : '2.1.248 (Claude Code)');
 } else if (flags.includes('status')) {
   // OEP answers Gemini's status itself, from the files Gemini keeps in the owner's profile.
   assert.equal(gemini, false);
@@ -37,29 +41,35 @@ if (provider === 'grandchild') {
   const task = readFileSync(0, 'utf8');
   assert.match(task, /^Synthetic owner task/);
   if (gemini) {
-    assert.deepEqual(flags, geminiRun);
+    const searchOnly = legacyGemini || mode === 'gemini-proxy' || mode === 'gemini-env-file';
+    assert.deepEqual(flags, [...geminiRun, searchOnly ? 'run_shell_command,save_memory,web_fetch' : 'run_shell_command,save_memory']);
+    if (mode === 'gemini-proxy') assert.equal(process.env.HTTPS_PROXY, 'http://proxy.example.test:8080');
+    if (!searchOnly) assert.equal(process.env.HTTPS_PROXY, '');
     assert.equal(process.env.NO_BROWSER, 'true');
     assert.equal(process.env.GOOGLE_GENAI_USE_GCA, 'true');
   } else if (cursor) {
     assert.deepEqual(flags, ['--print', '--output-format', 'json', '--sandbox', 'disabled']);
     assert.equal(process.env.NO_OPEN_BROWSER, '1');
   } else if (provider === 'codex_cli') {
+    const search = legacyCodex ? 'features.web_search_request=true' : 'web_search="live"';
+    assert.deepEqual(flags.filter(flag => flag.startsWith('web_search=') || flag.startsWith('features.web_search_request=')), [search]);
     for (const flag of ['--ask-for-approval', 'never', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules',
       '--sandbox', 'workspace-write', '--skip-git-repo-check', 'features.hooks=false', 'features.multi_agent=true',
-      'web_search="disabled"', 'mcp_servers={}',
-      'cli_auth_credentials_store="keyring"', 'sandbox_workspace_write.network_access=false', 'windows.sandbox="mxc"']) {
+      'mcp_servers={}', 'cli_auth_credentials_store="keyring"', 'sandbox_workspace_write.network_access=false', 'windows.sandbox="mxc"']) {
       assert.ok(flags.includes(flag));
     }
     assert.equal(flags.at(-1), '-');
   } else {
-    for (const flag of ['--print', '--no-session-persistence', '--safe-mode', '--restricted', 'dontAsk',
-      'Read,Glob,Grep,Edit,Write,Agent', 'mcp__*']) assert.ok(flags.includes(flag));
+    for (const flag of ['--print', '--no-session-persistence', '--safe-mode', '--restricted', 'dontAsk']) assert.ok(flags.includes(flag));
     for (const arg of ['--tools', '--allowedTools']) {
-      assert.equal(flags[flags.indexOf(arg) + 1], 'Read,Glob,Grep,Edit,Write,Agent');
+      assert.equal(flags[flags.indexOf(arg) + 1], 'Read,Glob,Grep,Edit,Write,Agent,WebSearch,WebFetch');
     }
     // OEP passes no turn count for chat turns and delegations; Claude Code decides when to stop (owner decision 2026-12-01).
-    assert.deepEqual(flags.slice(flags.indexOf('--disallowedTools') + 1),
-      ['mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)']);
+    const denied = flags.slice(flags.indexOf('--disallowedTools') + 1);
+    assert.deepEqual(denied.slice(0, 3), ['mcp__*', 'Bash', 'PowerShell']);
+    assert.ok(denied.slice(3).every(flag => /^WebFetch\(domain:[^)]+\)$/.test(flag)));
+    for (const host of ['localhost', '*.localhost', '127.0.0.1', '127.*.*.*', '[::1]', '10.*.*.*', '172.16.*.*', '172.31.*.*', '192.168.*.*',
+      '169.254.*.*', '[::ffff:*]', '[fc*]', '[fd*]']) assert.ok(denied.includes(`WebFetch(domain:${host})`), host);
   }
   // The helper runs with the owner's environment, minus OEP's own variables, in the run's work folder.
   assert.equal(Object.keys(process.env).some((key) => key.toUpperCase().startsWith('OEP_')), false);
@@ -95,11 +105,17 @@ if (provider === 'grandchild') {
       writeFileSync('folder/Example.txt', 'Synthetic verified modification\r\n');
       writeFileSync('added.txt', 'Synthetic added file');
       if (task.includes('alternate stream')) writeFileSync('added.txt:hidden', 'Synthetic ignored stream');
+      const emit = event => console.log(JSON.stringify(event));
       if (provider === 'codex_cli') {
-        for (const type of ['thread.started', 'turn.started', 'turn.completed']) console.log(JSON.stringify({ type }));
+        emit({ type: 'thread.started' });
+        emit({ type: 'turn.started' });
+        emit({ type: 'item.completed', item: { type: 'agent_message', text: 'I will look for a public source.' } });
+        emit({ type: 'item.completed', item: { type: 'web_search', query: 'Synthetic research' } });
+        emit({ type: 'item.completed', item: { type: 'agent_message', text: reply } });
+        emit({ type: 'turn.completed' });
       } else if (gemini) {
-        console.log(JSON.stringify({ session_id: 'synthetic', response: 'Synthetic summary', stats: { tools: { totalCalls: 2 } } }, null, 2));
-      } else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Synthetic summary' }));
+        console.log(JSON.stringify({ session_id: 'synthetic', response: reply, stats: { tools: { totalCalls: 2 } } }, null, 2));
+      } else emit({ type: 'result', subtype: 'success', is_error: false, result: reply });
     }
   }
 }

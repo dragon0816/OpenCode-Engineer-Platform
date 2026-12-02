@@ -1,6 +1,20 @@
+import { randomUUID } from 'node:crypto';
 import { readdirSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { ExternalExecutor, type ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
+import type { Runtime } from '../../../apps/launcher/src/runtime.ts';
+
+export function helperAdapterRuntime(root: string, alias = 'synthetic') {
+  return {
+    root, version: '2.3.2', alias, aliases: [alias], builtInAliases: [alias], credentialsConfigured: true,
+    aliasHealth: () => [{ alias, healthy: true }], gatewayObservation: () => ({}), checkAliases: async () => true,
+    endpoint: { request: async () => new Response(null, { status: 503 }) }, redact: (value: string) => value,
+    client: {
+      session: { create: async (input: object) => ({ ...input, id: randomUUID() }) },
+      message: { list: async () => ({ data: [] }) },
+    },
+  } as unknown as Runtime;
+}
 
 export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalLauncher | undefined,
   edit = (work: string, _prompt: string) => writeFileSync(join(work, 'synthetic-result.txt'), 'Synthetic verified output\n')) {

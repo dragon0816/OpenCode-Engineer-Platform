@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
@@ -6,7 +5,7 @@ import type { runHelperProcess } from '../../apps/adapter/src/runs/external-dire
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
 import { externalHelperInstaller } from '../../apps/adapter/src/runs/external-install.ts';
 import type { Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
-import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts';
 import { dataDirectory } from './test-data.ts';
 
 export const helperSettings = '/api/settings/external-helpers';
@@ -73,12 +72,7 @@ export async function withHelperInstaller(options: { node?: boolean; appears?: b
     }
     return result;
   });
-  mkdirSync(join(root, 'run'));
-  const runtime = await startRuntime(join(root, 'run'), { alias: 'synthetic', key: randomUUID(),
-    url: 'http://example.invalid/v1', isolatedJob: true, fetch: async () => Response.json({ data: [] }) }, join(root, 'p'));
-  try {
-    const adapter = await startAdapter(root, runtime, () => {}, true, undefined, undefined, { executor, installHelper });
-    try { await use({ root, pairURL: adapter.pairURL, calls, checks }); }
-    finally { await adapter.close(); }
-  } finally { await runtime.stop(); }
+  const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, true, undefined, undefined, { executor, installHelper });
+  try { await use({ root, pairURL: adapter.pairURL, calls, checks }); }
+  finally { await adapter.close(); }
 }

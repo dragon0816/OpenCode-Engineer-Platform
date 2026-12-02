@@ -146,7 +146,7 @@ export class ExternalExecutor {
       if (copyResult.status === 'rejected') throw copyResult.reason;
       const copy = copyResult.value;
       const cli = cliResult.value;
-      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined);
+      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, this.status(provider).version);
       let launchedAt: number | undefined;
       receipt = await cli.run(args, copy, signal, async () => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
@@ -208,7 +208,7 @@ export class ExternalExecutor {
       throw this.unavailable(provider);
     }
     if (discardResult) await validate();
-    const args = cliArgs(provider, 'run', limits.maxTurns);
+    const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version);
     let run: OutputDirectory | undefined;
     let released = false;
     let zero = false;

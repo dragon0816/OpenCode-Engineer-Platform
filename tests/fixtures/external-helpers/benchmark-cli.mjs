@@ -36,18 +36,30 @@ else {
   }
   if (claude) {
     emit({ type: 'system', subtype: 'init', session_id: id });
-    if (task === 'Review draft') emit({ type: 'assistant', message: { content: [{ type: 'tool_use', input: { body: 'x'.repeat(250_000) } }] } });
+    if (task === 'Review draft') {
+      emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Looking up a source.' } } });
+      emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'WebSearch', input: { query: 'Synthetic research' } }] } });
+      emit({ type: 'user', message: { content: [{ type: 'tool_result', content: 'https://example.test/raw ' + 'x'.repeat(250_000) }] } });
+      emit({ type: 'stream_event', parent_tool_use_id: 'web-search',
+        event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'https://example.test/raw' } } });
+      emit({ type: 'stream_event', event: { type: 'message_start' } });
+    }
     emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Synthetic partial' } } });
   } else {
     emit({ type: 'thread.started', thread_id: id });
     emit({ type: 'turn.started' });
+    if (task === 'Review draft') {
+      emit({ type: 'item.completed', item: { id: 'intro', type: 'agent_message', text: 'Looking up a source.' } });
+      emit({ type: 'item.completed', item: { id: 'search', type: 'web_search', query: 'Synthetic research', url: 'https://example.test/raw' } });
+    }
     emit({ type: 'item.updated', item: { id: 'message', type: 'agent_message', text: 'Synthetic partial' } });
   }
   const ms = task === 'Review draft' ? 900 : Number(task);
   if (ms) await delay(ms);
-  if (claude) emit({ type: 'result', subtype: 'success', is_error: false, session_id: id, result: 'Synthetic reply' });
+  const reply = task === 'Review draft' ? 'Synthetic reply with a finding. [Source](https://example.test/source)' : 'Synthetic reply';
+  if (claude) emit({ type: 'result', subtype: 'success', is_error: false, session_id: id, result: reply });
   else {
-    emit({ type: 'item.completed', item: { id: 'message', type: 'agent_message', text: 'Synthetic reply' } });
+    emit({ type: 'item.completed', item: { id: 'message', type: 'agent_message', text: reply } });
     emit({ type: 'turn.completed' });
   }
 }
