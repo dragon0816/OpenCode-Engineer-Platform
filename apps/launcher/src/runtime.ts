@@ -10,7 +10,8 @@ import { waitForOutcome } from '../../adapter/src/opencode/reconcile.ts';
 import { supervise } from './supervisor.ts';
 import { startKnowledgeRuntime } from './knowledge.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
-import { ModelSeat } from '../../adapter/src/opencode/model-seat.ts';
+import { defaultTurnConcurrency, ModelSeat } from '../../adapter/src/opencode/model-seat.ts';
+import { relatednessAlias } from '../../adapter/src/runs/turn-routing.ts';
 import { startBrokerMcp } from '../../adapter/src/opencode/broker-mcp.ts';
 import { discoverRemoteMcp } from '../../adapter/src/opencode/remote-mcp-broker.ts';
 import type { InitialMcpConnection, RemoteMcpBroker, RemoteMcpTransport } from '../../adapter/src/opencode/remote-mcp-broker.ts';
@@ -119,7 +120,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     invalidModel: () => { catalogStale = true; },
   });
   const gatewaySince = (cursor: number) => requests.filter((request) => request.request > cursor);
-  const modelSeat = new ModelSeat();
+  // Turns of different conversations share these seats; OEP sets the owner's number once its settings are read.
+  const modelSeat = new ModelSeat(defaultTurnConcurrency);
   let supervisor: Awaited<ReturnType<typeof supervise>>;
   const startupReadiness = new StartupReadiness();
   let knowledge: Awaited<ReturnType<typeof startKnowledgeRuntime>> | undefined;
@@ -310,6 +312,10 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       get customMcp() { return customDefinitions; }, get remoteMcp() { return remoteMcp; }, reloadCustomMcp, mcpOAuth, mcpFingerprint,
       startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
+      // The fast relatedness check of a message sent while its conversation's turn runs: the gateway's small model when
+      // one is approved, otherwise the default model (owner decision 2026-12-02).
+      relatedness: knowledge && ((prompt: string, input: unknown, signal: AbortSignal) =>
+        knowledge!.quick(prompt, input, signal, relatednessAlias(aliases, alias))),
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
       voice: credentialsConfigured ? gatewayVoice(settings, () => modelCatalog) : undefined,
       browserSearch: localSearch,

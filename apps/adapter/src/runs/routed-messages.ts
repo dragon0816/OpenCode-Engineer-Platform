@@ -1,0 +1,117 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { Turn } from '../http/chat.ts';
+
+/**
+ * Messages the owner sent while a turn of the same conversation was running (owner decision 2026-12-02). Each one is
+ * either merged into the running turn or forked into a new conversation of the same assistant.
+ *
+ * Decisions: `merge` (插入目前工作: delivered to the running turn at its next step), `queue` (排在後面: runs as the
+ * conversation's next turn after the running one) and `fork` (另開對話).
+ *
+ * - `pending`: merged and waiting for the running turn's next model step, or queued for after the turn. The owner can
+ *   still edit or remove it.
+ * - `removed`: the owner removed it before it was used.
+ * - `consumed`: merged and delivered to the model.
+ * - `follow-up`: merged, but the turn ended before its next step; it runs as the next turn of the conversation (`runId`).
+ * - `forked`: running in the new conversation `forkSession` (`runId`).
+ * - `failed`: could not be started (`error` holds a fixed code).
+ */
+export type RoutedState = 'pending' | 'consumed' | 'follow-up' | 'forked' | 'failed' | 'removed';
+export type RouteDecision = 'merge' | 'queue' | 'fork';
+export type RoutedMessage = {
+  id: string; sessionId: string; targetRun: string; decision: RouteDecision; reason: string; note?: string;
+  decidedBy: 'auto' | 'owner'; state: RoutedState; hash: string; input: Turn; reply?: { id: string; text: string };
+  forkSession?: string; runId?: string; consumedAt?: number; error?: string; latencyMs: number; createdAt: number; updatedAt: number;
+};
+type Row = Record<string, unknown>;
+
+const columns = `id, session_id AS sessionId, target_run AS targetRun, decision, reason, note, decided_by AS decidedBy, state,
+  request_hash AS hash, input, reply, fork_session AS forkSession, run_id AS runId, consumed_at AS consumedAt, error,
+  latency_ms AS latencyMs, created_at AS createdAt, updated_at AS updatedAt`;
+
+function decode(row: Row): RoutedMessage {
+  const value = Object.fromEntries(Object.entries(row).filter(([, entry]) => entry !== null)) as Row;
+  return { ...value, input: JSON.parse(String(row.input)), ...(typeof row.reply === 'string' && { reply: JSON.parse(row.reply) }) } as RoutedMessage;
+}
+
+export class RoutedMessages {
+  private readonly db: DatabaseSync;
+
+  constructor(db: DatabaseSync) { this.db = db; }
+
+  static verify(db: DatabaseSync) {
+    db.prepare(`SELECT ${columns} FROM web_routed_messages LIMIT 0`);
+  }
+
+  insert(record: Omit<RoutedMessage, 'updatedAt'>) {
+    this.db.prepare(`INSERT INTO web_routed_messages (id, session_id, target_run, decision, reason, note, decided_by, state,
+      request_hash, input, reply, fork_session, run_id, consumed_at, error, latency_ms, created_at, updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(record.id, record.sessionId, record.targetRun, record.decision,
+      record.reason, record.note ?? null, record.decidedBy, record.state, record.hash, JSON.stringify(record.input),
+      record.reply ? JSON.stringify(record.reply) : null, record.forkSession ?? null, record.runId ?? null,
+      record.consumedAt ?? null, record.error ?? null, Math.round(record.latencyMs), record.createdAt, record.createdAt);
+  }
+
+  get(id: string) {
+    const row = this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE id=?`).get(id) as Row | undefined;
+    return row && decode(row);
+  }
+
+  forSession(sessionId: string) {
+    return (this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE session_id=? ORDER BY created_at, rowid`)
+      .all(sessionId) as Row[]).map(decode);
+  }
+
+  /** Messages the running turn sees: merged and still waiting, or already delivered to its model. */
+  merges(targetRun: string) {
+    return (this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE target_run=?
+      AND ((decision='merge' AND state='pending') OR consumed_at IS NOT NULL) ORDER BY created_at, rowid`)
+      .all(targetRun) as Row[]).map(decode);
+  }
+
+  /** Merged messages the turn has not used yet and messages queued for after it, in the order the owner sent them. */
+  pending(targetRun: string) {
+    return (this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE target_run=? AND decision IN ('merge', 'queue')
+      AND state='pending' ORDER BY created_at, rowid`).all(targetRun) as Row[]).map(decode);
+  }
+
+  /** The routed message a forked conversation started from. */
+  forkOrigin(sessionId: string) {
+    const row = this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE fork_session=? AND state='forked'
+      ORDER BY updated_at DESC LIMIT 1`).get(sessionId) as Row | undefined;
+    return row && decode(row);
+  }
+
+  /**
+   * Changes the text of a message that is still waiting (not yet delivered to the model), or removes it. Returns false
+   * when it was used or moved meanwhile.
+   */
+  revise(id: string, text: string | null, now = Date.now()) {
+    if (text === null) {
+      return this.db.prepare(`UPDATE web_routed_messages SET state='removed', updated_at=? WHERE id=? AND state='pending'
+        AND decision IN ('merge', 'queue')`).run(now, id).changes > 0;
+    }
+    const record = this.get(id);
+    if (!record) return false;
+    return this.db.prepare(`UPDATE web_routed_messages SET input=?, updated_at=? WHERE id=? AND state='pending'
+      AND decision IN ('merge', 'queue')`).run(JSON.stringify({ ...record.input, text }), now, id).changes > 0;
+  }
+
+  /** Marks merged messages as delivered to the model; returns the IDs that changed. */
+  consume(ids: readonly string[], now = Date.now()) {
+    const update = this.db.prepare(`UPDATE web_routed_messages SET state='consumed', consumed_at=?, updated_at=?
+      WHERE id=? AND decision='merge' AND state='pending'`);
+    return ids.filter(id => update.run(now, now, id).changes > 0);
+  }
+
+  update(id: string, change: Partial<Pick<RoutedMessage, 'decision' | 'reason' | 'note' | 'decidedBy' | 'state' | 'forkSession' |
+    'runId' | 'error' | 'targetRun'>>, now = Date.now()) {
+    const fields = { decision: 'decision', reason: 'reason', note: 'note', decidedBy: 'decided_by', state: 'state',
+      forkSession: 'fork_session', runId: 'run_id', error: 'error', targetRun: 'target_run' } as const;
+    const entries = Object.entries(change).filter(([key]) => key in fields) as [keyof typeof fields, unknown][];
+    if (!entries.length) return false;
+    const sql = entries.map(([key]) => `${fields[key]}=?`).join(', ');
+    return this.db.prepare(`UPDATE web_routed_messages SET ${sql}, updated_at=? WHERE id=?`)
+      .run(...entries.map(([, value]) => (value ?? null) as string | number | null), now, id).changes > 0;
+  }
+}

@@ -28,7 +28,7 @@ import { knowledgeFirst } from '../opencode/knowledge-first.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
-import { ModelSeat } from '../opencode/model-seat.ts';
+import { defaultTurnConcurrency, ModelSeat } from '../opencode/model-seat.ts';
 import { nonceMarker, objectRecord, stripTransportText, transportField } from '../opencode/tool-transport.ts';
 import { AttachmentService, proposalPackageType, publicAttachment, uuid } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
@@ -79,6 +79,8 @@ import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
 import { toolUseGuidance } from '../opencode/tool-groups.ts';
 import { terminalGitExecutable } from '../runs/terminal-git.ts';
+import { ProjectLocks, routeMessage, type RelatednessModel, type RouteReason, type RouteVerdict } from '../runs/turn-routing.ts';
+import type { RoutedMessage } from '../runs/routed-messages.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
@@ -102,7 +104,9 @@ export type SecretDestinations = (destination: SecretDestination, agentID: strin
 const pythonSkills = ['oep-log-analyzer', 'oep-workflow-builder'];
 
 export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string;
-  projectFiles?: string[] };
+  projectFiles?: string[];
+  /** The owner's own choice for a message sent while a turn runs; absent means OEP decides (owner decision 2026-12-02). */
+  route?: 'merge' | 'queue' | 'fork' };
 type DelegatedTurn = {
   id: string; toolCap: number; projectRevision?: number;
   beforeRequest: () => void; beforeTool: () => void;
@@ -215,7 +219,11 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
   Partial<Pick<Runtime, 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'exaSearch' | 'webSearch' | 'browserSearch' | 'logWebSearch' |
-    'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
+    'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness' | 'relatedness'>>;
+type Pairing = { owner: string; current: () => boolean };
+type SubmitResult = (ReturnType<typeof publicRun> & { modelFallback?: string }) | ReturnType<ChatService['routedResult']>;
+/** Why a turn has not started yet: all turn seats are taken, or another turn is changing the same project folder. */
+type QueueReason = 'pool' | 'project';
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -276,6 +284,21 @@ export class ChatService {
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
   private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments };
   private secrets?: SecretDestinations;
+  private readonly projectLocks = new ProjectLocks();
+  private readonly queued = new Map<string, QueueReason>();
+  // The paired browser that sent each routed message, for its follow-up or forked turn.
+  private readonly routedPairs = new Map<string, Pairing>();
+  // Follow-up turns of merged messages are accepted without routing them again.
+  private readonly unrouted = new Set<string>();
+  private readonly rerouting = new Set<string>();
+  private relatedness?: { model?: RelatednessModel; budgetMs?: number };
+  private sessionCreated?: (session: WebSession) => void;
+
+  /** Overrides the relatedness check (tests) or its budget. */
+  useRouting(routing: NonNullable<ChatService['relatedness']>) { this.relatedness = routing; }
+
+  /** Called when OEP opens a new conversation by itself (a forked message), so the session list shows it. */
+  onSessionCreated(created: (session: WebSession) => void) { this.sessionCreated = created; }
 
   /** Enables oep_request_secret for paired web turns (secure secret entry). */
   useSecrets(secrets: SecretDestinations) {
@@ -306,7 +329,7 @@ export class ChatService {
     this.store = store;
     this.ledger = ledger;
     this.runtime = runtime;
-    this.modelSeat = runtime.modelSeat ?? new ModelSeat();
+    this.modelSeat = runtime.modelSeat ?? new ModelSeat(store.runStore === 'web' ? store.turnConcurrency() : defaultTurnConcurrency);
     this.root = canonicalWorkspaceDirectory(root);
     this.audit = audit;
     this.notify = notify;
@@ -765,7 +788,11 @@ export class ChatService {
     const knowledgeAllowed = Boolean(owner && this.ledger.agentModelSource(owner.agentID) === 'gateway' && this.runtime.toolTickets &&
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
     const projectChanges = owner && this.ledger.assistantProjects?.pendingHelperChanges(owner.agentID, session.id);
-    return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail, runs: runs.map(publicRun),
+    return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail,
+      runs: runs.map(run => ({ ...publicRun(run), ...(this.queued.has(run.id) && { queued: this.queued.get(run.id) }) })),
+      routed: this.store.runStore === 'web' ? this.store.routedMessages().forSession(session.id).map(record => this.publicRouted(record)) : [],
+      // A conversation OEP opened for a routed message links back to the conversation and message it came from.
+      ...(this.store.runStore === 'web' && this.forkedFrom(session.id)),
       attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id), projectChanges,
       browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since };
   }
@@ -794,7 +821,7 @@ export class ChatService {
   }
 
   async submit(session: WebSession, input: Turn, reply?: { id: string; text: string }, channel?: Destination,
-    lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000), pair?: { owner: string; current: () => boolean }) {
+    lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000), pair?: Pairing): Promise<SubmitResult> {
     if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
     const hash = createHash('sha256').update(JSON.stringify({ ...input, externalConfirmation: undefined })).digest('hex');
     const existing = this.store.turn(session.id, input.id);
@@ -806,8 +833,16 @@ export class ChatService {
       }
       return publicRun(existing.run);
     }
+    const routing = !channel && !lease && this.store.runStore === 'web' && !this.unrouted.has(input.id);
+    const routed = routing ? this.store.routedMessages().get(input.id) : undefined;
+    if (routed) {
+      if (routed.sessionId !== session.id || routed.hash !== hash) throw new HttpError(409, 'message-id-in-use');
+      return this.routedResult(routed);
+    }
     if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
     const { owner } = this.executionOwner(session, channel, Boolean(lease?.delegation));
+    const running = routing ? this.runningTurn(session) : undefined;
+    if (running) return this.route(session, input, hash, reply, running, owner.agentID, signal, pair);
     this.requireTurnSlot(session, lease);
     if (input.workbook && !this.ledger.workbookEnabled(owner.agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     const source = this.ledger.agentModelSource(owner.agentID);
@@ -872,6 +907,262 @@ export class ChatService {
     throw new HttpError(409, 'turn-pending');
   }
 
+  /** The conversation's turn that is still running or waiting to run, or whose outcome OEP is still checking. */
+  private runningTurn(session: WebSession) {
+    const latest = this.store.turns(session.id).at(-1);
+    return latest && (active.has(latest.state) || latest.state === 'indeterminate') ? latest : undefined;
+  }
+
+  /** What the relatedness check sees of the running turn: its request, its latest output and its message IDs. */
+  private async runningContext(session: WebSession, run: RunRecord) {
+    const work = this.dispatcher.items.byRun(this.store.runStore, run.id);
+    const request = this.runtime.redact(run.external?.text ?? (work?.payload.input as Turn | undefined)?.text ?? '');
+    const messageIds = [run.submissionID, run.id + '-external-reply'].filter((id): id is string => Boolean(id));
+    if (run.external) return { request, progress: this.externalReplies.get(run.id), messageIds };
+    try {
+      const { data } = await this.runtime.client.message.list({ sessionID: session.upstreamID, order: 'desc', limit: 20 },
+        { signal: AbortSignal.timeout(400) });
+      const index = data.findIndex(({ id }) => id === run.submissionID);
+      const output = index < 0 ? [] : data.slice(0, index).reverse();
+      messageIds.push(...output.map(({ id }) => id));
+      const progress = output.flatMap(message => message.type === 'assistant' ? message.content.flatMap(part =>
+        part.type === 'text' ? [part.text] : part.type === 'tool' ? [`[tool ${part.name}]`] : []) : []).join('\n');
+      return { request, progress: stripTransportText(this.runtime.redact(progress)).slice(-1200), messageIds };
+    } catch { return { request, messageIds }; }
+  }
+
+  /**
+   * Routes a message sent while the conversation's turn is still running (owner decision 2026-12-02): related messages
+   * are merged into the running work, unrelated or uncertain ones start at once in a new conversation of the same
+   * assistant. The owner can move either with one click (`reroute`).
+   */
+  private async route(session: WebSession, input: Turn, hash: string, reply: { id: string; text: string } | undefined,
+    running: RunRecord, agentID: string, signal: AbortSignal, pair?: Pairing): Promise<SubmitResult> {
+    const gateway = this.ledger.agentModelSource(agentID) === 'gateway';
+    if (gateway && (input.externalConfirmation || input.projectFiles?.length)) throw new HttpError(409, 'external-settings-changed');
+    this.pendingFiles(session, input.attachments, true, gateway);
+    const chosen = { merge: 'owner-merge', queue: 'owner-queue', fork: 'owner-fork' } as const;
+    const verdict: RouteVerdict = running.state === 'indeterminate'
+      ? { decision: 'fork', reason: 'previous-unverified', modelCall: false, latencyMs: 0 }
+      // The owner chose 插入目前工作, 排在後面 or 另開對話 in the send menu: no check.
+      : input.route ? { decision: input.route, reason: chosen[input.route], modelCall: false, latencyMs: 0 }
+      : await routeMessage(input, await this.runningContext(session, running), this.relatedness?.model ?? this.runtime.relatedness,
+        this.relatedness?.budgetMs);
+    signal.throwIfAborted();
+    if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
+    const routed = this.store.routedMessages();
+    const again = routed.get(input.id);
+    if (again) {
+      if (again.sessionId !== session.id || again.hash !== hash) throw new HttpError(409, 'message-id-in-use');
+      return this.routedResult(again);
+    }
+    if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
+    const target = this.runningTurn(session);
+    // The running turn ended while OEP was deciding: the message is simply the conversation's next turn.
+    if (!target) return this.submit(session, input, reply, undefined, undefined, signal, pair);
+    // A turn OEP cannot confirm takes no merged or queued messages: they start in a new conversation.
+    const decision = verdict.decision !== 'fork' && target.state === 'indeterminate' ? 'fork' : verdict.decision;
+    const reason: RouteReason = decision !== verdict.decision ? 'previous-unverified' : verdict.reason;
+    const decidedBy = input.route ? 'owner' : 'auto';
+    routed.insert({ id: input.id, sessionId: session.id, targetRun: target.id, decision, reason,
+      ...(verdict.note && { note: this.runtime.redact(verdict.note) }), decidedBy, state: decision === 'fork' ? 'forked' : 'pending',
+      hash, input, ...(reply && { reply }), latencyMs: verdict.latencyMs, createdAt: Date.now() });
+    if (pair) this.routedPairs.set(input.id, pair);
+    this.logRoute({ message: input.id, session: session.id, target: target.id, decision, reason,
+      decidedBy, modelCall: verdict.modelCall, latencyMs: verdict.latencyMs });
+    this.notify(session.id);
+    if (decision === 'fork') await this.fork(session, input.id, signal);
+    return this.routedResult(routed.get(input.id)!);
+  }
+
+  /** One audit line per routing decision: codes and timing only, never message content. */
+  private logRoute(entry: { message: string; session: string; target: string; decision: 'merge' | 'queue' | 'fork'; reason: RouteReason;
+    decidedBy: 'auto' | 'owner'; modelCall: boolean; latencyMs: number }) {
+    try {
+      appendFileSync(this.audit, JSON.stringify({ event: 'turn-route', at: Date.now(), ...entry, latencyMs: Math.round(entry.latencyMs) }) + '\n');
+    } catch { /* The decision is still recorded with the message. */ }
+  }
+
+  private routedResult(record: RoutedMessage) {
+    return { id: record.id, state: 'routed' as const, createdAt: record.createdAt, routed: this.publicRouted(record) };
+  }
+
+  private publicRouted(record: RoutedMessage) {
+    const fork = record.forkSession ? this.store.sessions(true, record.forkSession)[0] : undefined;
+    const run = record.runId && this.store.hasTurn(record.runId) ? this.store.get(record.runId) : undefined;
+    return { id: record.id, decision: record.decision, reason: record.reason, ...(record.note && { note: record.note }),
+      decidedBy: record.decidedBy, state: record.state, text: stripTransportText(this.runtime.redact(record.input.text)),
+      attachments: record.input.attachments.length, createdAt: record.createdAt, targetRun: record.targetRun,
+      ...(record.reply && { reply: { id: record.reply.id, text: this.runtime.redact(record.reply.text) } }),
+      ...(fork && { forkSession: fork.id, ...(fork.title && { forkTitle: this.runtime.redact(fork.title) }) }),
+      ...(record.runId && { runId: record.runId }), ...(run && { runState: run.state }), ...(record.error && { error: record.error }),
+      // Where the message entered the running work (the timeline marker), and whether it can still be edited or removed.
+      ...(record.consumedAt && { consumedAt: record.consumedAt }),
+      editable: record.state === 'pending' && record.decision !== 'fork' };
+  }
+
+  /** Edits (text) or removes (null) a merged or queued message that the running work has not used yet. */
+  reviseRouted(session: WebSession, id: string, text: string | null) {
+    const routed = this.store.routedMessages();
+    const record = routed.get(id);
+    if (!record || record.sessionId !== session.id) throw new HttpError(404, 'routed-message-not-found');
+    if (this.rerouting.has(id)) throw new HttpError(409, 'routed-message-busy');
+    if (!routed.revise(id, text)) throw new HttpError(409, 'routed-message-used');
+    this.logRoute({ message: id, session: session.id, target: record.targetRun, decision: record.decision,
+      reason: text === null ? 'owner-removed' : 'owner-edited', decidedBy: 'owner', modelCall: false, latencyMs: 0 });
+    this.notify(session.id);
+    return this.publicRouted(routed.get(id)!);
+  }
+
+  /**
+   * Starts a routed message in a new conversation of the same assistant, project folder and model, copying its
+   * uploaded files. Local references stay with their conversation, so such a message cannot be forked.
+   */
+  private async fork(session: WebSession, id: string, signal: AbortSignal) {
+    const routed = this.store.routedMessages();
+    const record = routed.get(id)!;
+    try {
+      const owner = this.store.sessionOwner(session);
+      if (!owner) throw new HttpError(409, 'session-unavailable');
+      const uploads = record.input.attachments.filter(file => this.store.attachment(session.id, file));
+      if (uploads.length !== record.input.attachments.length || record.input.projectFiles?.length) {
+        throw new HttpError(409, 'routed-fork-unavailable');
+      }
+      const created = await this.create(session.agent, session.project, this.runtime.aliases.includes(session.alias) ? session.alias : undefined,
+        undefined, { agentId: owner.agentID, workspaceID: owner.workspaceID }, AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+      this.sessionCreated?.(created);
+      routed.update(id, { forkSession: created.id, state: 'forked', error: undefined });
+      this.notify(session.id);
+      const attachments = uploads.map(file => {
+        const stored = this.store.attachment(session.id, file)!;
+        const original = this.attachments.read(session.id, this.workspace(session), file, false);
+        const projection = stored.projection ? this.attachments.read(session.id, this.workspace(session), file, true).data : undefined;
+        return this.attachments.importVerified(created.id, this.workspace(created), { name: stored.name, mime: stored.mime }, original.data, projection);
+      });
+      const turnId = this.store.hasTurn(id) ? randomUUID() : id;
+      routed.update(id, { runId: turnId });
+      // The forked turn keeps the message ID; it is the new conversation's own first turn, never routed again.
+      this.unrouted.add(turnId);
+      try {
+        const { route: _route, ...input } = record.input;
+        await this.submit(created, { ...input, id: turnId, attachments }, record.reply, undefined, undefined, signal, this.routedPairs.get(id));
+      } finally { this.unrouted.delete(turnId); }
+    } catch (error) {
+      routed.update(id, { state: 'failed', error: error instanceof HttpError ? error.detail.code : 'routed-fork-failed' });
+    } finally { this.notify(session.id); }
+  }
+
+  /**
+   * Merged messages the turn ended before using run as the conversation's next turn, together in one message. After a
+   * turn whose outcome OEP cannot confirm they start in a new conversation instead.
+   */
+  private async flushMerges(session: WebSession, runId: string) {
+    if (this.store.runStore !== 'web') return;
+    const routed = this.store.routedMessages();
+    const pending = routed.pending(runId);
+    if (!pending.length) return;
+    try {
+      if (this.store.turns(session.id).at(-1)?.state === 'indeterminate') {
+        for (const record of pending) {
+          routed.update(record.id, { decision: 'fork', reason: 'turn-ended-unverified', state: 'forked' });
+          this.logRoute({ message: record.id, session: session.id, target: runId, decision: 'fork', reason: 'turn-ended-unverified',
+            decidedBy: 'auto', modelCall: false, latencyMs: 0 });
+          await this.fork(session, record.id, this.stop.signal);
+        }
+        return;
+      }
+      // Merged messages the turn did not reach run next, together as one message (as Hermes Agent turns a late steer into
+      // the next turn). Each queued message (排在後面) then runs as its own turn, in the order sent; the others wait for the
+      // turn started now.
+      const merges = pending.filter(({ decision }) => decision === 'merge');
+      const queued = pending.filter(({ decision }) => decision === 'queue');
+      const batch = merges.length ? merges : queued.slice(0, 1);
+      const later = merges.length ? queued : queued.slice(1);
+      const input: Turn = { id: randomUUID(), text: batch.map(({ input }) => input.text).join('\n\n'),
+        attachments: [...new Set(batch.flatMap(({ input }) => input.attachments))], workbook: false };
+      const projectFiles = [...new Set(batch.flatMap(({ input }) => input.projectFiles ?? []))];
+      if (projectFiles.length) input.projectFiles = projectFiles;
+      for (const record of batch) routed.update(record.id, { state: 'follow-up', runId: input.id });
+      this.unrouted.add(input.id);
+      try {
+        await this.submit(session, input, batch.length === 1 ? batch[0].reply : undefined, undefined, undefined,
+          AbortSignal.any([this.stop.signal, AbortSignal.timeout(30_000)]), this.routedPairs.get(batch[0].id));
+        for (const record of later) routed.update(record.id, { targetRun: input.id });
+      } catch (error) {
+        for (const record of [...batch, ...later]) routed.update(record.id, { state: 'failed',
+          error: error instanceof HttpError ? error.detail.code : 'routed-follow-up-failed' });
+      } finally { this.unrouted.delete(input.id); }
+    } finally { this.notify(session.id); }
+  }
+
+  /**
+   * The owner's one-click correction. 「改成併入」 stops the forked turn if it is still running and merges the message
+   * into the original conversation's running turn, or runs it there next when nothing is running. 「改成另開」 takes a
+   * merged message back from the running turn when it has not used it yet (or withdraws its follow-up turn) and starts
+   * it in a new conversation.
+   */
+  async reroute(session: WebSession, id: string, to: 'merge' | 'queue' | 'fork', pair?: Pairing) {
+    const routed = this.store.routedMessages();
+    const record = routed.get(id);
+    if (!record || record.sessionId !== session.id) throw new HttpError(404, 'routed-message-not-found');
+    if (this.rerouting.has(id)) throw new HttpError(409, 'routed-message-busy');
+    if (record.decision === to && record.state !== 'failed' || record.state === 'removed') throw new HttpError(409, 'routed-message-unchanged');
+    // The running work already read a merged message: it can still start separately, but not wait for later.
+    if (to === 'queue' && record.consumedAt) throw new HttpError(409, 'routed-message-used');
+    this.rerouting.add(id);
+    if (pair) this.routedPairs.set(id, pair);
+    const started = performance.now();
+    try {
+      if (to === 'fork') {
+        // A follow-up turn that carries only this message and has not started yet is withdrawn.
+        if (record.state === 'follow-up' && record.runId && this.store.hasTurn(record.runId) &&
+            !routed.forSession(session.id).some(other => other.id !== id && other.runId === record.runId) &&
+            this.store.get(record.runId).state === 'accepted') {
+          await this.cancel(session, record.runId).catch(() => undefined);
+        }
+        routed.update(id, { decision: 'fork', reason: 'owner-fork', decidedBy: 'owner', state: 'forked', runId: undefined });
+        this.logRoute({ message: id, session: session.id, target: record.targetRun, decision: 'fork', reason: 'owner-fork',
+          decidedBy: 'owner', modelCall: false, latencyMs: performance.now() - started });
+        await this.fork(session, id, AbortSignal.timeout(60_000));
+      } else {
+        const fork = record.forkSession ? this.store.sessions(true, record.forkSession)[0] : undefined;
+        if (fork && record.runId && this.store.turn(fork.id, record.runId) && active.has(this.store.get(record.runId).state)) {
+          await this.cancel(fork, record.runId);
+          // A conversation OEP opened only for this message goes away with it.
+          if (this.store.turns(fork.id).length === 1) this.store.hideSession(fork.id);
+        }
+        const target = this.runningTurn(session);
+        const mergeable = target && target.state !== 'indeterminate' ? target : undefined;
+        const latest = this.store.turns(session.id).at(-1);
+        const reason = to === 'merge' ? 'owner-merge' : 'owner-queue';
+        routed.update(id, { decision: to, reason, decidedBy: 'owner', state: record.consumedAt ? 'consumed' : 'pending', error: undefined,
+          forkSession: undefined, runId: undefined, targetRun: record.consumedAt ? record.targetRun : mergeable?.id ?? latest?.id ?? record.targetRun });
+        this.logRoute({ message: id, session: session.id, target: mergeable?.id ?? record.targetRun, decision: to,
+          reason, decidedBy: 'owner', modelCall: false, latencyMs: performance.now() - started });
+        // Nothing is running in this conversation any more: the message becomes its next turn.
+        if (!mergeable) await this.flushMerges(session, latest?.id ?? record.targetRun);
+      }
+    } finally {
+      this.rerouting.delete(id);
+      this.notify(session.id);
+    }
+    return this.publicRouted(routed.get(id)!);
+  }
+
+  private forkedFrom(sessionId: string) {
+    const origin = this.store.routedMessages().forkOrigin(sessionId);
+    const source = origin && this.store.sessions(true, origin.sessionId)[0];
+    return source ? { forkedFrom: { session: source.id, message: origin.id,
+      ...(source.title && { title: this.runtime.redact(source.title) }) } } : {};
+  }
+
+  private markQueued(session: WebSession, runId: string, reason: QueueReason, waiting: boolean) {
+    if (waiting) this.queued.set(runId, reason);
+    else if (this.queued.get(runId) === reason) this.queued.delete(runId);
+    else return;
+    this.notify(session.id);
+  }
+
   private pendingFiles(session: WebSession, ids: string[], allowReferences: boolean, requireReferenceTools = true) {
     const uploads: string[] = [];
     const references = new Map<string, LocalReference>();
@@ -893,7 +1184,11 @@ export class ChatService {
       createdAt: Date.now(), workspace: this.modelWorkspace(session), alias: session.alias, sessionID: session.upstreamID,
       submissionID: promptID(), retries: 0, errors: [], ...(external && { external }) };
     const work: WorkRequest | undefined = lease ? undefined : {
-      agentId: agentID, source: 'direct', sourceKey: this.store.runStore + ':' + run.id, effectClass: 'write',
+      // Web conversations of the same assistant run at the same time (owner decision 2026-12-02): their turns do not take
+      // the assistant-wide write lease. Each conversation still runs its turns in order (serialKey), and turns that change
+      // a project folder take its project lock.
+      agentId: agentID, source: 'direct', sourceKey: this.store.runStore + ':' + run.id,
+      effectClass: this.store.runStore === 'web' && !channel ? 'verified_read' : 'write',
       run: { store: this.store.runStore, id: run.id },
       payload: { kind: this.workKind, serialKey: this.store.runStore + ':' + session.id, sessionId: session.id, input, channel },
     };
@@ -925,11 +1220,13 @@ export class ChatService {
     if (run.state === 'failed' || run.state === 'cancelled' || run.state === 'indeterminate') return run.state;
     const stop = new AbortController();
     const waiting = AbortSignal.any([this.stop.signal, signal, stop.signal]);
-    const done = run.external ? Promise.resolve().then(() => this.executeExternal(session, run, input, waiting, start, channel, delegation)) :
-      this.modelSeat.run(async () => {
+    // Up to the configured number of turns run at the same time across conversations; the others wait in order and show
+    // 「排隊中」 (owner decision 2026-12-02). External helper turns take a seat too.
+    const done = this.modelSeat.run(async () => {
+      if (run.external) return this.executeExternal(session, run, input, waiting, start, channel, delegation);
       await this.execute(session, run, input, waiting, start, channel, delegation, task, current);
       if (this.store.get(run.id).state === 'indeterminate') await this.inspectRuntime(workId, run);
-    }, waiting);
+    }, waiting, queued => this.markQueued(session, run.id, 'pool', queued));
     this.executing.set(run.id, { stop, done });
     try { await done; }
     catch (error) {
@@ -938,8 +1235,14 @@ export class ChatService {
     } finally {
       this.executing.delete(run.id);
       this.pairedTurns.delete(run.id);
+      this.queued.delete(run.id);
+      this.projectLocks.release(run.id);
       this.notify(session.id);
     }
+    // Messages merged into this turn that it ended before using run next in the same conversation.
+    if (!channel && !delegation && !task) void this.flushMerges(session, run.id).catch(() => {
+      console.error('OEP could not start the follow-up of merged messages');
+    });
     const state = this.store.get(run.id).state;
     if (state === 'verified') return 'succeeded';
     if (state === 'cancelled' || state === 'indeterminate') return state;
@@ -1029,6 +1332,9 @@ export class ChatService {
       const index = turns.findIndex(({ id }) => id === run.id);
       const prior = index > 0 ? turns[index - 1] : undefined;
       const project = initial.manifest.project;
+      // One turn at a time may change a project folder; read-only turns never wait here.
+      if (project) await this.projectLocks.acquire('project:' + project.assistant, run.id, signal,
+        queued => this.markQueued(session, run.id, 'project', queued));
       const scope = createHash('sha256').update(JSON.stringify([initial.settingsRevision, project?.assistant, project?.revision])).digest('hex');
       const native = prior?.state === 'verified' && prior.external?.provider === item.provider ? prior.external.helperSession : undefined;
       const worker = this.delegations?.externalWorker();
@@ -1157,6 +1463,8 @@ export class ChatService {
     let recheck: NodeJS.Timeout | undefined;
     let unsubscribe: (() => void) | undefined;
     let closeTickets: (() => void) | undefined;
+    let endBoundary: (() => void) | void = undefined;
+    let boundarySet = false;
     let workbookWritten = false;
     const pairing = this.pairedTurns.get(run.id);
     const paired = pairing?.product ? pairing : undefined;
@@ -1629,6 +1937,9 @@ export class ChatService {
           const command = parseTerminalCommand(args);
           const projects = this.ledger.assistantProjects;
           const binding = projects?.get(scope.agentID);
+          // Commands may change the project folder: one turn at a time per project (held until the turn ends).
+          if (binding && command) await this.projectLocks.acquire('project:' + scope.agentID, run.id, toolSignal,
+            queued => this.markQueued(session, run.id, 'project', queued));
           if (command?.folder) {
             // A normal program in the bound project folder, run as the owner asked in this paired chat.
             if (!pairing?.current() || !liveScope() || !allowedModelTool(scope.permissions, name)) {
@@ -1741,7 +2052,11 @@ export class ChatService {
       closeTickets = attempt?.close;
       const nonce = attempt?.nonce ?? randomBytes(32).toString('hex');
       const marker = turnMarker(run.id);
-      this.runtime.setTurnBoundary({ marker, limits: this.store.historyLimits(), signal,
+      const routedMessages = !channel && !delegation && !task && this.store.runStore === 'web' ? this.store.routedMessages() : undefined;
+      endBoundary = this.runtime.setTurnBoundary({ id: run.id, marker, limits: this.store.historyLimits(), signal,
+        // Messages the owner sent during this turn and OEP merged into it reach the model at its next step.
+        merges: () => routedMessages?.merges(run.id).map(({ id, input }) => ({ id, text: input.text, attachments: input.attachments })) ?? [],
+        consumed: ids => { if (routedMessages?.consume(ids).length) this.notify(session.id); },
         beforeRequest: () => {
           if (startup && !gatewayAttempted) startup.phase('model');
           gatewayAttempted = true;
@@ -1763,6 +2078,7 @@ export class ChatService {
           brokered: this.runtime.toolTickets?.brokered },
         addTools,
       });
+      boundarySet = true;
       const text = input.text + marker + additional + nonceMarker(nonce);
       clock.mark('prompt');
       start();
@@ -1891,7 +2207,9 @@ export class ChatService {
       appendFileSync(this.audit, `${JSON.stringify({ runID: run.id, sessionID, submissionID: run.submissionID, alias: run.alias,
         state, error, elapsedMs: Date.now() - run.createdAt, modelCalls, timing, artifact: result.artifact })}\n`);
     } finally {
-      this.runtime.setTurnBoundary();
+      // Ends only this turn's boundary; other conversations' turns keep running.
+      if (typeof endBoundary === 'function') endBoundary();
+      else if (boundarySet) this.runtime.setTurnBoundary();
       this.recovering.delete(run.id);
       this.notify(session.id);
     }

@@ -129,6 +129,48 @@ for (const provider of ['codex_cli', 'claude_code'] as const) {
   });
 }
 
+test('a message merged into a running helper turn becomes the next input of the same helper session, and one turn at a time changes the project', { timeout: 90_000 }, async () => {
+  const helper = await helperChat('codex_cli');
+  try {
+    // The synthetic CLI waits as many milliseconds as its task says.
+    const first = await helper.submit('1500');
+    await until(async () => (await helper.chat.state(helper.session)).runs.find(run => run.id === first.id)?.state === 'running' || undefined, 15_000);
+    const merged = await helper.chat.submit(helper.session, { id: randomUUID(), text: 'ok', attachments: [], workbook: false });
+    assert.equal(merged.state, 'routed');
+    assert.ok('routed' in merged);
+    assert.deepEqual([merged.routed.decision, merged.routed.reason, merged.routed.state], ['merge', 'short-continuation', 'pending']);
+    const initial = await first.complete;
+    assert.equal(initial.state, 'verified', JSON.stringify(initial.external?.issue));
+    // A helper CLI cannot take input mid-run: the merged message is queued as the next turn and resumes the same session.
+    const record = await until(async () => {
+      const routed = (await helper.chat.state(helper.session)).routed.find(item => item.id === merged.id);
+      return routed?.state === 'follow-up' && routed.runState === 'verified' ? routed : undefined;
+    }, 30_000);
+    const state = await helper.chat.state(helper.session);
+    const followUp = state.runs.find(run => run.id === record.runId)!;
+    assert.equal(followUp.state, 'verified');
+    assert.equal(state.messages?.find(message => message.runId === record.runId && message.role === 'user')?.text, 'ok');
+    assert.equal(state.runs.length, 2);
+    const store = (helper.chat as unknown as { store: WebStore }).store;
+    assert.ok(initial.external?.helperSession?.id);
+    assert.deepEqual(store.get(record.runId!).external?.helperSession, initial.external.helperSession, 'the same helper session continues');
+    assert.equal(helper.gatewayCalls(), 0);
+
+    // Two conversations of the same project assistant: the second turn waits for the project instead of editing alongside.
+    const other = await helper.create();
+    const writer = await helper.submit('1500');
+    await until(async () => (await helper.chat.state(helper.session)).runs.find(run => run.id === writer.id)?.state === 'running' || undefined, 15_000);
+    const waiting = await helper.submit('0', other);
+    const queued = await until(async () => (await helper.chat.state(other)).runs.find(run => run.id === waiting.id), 15_000);
+    await until(async () => ((await helper.chat.state(other)).runs.find(run => run.id === waiting.id) as { queued?: string } | undefined)
+      ?.queued === 'project' || undefined, 15_000);
+    assert.equal(queued.state, 'accepted');
+    const [done, second] = await Promise.all([writer.complete, waiting.complete]);
+    assert.deepEqual([done.state, second.state], ['verified', 'verified']);
+    assert.ok(second.finishedAt! >= done.finishedAt!, 'the waiting turn ran after the project writer');
+  } finally { await helper.close(); }
+});
+
 test('the adapter answers health requests during external project work', { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();
   const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-responsive-project-'));

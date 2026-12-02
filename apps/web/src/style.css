@@ -271,7 +271,7 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 .composer-input-options:not(:has(> :not([hidden]))) { display: none; }
 .composer-tools { flex: 1; }
 .composer-tools > * { max-width: 100%; }
-.composer-tools :is(button, select), #send, #cancel-turn { padding: var(--space-1) var(--space-2); }
+.composer-tools :is(button, select), #send, #send-while-running, #cancel-turn { padding: var(--space-1) var(--space-2); }
 /* A square as tall as the text buttons beside it; the touch-target minimums still apply on top. */
 .composer-tools button.composer-icon-button {
   display: grid; flex: none; place-items: center; padding: var(--space-1);
@@ -303,7 +303,24 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 .composer-attachment-chip button:last-child { flex: none; min-width: 2rem; min-height: 2rem; }
 .composer-attachment-chip button:last-child:hover { background: var(--selected); }
 .composer-attachment-chip small { flex: none; white-space: nowrap; color: var(--muted); }
-#send, #cancel-turn { flex: none; white-space: nowrap; }
+#send, #send-while-running, #cancel-turn { flex: none; white-space: nowrap; }
+.composer-send { display: flex; flex: none; gap: var(--space-1); align-items: center; }
+.composer-send > [hidden] { display: none; }
+#send-mode { max-inline-size: 11rem; }
+.composer-running-hint { margin: var(--space-1) 0 0; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+#pending-messages { margin-block-end: var(--space-2); padding: var(--space-2); border: 1px dashed var(--line); border-radius: var(--radius-control); }
+#pending-messages h3 { margin: 0 0 var(--space-1); font-size: .85rem; color: var(--muted); }
+#pending-message-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+#pending-message-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1); align-items: start; }
+#pending-message-list .pending-kind { display: block; font-size: .8rem; color: var(--muted); }
+#pending-message-list .pending-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 4.5em; overflow: auto; }
+#pending-message-list textarea { inline-size: 100%; min-block-size: 3em; }
+#pending-message-list .pending-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); justify-content: flex-end; }
+#pending-message-list .pending-actions button { min-block-size: var(--touch-target, 2.5rem); }
+.routed-entered { display: flex; gap: var(--space-1); align-items: baseline; margin: var(--space-1) 0; padding: var(--space-1) var(--space-2);
+  border-inline-start: .2rem solid var(--link); color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.forked-from { margin: 0 0 var(--space-2); padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-control);
+  color: var(--muted); overflow-wrap: anywhere; }
 .composer-model { display: flex; align-items: center; gap: var(--space-1); min-width: 0; white-space: nowrap; }
 .composer-model select { width: auto; min-width: 0; }
 .composer-status { margin-top: var(--space-1); }
@@ -1267,6 +1284,12 @@ option .provider-logo { margin-inline-end: var(--space-1); }
 .message-actions button[aria-pressed="true"] { color: var(--link); background: var(--selected); border-color: currentColor; }
 .message-actions svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .message-quote { border-inline-start: .2rem solid currentColor; padding-inline-start: .65rem; margin-inline: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.routed-message .routed-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1); margin-block: var(--space-1) 0; font-weight: 600; }
+.routed-message .routed-detail, .routed-message .routed-reason, .routed-message .routed-attachments { color: var(--muted); font-weight: 400; }
+.routed-message .routed-reason { display: block; overflow-wrap: anywhere; }
+.routed-message .routed-link { padding: 0; border: 0; background: none; color: var(--link); text-decoration: underline; cursor: pointer; font: inherit; overflow-wrap: anywhere; text-align: start; }
+.routed-message .routed-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); margin-block-start: var(--space-1); }
+.routed-message .routed-actions button { min-block-size: var(--touch-target, 2.5rem); }
 #reply-chip, #session-notes { overflow-wrap: anywhere; }
 
 #project-folder-list, #project-working-root, #about-details { overflow-wrap: anywhere; }
@@ -1557,7 +1580,10 @@ option .provider-logo { margin-inline-end: var(--space-1); }
   .composer-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) max-content; }
   .composer-tools { display: contents; }
   .composer-attachments { grid-area: 1 / 1; }
-  .composer-toolbar > :is(#send, #cancel-turn) { grid-area: 1 / 2; }
+  .composer-toolbar > .composer-send { grid-area: 1 / 2; flex-wrap: wrap; justify-content: flex-end; }
+  /* While a turn runs the send menu, send and stop take their own row. */
+  .composer-toolbar:has(#send-mode:not([hidden])) > .composer-send { grid-area: auto; grid-column: 1 / -1; }
+  #send-mode { flex: 1 1 8rem; max-inline-size: none; min-inline-size: 0; }
   :is(.composer-model, .composer-input-options) { grid-column: 1 / -1; }
   .composer-model select { flex: 1; }
 }
