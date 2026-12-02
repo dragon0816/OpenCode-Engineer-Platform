@@ -3661,6 +3661,7 @@ export default {
   'routed.waiting-merge': "將插入目前工作（下一步讀取）",
   'routed.waiting-queue': "排在目前工作之後",
   'routed.send-mode': "送出方式",
+  'routed.mode-saved-default': "使用儲存的預設方式",
   'routed.mode-merge': "插入目前工作",
   'routed.mode-interrupt': "中斷並改做這則",
   'routed.default-send-mode': "工作進行中的預設送出方式",

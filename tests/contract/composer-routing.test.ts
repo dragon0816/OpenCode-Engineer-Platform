@@ -160,3 +160,27 @@ test('a follow-up row stays visible until its own user message is in the transcr
   assert.equal(visible(routed, [{ role: 'user', runId: 'unrelated' }]).length, 1);
   assert.equal(visible(routed, [{ role: 'user', runId: 'follow-up' }]).length, 0);
 });
+test('Enter leaves an unchanged cached default to the server', async () => {
+  const keyHandlers: ((event: object) => void)[] = [];
+  const prompt = { value: 'Synthetic keyboard draft', addEventListener: (_event: string, handler: typeof keyHandlers[number]) => keyHandlers.push(handler) };
+  const sent: { route?: string }[] = [];
+  const noOp = () => {};
+  const context = { id: 'synthetic', path: '/synthetic', state: { runs: [], routed: [] }, selected: new Map(), draftUploads: new Set() };
+  let sendDraft: Promise<void> | undefined;
+  let onSubmit: (event: object) => Promise<void>;
+  const composer = {
+    addEventListener: (_event: string, handler: typeof onSubmit) => { onSubmit = handler; },
+    requestSubmit: () => { sendDraft = onSubmit({ preventDefault: noOp }); },
+  };
+  runInNewContext(source.slice(start, end) + submit, {
+    current: context, prompt, crypto, send: { disabled: true }, sendWhileRunning: { hidden: false, disabled: false },
+    sendMode: { value: '' }, defaultBusyInputMode: 'interrupt', stopped: false, submitted: new Map(), replies: new Map(),
+    drafts: new Map(), sending: false, setControls: noOp, showError: noOp, renderReply: noOp, refresh: noOp,
+    updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp,
+    find: (id: string) => id === 'composer' ? composer : { hidden: true, value: '', closest: () => null },
+    request: async (_url: string, { data }: { data: { route?: string } }) => { sent.push(data); return {}; },
+  });
+  for (const handler of keyHandlers) handler({ key: 'Enter', preventDefault: noOp });
+  await sendDraft;
+  assert.equal(sent[0]?.route, undefined);
+});

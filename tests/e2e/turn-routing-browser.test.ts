@@ -93,7 +93,7 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           await page.ready("!document.querySelector('#send-while-running').hidden && !document.querySelector('#send-while-running').disabled && !document.querySelector('#cancel-turn').hidden", 60_000);
           assert.equal(await page.evaluate("document.querySelector('#send-while-running').textContent"), label.send);
           assert.equal(await page.evaluate("document.querySelector('#send-mode').getAttribute('aria-label')"), label.mode);
-          assert.equal(await page.evaluate("document.querySelector('#send-mode').value"), 'merge');
+          assert.equal(await page.evaluate("document.querySelector('#send-mode').value"), '');
           assert.equal(await page.evaluate("document.querySelector('#composer-running-hint').hidden"), false);
 
           await reachedModel.promise;
@@ -118,7 +118,7 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           // The send menu returns to steer after each message.
           await send('SYNTHETIC QUEUED FIRST ' + locale, 'queue');
           const queuedId = await routedId('SYNTHETIC QUEUED FIRST');
-          assert.equal(await page.evaluate("document.querySelector('#send-mode').value"), 'merge');
+          assert.equal(await page.evaluate("document.querySelector('#send-mode').value"), '');
           await send('SYNTHETIC QUEUED REMOVE ' + locale, 'queue');
           const removeId = await routedId('SYNTHETIC QUEUED REMOVE');
           await page.ready(`${routedEntry(queuedId)}?.querySelector('.routed-label')?.textContent === ${JSON.stringify(label.queued)}`, 30_000);
@@ -240,9 +240,9 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
             await page.ready("document.querySelector('#limit-busyInputMode')?.value === 'merge'");
             await page.evaluate(`document.querySelector('#limit-busyInputMode').value = 'queue';
               document.querySelector('#limits-settings').requestSubmit();`);
-            await page.ready("document.querySelector('#send-mode').value === 'queue'");
+            await page.ready("document.querySelector('#send-mode').value === ''");
             await page.command('Page.reload');
-            await page.ready("document.querySelector('#send-mode')?.value === 'queue' && document.querySelector('#limit-busyInputMode')?.value === 'queue'");
+            await page.ready("document.querySelector('#send-mode')?.value === '' && document.querySelector('#limit-busyInputMode')?.value === 'queue'");
           }
         }
       } finally { await page.close(); }

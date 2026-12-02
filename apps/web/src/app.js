@@ -80,7 +80,6 @@ const send = find('send');
 const sendWhileRunning = find('send-while-running');
 // 自動判斷 (default), 插入目前工作, 排在後面 or 另開對話 for the next message sent while the turn runs.
 const sendMode = find('send-mode');
-let defaultBusyInputMode = 'merge';
 const runningHint = find('composer-running-hint');
 const pendingMessages = find('pending-messages');
 const pendingList = find('pending-message-list');
@@ -1828,7 +1827,7 @@ function select(id) {
     else replies.delete(id);
   }
   prompt.value = draft?.text ?? '';
-  sendMode.value = draft?.route ?? defaultBusyInputMode;
+  sendMode.value = draft?.route ?? '';
   messages.replaceChildren(node('p', message('chat.loading-session'), 'empty'));
   attachmentList.replaceChildren();
   emptyList(artifactList, message('ui.no-downloadable-files-yet'));
@@ -3271,8 +3270,6 @@ let savedLimits;
 const limitInputs = new Map();
 function applyLimits({ values, fields, concurrency, busyInputMode }) {
   if (busyInputMode) {
-    if (!current?.recall?.submission && sendMode.value === defaultBusyInputMode) sendMode.value = busyInputMode;
-    defaultBusyInputMode = busyInputMode;
     values = { ...values, busyInputMode };
     fields = { ...fields, busyInputMode: {} };
   }
@@ -3290,7 +3287,7 @@ function applyLimits({ values, fields, concurrency, busyInputMode }) {
       const input = node(mode ? 'select' : 'input');
       input.id = id;
       if (mode) {
-        for (const option of sendMode.options) input.append(option.cloneNode(true));
+        for (const option of sendMode.options) if (option.value) input.append(option.cloneNode(true));
       } else {
         input.type = 'number';
         input.min = field.min;
@@ -4194,11 +4191,9 @@ find('composer').addEventListener('submit', async (event) => {
   const previous = context.recall?.submission ?? submitted.get(context.id);
   const data = { text: prompt.value, attachments: [...context.selected.keys()], replyTo: reference?.id,
     ...(projectFiles.length && { projectFiles }), ...(context.draftWorkbook && { workbook: true }) };
-  const mode = sendMode.value;
-  const priorRequest = previous?.mode === mode ? JSON.parse(previous.signature) : undefined;
-  const matchingDraft = priorRequest && JSON.stringify({ ...data, route: priorRequest.route }) === previous.signature;
-  if (matchingDraft ? priorRequest.route : whileRunning) data.route = mode;
-  const submission = matchingDraft ? previous : { id: crypto.randomUUID(), signature: JSON.stringify(data), mode };
+  if (sendMode.value) data.route = sendMode.value;
+  const signature = JSON.stringify(data);
+  const submission = previous?.signature === signature ? previous : { id: crypto.randomUUID(), signature };
   const { id } = submission;
   if (context.recall) {
     context.recall.composer = composerSnapshot(context);
@@ -4227,7 +4222,7 @@ find('composer').addEventListener('submit', async (event) => {
     forgetRecall(context.id);
     context.recall = undefined;
     if (current === context) {
-      sendMode.value = defaultBusyInputMode;
+      sendMode.value = '';
       context.draftWorkbook = undefined;
     }
     if (result.routed) {
@@ -4382,8 +4377,6 @@ try {
   const legacyKnowledge = legacyKnowledgeLink(location.hash) ||
     ['oep.activeView', 'oep.view'].some(key => localStorage.getItem(key) === 'knowledge');
   const bootstrap = await connect();
-  defaultBusyInputMode = bootstrap.busyInputMode ?? 'merge';
-  sendMode.value = defaultBusyInputMode;
   restoreSidebar();
   commandBlocks.restore();
   if (!localStorage.getItem('oep.locale') && bootstrap.setupLocale) {

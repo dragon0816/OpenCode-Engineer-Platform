@@ -3661,6 +3661,7 @@ export default {
   'routed.waiting-merge': "Joins the current work (read at its next step)",
   'routed.waiting-queue': "Runs after the current work",
   'routed.send-mode': "How to send",
+  'routed.mode-saved-default': "Use saved default",
   'routed.mode-merge': "Add to current work",
   'routed.mode-interrupt': "Interrupt and do this instead",
   'routed.default-send-mode': "Default when a turn is running",
