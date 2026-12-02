@@ -27,6 +27,7 @@ import { webReader } from '../../adapter/src/opencode/web-read.ts';
 import { browserSearch } from './browser-search.ts';
 import { renderedReader } from './rendered-read.ts';
 import { WebEdge } from './web-edge.ts';
+import { windowsSystemNetwork } from '../../adapter/src/opencode/system-proxy.ts';
 import { AgentBrowser } from './agent-browser.ts';
 import { bundledSearxng, LocalSearxng } from './searxng.ts';
 import { repo } from './paths.ts';
@@ -134,9 +135,14 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     await previous.close().catch(() => { console.error('OEP could not stop a replaced local MCP server'); });
   });
   const mcpFingerprint = synthetic?.isolatedJob && synthetic.fetch && synthetic.mcpFingerprint || readMcpFingerprint;
+  // Web access follows the Windows system proxy (Internet Options, PAC/WPAD or the Edge proxy policy). The helper that
+  // asks Windows starts early, because Windows PowerShell can take several seconds to start on managed PCs.
+  const systemNetwork = profile && process.platform === 'win32' && !synthetic && !process.env.NODE_TEST_CONTEXT ?
+    windowsSystemNetwork() : undefined;
+  systemNetwork?.prewarm();
   // OEP's dedicated persistent Edge for web reading and agent browsing. It starts on first use and stops with the runtime.
   const webEdge = profile ? synthetic?.isolatedJob ? synthetic.webEdge :
-    new WebEdge({ profile: join(dirname(dirname(profile)), 'web-edge', 'profile') }) : undefined;
+    new WebEdge({ profile: join(dirname(dirname(profile)), 'web-edge', 'profile'), network: systemNetwork }) : undefined;
   const agentBrowser = webEdge && new AgentBrowser(webEdge, join(dirname(dirname(profile!)), 'web-edge', 'evidence'));
   // The bundled SearXNG fallback search source starts on first use and stops with the runtime.
   const searxngOptions = profile && !synthetic?.isolatedJob ? bundledSearxng(repo, dirname(dirname(profile))) : undefined;
@@ -149,6 +155,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     mcpOAuth?.close();
     const results = await Promise.allSettled([broker?.close(), remoteMcp?.close(), knowledge?.close(), relay.close(),
       synthetic?.isolatedJob ? undefined : webEdge?.close(), synthetic?.isolatedJob ? undefined : searxng?.stop()]);
+    systemNetwork?.close();
     if (results.some((result) => result.status === 'rejected')) throw new Error('Runtime relays could not close');
   }
   try {
@@ -262,9 +269,13 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     let localSearch: ReturnType<typeof browserSearch> | undefined;
     if (profile) {
       if (synthetic?.isolatedJob) localSearch = synthetic.browserSearch;
-      else if (!synthetic && !web?.isolatedJob && !process.env.NODE_TEST_CONTEXT) localSearch = browserSearch(relay.redact);
+      else if (!synthetic && !web?.isolatedJob && !process.env.NODE_TEST_CONTEXT) {
+        // One service-log line per engine attempt (engine, outcome, HTTP status, Edge error, duration), never the query.
+        localSearch = browserSearch(relay.redact, undefined, { network: systemNetwork,
+          onAttempt: attempt => console.log(JSON.stringify({ event: 'web-search-attempt', ...attempt })) });
+      }
     }
-    const readPage = webReader(undefined, undefined, webEdge && renderedReader({ edge: webEdge }));
+    const readPage = webReader(undefined, undefined, webEdge && renderedReader({ edge: webEdge }), undefined, systemNetwork);
     return { ...initial, root, credentialsConfigured, get alias() { return alias; }, aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels,
       setDefaultAlias(name: string) {
         if (!aliases.includes(name)) throw new Error('Model alias is not approved');

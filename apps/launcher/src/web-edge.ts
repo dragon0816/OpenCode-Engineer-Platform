@@ -5,6 +5,8 @@ import { createServer, request as httpRequest } from 'node:http';
 import { connect as netConnect, isIP, type AddressInfo, type Socket } from 'node:net';
 import { setTimeout as pause } from 'node:timers/promises';
 import { reachableAddress, reachableHostname, resolveSystem } from '../../adapter/src/opencode/web-read.ts';
+import { directIssue, directRoute, NetworkError, openTunnel, proxyHttpConnection, proxyNeedsAuth, proxyRefusal, type NetworkIssue,
+  type ProxyRoute, type SystemNetwork } from '../../adapter/src/opencode/system-proxy.ts';
 import { connect, connection, edgeExecutable, releaseProfile } from './edge-cdp.ts';
 
 // OEP's dedicated persistent Edge (see docs/DECISIONS.md, 2026-11-28 "Dedicated persistent Edge implementation").
@@ -16,7 +18,8 @@ import { connect, connection, edgeExecutable, releaseProfile } from './edge-cdp.
 // - Edge reaches the network only through a loopback proxy owned by this module. Model-initiated work (the 'public'
 //   policy) may connect to public and intranet hosts, resolved by the operating system, but never to this computer's own
 //   loopback addresses (owner directive of 2026-11-30, 1.0.23 gates). An owner-initiated read may also reach a host its
-//   own tab requested, loopback included.
+//   own tab requested, loopback included. After those checks a connection goes direct, or through the proxy that Windows
+//   chooses for its URL (Internet Options, PAC/WPAD, Edge policy; see system-proxy.ts and DECISIONS 2026-12-02).
 // - Access is serialized: up to two model reads may share the browser, while owner reads and hand-offs take it alone.
 //   Edge closes with Browser.close so cookies flush, restarts after a crash, stops after an idle period and stops with OEP.
 
@@ -46,6 +49,8 @@ export type WebEdgeOptions = {
   ownerDial?: (host: string, port: number) => Socket;
   /** Reports denied effects. It never receives page text. */
   blocked?: (kind: EdgeBlock, url: string) => void;
+  /** The user's system proxy. Without it every connection goes direct. */
+  network?: SystemNetwork;
   /** Hand-off notices for the owner, such as a toast in the GUI. */
   onHandoff?: (handoff: Handoff | undefined) => void;
   handoffTimeoutMs?: number;
@@ -91,11 +96,15 @@ export const handoffProbe = String.raw`(() => {
   return { kind: captchaFrame || widget || captchaText ? 'captcha' : signIn ? 'sign-in' : '', ready: document.readyState };
 })()`;
 
-/** A loopback HTTP proxy. Its policy changes with the work that currently holds the browser. */
-function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port: number) => Socket,
-  blocked: (url: string) => void) {
-  type Mode = { policy: NetworkPolicy; pinned: Map<string, Promise<string | undefined>>; grants: Set<string>; bytes: number;
-    signal: AbortController; origins?: ReadonlySet<string> };
+/**
+ * A loopback HTTP proxy. Its policy changes with the work that currently holds the browser.
+ * The policy is checked on the target host first. Only then does a connection go out: direct, or through the user's
+ * system proxy (a CONNECT tunnel for https, an absolute-form request for http) when Windows chooses one for the URL.
+ */
+export function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port: number) => Socket,
+  blocked: (url: string) => void, network?: SystemNetwork) {
+  type Mode = { policy: NetworkPolicy; pinned: Map<string, Promise<string>>; grants: Set<string>; bytes: number;
+    signal: AbortController; origins?: ReadonlySet<string>; issues: Map<string, NetworkIssue> };
   let mode: Mode | undefined;
   const sockets = new Set<Socket>();
   const closeAll = () => { for (const socket of sockets) socket.destroy(); };
@@ -110,68 +119,152 @@ function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port:
     socket.once('close', () => sockets.delete(socket));
     return socket;
   };
-  type Target = { address: string; owner: boolean };
-  function target(hostname: string, scheme: 'http' | 'https', port: number): Promise<Target | undefined> {
+  const normal = (hostname: string) => hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  const note = (current: Mode | undefined, host: string, error: unknown) => {
+    if (current && mode === current) current.issues.set(host, error instanceof NetworkError ? error.issue : directIssue(error));
+  };
+  // A proxy on this computer could reach its own loopback through a name, so it is given the checked address instead.
+  const localProxy = (route: ProxyRoute) => route.kind === 'proxy' &&
+    route.servers.some(server => isIP(server.host) ? !reachableAddress(server.host) : /^localhost$/i.test(server.host));
+  type Target = { address: string; owner: boolean; route: ProxyRoute };
+  async function routeOf(current: Mode, host: string, scheme: 'http' | 'https', port: number): Promise<ProxyRoute> {
+    if (!network) return directRoute;
+    const url = new URL(`${scheme}://${isIP(host) === 6 ? '[' + host + ']' : host}:${port}/`);
+    return network.resolve(url, current.signal.signal).catch(() => directRoute);
+  }
+  /** The checked target, a network issue when the name does not resolve, or undefined when the policy refuses it. */
+  async function target(hostname: string, scheme: 'http' | 'https', port: number): Promise<Target | NetworkIssue | undefined> {
     const current = mode;
-    if (!current || current.bytes > proxyByteLimit) return Promise.resolve(undefined);
-    const host = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
-    // A Workflow's website step reaches exactly its declared origins, resolved by the operating system.
+    if (!current || current.bytes > proxyByteLimit) return;
+    const host = normal(hostname);
+    // A Workflow's website step reaches exactly its declared origins, resolved by the operating system or the proxy.
     if (current.policy === 'allowlist') {
       const key = `${scheme}://${isIP(host) === 6 ? '[' + host + ']' : host}:${port}`;
-      return Promise.resolve(current.origins?.has(key) ? { address: host, owner: true } : undefined);
+      return current.origins?.has(key) ? { address: host, owner: true, route: await routeOf(current, host, scheme, port) } : undefined;
     }
-    // An owner-initiated read may reach any host its own tab asked for, resolved by the operating system.
-    if (current.policy === 'owner' && current.grants.has(host)) return Promise.resolve({ address: host, owner: true });
-    if (current.policy === 'open') return Promise.resolve({ address: host, owner: true });
-    if (isIP(host)) return Promise.resolve(reachableAddress(host) ? { address: host, owner: false } : undefined);
-    if (!reachableHostname(host)) return Promise.resolve(undefined);
+    // An owner-initiated read may reach any host its own tab asked for.
+    if (current.policy === 'owner' && current.grants.has(host) || current.policy === 'open') {
+      return { address: host, owner: true, route: await routeOf(current, host, scheme, port) };
+    }
+    if (isIP(host)) return reachableAddress(host) ? { address: host, owner: false, route: await routeOf(current, host, scheme, port) } : undefined;
+    if (!reachableHostname(host)) return;
+    const route = await routeOf(current, host, scheme, port);
+    if (mode !== current) return;
     let answer = current.pinned.get(host);
     if (!answer) {
-      answer = lookup(host, current.signal.signal).then(addresses => addresses.length && addresses.every(reachableAddress) ?
-        addresses.find(entry => isIP(entry) === 4) ?? addresses[0] : undefined, () => undefined);
+      // The local answer: one checked address, 'refused' when any answer is this computer, or 'none'.
+      // Through a proxy the local DNS may know nothing about public names, so it gets only a short wait.
+      const signal = route.kind === 'proxy' ? AbortSignal.any([current.signal.signal, AbortSignal.timeout(2_000)]) : current.signal.signal;
+      answer = lookup(host, signal).then(addresses => !addresses.length ? 'none' : addresses.every(reachableAddress) ?
+        addresses.find(entry => isIP(entry) === 4) ?? addresses[0] : 'refused', () => 'none');
       current.pinned.set(host, answer);
     }
-    return answer.then(address => address && mode === current ? { address, owner: false } : undefined);
+    const address = await answer;
+    if (mode !== current || address === 'refused') return;
+    if (route.kind === 'direct') return address === 'none' ? 'dns' : { address, owner: false, route };
+    return { address: localProxy(route) && address !== 'none' ? address : host, owner: false, route };
   }
-  const open = (found: Target, port: number) => track(found.owner ? ownerDial(found.address, port) : dial(found.address, port));
+  async function connectUpstream(current: Mode, found: Target, port: number): Promise<Socket> {
+    if (found.route.kind === 'proxy') return openTunnel(found.route.servers, found.address, port, network?.auth, current.signal.signal);
+    const socket = found.owner ? ownerDial(found.address, port) : dial(found.address, port);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => fail(new NetworkError('unreachable')), 10_000);
+      const fail = (error: unknown) => {
+        clearTimeout(timer);
+        socket.destroy();
+        reject(new NetworkError(directIssue(error)));
+      };
+      socket.once('error', fail);
+      socket.once('connect', () => { clearTimeout(timer); socket.off('error', fail); resolve(); });
+    });
+    return socket;
+  }
   const server = createServer();
   server.on('connection', socket => { track(socket); });
   server.on('connect', async (request, client: Socket, head: Buffer) => {
+    const current = mode;
     const authority = URL.parse('http://' + request.url);
+    const port = Number(authority?.port || 443);
     const found = authority && !authority.username && !authority.password && authority.pathname === '/' && !authority.search ?
-      await target(authority.hostname, 'https', Number(authority.port || 443)) : undefined;
-    if (!found || client.destroyed) {
+      await target(authority.hostname, 'https', port) : undefined;
+    if (client.destroyed) return;
+    if (!found || !current) {
       blocked(String(request.url).slice(0, 300));
       return client.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
     }
-    const upstream = open(found, Number(authority!.port || 443));
-    upstream.once('connect', () => {
-      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-      if (head.length) upstream.write(head);
-      upstream.pipe(client);
-      client.pipe(upstream);
-    });
+    const host = normal(authority!.hostname);
+    let upstream: Socket;
+    try {
+      if (typeof found === 'string') throw new NetworkError(found);
+      upstream = await connectUpstream(current, found, port);
+    } catch (error) {
+      note(current, host, error);
+      return client.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+    }
+    if (client.destroyed || mode !== current) return upstream.destroy();
+    track(upstream);
+    client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (head.length) upstream.write(head);
+    upstream.pipe(client);
+    client.pipe(upstream);
     upstream.once('close', () => client.destroy());
     client.once('close', () => upstream.destroy());
   });
   server.on('request', async (request, response) => {
+    const current = mode;
     const url = URL.parse(request.url ?? '');
-    const found = url?.protocol === 'http:' && !url.username && !url.password ? await target(url.hostname, 'http', Number(url.port || 80)) : undefined;
-    if (!url || !found) {
+    const port = Number(url?.port || 80);
+    const found = url?.protocol === 'http:' && !url.username && !url.password ? await target(url.hostname, 'http', port) : undefined;
+    if (!url || !found || !current) {
       blocked(String(request.url).slice(0, 300));
       return response.writeHead(403, { 'content-length': 0, connection: 'close' }).end();
     }
+    const host = normal(url.hostname);
+    const fail = (error: unknown) => {
+      note(current, host, error);
+      if (!response.headersSent) response.writeHead(502, { 'content-length': 0, connection: 'close' }).end();
+      else response.destroy();
+    };
+    if (typeof found === 'string') return fail(new NetworkError(found));
     const headers = Object.fromEntries(Object.entries(request.headers).filter(([name]) =>
       !/^(?:proxy-.+|connection|keep-alive)$/i.test(name)));
-    const upstream = httpRequest({ method: request.method, path: url.pathname + url.search, headers, setHost: false,
-      createConnection: () => open(found, Number(url.port || 80)) }, reply => {
-      const raw = reply.rawHeaders.flatMap((value, index, all) => index % 2 || /^(?:connection|keep-alive)$/i.test(value) ? [] :
-        [value, all[index + 1]]);
-      response.writeHead(reply.statusCode ?? 502, raw);
-      reply.pipe(response);
-    });
-    upstream.once('error', () => response.destroy());
-    request.pipe(upstream);
+    const bodyless = /^(?:GET|HEAD)$/.test(request.method ?? '') && !request.headers['content-length'] && !request.headers['transfer-encoding'];
+    const proxied = found.route.kind === 'proxy';
+    // Through a proxy the request line carries the absolute URL; a local proxy gets the checked address in it.
+    const absolute = new URL(url.href);
+    if (proxied && found.address !== host) absolute.hostname = found.address;
+    const send = async (first: boolean) => {
+      let socket: Socket;
+      let authorization: string | undefined;
+      let via: { host: string; port: number } | undefined;
+      try {
+        if (found.route.kind === 'proxy') {
+          ({ socket, authorization, server: via } = await proxyHttpConnection(found.route.servers, absolute, network?.auth, current.signal.signal));
+        } else socket = await connectUpstream(current, found, port);
+      } catch (error) { return fail(error); }
+      if (mode !== current) { socket.destroy(); return void response.destroy(); }
+      track(socket);
+      const upstream = httpRequest({ method: request.method, path: proxied ? absolute.href : url.pathname + url.search, setHost: false,
+        headers: { ...headers, ...(authorization && { 'proxy-authorization': authorization }) }, createConnection: () => socket.resume() }, reply => {
+        if (proxied && reply.statusCode === 407) {
+          reply.resume();
+          socket.destroy();
+          // A proxy that wants credentials for plain HTTP gets an authenticated connection on the second try.
+          if (first && bodyless && network?.auth && via) { proxyNeedsAuth(via); return void send(false); }
+          return fail(new NetworkError('proxy-auth', 407));
+        }
+        const refusal = proxied ? proxyRefusal(reply) : undefined;
+        if (refusal) note(current, host, refusal);
+        const raw = reply.rawHeaders.flatMap((value, index, all) => index % 2 || /^(?:connection|keep-alive)$/i.test(value) ? [] :
+          [value, all[index + 1]]);
+        response.writeHead(reply.statusCode ?? 502, raw);
+        reply.pipe(response);
+      });
+      upstream.once('error', error => fail(error));
+      if (first && !bodyless) request.pipe(upstream);
+      else upstream.end();
+    };
+    await send(true);
   });
   return {
     async listen() {
@@ -180,11 +273,13 @@ function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port:
       return (server.address() as AddressInfo).port;
     },
     get policy() { return mode?.policy; },
+    /** Why the last connection to this host failed in the current policy period. */
+    issue(hostname: string) { return mode?.issues.get(normal(hostname)); },
     /** Starts a new policy period. Connections from an earlier period are closed so none can be reused across policies. */
     begin(policy: NetworkPolicy, origins?: ReadonlySet<string>) {
       mode?.signal.abort();
       closeAll();
-      mode = { policy, pinned: new Map(), grants: new Set(), bytes: 0, signal: new AbortController(),
+      mode = { policy, pinned: new Map(), grants: new Set(), bytes: 0, signal: new AbortController(), issues: new Map(),
         ...(policy === 'allowlist' && { origins: new Set(origins) }) };
     },
     end() {
@@ -193,7 +288,7 @@ function policyProxy(lookup: Lookup, dial: Dial, ownerDial: (host: string, port:
       closeAll();
     },
     grant(host: string) {
-      if (mode?.policy === 'owner') mode.grants.add(host.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, ''));
+      if (mode?.policy === 'owner') mode.grants.add(normal(host));
     },
     async close() {
       this.end();
@@ -225,6 +320,8 @@ export type EdgeLease = {
   tab(keep?: boolean): Promise<EdgeTab>;
   /** Lets the proxy reach a host requested by an owner-initiated tab. */
   grant(host: string): void;
+  /** Why the last connection to this host failed during this lease, when OEP knows. */
+  networkIssue(host: string): NetworkIssue | undefined;
   /** Hands the page to the owner. The visible window opens as soon as the browser is free. */
   handOff(kind: HandoffKind, url: string): Handoff;
 };
@@ -317,6 +414,7 @@ export class WebEdge {
           return tab;
         },
         grant: host => instance.proxy.grant(host),
+        networkIssue: host => instance.proxy.issue(host),
         handOff: (kind, url) => this.requestHandoff(kind, url, policy, origins),
       };
       return await work(lease);
@@ -334,6 +432,11 @@ export class WebEdge {
   }
 
   keptTab(targetId: string) { return this.kept.get(targetId); }
+
+  /** Why the last connection to this host failed in the current policy period, when OEP knows. */
+  networkIssue(host: string): NetworkIssue | undefined {
+    return this.live?.proxy.issue(host);
+  }
 
   /** Reports a denied effect to the configured observer. */
   report(kind: EdgeBlock, url: string) {
@@ -441,7 +544,7 @@ export class WebEdge {
     const proxy = policyProxy(this.options.lookup ?? resolveSystem,
       this.options.dial ?? ((address, port) => netConnect({ host: address, port })),
       this.options.ownerDial ?? ((host, port) => netConnect({ host, port })),
-      url => this.options.blocked?.('address', url));
+      url => this.options.blocked?.('address', url), this.options.network);
     const port = await proxy.listen();
     const headless = !visible || this.options.visibleHandoff === false;
     const env = Object.fromEntries(['SystemRoot', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA',
