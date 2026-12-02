@@ -1193,3 +1193,17 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Run Windows gates with isolated test data. Lint checked 895 files, typecheck passed, the tree scan found zero hits across 1,750 files, and `npm test` passed 570 tests with one skip. The focused web and localization contracts passed 29 tests. Web tools and SearXNG end-to-end passed 16 and 4 tests respectively.
 - [ ] Verify keyless Exa connectivity from the target network after rollout.
 - [ ] Live check behind a real company proxy (PAC with NTLM or Kerberos), when such a network is available.
+
+## 2026-12-02 Messages sent while a turn runs (branch `t3/route-running-chat-messages`)
+
+[Decision record](DECISIONS.md#2026-12-02-route-messages-sent-while-a-turn-runs-merge-or-fork-a-turn-pool-and-a-project-write-lock-owner-approved-design)
+
+- [x] Automatic routing: short continuations, files, quotes and answers merge without a model call; otherwise one fast check (1.2 s) decides; late, failed or unsure checks fork.
+- [x] Merge into the running turn at its next model step (relay injection with a timeline marker); late merges and external helper merges run next in the same conversation and helper session.
+- [x] Fork into a new conversation of the same assistant, project and model, running at the same time, with a link both ways and the session list updated.
+- [x] One-click corrections between 插入目前工作, 排在後面 and 另開對話; a send menu for an explicit choice (default automatic); Tab queues, Alt+↑ takes back, Esc stops.
+- [x] Waiting messages listed above the composer with edit and remove until the model reads them; each queued message runs as its own turn.
+- [x] Turn pool (default 3, setting 1–8) replaces the single model seat, with 「排隊中」 states; per-project write lock for helper turns and terminal commands; route log without content.
+- [x] Compared Codex CLI/app, ChatGPT and Hermes Agent and adopted their queue, steer, edit and stop conventions (see the decision record).
+- [x] Fake-model tests: routing contracts (9), unit and relay (6), external helper merge and project lock (e2e), Chromium flow in zh-TW and en at 390 px.
+- [ ] Live check on the owner's PC: relatedness latency with the company gateway (1.2 s budget), three concurrent turns on the real gateway quota, a merge reaching a real tool loop, and a Codex/Claude Code merge resuming the same helper session.
