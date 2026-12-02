@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Turn } from '../http/chat.ts';
+import type { DeliveryReceipt } from '../opencode/merged-messages.ts';
 
 /**
  * Messages the owner sent while a turn of the same conversation was running (owner decision 2026-12-02). Each one is
@@ -11,7 +12,9 @@ import type { Turn } from '../http/chat.ts';
  * - `pending`: merged and waiting for the running turn's next model step, or queued for after the turn. The owner can
  *   still edit or remove it.
  * - `removed`: the owner removed it before it was used.
- * - `consumed`: merged and delivered to the model.
+ * - `consumed`: merged and delivered to the model. While `error` is `routed-delivery-unconfirmed` it is only claimed by a
+ *   model request: without `delivery` nothing of that request has reached OpenCode yet; with `delivery` (the receipt of
+ *   the completion that carried it) the relay began writing that completion and OpenCode's record decides.
  * - `follow-up`: merged, but the turn ended before its next step; it runs as the next turn of the conversation (`runId`).
  * - `forked`: running in the new conversation `forkSession` (`runId`).
  * - `failed`: could not be started (`error` holds a fixed code).
@@ -22,17 +25,19 @@ export type RoutedMessage = {
   queuePosition?: number; id: string; sessionId: string; targetRun: string; decision: RouteDecision; reason: string; note?: string;
   decidedBy: 'auto' | 'owner'; state: RoutedState; hash: string; input: Turn & { interruptedSubmission?: string };
   reply?: { id: string; text: string };
-  forkSession?: string; runId?: string; consumedAt?: number; error?: string; latencyMs: number; createdAt: number; updatedAt: number;
+  forkSession?: string; runId?: string; consumedAt?: number; error?: string; delivery?: DeliveryReceipt;
+  latencyMs: number; createdAt: number; updatedAt: number;
 };
 type Row = Record<string, unknown>;
 
 const columns = `id, session_id AS sessionId, target_run AS targetRun, decision, reason, note, decided_by AS decidedBy, state,
-  request_hash AS hash, input, reply, fork_session AS forkSession, run_id AS runId, consumed_at AS consumedAt, error,
+  request_hash AS hash, input, reply, fork_session AS forkSession, run_id AS runId, consumed_at AS consumedAt, error, delivery,
   latency_ms AS latencyMs, created_at AS createdAt, updated_at AS updatedAt, rowid AS queuePosition`;
 
 function decode(row: Row): RoutedMessage {
   const value = Object.fromEntries(Object.entries(row).filter(([, entry]) => entry !== null)) as Row;
-  return { ...value, input: JSON.parse(String(row.input)), ...(typeof row.reply === 'string' && { reply: JSON.parse(row.reply) }) } as RoutedMessage;
+  return { ...value, input: JSON.parse(String(row.input)), ...(typeof row.reply === 'string' && { reply: JSON.parse(row.reply) }),
+    ...(typeof row.delivery === 'string' && { delivery: JSON.parse(row.delivery) }) } as RoutedMessage;
 }
 
 export class RoutedMessages {
@@ -63,10 +68,14 @@ export class RoutedMessages {
       .all(sessionId) as Row[]).map(decode);
   }
 
-  /** Messages the running turn sees: merged and still waiting, or already delivered to its model. */
+  /**
+   * Messages the running turn sees: merged and still waiting, already delivered to its model, or carried by a completion
+   * whose arrival is not settled yet (the turn keeps seeing those too).
+   */
   merges(targetRun: string) {
     return (this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE target_run=?
-      AND ((decision='merge' AND state='pending') OR consumed_at IS NOT NULL) ORDER BY created_at, rowid`)
+      AND ((decision='merge' AND state='pending') OR consumed_at IS NOT NULL OR (state='consumed' AND delivery IS NOT NULL))
+      ORDER BY created_at, rowid`)
       .all(targetRun) as Row[]).map(decode);
   }
 
@@ -121,19 +130,36 @@ export class RoutedMessages {
   }
 
   /**
-   * Returns claimed revisions to their queue. The relay forwards a completion only after it confirmed its claims, so an
-   * unconfirmed claim means no model output of that request reached OpenCode and sending the message again repeats nothing.
+   * The relay is about to write the completion that first carries these claims. The receipt is stored before the write,
+   * so a claim with a receipt may have reached OpenCode and one without it cannot have.
    */
-  unclaim(ids: readonly string[], now = Date.now()) {
-    const update = this.db.prepare(`UPDATE web_routed_messages SET state='pending', error=NULL, updated_at=MAX(updated_at+1,?)
+  forwarding(ids: readonly string[], receipt: DeliveryReceipt, now = Date.now()) {
+    const update = this.db.prepare(`UPDATE web_routed_messages SET delivery=?, updated_at=MAX(updated_at+1,?)
       WHERE id=? AND state='consumed' AND error='routed-delivery-unconfirmed'`);
-    return ids.filter(id => update.run(now, id).changes > 0);
+    return ids.filter(id => update.run(JSON.stringify(receipt), now, id).changes > 0);
+  }
+
+  /**
+   * Returns claimed revisions to their queue. Without `forwarded` only claims whose completion was never written go
+   * back: nothing of that request reached OpenCode, so sending the message again repeats nothing. With `forwarded` the
+   * caller has established that a completion whose write had started did not arrive.
+   */
+  unclaim(ids: readonly string[], forwarded = false, now = Date.now()) {
+    const update = this.db.prepare(`UPDATE web_routed_messages SET state='pending', error=NULL, delivery=NULL, updated_at=MAX(updated_at+1,?)
+      WHERE id=? AND state='consumed' AND error='routed-delivery-unconfirmed' AND (delivery IS NULL OR ?)`);
+    return ids.filter(id => update.run(now, id, forwarded ? 1 : 0).changes > 0);
   }
 
   /** Claims no request confirmed, for one run or (after a restart, when no request is in flight) for all of them. */
   unconfirmed(targetRun?: string) {
     return (this.db.prepare(`SELECT id FROM web_routed_messages WHERE state='consumed' AND error='routed-delivery-unconfirmed'
       AND (?1 IS NULL OR target_run=?1)`).all(targetRun ?? null) as { id: string }[]).map(({ id }) => id);
+  }
+
+  /** Unconfirmed claims whose completion the relay began to write, with their receipts. */
+  forwarded(targetRun: string) {
+    return (this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE state='consumed' AND error='routed-delivery-unconfirmed'
+      AND delivery IS NOT NULL AND target_run=? ORDER BY created_at, rowid`).all(targetRun) as Row[]).map(decode);
   }
 
   pendingForAgent(agentId: string) {

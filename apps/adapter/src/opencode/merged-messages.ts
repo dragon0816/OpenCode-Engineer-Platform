@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /**
  * Messages the owner sent while a turn was running and that OEP merged into it (owner decision 2026-12-02). The relay
  * adds them to the model request as additional user messages: a message is first delivered with the next model request
@@ -52,4 +54,50 @@ export function injectMerged<T extends Message>(messages: readonly T[], current:
     result.splice(index, 0, message);
   }
   return { messages: result, fresh };
+}
+
+/**
+ * What OEP keeps of a completion that first carried merged messages, to settle later whether OpenCode received it.
+ * `id` names the delivery. `calls` are the completion's tool call IDs and `text` the SHA-256 of its assistant text
+ * (absent when it has none), both exactly as forwarded: OpenCode stores the tool calls and the text in its transcript.
+ */
+export type DeliveryReceipt = { id: string; calls: string[]; text?: string };
+/** An assistant message as OpenCode holds it: its tool call IDs and its text. */
+export type DeliveredReply = { calls: readonly string[]; text: string };
+
+const textDigest = (text: string) => text.trim() ? createHash('sha256').update(text.trim()).digest('hex') : undefined;
+
+type CompletionPayload = { content?: unknown; tool_calls?: { id?: unknown }[] };
+type CompletionChoice = { index?: unknown; delta?: CompletionPayload; message?: CompletionPayload };
+
+/** The receipt of a completion as it is forwarded, streamed (its frames) or whole. Only the first choice counts. */
+export function deliveryReceipt(id: string, frames: readonly unknown[]): DeliveryReceipt {
+  const calls = new Set<string>();
+  let text = '';
+  for (const frame of frames as { choices?: CompletionChoice[] }[]) {
+    for (const choice of Array.isArray(frame?.choices) ? frame.choices : []) {
+      if ((choice?.index ?? 0) !== 0) continue;
+      const payload = choice.delta ?? choice.message;
+      if (typeof payload?.content === 'string') text += payload.content;
+      for (const call of Array.isArray(payload?.tool_calls) ? payload.tool_calls : []) {
+        if (typeof call?.id === 'string' && call.id) calls.add(call.id);
+      }
+    }
+  }
+  const digest = textDigest(text);
+  return { id, calls: [...calls], ...(digest && { text: digest }) };
+}
+
+/**
+ * Whether OpenCode holds the completion of `receipt`, once the turn is over and OpenCode is done with every request of
+ * it. `replies` are all assistant messages OpenCode holds after the turn's own message.
+ *
+ * - `present`: a reply carries one of the completion's tool calls, or is its text.
+ * - `absent`: no reply does. Nothing the completion asked for was run, so its messages can be sent again.
+ * - `unknown`: the completion had neither text nor tool calls, so there is nothing to look for. It is never sent again.
+ */
+export function deliveryEvidence(replies: readonly DeliveredReply[], receipt: DeliveryReceipt) {
+  if (replies.some(reply => reply.calls.some(call => receipt.calls.includes(call)) ||
+      receipt.text !== undefined && textDigest(reply.text) === receipt.text)) return 'present' as const;
+  return receipt.text === undefined && !receipt.calls.length ? 'unknown' as const : 'absent' as const;
 }

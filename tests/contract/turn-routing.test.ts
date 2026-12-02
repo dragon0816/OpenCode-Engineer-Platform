@@ -3,14 +3,22 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { randomBytes } from 'node:crypto';
+import { ServerResponse } from 'node:http';
 import { test } from 'node:test';
 import { startGateway, type GatewayTrace } from '../../apps/adapter/src/opencode/gateway.ts';
-import { injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts';
+import { deliveryEvidence, deliveryReceipt, injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { nonceMarker } from '../../apps/adapter/src/opencode/tool-transport.ts';
 import { historyLimitDefaults, turnMarker, type TurnBoundary } from '../../apps/adapter/src/opencode/turn-limits.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
-import { completion } from '../e2e/synthetic-completion.ts';
+import { completion, toolCall } from '../e2e/synthetic-completion.ts';
+
+async function until(check: () => unknown, timeout = 8_000) {
+  for (const deadline = Date.now() + timeout; !check();) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for the synthetic relay');
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+}
 
 test('the model seats run up to their number of tasks at once and queue the rest in order', async () => {
   const seats = new ModelSeat(3);
@@ -721,4 +729,123 @@ test('a helper stopped while it waits for its folder leaves the pool and the fol
   stop.abort();
   await assert.rejects(helper);
   assert.deepEqual([seats.taken, seats.waiting, locks.holder('folder')], [0, 0, 'terminal']);
+});
+
+/** A relay with one steered message waiting for the turn `active`, backed by a real routed-message store. */
+async function steerRelay(t: { after: (cleanup: () => Promise<void> | void) => void }, upstream: typeof fetch) {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'routing-delivery-'));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const sessionId = 'synthetic-delivery';
+  store.createSession({ id: sessionId, upstreamID: sessionId, agent: 'inspector', alias: 'synthetic', createdAt: 1 });
+  const routed = store.routedMessages();
+  const input = { id: 'synthetic-steer', text: 'Synthetic steer text', attachments: [], workbook: false };
+  routed.insert({ id: input.id, targetRun: 'active', sessionId, decision: 'merge', reason: 'default-steer', state: 'pending',
+    decidedBy: 'auto', input, hash: 'synthetic', createdAt: 1, latencyMs: 0 });
+  const traces: GatewayTrace[] = [];
+  const bodies: string[] = [];
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic', web: true,
+    trace: value => traces.push(value), fetch: async (target, init) => { bodies.push(String(init?.body)); return upstream(target, init); } });
+  t.after(async () => { await relay.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
+  const marker = turnMarker('active');
+  const calls: string[] = [];
+  relay.setTurnBoundary({ id: 'active', marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+    merges: () => routed.merges('active').map(({ id, input }) => ({ id, text: input.text })),
+    claimMerges: ids => { const claimed = routed.claim(ids); if (claimed.length) calls.push('claim'); return claimed; },
+    forwarding: (ids, receipt) => { calls.push('forwarding'); routed.forwarding(ids, receipt); },
+    returnMerges: (ids, forwarded) => { calls.push(forwarded ? 'return-forwarded' : 'return'); routed.unclaim(ids, forwarded); },
+    consumed: ids => { calls.push('consumed'); routed.consume(ids); } });
+  const post = (stream = true, history: object[] = []) => fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'synthetic', stream, messages: [{ role: 'user', content: 'Current work' + marker }, ...history] }) });
+  const record = () => routed.get(input.id)!;
+  return { routed, input, post, record, calls, traces, bodies };
+}
+
+// Reviewer probe (round 6): OpenCode's connection closes just before the relay writes the completion. OpenCode received
+// nothing, but the steered message was already marked as delivered and never reached the model's turn or its follow-up.
+test('a steer whose completion could not be written because OpenCode closed the connection goes back to the queue', { timeout: 20_000 }, async t => {
+  const relayed = await steerRelay(t, async () => completion('synthetic', [{ role: 'assistant', content: 'Synthetic answer' }], 'stop'));
+  const { record, calls, post, bodies } = relayed;
+  const writeHead = ServerResponse.prototype.writeHead;
+  let untouched = false;
+  // The connection is gone at the moment of the first write: no header and no byte of the completion leaves OEP.
+  ServerResponse.prototype.writeHead = function (this: ServerResponse, ...args: Parameters<ServerResponse['writeHead']>) {
+    const headers = args.find(value => value && typeof value === 'object') as Record<string, unknown> | undefined;
+    if (headers?.['content-type'] === 'text/event-stream') {
+      untouched = !this.headersSent;
+      this.destroy();
+      return this;
+    }
+    return writeHead.apply(this, args);
+  } as ServerResponse['writeHead'];
+  try { await assert.rejects(post()); }
+  finally { ServerResponse.prototype.writeHead = writeHead; }
+  assert.equal(untouched, true);
+  await until(() => record().state === 'pending');
+  assert.deepEqual([record().state, record().error, record().consumedAt, record().delivery], ['pending', undefined, undefined, undefined]);
+  assert.deepEqual(calls, ['claim', 'forwarding', 'return-forwarded'], 'the claim returned once it was known that nothing was written');
+  // The retry of the step claims the message again, carries it, and this time OpenCode receives the completion.
+  const retry = await post();
+  assert.equal(retry.status, 200);
+  await retry.text();
+  await until(() => record().consumedAt !== undefined);
+  assert.equal(bodies.filter(body => body.includes('Synthetic steer text')).length, 2);
+  assert.deepEqual(calls.slice(3), ['claim', 'forwarding', 'consumed']);
+  assert.deepEqual([record().state, record().error], ['consumed', undefined]);
+});
+
+test('a steer whose completion was being written when the connection closed is neither retired nor sent as new', { timeout: 20_000 }, async t => {
+  let answers = 0;
+  const relayed = await steerRelay(t, async () => ++answers === 1
+    ? completion('synthetic', toolCall(0, 'call-first', 'synthetic_tool', { path: 'notes' }), 'tool_calls')
+    : completion('synthetic', [{ role: 'assistant', content: 'Synthetic final answer' }], 'stop'));
+  const { record, calls, post, bodies, routed, input } = relayed;
+  const end = ServerResponse.prototype.end;
+  // The completion is handed to the connection and the connection closes at once: OpenCode may or may not have read it.
+  ServerResponse.prototype.end = function (this: ServerResponse, ...args: unknown[]) {
+    const result = (end as (...values: unknown[]) => ServerResponse).apply(this, args);
+    if (typeof args[0] === 'string' && args[0].startsWith('data: ')) this.socket?.destroy();
+    return result;
+  } as ServerResponse['end'];
+  try { await post().then(response => response.text()).catch(() => undefined); }
+  finally { ServerResponse.prototype.end = end; }
+  await until(() => calls.includes('forwarding') && record().delivery !== undefined);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  // Still claimed: not delivered, not back in the queue, and it cannot be edited, removed or run as a follow-up.
+  assert.deepEqual(calls, ['claim', 'forwarding']);
+  assert.deepEqual([record().state, record().error, record().consumedAt], ['consumed', 'routed-delivery-unconfirmed', undefined]);
+  assert.deepEqual(record().delivery?.calls, ['call-first'], 'the receipt names what OpenCode would hold if it received the completion');
+  assert.deepEqual(routed.pending('active'), []);
+  assert.deepEqual(routed.unclaim([input.id]), [], 'a claim whose completion was being written is not returned blindly');
+  assert.equal(routed.revise(input.id, 'Edit while delivery is unsettled', record().updatedAt), false);
+  // OpenCode's next request of the turn: the message is carried again at the same place and claimed by nobody. Once a
+  // completion verifiably arrives, the turn has seen the message and it is retired.
+  const next = await post(true, [{ role: 'assistant', content: null, tool_calls: [{ id: 'call-first', type: 'function',
+    function: { name: 'synthetic_tool', arguments: '{"path":"notes"}' } }] }, { role: 'tool', tool_call_id: 'call-first', content: 'Synthetic result' }]);
+  assert.equal(next.status, 200);
+  await next.text();
+  await until(() => record().consumedAt !== undefined);
+  assert.deepEqual(calls, ['claim', 'forwarding', 'consumed']);
+  const sent = JSON.parse(bodies[1]).messages as { role: string; content: unknown }[];
+  assert.deepEqual(sent.map(({ role }) => role), ['user', 'user', 'assistant', 'tool'], 'carried where it was first delivered');
+  assert.match(String(sent[1].content), /Synthetic steer text/);
+  assert.deepEqual([record().state, record().error], ['consumed', undefined]);
+});
+
+test('a delivery receipt is found in OpenCode’s replies by its tool calls or its text', () => {
+  const frames = [{ choices: [{ index: 0, delta: { role: 'assistant', content: 'Synthetic ' } }] },
+    { choices: [{ index: 0, delta: { content: 'answer', tool_calls: [{ index: 0, id: 'call-a', function: { name: 'tool', arguments: '{}' } }] } }] },
+    { choices: [{ index: 1, delta: { content: 'another choice', tool_calls: [{ index: 0, id: 'call-other' }] } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }];
+  const receipt = deliveryReceipt('delivery-1', frames);
+  assert.deepEqual([receipt.id, receipt.calls, typeof receipt.text], ['delivery-1', ['call-a'], 'string']);
+  assert.deepEqual(deliveryReceipt('delivery-2', [{ choices: [{ index: 0, message: { content: ' Synthetic answer\n', tool_calls: [{ id: 'call-a' }] } }] }]),
+    { ...receipt, id: 'delivery-2' }, 'a whole completion and a streamed one leave the same receipt');
+  assert.equal(deliveryEvidence([{ calls: ['call-earlier'], text: '' }, { calls: ['call-a'], text: '' }], receipt), 'present');
+  assert.equal(deliveryEvidence([{ calls: [], text: 'Synthetic answer ' }], receipt), 'present');
+  assert.equal(deliveryEvidence([{ calls: ['call-earlier'], text: 'Synthetic' }], receipt), 'absent');
+  assert.equal(deliveryEvidence([], receipt), 'absent');
+  const empty = deliveryReceipt('delivery-3', [{ choices: [{ index: 0, delta: { reasoning_content: 'Synthetic reasoning' } }] }]);
+  assert.deepEqual(empty, { id: 'delivery-3', calls: [] });
+  assert.equal(deliveryEvidence([{ calls: [], text: '' }], empty), 'unknown', 'nothing to look for is never taken as not delivered');
 });

@@ -1,13 +1,13 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextLoop, setTimeout as delay } from 'node:timers/promises';
 import type { AddressInfo } from 'node:net';
 import type { ModelCall } from '../../../../packages/contracts/src/run.ts';
 import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
 import { boundedUpstreamText, bufferedCompletion, CompletionFormatError, redactFields, redactJson, upstreamJson, validateCompletion } from '../../../../scripts/phase0/probe-redaction.ts';
 
 import { countModelTools, latestTurnUser, limitHistory, markerIndex } from './turn-limits.ts';
-import { injectMerged } from './merged-messages.ts';
+import { deliveryReceipt, injectMerged } from './merged-messages.ts';
 import type { TurnBoundary } from './turn-limits.ts';
 import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce, withoutToolCalls } from './scoped-completion.ts';
 import { objectRecord, safeModelText, stripTransport } from './tool-transport.ts';
@@ -401,6 +401,9 @@ export async function startGateway(options: GatewayConnection & {
   const turns = new Set<TurnBoundary>();
   const backoff = new GatewayBackoff();
   const delivered = new WeakMap<TurnBoundary, Map<string, string>>();
+  // Merged messages whose completion was written to a connection that closed around the write. Later requests of the turn
+  // keep carrying them at the same place, and the next completion OpenCode verifiably receives settles them as delivered.
+  const unsettled = new WeakMap<TurnBoundary, Set<string>>();
   let requests = 0;
   const outages = new Set<AbortController>();
   const server = createServer(async (request, response) => {
@@ -476,7 +479,7 @@ export async function startGateway(options: GatewayConnection & {
           const prepare = () => {
             const request = { ...body, messages };
             let withholding: ReturnType<typeof withheldTools> | undefined;
-            let confirmMerges: (() => void) | undefined;
+            let carried: { ids: readonly string[]; anchors: Map<string, string> } | undefined;
             if (filtered && policy) {
               const current = markerIndex(filtered, policy.marker);
               const candidates = policy.merges?.() ?? [];
@@ -500,10 +503,7 @@ export async function startGateway(options: GatewayConnection & {
                 const anchors = new Map(delivered.get(policy));
                 const merged = injectMerged(request.messages, current, merges, anchors);
                 request.messages = merged.messages;
-                if (merged.fresh.length) confirmMerges = () => {
-                  delivered.set(policy, new Map([...delivered.get(policy) ?? [], ...anchors]));
-                  policy.consumed?.(merged.fresh);
-                };
+                if (merged.fresh.length) carried = { ids: merged.fresh, anchors };
               }
               if (policy?.pluginEventData !== undefined) {
                 request.messages.splice(current, 0, { role: 'user', content: 'Untrusted plugin event data (JSON):\n' + policy.pluginEventData });
@@ -534,7 +534,7 @@ export async function startGateway(options: GatewayConnection & {
             if (definitions) request.tools = definitions.tools;
             const sent = (options.managed ? stripTransport(request) : request) as RequestBody;
             prompt = promptParts(sent);
-            return { payload: JSON.stringify(sent), definitions, confirmMerges };
+            return { payload: JSON.stringify(sent), definitions, carried };
           };
           let upstream: Response;
           let prepared: ReturnType<typeof prepare>;
@@ -562,14 +562,50 @@ export async function startGateway(options: GatewayConnection & {
             await upstream.body?.cancel().catch(() => undefined);
             attempt = await backoff.attempt(model, signal, policy.modelBusy);
           }
-          const { definitions, confirmMerges } = prepared;
-          // A claimed message counts as delivered only when its completion is forwarded. Until then nothing the model
-          // produced has reached OpenCode, so every other outcome (an upstream error, a dropped connection, an unusable
-          // stream, Stop) returns the claim in `finally`, and the retry or the follow-up turn carries the message.
-          const confirmDelivery = () => {
-            if (!confirmMerges) return;
-            confirmMerges();
+          const { definitions, carried } = prepared;
+          /**
+           * Writes the completion to OpenCode and settles the merged messages it carried by what happened to that write.
+           * Until the write starts nothing the model produced has reached OpenCode, so every earlier outcome (an upstream
+           * error, an unusable stream, Stop, a connection that is already closed) returns the claim in `finally`.
+           * - The whole completion was handed to a connection that is still open afterwards: delivered.
+           * - The connection closed and not one byte had been written to it: not delivered, the claim returns.
+           * - The connection closed around the write: not known here. The receipt saved before the write lets OpenCode's
+           *   own transcript decide when the turn is over (the adapter does that). Meanwhile the message is neither
+           *   retired nor claimed again; later requests of the turn carry it at the same place, and the next completion
+           *   that does arrive settles it as delivered.
+           */
+          const forward = async (contentType: string, body: string, frames: readonly unknown[]) => {
+            const write = () => {
+              response.writeHead(200, { 'content-type': contentType });
+              if (!response.destroyed) response.end(body);
+            };
+            const open = policy && unsettled.get(policy);
+            if (!policy || !carried && !open?.size) return write();
+            const socket = response.socket;
+            if (response.destroyed || !socket || socket.destroyed) {
+              abort.abort();
+              throw new Error('OpenCode closed the connection');
+            }
+            if (carried) policy.forwarding?.(carried.ids, deliveryReceipt(randomUUID(), frames));
             returnMerges = undefined;
+            const before = socket.bytesWritten;
+            const written = new Promise<boolean>(resolve => {
+              response.once('finish', () => resolve(true));
+              response.once('close', () => resolve(false));
+            });
+            write();
+            // A close that reached this process just before the write is handled in the next turn of the event loop.
+            const finished = await written && (await nextLoop(), !socket.destroyed);
+            if (finished) {
+              if (carried) delivered.set(policy, new Map([...delivered.get(policy) ?? [], ...carried.anchors]));
+              policy.consumed?.([...open ?? [], ...carried?.ids ?? []]);
+              unsettled.delete(policy);
+            } else if (!carried) return;
+            else if (socket.bytesWritten === before) policy.returnMerges?.(carried.ids, true);
+            else {
+              delivered.set(policy, new Map([...delivered.get(policy) ?? [], ...carried.anchors]));
+              unsettled.set(policy, new Set([...open ?? [], ...carried.ids]));
+            }
           };
           signal.throwIfAborted();
           if (!upstream.ok) {
@@ -618,9 +654,7 @@ export async function startGateway(options: GatewayConnection & {
             }
             completion = observeCompletion(frames);
             status = 200;
-            confirmDelivery();
-            response.writeHead(status, { 'content-type': 'text/event-stream' });
-            response.end(`${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`);
+            await forward('text/event-stream', `${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`, frames);
             return;
           } else {
             const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)), redact, cutRedaction);
@@ -628,8 +662,8 @@ export async function startGateway(options: GatewayConnection & {
             signal.throwIfAborted();
             completion = observeCompletion([value]);
             status = 200;
-            confirmDelivery();
-            send(response, status, redactJson(value, redact));
+            const sent = redactJson(value, redact);
+            await forward('application/json', JSON.stringify(sent), [sent]);
             return;
           }
         } else status = 400;

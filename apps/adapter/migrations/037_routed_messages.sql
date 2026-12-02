@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS web_routed_messages (
   run_id TEXT,
   consumed_at INTEGER,
   error TEXT,
+  delivery TEXT,
   latency_ms INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL

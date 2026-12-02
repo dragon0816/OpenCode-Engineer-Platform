@@ -84,6 +84,7 @@ import { toolUseGuidance } from '../opencode/tool-groups.ts';
 import { terminalGitExecutable } from '../runs/terminal-git.ts';
 import { type BusyInputMode, type RouteReason } from '../runs/turn-routing.ts';
 import type { RoutedMessage } from '../runs/routed-messages.ts';
+import { deliveryEvidence, type DeliveredReply } from '../opencode/merged-messages.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
@@ -271,6 +272,8 @@ export class ChatService {
   private readonly externalReplies = new Map<string, string>();
   /** Helper turns whose process is over although its PID may answer: the owner stopped the turn, or the PID was reused. */
   private readonly endedHelpers = new Set<string>();
+  /** Forwarded claims whose completion left nothing to look for in OpenCode's transcript; they are not checked again. */
+  private readonly unknownDeliveries = new Set<string>();
   /**
    * Sanitizes assistant text before it is shown or saved. Complete text only has whole secrets replaced. `cut` marks text
    * that was cut off (a reply still streaming, a truncated slice), where a trailing credential prefix is withheld too.
@@ -430,7 +433,9 @@ export class ChatService {
       if (this.stop.signal.aborted) return;
       const activeAgents = new Set(this.store.agents().filter(agent => agent.state === 'active').map(agent => agent.id));
       this.store.routedMessages().recoverFollowUps();
-      // No model request survives a restart, and a completion is forwarded only after its claims were confirmed.
+      // No model request survives a restart. A claim whose completion was never written returns to its queue. One whose
+      // completion the relay had begun to write keeps its receipt and is settled against OpenCode's transcript when its
+      // turn is closed (see settleDeliveries).
       this.store.routedMessages().unclaim(this.store.routedMessages().unconfirmed());
       for (const session of this.store.sessions()) {
         const owner = this.store.sessionOwner(session);
@@ -1224,15 +1229,52 @@ export class ChatService {
     const running = this.draining.get(session.id);
     if (running) return running.then(() => this.flushMerges(session, runId));
     const routed = this.store.routedMessages();
-    // The turn is over. A claim no request is carrying any more was never delivered, so its message runs next.
+    // The turn is over. A claim no request is carrying any more, whose completion was never written, was not delivered:
+    // its message runs next. One whose completion the relay began to write is settled against OpenCode's transcript first.
     routed.unclaim(routed.unconfirmed(runId).filter(id => !this.disclosing.has(id)));
-    if (!routed.pending(runId).length) return Promise.resolve();
-    const drain = this.drainRouted(session, runId).finally(() => {
+    const forwarded = routed.forwarded(runId).filter(({ id }) => !this.disclosing.has(id) && !this.unknownDeliveries.has(id));
+    if (!forwarded.length && !routed.pending(runId).length) return Promise.resolve();
+    const drain = (async () => {
+      if (forwarded.length) await this.settleDeliveries(session, runId, forwarded);
+      if (routed.pending(runId).length) await this.drainRouted(session, runId);
+    })().finally(() => {
       this.draining.delete(session.id);
       this.notify(session.id);
     });
     this.draining.set(session.id, drain);
     return drain;
+  }
+
+  /**
+   * The turn is over, so OpenCode is done with every model request of it. Its transcript now decides about a completion
+   * the relay began to write without learning whether it arrived: if the transcript holds that completion, the messages
+   * it carried were delivered; if it does not, nothing the completion asked for ran and the messages return to the queue.
+   * When the transcript cannot be read, or the completion left nothing to look for, the messages stay as they are (never
+   * sent again by OEP itself) and the owner can copy them to the draft.
+   */
+  private async settleDeliveries(session: WebSession, runId: string, records: RoutedMessage[]) {
+    const routed = this.store.routedMessages();
+    const submission = this.store.hasTurn(runId) ? this.store.get(runId).submissionID : undefined;
+    let replies: DeliveredReply[];
+    try {
+      if (!submission) return;
+      const data = await latestMessages(this.runtime.client, session.upstreamID, submission, this.stop.signal);
+      const own = data.findIndex(({ id, type }) => id === submission && type === 'user');
+      if (own < 0) return;
+      // Newest first: everything before the turn's own message came after it.
+      replies = data.slice(0, own).flatMap(message => message.type === 'assistant' ? [{
+        calls: message.content.flatMap(part => part.type === 'tool' ? [part.id] : []),
+        text: message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(''),
+      }] : []);
+    } catch { return; }
+    for (const record of records) {
+      const evidence = deliveryEvidence(replies, record.delivery!);
+      if (evidence === 'present') {
+        this.routedPairs.delete(record.id);
+        routed.consume([record.id]);
+      } else if (evidence === 'absent') routed.unclaim([record.id], true);
+      else this.unknownDeliveries.add(record.id);
+    }
   }
 
   private async drainRouted(session: WebSession, runId: string) {
@@ -2570,7 +2612,8 @@ export class ChatService {
           }
           return claimed;
         },
-        returnMerges: ids => { routedMessages?.unclaim(ids); },
+        forwarding: (ids, receipt) => { routedMessages?.forwarding(ids, receipt); },
+        returnMerges: (ids, forwarded) => { routedMessages?.unclaim(ids, forwarded); },
         consumed: ids => {
           for (const id of ids) this.routedPairs.delete(id);
           if (routedMessages?.consume(ids).length) this.notify(session.id);

@@ -1,5 +1,5 @@
 import type { RelayScope } from './scoped-completion.ts';
-import type { MergedMessage } from './merged-messages.ts';
+import type { DeliveryReceipt, MergedMessage } from './merged-messages.ts';
 
 // OEP does not limit how long a turn runs or how many tools it calls (owner decision 2026-12-01): OpenCode, the model
 // provider or the external helper decides when to give up, and the owner can stop a turn. These settings only bound the
@@ -113,10 +113,18 @@ export type TurnBoundary = {
   merges?: () => readonly MergedMessage[];
   /** Claims the merged messages a model request is about to carry; returns the IDs it may send. */
   claimMerges?: (ids: readonly string[]) => readonly string[];
-  /** The request forwarded a completion to OpenCode: these messages were delivered for the first time. */
+  /** OpenCode received the completion that first carried these messages: they are delivered. */
   consumed?: (ids: readonly string[]) => void;
-  /** The request ended before any model output was forwarded: these claims go back to their queue. */
-  returnMerges?: (ids: readonly string[]) => void;
+  /**
+   * The relay is about to write the completion that first carries these messages. The receipt is saved first, so that
+   * OpenCode's own record can settle the delivery if the write, or OEP itself, is cut short.
+   */
+  forwarding?: (ids: readonly string[], receipt: DeliveryReceipt) => void;
+  /**
+   * No model output of the request reached OpenCode: these claims go back to their queue. `forwarded` says the write had
+   * started and was then found not to have arrived (no byte left OEP, or OpenCode's record does not hold it).
+   */
+  returnMerges?: (ids: readonly string[], forwarded?: boolean) => void;
   /** The request that claimed these messages is over, whatever its outcome. */
   mergeAttemptEnded?: (ids: readonly string[]) => void;
 };

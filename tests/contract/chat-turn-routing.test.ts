@@ -10,7 +10,7 @@ import type { AttachmentService } from '../../apps/adapter/src/runs/attachments.
 import { brokerMcpName, readFileTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { ChatService } from '../../apps/adapter/src/http/chat.ts';
-import { injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts';
+import { deliveryReceipt, injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts';
 import type { TurnBoundary } from '../../apps/adapter/src/opencode/turn-limits.ts';
 import type { WebSession } from '../../apps/adapter/src/runs/web-store.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -21,7 +21,8 @@ import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
 
 type Message = { id: string; type: 'user' | 'assistant'; text?: string; time: { created: number };
-  content?: { type: 'text'; text: string }[] };
+  content?: ({ type: 'text'; text: string } | { type: 'tool'; id: string; name: string; state: { status: 'completed'; content: [] };
+    time: { created: number; completed: number } })[] };
 type Wire = { role: string; content?: unknown; tool_call_id?: string };
 
 /**
@@ -65,6 +66,12 @@ function syntheticRuntime(alias: string) {
     partialReply: (sessionId: string, turnId: string, text: string) => {
       sessions.get(sessionId)!.messages.push({ id: 'partial-' + turnId, type: 'assistant', time: { created: Date.now() },
         content: [{ type: 'text', text }] });
+    },
+    /** OpenCode recorded a tool call of the model, as it does for every tool call of a completion it received. */
+    toolReply: (sessionId: string, callId: string) => {
+      sessions.get(sessionId)!.messages.push({ id: 'tool-' + callId, type: 'assistant', time: { created: Date.now() },
+        content: [{ type: 'tool', id: callId, name: 'synthetic_tool', state: { status: 'completed', content: [] },
+          time: { created: Date.now(), completed: Date.now() } }] });
     },
     interruptStream: (turnId: string, text: string) => {
       const boundary = [...boundaries].find(entry => entry.id === turnId)!;
@@ -1016,4 +1023,78 @@ test('Stop closes a helper turn whose Job survives, and the folder stays with th
   members = 0;
   assert.equal(await jobs.stop(jobId, 'synthetic-project'), true);
   assert.equal(folders.writers.tryAcquire(folder, 'synthetic-next-writer'), true);
+});
+
+// Round 6, finding 4: the relay began to write a completion and lost the connection, or OEP stopped during the write.
+// Once the turn is over, OpenCode's transcript says whether that completion arrived.
+test('after the turn, the transcript settles steers whose completion was being written: held ones retire, a lost one runs once', async t => {
+  const { chat, store, turn, prompts, restart, runtime } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('Synthetic task whose last completions were being written');
+  await chat.submit(session, first);
+  await until(() => store.get(first.id).state === 'verified');
+  // OpenCode's transcript of the turn: a tool call and the final text "Synthetic reply".
+  runtime.toolReply(session.upstreamID, 'call-held');
+  const streamed = (content: string, calls: string[] = []) => [{ choices: [{ index: 0, delta: { content,
+    tool_calls: calls.map((id, index) => ({ index, id, type: 'function', function: { name: 'synthetic_tool', arguments: '{}' } })) } }] }];
+  const steers = {
+    'held-text': deliveryReceipt(randomUUID(), streamed('Synthetic reply')),
+    'held-call': deliveryReceipt(randomUUID(), streamed('', ['call-held', 'call-never-started'])),
+    lost: deliveryReceipt(randomUUID(), streamed('Synthetic answer that never arrived', ['call-lost'])),
+    empty: deliveryReceipt(randomUUID(), streamed('')),
+  };
+  const routed = store.routedMessages();
+  const inputs = Object.fromEntries(Object.entries(steers).map(([name, receipt]) => {
+    const input = turn('Synthetic steer ' + name);
+    routed.insert({ id: input.id, sessionId: session.id, targetRun: first.id, decision: 'merge', reason: 'default-steer',
+      decidedBy: 'auto', state: 'pending', hash: 'synthetic', input, createdAt: Date.now(), latencyMs: 0 });
+    assert.deepEqual(routed.claim([input.id]), [input.id]);
+    assert.deepEqual(routed.forwarding([input.id], receipt), [input.id]);
+    return [name, input];
+  }));
+  // The restart finds the claims with their receipts. It returns none of them blindly.
+  const resumed = await restart();
+  const record = (name: string) => resumed.store.routedMessages().get(inputs[name].id)!;
+  await until(() => prompts.some(({ text }) => text === inputs.lost.text));
+  await until(() => record('held-text').consumedAt !== undefined && record('held-call').consumedAt !== undefined);
+  // Held by OpenCode: delivered, and not run again.
+  for (const name of ['held-text', 'held-call']) assert.deepEqual([record(name).state, record(name).error], ['consumed', undefined]);
+  // Not held: nothing it asked for ran, so the message runs once as the follow-up.
+  assert.deepEqual([record('lost').state, record('lost').error, record('lost').delivery], ['follow-up', undefined, undefined]);
+  assert.deepEqual(prompts.map(({ text }) => text), [first.text, inputs.lost.text]);
+  // Nothing to look for: OEP never sends it again by itself. The owner can copy it back to the draft.
+  assert.deepEqual([record('empty').state, record('empty').error, record('empty').consumedAt], ['consumed', 'routed-delivery-unconfirmed', undefined]);
+  const view = (await resumed.chat.state(session)).routed.find(item => item.id === inputs.empty.id)!;
+  assert.deepEqual([view.copyOnly, view.editable], [true, false]);
+  assert.equal(resumed.chat.copyRouted(session, inputs.empty.id).draft.text, inputs.empty.text);
+});
+
+test('a steer whose completion was being written stays claimed while the transcript cannot be read', async t => {
+  const { chat, store, turn, prompts, restart, runtime } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('Synthetic task with an unreadable transcript');
+  await chat.submit(session, first);
+  await until(() => store.get(first.id).state === 'verified');
+  const input = turn('Synthetic steer behind an unreadable transcript');
+  const routed = store.routedMessages();
+  routed.insert({ id: input.id, sessionId: session.id, targetRun: first.id, decision: 'merge', reason: 'default-steer',
+    decidedBy: 'auto', state: 'pending', hash: 'synthetic', input, createdAt: Date.now(), latencyMs: 0 });
+  routed.claim([input.id]);
+  routed.forwarding([input.id], deliveryReceipt(randomUUID(), [{ choices: [{ index: 0, delta: { content: 'Synthetic answer that never arrived' } }] }]));
+  const list = runtime.client.message.list;
+  let reads = 0;
+  runtime.client.message.list = async () => { reads++; throw new Error('Synthetic: the transcript cannot be read'); };
+  const resumed = await restart();
+  await until(() => reads > 0);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  // Unreadable is not absent: the message is not sent again.
+  const record = resumed.store.routedMessages().get(input.id)!;
+  assert.deepEqual([record.state, record.error], ['consumed', 'routed-delivery-unconfirmed']);
+  assert.deepEqual(prompts.map(({ text }) => text), [first.text]);
+  // The next start reads the transcript, finds no such completion, and the message runs once.
+  runtime.client.message.list = list;
+  const again = await restart();
+  await until(() => prompts.some(({ text }) => text === input.text));
+  assert.deepEqual(prompts.map(({ text }) => text), [first.text, input.text]);
+  assert.equal(again.store.routedMessages().get(input.id)!.state, 'follow-up');
 });
