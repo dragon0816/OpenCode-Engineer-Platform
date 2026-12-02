@@ -832,6 +832,65 @@ test('a steer whose completion was being written when the connection closed is n
   assert.deepEqual([record().state, record().error], ['consumed', undefined]);
 });
 
+// Reviewer probe (round 6): a stream with only a usage frame and [DONE] answered 200 and consumed the steer.
+test('a stream without any choice is a failed completion: the steer returns and the request counts as an error', { timeout: 20_000 }, async t => {
+  const sse = (frames: object[]) => new Response(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n',
+    { headers: { 'content-type': 'text/event-stream' } });
+  let frames: object[] = [{ choices: [], usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 } }];
+  const relayed = await steerRelay(t, async () => sse(frames));
+  const { record, calls, post, traces } = relayed;
+  for (const variant of [frames, [{ id: 'synthetic-metadata' }], [{ choices: [] }, { choices: null }]]) {
+    frames = variant;
+    const response = await post();
+    assert.equal(response.status, 502);
+    await response.text();
+    assert.deepEqual([traces.at(-1)?.status, traces.at(-1)?.error, traces.at(-1)?.issue], [502, 'invalid-completion', 'incomplete']);
+    assert.deepEqual([record().state, record().error, record().consumedAt], ['pending', undefined, undefined]);
+  }
+  assert.equal(calls.includes('consumed') || calls.includes('forwarding'), false);
+  // A stream that carries a choice is a completion, with or without a usage frame after it.
+  frames = [{ choices: [{ index: 0, delta: { role: 'assistant', content: 'Synthetic answer' } }] },
+    { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, { choices: [], usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } }];
+  const response = await post();
+  assert.equal(response.status, 200);
+  await response.text();
+  await until(() => record().consumedAt !== undefined);
+});
+
+test('a cooldown does not widen after a stream without any choice', { timeout: 10_000 }, async t => {
+  const usageOnly = () => new Response('data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 } }) +
+    '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+  let active = 0;
+  let most = 0;
+  let requests = 0;
+  const release = Promise.withResolvers<void>();
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic', web: true,
+    trace: () => {}, fetch: async () => {
+      const request = ++requests;
+      if (request === 1) return new Response('', { status: 429, headers: { 'retry-after': '0' } });
+      // The probe after the refusal answers 200 with no choice. The two requests behind it must still go one at a time.
+      if (request === 2) return usageOnly();
+      most = Math.max(most, ++active);
+      await release.promise;
+      active--;
+      return completion('synthetic', [{ role: 'assistant', content: 'Synthetic answer' }], 'stop');
+    } });
+  t.after(() => relay.close());
+  const marker = turnMarker('cooling');
+  relay.setTurnBoundary({ id: 'cooling', marker, limits: historyLimitDefaults, signal: new AbortController().signal });
+  const post = () => fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'Current work' + marker }] }) });
+  // The first request is refused, retries after the back-off, and its retry is the usage-only answer.
+  assert.equal((await post()).status, 502);
+  const waiting = [post(), post()];
+  await until(() => active === 1);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(most, 1, 'a usage-only answer did not admit a second request');
+  release.resolve();
+  for (const response of await Promise.all(waiting)) assert.equal(response.status, 200);
+});
+
 test('a delivery receipt is found in OpenCode’s replies by its tool calls or its text', () => {
   const frames = [{ choices: [{ index: 0, delta: { role: 'assistant', content: 'Synthetic ' } }] },
     { choices: [{ index: 0, delta: { content: 'answer', tool_calls: [{ index: 0, id: 'call-a', function: { name: 'tool', arguments: '{}' } }] } }] },

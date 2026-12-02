@@ -281,7 +281,8 @@ function merge(previous: JsonObject | undefined, next: JsonObject) {
  * Reads a streamed chat completion into frames and redacts secrets across frame boundaries. Consecutive text and
  * tool-argument pieces are merged, so a long tool call takes few frames. Tool-call arguments that are not valid JSON stay
  * text (redacted as text): the scoped relay answers such a call with an error the model can act on. With `cut`, the text
- * and arguments of a choice that was cut off (see cutOff) are cleaned as cut-off text.
+ * and arguments of a choice that was cut off (see cutOff) are cleaned as cut-off text. A stream without any choice is
+ * no completion.
  */
 export async function bufferedCompletion(response: Response, redact: Redact, received?: () => void, textDelta?: (text: string) => void,
   redactText = redact, cut?: CutRedaction) {
@@ -336,8 +337,9 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
     if (added) continue;
     frames.push(frame);
   }
-  // Some gateways end the stream without [DONE]; a finish reason still marks a complete answer.
-  if (!frames.length || !done && !finished) throw new CompletionFormatError('incomplete');
+  // Some gateways end the stream without [DONE]; a finish reason still marks a complete answer. A stream that carried
+  // no choice at all (only usage or metadata frames) answered nothing, whatever its status and its [DONE].
+  if (!frames.length || !finish.size || !done && !finished) throw new CompletionFormatError('incomplete');
   const groups = new Map<string, Piece[]>();
   const group = (value: unknown, path: string, field: string, parent: JsonObject, choice: unknown, assistantText = false) => {
     if (typeof value === 'string') {
