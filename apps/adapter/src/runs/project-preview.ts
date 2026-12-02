@@ -6,7 +6,12 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { isAttachmentImage, uploadType, validateAttachment } from './attachments.ts';
 
-export const previewLimits: { maxBytes: number; textBytes: number } = JSON.parse(readFileSync(atRepo('config/project-preview.json'), 'utf8'));
+type PreviewLimits = { maxBytes: number; textBytes: number };
+let limits: PreviewLimits | undefined;
+
+export function previewLimits() {
+  return limits ??= JSON.parse(readFileSync(atRepo('config/project-preview.json'), 'utf8')) as PreviewLimits;
+}
 
 type Metadata = { bytes: number; identity: string; header: string };
 
@@ -84,17 +89,18 @@ export type ProjectPreview = Metadata & {
 
 export async function previewFile(path: string, file: ProjectPreview) {
   const { bytes, identity, header } = file;
-  if (bytes > previewLimits.maxBytes) return { kind: 'large', bytes, limit: previewLimits.maxBytes } as const;
+  const { maxBytes, textBytes } = previewLimits();
+  if (bytes > maxBytes) return { kind: 'large', bytes, limit: maxBytes } as const;
   const media = previewMedia(path, header);
   if (media) return { ...media, bytes, identity };
   const mime = fileType(path);
-  const truncated = bytes > previewLimits.textBytes;
-  const prefix = await buffer(file.read(0, Math.min(bytes, previewLimits.textBytes)));
+  const truncated = bytes > textBytes;
+  const prefix = await buffer(file.read(0, Math.min(bytes, textBytes)));
   await file.complete();
   try {
     // On truncation the prefix may end in a partial UTF-8 character.
     const text = new TextDecoder('utf-8', { fatal: true }).decode(prefix, { stream: truncated });
-    if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return { kind: 'text', text, truncated } as const;
+    if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return { kind: 'text', text, ...(truncated && { truncated }) } as const;
   } catch { /* Unsupported encodings are presented as binary. */ }
   return { kind: 'binary', bytes, mime } as const;
 }

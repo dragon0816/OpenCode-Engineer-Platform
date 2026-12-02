@@ -19,7 +19,7 @@ from windows_write import REPARSE, api, check, child, flush, inode, pinned, publ
 
 
 FILE_LIMIT = 512 * 1024
-PREVIEW_LIMITS = json.loads((Path(__file__).resolve().parents[2] / "config" / "project-preview.json").read_text("utf-8"))
+PREVIEW_LIMITS = Path(__file__).resolve().parents[2] / "config" / "project-preview.json"
 DIRECTORY_LIMIT = 2000
 UNSAFE_PREVIEW_NAME = re.compile(
     r'^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$) *(?:\.|$)'
@@ -136,6 +136,7 @@ def read_chunk(handle, data, length):
 
 
 def preview(root, expected_inode, relative):
+    max_bytes = json.loads(PREVIEW_LIMITS.read_text("utf-8"))["maxBytes"]
     parts = file_parts(relative)
     with project_parent(root, expected_inode, parts[:-1]) as (parent, directory):
         path = ntpath.join(directory, parts[-1])
@@ -144,7 +145,7 @@ def preview(root, expected_inode, relative):
             size = info.size_hi << 32 | info.size_lo
             identity = ":".join(map(str, (info.volume, inode(info), size, info.created.dwHighDateTime,
                                           info.created.dwLowDateTime, info.modified.dwHighDateTime, info.modified.dwLowDateTime)))
-            header = read_chunk(handle, c.create_string_buffer(32), min(size, 32)) if size <= PREVIEW_LIMITS["maxBytes"] else b""
+            header = read_chunk(handle, c.create_string_buffer(32), min(size, 32)) if size <= max_bytes else b""
             print(json.dumps({"bytes": size, "identity": identity, "header": header.hex()}), flush=True)
             # Wait for adapter authorization and the requested byte interval without releasing the verified handles.
             request = json.load(sys.stdin)
@@ -152,7 +153,7 @@ def preview(root, expected_inode, relative):
                 os.startfile(path, "open")
                 return
             start, length = request
-            if not 0 <= start <= size or not 0 <= length <= size - start or size > PREVIEW_LIMITS["maxBytes"]:
+            if not 0 <= start <= size or not 0 <= length <= size - start or size > max_bytes:
                 raise ValueError("Invalid preview interval")
             check(seek(handle, start, None, 0))
             buffer = c.create_string_buffer(min(length, 64 * 1024))

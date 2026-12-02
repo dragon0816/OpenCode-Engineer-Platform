@@ -34,7 +34,7 @@ export async function streamProjectPreview(response: ServerResponse, file: Proje
   rangeHeader: string, signal: AbortSignal) {
   if (file.identity !== identity) throw new HttpError(409, 'project-folder-conflict');
   const media = previewMedia(path, file.header);
-  if (file.bytes > previewLimits.maxBytes || !media) throw new HttpError(404, 'file-unreadable');
+  if (file.bytes > previewLimits().maxBytes || !media) throw new HttpError(404, 'file-unreadable');
   const range = byteRange(rangeHeader, file.bytes);
   response.setHeader('Accept-Ranges', 'bytes');
   if (range === null) {
