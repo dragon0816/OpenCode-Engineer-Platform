@@ -5,7 +5,7 @@ import { Worker } from 'node:worker_threads';
 import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
 import type { DebuggerRequest, DebuggerResponse } from './chromium-cdp.ts';
 
-export async function chromium(profile: string) {
+export async function chromium(profile: string, extraArgs: string[] = []) {
   const binary = process.env.OEP_TEST_BROWSER || [
     join(process.env['ProgramFiles(x86)']!, 'Microsoft/Edge/Application/msedge.exe'),
     join(process.env.ProgramFiles!, 'Google/Chrome/Application/chrome.exe'),
@@ -21,7 +21,7 @@ export async function chromium(profile: string) {
       savefile: { default_directory: downloads } }));
   }
   const browser = spawn(binary, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
-    '--no-first-run', '--disable-background-networking', '--window-size=1280,900', 'about:blank'],
+    '--no-first-run', '--disable-background-networking', '--window-size=1280,900', ...extraArgs, 'about:blank'],
   { windowsHide: true, stdio: 'ignore' });
   const exited = Promise.withResolvers<void>();
   browser.once('exit', () => exited.resolve());

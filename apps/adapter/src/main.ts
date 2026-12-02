@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync } from 'node:fs';
 import { createServer, validateHeaderValue } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { buffer } from 'node:stream/consumers';
 import type { AddressInfo } from 'node:net';
 import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
@@ -49,6 +50,9 @@ import { attachLocalFiles, download, reportClientUpload, sendDownload, upload, u
 import { contactsCsv, contactsVCard } from './runs/business-card-export.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
 import { projectPreviewTarget, projectPreviewURL, streamProjectPreview } from './http/project-preview.ts';
+import { googlePreview, officePreviewRoute, officeView, probeGoogleSharing, sendOfficePreviewFile, type GoogleProbe } from './http/office-preview.ts';
+import { OfficePreviews, officePreviewKind, type OfficePreviewOptions } from './runs/office-preview.ts';
+import { previewLimits } from './runs/project-preview.ts';
 import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
 import { convertWorkbook, isAttachmentImage, maxUpload, uploadExtensions, uploadType, uuid } from './runs/attachments.ts';
 import { workbookMime } from './runs/web-workbook.ts';
@@ -144,6 +148,8 @@ const assets = new Map([
   ['/scheduled-tasks.js', ['src/scheduled-tasks.js', 'text/javascript; charset=utf-8']],
   ['/document-preview-page.js', ['src/document-preview-page.js', 'text/javascript; charset=utf-8']],
   ['/pdf-preview.js', ['src/pdf-preview.js', 'text/javascript; charset=utf-8']],
+  ['/office-preview.js', ['src/office-preview.js', 'text/javascript; charset=utf-8']],
+  ['/google-embed.js', ['src/google-embed.js', 'text/javascript; charset=utf-8']],
   ['/local-paths.js', ['src/local-paths.js', 'text/javascript; charset=utf-8']],
   ['/plugins.js', ['src/plugins.js', 'text/javascript; charset=utf-8']],
   ['/attention.js', ['src/attention.js', 'text/javascript; charset=utf-8']],
@@ -253,7 +259,8 @@ function secureHeaders(response: ServerResponse, styleNonce?: string) {
   response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   response.setHeader('Content-Security-Policy', [
     "default-src 'none'", "script-src 'self'", "style-src 'self'" + (styleNonce ? ` 'nonce-${styleNonce}'` : ''), "connect-src 'self'",
-    "img-src 'self' blob:" + (styleNonce ? ' data:' : ''), "worker-src 'self'", "frame-src 'self' about:",
+    // Google's own embed pages for Slides, Docs, Sheets and Drive links (apps/web/src/google-embed.js).
+    "img-src 'self' blob:" + (styleNonce ? ' data:' : ''), "worker-src 'self'", "frame-src 'self' about: https://docs.google.com https://drive.google.com",
     "object-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'",
   ].join('; '));
 }
@@ -279,8 +286,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     pluginCredentials?: CredentialEnvironment['readCredentials']; pluginNetwork?: NonNullable<ConstructorParameters<typeof PluginRuntime>[7]>['request'];
     builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener>;
     /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
-    catalogRefreshMs?: number }) {
+    catalogRefreshMs?: number;
+    /** Tests only: Office rendering stand-ins and the Google sharing check without network. */
+    officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
+  const officePreviews = new OfficePreviews(root, pluginOptions?.officePreview);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
     const projectRoot = project.id === 'default' ? root : join(root, project.id);
@@ -1094,6 +1104,23 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!response.destroyed) send(response, 200, result);
       return;
     }
+    const officeRendered = officePreviewRoute.exec(path);
+    if (officeRendered) {
+      if (method !== 'GET') throw new HttpError(405, 'method-not-allowed');
+      const stop = new AbortController();
+      response.once('close', () => { if (!response.writableFinished) stop.abort(); });
+      await sendOfficePreviewFile(response, officePreviews, csrf, officeRendered, stop.signal);
+      return;
+    }
+    if (method === 'POST' && path === '/api/preview/google') {
+      const input = await body(request, 8192);
+      if (Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
+      const stop = new AbortController();
+      response.once('close', () => stop.abort());
+      const result = await googlePreview(input.url, pluginOptions?.googleProbe ?? probeGoogleSharing, stop.signal);
+      if (!response.destroyed) send(response, 200, result);
+      return;
+    }
     if (method === 'POST' && (path === '/api/preview/reader' || path === '/api/preview/open')) {
       const input = await body(request, 8192);
       if (typeof input.url !== 'string' || Object.keys(input).length !== 1) throw new HttpError(400, 'invalid-json');
@@ -1253,11 +1280,27 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { action, path: relativePath, revision, ...rest } = await body(request, 8192);
       if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof relativePath !== 'string' ||
           relativePath.length > 1024) throw new HttpError(400, 'project-view-path');
-      if (action !== 'list' && action !== 'read' && action !== 'open' || (action === 'list' ?
+      if (action !== 'list' && action !== 'read' && action !== 'open' && action !== 'render' || (action === 'list' ?
         typeof rest.hideNoise !== 'boolean' || Object.keys(rest).length !== 1 : !relativePath || Object.keys(rest).length)) {
         throw new HttpError(400, 'project-view-path');
       }
       currentPairing();
+      if (action === 'render') {
+        if (!officePreviewKind(relativePath)) throw new HttpError(415, 'office-preview-format');
+        const data = await folders.preview(assistant, revision, relativePath, signal, async file => {
+          currentPairing();
+          if (file.bytes > previewLimits().maxBytes) throw new HttpError(413, 'project-preview-limit');
+          const bytes = await buffer(file.read(0, file.bytes));
+          await file.complete();
+          if (bytes.length !== file.bytes) throw new HttpError(409, 'project-folder-conflict');
+          return bytes;
+        });
+        // Exporting with Office can take longer than a file read; only the client closing the panel stops the wait.
+        const result = await officePreviews.render(relativePath, data, client.signal);
+        currentPairing();
+        if (!response.destroyed) send(response, 200, officeView(csrf, result));
+        return;
+      }
       if (action === 'open') {
         await folders.preview(assistant, revision, relativePath, signal, file => {
           currentPairing();
@@ -2518,6 +2561,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const session = key === 'api' && group === 'sessions' && uuid.test(id ?? '') ? sessions.get(id) : undefined;
     if (!session || !sessionOwner(session, agentID, workspaceID) || trailing !== undefined ||
         (extra !== undefined && extra !== 'preview' && !(resource === 'references' && extra === 'document') &&
+          !(extra === 'render' && (resource === 'references' || resource === 'attachments' || resource === 'artifacts')) &&
           (resource !== 'external-files' || !/^\d{1,3}$/.test(extra)))) {
       throw new HttpError(404, 'session-route-not-found');
     }
@@ -2582,6 +2626,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           response.once('close', () => stop.abort());
           const data = await references.readDocument(id, file, stop.signal);
           if (!response.destroyed) sendDocumentPreview(response, data, file.mime === 'application/pdf');
+          return;
+        }
+        if (method === 'POST' && extra === 'render') {
+          await body(request, 256);
+          const stop = new AbortController();
+          response.once('close', () => { if (!response.writableFinished) stop.abort(); });
+          const data = await references.readOffice(id, file, stop.signal);
+          const result = await officePreviews.render(file.name, data, stop.signal);
+          if (!response.destroyed) send(response, 200, officeView(csrf, result));
           return;
         }
         if (method === 'GET' && extra === 'preview') {
@@ -2653,6 +2706,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 201, { publicInputId, digest, specialistId });
       return;
     }
+    if (method === 'POST' && resource === 'artifacts' && item && uuid.test(item) && extra === 'render') {
+      await body(request, 256);
+      const output = chat.download(session, item);
+      const stop = new AbortController();
+      response.once('close', () => { if (!response.writableFinished) stop.abort(); });
+      const result = await officePreviews.render(output.name, output.data, stop.signal);
+      if (!response.destroyed) send(response, 200, officeView(csrf, result));
+      return;
+    }
     if (method === 'GET' && resource === 'artifacts' && item && uuid.test(item)) {
       if (extra === 'preview') {
         const output = chat.download(session, item);
@@ -2670,6 +2732,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (resource === 'attachments' && item && uuid.test(item)) {
+      if (method === 'POST' && extra === 'render') {
+        await body(request, 256);
+        const output = chat.attachments.read(id, chat.workspace(session), item, false);
+        const stop = new AbortController();
+        response.once('close', () => { if (!response.writableFinished) stop.abort(); });
+        const result = await officePreviews.render(output.name, output.data, stop.signal);
+        if (!response.destroyed) send(response, 200, officeView(csrf, result));
+        return;
+      }
       if (method === 'GET') {
         const output = chat.attachments.read(id, chat.workspace(session), item, extra === 'preview');
         if (extra === 'preview') {

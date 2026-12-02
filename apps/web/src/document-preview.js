@@ -2,6 +2,7 @@ import { message, setAttribute, setText } from './i18n.js';
 import { request } from './api.js';
 import { appendMarkdown } from './markdown.js';
 import { showBrowserHandoff } from './browser-handoff.js';
+import { googleEmbed } from './google-embed.js';
 
 const documentElements = new Set(`a abbr address article aside b bdi bdo blockquote br caption cite code col colgroup dd del
   details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd li main mark nav ol p picture
@@ -179,9 +180,46 @@ export function bindReaderLinks(body, openPanel) {
   }
 }
 
+/**
+ * Google Slides, Docs, Sheets and Drive file links open Google's own embed page in the panel. The adapter checks (without
+ * any account) whether the file is shared publicly and the panel says clearly when Google will refuse to show it.
+ */
+const googleKinds = { slides: () => message('google.slides'), document: () => message('google.document'),
+  spreadsheet: () => message('google.spreadsheet'), drive: () => message('google.drive') };
+
+function openGoogle(openPanel, google, opener) {
+  const kind = googleKinds[google.kind]();
+  const { body, signal } = openPanel(JSON.stringify(['google', google.embed]), kind, opener);
+  if (body.childElementCount) return;
+  const actions = element('div', undefined, 'file-actions');
+  openBrowserLink(google.open, message('chat.open-in-browser'), actions, signal);
+  const status = element('p', message('google.checking'), 'google-embed-status');
+  status.setAttribute('role', 'status');
+  const frame = element('iframe', undefined, 'google-embed');
+  frame.dataset.googleKind = google.kind;
+  setAttribute(frame, 'title', message('google.frame', { kind }));
+  frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms allow-presentation');
+  frame.setAttribute('allow', 'fullscreen');
+  frame.setAttribute('allowfullscreen', '');
+  frame.src = google.embed;
+  body.append(actions, status, frame);
+  void request('/api/preview/google', { data: { url: google.open }, signal }).then(({ sharing }) => {
+    if (signal.aborted) return;
+    status.dataset.sharing = sharing;
+    setText(status, sharing === 'public' ? message('google.public') : sharing === 'private' ? message('google.private', { kind })
+      : message('google.unknown', { kind }));
+  }).catch(() => {
+    if (signal.aborted) return;
+    status.dataset.sharing = 'unknown';
+    setText(status, message('google.unknown', { kind }));
+  });
+}
+
 export function openReader(openPanel, value, opener) {
   const url = externalURL(value);
   if (!url) return;
+  const google = googleEmbed(url);
+  if (google) return openGoogle(openPanel, google, opener);
   const { body, signal, setTitle } = openPanel(JSON.stringify(['web-reader', url]), message('preview.reader'), opener);
   if (body.childElementCount) return;
   const actions = element('div', undefined, 'file-actions');

@@ -29,6 +29,7 @@ import { bindExternalSettings, classificationControl, externalModelBlock, gatewa
   openExternalLogin } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
+import { officeFile, renderOffice } from './office-preview.js';
 import { showBrowserHandoff } from './browser-handoff.js';
 import { bindBuilderReview } from './builder-review.js';
 import { bindBuildCards } from './build-plan.js';
@@ -870,7 +871,7 @@ async function openPreview(file, url, context, opener, { plainText = false, dire
   const pdf = file.mime === 'application/pdf';
   const html = htmlFile(file.name);
   if (html) actions.append(standaloneHTML(source));
-  else if (!pdf) {
+  else if (!pdf && (direct || !officeFile(file.name))) {
     const browser = node('a', message('chat.open-in-browser'));
     browser.href = `${url}/preview`;
     browser.target = '_blank';
@@ -893,6 +894,12 @@ async function openPreview(file, url, context, opener, { plainText = false, dire
   try {
     if (pdf || html) {
       await renderDocument(file, body, source, signal);
+      return;
+    }
+    if (!direct && officeFile(file.name)) {
+      setText(body, message('office.loading'));
+      const result = await request(`${url}/render`, { data: {}, signal });
+      if (!abort.signal.aborted && current === context) await renderOffice(body, result, signal);
       return;
     }
     const result = await previewResponse(url, signal);
@@ -932,7 +939,13 @@ async function openReferencePreview(file, url, context, opener) {
   const panel = node('div');
   const body = node('div', message('chat.loading-preview'), 'preview-body');
   const inlineDocument = !file.folder && (file.mime === 'application/pdf' || htmlFile(file.name));
+  const office = !file.folder && officeFile(file.name);
   panel.append(node('h2', file.name));
+  if (office) {
+    const actions = node('div', undefined, 'file-actions');
+    actions.append(action(message('references.explorer'), () => void changeReference(url, file, context, { action: 'open' })));
+    panel.append(actions);
+  }
   if (inlineDocument) {
     const actions = node('div', undefined, 'file-actions');
     if (htmlFile(file.name)) actions.append(standaloneHTML(url + '/document'));
@@ -950,6 +963,12 @@ async function openReferencePreview(file, url, context, opener) {
   try {
     if (inlineDocument) {
       await renderDocument(file, body, url + '/document', signal);
+      return;
+    }
+    if (office) {
+      setText(body, message('office.loading'));
+      const result = await request(url + '/render', { data: {}, signal });
+      if (!abort.signal.aborted && current === context) await renderOffice(body, result, signal);
       return;
     }
     const preview = await request(url + '/preview', { signal });

@@ -14,6 +14,7 @@ import { atRepo } from '../../apps/launcher/src/paths.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { samplePlugin } from '../fixtures/plugins/package.ts';
+import { syntheticDeck, syntheticWorkbook } from '../fixtures/office-preview.ts';
 import { assertChoiceGeometry } from './choice-geometry.ts';
 import { chromium } from './chromium.ts';
 import { projectSessionTransport } from '../fixtures/project-session-runtime.ts';
@@ -612,6 +613,14 @@ async function verifyExplorer(db: WebStore) {
   const cappedText = textPrefix.repeat(2047) + 'a'.repeat(1023);
   writeFileSync(join(explorerFolder, 'capped.txt'), cappedText + '語後續文字');
   writeFileSync(join(explorerFolder, 'sample.docx'), Buffer.from('504b0304000100020003', 'hex'));
+  writeFileSync(join(explorerFolder, 'slides.pptx'), syntheticDeck([{ title: 'Synthetic project slide', bullets: ['Project point'] },
+    { title: 'Synthetic second slide' }]));
+  writeFileSync(join(explorerFolder, 'report.xlsx'), syntheticWorkbook([{ name: 'Synthetic sheet', rows: [['Item', 'Amount'],
+    ['Alpha', { value: 1234.5, style: 2 }]] }, { name: 'Second', rows: [['Beta']] }]));
+  writeFileSync(join(explorerFolder, 'table.csv'), 'Name,Value\nSynthetic,42\n');
+  const oversizedDeck = join(explorerFolder, 'oversized.pptx');
+  writeFileSync(oversizedDeck, 'PK');
+  truncateSync(oversizedDeck, 50 * 1024 * 1024 + 1);
   await click('#new-project');
   await page.ready("document.querySelector('#project-dialog').open && !document.querySelector('#project-create-fields').disabled");
   assert.ok(await page.evaluate("![...document.querySelector('#project-create-assistant').options].some(option => option.value === 'main')"));
@@ -755,10 +764,30 @@ async function verifyExplorer(db: WebStore) {
   assert.equal(await page.evaluate<number>(`document.querySelector('${active} .project-source').textContent.length`), cappedText.length);
   assert.match(await page.evaluate<string>(`document.querySelector('${active}').textContent`), /Showing the first 2 MiB/);
   await wait(original);
+  // Office files get the slide, page or sheet view; a damaged Word file says why there is none (Word may or may not be installed).
   await openProjectFile('sample.docx');
   await wait(original);
-  assert.match(await page.evaluate<string>(`document.querySelector('${active}').textContent`),
-    /sample\.docx · 10 bytes · application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/);
+  await page.ready(`document.querySelector('${active} .office-view')?.dataset.officeView === 'outline'`, 90_000);
+  assert.match(await page.evaluate<string>(`document.querySelector('${active} .office-notice').textContent`),
+    /could not read this file’s contents|password-protected or cannot be opened/);
+  await openProjectFile('slides.pptx');
+  await page.ready(`['layout', 'pdf'].includes(document.querySelector('${active} .office-view')?.dataset.officeView) &&
+    document.querySelector('${active} .pdf-page-count')?.textContent === '/ 2'`, 120_000);
+  await wait(original);
+  if (await page.evaluate(`document.querySelector('${active} .office-view').dataset.officeView`) === 'layout') {
+    assert.match(await page.evaluate<string>(`document.querySelector('${active} .slide-stage').textContent`), /Synthetic project slide[\s\S]*Project point/);
+  }
+  for (const width of [390, 1440]) {
+    await viewport(width);
+    await fillsPanel('.office-view');
+  }
+  await openProjectFile('report.xlsx');
+  await wait(active + ' .sheet-table td');
+  assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('${active} .sheet-tab')].map(tab => tab.textContent)`), ['Synthetic sheet', 'Second']);
+  assert.match(await page.evaluate<string>(`document.querySelector('${active} .sheet-table').textContent`), /Alpha.*1,234\.50/);
+  await openProjectFile('table.csv');
+  await wait(active + ' .sheet-table td');
+  assert.match(await page.evaluate<string>(`document.querySelector('${active} .sheet-table').textContent`), /Synthetic.*42/);
   await openProjectFile(pdfName);
   const pdfFrame = active + ' iframe.project-pdf';
   await wait(pdfFrame);
@@ -930,6 +959,19 @@ async function verifyProjectPreviewHTTP(agent: string, revision: number, pdfName
   assert.equal((await get(tampered, 'bytes=0-31')).status, 403);
   assert.deepEqual(await read('capped.txt'), { kind: 'text', text: cappedText, truncated: true });
   assert.deepEqual(await read('oversized.pdf'), { kind: 'large', bytes: 50 * 1024 * 1024 + 1, limit: 50 * 1024 * 1024 });
+  const sheets = await post('report.xlsx', 'render');
+  const book = await sheets.json();
+  assert.equal(sheets.status, 200, JSON.stringify(book).slice(0, 300));
+  assert.equal(book.kind, 'sheets');
+  const firstSheet = await get(book.workbook.sheets[0].url);
+  assert.equal(firstSheet.headers.get('Content-Type'), 'application/json; charset=utf-8');
+  assert.equal((await firstSheet.json()).rows[1].c[1][1], '1,234.50');
+  assert.equal((await (await webAPI(server.pairURL())).get(book.workbook.sheets[0].url)).status, 403);
+  const oversizedRender = await post('oversized.pptx', 'render');
+  assert.equal(oversizedRender.status, 413);
+  assert.equal((await oversizedRender.json()).errorDetail.code, 'project-preview-limit');
+  const unsupportedRender = await post('capped.txt', 'render');
+  assert.equal(unsupportedRender.status, 415);
   for (const action of ['read', 'open']) {
     const escape = await post('../outside.txt', action);
     assert.equal(escape.status, 400);

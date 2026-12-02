@@ -925,6 +925,59 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
 .pdf-controls [aria-pressed="true"] { background: var(--selected); }
 .pdf-page-index { width: 4rem; padding: var(--space-1); }
 .pdf-page-count, .pdf-zoom-value { min-width: 2rem; text-align: center; font-variant-numeric: tabular-nums; }
+.project-view .office-view { flex: 1; min-block-size: 0; min-inline-size: 0; overflow: auto; overscroll-behavior: contain; }
+.office-notice { margin-block: 0 var(--space-2); padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--link);
+  background: var(--selected); border-radius: var(--radius-control); }
+.office-outline { white-space: pre-wrap; overflow-wrap: anywhere; padding: var(--space-3); background: var(--code-surface);
+  border: 1px solid var(--line); border-radius: var(--radius-control); }
+.office-outline-heading { margin-block: var(--space-3) var(--space-1); font-size: var(--text-base); }
+.office-slide-controls { margin-block-end: var(--space-2); }
+.office-hidden-slide { margin-block: 0 var(--space-2); color: var(--muted); }
+.office-hidden-slide[hidden] { display: none; }
+.slide-frame { padding: var(--space-2); background: var(--code-surface); border: 1px solid var(--line); border-radius: var(--radius-control); }
+.slide-frame:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+/* The slide stage scales like a picture: positions are percentages and text sizes container-width units. */
+.slide-stage { position: relative; inline-size: 100%; container-type: inline-size; overflow: hidden; color: #000;
+  background-size: 100% 100%; box-shadow: 0 1px 4px rgb(0 0 0 / .25); font-family: "Segoe UI", "Microsoft JhengHei", sans-serif; }
+.slide-item { position: absolute; box-sizing: border-box; transform-origin: center; }
+.slide-text { display: flex; flex-direction: column; box-sizing: border-box; block-size: 100%; overflow: hidden; line-height: 1.15;
+  overflow-wrap: anywhere; white-space: pre-wrap; }
+.slide-paragraph { margin: 0; }
+.slide-picture { overflow: hidden; }
+.slide-picture img { position: absolute; max-inline-size: none; }
+.slide-placeholder { display: flex; align-items: center; justify-content: center; padding: 1cqw; border: 1px dashed #8a99a3;
+  color: #4c606c; background: rgb(255 255 255 / .6); font-size: 1.4cqw; text-align: center; }
+.slide-table table { inline-size: 100%; block-size: 100%; border-collapse: collapse; table-layout: fixed; }
+.slide-table td { border: 1px solid; vertical-align: top; overflow: hidden; }
+.slide-line { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; pointer-events: none; overflow: visible; }
+.sheet-tabs { display: flex; gap: var(--space-1); overflow-x: auto; padding-block-end: var(--space-1); margin-block-end: var(--space-1); }
+.sheet-tab { flex: none; max-inline-size: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: var(--space-1) var(--space-3); }
+.sheet-tab[aria-selected="true"] { color: var(--link); border-color: var(--link); background: var(--selected); font-weight: 600; }
+.sheet-status { margin-block: 0 var(--space-1); color: var(--muted); font-size: var(--text-sm); }
+.sheet-grid { max-block-size: min(70vh, 44rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line);
+  border-radius: var(--radius-control); background: var(--surface); }
+.sheet-grid:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.sheet-table { border-collapse: separate; border-spacing: 0; table-layout: fixed; inline-size: max-content; font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums; }
+.sheet-table :is(th, td) { box-sizing: border-box; block-size: 1.6rem; padding: 0 var(--space-1); border-inline-end: 1px solid var(--line);
+  border-block-end: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background-clip: padding-box; }
+.sheet-table td { background: var(--surface); }
+.sheet-table td.sheet-wrap { white-space: pre-wrap; }
+.sheet-table th { position: sticky; z-index: 1; color: var(--muted); background: var(--code-surface); font-weight: 500; text-align: center; }
+.sheet-table thead th { inset-block-start: 0; z-index: 3; }
+.sheet-table .sheet-row { inset-inline-start: 0; z-index: 2; }
+.sheet-table thead .sheet-corner { inset-inline-start: 0; z-index: 4; }
+.sheet-frozen-row > :is(td, th) { position: sticky; z-index: 2; }
+.sheet-frozen-row > td { box-shadow: inset 0 -1px 0 var(--control-border); }
+.sheet-frozen-row > .sheet-row { z-index: 3; }
+.sheet-table td.sheet-frozen-column { position: sticky; z-index: 1; }
+.sheet-frozen-row > td.sheet-frozen-column { z-index: 3; }
+.sheet-sentinel > * { block-size: 1px; padding: 0; border: 0; }
+.google-embed { display: block; inline-size: 100%; block-size: min(72vh, 46rem); border: 1px solid var(--line);
+  border-radius: var(--radius-control); background: white; }
+.google-embed-status { margin-block: var(--space-2); }
+.google-embed-status[data-sharing="private"] { padding: var(--space-2) var(--space-3); border-inline-start: 3px solid #c0392b;
+  background: var(--selected); border-radius: var(--radius-control); }
 .pdf-scroll { max-height: 68vh; overflow: auto; padding: 8px; background: var(--code-surface); border: 1px solid var(--line); }
 .pdf-paper { position: relative; width: max-content; margin-inline: auto; background: white; }
 .pdf-paper canvas { display: block; }

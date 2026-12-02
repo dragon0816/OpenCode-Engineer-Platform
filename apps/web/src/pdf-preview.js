@@ -8,7 +8,7 @@ function element(tag, className, label) {
   return node;
 }
 
-export async function renderPDF(body, bytes, signal) {
+export async function renderPDF(body, bytes, signal, { slides = false } = {}) {
   signal.throwIfAborted();
   const port = new Worker('/pdfjs/build/pdf.worker.mjs', { type: 'module' });
   const worker = PDFWorker.create({ port });
@@ -56,16 +56,16 @@ export async function renderPDF(body, bytes, signal) {
     control.addEventListener('click', click);
     return control;
   };
-  const previous = button(message('preview.pdfPrevious'), () => go(current - 1), '‹');
-  const next = button(message('preview.pdfNext'), () => go(current + 1), '›');
+  const previous = button(slides ? message('preview.slidePrevious') : message('preview.pdfPrevious'), () => go(current - 1), '‹');
+  const next = button(slides ? message('preview.slideNext') : message('preview.pdfNext'), () => go(current + 1), '›');
   const index = element('input', 'pdf-page-index');
   index.type = 'number';
   index.min = '1';
   index.max = String(pdf.numPages);
-  setAttribute(index, 'aria-label', message('preview.pdfPage'));
+  setAttribute(index, 'aria-label', slides ? message('preview.slidePage') : message('preview.pdfPage'));
   index.addEventListener('change', () => go(index.valueAsNumber));
   const count = element('span', 'pdf-page-count', `/ ${pdf.numPages}`);
-  setAttribute(count, 'aria-label', message('preview.pdfCount', { count: pdf.numPages }));
+  setAttribute(count, 'aria-label', slides ? message('preview.slideCount', { count: pdf.numPages }) : message('preview.pdfCount', { count: pdf.numPages }));
   const pages = element('div', 'pdf-controls');
   pages.append(previous, index, count, next);
   const out = button(message('preview.pdfZoomOut'), () => changeZoom(0.8), '−');
@@ -76,7 +76,7 @@ export async function renderPDF(body, bytes, signal) {
   const zoomControls = element('div', 'pdf-controls');
   zoomControls.append(out, percent, plus, fit);
   controls.append(pages, zoomControls);
-  setAttribute(scroller, 'aria-label', message('preview.pdfDocument'));
+  setAttribute(scroller, 'aria-label', slides ? message('preview.slideDocument') : message('preview.pdfDocument'));
   scroller.tabIndex = 0;
   scroller.append(paper);
   body.replaceChildren(controls, status, scroller);
