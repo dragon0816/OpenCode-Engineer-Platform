@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -50,7 +51,7 @@ public sealed partial class PhaseZeroJob
         }
     }
 
-    public static int RunTerminalWorker(string executable, string script, string folder, int ownerProcess)
+    public static int RunTerminalWorker(string executable, string script, string folder, int ownerProcess, string stopFile)
     {
         using (var owner = Process.GetProcessById(ownerProcess))
         using (var ownerExit = new EventWaitHandle(false, EventResetMode.ManualReset))
@@ -61,9 +62,14 @@ public sealed partial class PhaseZeroJob
             if (owner.HasExited) return 1;
             var worker = job.StartTerminalWorker(executable, script, folder);
             workerExit.SafeWaitHandle = new SafeWaitHandle(worker.Process, true);
+            var exits = new WaitHandle[] { ownerExit, workerExit };
+            int reason;
+            do { reason = WaitHandle.WaitAny(exits, 100); }
+            while (reason == WaitHandle.WaitTimeout && !File.Exists(stopFile));
             uint code;
-            return WaitHandle.WaitAny(new[] { ownerExit, workerExit }) == 1 &&
-                GetExitCodeProcess(worker.Process, out code) && code == 0 ? 0 : 1;
+            bool success = reason == 1 && GetExitCodeProcess(worker.Process, out code) && code == 0;
+            job.TerminateAndWait(-1);
+            return success ? 0 : 1;
         }
     }
 }

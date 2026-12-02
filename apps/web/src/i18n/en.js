@@ -1956,6 +1956,7 @@ export default {
   'server.terminal-unavailable': 'No terminal is available.',
   'server.terminal-limit': 'The terminal limit was reached. Close another terminal first.',
   'server.terminal-missing': 'This terminal could not be found.',
+  'server.terminal-waiting-writer': 'Waiting for other work to finish writing. Close the other terminal if it is using this folder.',
   'server.terminal-ended': 'This terminal has exited.',
   'server.terminal-input-busy': 'Too much input. Wait for the terminal to finish processing.',
   'terminal.composer-tabs': 'Project input',

@@ -538,7 +538,7 @@ public sealed partial class PhaseZeroJob : IDisposable
             Accounting state;
             if (!QueryInformationJobObject(job, BasicAccountingInformation, out state, size, IntPtr.Zero))
                 throw new Win32Exception();
-            if (state.ActiveProcesses == 0 || elapsed.ElapsedMilliseconds >= milliseconds)
+            if (state.ActiveProcesses == 0 || milliseconds >= 0 && elapsed.ElapsedMilliseconds >= milliseconds)
                 return Tuple.Create(state.TotalProcesses, state.ActiveProcesses);
             Thread.Sleep(20);
         }

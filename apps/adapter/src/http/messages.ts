@@ -24,6 +24,7 @@ const messages = {
   'terminal-unavailable': '目前沒有可用的終端機。',
   'terminal-limit': '終端機數量已達上限。請先關閉其他終端機。',
   'terminal-missing': '找不到這個終端機。',
+  'terminal-waiting-writer': '正在等待其他工作寫入完成。若有其他終端機使用此資料夾，請先關閉它。',
   'terminal-ended': '這個終端機已結束。',
   'terminal-input-busy': '輸入過多。請等終端機處理完再輸入。',
   'project-folder-invalid': '請選擇支援的本機專案資料夾。',

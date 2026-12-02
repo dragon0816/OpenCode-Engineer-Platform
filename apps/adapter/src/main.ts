@@ -568,7 +568,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await finish();
     }),
     closeProjectTerminals: (id) => terminals.closeProject(id) });
-  const terminals = new ProjectTerminals();
+  const terminals = new ProjectTerminals(root);
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
     const binding = store.assistantProjects?.view(id);
@@ -973,12 +973,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!binding) throw new HttpError(404, 'terminal-unbound');
       if (action === 'list') return send(response, 200, terminals.list(project, csrf));
       if (action === 'open') {
-        const path = store.assistantProjects!.terminalDirectory(project, binding.revision);
-        // Owner-saved project secrets reach only this project's shells, and are read only after the request passes every check.
-        return send(response, 201, terminals.open(project, { path, revision: binding.revision }, csrf, input, () => {
-          // A shell without the saved project secrets is better than no shell when Credential Manager is unavailable.
-          try { return projectEnvSecrets.environment(project); } catch { return {}; }
-        }));
+        const folders = store.assistantProjects!;
+        folders.terminalDirectory(project, binding.revision);
+        return send(response, 201, terminals.open(project, binding.revision, csrf, input, (id, signal, launch, waiting) =>
+          folders.withWriter(project, id, signal, () => {
+            if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+            if (terminalBinding(project)?.revision !== binding.revision) throw new HttpError(404, 'terminal-unbound');
+            const path = folders.terminalDirectory(project, binding.revision);
+            let secrets: Record<string, string>;
+            try { secrets = projectEnvSecrets.environment(project); } catch { secrets = {}; }
+            return launch(path, secrets);
+          }, waiting)));
       }
       if (operation === 'stream') return terminals.stream(project, csrf, id, input, response);
       if (operation === 'input') terminals.input(project, csrf, id, input);

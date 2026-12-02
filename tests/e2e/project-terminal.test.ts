@@ -138,6 +138,14 @@ test('the paired Chromium project terminal preserves output and copies selection
           const pid = Number(lines.join('').match(/SHELL=(\d+)/)?.[1]);
           assert.ok(Number.isSafeInteger(pid) && pid > 0 && alive(pid));
           pids.add(pid);
+          if (locale === 'en' && width === 1440) {
+            await click('#terminal-new');
+            await browser.ready("document.querySelector('#terminal-status').textContent.includes('Waiting for other work to finish writing')");
+            assert.equal(await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length"), 2);
+            await click('#terminal-close');
+            await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 1");
+            assert.ok(alive(pid), 'closing the waiter leaves the active shell running');
+          }
           await toggle();
           await visible('#composer');
           assert.equal(await browser.evaluate('document.activeElement.id'), 'prompt');
@@ -266,6 +274,9 @@ test('the paired Chromium project terminal preserves output and copies selection
               assert.equal(listed.status, 200);
               if (listed.result.shells.includes('git-bash')) {
                 const runBash = `${blocks}:nth-child(3) .shell-command-run`;
+                await click('#terminal-close');
+                await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 0");
+                await until(async () => !alive(runPid) || undefined);
                 await toggle();
                 await visible(runBash);
                 await browser.evaluate(get(runBash) + '.focus()');
@@ -275,11 +286,13 @@ test('the paired Chromium project terminal preserves output and copies selection
                 assert.deepEqual(await browser.evaluate('window.syntheticPastes'), [block, block, bashBlock]);
                 assert.equal(await browser.evaluate('window.syntheticTurnRequests'), 0);
                 await click('#terminal-close');
-                await browser.ready(`${get('#terminal-tabs [aria-selected=true]')}?.dataset.terminal === ${JSON.stringify(terminalId)}`);
+                await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 0");
               }
             }
-            await click('#terminal-close');
-            await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 0");
+            if (await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length > 0")) {
+              await click('#terminal-close');
+              await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 0");
+            }
             await until(async () => !alive(runPid) || undefined);
           } finally { reply = ''; }
         });

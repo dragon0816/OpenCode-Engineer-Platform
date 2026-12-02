@@ -75,7 +75,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
     if (session.connection || session.ended) return;
     const connection = session.connection = new AbortController();
     session.disconnected = false;
-    session.terminal.options.disableStdin = false;
+    session.terminal.options.disableStdin = session.waiting;
     controls();
     try {
       const response = await request(session.path + '/stream', {
@@ -92,6 +92,13 @@ export function bindProjectTerminal(prompt, transferSelection) {
           pending = pending.slice(end + 2);
           if (!frame.startsWith('data: ')) continue;
           const event = JSON.parse(frame.slice(6));
+          if (typeof event.waiting === 'boolean') {
+            session.waiting = event.waiting;
+            session.terminal.options.disableStdin = event.waiting;
+            session.notice = event.waiting ? message('server.terminal-waiting-writer') : undefined;
+            if (!event.waiting) session.ready.resolve(true);
+            if (active === session) showStatus(session.notice);
+          }
           if (event.reset) session.terminal.reset();
           if (event.data) {
             session.cursor = event.id;
@@ -99,6 +106,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
           }
           if (event.ended) {
             session.ended = true;
+            session.ready.resolve(false);
             session.terminal.options.disableStdin = true;
             session.notice = event.failed ? message('terminal.start-failed') : message('server.terminal-ended');
             if (active === session) showStatus(session.notice);
@@ -136,7 +144,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
   }
 
   async function sendInput(session, text) {
-    if (!session.connection || session.ended || session.closing) return;
+    if (!session.connection || session.waiting || session.ended || session.closing) return;
     try { await queueInput(session, text); }
     catch (error) { if (active === session && !session.closing) showStatus(errorText(error)); }
   }
@@ -154,10 +162,13 @@ export function bindProjectTerminal(prompt, transferSelection) {
     terminal.loadAddon(fit);
     const session = { id: record.id, shell: record.shell, path: route(target) + record.id, number: ++target.ordinal,
       display, terminal, fit, cursor: 0, queued: 0, input: Promise.resolve(), alreadyEnded: record.ended };
+    session.waiting = record.waiting;
+    session.ready = Promise.withResolvers();
+    if (session.waiting) session.notice = message('server.terminal-waiting-writer');
     terminal.onData(text => sendInput(session, text));
     terminal.onSelectionChange(controls);
     terminal.onResize(({ cols, rows }) => {
-      if (!session.ended && !session.closing) void request(session.path + '/resize', {
+      if (!session.waiting && !session.ended && !session.closing) void request(session.path + '/resize', {
         data: { cols: Math.min(cols, 400), rows: Math.min(rows, 200) },
       }).catch(error => { if (active === session && !session.closing) showStatus(errorText(error)); });
     });
@@ -320,6 +331,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
     try {
       await request(session.path + '/close', { data: {} });
       if (active === session) disconnect();
+      session.ready.resolve(false);
       session.terminal.dispose();
       session.display.remove();
       const index = target.sessions.indexOf(session);
@@ -372,6 +384,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
         if (session?.shell === type && !session.ended && !session.alreadyEnded && !session.closing) render(target, session);
         else session = await start(target, type);
         if (!session || !currentProject() || pane.hidden || active !== session) return;
+        if (!await session.ready.promise || !currentProject() || pane.hidden || active !== session) return;
         if (type === 'git-bash') await waitForBashPaste(session);
         if (!currentProject() || pane.hidden || active !== session) return;
         await queueInput(session, text, true);
@@ -400,6 +413,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
     for (const [id, target] of projects) {
       if (available.has(id)) continue;
       for (const session of target.sessions) {
+        session.ready.resolve(false);
         session.terminal.dispose();
         session.display.remove();
       }

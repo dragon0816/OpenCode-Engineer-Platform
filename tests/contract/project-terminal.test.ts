@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { discoverTerminalShells } from '../../apps/adapter/src/http/project-terminal.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
+import { discoverTerminalShells, ProjectTerminals } from '../../apps/adapter/src/http/project-terminal.ts';
 import { allowedModelTool, brokerToolNames, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 
@@ -75,4 +78,30 @@ test('the agent broker and every origin lack an owner terminal tool', () => {
       assert.equal(allowedModelTool(isolated, tool), origin === 'web' && tool === terminalTool, origin + '/' + tool);
     }
   }
+});
+
+
+test('an interactive terminal waits for the physical folder writer and can be closed before launch', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const directory = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'terminal-lock-'));
+  const terminals = new ProjectTerminals(directory);
+  t.after(async () => { await terminals.close(); rmSync(directory, { recursive: true, force: true }); });
+  const locks = new ProjectLocks();
+  const signal = new AbortController().signal;
+  await locks.acquire('physical-folder', 'apply', signal);
+  let launched = false;
+  const terminal = terminals.open('synthetic-project', 1, 'owner', { shell: 'powershell', cols: 80, rows: 20 },
+    (id, signal, launch, waiting) => locks.run('physical-folder', id, signal, () => {
+      launched = true;
+      return launch(directory, {});
+    }, waiting));
+  assert.equal(terminal.waiting, true);
+  assert.equal(terminals.list('synthetic-project', 'owner').sessions[0]?.waiting, true);
+  assert.equal(launched, false);
+  await terminals.closeSession('synthetic-project', 'owner', terminal.id);
+  assert.equal(locks.holder('physical-folder'), 'apply');
+  locks.release('apply');
+  assert.equal(locks.holder('physical-folder'), undefined);
+  assert.equal(launched, false);
 });

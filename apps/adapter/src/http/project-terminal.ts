@@ -1,8 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { rmSync, statSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
-import { win32 } from 'node:path';
+import { join, win32 } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from './errors.ts';
 
@@ -14,7 +14,9 @@ const totalLimit = 8;
 
 type Shell = 'powershell' | 'cmd' | 'git-bash';
 type Size = { cols: number; rows: number };
-type Binding = { path: string; revision: number };
+type Binding = { revision: number };
+type WithWriter = (id: string, signal: AbortSignal, launch: (path: string, secrets: Record<string, string>) => Promise<void>,
+  waiting: (waiting: boolean) => void) => Promise<void>;
 type Frame = { id: number; data: string };
 type Terminal = {
   id: string;
@@ -22,7 +24,11 @@ type Terminal = {
   revision: number;
   owner: string;
   shell: Shell;
-  child: ChildProcessWithoutNullStreams;
+  child?: ChildProcessWithoutNullStreams;
+  stop: AbortController;
+  stopFile: string;
+  waiting: boolean;
+  exitCode?: number | null;
   finished: Promise<void>;
   closing: boolean;
   ended: boolean;
@@ -93,6 +99,10 @@ export class ProjectTerminals {
   private readonly sessions = new Map<string, Terminal>();
   private stopping = false;
 
+  private readonly root: string;
+
+  constructor(root: string) { this.root = root; }
+
   private shells() {
     return process.platform === 'win32' ? discoverTerminalShells(process.env, path => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false)
       : new Map<Shell, string>();
@@ -101,27 +111,46 @@ export class ProjectTerminals {
   list(project: string, owner: string) {
     return { shells: [...this.shells().keys()], sessions: [...this.sessions.values()]
       .filter(session => session.project === project && session.owner === owner && !session.closing)
-      .map(({ id, shell, ended }) => ({ id, shell, ended })) };
+      .map(({ id, shell, ended, waiting }) => ({ id, shell, ended, waiting })) };
   }
 
-  open(project: string, binding: Binding, owner: string, input: Record<string, unknown>, secrets: () => Record<string, string> = () => ({})) {
+  open(project: string, revision: number, owner: string, input: Record<string, unknown>, withWriter: WithWriter) {
     const { shell, ...dimensions } = input;
-    const shells = this.shells();
-    const executable = shells.get(shell as Shell);
+    const executable = this.shells().get(shell as Shell);
     if (!executable || this.stopping) throw new HttpError(409, 'terminal-unavailable');
     if (this.sessions.size >= totalLimit || [...this.sessions.values()].filter(session => session.project === project).length >= projectLimit) {
       throw new HttpError(409, 'terminal-limit');
     }
-    const { cols, rows } = size(dimensions);
-    const child = spawn(systemPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', atRepo('scripts/windows/project-terminal.ps1'), '-Node', process.execPath, '-OwnerProcess', String(process.pid)],
-    { cwd: binding.path, windowsHide: true, env: { ...withSecrets(shellEnvironment(), secrets()), OEP_TERMINAL_SHELL: executable,
-      OEP_TERMINAL_COLS: String(cols), OEP_TERMINAL_ROWS: String(rows), ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } });
-    const finished = new Promise<void>(resolve => child.once('close', resolve));
+    const dimensionsAtOpen = size(dimensions);
     const id = randomUUID();
-    const session: Terminal = { id, project, revision: binding.revision, owner, shell: shell as Shell, child, finished,
-      closing: false, ended: false, frames: [], bytes: 0, cursor: 0 };
+    const session: Terminal = { id, project, revision, owner, shell: shell as Shell,
+      stop: new AbortController(), stopFile: join(this.root, '.terminal-stop-' + id), waiting: false,
+      finished: Promise.resolve(), closing: false, ended: false, frames: [], bytes: 0, cursor: 0 };
     this.sessions.set(id, session);
+    session.finished = withWriter(id, session.stop.signal, (path, secrets) => this.launch(session, path, executable, dimensionsAtOpen, secrets),
+      waiting => {
+        if (waiting) session.waiting = true;
+      }).catch(() => { session.exitCode = 1; }).finally(() => {
+        session.ended = true;
+        rmSync(session.stopFile, { force: true });
+        if (session.stream && !session.closing) {
+          sendFrame(session.stream, { ended: true, failed: session.exitCode !== 0, exitCode: session.exitCode });
+          session.stream.end();
+        }
+      });
+    return { id, shell, ended: false, waiting: session.waiting };
+  }
+
+  private launch(session: Terminal, path: string, executable: string, { cols, rows }: Size, secrets: Record<string, string>) {
+    session.stop.signal.throwIfAborted();
+    const child = spawn(systemPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', atRepo('scripts/windows/project-terminal.ps1'), '-Node', process.execPath, '-OwnerProcess', String(process.pid),
+      '-StopFile', session.stopFile],
+    { cwd: path, windowsHide: true, env: { ...withSecrets(shellEnvironment(), secrets), OEP_TERMINAL_SHELL: executable,
+      OEP_TERMINAL_COLS: String(cols), OEP_TERMINAL_ROWS: String(rows), ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } });
+    session.child = child;
+    session.waiting = false;
+    if (session.stream && !session.closing) sendFrame(session.stream, { waiting: false });
     child.stdin.on('error', () => {});
     child.on('error', () => {});
     child.stderr.resume();
@@ -135,14 +164,10 @@ export class ProjectTerminals {
       }
       if (session.stream) sendFrame(session.stream, frame);
     });
-    child.once('close', (code) => {
-      session.ended = true;
-      if (session.stream) {
-        sendFrame(session.stream, { ended: true, failed: code !== 0, exitCode: code });
-        session.stream.end();
-      }
-    });
-    return { id, shell, ended: false };
+    return new Promise<void>(resolve => child.once('close', code => {
+      session.exitCode = code;
+      resolve();
+    }));
   }
 
   private session(project: string, owner: string, id: string) {
@@ -171,9 +196,11 @@ export class ProjectTerminals {
   }
 
   private write(session: Terminal, frame: Buffer) {
-    if (session.ended || !session.child.stdin.writable) throw new HttpError(409, 'terminal-ended');
-    if (session.child.stdin.writableLength + frame.length > 64 * 1024) throw new HttpError(429, 'terminal-input-busy');
-    session.child.stdin.write(frame);
+    const input = session.child?.stdin;
+    if (!session.ended && !input) throw new HttpError(409, 'terminal-waiting-writer');
+    if (session.ended || !input?.writable) throw new HttpError(409, 'terminal-ended');
+    if (input.writableLength + frame.length > 64 * 1024) throw new HttpError(429, 'terminal-input-busy');
+    input.write(frame);
   }
 
   stream(project: string, owner: string, id: string, { after }: Record<string, unknown>, response: ServerResponse) {
@@ -186,11 +213,12 @@ export class ProjectTerminals {
     response.on('close', () => { if (session.stream === response) session.stream = undefined; });
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
     response.flushHeaders();
+    if (!session.ended) sendFrame(response, { waiting: session.waiting });
     const first = session.frames[0]?.id ?? session.cursor + 1;
     if (after < first - 1) sendFrame(response, { reset: true });
     for (const frame of session.frames) if (frame.id > after && !response.destroyed) sendFrame(response, frame);
     if (session.ended && !response.destroyed) {
-      const exitCode = session.child.exitCode;
+      const exitCode = session.exitCode;
       sendFrame(response, { ended: true, failed: exitCode !== 0, exitCode });
       response.end();
     }
@@ -198,9 +226,11 @@ export class ProjectTerminals {
 
   private async destroy(session: Terminal) {
     if (!session.closing) {
+      // The supervisor acknowledges closure by exiting only after the Windows Job has no descendants.
+      if (session.child && !session.ended) writeFileSync(session.stopFile, '');
       session.closing = true;
       session.stream?.end();
-      if (!session.ended) session.child.kill();
+      session.stop.abort();
     }
     await session.finished;
     this.sessions.delete(session.id);
