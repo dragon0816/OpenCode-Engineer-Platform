@@ -1,11 +1,13 @@
-import { isIP } from 'node:net';
+import { connect as netConnect } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { aborted } from 'node:util';
 import type { SearchEngine } from '../../adapter/src/opencode/search-engines.ts';
-import { publicAddress, resolvePublic, webReadMaxBytes, webURL } from '../../adapter/src/opencode/web-read.ts';
+import { networkIssues, type SystemNetwork } from '../../adapter/src/opencode/system-proxy.ts';
+import { resolveSystem, webReadMaxBytes, webURL } from '../../adapter/src/opencode/web-read.ts';
 import { acceptLanguage } from '../../adapter/src/opencode/web-identity.ts';
 import { searchResults, type SearchArgs } from '../../adapter/src/opencode/web-tools.ts';
 import { edgeExecutable, withEdge } from './edge-cdp.ts';
+import { policyProxy } from './web-edge.ts';
 
 const engines = {
   bing: { url: 'https://www.bing.com/search',
@@ -23,8 +25,15 @@ const engines = {
 } as const;
 const interval = 5_000;
 const queueLimit = 15_000;
+// One query, including a fallback engine, fails within this budget (DECISIONS 2026-12-02).
+const searchBudget = 10_000;
+// With a fallback engine the first engine leaves the rest of the budget for the second one.
+const firstAttemptBudget = 6_500;
+const minimumAttempt = 3_000;
 
-export const browserSearchReasons = ['consent', 'challenge', 'redirect-blocked', 'layout', 'timeout', 'network', 'engine-blocked'] as const;
+// engine-http: the engine answered with an HTTP error. The proxy and DNS reasons come from OEP's network proxy.
+export const browserSearchReasons = ['consent', 'challenge', 'redirect-blocked', 'layout', 'timeout', 'network', 'engine-blocked',
+  'engine-http', 'no-results', 'proxy-unreachable', 'proxy-auth', 'proxy-blocked', 'proxy-upstream', 'dns'] as const;
 export type BrowserSearchReason = typeof browserSearchReasons[number];
 export type SearchFallback = { from: SearchEngine; to: SearchEngine; reason: BrowserSearchReason };
 type ResultRow = { title: string; url: string; snippet: string; date: string };
@@ -106,7 +115,11 @@ function publishedDate(date: string, now: number) {
   return Number.isFinite(timestamp) && /\b\d{4}\b/.test(date) ? new Date(timestamp).toISOString() : null;
 }
 
-async function resultsPage(binary: string, url: URL, network: string[], engine: SearchEngine, signal: AbortSignal, authorize: () => void) {
+/** What Edge reported for the last results-page navigation: the HTTP status and the network error, if any. */
+type Trace = { status?: number; errorText?: string };
+
+async function resultsPage(binary: string, url: URL, network: string[], engine: SearchEngine, signal: AbortSignal, authorize: () => void,
+  trace: Trace = {}) {
   return withEdge(binary, network, signal, async browser => {
     const { targetInfos } = await browser.command<{ targetInfos: { type: string; targetId: string; url: string }[] }>('Target.getTargets');
     const tab = targetInfos.find(target => target.type === 'page' && target.url === 'about:blank');
@@ -139,6 +152,7 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
       if (!page || event.frameId !== frameId || event.resourceType !== 'Document' ||
           request.url !== page.url.href || request.method !== 'GET') return deny();
       if (event.responseErrorReason) {
+        trace.errorText = event.responseErrorReason;
         failed.reject(new BrowserSearchError(event.responseErrorReason === 'TimedOut' ? 'timeout' : 'network'));
         return deny();
       }
@@ -156,7 +170,7 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
       }
       const header = (name: string) => responseHeaders?.find(entry => entry.name.toLowerCase() === name)?.value;
       const mime = header('content-type');
-      const status = page.status = responseStatusCode;
+      const status = page.status = trace.status = responseStatusCode;
       if (status >= 300 && status < 400) {
         failed.reject(new BrowserSearchError(redirectReason(page.url, header('location'), engine)));
         return deny();
@@ -164,7 +178,7 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
       const blocked = [401, 403, 407, 429].includes(status);
       const duckduckgo202 = engine === 'duckduckgo' && status === 202;
       if (!(status === 200 || status === 202 || blocked || status === 503) || !mime || !/^text\/html(?:\s*;|$)/i.test(mime)) {
-        failed.reject(new BrowserSearchError(blocked || duckduckgo202 ? 'engine-blocked' : status >= 400 ? 'network' : 'layout'));
+        failed.reject(new BrowserSearchError(blocked || duckduckgo202 ? 'engine-blocked' : status >= 400 ? 'engine-http' : 'layout'));
         return deny();
       }
       const { stream } = await send<{ stream: string }>('Fetch.takeResponseBodyAsStream', { requestId });
@@ -203,6 +217,7 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
         send<{ errorText?: string; loaderId?: string }>('Page.navigate', { url: target.href }), failed.promise,
       ]);
       if (navigation.errorText || !navigation.loaderId) {
+        trace.errorText = navigation.errorText || 'no-loader';
         throw new BrowserSearchError(navigation.errorText === 'net::ERR_TIMED_OUT' ? 'timeout' : 'network');
       }
       page.loader = navigation.loaderId;
@@ -219,7 +234,7 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
         if (engine === 'google' && scriptRequired) throw new BrowserSearchError('layout');
         if (refresh) throw new BrowserSearchError('redirect-blocked');
         if (engine === 'duckduckgo' && status === 202 && !rows.length) throw new BrowserSearchError('engine-blocked');
-        throw new BrowserSearchError(status === 200 || status === 202 ? 'layout' : status === 503 ? 'network' : 'engine-blocked');
+        throw new BrowserSearchError(status === 200 || status === 202 ? 'layout' : status === 503 ? 'engine-http' : 'engine-blocked');
       }
       return { rows, empty };
     }
@@ -237,81 +252,169 @@ async function resultsPage(binary: string, url: URL, network: string[], engine: 
   });
 }
 
-export function browserSearch(redact: (value: string) => string, fixture?: URL | Partial<Record<SearchEngine, URL>>) {
+/** Failures that every engine would meet in the same way, so no fallback engine is tried. */
+const systemicReasons: readonly BrowserSearchReason[] = ['proxy-unreachable', 'proxy-auth'];
+/** Answers that suggest the engine is throttling or refusing this computer or network. */
+const troubleReasons: readonly BrowserSearchReason[] = ['no-results', 'layout', 'engine-blocked', 'challenge', 'consent', 'engine-http',
+  'timeout', 'redirect-blocked'];
+// After this many troubled answers in a row an engine moves behind the fallback engine for a while, so a throttled
+// engine (such as Bing answering every query from a company address with an empty page) stops costing each search time.
+const demoteAfter = 2;
+const demotion = 6 * 60 * 60_000;
+
+/** One engine attempt, for the service log. It never carries the query. */
+export type SearchAttempt = { engine: SearchEngine; outcome: 'ok' | BrowserSearchReason; results: number; status?: number;
+  errorText?: string; durationMs: number; fallback: boolean; demoted: boolean };
+/** Reasons that a network issue seen by OEP's proxy explains better. */
+const vagueReasons: readonly BrowserSearchReason[] = ['network', 'timeout', 'engine-http', 'engine-blocked'];
+
+export type BrowserSearchOptions = {
+  /** The user's system proxy. Searches go through OEP's network proxy, which chains to it. */
+  network?: SystemNetwork;
+  /** Tests only: the DNS used by OEP's network proxy for a fixture name. */
+  lookup?: (host: string, signal: AbortSignal) => Promise<string[]>;
+  /** Receives one record per engine attempt, so failures can be attributed. */
+  onAttempt?: (attempt: SearchAttempt) => void;
+};
+
+export function browserSearch(redact: (value: string) => string, fixture?: URL | Partial<Record<SearchEngine, URL>>,
+  options: BrowserSearchOptions = {}) {
   const loopback = [127, 0, 0, 1].join('.');
+  // A fixture is a loopback test page, or with a test network a name under .invalid that only the test proxy serves.
+  const fixtureHost = (url: URL) => url.hostname === loopback || Boolean(options.network) && url.hostname.endsWith('.invalid');
   if (fixture && (!process.env.NODE_TEST_CONTEXT || (fixture instanceof URL ? [fixture] : Object.values(fixture)).some(url =>
-    url.protocol !== 'http:' || url.hostname !== loopback || !url.port || url.username || url.password || url.search || url.hash))) {
+    url.protocol !== 'http:' || !fixtureHost(url) || !url.port || url.username || url.password || url.search || url.hash))) {
     throw new Error('Invalid search fixture');
   }
-  let next = 0;
+  if (!fixture && options.lookup) throw new Error('Invalid search fixture');
+  // Each engine keeps its own five-second interval, so a fallback engine does not wait for the first one.
+  const next = new Map<SearchEngine, number>();
+  const ready = (engine: SearchEngine) => next.get(engine) ?? 0;
+  const trouble = new Map<SearchEngine, { count: number; reason: BrowserSearchReason; until: number }>();
+  const demoted = (engine: SearchEngine) => (trouble.get(engine)?.until ?? 0) > Date.now();
+  // A result clears an engine's record; a proxy or DNS failure says nothing about the engine and leaves it as it is.
+  const record = (engine: SearchEngine, reason?: BrowserSearchReason) => {
+    if (!reason) return trouble.delete(engine);
+    if (!troubleReasons.includes(reason)) return;
+    const count = (trouble.get(engine)?.count ?? 0) + 1;
+    trouble.set(engine, { count, reason, until: count >= demoteAfter ? Date.now() + demotion : 0 });
+  };
   let active: Promise<void> | undefined;
-  let queued = false;
-  async function searchWithFallback(engine: SearchEngine, args: SearchArgs, parent: AbortSignal, authorize: () => void,
+  // Up to two searches may wait behind the running one, as many as one turn may run at once.
+  let queued = 0;
+  async function searchWithFallback(requested: SearchEngine, args: SearchArgs, parent: AbortSignal, authorize: () => void,
     alternate?: SearchEngine) {
     parent.throwIfAborted();
-    if (queued) throw new BrowserSearchRateLimit();
-    if (active || performance.now() < next) {
-      queued = true;
+    // A demoted engine goes second while the fallback engine is healthy.
+    const swap = Boolean(alternate && alternate !== requested && demoted(requested) && !demoted(alternate));
+    const engine = swap ? alternate! : requested;
+    alternate = swap ? requested : alternate;
+    if (queued >= 2) throw new BrowserSearchRateLimit();
+    if (active || performance.now() < ready(engine)) {
+      queued++;
       const wait = AbortSignal.any([parent, AbortSignal.timeout(queueLimit)]);
       try {
         if (active) await Promise.race([active, aborted(wait, active)]);
         wait.throwIfAborted();
-        await delay(Math.max(0, Math.ceil(next - performance.now())), undefined, { signal: wait });
+        await delay(Math.max(0, Math.ceil(ready(engine) - performance.now())), undefined, { signal: wait });
       } catch (error) {
         parent.throwIfAborted();
         if (wait.aborted) throw new BrowserSearchRateLimit();
         throw error;
-      } finally { queued = false; }
+      } finally { queued--; }
     }
     const binary = edgeExecutable();
     if (!binary) throw new BrowserSearchEdgeMissing();
     parent.throwIfAborted();
     const job = Promise.withResolvers<void>();
     active = job.promise;
-    next = performance.now() + interval;
-    const signal = AbortSignal.any([parent, AbortSignal.timeout(15_000)]);
+    next.set(engine, performance.now() + interval);
+    const started = performance.now();
+    const remaining = () => searchBudget - (performance.now() - started);
     let denied: { error: unknown } | undefined;
-    const attempt = async (current: SearchEngine, searchFallback?: SearchFallback) => {
+    const attempt = async (current: SearchEngine, budget: number, last: boolean, searchFallback?: SearchFallback) => {
+      const signal = AbortSignal.any([parent, AbortSignal.timeout(Math.max(0, Math.floor(budget)))]);
+      let chain: ReturnType<typeof policyProxy> | undefined;
+      let host = '';
+      const trace: Trace = {};
+      const began = performance.now();
+      const report = (outcome: SearchAttempt['outcome'], results = 0) => {
+        try {
+          options.onAttempt?.({ engine: current, outcome, results, ...trace, durationMs: Math.round(performance.now() - began),
+            fallback: Boolean(searchFallback), demoted: demoted(current) });
+        } catch { /* A log failure must not change the search. */ }
+      };
       try {
-        if (searchFallback) await delay(Math.max(0, Math.ceil(next - performance.now())), undefined, { signal });
+        if (searchFallback) await delay(Math.max(0, Math.ceil(ready(current) - performance.now())), undefined, { signal });
         const local = fixture instanceof URL ? fixture : fixture?.[current];
         if (fixture && !local) throw new BrowserSearchError('network');
         const url = new URL(local ?? engines[current].url);
+        host = url.hostname;
         url.searchParams.set('q', args.query.trim() + (args.domains?.length === 1 ? ' site:' + args.domains[0] : ''));
         if (current === 'google' && args.recency) {
           url.searchParams.set('tbs', 'qdr:' + { day: 'd', week: 'w', month: 'm', year: 'y' }[args.recency]);
         }
-        const network = local ? ['--no-proxy-server', `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${loopback}`] : [];
-        if (!local) {
-          const addresses = await resolvePublic(url.hostname, signal);
-          if (!addresses.length || addresses.some(address => !publicAddress(address))) throw new BrowserSearchError('network');
-          const address = addresses.find(address => isIP(address) === 4) ?? addresses[0];
-          network.push(`--host-resolver-rules=MAP ${url.hostname} ${isIP(address) === 6 ? '[' + address + ']' : address}`);
+        let network: string[];
+        if (local?.hostname === loopback) network = ['--no-proxy-server', `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${loopback}`];
+        else {
+          // Edge reaches the engine only through OEP's network proxy: names are resolved by the operating system, this
+          // computer's own addresses stay out of reach, and the user's system proxy is used when Windows chooses one.
+          const dial = (address: string, port: number) => netConnect({ host: address, port });
+          const resolve = options.lookup ?? resolveSystem;
+          // Only the engine's own name is reachable. Any other name, such as Edge's background requests, is refused
+          // as if it were this computer.
+          const engineOnly = (name: string, lookupSignal: AbortSignal) => name === host ? resolve(name, lookupSignal) : Promise.resolve([loopback]);
+          chain = policyProxy(engineOnly, dial, dial, () => {}, options.network);
+          const port = await chain.listen();
+          chain.begin('public');
+          network = [`--proxy-server=http://${loopback}:${port}`, '--proxy-bypass-list=<-loopback>',
+            `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${loopback}`];
         }
         const now = Date.now();
         const { rows, empty } = await resultsPage(binary, url, network, current, signal, () => {
           try { authorize(); }
           catch (error) { denied = { error }; throw error; }
-          next = performance.now() + interval;
-        });
+          next.set(current, performance.now() + interval);
+        }, trace);
         const sources = rows.map(row => ({ ...row, url: sourceURL(row.url, current), date: publishedDate(row.date, now) }))
           .filter(row => webURL(row.url));
         if (!sources.length && !empty) throw new BrowserSearchError('layout');
-        return { results: searchResults(sources, args, redact, now, true), searchEngine: current, searchFallback };
+        const results = searchResults(sources, args, redact, now, true);
+        // An empty results page may be a throttled engine: the fallback engine gets the query before OEP reports none.
+        if (!results.length && !last) throw new BrowserSearchError('no-results');
+        record(current, results.length ? undefined : 'no-results');
+        report('ok', results.length);
+        return { results, searchEngine: current, searchFallback };
       } catch (error) {
         parent.throwIfAborted();
         if (denied) throw denied.error;
-        throw new BrowserSearchError(signal.aborted ? 'timeout' : error instanceof BrowserSearchError ? error.reason : 'network',
-          searchFallback);
-      }
+        let reason: BrowserSearchReason = signal.aborted ? 'timeout' : error instanceof BrowserSearchError ? error.reason : 'network';
+        // OEP's proxy knows why the connection failed: the system proxy, its credentials, a refusal or DNS.
+        const issue = chain?.issue(host);
+        if (issue && issue !== 'unreachable' && vagueReasons.includes(reason)) reason = issue;
+        record(current, reason);
+        report(reason);
+        throw new BrowserSearchError(reason, searchFallback);
+      } finally { await chain?.close(); }
     };
     try {
-      // The two attempts share the query budget and hold the same queue slot.
-      try { return await attempt(engine); }
+      // Both attempts share the query budget and hold the same queue slot.
+      const second = alternate && alternate !== engine ? alternate : undefined;
+      try {
+        const result = await attempt(engine, second ? firstAttemptBudget : searchBudget, !second);
+        // The requested engine was skipped because it kept failing: say so, as for any other fallback.
+        const skipped = swap && trouble.get(requested);
+        return skipped ? { ...result, searchFallback: { from: requested, to: engine, reason: skipped.reason } } : result;
+      }
       catch (error) {
-        if (denied || !alternate || alternate === engine || !(error instanceof BrowserSearchError) ||
-            error.reason === 'timeout' || error.reason === 'network') throw error;
-        return await attempt(alternate, { from: engine, to: alternate, reason: error.reason });
+        if (denied || !second || !(error instanceof BrowserSearchError) || systemicReasons.includes(error.reason) ||
+            remaining() < minimumAttempt) {
+          if (error instanceof BrowserSearchError && error.reason === 'no-results') {
+            return { results: [] as ReturnType<typeof searchResults>, searchEngine: engine, searchFallback: undefined };
+          }
+          throw error;
+        }
+        return await attempt(second, remaining(), true, { from: engine, to: second, reason: error.reason });
       }
     } finally {
       active = undefined;
@@ -321,11 +424,16 @@ export function browserSearch(redact: (value: string) => string, fixture?: URL |
   return {
     available: () => Boolean(edgeExecutable()),
     searchWithFallback,
+    /** The owner chose the engines again: forget which engines were moved behind the fallback. */
+    forgetTrouble: () => trouble.clear(),
     async search(engine: SearchEngine, args: SearchArgs, signal: AbortSignal, authorize: () => void) {
       return (await searchWithFallback(engine, args, signal, authorize)).results;
     },
   };
 }
+
+/** True for a reason that comes from the network path rather than the engine. */
+export const networkSearchReason = (reason: string) => (networkIssues as readonly string[]).includes(reason);
 
 export class BrowserSearchRateLimit extends Error {}
 export class BrowserSearchEdgeMissing extends Error {}

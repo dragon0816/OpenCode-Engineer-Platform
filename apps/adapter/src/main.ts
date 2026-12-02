@@ -1629,6 +1629,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         }
         store.saveBrowserSearchEngine(engine, fallbackOrder);
         if (searxng !== undefined) store.saveSearxngFallback(searxng);
+        // The owner's explicit choice replaces what OEP remembered about engines that kept failing on this computer.
+        runtime.browserSearch?.forgetTrouble?.();
       }
       const provider = await activeWebSearch(runtime, store);
       return send(response, 200, { engine: store.browserSearchEngine(), fallbackOrder: store.browserSearchFallbackOrder(),

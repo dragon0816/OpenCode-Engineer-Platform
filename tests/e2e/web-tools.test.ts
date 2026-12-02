@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -11,7 +11,8 @@ import { browserTool, webReadTool, webSearchTool } from '../../apps/adapter/src/
 import { requestPinned, webReader } from '../../apps/adapter/src/opencode/web-read.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
-import { BrowserSearchError, BrowserSearchRateLimit, browserSearch, type BrowserSearchReason } from '../../apps/launcher/src/browser-search.ts';
+import { BrowserSearchError, BrowserSearchRateLimit, browserSearch, type BrowserSearchReason, type SearchAttempt } from '../../apps/launcher/src/browser-search.ts';
+import { routeFor, type SystemNetwork } from '../../apps/adapter/src/opencode/system-proxy.ts';
 import { renderedReader } from '../../apps/launcher/src/rendered-read.ts';
 import { WebEdge } from '../../apps/launcher/src/web-edge.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
@@ -123,6 +124,10 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
       }
       if (query === 'synthetic blocked engine' || query === testQuery && testMode === 'blocked') {
         return response.writeHead(403).end(upstreamDetail);
+      }
+      // An empty first engine now hands the query to the fallback engine, which has nothing either.
+      if (query === testQuery && testMode === 'empty') {
+        return response.setHeader('Content-Type', 'text/html').end('<div id="links"><div class="result--no-result">No results</div></div>');
       }
       return response.setHeader('Content-Type', 'text/html; charset=utf-8').end(`<div id="links">
         ${outlets.map((title, index) => `<div class="result"><a href="${urls[index]}" class="result__a">${title}</a>
@@ -534,11 +539,12 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     await openModel();
     await changeEngine('bing');
     assert.deepEqual(alternateQueries.map(({ engine, query }) => [engine, query]), [
-      ['duckduckgo', 'synthetic blocked engine'], ['duckduckgo', testQuery],
+      ['duckduckgo', 'synthetic blocked engine'], ['duckduckgo', testQuery], ['duckduckgo', testQuery],
       ['google', testQuery], ['duckduckgo', testQuery], ['google', initialQuery], ['duckduckgo', initialQuery],
     ]);
-    assert.ok(alternateQueries[3].time - alternateQueries[2].time >= 4900);
-    assert.ok(alternateQueries[5].time - alternateQueries[4].time >= 4900);
+    // Each engine keeps its own five-second interval; a fallback engine does not wait for the first engine's interval.
+    const duckTimes = alternateQueries.filter(({ engine }) => engine === 'duckduckgo').map(({ time }) => time);
+    assert.ok(duckTimes.slice(1).every((time, index) => time - duckTimes[index] >= 4900), JSON.stringify(duckTimes));
 
     configured = true;
     await selectLocale(page, 'zh-TW');
@@ -580,7 +586,8 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     }
     assert.ok(expiredChecked);
     await click('#web-lookup-audit summary');
-    await page.ready("document.querySelectorAll('#web-audit-entries tr').length === 45");
+    // One more row than before: the empty Bing test search also asks DuckDuckGo, and every submission is audited.
+    await page.ready("document.querySelectorAll('#web-audit-entries tr').length === 46");
     assert.ok(await page.evaluate("document.querySelector('#web-audit-entries').textContent.includes('synthetic AI semiconductor news')"));
 
     update = { update_id: 1, message: { message_id: 1, chat: { id: owner, type: 'private' }, from: { id: owner },
@@ -632,11 +639,11 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
     assert.equal(audit.entries.length, 50);
     assert.equal(typeof audit.next, 'number');
     const earlier = await (await api.post('/api/settings/web-audit', { before: audit.next })).json();
-    assert.equal(earlier.entries.length, 8);
+    assert.equal(earlier.entries.length, 9);
     assert.equal(earlier.next, null);
     const entries = [...audit.entries, ...earlier.entries];
     const tests = entries.filter((entry: { assistant: string }) => entry.assistant !== 'main');
-    assert.equal(tests.length, 11);
+    assert.equal(tests.length, 12);
     assert.ok(tests.every((entry: { assistant: string; target: string; kind: string }) =>
       entry.assistant === 'settings:search-test' && entry.target === testQuery && entry.kind === 'search'));
     assert.ok(!JSON.stringify(entries).includes(privateExcerpt));
@@ -659,7 +666,7 @@ test('the real Web and Telegram assistant paths search and read synthetic storie
   }
 });
 
-test('Edge parses readable results and classifies blocked and unreadable search pages', { timeout: 60_000 }, async () => {
+test('Edge parses readable results and classifies blocked and unreadable search pages', { timeout: 90_000 }, async () => {
   const story = 'https://news.example.com/organic';
   const outbound: string[] = [];
   const server = createServer(async (request, response) => {
@@ -727,10 +734,11 @@ test('Edge parses readable results and classifies blocked and unreadable search 
     const args = { query: 'synthetic', domains: ['news.example.com'], recency: 'week' as const };
     const duckResults = duck.search('duckduckgo', args, signal, authorize);
     const cancelled = new AbortController();
-    const waiting = duck.search('duckduckgo', args, cancelled.signal, () => assert.fail('Cancelled queued search ran'));
+    // Two searches may wait behind the running one, as many as one turn runs at once; a third is refused.
+    const waiting = [1, 2].map(() => duck.search('duckduckgo', args, cancelled.signal, () => assert.fail('Cancelled queued search ran')));
     await assert.rejects(duck.search('duckduckgo', { query: 'synthetic' }, signal, authorize), BrowserSearchRateLimit);
     cancelled.abort();
-    await assert.rejects(waiting, { name: 'AbortError' });
+    for (const queued of waiting) await assert.rejects(queued, { name: 'AbortError' });
     const queued = duck.search('duckduckgo', args, signal, authorize);
     const expected = [{ title: 'Organic result', snippet: 'Snippet from DuckDuckGo', url: story, date: null }];
     assert.deepEqual(await duckResults, expected);
@@ -748,7 +756,7 @@ test('Edge parses readable results and classifies blocked and unreadable search 
       ['/google-script', 'google', 'layout'],
       ['/client-rendered', 'bing', 'layout'],
       ['/unsourced-answer', 'bing', 'layout'],
-      ['/network', 'bing', 'network'],
+      ['/network', 'bing', 'engine-http'],
       ['/timeout', 'bing', 'timeout'],
     ];
     const answer = await provider('/slow-answer').search('bing', { query: 'synthetic' }, signal, authorize);
@@ -767,18 +775,119 @@ test('Edge parses readable results and classifies blocked and unreadable search 
       const query = { query: 'synthetic' };
       // Each case launches its own Edge; a shared budget for the whole table would expire under load.
       const caseSignal = AbortSignal.timeout(45_000);
-      const lookup = reason === 'network' || reason === 'timeout'
-        ? browserSearch(value => value, { bing: new URL(path, origin), duckduckgo: new URL('/forbidden', origin) })
-          .searchWithFallback(engine, query, caseSignal, authorize, 'duckduckgo')
-        : provider(path).search(engine, query, caseSignal, authorize);
-      await assert.rejects(lookup, { reason, message: reason });
+      await assert.rejects(provider(path).search(engine, query, caseSignal, authorize), { reason, message: reason });
     }
+    // A timeout or an HTTP error moves on to the fallback engine within the same ten-second budget.
+    const started = performance.now();
+    await assert.rejects(browserSearch(value => value, { bing: new URL('/timeout', origin), duckduckgo: new URL('/network', origin) })
+      .searchWithFallback('bing', { query: 'synthetic' }, AbortSignal.timeout(45_000), authorize, 'duckduckgo'),
+    { reason: 'engine-http', fallback: { from: 'bing', to: 'duckduckgo', reason: 'timeout' } });
+    assert.ok(performance.now() - started < 12_000, String(performance.now() - started));
     assert.deepEqual(outbound, ['/duckduckgo', '/duckduckgo', '/google', '/', '/slow-answer',
-      ...failures.flatMap(([path, engine]) => engine === 'bing' ? ['/', path] : [path])]);
+      ...failures.flatMap(([path, engine]) => engine === 'bing' ? ['/', path] : [path]), '/', '/timeout', '/network']);
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+/** A synthetic search engine: a home page that sets the session cookie, an empty Bing page and readable result pages. */
+async function engineFixture(context: { after: (fn: () => unknown) => void }, story: string, outbound: string[]) {
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    outbound.push(url.pathname);
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (url.pathname === '/') return response.writeHead(200, { 'Set-Cookie': 'synthetic-bing=session; Path=/' }).end('<title>Synthetic Bing</title>');
+    // Like Bing for a throttled company address: HTTP 200 and a results page without results.
+    if (url.pathname === '/bing-empty') return response.end('<ol id="b_results"><li class="b_no">There are no results</li></ol>');
+    if (url.pathname === '/bing') return response.end(`<ol id="b_results"><li class="b_algo"><h2><a href="${story}">Organic result</a></h2></li></ol>`);
+    if (url.pathname === '/duckduckgo') {
+      return response.end(`<div id="links"><div class="result"><a class="result__a" href="https://duckduckgo.com/l/?uddg=${
+        encodeURIComponent(story)}">Organic result</a><a class="result__snippet">Snippet from DuckDuckGo</a></div></div>`);
+    }
+    response.writeHead(404).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  context.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  return (server.address() as AddressInfo).port;
+}
+
+test('an empty Bing page falls back to DuckDuckGo at once, and a repeatedly empty Bing moves behind it', { timeout: 120_000 }, async context => {
+  const story = 'https://news.example.com/organic';
+  const outbound: string[] = [];
+  const origin = `http://127.0.0.1:${await engineFixture(context, story, outbound)}`;
+  const attempts: SearchAttempt[] = [];
+  const search = browserSearch(value => value, { bing: new URL('/bing-empty', origin), duckduckgo: new URL('/duckduckgo', origin) },
+    { onAttempt: attempt => attempts.push(attempt) });
+  const query = 'synthetic weather query';
+  const run = () => search.searchWithFallback('bing', { query }, AbortSignal.timeout(45_000), () => {}, 'duckduckgo');
+  const first = await run();
+  assert.equal(first.searchEngine, 'duckduckgo');
+  assert.deepEqual(first.searchFallback, { from: 'bing', to: 'duckduckgo', reason: 'no-results' });
+  assert.deepEqual(first.results.map(result => result.url), [story]);
+  await run();
+  outbound.length = 0;
+  // After two empty answers in a row Bing goes second, so the next search asks DuckDuckGo only and says why.
+  const third = await run();
+  assert.equal(third.searchEngine, 'duckduckgo');
+  assert.deepEqual(third.searchFallback, { from: 'bing', to: 'duckduckgo', reason: 'no-results' });
+  assert.deepEqual(outbound, ['/duckduckgo']);
+  // One record per attempt: engine, outcome, HTTP status and duration, never the query.
+  assert.deepEqual(attempts.map(attempt => [attempt.engine, attempt.outcome, attempt.status, attempt.fallback]), [
+    ['bing', 'no-results', 200, false], ['duckduckgo', 'ok', 200, true],
+    ['bing', 'no-results', 200, false], ['duckduckgo', 'ok', 200, true],
+    ['duckduckgo', 'ok', 200, false]]);
+  assert.ok(attempts.every(attempt => attempt.durationMs >= 0 && !JSON.stringify(attempt).includes(query)));
+});
+
+test('browser search reaches the engine through the system proxy and still refuses this computer', { timeout: 120_000 }, async context => {
+  const story = 'https://news.example.com/organic';
+  const outbound: string[] = [];
+  const fixture = await engineFixture(context, story, outbound);
+  // A synthetic company proxy: absolute-form requests for search.example.invalid reach the fixture, the rest is refused.
+  const seen: string[] = [];
+  const proxy = createServer((request, response) => {
+    seen.push(request.url ?? '');
+    const target = URL.parse(request.url ?? '');
+    if (target?.hostname !== 'search.example.invalid') {
+      return response.writeHead(403, { 'X-Squid-Error': 'ERR_ACCESS_DENIED 0', 'Content-Type': 'text/html' }).end('<title>Denied</title>');
+    }
+    const forward = httpRequest({ host: '127.0.0.1', port: fixture, path: target.pathname + target.search, method: request.method,
+      headers: request.headers }, reply => {
+      response.writeHead(reply.statusCode ?? 502, reply.headers);
+      reply.pipe(response);
+    });
+    forward.once('error', () => response.destroy());
+    forward.end();
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  context.after(() => {
+    proxy.closeAllConnections();
+    return new Promise<void>(resolve => proxy.close(() => resolve()));
+  });
+  const proxyPort = (proxy.address() as AddressInfo).port;
+  // A synthetic PAC answer for every name, and a company DNS that knows no public names.
+  const network: SystemNetwork = { resolve: async url => routeFor(url, { auto: { detect: true } }, `PROXY 127.0.0.1:${proxyPort}`) };
+  const lookup = async (host: string) => host === 'rebind.example.invalid' ? ['127.0.0.1'] :
+    Promise.reject(Object.assign(new Error('not found'), { code: 'ENOTFOUND' }));
+  const engine = (host: string) => browserSearch(value => value, { bing: new URL(`http://${host}:${fixture}/bing`) }, { network, lookup });
+  const results = await engine('search.example.invalid').search('bing', { query: 'synthetic' }, AbortSignal.timeout(45_000), () => {});
+  assert.deepEqual(results.map(result => result.url), [story]);
+  assert.deepEqual(seen.map(url => new URL(url).pathname), ['/', '/bing']);
+  assert.deepEqual(outbound, ['/', '/bing']);
+  // A name whose local answer is this computer is refused before the proxy is asked.
+  await assert.rejects(engine('rebind.example.invalid').search('bing', { query: 'synthetic' }, AbortSignal.timeout(45_000), () => {}),
+    BrowserSearchError);
+  assert.equal(seen.length, 2);
+  // A site the proxy refuses is reported as blocked by the proxy, not as an engine failure.
+  await assert.rejects(engine('other.example.invalid').search('bing', { query: 'synthetic' }, AbortSignal.timeout(45_000), () => {}),
+    { reason: 'proxy-blocked' });
+  assert.equal(outbound.length, 2);
 });
 
 test('Edge primes a disposable Bing session before releasing the search request', async context => {
