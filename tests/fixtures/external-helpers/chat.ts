@@ -1,0 +1,78 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ChatService } from '../../../apps/adapter/src/http/chat.ts';
+import type { DelegationService } from '../../../apps/adapter/src/runs/delegation.ts';
+import { cliArgs } from '../../../apps/adapter/src/runs/external-cli.ts';
+import { configuredPathVariable, directExternalHelpers, runHelperProcess } from '../../../apps/adapter/src/runs/external-direct.ts';
+import { ExternalExecutor } from '../../../apps/adapter/src/runs/external-executor.ts';
+import { WebStore } from '../../../apps/adapter/src/runs/web-store.ts';
+import { canonicalWorkspaceDirectory } from '../../../apps/adapter/src/runs/workspace.ts';
+import { guardedFixtureDirectory } from '../../project-test-directory.ts';
+import { dataDirectory } from '../../e2e/test-data.ts';
+
+export async function helperChat(provider: 'codex_cli' | 'claude_code') {
+  const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-helper-project-'));
+  const root = canonicalWorkspaceDirectory(dataDirectory());
+  const owner = mkdtempSync(join(root, 'owner-'));
+  const launcher = join(owner, 'synthetic.cmd');
+  const system = process.env.SystemRoot!;
+  const fake = fileURLToPath(new URL('./benchmark-cli.mjs', import.meta.url));
+  writeFileSync(launcher, `@"${process.execPath}" "${fake}" ${provider} %*\r\n`);
+  const environment = { SystemRoot: system, PATH: join(system, 'System32'), USERPROFILE: owner, APPDATA: owner,
+    LOCALAPPDATA: owner, TEMP: owner, TMP: owner, [configuredPathVariable[provider]]: launcher };
+  const executor = new ExternalExecutor(root, directExternalHelpers({ environment, search: false }));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const alias = 'synthetic';
+  const agent = 'synthetic-project';
+  const unexpected = () => { throw new Error('External helper requested the gateway'); };
+  let gatewayCalls = 0;
+  const runtime = {
+    alias, aliases: [alias], setTurnBoundary: unexpected, gatewayCursor: unexpected, gatewaySince: unexpected, redact: (text: string) => text,
+    webSearch: () => { gatewayCalls++; return unexpected(); },
+    client: { session: { create: async (profile: object) => ({ ...profile, id: randomUUID() }),
+      prompt: () => { gatewayCalls++; return unexpected(); } },
+    message: { list: async () => { gatewayCalls++; return unexpected(); } } },
+  };
+  const completions = new Map<string, () => void>();
+  const audit = join(root, 'timing.jsonl');
+  // The benchmark can run this fixture on the base checkout before executeTurn was added.
+  const executeTurn = executor.executeTurn?.bind(executor);
+  const worker = { requiresReady() {}, executeTurn: executeTurn ??
+    ((...args: Parameters<ExternalExecutor['execute']>) => executor.execute(...args)) };
+  const chat = new ChatService(store, runtime as unknown as ConstructorParameters<typeof ChatService>[1], root, audit,
+    id => { for (const run of store.turns(id)) if (!['running', 'accepted'].includes(run.state)) completions.get(run.id)?.(); },
+    store, undefined, { externalWorker: () => worker } as unknown as DelegationService);
+  const close = async () => {
+    await chat.close();
+    store.close();
+    rmSync(project, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  };
+  try {
+    store.external.ensureTarget(provider);
+    store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
+    store.createAgent(store.agentCreation(agent, { name: 'Synthetic project' }, () => {}));
+    const folders = store.assistantProjects!;
+    store.updateAgent(agent, store.agents().find(({ id }) => id === agent)!.revision, { modelSource: provider }, 'available', false,
+      () => folders.configure(agent, { path: project, mode: 'review', classification: 'unclassified', confirm: true }, []));
+    await executor.refresh(provider, new AbortController().signal);
+    const create = () => chat.create('inspector', 'default', alias, undefined, { agentId: agent, workspaceID: store.defaultWorkspace(agent)! });
+    const session = await create();
+    const submit = async (text: string, conversation = session, signal?: AbortSignal) => {
+      const id = randomUUID();
+      const { promise, resolve } = Promise.withResolvers<void>();
+      completions.set(id, resolve);
+      await chat.submit(conversation, { id, text, attachments: [], workbook: false }, undefined, undefined, undefined, signal);
+      return { id, complete: promise.then(() => { completions.delete(id); return store.get(id); }) };
+    };
+    const native = (delay: number) => runHelperProcess({ file: launcher, args: cliArgs(provider, 'run', undefined, {}), cwd: project,
+      environment, signal: new AbortController().signal, input: String(delay) });
+    return { project, audit, chat, agent, folders, session, create, submit, close, native, legacy: !executeTurn,
+      gatewayCalls: () => gatewayCalls };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}

@@ -23,6 +23,7 @@ import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { directCliFixture, processGone } from '../fixtures/external-helpers/direct-cli.ts';
 import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
+import { helperChat } from '../fixtures/external-helpers/chat.ts';
 import { externalTurnSnapshot } from '../../apps/adapter/src/runs/external-turn.ts';
 import { LocalReferences } from '../../apps/adapter/src/runs/local-references.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
@@ -74,6 +75,59 @@ async function assertDirectPolicy(provider: Provider) {
 test('Codex direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('codex_cli'));
 test('Cursor direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('cursor_agent'));
 test('Gemini direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('gemini_cli'));
+
+for (const provider of ['codex_cli', 'claude_code'] as const) {
+  test(`${provider} resumes its own chat session and streams while reconciling the project copy`, { timeout: 60_000 }, async () => {
+    const helper = await helperChat(provider);
+    try {
+      const path = (name: string) => join(helper.project, name);
+      writeFileSync(path('changed.txt'), 'Old original');
+      writeFileSync(path('deleted.txt'), 'Deleted original');
+      writeFileSync(path('unchanged.txt'), 'Unchanged original');
+      const first = await helper.submit('Create draft');
+      const initial = await first.complete;
+      assert.equal(initial.state, 'verified', JSON.stringify(initial.external?.issue));
+      assert.ok(initial.external?.helperSession?.id);
+      assert.equal(existsSync(path('draft.txt')), false);
+
+      writeFileSync(path('changed.txt'), 'New original');
+      writeFileSync(path('added.txt'), 'Added original');
+      rmSync(path('deleted.txt'));
+      const next = await helper.submit('Review draft');
+      await until(async () => {
+        const state = await helper.chat.state(helper.session);
+        if (state.runs.find(run => run.id === next.id)?.state === 'running' &&
+            state.messages?.some(message => message.runId === next.id && message.text === 'Synthetic partial')) return true;
+      }, 15_000);
+      const result = await next.complete;
+      assert.equal(result.state, 'verified', JSON.stringify(result.external?.issue));
+      assert.deepEqual(result.external?.helperSession, initial.external?.helperSession);
+      assert.equal(helper.chat.externalFile(helper.session, first.id, 0)?.data.toString(), 'Pending draft');
+      assert.equal(helper.chat.externalFile(helper.session, next.id, 0)?.data.toString(), 'Updated draft');
+      assert.deepEqual(helper.folders.detail(helper.agent, first.id).files, [{ path: 'draft.txt', before: null, after: 'Updated draft' }]);
+
+      const state = await helper.chat.state(helper.session);
+      const timings = state.runs.find(run => run.id === next.id)!.helperTiming!;
+      assert.equal(timings.webSearchMs, 0);
+      assert.ok(timings.cliMs! >= 900 && timings.spawnToOutputMs! < timings.cliMs!);
+      for (const key of ['queueMs', 'projectMs', 'pendingMs', 'attachmentsMs', 'copyMs', 'preflightMs', 'collectMs', 'proposalMs'] as const) {
+        assert.ok(Number.isSafeInteger(timings[key]) && timings[key] >= 0, key);
+      }
+      assert.ok(timings.totalMs >= timings.cliMs!);
+      const audit = readFileSync(helper.audit, 'utf8');
+      assert.equal(audit.includes('Review draft') || audit.includes('Synthetic reply'), false);
+      const events = audit.trim().split('\n').map(line => JSON.parse(line));
+      assert.deepEqual(events.at(-1), { event: 'external-turn-timing', runID: next.id, provider, timings });
+      assert.equal(helper.gatewayCalls(), 0);
+
+      const other = await helper.create();
+      const different = await (await helper.submit('0', other)).complete;
+      assert.equal(different.state, 'verified');
+      assert.ok(different.external?.helperSession?.id);
+      assert.notEqual(different.external.helperSession.id, initial.external.helperSession.id);
+    } finally { await helper.close(); }
+  });
+}
 
 test('the adapter answers health requests during external project work', { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();

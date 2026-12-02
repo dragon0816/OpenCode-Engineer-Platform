@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const [provider, ...flags] = process.argv.slice(2);
+const claude = provider === 'claude_code';
+const emit = value => console.log(JSON.stringify(value));
+if (flags.includes('--version')) console.log(claude ? '1.2.3 (Claude Code)' : 'codex-cli 1.2.3');
+else if (flags.includes('status')) console.log(claude ? '{"loggedIn":true,"authMethod":"api_key"}' : 'Logged in using ChatGPT');
+else {
+  const task = readFileSync(0, 'utf8');
+  const resume = flags.indexOf(claude ? '--resume' : 'resume');
+  const id = resume === -1 ? randomUUID() : flags[resume + 1];
+  if (task === 'Create draft' || task === 'Review draft') {
+    assert.equal(flags.includes('--ephemeral') || flags.includes('--no-session-persistence'), false);
+    if (claude) assert.ok(flags.includes('stream-json') && flags.includes('--include-partial-messages'));
+  }
+  if (task === 'Create draft') {
+    assert.equal(resume, -1);
+    writeFileSync(join(process.env.USERPROFILE, 'working.json'), JSON.stringify({
+      cwd: process.cwd(), inode: String(statSync('unchanged.txt', { bigint: true }).ino),
+    }));
+    writeFileSync('draft.txt', 'Pending draft');
+  } else if (task === 'Review draft') {
+    assert.notEqual(resume, -1);
+    const original = JSON.parse(readFileSync(join(process.env.USERPROFILE, 'working.json'), 'utf8'));
+    assert.equal(process.cwd(), original.cwd);
+    assert.equal(String(statSync('unchanged.txt', { bigint: true }).ino), original.inode);
+    assert.equal(readFileSync('draft.txt', 'utf8'), 'Pending draft');
+    assert.equal(readFileSync('changed.txt', 'utf8'), 'New original');
+    assert.equal(readFileSync('added.txt', 'utf8'), 'Added original');
+    assert.equal(existsSync('deleted.txt'), false);
+    writeFileSync('draft.txt', 'Updated draft');
+  }
+  if (claude) {
+    emit({ type: 'system', subtype: 'init', session_id: id });
+    if (task === 'Review draft') emit({ type: 'assistant', message: { content: [{ type: 'tool_use', input: { body: 'x'.repeat(250_000) } }] } });
+    emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Synthetic partial' } } });
+  } else {
+    emit({ type: 'thread.started', thread_id: id });
+    emit({ type: 'turn.started' });
+    emit({ type: 'item.updated', item: { id: 'message', type: 'agent_message', text: 'Synthetic partial' } });
+  }
+  const ms = task === 'Review draft' ? 900 : Number(task);
+  if (ms) await delay(ms);
+  if (claude) emit({ type: 'result', subtype: 'success', is_error: false, session_id: id, result: 'Synthetic reply' });
+  else {
+    emit({ type: 'item.completed', item: { id: 'message', type: 'agent_message', text: 'Synthetic reply' } });
+    emit({ type: 'turn.completed' });
+  }
+}
