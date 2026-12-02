@@ -97,6 +97,7 @@ export type TurnBoundary = {
   addTools?: (count: number) => void;
   beforeRequest?: () => void;
   interruptedText?: (text: string) => void;
+  modelReady?: () => Promise<void>;
   modelBusy?: (waiting: boolean) => void;
   webEvidence?: (content: unknown, current: boolean) => unknown;
   webGuidance?: string;

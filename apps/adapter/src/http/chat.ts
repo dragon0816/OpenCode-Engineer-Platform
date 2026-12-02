@@ -2496,6 +2496,7 @@ export class ChatService {
         // Messages the owner sent during this turn and OEP merged into it reach the model at its next step.
         merges: () => routedMessages?.merges(run.id).map(({ id, input }) => ({ id, text: input.text, attachments: input.attachments })) ?? [],
         interruptedText: text => interruptedReplies.push(text),
+        modelReady: () => seat.resume(signal, waiting => this.markQueued(session, run.id, 'pool', waiting)),
         modelBusy: waiting => this.markQueued(session, run.id, 'model', waiting),
         claimMerges: ids => {
           const claimed = routedMessages?.claim(ids.filter(id => !this.rerouting.has(id))) ?? [];

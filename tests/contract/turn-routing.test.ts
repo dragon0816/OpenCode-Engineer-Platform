@@ -79,6 +79,45 @@ test('one turn at a time changes a project folder; others wait in order and read
   assert.equal(locks.holder('project:b'), 'turn-9');
 });
 
+test('a model continuation waits for the turn to reclaim its suspended seat', { timeout: 8_000 }, async t => {
+  const seats = new ModelSeat(1);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const other = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let calls = 0;
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic',
+    trace: () => {}, fetch: async () => {
+      calls++;
+      return Response.json({ choices: [{ message: { content: 'Synthetic reply' } }] });
+    } });
+  const marker = turnMarker('synthetic-resume');
+  const first = seats.run(async seat => {
+    seat.suspend();
+    relay.setTurnBoundary({ marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+      modelReady: async () => { resume.resolve(); await seat.resume(); } });
+    started.resolve();
+    await finish.promise;
+  });
+  await started.promise;
+  const unrelated = seats.run(() => other.promise);
+  const request = fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'synthetic', messages: [{ role: 'user', content: 'Synthetic request' + marker }] }) });
+  t.after(async () => {
+    other.resolve();
+    finish.resolve();
+    await Promise.allSettled([first, unrelated, request]);
+    await relay.close();
+  });
+  await Promise.race([resume.promise, request]);
+  assert.equal(calls, 0, 'the other turn still occupies the only seat');
+  other.resolve();
+  assert.equal((await request).status, 200);
+  assert.equal(calls, 1);
+  assert.equal(seats.taken, 1, 'the continuation reclaimed one seat');
+});
+
 test('merged messages are delivered once and repeated at the same place in later requests', () => {
   const anchors = new Map<string, string>();
   const turn = { role: 'user', content: 'Draft the synthetic report' };

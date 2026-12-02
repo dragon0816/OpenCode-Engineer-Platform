@@ -51,6 +51,7 @@ export class ModelSeat {
   private async execute<T>(work: (seat: ModelSeatLease) => Promise<T>) {
     let owned = true;
     let closed = false;
+    let resuming: Promise<void> | undefined;
     const suspend = () => {
       if (!owned) return;
       owned = false;
@@ -59,18 +60,21 @@ export class ModelSeat {
     };
     const tryResume = () => {
       if (closed) throw new DOMException('Model seat has closed', 'AbortError');
-      return owned ||= this.tryTake();
+      return owned ||= !resuming && this.tryTake();
     };
     const resume: ModelSeatLease['resume'] = async (signal, queued) => {
       signal?.throwIfAborted();
+      if (resuming) return resuming;
       if (tryResume()) return;
-      await this.wait(signal, queued);
-      owned = true;
-      if (closed || signal?.aborted) {
-        suspend();
-        signal?.throwIfAborted();
-        throw new DOMException('Model seat has closed', 'AbortError');
-      }
+      resuming = this.wait(signal, queued).then(() => {
+        owned = true;
+        if (closed || signal?.aborted) {
+          suspend();
+          signal?.throwIfAborted();
+          throw new DOMException('Model seat has closed', 'AbortError');
+        }
+      }).finally(() => { resuming = undefined; });
+      return resuming;
     };
     try { return await work({ suspend, tryResume, resume }); }
     finally { closed = true; suspend(); }

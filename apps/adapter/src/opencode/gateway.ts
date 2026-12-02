@@ -457,6 +457,8 @@ export async function startGateway(options: GatewayConnection & {
           };
           const signal = AbortSignal.any([abort.signal, idle.signal, ...(policy ? [policy.signal] : [])]);
           signal.throwIfAborted();
+          // OpenCode can continue after its tool deadline while the adapter is still reacquiring the turn's seat.
+          if (policy?.modelReady) await policy.modelReady();
           const model = body.model;
           attempt = policy && await backoff.attempt(model, signal, policy.modelBusy);
           const authorize = () => {
