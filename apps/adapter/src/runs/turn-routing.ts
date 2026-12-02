@@ -12,20 +12,29 @@ export type RouteReason = 'default-steer' | 'default-queue' | 'default-fork' | '
  * (in order). Read-only turns never take it.
  */
 export class ProjectLocks {
-  private readonly held = new Map<string, { owner: string; waiting: { owner: string; resolve: () => void; reject: (reason: unknown) => void }[] }>();
+  private readonly held = new Map<string, { owners: Set<string>; waiting: {
+    owner: string; resolve: () => void; notify: () => void;
+  }[] }>();
 
-  holder(key: string) { return this.held.get(key)?.owner; }
+  holder(key: string) { return this.held.get(key)?.owners.values().next().value; }
+
+  /** Restores ownership before admitting work after restart. Previously launched jobs may overlap. */
+  recover(key: string, owner: string) {
+    const entry = this.held.get(key);
+    if (entry) entry.owners.add(owner);
+    else this.held.set(key, { owners: new Set([owner]), waiting: [] });
+  }
 
   /** Resolves once `owner` holds the lock of `key`; `queued` is told while it waits. Re-entrant for the same owner. */
   async acquire(key: string, owner: string, signal: AbortSignal, queued?: (waiting: boolean) => void) {
     signal.throwIfAborted();
     const entry = this.held.get(key);
-    if (!entry) { this.held.set(key, { owner, waiting: [] }); return; }
-    if (entry.owner === owner) return;
+    if (!entry) { this.recover(key, owner); return; }
+    if (entry.owners.has(owner)) return;
     queued?.(true);
     try {
       await new Promise<void>((resolve, reject) => {
-        const waiter = { owner, resolve: () => { signal.removeEventListener('abort', abort); resolve(); }, reject };
+        const waiter = { owner, resolve: () => { signal.removeEventListener('abort', abort); resolve(); }, notify: () => queued?.(true) };
         const abort = () => {
           const index = entry.waiting.indexOf(waiter);
           if (index >= 0) entry.waiting.splice(index, 1);
@@ -52,11 +61,14 @@ export class ProjectLocks {
   /** Releases every lock `owner` holds; the next waiter takes it. */
   release(owner: string) {
     for (const [key, entry] of this.held) {
-      if (entry.owner !== owner) continue;
-      const next = entry.waiting.shift();
-      if (!next) { this.held.delete(key); continue; }
-      entry.owner = next.owner;
-      next.resolve();
+      if (!entry.owners.delete(owner)) continue;
+      if (!entry.owners.size) {
+        const next = entry.waiting.shift();
+        if (!next) { this.held.delete(key); continue; }
+        entry.owners.add(next.owner);
+        next.resolve();
+      }
+      for (const waiter of entry.waiting) waiter.notify();
     }
   }
 }

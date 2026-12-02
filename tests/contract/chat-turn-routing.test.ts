@@ -534,7 +534,7 @@ test('a recovered helper job cannot be stopped while alive, frees other conversa
     const input = turn('Synthetic helper waiting for recovery');
     store.saveTurn(session.id, { id: input.id, mode: 'external-chat', state: 'accepted', workspace: '', createdAt: Date.now(),
       sessionID: session.upstreamID, retries: 0, errors: [], external: { provider: 'codex_cli', text: input.text,
-        digest: 'synthetic', includesSources: false, helperJob: { pid: commands[index].pid! } } }, input.id, undefined,
+        digest: 'synthetic', includesSources: false, helperJob: { pid: commands[index].pid!, projectIdentity: 'synthetic-folder' } } }, input.id, undefined,
     { agentId: 'main', source: 'direct', sourceKey: 'web:' + input.id, effectClass: 'verified_read',
       run: { store: 'web', id: input.id }, payload: { kind: 'web-turn', sessionId: session.id, serialKey: 'web:' + session.id, input } });
     const lease = store.workItems.claim(item => item.runId === input.id)!;
@@ -544,6 +544,10 @@ test('a recovered helper job cannot be stopped while alive, frees other conversa
   });
   const resumed = await restart();
   await until(() => ids.every(id => resumed.store.workItems.byRun('web', id)?.state === 'indeterminate'));
+  const writers = resumed.store.assistantProjects!.writers;
+  assert.equal(writers.holder('synthetic-folder'), ids[0]);
+  let admitted = false;
+  const next = writers.run('synthetic-folder', 'new-writer', AbortSignal.timeout(8000), () => { admitted = true; });
   await assert.rejects(resumed.chat.cancel(sessions[0], ids[0]), { status: 409 });
   const independent = await resumed.chat.create('inspector');
   const input = turn('Synthetic independent conversation');
@@ -557,7 +561,10 @@ test('a recovered helper job cannot be stopped while alive, frees other conversa
     else await until(() => resumed.store.get(ids[index]).state === 'cancelled');
     assert.equal(resumed.store.workItems.byRun('web', ids[index])?.state, 'cancelled');
     assert.equal(resumed.store.get(ids[index]).external?.issue, undefined);
+    if (index === 0) assert.equal(admitted, false, 'the other recovered process still owns the folder');
   }
+  await next;
+  assert.equal(admitted, true);
   await until(() => runtime.modelSeat.taken === 0);
 });
 

@@ -9,7 +9,7 @@ using Microsoft.Win32.SafeHandles;
 
 public sealed partial class PhaseZeroJob
 {
-    private ProcessInfo StartTerminalWorker(string executable, string script, string folder)
+    private ProcessInfo StartTerminalProcess(string executable, string commandLine, string folder)
     {
         const int JobListAttribute = 0x0002000D, HandleListAttribute = 0x00020002;
         const uint ExtendedStartupInfoNoWindow = 0x08080000, UseStandardHandles = 0x100;
@@ -37,7 +37,7 @@ public sealed partial class PhaseZeroJob
                 Size = (uint)Marshal.SizeOf(typeof(StartupInfoEx)), Flags = UseStandardHandles,
                 Input = handles[0], Output = handles[1], Error = handles[2] }, Attributes = list };
             ProcessInfo process;
-            var command = new StringBuilder("\"" + executable + "\" \"" + script + "\"");
+            var command = new StringBuilder(commandLine);
             if (!CreateProcess(executable, command, IntPtr.Zero, IntPtr.Zero, true, ExtendedStartupInfoNoWindow,
                 IntPtr.Zero, folder, ref startup, out process)) throw new Win32Exception();
             CloseHandle(process.Thread);
@@ -53,23 +53,30 @@ public sealed partial class PhaseZeroJob
 
     public static int RunTerminalWorker(string executable, string script, string folder, int ownerProcess, string stopFile)
     {
+        return RunTerminalProcess(executable, "\"" + executable + "\" \"" + script + "\"", folder, ownerProcess, stopFile) == 0 ? 0 : 1;
+    }
+
+    public static int RunTerminalProcess(string executable, string commandLine, string folder, int ownerProcess, string stopFile)
+    {
         using (var owner = Process.GetProcessById(ownerProcess))
         using (var ownerExit = new EventWaitHandle(false, EventResetMode.ManualReset))
         using (var workerExit = new EventWaitHandle(false, EventResetMode.ManualReset))
         using (var job = new PhaseZeroJob())
         {
             ownerExit.SafeWaitHandle = new SafeWaitHandle(owner.Handle, false);
-            if (owner.HasExited) return 1;
-            var worker = job.StartTerminalWorker(executable, script, folder);
+            if (owner.HasExited || File.Exists(stopFile)) return 1;
+            var worker = job.StartTerminalProcess(executable, commandLine, folder);
             workerExit.SafeWaitHandle = new SafeWaitHandle(worker.Process, true);
-            var exits = new WaitHandle[] { ownerExit, workerExit };
-            int reason;
-            do { reason = WaitHandle.WaitAny(exits, 100); }
-            while (reason == WaitHandle.WaitTimeout && !File.Exists(stopFile));
-            uint code;
-            bool success = reason == 1 && GetExitCodeProcess(worker.Process, out code) && code == 0;
-            job.TerminateAndWait(-1);
-            return success ? 0 : 1;
+            try
+            {
+                var exits = new WaitHandle[] { ownerExit, workerExit };
+                int reason;
+                do { reason = WaitHandle.WaitAny(exits, 100); }
+                while (reason == WaitHandle.WaitTimeout && !File.Exists(stopFile));
+                uint code;
+                return reason == 1 && GetExitCodeProcess(worker.Process, out code) ? unchecked((int)code) : 1;
+            }
+            finally { job.TerminateAndWait(-1); }
         }
     }
 }

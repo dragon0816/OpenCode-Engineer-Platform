@@ -310,6 +310,7 @@ export class ChatService {
   private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments };
   private secrets?: SecretDestinations;
   private readonly queued = new Map<string, QueueReason>();
+  private readonly waitingForProject = new Map<string, string>();
   private readonly stoppingAgents = new Set<string>();
   // The paired browser that sent each routed message, for its follow-up or forked turn.
   private readonly routedPairs = new Map<string, Pairing>();
@@ -401,6 +402,12 @@ export class ChatService {
         else if (!work && active.has(run.state)) {
           this.store.change(run.id, run.state === 'accepted' ? 'failed' : 'indeterminate',
             { errors: ['OEP restarted before this turn could be verified. The message was not resent'] });
+        }
+        if (run.external?.helperJob && !this.helperStopped(run) && this.store.get(run.id).state !== 'cancelled') {
+          const folders = this.ledger.assistantProjects;
+          const owner = this.store.sessionOwner(session);
+          const identity = run.external.helperJob.projectIdentity ?? (owner && folders?.get(owner.agentID)?.identity);
+          if (identity) folders?.writers.recover(identity, run.id);
         }
         if (!work && run.external && this.store.get(run.id).state === 'indeterminate') this.recheckHelper(run.id, run, session);
       }
@@ -813,6 +820,7 @@ export class ChatService {
       messages.splice(last < 0 ? messages.length : last + 1, 0,
         { id: run.id + '-interrupted-reply', role: 'assistant', text, runId: run.id, createdAt: run.finishedAt });
     }
+    const routed = this.store.runStore === 'web' ? this.store.routedMessages().forSession(session.id) : [];
     if (runs.some(({ external }) => external)) {
       messages ??= [];
       for (const run of runs) {
@@ -852,8 +860,9 @@ export class ChatService {
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
     const projectChanges = owner && this.ledger.assistantProjects?.pendingHelperChanges(owner.agentID, session.id);
     return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail,
-      runs: runs.map(run => ({ ...publicRun(run), ...(this.queued.has(run.id) && { queued: this.queued.get(run.id) }) })),
-      routed: this.store.runStore === 'web' ? this.store.routedMessages().forSession(session.id).map(record => this.publicRouted(record)) : [],
+      runs: runs.map(run => ({ ...publicRun(run), ...(this.queued.has(run.id) && { queued: this.queued.get(run.id) }),
+        projectBlocker: this.projectBlocker(run.id) })),
+      routed: routed.map(record => this.publicRouted(record)),
       // A conversation OEP opened for a routed message links back to the conversation and message it came from.
       ...(this.store.runStore === 'web' && this.forkedFrom(session.id)),
       attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id), projectChanges,
@@ -1321,6 +1330,27 @@ export class ChatService {
     this.notify(session.id);
   }
 
+  private projectBlocker(runId: string) {
+    const identity = this.waitingForProject.get(runId);
+    const holder = identity && this.ledger.assistantProjects?.writers.holder(identity);
+    if (!holder) return;
+    if (holder.startsWith('terminal:')) {
+      const [, project, id] = holder.split(':');
+      return { kind: 'terminal' as const, project, id };
+    }
+    const job = holder.startsWith('job:') ? holder.split(':')[1] : holder;
+    if (this.store.hasTurn(job)) {
+      const upstream = this.store.get(job).sessionID;
+      return { kind: 'job' as const, session: this.store.sessions().find(session => session.upstreamID === upstream)?.id };
+    }
+  }
+
+  private markProjectWait(session: WebSession, runId: string, identity: string | undefined, waiting: boolean) {
+    if (identity && waiting) this.waitingForProject.set(runId, identity);
+    else this.waitingForProject.delete(runId);
+    this.markQueued(session, runId, 'project', waiting);
+  }
+
   private pendingFiles(session: WebSession, ids: string[], allowReferences: boolean, requireReferenceTools = true) {
     const uploads: string[] = [];
     const references = new Map<string, LocalReference>();
@@ -1386,16 +1416,18 @@ export class ChatService {
     const stop = new AbortController();
     const waiting = AbortSignal.any([this.stop.signal, signal, stop.signal]);
     let reconciling = false;
-    const done = this.modelSeat.run(async () => {
-      if (run.external) await this.executeExternal(session, run, input, waiting, start, channel, delegation);
-      else reconciling = await this.execute(session, run, input, waiting, start, channel, delegation, task, current);
+    const poolStatus = (queued: boolean) => this.markQueued(session, run.id, 'pool', queued);
+    const done = (async () => {
+      if (run.external) await this.executeExternal(session, run, input, waiting, start, poolStatus, channel, delegation);
+      else reconciling = await this.modelSeat.run(() =>
+        this.execute(session, run, input, waiting, start, channel, delegation, task, current), waiting, poolStatus);
       const latest = this.store.get(run.id);
       if (latest.state === 'indeterminate') {
         if (!latest.external || latest.external.helperJob && !this.helperStopped(latest)) this.modelSeat.hold(workId);
         if (latest.external) this.recheckHelper(workId, latest, session);
         if (reconciling) this.reconcileWhenIdle(workId, run);
       }
-    }, waiting, queued => this.markQueued(session, run.id, 'pool', queued));
+    })();
     this.executing.set(run.id, { stop, done });
     try { await done; }
     catch (error) {
@@ -1405,7 +1437,10 @@ export class ChatService {
       this.executing.delete(run.id);
       this.pairedTurns.delete(run.id);
       this.queued.delete(run.id);
-      this.ledger.assistantProjects?.writers.release(run.id);
+      const latest = this.store.get(run.id);
+      if (latest.state !== 'indeterminate' || !latest.external?.helperJob || this.helperStopped(latest)) {
+        this.ledger.assistantProjects?.writers.release(run.id);
+      }
       this.notify(session.id);
     }
     // A turn that is being reconciled keeps its pending messages until the dispatcher records its outcome.
@@ -1491,7 +1526,7 @@ export class ChatService {
 
   // The helper decides when to give up; OEP sets no run deadline or turn count (owner decision 2026-12-01).
   private async executeExternal(session: WebSession, run: RunRecord, input: Turn, signal: AbortSignal,
-    start: () => void, channel?: Destination, delegation?: DelegatedTurn) {
+    start: () => void, poolStatus: (waiting: boolean) => void, channel?: Destination, delegation?: DelegatedTurn) {
     const item = run.external!;
     const started = performance.now();
     const timing = new ExternalTiming();
@@ -1523,30 +1558,40 @@ export class ChatService {
       const index = turns.findIndex(({ id }) => id === run.id);
       const prior = index > 0 ? turns[index - 1] : undefined;
       const project = initial.manifest.project;
-      // One turn at a time may change a project folder; read-only turns never wait here.
-      if (project) {
-        const folders = this.ledger.assistantProjects!;
-        const binding = folders.get(project.assistant);
-        if (!binding || binding.revision !== project.revision) throw new HttpError(409, 'project-folder-conflict');
-        await folders.writers.acquire(binding.identity, run.id, signal, queued => this.markQueued(session, run.id, 'project', queued));
-      }
+      const folders = this.ledger.assistantProjects;
+      const binding = project && folders?.get(project.assistant);
+      if (project && binding?.revision !== project.revision) throw new HttpError(409, 'project-folder-conflict');
+      const projectIdentity = binding?.identity;
       const scope = createHash('sha256').update(JSON.stringify([initial.settingsRevision, project?.assistant, project?.revision])).digest('hex');
       const native = prior?.state === 'verified' && prior.external?.provider === item.provider ? prior.external.helperSession : undefined;
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-helper-unavailable');
-      const result = await worker.executeTurn(initial, signal, async (_version, guardedJob) => {
+      const execute = () => worker.executeTurn(initial, signal, async (_version, guardedJob) => {
         await capture();
         delegation?.beforeRequest();
         start();
-        this.store.change(run.id, 'running', guardedJob ? { external: { ...item, helperJob: {} } } : {});
+        this.store.change(run.id, 'running', guardedJob ? { external: { ...item, helperJob: { projectIdentity } } } : {});
         this.notify(session.id);
       }, capture, { timing,
-        onJob: pid => this.store.change(run.id, 'running', { external: { ...item, helperJob: { pid } } }), resume: native?.scope === scope ? native.id : undefined,
+        onJob: pid => this.store.change(run.id, 'running', { external: { ...item, helperJob: { pid, projectIdentity } } }),
+        resume: native?.scope === scope ? native.id : undefined,
         publish: text => {
           if (signal.aborted) return;
           this.externalReplies.set(run.id, stripTransportText(this.runtime.redact(text)).toWellFormed());
           this.notify(session.id);
         } });
+      let admitted = projectIdentity ? undefined : this.modelSeat.run(execute, signal, poolStatus);
+      while (!admitted) {
+        const writers = folders!.writers;
+        await writers.acquire(projectIdentity!, run.id, signal, waiting => this.markProjectWait(session, run.id, projectIdentity, waiting));
+        check();
+        admitted = this.modelSeat.tryRun(execute);
+        if (admitted) break;
+        // A Gateway turn already in the pool can need this folder for a tool. Let it proceed before retrying admission.
+        writers.release(run.id);
+        await this.modelSeat.run(async () => {}, signal, poolStatus);
+      }
+      const result = await admitted;
       const { copyDirectory, changes, manifestSha256, proposed } = result;
       const reply = stripTransportText(this.runtime.redact(result.reply)).slice(0, 24_000).toWellFormed();
       if (project && proposed.length) await timing.measure('proposalMs', async () => {
@@ -1595,6 +1640,7 @@ export class ChatService {
         if (!work && session) {
           if (!this.helperStopped(run)) return;
           this.store.change(run.id, 'cancelled', { finishedAt: Date.now(), external: { ...run.external!, issue: undefined } });
+          this.ledger.assistantProjects?.writers.release(run.id);
           this.notify(session.id);
           this.releaseRouted(session, run.id);
         }
@@ -1662,6 +1708,7 @@ export class ChatService {
       }
     }
     this.modelSeat.release(item.id);
+    this.ledger.assistantProjects?.writers.release(run.id);
     clearInterval(this.helperRechecks.get(item.id));
     this.helperRechecks.delete(item.id);
   }
@@ -1729,6 +1776,7 @@ export class ChatService {
       if (work?.state === 'indeterminate' && work.leaseId) await this.dispatcher.resolve(work.id, work.leaseId, 'cancelled');
       else if ((!work || work.state === 'cancelled') && this.store.get(id).state === 'indeterminate') {
         this.store.change(id, 'cancelled', { finishedAt: Date.now(), external: { ...run.external, issue: undefined } });
+        this.ledger.assistantProjects?.writers.release(id);
         this.notify(session.id);
         this.releaseRouted(session, id);
       }
@@ -1916,12 +1964,12 @@ export class ChatService {
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
       const withWriter = <T>(active: AbortSignal, operation: (writer: string) => T | Promise<T>) => {
-        const writer = randomUUID();
+        const writer = 'job:' + run.id + ':' + randomUUID();
         const folders = this.ledger.assistantProjects;
         return folders ? folders.withWriter(scope.agentID, writer, active, () => {
           if (!liveScope()) throw new HttpError(409, 'project-folder-conflict');
           return operation(writer);
-        }, queued => this.markQueued(session, run.id, 'project', queued)) : operation(writer);
+        }, waiting => this.markProjectWait(session, run.id, folders.get(scope.agentID)?.identity, waiting)) : operation(writer);
       };
       const write = (name: string, content: string, active = signal) => withWriter(active, () => {
         if (input.workbook || name === workbookInput || (delegation && canWriteWorkbook && name === workbookName)) {

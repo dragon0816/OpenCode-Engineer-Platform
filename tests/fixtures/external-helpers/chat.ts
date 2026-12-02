@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ChatService } from '../../../apps/adapter/src/http/chat.ts';
 import type { DelegationService } from '../../../apps/adapter/src/runs/delegation.ts';
+import { ModelSeat } from '../../../apps/adapter/src/opencode/model-seat.ts';
 import { cliArgs } from '../../../apps/adapter/src/runs/external-cli.ts';
 import { configuredPathVariable, directExternalHelpers, runHelperProcess } from '../../../apps/adapter/src/runs/external-direct.ts';
 import { ExternalExecutor } from '../../../apps/adapter/src/runs/external-executor.ts';
@@ -29,7 +30,7 @@ export async function helperChat(provider: 'codex_cli' | 'claude_code') {
   const unexpected = () => { throw new Error('External helper requested the gateway'); };
   let gatewayCalls = 0;
   const runtime = {
-    alias, aliases: [alias], setTurnBoundary: unexpected, gatewayCursor: unexpected, gatewaySince: unexpected, redact: (text: string) => text,
+    alias, aliases: [alias], modelSeat: new ModelSeat(), setTurnBoundary: unexpected, gatewayCursor: unexpected, gatewaySince: unexpected, redact: (text: string) => text,
     webSearch: () => { gatewayCalls++; return unexpected(); },
     client: { session: { create: async (profile: object) => ({ ...profile, id: randomUUID() }),
       prompt: () => { gatewayCalls++; return unexpected(); } },
@@ -58,7 +59,7 @@ export async function helperChat(provider: 'codex_cli' | 'claude_code') {
     store.updateAgent(agent, store.agents().find(({ id }) => id === agent)!.revision, { modelSource: provider }, 'available', false,
       () => folders.configure(agent, { path: project, mode: 'review', classification: 'unclassified', confirm: true }, []));
     await executor.refresh(provider, new AbortController().signal);
-    const create = () => chat.create('inspector', 'default', alias, undefined, { agentId: agent, workspaceID: store.defaultWorkspace(agent)! });
+    const create = (agentId = agent) => chat.create('inspector', 'default', alias, undefined, { agentId, workspaceID: store.defaultWorkspace(agentId)! });
     const session = await create();
     const submit = async (text: string, conversation = session, signal?: AbortSignal) => {
       const id = randomUUID();
@@ -69,7 +70,7 @@ export async function helperChat(provider: 'codex_cli' | 'claude_code') {
     };
     const native = (delay: number) => runHelperProcess({ file: launcher, args: cliArgs(provider, 'run', undefined, {}), cwd: project,
       environment, signal: new AbortController().signal, input: String(delay) });
-    return { project, audit, chat, agent, folders, session, create, submit, close, native, legacy: !executeTurn,
+    return { project, audit, chat, agent, folders, store, modelSeat: runtime.modelSeat, session, create, submit, close, native, legacy: !executeTurn,
       gatewayCalls: () => gatewayCalls };
   } catch (error) {
     await close();

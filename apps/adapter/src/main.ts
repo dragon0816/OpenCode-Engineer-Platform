@@ -976,7 +976,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const folders = store.assistantProjects!;
         folders.terminalDirectory(project, binding.revision);
         return send(response, 201, terminals.open(project, binding.revision, csrf, input, (id, signal, launch, waiting) =>
-          folders.withWriter(project, id, signal, () => {
+          folders.withWriter(project, `terminal:${project}:${id}`, signal, () => {
             if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
             if (terminalBinding(project)?.revision !== binding.revision) throw new HttpError(404, 'terminal-unbound');
             const path = folders.terminalDirectory(project, binding.revision);

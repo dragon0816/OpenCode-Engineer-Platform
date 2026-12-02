@@ -172,6 +172,47 @@ test('a message merged into a running helper turn becomes the next input of the 
   } finally { await helper.close(); }
 });
 
+test('a helper waiting for the terminal leaves the model seat available to another conversation', { timeout: 60_000 }, async () => {
+  const helper = await helperChat('codex_cli');
+  const id = randomUUID();
+  const terminal = 'terminal:' + helper.agent + ':' + id;
+  const { writers } = helper.folders;
+  try {
+    helper.modelSeat.setCapacity(1);
+    const agent = 'independent-synthetic';
+    helper.store.createAgent(helper.store.agentCreation(agent, { name: 'Independent synthetic assistant' }, () => {}));
+    helper.store.updateAgent(agent, helper.store.agents().find(({ id }) => id === agent)!.revision,
+      { modelSource: 'codex_cli' }, 'available');
+    const independent = await helper.create(agent);
+    const binding = helper.folders.get(helper.agent)!;
+    await writers.acquire(binding.identity, terminal, AbortSignal.timeout(10_000));
+    const waiting = await helper.submit('0');
+    const row = await until(async () => (await helper.chat.state(helper.session)).runs.find(run =>
+      run.id === waiting.id && run.queued === 'project'), 10_000);
+    assert.equal(helper.modelSeat.taken, 0);
+    assert.deepEqual(row.projectBlocker, { kind: 'terminal', project: helper.agent, id });
+    const unrelated = await helper.submit('0', independent);
+    assert.equal((await unrelated.complete).state, 'verified');
+    assert.equal(helper.store.get(waiting.id).state, 'accepted');
+
+    // A Gateway turn already in the seat must also be able to take the folder for a later tool call.
+    const entered = Promise.withResolvers<void>();
+    const useFolder = Promise.withResolvers<void>();
+    const gateway = helper.modelSeat.run(async () => {
+      entered.resolve();
+      await useFolder.promise;
+      await writers.run(binding.identity, 'gateway-tool', AbortSignal.timeout(10_000), () => {});
+    });
+    try {
+      await entered.promise;
+      writers.release(terminal);
+      await until(async () => (await helper.chat.state(helper.session)).runs.some(run =>
+        run.id === waiting.id && run.queued === 'pool') || undefined, 10_000);
+    } finally { useFolder.resolve(); await gateway; }
+    assert.equal((await waiting.complete).state, 'verified');
+  } finally { writers.release(terminal); await helper.close(); }
+});
+
 test('the adapter answers health requests during external project work', { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();
   const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-responsive-project-'));

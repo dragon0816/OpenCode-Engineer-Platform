@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { grantsTerminal } from '../../apps/adapter/src/http/chat.ts';
@@ -7,6 +7,7 @@ import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts
 import { allowedModelTool, builderToolNames, pythonTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { parseTerminalCommand, readOnlyGit, refusedTerminalCommand, terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { resolveProgram, runTerminalFolder, terminalFolderEnvironment } from '../../apps/adapter/src/runs/terminal-folder.ts';
+import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 
 test('terminal accepts only bounded argv for allowed Python and read-only Git commands', () => {
   const literal = ['-c', 'import sys; print(sys.argv[1:])', '|', '&', '>', 'quote" and slash\\', ''];
@@ -104,3 +105,34 @@ test('the folder terminal runs in the project folder with a clean environment an
     await assert.rejects(runTerminalFolder(root, parseTerminalCommand({ program: 'node', cwd: 'folder', timeoutSeconds: 5,
       args: ['-e', 'setInterval(() => {}, 1000)'] })!, AbortSignal.timeout(30_000), text => text, env), /terminal-timeout|時間上限/);
   });
+
+test('a folder terminal releases the writer only after its detached child is gone', { skip: process.platform !== 'win32' }, async t => {
+  const root = mkdtempSync(join(resolve('.phase0/tmp'), 'tf-job-'));
+  const ready = join(root, 'ready.txt');
+  t.after(() => {
+    if (existsSync(ready)) {
+      const pid = Number(readFileSync(ready, 'utf8'));
+      try { process.kill(pid); } catch { /* The wrapper already stopped the fixture child. */ }
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  writeFileSync(join(root, 'child.cjs'), `
+    require('node:fs').writeFileSync('ready.txt', String(process.pid));
+    setInterval(() => require('node:fs').writeFileSync('writer.txt', 'Synthetic background write'), 100);
+  `);
+  writeFileSync(join(root, 'parent.cjs'), `
+    require('node:child_process').spawn(process.execPath, ['child.cjs'], { detached: true, stdio: 'ignore' }).unref();
+    const timer = setInterval(() => { if (require('node:fs').existsSync('ready.txt')) clearInterval(timer); }, 15);
+  `);
+  const env = { ...terminalFolderEnvironment(), PATH: dirname(process.execPath) };
+  const signal = AbortSignal.timeout(30_000);
+  const command = parseTerminalCommand({ program: 'node', cwd: 'folder', args: ['parent.cjs'] })!;
+  const writers = new ProjectLocks();
+  const commandDone = writers.run(root, 'terminal', signal, () => runTerminalFolder(root, command, signal, text => text, env));
+  const nextWriter = writers.run(root, 'next', signal, () => {
+    const pid = Number(readFileSync(ready, 'utf8'));
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  });
+  assert.equal((await commandDone).exitCode, 0);
+  await nextWriter;
+});

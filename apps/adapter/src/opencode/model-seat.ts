@@ -32,26 +32,32 @@ export class ModelSeat {
   get taken() { return this.active + this.holds.size; }
   get waiting() { return this.queue.length; }
 
+  /** Takes an immediately available seat. Callers with another lock can retry without waiting while holding it. */
+  tryRun<T>(work: () => Promise<T>): Promise<T> | undefined {
+    if (this.queue.length || this.capacity && this.active >= this.capacity) return;
+    this.active++;
+    return this.execute(work);
+  }
+
+  private async execute<T>(work: () => Promise<T>) {
+    try { return await work(); }
+    finally { this.active--; this.pump(); }
+  }
+
   /**
    * Runs `work` in a seat. `queued` is told when the work has to wait (true) and when it gets its seat after waiting
    * (false), so a turn can show 「排隊中」.
    */
   run<T>(work: () => Promise<T>, signal?: AbortSignal, queued?: (waiting: boolean) => void): Promise<T> {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    const execute = async () => {
-      try { return await work(); }
-      finally { this.active--; this.pump(); }
-    };
-    if (!this.queue.length && (!this.capacity || this.active < this.capacity)) {
-      this.active++;
-      return execute();
-    }
+    const immediate = this.tryRun(work);
+    if (immediate) return immediate;
     return new Promise<T>((resolve, reject) => {
       const waiter: Waiter = {
         start: () => {
           signal?.removeEventListener('abort', waiter.abort);
           queued?.(false);
-          execute().then(resolve, reject);
+          this.execute(work).then(resolve, reject);
         },
         abort: () => {
           const index = this.queue.indexOf(waiter);

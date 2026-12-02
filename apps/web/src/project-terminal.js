@@ -421,5 +421,25 @@ export function bindProjectTerminal(prompt, transferSelection) {
     }
   }
 
-  return { update, commands };
+  async function reveal(id) {
+    const target = workspace;
+    if (!target) return;
+    selectingForCommand = true;
+    selectPanel(tab);
+    selectingForCommand = false;
+    await load(target);
+    if (workspace !== target || pane.hidden) return;
+    let session = target.sessions.find(session => session.id === id);
+    if (!session) {
+      const { sessions } = await call(target, 'list');
+      const record = sessions.find(session => session.id === id);
+      if (record && workspace === target && !pane.hidden) {
+        const { Terminal, FitAddon } = await emulator;
+        session = makeSession(target, record, Terminal, FitAddon);
+      }
+    }
+    if (workspace === target && !pane.hidden) render(target, session ?? target.selected ?? target.sessions[0]);
+  }
+
+  return { update, commands, reveal };
 }

@@ -89,6 +89,7 @@ const stop = find('stop');
 const messages = find('messages');
 const commandBlocks = bindCommandBlocks(messages);
 const progress = find('progress');
+const progressWriter = find('progress-writer');
 const activityList = find('activity');
 const sessionTitle = find('session-title');
 const projectFilesToggle = find('toggle-project-files');
@@ -1325,12 +1326,27 @@ function updateProgress() {
   const latest = current.state?.runs.at(-1);
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
-  const label = latest?.queued && latest.state === 'accepted'
-    ? ({ project: message('chat.queued-project'), model: message('chat.queued-model'), pool: message('chat.queued-pool') })[latest.queued]
+  const blocker = latest?.queued === 'project' && latest.projectBlocker;
+  const label = latest?.queued && activeStates.has(latest.state)
+    ? ({ project: blocker?.kind === 'terminal' ? message('chat.queued-project-terminal') :
+      blocker?.kind === 'job' ? message('chat.queued-project-job') : message('chat.queued-project'),
+    model: message('chat.queued-model'), pool: message('chat.queued-pool') })[latest.queued]
     : current.pendingAt || latest?.state === 'running' ? message('chat.generating-a-reply') : statuses[latest?.state];
   const text = elapsed === undefined ? (label ?? message('chat.waiting-for-a-message')) : message('chat.status-elapsed-seconds-s', { status: label, seconds: elapsed });
   if (progress.textContent !== resolveText(text)) setText(progress, text);
+  progressWriter.hidden = !(blocker?.kind === 'terminal' || blocker?.session);
+  if (!progressWriter.hidden) setText(progressWriter, blocker.kind === 'terminal' ?
+    message('chat.open-blocking-terminal') : message('chat.open-blocking-job'));
 }
+progressWriter.addEventListener('click', async () => {
+  const blocker = current?.state?.runs.at(-1)?.projectBlocker;
+  try {
+    if (blocker?.kind === 'terminal') {
+      if (sessionAgent(current?.id)?.id !== blocker.project) await openProjectChat(blocker.project);
+      if (sessionAgent(current?.id)?.id === blocker.project) await projectTerminal.reveal(blocker.id);
+    } else if (blocker?.session) await openRoutedSession(blocker.session);
+  } catch (error) { showError(error); }
+});
 setInterval(updateProgress, 1000);
 
 // After OEP restarts, OpenCode can answer a moment later than OEP itself, and no event follows when it does. While a
@@ -1782,6 +1798,7 @@ function select(id) {
     updateSessionAlias();
     setText(sessionTitle, message('ui.chat'));
     progress.textContent = '';
+    progressWriter.hidden = true;
     messages.replaceChildren(node('p', message('ui.select-or-create-a-session-to-start'), 'empty'));
     attachmentList.replaceChildren();
     emptyList(artifactList, message('ui.no-downloadable-files-yet'));
