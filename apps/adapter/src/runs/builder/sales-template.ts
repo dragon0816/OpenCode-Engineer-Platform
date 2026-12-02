@@ -17,6 +17,35 @@ export type InstalledSalesScript = { profile: string; actions: unknown[]; origin
 
 /** Values the builder may set when it creates a draft from the template (oep_build_from_template). */
 export type SalesTemplateValues = { date_from?: string; date_to?: string; crm_from?: string; crm_to?: string; usd?: number; twd?: number };
+export type TemplateLocale = 'zh-TW' | 'en';
+
+/**
+ * The template's own words (title, description, parameter labels, the checkpoint question and its answer) in the
+ * conversation's language (field report on 1.0.38: English checkpoint text in a zh-TW UI). Only labels change: the steps,
+ * bindings and the workbook stay the same in every language.
+ */
+export const salesTemplateText = {
+  en: {
+    title: 'Sales orders by owner and month (EUR)',
+    description: 'Searches the CRM sales orders for the fiscal year, maps each owner to a department with the uploaded mapping ' +
+      'workbook, and writes the Owner x month EUR workbook (eight sheets with checks). The owner confirms before the CRM search.',
+    date_from: 'Fiscal year start', date_to: 'Fiscal year end',
+    crm_from: 'Start date as typed in the CRM filter (DD.MM.YYYY)', crm_to: 'End date as typed in the CRM filter (DD.MM.YYYY)',
+    usd: 'USD to EUR rate', twd: 'TWD to EUR rate', mapping: 'Owner to department mapping (.xlsx)',
+    prompt: 'Search the CRM sales orders for the selected period and write a new Excel workbook?',
+    proceed: 'Search the CRM and write the workbook',
+  },
+  'zh-TW': {
+    title: '依負責人與月份統計的銷售訂單（EUR）',
+    description: '依會計年度搜尋 CRM 銷售訂單，用上傳的對照表把每位負責人對應到部門，寫出「負責人 × 月份」EUR 活頁簿' +
+      '（八個工作表，含檢查）。搜尋 CRM 前會先請你確認。',
+    date_from: '會計年度開始日', date_to: '會計年度結束日',
+    crm_from: 'CRM 篩選欄位輸入的開始日期（DD.MM.YYYY）', crm_to: 'CRM 篩選欄位輸入的結束日期（DD.MM.YYYY）',
+    usd: 'USD 兌 EUR 匯率', twd: 'TWD 兌 EUR 匯率', mapping: '負責人與部門對照表（.xlsx）',
+    prompt: '要搜尋所選期間的 CRM 銷售訂單，並寫出新的 Excel 活頁簿嗎？',
+    proceed: '搜尋 CRM 並寫出活頁簿',
+  },
+} as const satisfies Record<TemplateLocale, Record<string, string>>;
 
 const fixed = (value: unknown) => ({ source: 'fixed', value });
 const isoDate = (value: unknown) => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) ? value : undefined;
@@ -68,10 +97,11 @@ const syntheticRows = [
 /**
  * A complete Sales OI Workflow definition that passes the builder check once `identity` is the build's workflowId.
  * `folder` is the owner's absolute output folder; without it the run delivers the workbook as a download. `values` replace
- * the fiscal-year and rate defaults.
+ * the fiscal-year and rate defaults. `locale` picks the language of the template's labels and checkpoint (English by default).
  */
 export function salesOrdersTemplate(installed?: InstalledSalesScript, identity = '<workflowId from oep_build_write>', folder?: string,
-  values: SalesTemplateValues = {}, title?: string) {
+  values: SalesTemplateValues = {}, title?: string, locale: TemplateLocale = 'en') {
+  const words = salesTemplateText[locale] ?? salesTemplateText.en;
   const actions = installed
     ? installed.actions.map(item => {
       const action = objectRecord(item);
@@ -88,23 +118,22 @@ export function salesOrdersTemplate(installed?: InstalledSalesScript, identity =
   const output = salesWorkbookFolder(folder);
   return {
     kind: 'workflow',
-    metadata: { identity, title: title ?? 'Sales orders by owner and month (EUR)' },
-    description: 'Searches the CRM sales orders for the fiscal year, maps each owner to a department with the uploaded mapping ' +
-      'workbook, and writes the Owner x month EUR workbook (eight sheets with checks). The owner confirms before the CRM search.',
+    metadata: { identity, title: title ?? words.title },
+    description: words.description,
     parameters: [
-      parameter('date_from', 'Fiscal year start', 'date', defaults.date_from),
-      parameter('date_to', 'Fiscal year end', 'date', defaults.date_to),
-      parameter('crm_from', 'Start date as typed in the CRM filter (DD.MM.YYYY)', 'text', values.crm_from ?? crmDate(defaults.date_from)),
-      parameter('crm_to', 'End date as typed in the CRM filter (DD.MM.YYYY)', 'text', values.crm_to ?? crmDate(defaults.date_to)),
-      parameter('usd', 'USD to EUR rate', 'number', defaults.usd),
-      parameter('twd', 'TWD to EUR rate', 'number', defaults.twd),
-      { name: 'mapping', label: 'Owner to department mapping (.xlsx)', kind: 'upload', required: true, accept: ['.xlsx'] },
+      parameter('date_from', words.date_from, 'date', defaults.date_from),
+      parameter('date_to', words.date_to, 'date', defaults.date_to),
+      parameter('crm_from', words.crm_from, 'text', values.crm_from ?? crmDate(defaults.date_from)),
+      parameter('crm_to', words.crm_to, 'text', values.crm_to ?? crmDate(defaults.date_to)),
+      parameter('usd', words.usd, 'number', defaults.usd),
+      parameter('twd', words.twd, 'number', defaults.twd),
+      { name: 'mapping', label: words.mapping, kind: 'upload', required: true, accept: ['.xlsx'] },
     ],
     web: { origins: installed?.origins ?? ['https://crm.example.com'] },
     steps: [
       { capability: targets.checkpoint, inputs: {
-        prompt: fixed('Search the CRM sales orders for the selected period and write a new Excel workbook?'),
-        fields: fixed([{ name: 'proceed', label: 'Search the CRM and write the workbook', kind: 'boolean', required: true }]) } },
+        prompt: fixed(words.prompt),
+        fields: fixed([{ name: 'proceed', label: words.proceed, kind: 'boolean', required: true }]) } },
       // The CRM step signs in like the hand-built Workflow: its signed-in Edge profile, Windows sign-in for the CRM and
       // identity sites, and its window and wait settings. Without a hand-built script the window is shown so the owner
       // can sign in, and each action waits up to 60 s.
