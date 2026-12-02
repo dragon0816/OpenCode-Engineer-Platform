@@ -954,7 +954,7 @@ async function turn(api: Awaited<ReturnType<typeof webAPI>>, route: string, text
       if (run?.id !== id || !['verified', 'failed', 'indeterminate', 'cancelled'].includes(run.state)) continue;
       assert.equal(run.state, 'verified', JSON.stringify(run));
       assert.ok(state.messages.some(({ text }: { text: string }) => text?.includes(answer)), JSON.stringify(state.messages));
-      return;
+      return state;
     }
     deadline.throwIfAborted();
     assert.fail('Session events ended before the turn reached a terminal state');
@@ -1001,6 +1001,11 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
         biQueryTool, { vault: boundBiVault, card: passage.cardId }), 'tool_calls');
       assert.match(JSON.stringify(latest.content), /±0\.8 dB/);
       assert.ok(JSON.stringify(latest.content).includes(boundBiVault));
+      // The knowledge tool labels an imported offline file 「本機・未發布」 for the citation (field report on 1.0.35).
+      if (!JSON.stringify(latest.content).includes('local, not published')) {
+        return completion(model, toolCall(1, 'imported_knowledge', knowledgeTool, { vault: boundBiVault, question }), 'tool_calls');
+      }
+      assert.ok(JSON.stringify(latest.content).includes('本機・未發布'));
       return completion(model, [{ role: 'assistant', content: 'Synthetic imported BI verified' }], 'stop');
     }
     if (user.includes('SYNTHETIC-SKILL-LOAD')) {
@@ -1076,13 +1081,20 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       assert.match(importedVault, /^oepkb\/[a-f0-9]{64}$/);
       // Show the uploaded filename. The oepkb prefix identifies the portable namespace internally.
       assert.deepEqual(packages.map(({ id, source }: { id: string; source: string }) => [id, source]), [[importedVault, 'published.oepkb']]);
-      const assistant = await json(await api.get('/api/agents/main'));
-      await json(await api.post('/api/agents/main', { action: 'edit', knowledgeReads: [importedVault], revision: assistant.agent.revision }));
+      // Importing the file lets Main choose it at once; the row names who can (field report on 1.0.35).
+      assert.deepEqual(packages[0].assistants.map(({ id }: { id: string }) => id), ['main']);
+      assert.deepEqual((await json(await api.get('/api/agents/main'))).agent.knowledgeReads, [importedVault]);
+      assert.equal((await json(await api.get('/api/knowledge/vaults'))).vaults
+        .find(({ id }: { id: string }) => id === importedVault)?.importedEdition, true);
       const answer = await json(await api.post(route + '/knowledge-ask', { vault: importedVault, question }));
       assert.equal(answer.state, 'verified');
       assert.match(JSON.stringify(answer), /±0\.8 dB/);
+      assert.deepEqual([answer.edition?.kind, answer.edition?.label], ['imported', '本機・未發布']);
       boundBiVault = importedVault;
-      await turn(api, await session(api, runtime), 'SYNTHETIC-IMPORTED-BI', 'Synthetic imported BI verified');
+      const answered = await turn(api, await session(api, runtime), 'SYNTHETIC-IMPORTED-BI', 'Synthetic imported BI verified');
+      const knowledgeCard = answered.messages.flatMap(({ tools }: { tools?: { name: string; knowledgeEdition?: { kind: string } }[] }) => tools ?? [])
+        .find(({ name }: { name: string }) => name === knowledgeTool);
+      assert.equal(knowledgeCard?.knowledgeEdition?.kind, 'imported');
       assert.deepEqual(await json(await api.post(cap + 'knowledge/remove', { id: importedVault, revision: snapshot.publication.revision })), []);
       assert.equal((await json(await api.post(route + '/knowledge-ask', { vault: importedVault, question }))).reason, 'vault-unavailable');
       boundBiVault = undefined;

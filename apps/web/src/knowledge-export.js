@@ -21,43 +21,50 @@ function checkbox(label, id) {
   return { control, field };
 }
 
-/** `edition` is `{ vault, revision }` for an active edition or `{ id }` for an approved review. */
+/**
+ * `edition` is `{ vault, revision }` for an active edition or `{ id }` for an approved review. One click downloads the file
+ * (field report on 1.0.35); the panel then shows what was exported and offers another download, with original source
+ * text when the edition has it.
+ */
 export async function openKnowledgeExport(openPanel, edition, opener) {
   const endpoint = edition.id === undefined ? publishedEndpoint : reviewEndpoint;
   const { body, signal } = openPanel('knowledge-export', message('knowledge.export'), opener);
-  const status = element('p', message('ui.loading-2'));
+  const status = element('p', message('capabilities.working'));
   status.setAttribute('role', 'status');
   body.replaceChildren(status);
+  const include = checkbox(message('knowledge.export-originals'), 'knowledge-export-originals');
+  const save = async () => {
+    const data = edition.id === undefined ? { ...edition, includeOriginals: include.control.checked } : edition;
+    const result = await request(endpoint, { data, signal, download: true });
+    if (signal.aborted) return;
+    const link = element('a');
+    link.href = URL.createObjectURL(result.blob);
+    link.download = result.name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    status.dataset.exportDownloaded = result.name;
+    setText(status, message('knowledge.export-downloaded', { name: result.name }));
+  };
   try {
+    await save();
+    if (signal.aborted) return;
     const preview = await request(endpoint + '-preview', { data: edition, signal });
     if (signal.aborted) return;
-    const include = checkbox(message('knowledge.export-originals'), 'knowledge-export-originals');
-    const download = element('button', message('knowledge.export-download'));
-    download.type = 'button';
-    download.id = 'knowledge-export-download';
-    download.className = 'button-primary';
-    download.addEventListener('click', async () => {
-      download.disabled = true;
+    const again = element('button', message('knowledge.export-again'));
+    again.type = 'button';
+    again.id = 'knowledge-export-download';
+    again.addEventListener('click', async () => {
+      again.disabled = true;
       setText(status, message('capabilities.working'));
-      try {
-        const data = edition.id === undefined ? { ...edition, includeOriginals: include.control.checked } : edition;
-        const result = await request(endpoint, { data, signal, download: true });
-        if (signal.aborted) return;
-        const link = element('a');
-        link.href = URL.createObjectURL(result.blob);
-        link.download = result.name;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-        setText(status, message('knowledge.export-ready'));
-      } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
-      finally { download.disabled = false; }
+      try { await save(); }
+      catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
+      finally { again.disabled = false; }
     });
     const title = element('h3', preview.title);
     title.dataset.uiContent = '';
     body.replaceChildren(title, element('p', message('knowledge.release-version', { version: edition.revision ?? preview.revision })));
     if (preview.published === false) body.append(element('p', message('knowledge.export-unpublished')));
     if (preview.originalCount) body.append(include.field);
-    body.append(download, status);
-    status.replaceChildren();
+    body.append(status, again);
   } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
 }

@@ -30,6 +30,16 @@
 - [ ] 擁有者在安裝版 GUI 走一次：BI 建置 → 在這台 OEP 使用 → 助理引用；匯出離線檔 → 另一台 OEP 匯入。
 - [ ] RAG（向量）知識庫類型尚未實作；實作時沿用同一條審核與發布路徑即可取得這三個出口。
 
+### 1.0.35/1.0.36 現場回報：本機知識庫與 Workflow 草稿（2026-12-02，分支 `t3/knowledge-workflow-run-fixes`）
+
+- [x] 「在這台 OEP 使用」與匯入離線檔會自動讓主智能體（以及要求建置的助理）可以選用，按鈕下方列出可選用的助理並提供「變更」。 [決策紀錄](DECISIONS.md#2026-12-02-field-report-on-10351036-local-knowledge-is-usable-at-once-and-an-assistants-passing-trial-counts-owner-decisions)
+- [x] 本機版本與匯入離線檔的回答、知識庫工具結果與對話工具卡顯示「本機・未發布」。
+- [x] 已安裝的知識庫在知識庫頁也有「在這台 OEP 使用」（不另做版本，只讓主智能體可選用）；建置步驟的「發布」對本機版本顯示「本機使用中・未發布」。
+- [x] 「匯出離線檔」一鍵下載，面板可再下載一次。
+- [x] 助理自己的試跑通過就算預覽：「核准並安裝」可直接按，執行表單預設使用試跑時的對話附件；工作流程自己宣告的確認檢查點照常詢問。
+- [x] 驗證（rebase 到 main `bc3e0bf` 後）：lint 881 個檔案、typecheck 通過、`npm test` 548/548、機密掃描 1,734 個檔案零命中、`test:e2e:knowledge` 5/5、`test:e2e:bi-plugin` 15/15；rebase 前：`test:e2e:builder` 15/15、`test:e2e:sales-orders` 20/20、`test:e2e:capabilities` 22/22。`bi-plugin` 的 AEP Trend 評分儀表板測試在 rebase 前曾兩次逾時（與本次改動無關的區塊），之後單跑與整套皆通過。
+- [ ] 擁有者在公司測試電腦的安裝版 GUI 走一次：BI 建置 → 在這台 OEP 使用 → 助理直接引用並看到「本機・未發布」；對話建置 Sales OI 草稿 → 不預覽、不重新上傳 mapping 直接執行。
+
 ### 知識庫儀表板外掛宿主（2026-12-02）
 
 - [x] 外掛可接收已啟用版本事件，依權限分頁讀取使用中的知識庫卡片，並以指定版本的卡片作為送審證據。 [決策紀錄](DECISIONS.md#2026-12-02-expose-active-knowledge-editions-to-plugins)

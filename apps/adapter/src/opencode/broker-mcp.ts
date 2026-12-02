@@ -92,7 +92,8 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
       inputSchema: schema({ content: { type: 'string', maxLength: fileWriteLimit } }, ['content']),
       annotations: { readOnlyHint: false, destructiveHint: false },
     }, {
-      name: localName(knowledgeTool), description: 'Ask an authorized published OEP knowledge vault by ID. Report verified excerpts and citations, or relay the abstention.',
+      name: localName(knowledgeTool), description: 'Ask an authorized published OEP knowledge vault by ID. Report verified excerpts and citations, or relay the abstention. ' +
+        'When the result has edition, the vault is only on this OEP: write edition.label (edition.labelEn in English) next to each of its citations.',
       inputSchema: schema({ vault: { type: 'string' }, question: { type: 'string', maxLength: 500 } }, ['vault', 'question']),
       annotations: readOnly,
     }, {

@@ -3,6 +3,7 @@ import { PortableError } from '../../../../packages/knowledge/src/portable.ts';
 import { identifier, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import type { LocalKnowledgeEditions } from '../knowledge-local.ts';
+import type { WebStore } from '../runs/web-store.ts';
 import { HttpError } from './errors.ts';
 import { portableFailure, type PortableContext } from './knowledge-portable.ts';
 
@@ -32,9 +33,27 @@ export function publishReviewEdition(store: KnowledgeStore, editions: LocalKnowl
   return { ...result, vault, localEdition };
 }
 
-/** Adds the local-edition flag to review rows and review progress. */
-export function withLocalEdition<T extends { vault?: unknown; publication?: unknown }>(editions: LocalKnowledgeEditions, row: T, vault = row.vault) {
-  return { ...row, localEdition: typeof vault === 'string' && typeof row.publication === 'string' && editions.isLocal(vault, row.publication) };
+/**
+ * 「在這台 OEP 使用」 and an imported offline file make the knowledge base usable right away: Main, and the assistant that
+ * asked for the build (if any), can choose it. Grants of other assistants stay; the owner changes them in 管理存取.
+ * Returns every active assistant that can choose the knowledge base now, for the note under the button.
+ */
+export function grantKnowledgeUse(store: WebStore, vault: string, builder?: string) {
+  for (const agent of new Set(['main', ...(builder ? [builder] : [])])) store.grantKnowledgeRead(agent, vault);
+  return store.knowledgeReaders(vault);
+}
+
+/** The assistant whose conversation asked BI to build this review (a delegated build), if any. */
+export function reviewBuilder(store: WebStore, reviewId: string) {
+  const parent = store.delegations.publicationParent(reviewId);
+  return parent?.parentStore === 'web' ? store.sessionAgent(parent.parentSessionId) : undefined;
+}
+
+/** Adds the local-edition flag to review rows and review progress, and who can choose the edition. */
+export function withLocalEdition<T extends { vault?: unknown; publication?: unknown }>(editions: LocalKnowledgeEditions, row: T, vault = row.vault,
+  readers?: (vault: string) => { id: string; name: string; builtin: string | null }[]) {
+  const localEdition = typeof vault === 'string' && typeof row.publication === 'string' && editions.isLocal(vault, row.publication);
+  return { ...row, localEdition, ...(typeof vault === 'string' && typeof row.publication === 'string' && readers && { assistants: readers(vault) }) };
 }
 
 /** Downloads an approved review as an offline `.oepkb`, before or after it is used or published. */

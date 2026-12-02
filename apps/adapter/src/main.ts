@@ -40,7 +40,7 @@ import { externalError, externalWorkspaceInput, folderChoices, hashInput, helper
 import { maxSelectedModels } from './opencode/gateway.ts';
 import { parseAvatar } from './http/avatar.ts';
 import { LocalAuth, header } from './http/auth.ts';
-import { ChatService, publicSession } from './http/chat.ts';
+import { ChatService, knowledgeEditionLabel, publicSession } from './http/chat.ts';
 import type { SecretDestinations, Turn } from './http/chat.ts';
 import { reviewAction, uploadReviewSource } from './http/review.ts';
 import { HttpError, WebMessageError } from './http/errors.ts';
@@ -97,7 +97,7 @@ import { PythonEnvironments } from './runs/python-env.ts';
 import { PythonSandbox } from './runs/python-sandbox.ts';
 import { OfficeCapabilities } from './runs/office-capabilities.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
-import { publishReviewEdition, reviewExport, withLocalEdition } from './http/knowledge-local.ts';
+import { grantKnowledgeUse, publishReviewEdition, reviewBuilder, reviewExport, withLocalEdition } from './http/knowledge-local.ts';
 import { LocalKnowledgeEditions } from './knowledge-local.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
@@ -473,6 +473,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const knowledgeStore = runtime.knowledge?.reviewStore;
   const localEditions = new LocalKnowledgeEditions(root);
   const localEdition = (vault: string, revision: string) => localEditions.isLocal(vault, revision);
+  // Editions only this OEP has: 「在這台 OEP 使用」 and imported offline files. Answers and citations label them 「本機・未發布」.
+  const editionKind = (vault: string, revision: string) => localEdition(vault, revision) ? 'local' as const :
+    knowledgeStore?.isOfflineEdition(vault, revision) ? 'imported' as const : undefined;
+  const knowledgeReaders = (vault: string) => store.knowledgeReaders(vault);
+  chat.useKnowledgeEditions(editionKind);
+  telegram.useKnowledgeEditions?.(editionKind);
   const pluginKnowledge = knowledgeStore && new PluginKnowledge(knowledgeStore, localEdition, runtime.redact);
   const announceEdition = (vault: string, revision: string) => {
     try { mailbox.activateEdition(() => pluginKnowledge?.activation(vault, revision)); }
@@ -529,7 +535,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     return [[vault, runtime.redact(name)] as const];
   }));
   const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets,
-    gitRemoteNames, localEdition });
+    gitRemoteNames, localEdition, importedEdition: (vault, revision) => editionKind(vault, revision) === 'imported' });
   const terminals = new ProjectTerminals();
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
@@ -540,7 +546,19 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const gitReferences = new GitReferences(root, pluginOptions?.attachmentGit ?? projectGit);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias,
-    { workflow: id => builder.proofForWorkflow(id), skillRevision: (name, revision) => builder.proofForSkillRevision(name, revision) });
+    { workflow: id => builder.proofForWorkflow(id), skillRevision: (name, revision) => builder.proofForSkillRevision(name, revision),
+      // The run form of a chat-built draft starts with the attachment its trial used (owner decision 2026-12-02).
+      trialFiles: id => builder.trialFiles(id)?.files.map(({ parameter, name }) => ({ parameter, name: runtime.redact(name) })) ?? [],
+      trialFile: (id, parameter) => {
+        const trial = builder.trialFiles(id);
+        const file = trial?.files.find(item => item.parameter === parameter);
+        const session = trial && sessions.get(trial.session);
+        if (!file || !session) return;
+        try {
+          const read = chat.attachments.read(session.id, chat.workspace(session), file.attachment, false);
+          return { name: read.name, data: read.data };
+        } catch { return undefined; }
+      } });
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
     benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value, localEdition };
@@ -2218,7 +2236,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const reviewStore = runtime.knowledge.reviewStore;
       if (method === 'GET') {
         send(response, 200, { reviews: (reviewStore.reviews() as { vault?: unknown; publication?: unknown }[])
-          .map(row => withLocalEdition(localEditions, row)), ...reviewStore.reconciliation() });
+          .map(row => withLocalEdition(localEditions, row, row.vault, knowledgeReaders)), ...reviewStore.reconciliation() });
       } else {
         const input = await body(request);
         try {
@@ -2246,10 +2264,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           } else if (input.action === 'progress') {
             const id = String(input.id);
             send(response, 200, withLocalEdition(localEditions, reviewAction(reviewStore, input) as { publication?: unknown },
-              reviewStore.reviewStatus(id)?.vault));
+              reviewStore.reviewStatus(id)?.vault, knowledgeReaders));
           } else if (input.action === 'use-locally') {
             // 「在這台 OEP 使用」: the same reviewed edition as Publish, kept out of Git publishing and the marketplace.
-            send(response, 200, publishReviewEdition(reviewStore, localEditions, String(input.id), true));
+            // Main and the assistant that asked for the build can choose it at once (field report on 1.0.35).
+            const id = String(input.id);
+            const result = publishReviewEdition(reviewStore, localEditions, id, true);
+            send(response, 200, { ...result, assistants: grantKnowledgeUse(store, result.vault, reviewBuilder(store, id)) });
           } else {
             const result = input.action === 'publish' ? publishReviewEdition(reviewStore, localEditions, String(input.id), false, announceEdition) :
               reviewAction(reviewStore, input);
@@ -2361,9 +2382,19 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, { vaults: runtime.knowledge.overview().map((vault) => {
         const classification = knowledgeStore?.vaultClassification(vault.id)?.label;
         const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
+        const kind = editionKind(vault.id, vault.revision);
         return { ...vault, classification, benchmarkScore, gitRemote: names.get(vault.id),
-          ...(localEdition(vault.id, vault.revision) && { localEdition: true }) };
+          ...(kind === 'local' && { localEdition: true }), ...(kind === 'imported' && { importedEdition: true }) };
       }) });
+      return;
+    }
+    if (runtime.knowledge && path === '/api/knowledge/use-here' && method === 'POST') {
+      // 「在這台 OEP 使用」 for an installed (published, imported or local) knowledge base: the edition is already on this
+      // OEP, so no second edition is made; Main can choose it, and the answer lists who can.
+      const { vault, ...extra } = await body(request, 1024);
+      if (typeof vault !== 'string' || !identifier.test(vault) || Object.keys(extra).length) throw new HttpError(400, 'select-knowledge-base');
+      if (!runtime.knowledge.overview().some(({ id }) => id === vault)) throw new HttpError(404, 'knowledge-base-not-found');
+      send(response, 200, { vault, assistants: grantKnowledgeUse(store, vault) });
       return;
     }
     if (knowledgeStore && path === '/api/knowledge/introduction' && method === 'POST') {
@@ -2382,7 +2413,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const client = new AbortController();
       response.once('close', () => client.abort());
       const result = await runtime.knowledge.ask.ask(input, AbortSignal.any([client.signal, AbortSignal.timeout(76_000)]));
-      if (!response.destroyed) send(response, 200, result);
+      const kind = 'revision' in result && result.revision ? editionKind(input.vault, result.revision) : undefined;
+      if (!response.destroyed) send(response, 200, kind ? { ...result, edition: knowledgeEditionLabel(kind) } : result);
       return;
     }
     if (path === '/api/stop' && method === 'POST') {

@@ -283,12 +283,19 @@ function toolCard(tool, previous) {
   const duration = Math.max(0, (tool.finishedAt ?? Date.now()) - tool.startedAt);
   const status = { running: message('chat.running'), done: message('chat.done'), failed: message('chat.failed'), cancelled: message('chat.stopped') }[tool.status];
   card.dataset.status = tool.status;
-  setText(card.firstElementChild, message('chat.advanced-tool-status-status-seconds-s', { status, seconds: (duration / 1000).toFixed(1) }));
+  const summary = message('chat.advanced-tool-status-status-seconds-s', { status, seconds: (duration / 1000).toFixed(1) });
+  // A knowledge answer from an edition only this OEP has says so next to the citation (「本機・未發布」).
+  setText(card.firstElementChild, tool.knowledgeEdition ? joinText([summary, message('knowledge.edition-label')]) : summary);
   const fields = card.lastElementChild;
-  const signature = JSON.stringify([tool.name, tool.input, tool.output, tool.workflow, tool.officeFile]);
+  const signature = JSON.stringify([tool.name, tool.input, tool.output, tool.workflow, tool.officeFile, tool.knowledgeEdition]);
   if (fields.dataset.signature === signature) return card;
   fields.dataset.signature = signature;
   fields.replaceChildren(node('p', message('chat.tool-name-name', { name: tool.name })));
+  if (tool.knowledgeEdition) {
+    const edition = node('p', message('chat.knowledge-edition'), 'knowledge-edition');
+    edition.dataset.knowledgeEdition = tool.knowledgeEdition.kind;
+    fields.append(edition);
+  }
   if (tool.workflow) {
     const open = sessionButton(message('capabilities.workflow-manage'), () => void plugins.openWorkflow(tool.workflow.id, open, tool.workflow));
     fields.append(open);
@@ -3349,7 +3356,7 @@ const plugins = bindPlugins((view, title, entry) => {
 }, openFeaturePreview, async (id, opener, signal, scope) => {
   if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
   return knowledge.openBiReview(id, opener, signal, scope);
-}, loadCustomMcp, id => knowledge?.openVault(id), async (name, assistantId) => {
+}, loadCustomMcp, (id, options) => knowledge?.openVault(id, options), async (name, assistantId) => {
   const previous = current?.id;
   const session = await createAgentSession(assistantId);
   if (!session || session.id === previous) return;

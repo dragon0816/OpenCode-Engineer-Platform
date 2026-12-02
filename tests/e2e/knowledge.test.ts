@@ -84,11 +84,13 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
       await inLocales(browser, async locale => {
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export").textContent'),
           locale === 'en' ? 'Export offline file' : '匯出離線檔');
+        // One click downloads the file (field report on 1.0.35); the panel offers it again.
         await browser.evaluate('document.querySelector("#knowledge-export").click()');
         await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
         assert.equal(await browser.evaluate('!!document.querySelector("#knowledge-export-confirm-confidential")'), false);
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").disabled'), false);
-        if (locale === 'en') await browser.evaluate('document.querySelector("#knowledge-export-download").click()');
+        assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").textContent'),
+          locale === 'en' ? 'Download again' : '再下載一次');
       });
       const downloads = join(profile, 'downloads');
       const file = await until(async () => readdirSync(downloads).find(name => name.endsWith('.oepkb')), 15_000);
@@ -117,11 +119,11 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
         assert.equal(answer.state, 'verified');
         assert.equal(answer.citations[0].quote, '±0.8 dB');
         assert.equal(answer.citations[0].sha256, snapshot.passages[0].sha256);
+        // An imported offline file is labelled 「本機・未發布」 and Main can choose it at once (field report on 1.0.35).
+        assert.deepEqual([answer.edition?.kind, answer.edition?.label], ['imported', '本機・未發布']);
         const assistant = async () => (await (await recipientAPI.get('/api/agents/main')).json()).agent;
-        assert.deepEqual((await assistant()).knowledgeReads, []);
-        assert.equal((await recipientAPI.post('/api/agents/main', { action: 'edit', revision: (await assistant()).revision,
-          knowledgeReads: [imported.id] })).status, 200);
         assert.deepEqual((await assistant()).knowledgeReads, [imported.id]);
+        await browser.ready("document.querySelector('#published-knowledge-list [data-knowledge-assistants]')?.dataset.knowledgeAssistants === 'main'");
         const update = portableFixture('portable-2', '2026-11-22T12:00:00Z').snapshot;
         assert.equal((await recipientAPI.bytes('/api/capabilities/knowledge/portable', 'update.oepkb',
           Uint8Array.from(writePortable(update, { classification: 'confidential' })))).status, 200);

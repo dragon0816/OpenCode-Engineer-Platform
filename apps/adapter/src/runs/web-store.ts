@@ -350,6 +350,28 @@ export class WebStore extends Ledger {
     this.capabilitiesChanged();
   }
 
+  /** Adds one knowledge base to an active assistant's choices; existing choices stay. Returns whether it was added. */
+  grantKnowledgeRead(agentID: string, vault: string) {
+    if (!this.db.prepare("SELECT 1 FROM agents WHERE id=? AND state='active'").get(agentID)) return false;
+    if (this.db.prepare('SELECT 1 FROM agent_knowledge_reads WHERE agent_id=? AND vault_id=?').get(agentID, vault)) return false;
+    this.updateAgentCapability(agentID, () => this.db.prepare('INSERT INTO agent_knowledge_reads VALUES (?,?)').run(agentID, vault));
+    return true;
+  }
+
+  /** The active assistants that can choose a knowledge base, in the assistant list order. */
+  knowledgeReaders(vault: string) {
+    const readers = new Set(this.db.prepare('SELECT agent_id AS id FROM agent_knowledge_reads WHERE vault_id=?').all(vault)
+      .map(({ id }) => String(id)));
+    return this.agents().filter(({ id, state }) => state === 'active' && readers.has(id))
+      .map(({ id, name, builtin }) => ({ id, name, builtin }));
+  }
+
+  /** The assistant that owns a web conversation, e.g. the one that asked BI to build a knowledge base. */
+  sessionAgent(sessionID: string) {
+    const row = this.db.prepare('SELECT agent_id AS id FROM session_ownership WHERE session_id=?').get(sessionID);
+    return typeof row?.id === 'string' ? row.id : undefined;
+  }
+
   removeKnowledgeRead(vault: string) {
     this.db.prepare('DELETE FROM agent_knowledge_reads WHERE vault_id=?').run(vault);
     this.capabilitiesChanged();

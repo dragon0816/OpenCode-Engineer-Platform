@@ -10,7 +10,7 @@ import { highlightQuote, sourceLocation } from './bi-source-passage.js';
 import { ratingSummary } from './bi-benchmark-review.js';
 import { analysisTitle, assignmentReason, biInspection, dashboardLabels, domainName, domainOptions } from './bi-inspection.js';
 import { gatewayModelOption } from './external-helpers.js';
-import { knowledgeLink, localVersion, publishedVersion, reviewEndpoint } from './bi-publication.js';
+import { assistantsNote, knowledgeLink, localVersion, publishedVersion, reviewEndpoint } from './bi-publication.js';
 import { bindFilePicker, formatDate, getLocale, joinText, message, optionText, resolveText, setAttribute, setText } from './i18n.js';
 
 // Stage navigation and shared progress adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
@@ -888,6 +888,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   });
   const waysOut = element('p', message('review.waysOutHint'), 'ways-out');
   const publicationLink = element('div');
+  // Who can choose a local edition, with 「變更」 opening 管理存取 (field report on 1.0.35).
+  const localAssistants = element('div', undefined, 'local-assistants');
+  let assistantsKey;
   const publishStatus = element('p');
   publishStatus.setAttribute('role', 'status');
   const outActions = element('div');
@@ -895,7 +898,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   outActions.append(useLocallyButton, exportOffline, publishButton);
   const actionsList = element('ol');
   for (const [label, ...content] of [[message('biBuilder.review'), review], [message('jobs.approve'), progressLabel, approvalLink],
-    [message('biBuilder.publish'), publishReason, waysOut, outActions, publicationLink, publishStatus]]) {
+    [message('biBuilder.publish'), publishReason, waysOut, outActions, publicationLink, localAssistants, publishStatus]]) {
     const step = element('li');
     step.append(element('strong', label), ...content);
     actionsList.append(step);
@@ -1115,6 +1118,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     useLocallyButton.disabled = exportOffline.disabled = !canPublish();
     useLocallyButton.hidden = exportOffline.hidden = waysOut.hidden = Boolean(publication());
     const vault = publication() ? current.vault : undefined;
+    const key = localEdition() ? JSON.stringify([current.vault, reviewProgress.assistants]) : undefined;
+    if (key !== assistantsKey) {
+      assistantsKey = key;
+      localAssistants.replaceChildren(...(key ? [assistantsNote(reviewProgress.assistants,
+        () => openKnowledge(current.vault, { access: true }))] : []));
+    }
     if (vault !== linkedVault) {
       publicationLink.replaceChildren(...(vault ? [knowledgeLink(vault, openKnowledge)] : []));
       linkedVault = vault;
@@ -2329,13 +2338,16 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const ready = message('biBuilder.stageReady');
     const waiting = message('biBuilder.stageWaiting');
     const attention = message('biBuilder.stageAttention');
+    const local = message('biBuilder.stageLocal');
     stageBadges.forEach((badge, index) => {
       let label = waiting;
       if (index === 0) label = selectedWorkspace() || current ? done : ready;
       else if (!current && index === sourceNextStage()) label = ready;
       else if (index === 3 && current?.benchmark?.state === 'skipped' && current.benchmarkFresh !== false) label = benchmarkLabels.skipped();
       else if (reviewId() && index >= 4) {
-        if (state === 'published') label = done;
+        // A local edition is in use on this OEP but not published: the Publish step says so instead of 已完成.
+        if (state === 'published' && localEdition()) label = index === 4 ? done : local;
+        else if (state === 'published') label = done;
         else if (current.staleReviewId || reviewProgress?.staleSource || reviewProgress?.staleBase) label = attention;
         else if (state === 'approved') label = index === 4 ? done : ready;
         else if (index === 4) label = state === 'rejected' ? attention : ready;
@@ -2353,7 +2365,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         (index === 4 && state === 'validated')) label = ready;
       const text = resolveText(label);
       if (badge.textContent !== text) setText(badge, label);
-      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready ? 'ready' : '';
+      badge.dataset.status = label === done ? 'done' : label === attention ? 'attention' : label === ready ? 'ready' : label === local ? 'local' : '';
     });
   }
 

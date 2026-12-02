@@ -2,7 +2,7 @@
 // Synthetic data only. The model is a fake chat-completions endpoint behind the real knowledge relay, so no tokens are used.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -76,7 +76,8 @@ async function startOep(root: string) {
     return api.post('/api/agents/main', { action: 'edit', revision: agent.revision, knowledgeReads: vaults });
   };
   const choices = async () => (await json(await api.get('/api/agents'))).vaults as { id: string; localEdition?: true }[];
-  const vaults = async () => (await json(await api.get('/api/knowledge/vaults'))).vaults as { id: string; revision: string; localEdition?: true }[];
+  const vaults = async () => (await json(await api.get('/api/knowledge/vaults'))).vaults as
+    { id: string; revision: string; localEdition?: true; importedEdition?: true }[];
   const close = async () => {
     await server.close();
     web.close();
@@ -112,22 +113,33 @@ test('uses BI and document knowledge locally, exports offline files and installs
     const used = await json(await api.post(reviews, { action: 'use-locally', id: 'local-bi-1' }));
     assert.equal(used.localEdition, true);
     assert.equal(used.revision, 'review-' + sha256('local-bi-1'));
+    // Using it locally lets Main choose it at once; the answer names who can (field report on 1.0.35).
+    assert.deepEqual(used.assistants.map(({ id }: { id: string }) => id), ['main']);
     assert.deepEqual((await sender.vaults()).map(({ id, localEdition }) => [id, localEdition]), [[biVault, true]]);
     assert.deepEqual(await sender.choices(), [{ id: biVault, title: 'Synthetic private tuner notes', revision: used.revision, localEdition: true }]);
     const row = (await json(await api.get(reviews))).reviews.find(({ id }: { id: string }) => id === 'local-bi-1');
     assert.equal(row.localEdition, true);
-    assert.equal((await json(await api.post(reviews, { action: 'progress', id: 'local-bi-1' }))).localEdition, true);
+    assert.deepEqual(row.assistants.map(({ id }: { id: string }) => id), ['main']);
+    const progress = await json(await api.post(reviews, { action: 'progress', id: 'local-bi-1' }));
+    assert.equal(progress.localEdition, true);
+    assert.deepEqual(progress.assistants.map(({ id }: { id: string }) => id), ['main']);
     // Pressing it again for the same review is a replay, not a second edition.
     assert.equal((await json(await api.post(reviews, { action: 'use-locally', id: 'local-bi-1' }))).revision, used.revision);
 
-    // Not granted yet: the assistant's tool cannot read it.
-    assert.equal((await sender.assistantAsk(biVault, question)).state, 'abstain');
-    assert.equal((await sender.grant([biVault])).status, 200);
+    // Already granted: the assistant's tool reads it without a trip to the assistant settings.
     const answer = await sender.assistantAsk(biVault, question);
     assert.equal(answer.state, 'verified', JSON.stringify(answer));
     assert.equal(answer.state === 'verified' && answer.revision, used.revision);
     assert.equal(answer.state === 'verified' && answer.citations[0].quote, biQuote);
     assert.equal(answer.state === 'verified' && answer.citations[0].source, 'synthetic-tuner.md');
+    // The Knowledge page answer labels the local edition 「本機・未發布」 for its citations.
+    const labelled = await json(await api.post('/api/knowledge/ask', { vault: biVault, question }));
+    assert.deepEqual([labelled.state, labelled.edition?.kind, labelled.edition?.label], ['verified', 'local', '本機・未發布']);
+    // 「在這台 OEP 使用」 on the Knowledge page for an installed edition only grants Main again; it makes no second edition.
+    const here = await json(await api.post('/api/knowledge/use-here', { vault: biVault }));
+    assert.deepEqual(here.assistants.map(({ id }: { id: string }) => id), ['main']);
+    assert.equal((await sender.vaults()).find(({ id }) => id === biVault)?.revision, used.revision);
+    assert.equal((await api.post('/api/knowledge/use-here', { vault: 'synthetic-missing' })).status, 404);
 
     // Git publishing configured for this vault never commits a local edition.
     const git = await json(await api.post('/api/capabilities/knowledge/git/configure', { vault: biVault, remoteUrl: '' }));
@@ -173,17 +185,22 @@ test('uses BI and document knowledge locally, exports offline files and installs
     assert.equal((await rejected.json()).errorDetail.code, 'knowledge-package-invalid');
     assert.deepEqual(await recipient.vaults(), []);
     await recipient.json(await install(biFile, 'synthetic-bi.oepkb'));
-    await recipient.json(await install(wikiFile, 'synthetic-guide.oepkb'));
+    const imports = await recipient.json(await install(wikiFile, 'synthetic-guide.oepkb'));
     const installed = await recipient.vaults();
     assert.equal(installed.length, 2);
-    assert.ok(installed.every(({ id, localEdition }) => id.startsWith('oepkb/') && localEdition === undefined));
+    assert.ok(installed.every(({ id, localEdition, importedEdition }) => id.startsWith('oepkb/') && localEdition === undefined &&
+      importedEdition === true));
     const importedBi = installed.find(({ revision }) => revision === used.revision)!.id;
     const importedWiki = installed.find(({ revision }) => revision === preview.revision)!.id;
-    assert.equal((await recipient.grant([importedBi, importedWiki])).status, 200);
+    // Imported files are granted to Main at once; each imported row names who can choose it.
+    assert.deepEqual(imports.map(({ id, assistants }: { id: string; assistants: { id: string }[] }) => [id, assistants.map(({ id }) => id)])
+      .sort(), [[importedBi, ['main']], [importedWiki, ['main']]].sort());
     const there = await recipient.assistantAsk(importedBi, question);
     assert.equal(there.state === 'verified' && there.citations[0].quote, biQuote);
     const guide = await recipient.assistantAsk(importedWiki, 'How long does SYN-DOC-3 warm-up take?');
     assert.equal(guide.state === 'verified' && guide.citations[0].quote, wikiQuote, JSON.stringify(guide));
+    const importedAnswer = await recipient.json(await recipient.api.post('/api/knowledge/ask', { vault: importedBi, question }));
+    assert.deepEqual([importedAnswer.edition?.kind, importedAnswer.edition?.label], ['imported', '本機・未發布']);
 
     // More builder work, then 「在這台 OEP 使用」 again: the new local edition replaces the previous one.
     store.stage('local-bi-2', biCandidate(biSchema, biUpdate));
@@ -208,6 +225,7 @@ test('uses BI and document knowledge locally, exports offline files and installs
     assert.equal(published.revision, updated.revision);
     assert.equal(published.localEdition, false);
     assert.equal((await sender.vaults()).find(({ id }) => id === biVault)?.localEdition, undefined);
+    assert.equal((await json(await api.post('/api/knowledge/ask', { vault: biVault, question }))).edition, undefined);
     // Publish commits in the background; the publishing view shows the commit once it is saved.
     const committed = await until(async () => {
       const view = await json(await api.post('/api/capabilities/knowledge/git/publisher', { vault: biVault }));
@@ -254,11 +272,16 @@ test('shows the three ways out on the review page and labels the local edition i
       }
       await assertUiTextInThemes(browser, preview);
     });
-    // The offline export panel names an unpublished review.
+    // One click on 「匯出離線檔」 downloads the file; the panel then names the unpublished review and offers it again.
     await browser.evaluate(`document.querySelector('${preview} [data-review-export-offline]').click()`);
+    const downloads = join(root, 'browser-profile', 'downloads');
+    const file = await until(async () => readdirSync(downloads).find(name => name.endsWith('.oepkb')), 15_000);
+    assert.equal(readPortable(readFileSync(join(downloads, file))).manifest.revision, 'review-' + sha256('browser-wiki'));
     await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
+    assert.match(await browser.evaluate<string>('document.querySelector("#knowledge-export-download").textContent'), /^(再下載一次|Download again)$/);
     assert.match(await browser.evaluate<string>('document.querySelector("#file-preview .feature-preview:not([hidden])").innerText'),
       /尚未發布|not published/);
+    assert.ok(await browser.evaluate<string>('document.querySelector("[data-export-downloaded]").dataset.exportDownloaded') === file);
     await browser.evaluate("document.querySelector('#close-files').click()");
     await browser.evaluate("document.querySelector('#open-review').click()");
     await browser.ready("document.querySelector('#review-wiki-pending button')?.checkVisibility()");
@@ -270,6 +293,14 @@ test('shows the three ways out on the review page and labels the local edition i
       `/本機使用中（未發布）|Used locally \(not published\)/.test(document.querySelector('${preview}').innerText)`);
     assert.ok((await buttons()).some(label => label === '發布' || label === 'Publish'));
     assert.equal((await oep.vaults()).find(({ id }) => id === wikiVault)?.localEdition, true);
+    // The note names the assistants that got it (Main) and 「變更」 opens 管理存取 with Main ticked.
+    await browser.ready(`document.querySelector('${preview} [data-knowledge-assistants]')?.dataset.knowledgeAssistants === 'main'`);
+    await inLocales(browser, async locale => {
+      await browser.ready(`document.querySelector('${preview} [data-knowledge-assistants]').innerText.startsWith(${
+        JSON.stringify(locale === 'en' ? 'Assistants that can choose it: ' : '可以選用的助理：')})`);
+    });
+    await browser.evaluate(`document.querySelector('${preview} [data-knowledge-assistants-change]').click()`);
+    await browser.ready("[...document.querySelectorAll('#file-preview .feature-preview:not([hidden]) input[type=checkbox]')].some(box => box.checked)");
     await browser.evaluate("document.querySelector('#close-files').click()");
     await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
     await inLocales(browser, async locale => {
@@ -279,7 +310,12 @@ test('shows the three ways out on the review page and labels the local edition i
         locale === 'en' ? 'Import knowledge file' : '匯入知識庫檔案');
       assert.equal(await browser.evaluate('document.querySelector("#knowledge-export").textContent'),
         locale === 'en' ? 'Export offline file' : '匯出離線檔');
+      assert.equal(await browser.evaluate('document.querySelector("#knowledge-use-here").textContent'),
+        locale === 'en' ? 'Use in this OEP' : '在這台 OEP 使用');
     });
+    // 「在這台 OEP 使用」 on an installed knowledge base names who can choose it.
+    await browser.evaluate('document.querySelector("#knowledge-use-here").click()');
+    await browser.ready("document.querySelector('#knowledge-use-here-status [data-knowledge-assistants]')?.dataset.knowledgeAssistants === 'main'");
   } finally {
     await browser.close();
     await oep.close();

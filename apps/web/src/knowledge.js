@@ -8,12 +8,14 @@ import { bindBiDocuments } from './bi-documents.js';
 import { sourceLocation } from './bi-source-passage.js';
 import { errorText, request, sampleKnowledgeID } from './api.js';
 import { agentName } from './agents.js';
+import { assistantsNote } from './bi-publication.js';
 import { classificationControl } from './external-helpers.js';
 
 const tabPreference = 'oep.knowledge.tab';
 const vaultPreference = 'oep.knowledge.vault';
 const vaultTitle = (item) => item.id === sampleKnowledgeID ? message('knowledge.sample-knowledge-base') :
   item.localEdition ? message('knowledge.local-edition-title', { title: item.title }) :
+  item.importedEdition ? message('knowledge.imported-edition-title', { title: item.title }) :
   item.gitRemote === undefined ? item.title : message('knowledge.git-edition-title', { title: item.title, remote: item.gitRemote });
 const find = (id) => document.getElementById(id);
 const label = (tag, value) => {
@@ -118,6 +120,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     if (selected) {
       const manage = label('button', message('knowledge.access-manage'));
       manage.type = 'button';
+      manage.id = 'knowledge-access-manage';
       manage.addEventListener('click', () => void showAccess(selected, manage));
       access.append(manage);
       const edit = label('button', message('knowledge.intro-edit'));
@@ -139,7 +142,24 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
         exportFile.id = 'knowledge-export';
         exportFile.type = 'button';
         exportFile.addEventListener('click', () => void openKnowledgeExport(openPreview, { vault: selected.id, revision: selected.revision }, exportFile));
-        overviewActions.append(exportFile);
+        // An installed edition is already on this OEP: 「在這台 OEP 使用」 lets Main choose it instead of making a second edition.
+        const useHere = label('button', message('knowledge.use-here'));
+        useHere.id = 'knowledge-use-here';
+        useHere.type = 'button';
+        const useStatus = label('p', message('knowledge.use-here-hint'));
+        useStatus.id = 'knowledge-use-here-status';
+        useStatus.setAttribute('role', 'status');
+        useHere.addEventListener('click', async () => {
+          useHere.disabled = true;
+          try {
+            const { assistants } = await request('/api/knowledge/use-here', { data: { vault: selected.id } });
+            void onBindingsChanged().catch(() => {});
+            if (vault.value === selected.id) useStatus.replaceChildren(assistantsNote(assistants, () => void showAccess(selected, useHere)));
+          } catch (error) {
+            if (vault.value === selected.id) setText(useStatus, errorText(error));
+          } finally { useHere.disabled = false; }
+        });
+        overviewActions.append(useHere, exportFile, useStatus);
       }
     }
     const classification = find('vault-classification');
@@ -183,6 +203,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     ]) details.append(label('dt', message('knowledge.intro-' + term)), node);
     for (const [term, value] of [
       ...(selected.localEdition ? [[message('knowledge.edition-status'), message('knowledge.local-edition')]] : []),
+      ...(selected.importedEdition ? [[message('knowledge.edition-status'), message('knowledge.imported-edition')]] : []),
       ...(selected.tag && selected.id !== sampleKnowledgeID ? [[message('knowledge.release-tag'), selected.tag]] : []),
       [message('knowledge.published-at'), formatDate(selected.publishedAt)],
       [message('knowledge.contents'), message('knowledge.cards-cards-sources-sources-evidence-passages-passages', { cards: selected.cards, sources: selected.sources, passages: selected.passages, relationships: selected.relationships })],
@@ -345,9 +366,12 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       box.append(label('h2', message('knowledge.answer')), label('p', result.answer));
       const release = label('details', '');
       release.append(label('summary', message('ui.advanced')), label('p', message('knowledge.release-version', { version: result.revision })));
+      // An edition only this OEP has carries 「本機・未發布」 on the answer and on every citation.
+      const edition = result.edition ? message('knowledge.edition-label') : '';
       answer.append(box, label('small', joinText([vaultTitle(selected), selected?.tag])));
       for (const citation of result.citations) {
-        const trigger = label('button', joinText([citation.source, sourceLocation(citation.locator, citation)]));
+        const trigger = label('button', joinText([citation.source, sourceLocation(citation.locator, citation), edition]));
+        if (result.edition) trigger.dataset.knowledgeEdition = result.edition.kind;
         trigger.type = 'button';
         trigger.className = 'knowledge-reference';
         trigger.addEventListener('click', () =>
@@ -361,12 +385,15 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
       if (pending === active) { pending = undefined; controls(); }
     }
   });
-  function openVault(id) {
+  // `access` opens 管理存取 for the knowledge base (the 「變更」 link of the assistants note).
+  function openVault(id, { access = false } = {}) {
     if (!visible()) navigate();
     else if (!closePreviews()) return;
     selectTab(find('knowledge-tab-overview'));
     find('knowledge-title').focus();
-    void refreshVaults(id);
+    void refreshVaults(id).then(() => {
+      if (access && vault.value === id) find('knowledge-access-manage')?.click();
+    });
   }
   return {
     ...review,

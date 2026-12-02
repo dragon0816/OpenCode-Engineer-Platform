@@ -74,9 +74,14 @@ export class WorkflowStore {
       .get(workflow.id, workflowDigest(workflow)));
   }
 
+  /**
+   * The latest successful preview of this exact draft: the owner's, or the assistant's own builder trial (origin 'chat';
+   * builder trials are the only chat previews). Either lets the owner install without previewing again (owner decision
+   * 2026-12-02, no extra gates).
+   */
   latestSuccessfulPreview(workflow: Workflow) {
     return this.db.prepare(`SELECT id FROM workflow_runs WHERE workflow_id=? AND digest=?
-      AND mode='preview' AND origin='owner' AND status='succeeded' ORDER BY started_at DESC,rowid DESC LIMIT 1`)
+      AND mode='preview' AND status='succeeded' ORDER BY started_at DESC,rowid DESC LIMIT 1`)
       .get(workflow.id, workflowDigest(workflow))?.id as string | undefined;
   }
 
@@ -85,7 +90,7 @@ export class WorkflowStore {
       const current = this.library.workflow(workflow.id);
       if (!current || workflowDigest(current) !== workflowDigest(workflow)) throw new HttpError(409, 'workflow-preview-required');
       const preview = this.db.prepare(`SELECT digest FROM workflow_runs
-        WHERE id=? AND workflow_id=? AND mode='preview' AND origin='owner' AND status='succeeded'`).get(previewID, workflow.id);
+        WHERE id=? AND workflow_id=? AND mode='preview' AND status='succeeded'`).get(previewID, workflow.id);
       if (preview?.digest !== workflowDigest(workflow)) throw new HttpError(409, 'workflow-preview-required');
       this.db.prepare('INSERT OR IGNORE INTO workflow_approvals VALUES (?,?,?,?)').run(workflow.id, preview.digest, previewID, Date.now());
     });

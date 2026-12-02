@@ -130,13 +130,14 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
       assert.equal(card?.action, 'builder-workflow');
       assert.equal(card?.state, 'review_required');
 
-      // The agent's submission is an unapproved draft. Its own trial is not an owner preview.
+      // The agent's submission is an unapproved draft. Its own passing trial counts as the preview, so the owner can
+      // install or run it without previewing again (owner decision 2026-12-02, no extra gates).
       const library = await json(await api.get('/api/capabilities/workflows'));
       const draft = library.find((entry: { id: string }) => /^oep\/chat-record-[\da-f]{8}@1\.0\.0$/.test(entry.id));
-      assert.equal(draft?.state, 'draft');
+      assert.equal(draft?.state, 'needs-approval');
       const inspected = await json(await api.post('/api/capabilities/workflows/inspect', { id: draft.id }));
       assert.equal(inspected.approved, false);
-      assert.equal(inspected.latestPreview, undefined);
+      assert.match(inspected.latestPreview, /^[\da-f-]{36}$/);
       assert.equal(inspected.proof.trials[0].result, 'pass');
       assert.deepEqual(inspected.proof.notCovered, ['real instrument data']);
       // A consent card cannot be settled without the continuation that only the owner UI's review issues.
@@ -152,22 +153,13 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
         await press(page, `[data-proposal-open="${card!.requestId}"]`);
         await page.ready("document.querySelector('.workflow-preview [data-builder-proof]') !== null", 30_000);
         assert.match(await page.evaluate<string>("document.querySelector('[data-builder-proof]').innerText"), /normal value[\s\S]*real instrument data/);
-        await page.evaluate("document.querySelector('[data-workflow-action=check]').click()");
-        // Wait until the checked panel has settled before filling the run form, like the workbench test.
+        // No 「預覽試跑」 first: Approve is available at once and Run is the main action.
         await page.ready("document.querySelector('[data-workflow-field=value]') !== null && " +
-          "document.querySelector('[data-workflow-action=preview]').classList.contains('button-primary') && " +
-          "!document.querySelector('[data-workflow-action=preview]').disabled", 30_000);
-        await page.evaluate(`{
-          const field = document.querySelector('[data-workflow-field=value]');
-          field.value = 'OWNER-PREVIEW-9';
-          field.dispatchEvent(new Event('input', { bubbles: true }));
-        }`);
-        await page.ready("document.querySelector('[data-workflow-field=value]').value === 'OWNER-PREVIEW-9'");
-        await page.evaluate("document.querySelector('[data-workflow-action=preview]').click()");
-        await page.ready("document.querySelector('[data-workflow-result=succeeded]') && !document.querySelector('[data-workflow-action=approve]').disabled", 60_000)
+          "!document.querySelector('[data-workflow-action=approve]').disabled && " +
+          "document.querySelector('[data-workflow-action=run]').classList.contains('button-primary')", 30_000)
           .catch(async error => {
             const panel = await page.evaluate<string>("document.querySelector('.workflow-preview')?.innerText ?? 'no panel'");
-            throw new Error('Owner preview did not finish: ' + panel.slice(0, 1500), { cause: error });
+            throw new Error('The trial did not count as the preview: ' + panel.slice(0, 1500), { cause: error });
           });
         await page.evaluate("window.confirm = () => true; document.querySelector('[data-workflow-action=approve]').click()");
         // Run is shown on drafts too, so wait for the install (Approve hides) rather than for Run.
