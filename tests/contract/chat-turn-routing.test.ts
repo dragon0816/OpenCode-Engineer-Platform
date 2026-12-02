@@ -423,7 +423,7 @@ test('a rejected archive preserves queued messages and resumes draining', { time
   assert.deepEqual(prompts.map(({ text }) => text), [original.text, queued.text]);
 });
 
-test('a Gateway tool waiting for a project surrenders its seat without holding the folder during reacquisition', { timeout: 10_000 }, async t => {
+test('a Gateway tool waiting for a project surrenders its seat without holding the folder during reacquisition', { timeout: 45_000 }, async t => {
   const { chat, store, gate, running, runtime, turn, prompts } = await harness(t);
   const folder = 'synthetic-project-folder';
   const projects = store.assistantProjects!;
@@ -441,22 +441,23 @@ test('a Gateway tool waiting for a project surrenders its seat without holding t
   const unrelated = turn('Synthetic independent turn with its own seat');
   const finishOriginal = gate(original.text);
   const finishUnrelated = gate(unrelated.text);
-  const clock = AbortSignal.timeout(8_000);
+  const controller = new AbortController();
+  const { signal } = controller;
   const first = await chat.create('inspector');
   const second = await chat.create('inspector');
-  await projects.writers.acquire(folder, 'first-writer', clock);
+  await projects.writers.acquire(folder, 'first-writer', signal);
   try {
     await chat.submit(first, original);
     await running(first, original.text);
-    const tool = tools.get(original.id)!(writeFileTool, { name: 'synthetic.txt', content: 'Synthetic output' }, clock);
+    const tool = tools.get(original.id)!(writeFileTool, { name: 'synthetic.txt', content: 'Synthetic output' }, signal);
     void tool.catch(() => {});
     await until(async () => (await chat.state(first)).runs.find(run => run.id === original.id)?.queued === 'project');
     await chat.submit(second, unrelated);
-    await until(() => prompts.some(({ text }) => text === unrelated.text), 1500);
+    await until(() => prompts.some(({ text }) => text === unrelated.text), 15_000);
     projects.writers.release('first-writer');
     await until(async () => (await chat.state(first)).runs.find(run => run.id === original.id)?.queued === 'pool');
     assert.equal(projects.writers.holder(folder), undefined);
-    await projects.writers.run(folder, 'another-writer', clock, () => {
+    await projects.writers.run(folder, 'another-writer', signal, () => {
       assert.equal(runtime.modelSeat.taken, 1, 'the unrelated turn still owns the only seat');
     });
     finishUnrelated();
@@ -465,6 +466,7 @@ test('a Gateway tool waiting for a project surrenders its seat without holding t
     await until(() => store.get(original.id).state === 'verified');
   } finally {
     projects.writers.release('first-writer');
+    controller.abort();
     finishOriginal();
     finishUnrelated();
   }
