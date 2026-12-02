@@ -2,7 +2,7 @@ import { bindFilePicker, joinText, LocalizedError, message, optionText, setText 
 import { errorText, request, sampleKnowledgeID } from './api.js';
 import { drawCardReview } from './card-review.js';
 import { sourceLocation } from './bi-source-passage.js';
-import { knowledgeLink, localVersion, publishedVersion, reviewEndpoint } from './bi-publication.js';
+import { assistantsNote, knowledgeLink, localVersion, publishedVersion, reviewEndpoint } from './bi-publication.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 
 const element = (tag, text) => {
@@ -325,7 +325,11 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         action('reject', message('jobs.reject'));
         if (kind === 'wiki') action('discard', message('review.discard-draft'));
       } else if (row.publication && (row.active || row.inactive)) {
-        if (kind === 'wiki' && row.localEdition && row.active) action('publish', message('review.publish'));
+        if (kind === 'wiki' && row.localEdition && row.active) {
+          action('publish', message('review.publish'));
+          // 「在這台 OEP 使用」 gave the edition to Main (and the assistant that asked for it); 「變更」 opens 管理存取.
+          controls.append(assistantsNote(row.assistants, () => openKnowledge(row.vault, { access: true })));
+        }
         const more = element('details');
         more.className = 'feature-more';
         more.append(element('summary', message('ui.more')));
@@ -369,7 +373,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
             publish.className = 'bi-primary';
             publish.dataset.biReviewPublish = '';
             mutationButtons.push(publish);
-            section.append(notice);
+            section.append(assistantsNote(row.assistants, () => openKnowledge(row.vault, { access: true })), notice);
           }
         } else if (row.status === 'approved' && (row.staleSource || row.staleBase)) {
           section.append(element('p', message(row.staleSource ? 'review.biStaleSource' : 'review.biStaleBase')));

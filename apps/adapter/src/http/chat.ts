@@ -115,6 +115,8 @@ type ToolCard = SearchReport & {
   workflow?: { id: string; assistant: string; prefill: Record<string, unknown>; run?: string };
   python?: { env: string; run: string; files: { path: string; bytes: number; sha256: string }[] };
   officeFile?: { id: string; name: string; sha256: string };
+  /** The answer came from an edition only this OEP has; the card shows 「本機・未發布」 next to the citation. */
+  knowledgeEdition?: { kind: 'local' | 'imported'; vault: string; revision: string };
   /** A build plan card (oep_build_plan); `current` is false once a later plan revision replaced it. */
   buildPlan?: BuildPlanCard;
   /** The outcome of assembling a build from its plan (oep_build_assemble); `workflow` is set when the owner can run it now. */
@@ -126,6 +128,14 @@ type BuildPlanCard = { build: string; revision: number; current: boolean; assemb
 type BuildResultCard = { build: string; stage: string; result: 'pass' | 'fail' | 'skipped'; needs?: string[]; findings?: string[];
   failure?: { step?: number; target?: string; reason?: string; action?: number; do?: string; actionTarget?: string; page?: string };
   workflow?: { id: string; assistant: string } };
+/**
+ * The label of an edition only this OEP has, for the model's citation and the tool card. `local` is 「在這台 OEP 使用」,
+ * `imported` an imported offline file; neither is published to Git or the marketplace from here.
+ */
+export function knowledgeEditionLabel(kind: 'local' | 'imported') {
+  return { kind, label: '本機・未發布', labelEn: 'local, not published',
+    note: 'Write this label next to every citation of this knowledge base (label in Chinese replies, labelEn in English replies).' };
+}
 const shortText = (value: unknown, max: number) => typeof value === 'string' ? value.slice(0, max) : undefined;
 const scalar = (value: unknown) => typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) ? value
   : shortText(value, 2048);
@@ -216,6 +226,25 @@ export class ChatService {
   private office?: OfficeCapabilities;
 
   useOffice(office: OfficeCapabilities) { this.office = office; }
+  private editionKind?: (vault: string, revision: string) => 'local' | 'imported' | undefined;
+
+  /** Labels answers from editions only this OEP has (「在這台 OEP 使用」, imported offline files) as 「本機・未發布」. */
+  useKnowledgeEditions(kind: NonNullable<ChatService['editionKind']>) { this.editionKind = kind; }
+
+  /** The edition label of a knowledge answer shown in the transcript, decided from the current editions, not the tool text. */
+  private knowledgeEdition(content: string[]): Pick<ToolCard, 'knowledgeEdition'> {
+    const answer = brokerResult(content);
+    const { vault, revision } = answer ?? {};
+    const kind = typeof vault === 'string' && typeof revision === 'string' ? this.editionKind?.(vault, revision) : undefined;
+    return kind ? { knowledgeEdition: { kind, vault: vault as string, revision: revision as string } } : {};
+  }
+
+  private labelEdition<T>(result: T): T {
+    const answer = objectRecord(result);
+    const kind = answer && typeof answer.vault === 'string' && typeof answer.revision === 'string'
+      ? this.editionKind?.(answer.vault, answer.revision) : undefined;
+    return kind ? { ...answer, edition: knowledgeEditionLabel(kind) } as T : result;
+  }
   private readonly switching = new Set<string>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
   private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments };
@@ -428,7 +457,7 @@ export class ChatService {
   }
 
   async askKnowledge(input: AskRequest, signal: AbortSignal, session?: WebSession, channel?: Destination) {
-    return this.runtime.knowledge?.scopedAsk(input, signal, () => {
+    return this.labelEdition(await this.runtime.knowledge?.scopedAsk(input, signal, () => {
       try {
         if (session) return this.executionScope(session, channel);
         if (!channel) return;
@@ -438,7 +467,7 @@ export class ChatService {
         const profile = this.profile(channel.agentId, workspaceID, 'default');
         return { model: profile.defaultModel ?? this.runtime.alias, vaults: this.knowledgeVaults(channel.agentId, workspaceID) };
       } catch { /* Invalid session ownership or ledger state blocks the query. */ }
-    });
+    }));
   }
 
   private requireGateway(agentID: string) {
@@ -644,6 +673,7 @@ export class ChatService {
             input: toolText(state.input, this.runtime.redact),
             output: toolText(output, this.runtime.redact), ...searchReport,
             ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }),
+            ...(part.name === knowledgeTool && status === 'done' && this.knowledgeEdition(content)),
             ...(status === 'done' && this.toolExtras(session, part.name, content)) }];
         });
         for (const tool of tools) {
@@ -1382,7 +1412,7 @@ export class ChatService {
         if (name === knowledgeTool) {
           const query = parseAsk(args);
           if (!query) throw new Error('Invalid knowledge request');
-          return this.runtime.knowledge?.scopedAsk(query, toolSignal, liveScope, true, delegation?.beforeRequest);
+          return this.labelEdition(await this.runtime.knowledge?.scopedAsk(query, toolSignal, liveScope, true, delegation?.beforeRequest));
         }
         if (name === writeFileTool) return write(args.name as string, args.content as string);
         if (name === writeWorkbookTool) {

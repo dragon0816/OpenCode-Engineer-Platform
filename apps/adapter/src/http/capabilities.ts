@@ -22,6 +22,7 @@ import { nccWorkflow } from '../runs/ncc-workflow.ts';
 import { companyWorkflows, previousCompanyDigests } from '../runs/company-workflows.ts';
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
+import { grantKnowledgeUse } from './knowledge-local.ts';
 import type { WebMessageCode } from './messages.ts';
 import type { ProposalPlan } from '../runs/chat-proposals.ts';
 
@@ -203,7 +204,10 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
     }
     if (section !== 'knowledge') throw missing();
     if (!knowledge) throw new HttpError(503, 'knowledge-import-unavailable');
-    if (get) return knowledge.reviewStore.publishedImports();
+    // Each imported knowledge base lists the assistants that can choose it, with 管理存取 to change them.
+    const imports = () => (knowledge.reviewStore.publishedImports() as { id: string }[])
+      .map(row => ({ ...row, assistants: store.knowledgeReaders(row.id) }));
+    if (get) return imports();
     if (action === 'remove') {
       const { id, revision } = await body();
       if (typeof id !== 'string' || !identifier.test(id) || typeof revision !== 'string' || !identifier.test(revision) ||
@@ -213,10 +217,13 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
       const name = artifact?.name ?? sourceName(request, 'knowledge-package-invalid');
       if (!/\.oepkb$/i.test(name)) throw new HttpError(422, 'knowledge-package-invalid');
       const bytes = artifact?.bytes ?? await upload(request, portableLimit, 'knowledge-package-invalid');
+      let imported: { id: string } | undefined;
       try {
-        const imported = knowledge.reviewStore.importPortable(bytes, name);
+        imported = knowledge.reviewStore.importPortable(bytes, name);
       } catch (error) { portableFailure(error); }
+      // An imported offline file is usable at once: Main can choose it (field report on 1.0.35).
+      if (imported) grantKnowledgeUse(store, imported.id);
     } else throw missing();
-    return knowledge.reviewStore.publishedImports();
+    return imports();
   };
 }

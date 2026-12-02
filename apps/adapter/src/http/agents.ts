@@ -81,7 +81,7 @@ function bindInput(value: unknown) {
 
 export const projectGitFolder = 'project-git';
 export type AgentManagementOptions = { secrets?: Secrets; git?: ProjectGit; dataRoot?: string; gitRemoteNames?: () => Map<string, string>;
-  localEdition?: (vault: string, revision: string) => boolean };
+  localEdition?: (vault: string, revision: string) => boolean; importedEdition?: (vault: string, revision: string) => boolean };
 
 export function agentManagement(root: string, store: WebStore, runtime: Runtime, telegram: ReturnType<typeof startTelegram>,
   external: ExternalDelegations, options: AgentManagementOptions = {}) {
@@ -195,7 +195,8 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     const models = selection.ids;
     const names = options.gitRemoteNames?.();
     const vaults = (runtime.knowledge?.overview() ?? []).map(({ id, title, revision }) =>
-      ({ id, title: runtime.redact(title), revision, gitRemote: names?.get(id), ...(options.localEdition?.(id, revision) && { localEdition: true }) }));
+      ({ id, title: runtime.redact(title), revision, gitRemote: names?.get(id), ...(options.localEdition?.(id, revision) && { localEdition: true }),
+        ...(options.importedEdition?.(id, revision) && { importedEdition: true }) }));
     const definitions = store.customMcpServers();
     const tools = definitions.map(({ createdAt: _createdAt, updatedAt: _updatedAt, ...server }) => ({
       id: server.id, name: runtime.redact(server.name),

@@ -160,6 +160,8 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
       return true;
     },
     resumeAfterRestartFailure() { timer = startTimer(); },
+    /** Channel answers label editions only this OEP has, like web chat (「本機・未發布」). */
+    useKnowledgeEditions: (kind: Parameters<ChatService['useKnowledgeEditions']>[0]) => chat.useKnowledgeEditions(kind),
     configured: () => accounts.connections.size > 0,
     approvedBiOrigins: () => router.bi.approvedOrigins(),
     notifyIntake(destination: Destination, receipt: IntakeReceipt) {

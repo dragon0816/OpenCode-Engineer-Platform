@@ -1,5 +1,6 @@
 import { errorText, request } from './api.js';
 import { agentName } from './agents.js';
+import { assistantsNote } from './bi-publication.js';
 import { getLocale, message, setText, t } from './i18n.js';
 import { renderWorkflowFields } from './workflow-form.js';
 import { bindSharePlatform } from './share-platform.js';
@@ -702,7 +703,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   }
 
   function renderKnowledge(vaults) {
-    replaceList(knowledgeList, vaults.map(({ id, title, revision, source, modelEnabled }) => {
+    replaceList(knowledgeList, vaults.map(({ id, title, revision, source, modelEnabled, assistants }) => {
       const row = capabilityCard({ title, identity: id, state: modelEnabled ? 'model' : 'unavailable',
         badge: capabilityBadge(modelEnabled ? message('capabilities.knowledge-model-access') : message('knowledge.needs-attention'),
           modelEnabled ? 'active' : 'neutral') });
@@ -723,7 +724,8 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
         }));
       const browse = action(message('capabilities.knowledge-browse'), () => openKnowledge(id));
       browse.className = 'button-primary';
-      row.append(metadata, browse, details);
+      // An imported file is usable at once by Main; the note names who can choose it and 「變更」 opens 管理存取.
+      row.append(metadata, assistantsNote(assistants, () => openKnowledge(id, { access: true })), browse, details);
       return row;
     }), message('capabilities.knowledge-empty'));
     filterKnowledge();
