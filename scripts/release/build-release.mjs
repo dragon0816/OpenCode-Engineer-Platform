@@ -53,6 +53,7 @@ const exact = new Set([
   'workers/files/windows_project.py', 'workers/files/walk_sources.py', 'scripts/windows/project-folder-acl.ps1',
   'workers/python/sandbox_runner.py', 'workers/python/terminal_runner.py', 'workers/python/oep_logkit/__init__.py', 'workers/python/oep_logkit/text.py',
   'workers/python/office.py', 'scripts/windows/office-capabilities.ps1',
+  'workers/office/pptx_layout.py', 'workers/office/sheet_view.py', 'scripts/windows/office-preview.ps1',
   'workers/python/oep_logkit/tables.py', 'workers/python/oep_logkit/outputs.py', 'workers/python/oep_ocr/__init__.py', 'workers/builder/static_check.py',
   'scripts/plugins/package.d.mts',
   'workers/searxng/launcher.py', 'workers/searxng/shim/pwd.py', 'workers/searxng/settings.yml',

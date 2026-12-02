@@ -2,6 +2,7 @@ import { errorText, rememberWorkbenchPreference, request, workbenchPreference } 
 import { htmlFile, renderHTML } from './document-preview.js';
 import { getLocale, message, setAttribute, setText } from './i18n.js';
 import { appendMarkdown } from './markdown.js';
+import { officeFile, renderOffice } from './office-preview.js';
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -129,6 +130,35 @@ function previewControls(body, controls, code, text, file, type, read, signal) {
   show(workbenchPreference(key, type === 'markdown'), false);
 }
 
+function originalButton(status, open, signal) {
+  const original = button(message('project.open-original'), async () => {
+    original.disabled = true;
+    status.replaceChildren();
+    try { await open(); }
+    catch (error) {
+      if (!signal.aborted) setText(status, errorText(error, message('project.open-original-error')));
+    } finally { original.disabled = false; }
+  });
+  original.className = 'project-open-original';
+  return original;
+}
+
+/** PowerPoint, Word and Excel files and CSV: slide, page or sheet view rendered by the adapter, next to 「開啟原檔」. */
+async function officeContents(body, render, open, signal) {
+  const status = element('p', null, 'project-file-status');
+  status.setAttribute('role', 'status');
+  const controls = element('div', null, 'project-preview-controls');
+  controls.append(originalButton(status, open, signal));
+  const view = element('div', message('office.loading'), 'office-view');
+  body.replaceChildren(controls, status, view);
+  try {
+    const result = await render();
+    if (!signal.aborted) await renderOffice(view, result, signal);
+  } catch (error) {
+    if (!signal.aborted) setText(view, errorText(error, message('office.failed')));
+  }
+}
+
 function fileContents(body, result, file, read, open, signal) {
   body.replaceChildren();
   const status = element('p', null, 'project-file-status');
@@ -230,6 +260,11 @@ export function openProjectExplorer(preview, entry, openPreview) {
       setText(tab.body, message('ui.loading'));
       try {
         const read = path => send({ action: 'read', path }, signal);
+        const open = () => send({ action: 'open', path: file.path }, signal);
+        if (officeFile(file.name)) {
+          await officeContents(tab.body, () => send({ action: 'render', path: file.path }, signal), open, signal);
+          return;
+        }
         const result = await read(file.path);
         if (!signal.aborted) fileContents(tab.body, result, file, read, () => send({ action: 'open', path: file.path }, signal), signal);
       } catch (error) {

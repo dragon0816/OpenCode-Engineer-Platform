@@ -12,6 +12,8 @@ import type { LocalReference, ReferenceIdentity, ReferenceLedger } from './refer
 import { pickLocalReference } from './reference-picker.ts';
 import type { PickerKind, ReferencePicker } from './reference-picker.ts';
 import { canonicalWorkspaceDirectory } from './workspace.ts';
+import { officePreviewKind } from './office-preview.ts';
+import { previewLimits } from './project-preview.ts';
 
 const rangeLimit = 16 * 1024;
 const batchLimit = 10;
@@ -297,9 +299,9 @@ export class LocalReferences {
     return { reference: file.id, name: args.path ?? file.name, identityHash: hash, ...result.result };
   }
 
-  async readSelectedFile(file: LocalReference, signal: AbortSignal) {
+  async readSelectedFile(file: LocalReference, signal: AbortSignal, limit = maxUpload) {
     if (file.directory) throw failure('reference-format');
-    if (!file.identity.size || file.identity.size > maxUpload) throw failure('reference-range');
+    if (!file.identity.size || file.identity.size > limit) throw failure('reference-range');
     const reply = await this.worker(file.path, { action: 'document', expected: file.identity, directory: false }, signal,
       Math.ceil(file.identity.size / 3) * 4 + 4096);
     if ('error' in reply) throw workerFailure(reply.error);
@@ -316,6 +318,14 @@ export class LocalReferences {
   async readDocument(session: string, file: LocalReference, signal: AbortSignal) {
     if (!/\.(?:pdf|html?)$/i.test(file.name)) throw failure('reference-format');
     const { bytes, hash } = await this.readSelectedFile(file, signal);
+    if (!this.ledger.recordAccess(session, file, 'read', undefined, hash)) throw failure('reference-changed', 409);
+    return bytes;
+  }
+
+  /** A selected Office file for the slide and page view, up to the project preview limit. */
+  async readOffice(session: string, file: LocalReference, signal: AbortSignal) {
+    if (!officePreviewKind(file.name)) throw failure('reference-format');
+    const { bytes, hash } = await this.readSelectedFile(file, signal, previewLimits().maxBytes);
     if (!this.ledger.recordAccess(session, file, 'read', undefined, hash)) throw failure('reference-changed', 409);
     return bytes;
   }
