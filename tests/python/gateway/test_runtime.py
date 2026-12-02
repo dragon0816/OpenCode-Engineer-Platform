@@ -68,13 +68,14 @@ class Status(HomeCase):
 
         result = control.start(self.paths, {}, probe=lambda _p: False, alive=lambda pid: pid == 99, spawner=spawner)
         self.assertEqual(result.state, "starting")
-        self.assertEqual(spawned[0][:6], [str(python), "-I", "-X", "utf8", "-u", str(python.parent / "oep_gateway_run.py")])
-        self.assertEqual(spawned[0][6:9], ["--home", str(self.home), "launch"])
+        interpreter = [str(python), "-I", "-X", "utf8", "-X", f"pycache_prefix={self.home / 'pycache'}", "-u",
+                       str(python.parent / "oep_gateway_run.py")]
+        self.assertEqual(spawned[0], [*interpreter, "--home", str(self.home), "launch"])
         # The command must parse with the real command line (the gateway exits at once otherwise).
-        parsed = cli.parser().parse_args(spawned[0][6:])
+        parsed = cli.parser().parse_args(spawned[0][len(interpreter):])
         self.assertEqual((parsed.action, parsed.home), ("launch", str(self.home)))
         task = control.launch_command(python, self.paths, refresh_if_due=True)
-        parsed = cli.parser().parse_args(task[6:])
+        parsed = cli.parser().parse_args(task[len(interpreter):])
         self.assertEqual((parsed.action, parsed.refresh_if_due), ("launch", True))
 
     def test_start_waits_for_an_existing_start_instead_of_spawning_twice(self) -> None:

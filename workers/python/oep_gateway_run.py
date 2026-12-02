@@ -2,9 +2,14 @@
 # so this puts the gateway runtime's own site-packages (processing .pth files, which pywin32 needs) and this folder
 # on sys.path, then runs the command line. In the repository there is no site-packages folder: control commands use
 # the standard library only.
-import os
-import site
 import sys
+
+# A manual repair can run this from an installed version. The managed launcher supplies a cache prefix.
+if sys.pycache_prefix is None:
+    sys.dont_write_bytecode = True
+
+import os  # noqa: E402
+import site  # noqa: E402
 
 here = os.path.dirname(os.path.abspath(__file__))
 packages = os.path.join(here, 'Lib', 'site-packages')

@@ -313,9 +313,10 @@ def bootstrap_of(python: Path) -> Path:
 
 
 def bootstrap_command(python: Path, paths: GatewayPaths, action: str) -> list[str]:
-    # Bytecode is cached in the runtime folder (the user's own profile): without it every start recompiles LiteLLM.
+    # Keep the LiteLLM cache in the gateway data folder, independent of where Python loads its source.
     # -I ignores PYTHONIOENCODING and PYTHONUTF8. The console executable writes UTF-8 to the redirected log.
-    return [str(python), "-I", "-X", "utf8", "-u", str(bootstrap_of(python)), "--home", str(paths.home), action]
+    return [str(python), "-I", "-X", "utf8", "-X", f"pycache_prefix={paths.home / 'pycache'}", "-u",
+            str(bootstrap_of(python)), "--home", str(paths.home), action]
 
 
 def launch_command(python: Path, paths: GatewayPaths, *, refresh_if_due: bool = False) -> list[str]:

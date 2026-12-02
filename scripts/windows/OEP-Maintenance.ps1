@@ -544,6 +544,130 @@ function Expand-Release($Archive, $Destination, [string]$PackageSha256, [string]
         finally { if ($clock) { Write-SetupLog "package extract: $($clock.ElapsedMilliseconds) ms" } }
     } finally { $locked.Dispose() }
 }
+function Write-ExtractionNoteOEP([string]$Message) {
+    if (Get-Command Write-SetupLog -ErrorAction SilentlyContinue) { Write-SetupLog $Message }
+    else { Write-Warning $Message }
+}
+function Invoke-ReleaseTarOEP($Tar, $Archive, $Destination) {
+    # Use a Windows working directory and pass ZIP names through libarchive as UTF-8.
+    # NSIS puts release.zip beside the extraction directory. Keep the user profile out of tar's argv on that path.
+    $archiveArgument = if ([string]::Equals([IO.Path]::GetDirectoryName($Archive), [IO.Path]::GetDirectoryName($Destination),
+            [StringComparison]::Ordinal)) {
+        '..\' + [IO.Path]::GetFileName($Archive)
+    } else { $Archive }
+    $info = [Diagnostics.ProcessStartInfo]::new($Tar, ('--options zip:hdrcharset=UTF-8 -xmf ' + (Quote-ArgumentOEP $archiveArgument)))
+    $info.WorkingDirectory = $Destination
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardError = $true
+    $info.StandardErrorEncoding = [Text.Encoding]::UTF8
+    try {
+        $process = [Diagnostics.Process]::Start($info)
+        try {
+            # Windows PowerShell can turn a native stderr line into a terminating error when using 2>&1.
+            $errors = $process.StandardError.ReadToEnd()
+            $process.WaitForExit()
+            $exitCode = $process.ExitCode
+        } finally { $process.Dispose() }
+    } catch {
+        Write-ExtractionNoteOEP ('tar: launch or wait failed: ' + $_.Exception.GetBaseException().Message)
+        return $false
+    }
+    if ($exitCode -eq 0) { return $true }
+    $tail = ($errors.TrimEnd() -split '\r?\n' | Select-Object -Last 3) -join ' | '
+    Write-ExtractionNoteOEP "tar: exit code $exitCode | stderr: $tail"
+    return $false
+}
+function Initialize-ZipExtractorOEP {
+    if ('OEP.ZipExtractor' -as [type]) { return }
+    $framework = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+    $workingDirectory = [IO.Directory]::GetCurrentDirectory()
+    $references = @{}
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        $references.ReferencedAssemblies = @('System.dll', 'System.Core.dll', 'System.IO.Compression.dll') |
+            ForEach-Object { [IO.Path]::Combine($framework, $_) }
+    }
+    Push-Location -LiteralPath $framework
+    try {
+        # NSIS puts a native plugin named System.dll next to setup's scripts.
+        [IO.Directory]::SetCurrentDirectory($framework)
+        Add-Type @references -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace OEP {
+    public static class ZipExtractor {
+        static readonly PropertyInfo CrcProperty = typeof(ZipArchiveEntry).GetProperty("Crc32");
+        static readonly FieldInfo CrcField = typeof(ZipArchiveEntry).GetField("_crc32", BindingFlags.NonPublic | BindingFlags.Instance);
+        static readonly uint[] CrcTable = BuildTable();
+
+        static uint[] BuildTable() {
+            var table = new uint[256];
+            for (uint i = 0; i < 256; i++) {
+                uint value = i;
+                for (int bit = 0; bit < 8; bit++)
+                    value = (value & 1) != 0 ? 0xEDB88320u ^ (value >> 1) : value >> 1;
+                table[i] = value;
+            }
+            return table;
+        }
+
+        public static void Extract(string archive, string destination, int count) {
+            // ZipArchive streams share a seek position. Give each worker its own reader and buffer.
+            int workers = Math.Min(Math.Min(Environment.ProcessorCount, 4), Math.Max(1, (count + 63) / 64));
+            int next = -1;
+            Parallel.For(0, workers, (worker, state) => {
+                var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var buffer = new byte[256 * 1024];
+                using (var stream = File.OpenRead(archive))
+                using (var zip = new ZipArchive(stream, ZipArchiveMode.Read, true)) {
+                    var entries = zip.Entries;
+                    while (!state.IsExceptional) {
+                        int index = Interlocked.Increment(ref next);
+                        if (index >= count) break;
+                        var entry = entries[index];
+                        try {
+                            string path = Path.Combine(destination, entry.FullName.Replace('/', '\\'));
+                            string parent = Path.GetDirectoryName(path);
+                            if (directories.Add(parent)) Directory.CreateDirectory(parent);
+                            CopyEntry(entry, path, buffer);
+                        } catch (Exception error) {
+                            throw new IOException("entry " + entry.FullName + ": " + error.Message, error);
+                        }
+                    }
+                }
+            });
+        }
+
+        static void CopyEntry(ZipArchiveEntry entry, string path, byte[] buffer) {
+            using (var source = entry.Open())
+            using (var target = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                uint crc = 0xFFFFFFFFu;
+                int read;
+                while ((read = source.Read(buffer, 0, buffer.Length)) > 0) {
+                    for (int i = 0; i < read; i++) crc = CrcTable[(crc ^ buffer[i]) & 0xFF] ^ (crc >> 8);
+                    target.Write(buffer, 0, read);
+                }
+                if (target.Position != entry.Length) throw new InvalidDataException("size mismatch");
+                object expected = CrcProperty != null ? CrcProperty.GetValue(entry, null) :
+                    CrcField != null ? CrcField.GetValue(entry) : null;
+                if (expected != null && (crc ^ 0xFFFFFFFFu) != Convert.ToUInt32(expected))
+                    throw new InvalidDataException("CRC mismatch");
+            }
+        }
+    }
+}
+'@
+    } finally {
+        [IO.Directory]::SetCurrentDirectory($workingDirectory)
+        Pop-Location
+    }
+}
 function Expand-VerifiedRelease($Archive, $Destination) {
     Check-OEP '開啟 ZIP 失敗。' $Archive
     if ($PSVersionTable.PSEdition -eq 'Desktop') {
@@ -554,93 +678,63 @@ function Expand-VerifiedRelease($Archive, $Destination) {
         $entries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         foreach ($entry in $zip.Entries) {
             Assert-EntryOEP $Archive $entry.FullName
-            $path = Join-Path $Destination $entry.FullName
             $mode = ($entry.ExternalAttributes -shr 16) -band 0xf000
-            if (!$entries.Add($path) -or ($mode -ne 0 -and $mode -ne 0x8000) -or ($entry.ExternalAttributes -band 0x450)) {
+            if (!$entries.Add($entry.FullName) -or ($mode -ne 0 -and $mode -ne 0x8000) -or ($entry.ExternalAttributes -band 0x450)) {
                 Fail-OEP '壓縮檔含有連結、目錄或重複項目。' $entry.FullName
             }
         }
     } finally { $zip.Dispose() }
-    # The Windows inbox tar (libarchive) checks ZIP entry CRCs while writing files. Some company PCs block or lack
-    # tar.exe, or it fails on long paths; the archive SHA-256 is already verified, so fall back to .NET extraction.
+    # Both extractors read the ZIP held open by Expand-Release after its SHA-256 check.
     Check-OEP '解壓縮 ZIP 或核對 CRC 失敗。' $Archive
     [void][IO.Directory]::CreateDirectory($Destination)
     $tar = Join-Path $env:SystemRoot 'System32/tar.exe'
-    $extracted = $false
     if ([IO.File]::Exists($tar)) {
-        try {
-            $tarOutput = & $tar -xf $Archive -C $Destination 2>&1
-            $extracted = $LASTEXITCODE -eq 0
-            if (!$extracted -and $tarOutput -and (Get-Command Write-SetupLog -ErrorAction SilentlyContinue)) {
-                Write-SetupLog ('tar: ' + (($tarOutput | Select-Object -Last 3) -join ' | '))
-            }
-        } catch { $extracted = $false }
-    }
-    if (!$extracted) {
-        $note = { param([string]$Text) if (Get-Command Write-SetupLog -ErrorAction SilentlyContinue) { Write-SetupLog $Text } }
-        & $note 'extract: using .NET ZIP extraction'
-        # Antivirus can hold files that tar just wrote; retry the cleanup briefly.
-        for ($attempt = 1; [IO.Directory]::Exists($Destination); $attempt++) {
-            try { [IO.Directory]::Delete($Destination, $true) }
-            catch { if ($attempt -ge 10) { & $note ('extract: cleanup failed: ' + $_.Exception.Message); throw }; Start-Sleep -Milliseconds 500 }
+        if (Invoke-ReleaseTarOEP $tar $Archive $Destination) { return }
+    } else { Write-ExtractionNoteOEP 'tar: executable unavailable' }
+
+    Write-ExtractionNoteOEP 'extract: using .NET ZIP extraction'
+    # Windows PowerShell's .NET Framework can hit MAX_PATH when tar left deep files behind.
+    $zipDestination = if ($PSVersionTable.PSEdition -ne 'Desktop') { $Destination }
+        elseif ($Destination.StartsWith('\\')) { '\\?\UNC\' + $Destination.Substring(2) }
+        else { '\\?\' + $Destination }
+    # Antivirus can hold files that tar just wrote; retry the cleanup briefly.
+    for ($attempt = 1; [IO.Directory]::Exists($zipDestination); $attempt++) {
+        try { [IO.Directory]::Delete($zipDestination, $true) }
+        catch {
+            if ($attempt -ge 10) { Write-ExtractionNoteOEP ('extract: cleanup failed: ' + $_.Exception.Message); throw }
+            Start-Sleep -Milliseconds 500
         }
-        [void][IO.Directory]::CreateDirectory($Destination)
-        # Entry CRCs are checked when a compiled helper is allowed; some company PCs block compiling. The archive SHA-256
-        # was already verified, so extraction continues without the per-entry CRC then.
-        $crcChecked = [bool]('OEP.ZipCrc' -as [type])
-        if (!$crcChecked) {
-            try {
-            Add-Type -Namespace OEP -Name ZipCrc -MemberDefinition @'
-static readonly uint[] Table = BuildTable();
-static uint[] BuildTable() {
-    var t = new uint[256];
-    for (uint i = 0; i < 256; i++) { uint c = i; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1; t[i] = c; }
-    return t;
-}
-public static uint Copy(System.IO.Stream source, System.IO.Stream target) {
-    var buffer = new byte[1 << 20]; uint crc = 0xFFFFFFFFu; int read;
-    while ((read = source.Read(buffer, 0, buffer.Length)) > 0) {
-        for (int i = 0; i < read; i++) crc = Table[(crc ^ buffer[i]) & 0xFF] ^ (crc >> 8);
-        target.Write(buffer, 0, read);
     }
-    return crc ^ 0xFFFFFFFFu;
-}
-/// The entry's stored CRC-32, or -1 when this .NET version does not expose it.
-public static long Expected(System.IO.Compression.ZipArchiveEntry entry) {
+    [void][IO.Directory]::CreateDirectory($zipDestination)
+    try { Initialize-ZipExtractorOEP }
+    catch { Write-ExtractionNoteOEP ('extract: CRC helper unavailable, relying on the verified archive SHA-256: ' + $_.Exception.Message) }
     try {
-        var property = entry.GetType().GetProperty("Crc32");
-        if (property != null) return System.Convert.ToUInt32(property.GetValue(entry, null));
-        var field = entry.GetType().GetField("_crc32", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        return field == null ? -1L : (long)System.Convert.ToUInt32(field.GetValue(entry));
-    } catch { return -1; }
-}
-'@ -ReferencedAssemblies System.IO.Compression -ErrorAction Stop
-                $crcChecked = $true
-            } catch { & $note ('extract: CRC helper unavailable, relying on the verified archive SHA-256: ' + $_.Exception.Message) }
-        }
-        $name = ''
-        try {
+        if ('OEP.ZipExtractor' -as [type]) {
+            [OEP.ZipExtractor]::Extract($Archive, $zipDestination, $entries.Count)
+        } else {
+            # Compilation can be blocked by policy. The verified archive and file sizes still protect this path.
             $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
             try {
+                $directories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                $buffer = [byte[]]::new(256KB)
                 foreach ($entry in $zip.Entries) {
-                    $name = $entry.FullName
-                    if ($name.EndsWith('/')) { continue }
-                    $path = [IO.Path]::GetFullPath((Join-Path $Destination $name))
-                    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+                    $path = [IO.Path]::Combine($zipDestination, $entry.FullName.Replace('/', '\'))
+                    $parent = [IO.Path]::GetDirectoryName($path)
+                    if ($directories.Add($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
                     $source = $entry.Open()
                     try {
                         $target = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-                        try { if ($crcChecked) { $crc = [OEP.ZipCrc]::Copy($source, $target) } else { $source.CopyTo($target) } }
-                        finally { $target.Dispose() }
+                        try {
+                            while (($read = $source.Read($buffer, 0, $buffer.Length)) -gt 0) { $target.Write($buffer, 0, $read) }
+                            if ($target.Position -ne $entry.Length) { throw 'size mismatch' }
+                        } finally { $target.Dispose() }
                     } finally { $source.Dispose() }
-                    if ([IO.FileInfo]::new($path).Length -ne $entry.Length) { throw 'size mismatch' }
-                    if ($crcChecked) { $expected = [OEP.ZipCrc]::Expected($entry); if ($expected -ge 0 -and $crc -ne $expected) { throw 'CRC mismatch' } }
                 }
             } finally { $zip.Dispose() }
-        } catch {
-            & $note ('extract: failed at ' + $name + ': ' + $_.Exception.Message)
-            throw 'Maintenance failed'
         }
+    } catch {
+        Write-ExtractionNoteOEP ('extract: failed: ' + $_.Exception.GetBaseException().Message)
+        throw 'Maintenance failed'
     }
 }
 function Read-ReleaseOEP($sourcePath, $scratch, [string]$SetupPhase, [switch]$VerifiedPayload) {
