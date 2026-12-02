@@ -1847,7 +1847,7 @@ export default {
   'server.external-copy-unsafe': "無法驗證外部幫手的工作副本。",
   'server.external-output-limit': "外部幫手的變更檔案超過容量上限。",
   'server.external-stop-unverified': "無法確認外部幫手已停止。",
-  'server.project-writer-stop-unverified': '無法確認專案資料夾的工作已停止。',
+  'server.project-writer-stop-unverified': '無法確認專案資料夾的工作已停止，所以資料夾仍保留給它。請稍後再試一次。',
   'server.external-budget-unavailable': "外部幫手的請求或工具額度已用盡。",
   'server.external-reference-unverified': "無法驗證引用內容的資料來源。",
   'server.external-workbook-unavailable': "這個外部模型來源無法產出 Excel 檔。",

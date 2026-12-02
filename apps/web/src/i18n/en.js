@@ -1847,7 +1847,7 @@ export default {
   'server.external-copy-unsafe': "The external helper’s working copy could not be verified.",
   'server.external-output-limit': "The external helper’s changed files exceeded their size limit.",
   'server.external-stop-unverified': "OEP could not verify that the external helper stopped.",
-  'server.project-writer-stop-unverified': 'OEP could not verify that the project writer stopped.',
+  'server.project-writer-stop-unverified': 'OEP could not verify that the project writer stopped, so the folder stays reserved for it. Try again in a moment.',
   'server.external-budget-unavailable': "The external helper reached its request or tool limit.",
   'server.external-reference-unverified': "OEP could not verify the sources of the referenced content.",
   'server.external-workbook-unavailable': "Excel file creation is unavailable for this external model source.",

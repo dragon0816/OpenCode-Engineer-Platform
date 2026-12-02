@@ -14,12 +14,16 @@ const kinds = ['helper', 'terminal', 'command'] as const;
 const terminalScript = atRepo('scripts/windows/project-terminal.ps1');
 const run = promisify(execFile);
 const revokedSuffix = '.permit.revoked';
+/** The forms a launch permit takes on disk (unconsumed, consumed, revoked), and a record that was never completed. */
+const permitForms = ['.permit', '.launch', revokedSuffix, '.json.tmp'];
 
 type Writer = { kind: typeof kinds[number]; project: string; session?: string };
 type Reservation = Writer & { id: string; folder: string; owner: string };
 export type ProjectWriterBlocker = { kind: Writer['kind']; project: string; jobId: string; session?: string };
 export type WriterJob = {
-  id: string; permit: string; stop(): Promise<boolean>;
+  id: string; permit: string;
+  /** Asks the writer to end. True only on proof that it is gone and its folder released; false keeps the reservation. */
+  stop(): Promise<boolean>;
   /** Names the wrapper process that owns the Job, so Stop can end it when Windows cannot be asked about the Job. */
   wrapper(child: ChildProcess): void;
 };
@@ -29,8 +33,8 @@ type ObserveJob = (id: string, stop: boolean) => Promise<number>;
 type WrapperGone = (pid: number, started: string, stop: boolean) => Promise<boolean>;
 type Entry = {
   record: Reservation; live?: AbortController; checking?: Promise<boolean>; stopping?: Promise<boolean>;
-  /** Set for a writer this adapter started; restored reservations have no process handle. */
-  owned?: boolean; wrapper?: ChildProcess;
+  /** The wrapper process of a writer this adapter started; restored reservations have no process handle. */
+  wrapper?: ChildProcess;
 };
 
 const powershell = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -73,18 +77,20 @@ export const writerJobArgs = (job?: WriterJob) => job ? ['-WriterJob', job.id, '
 /**
  * A persisted Job retains the folder after the in-memory reservation or the process wrapper goes away.
  *
- * Evidence that a reservation can be released, strongest first:
+ * One rule decides every release: a folder is released only on proof that its writer is gone. There are three proofs.
  * 1. The launch permit was never consumed. The wrapper consumes it (an atomic rename) under the launch gate before it
  *    starts anything, and the adapter revokes it the same way, so whichever rename comes first decides. A revoked permit
  *    proves nothing was launched and nothing can be.
- * 2. Windows reports that the named Job has no processes (the observer).
- * 3. The observer cannot run (Add-Type or csc blocked, TEMP unwritable, antivirus). The wrapper holds the only handle of
- *    a kill-on-close Job, so the Job ends with the wrapper: a wrapper this adapter started is known by its process handle,
- *    a wrapper from before a restart by the PID and creation time it wrote when it consumed the permit.
- * A folder is never released while its writer is known to be alive: when Windows reports live processes in the Job, or
- * when the identified wrapper survives being ended, Stop answers false, the reservation stays, and the owner sees which
- * writer blocks the folder and can stop it again. Only a writer nobody can identify at all is released by an explicit
- * Stop, because the folder would otherwise have no way out.
+ * 2. The permit was consumed, so nothing more can start, and Windows reports that the named Job has no processes.
+ * 3. The wrapper is gone. It holds the only handle of a kill-on-close Job, so the Job ends with it. A wrapper this adapter
+ *    started is known by its process handle, a wrapper from before a restart by the PID and creation time it wrote when
+ *    it consumed the permit. This proof serves when Windows cannot be asked about the Job, and it never overrides a Job
+ *    that Windows reports as having live processes.
+ * Everything else keeps the journal and the reservation: live processes, a permit that cannot be taken away, a query that
+ * fails or times out, a wrapper that cannot be identified, and any other "cannot tell". The owner's Stop asks for the
+ * writer to be ended first and then applies the same rule. It never releases a folder by itself. While the reservation
+ * stands, the next writer's status names this writer and offers the stop action, which can be repeated; passive checks
+ * repeat every second as well. That is the way out.
  */
 export class ProjectWriterJobs {
   private readonly entries = new Map<string, Entry>();
@@ -112,10 +118,11 @@ export class ProjectWriterJobs {
       if (this.revoke(id)) this.forget(id);
       else this.reserve(record);
     }
-    // Evidence of a revocation whose reservation record is already gone has nothing left to prove.
+    // Only a record restores a reservation. A permit in any form whose record does not exist has nothing left to say:
+    // its reservation was released on proof, or OEP stopped before the record was written and nobody received the permit.
     for (const file of existsSync(this.root) ? readdirSync(this.root) : []) {
-      const id = file.slice(0, -revokedSuffix.length);
-      if (file.endsWith(revokedSuffix) && uuid.test(id) && !existsSync(this.file(id))) this.remove(join(this.root, file));
+      const id = file.slice(0, 36);
+      if (uuid.test(id) && permitForms.includes(file.slice(36)) && !existsSync(this.file(id))) this.remove(join(this.root, file));
     }
     this.timer = setInterval(() => {
       for (const entry of this.entries.values()) {
@@ -134,7 +141,7 @@ export class ProjectWriterJobs {
   private lock(id: string) { return 'writer:' + id; }
 
   private reserve(record: Reservation, live?: AbortController) {
-    const entry: Entry = { record, live, owned: Boolean(live) };
+    const entry: Entry = { record, live };
     this.entries.set(record.id, entry);
     this.locks.recover(record.folder, this.lock(record.id));
     return entry;
@@ -188,14 +195,22 @@ export class ProjectWriterJobs {
     const record: Reservation = { ...writer, id, folder, owner };
     const pending = this.file(id) + '.tmp';
     mkdirSync(this.root, { recursive: true });
-    writeFileSync(pending, JSON.stringify(record), { flag: 'wx', flush: true });
-    renameSync(pending, this.file(id));
+    // The permit is written before the record, so a record always has its permit in one of three forms: unconsumed,
+    // revoked or consumed. If OEP stops in between, the permit has no record, nobody received it, and the next start
+    // removes it.
+    try {
+      writeFileSync(this.permit(id), '', { flag: 'wx', flush: true });
+      writeFileSync(pending, JSON.stringify(record), { flag: 'wx', flush: true });
+      renameSync(pending, this.file(id));
+    } catch (error) {
+      for (const path of [pending, this.permit(id)]) this.remove(path);
+      throw error;
+    }
     const controller = new AbortController();
     const entry: Entry = this.reserve(record, controller);
     const stop = () => { void this.stop(id).catch(() => {}); };
     signal.addEventListener('abort', stop, { once: true });
     try {
-      writeFileSync(this.permit(id), '', { flag: 'wx', flush: true });
       signal.throwIfAborted();
       return await operation({ id, permit: this.permit(id), stop: () => this.stop(id), wrapper: child => { entry.wrapper = child; } },
         AbortSignal.any([signal, controller.signal]));
@@ -241,38 +256,39 @@ export class ProjectWriterJobs {
     return next;
   }
 
+  /**
+   * Whether there is proof that this writer is gone (see the class comment). With `stop` the writer is asked to end
+   * first. An error, a timeout and "cannot tell" all answer false: the reservation stays and the check can be repeated.
+   */
   private async free(entry: Entry, stop: boolean) {
     const { id } = entry.record;
     const revoked = this.revoke(id);
+    // Proof 1: the permit was never consumed, and now it cannot be.
     if (revoked) return true;
-    // A permit that could not be taken away can still start a writer, so only the owner's Stop goes on without it.
-    if (revoked === undefined && !stop) return false;
-    let members: number;
+    let members: number | undefined;
     try { members = await this.members!(id, stop); }
-    catch { return this.freeWithoutObserver(entry, stop); }
-    return members === 0;
+    catch { /* Windows cannot be asked about the Job. */ }
+    // Windows reports live processes in the Job: the writer is there, whatever became of its wrapper.
+    if (members) return false;
+    // Proof 2: the Job is empty and its permit is consumed. With a permit that is still there and could not be taken away
+    // (revoked is undefined) an empty Job proves nothing, because that permit can still start a writer.
+    if (members === 0 && revoked === false) return true;
+    // Proof 3: the wrapper is gone.
+    return this.wrapperIsGone(entry, stop);
   }
 
-  /**
-   * Windows cannot be asked about the Job: go by its wrapper, whose exit closes the Job and ends what it started. A
-   * wrapper that is identified and still alive keeps the folder, also after a Stop that could not end it.
-   */
-  private async freeWithoutObserver(entry: Entry, stop: boolean) {
+  /** True only when the wrapper is verifiably gone. A wrapper that cannot be identified or asked about is not gone. */
+  private async wrapperIsGone(entry: Entry, stop: boolean) {
     const child = entry.wrapper;
     if (child) {
       // Known by its process handle.
       if (stop) await endProcess(child);
       return !running(child);
     }
-    // This adapter started the writer but no wrapper process was ever named: nothing holds the Job.
-    if (entry.owned) return true;
     const identity = /^(\d{1,10}) (\d{1,20})$/.exec(this.launchIdentity(entry.record.id));
-    if (identity) {
-      try { return await this.wrapperGone(Number(identity[1]), identity[2], stop); }
-      catch { /* Not verifiable either. */ }
-    }
-    // Nobody can say whether this writer exists. Only the owner's Stop frees the folder then.
-    return stop;
+    if (!identity) return false;
+    try { return await this.wrapperGone(Number(identity[1]), identity[2], stop); }
+    catch { return false; }
   }
 
   private launchIdentity(id: string) {
