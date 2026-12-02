@@ -1245,4 +1245,17 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Turn pool (default 3, setting 1–8) replaces the single model seat, with 「排隊中」 states; per-project write lock for helper turns and terminal commands; route log without content.
 - [x] Compared Codex CLI/app, ChatGPT and Hermes Agent and adopted their queue, steer, edit and stop conventions (see the decision record).
 - [x] Fake-model tests: routing contracts (9), unit and relay (6), external helper merge and project lock (e2e), Chromium flow in zh-TW and en at 390 px.
-- [ ] Live check on the owner's PC: relatedness latency with the company gateway (1.2 s budget), three concurrent turns on the real gateway quota, a merge reaching a real tool loop, and a Codex/Claude Code merge resuming the same helper session.
+- Superseded by the explicit busy-input modes and adaptive gateway retry below.
+
+## 2026-12-02 Repair busy-input routing and remove the default turn cap
+
+[Decision record](DECISIONS.md#2026-12-02-use-explicit-busy-input-modes-and-retry-gateway-overload)
+
+- [x] Default to steer and add a saved default, explicit interrupt, and waiting-message reorder.
+- [x] Reserve forks before session creation, preserve forks that may have produced effects, and claim a live revision before posting it.
+- [x] Admit follow-ups and transfer their queue atomically, reconcile interrupted admissions on startup, and preserve full inputs when queued or taken back.
+- [x] Verify Windows helper stop evidence and allow other conversations to progress while the prior outcome is unknown.
+- [x] Use the physical project identity for writers, and serialize builder tools for the same draft.
+- [x] Allow uncapped turns by default, preserve the optional owner cap, and retry with per-model cooldowns after overload.
+- [x] Exercise both version 036 upgrade to 037 and preservation of a populated 037 snapshot through upgrade and rollback in the maintenance fixture.
+- [x] Verify with isolated synthetic data: lint 933 files, typecheck, contract tests 634 passed and one opt-in bundled setup test skipped, scan 1,790 files with zero hits, external helpers and install 29 passed, builder 15 passed, routing/plan/archive browser 7 passed, and upgrade/rollback 7 passed.

@@ -2819,6 +2819,8 @@ Owner report (1.0.38 to 1.0.40, Windows): projects could not be deleted. Reprodu
 
 ## 2026-12-02 Route messages sent while a turn runs: merge or fork, a turn pool and a project write lock (owner-approved design)
 
+The routing and pool defaults in this record were superseded by the [explicit busy-input decision](#2026-12-02-use-explicit-busy-input-modes-and-retry-gateway-overload).
+
 Branch `t3/route-running-chat-messages`. Until now a web message sent during a running turn waited behind it (one waiting message, a further one got `turn-pending`), the model seat ran one turn at a time across all conversations, and the relay knew only one running turn. The owner approved routing instead.
 
 **Behaviour**
@@ -2878,8 +2880,21 @@ Branch `t3/route-running-chat-messages`. Until now a web message sent during a r
 
 ## 2026-12-02 Integrate running-message routing with main
 
+The routing and pool defaults in this record were superseded by the [explicit busy-input decision](#2026-12-02-use-explicit-busy-input-modes-and-retry-gateway-overload).
+
 - The relay selects the concurrent turn by its marked user message. It checks that message's nonce, model and live permissions across OpenCode's output-limit continuation. Merged messages are added after the tool results, including error results, and replayed at the same position on subsequent requests. The relay marks delivery when the upstream accepts the request. Grouped tools consider the merged owner's words, and run timing and outcome checks use only that run's model calls.
 - Gateway and helper turns share the configurable pool. An indeterminate turn holds one seat until its outcome is recorded. Pending replies stay with a Gateway turn while automatic reconciliation checks its outcome. Once resolved, its unread merges and queued replies advance in the original conversation. A turn that cannot be reconciled automatically still uses the routing branch's fork behavior. A helper follow-up goes through native session reuse and the project write lock.
 - Archiving or deleting an assistant stops its previously accepted turns, including forks, and closes pending routed messages with the inactive-assistant status. OEP prevents follow-ups and new forks during the stop, so releasing a seat cannot restart work for the project. Restoring a project retains its conversations and routing history.
 - The relatedness check uses the gateway's current model catalog and prefers a served small model. When discovery is unavailable or stale, routing uses its local rules and forks uncertain messages. The check has its own request budget. Chat turns retain the owner's no-turn-limits decision.
 - Web migration 037 follows 036. Upgrade reconciliation verifies the new table is empty when it is added, and checks its schema and preserves its records on subsequent upgrades. Both browser test segments remain registered. The old single-waiting-message assertion was retired and its later reconciliation cases now exercise explicit queue routing.
+
+## 2026-12-02 Use explicit busy-input modes and retry gateway overload
+
+This owner decision supersedes automatic relatedness routing and the three-turn default in the earlier routing and integration entries.
+
+- Enter steers the current Gateway turn by default. Settings can choose steer, queue, fork, or interrupt as the default, and the composer can override it for one message. A fork explicitly starts a new conversation. Interrupt stores the replacement first, confirms the stop, retains partial output, and runs the replacement ahead of ordinary queued messages. Tab queues, Esc stops, and Alt+↑ restores the last queued message to the draft before removing it. Waiting messages can be edited, removed, reordered, or sent by another route.
+- Codex CLI sends steering input during a turn and offers Tab for a follow-up. Codex also supports isolated worktrees for parallel work. Hermes offers steer, queue and interrupt modes, `/queue` controls and explicit `/bg` sessions. OEP adopts an explicit mode and keeps project folders shared under a writer lock. [Codex CLI](https://learn.chatgpt.com/docs/codex/cli), [Codex composer](https://github.com/openai/codex/blob/d62166e0c83029d2be914c8debbaa9b9a2b37833/codex-rs/tui/src/bottom_pane/chat_composer.rs), [Hermes CLI](https://hermes-agent.nousresearch.com/docs/user-guide/cli), [Hermes messaging](https://hermes-agent.nousresearch.com/docs/user-guide/messaging).
+- A blank or zero concurrency setting admits independent conversations without a count cap. A positive whole number sets an owner-chosen cap on active turns. Gateway 429 and 503/529 responses trigger a per-model cooldown and an automatic retry, honoring Retry-After. While a cooldown or probe holds a request, the conversation shows 「排隊中（模型忙碌）」. A turn with an indeterminate outcome keeps its own conversation blocked without consuming an active slot.
+- The relay claims the actual revision before sending it. An ambiguous disclosure is recorded for the owner and stays out of the follow-up queue. Inputs the relay cannot deliver faithfully, including native images, local references, quotes and workbook requests, retain their full payload in a follow-up. External helpers take new input when the current turn finishes.
+- A fork has a durable reservation before session creation. Correction withdraws an unstarted fork only after confirming cancellation, or copies the message if work may already have run. The earlier run and its output stay visible. The next run, its work item and pending queue transfer commit together. Startup resumes interrupted admissions and drains terminal-run queues.
+- The physical project folder identity serializes helper turns, assistant terminal commands, web file and workbook writers, and project Apply/Revert. Builder tools serialize mutations by draft ID. Workflow knowledge writes use the knowledge store's existing SQLite transaction. Windows helper jobs wait for release until OEP records the wrapper PID, so restart recovery and Stop can verify the owned job is gone. Legacy records without job identity stay indeterminate.
