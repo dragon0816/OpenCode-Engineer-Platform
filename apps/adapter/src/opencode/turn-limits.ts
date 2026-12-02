@@ -1,4 +1,5 @@
 import type { RelayScope } from './scoped-completion.ts';
+import type { MergedMessage } from './merged-messages.ts';
 
 // OEP does not limit how long a turn runs or how many tools it calls (owner decision 2026-12-01): OpenCode, the model
 // provider or the external helper decides when to give up, and the owner can stop a turn. These settings only bound the
@@ -42,8 +43,13 @@ function hasMarker(message: Message, marker: string): boolean {
     typeof part?.text === 'string' && part.text.includes(marker.trim()));
 }
 
+/** The index of the turn's own user message (the last one carrying the turn marker), or -1. */
+export function markerIndex(messages: Message[], marker: string) {
+  return messages.findLastIndex((message) => message.role === 'user' && hasMarker(message, marker));
+}
+
 export function limitHistory(messages: Message[], marker: string, limits: HistoryLimits) {
-  const current = messages.findLastIndex((message) => message.role === 'user' && hasMarker(message, marker));
+  const current = markerIndex(messages, marker);
   if (current < 0) return;
   let start = current;
   let bytes = 0;
@@ -74,6 +80,8 @@ export function countModelTools(frames: unknown[]) {
 }
 
 export type TurnBoundary = {
+  /** The run ID; model calls of this turn are recorded with it, so concurrent turns keep their own calls. */
+  id?: string;
   marker: string;
   limits: HistoryLimits;
   signal: AbortSignal;
@@ -90,4 +98,8 @@ export type TurnBoundary = {
   engagedGroups?: (groups: readonly string[]) => void;
   pluginEventData?: string;
   scope?: RelayScope;
+  /** Messages merged into this running turn (see merged-messages.ts), in the order the owner sent them. */
+  merges?: () => readonly MergedMessage[];
+  /** Told which merged messages a model request delivered for the first time. */
+  consumed?: (ids: readonly string[]) => void;
 };

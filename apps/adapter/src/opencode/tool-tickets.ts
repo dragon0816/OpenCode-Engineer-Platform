@@ -37,7 +37,8 @@ function canonical(value: unknown): unknown {
 
 export class ToolTickets {
   private readonly launch = randomBytes(32).toString('hex');
-  private active?: Active;
+  // One attempt per running turn; turns of different conversations run at the same time (owner decision 2026-12-02).
+  private readonly active = new Set<Active>();
   private closed = false;
   private readonly now: () => number;
   private readonly ttl: number;
@@ -50,7 +51,7 @@ export class ToolTickets {
   }
 
   register(name: string, validate: ToolValidator, explain?: ToolExplainer) {
-    if (this.active || this.validators.has(name)) throw new Error('Duplicate broker tool');
+    if (this.active.size || this.validators.has(name)) throw new Error('Duplicate broker tool');
     this.validators.set(name, validate);
     if (explain) this.explainers.set(name, explain);
   }
@@ -79,25 +80,26 @@ export class ToolTickets {
   }
 
   private current(attempt: Active) {
-    if (this.active !== attempt || attempt.signal.aborted) throw new Error('Tool authorization unavailable');
+    if (!this.active.has(attempt) || attempt.signal.aborted) throw new Error('Tool authorization unavailable');
     let scope: ToolScope | undefined;
     try { scope = attempt.current(); }
     catch { /* Scope resolution failure invalidates the attempt. */ }
     if (!scope || JSON.stringify(scope) !== attempt.fingerprint) {
-      this.revoke();
+      this.revoke(attempt);
       throw new Error('Tool authorization changed');
     }
     return scope;
   }
 
   begin(identity: Identity, signal: AbortSignal, current: () => ToolScope | undefined, invoke?: RunTools, beforeInvoke?: () => void) {
-    if (this.closed || this.active || signal.aborted) throw new Error('Tool authorization unavailable');
+    if (this.closed || signal.aborted || [...this.active].some(({ identity: { sessionID, runID } }) =>
+      sessionID === identity.sessionID || runID === identity.runID)) throw new Error('Tool authorization unavailable');
     const close = () => {
-      if (this.active === attempt) this.revoke();
+      if (this.active.has(attempt)) this.revoke(attempt);
     };
     const attempt: Active = { identity, signal, current, invoke, beforeInvoke, onAbort: close, fingerprint: JSON.stringify(identity.scope),
       calls: new Set(), tickets: new Map(), truncated: new Map() };
-    this.active = attempt;
+    this.active.add(attempt);
     signal.addEventListener('abort', close, { once: true });
     const ticket = (tool: string, callID: string, argsHash: () => string, rejected?: RejectedCall) => {
       const scope = this.current(attempt);
@@ -134,10 +136,11 @@ export class ToolTickets {
   }
 
   consume(tool: string, input: unknown) {
-    const attempt = this.active;
     const args = objectRecord(input);
     const token = args?.[transportField];
-    if (!attempt || !args || typeof token !== 'string' || !ticketPattern.test(token)) throw new Error('Invalid tool ticket');
+    if (!args || typeof token !== 'string' || !ticketPattern.test(token)) throw new Error('Invalid tool ticket');
+    const attempt = [...this.active].find(({ tickets }) => tickets.has(token));
+    if (!attempt) throw new Error('Invalid tool ticket');
     const ticket = attempt.tickets.get(token);
     const { sessionID, runID } = attempt.identity;
     if (!ticket || ticket.launch !== this.launch || ticket.sessionID !== sessionID || ticket.runID !== runID ||
@@ -156,14 +159,14 @@ export class ToolTickets {
       assertCurrent: () => { this.current(attempt); } };
   }
 
-  private revoke() {
-    this.active?.signal.removeEventListener('abort', this.active.onAbort);
-    this.active?.tickets.clear();
-    this.active = undefined;
+  private revoke(attempt: Active) {
+    attempt.signal.removeEventListener('abort', attempt.onAbort);
+    attempt.tickets.clear();
+    this.active.delete(attempt);
   }
 
   close() {
     this.closed = true;
-    this.revoke();
+    for (const attempt of [...this.active]) this.revoke(attempt);
   }
 }

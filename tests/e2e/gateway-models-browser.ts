@@ -304,7 +304,8 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     // Exercise the reload and retry checks with a durably accepted turn waiting for the model seat.
     // The live Gateway request starts only when the test can release it.
     await waitForFixtureBroker(runtime!.client, join(root, 'model-work', oldSession));
-    runtime!.modelSeat.hold(busySeat);
+    // Every turn seat is taken, so the accepted turn waits (three seats by default since 2026-12-02).
+    for (let seat = 0; seat < runtime!.modelSeat.size; seat++) runtime!.modelSeat.hold(busySeat + seat);
     await turn(busyTurn);
     const busyRun = () => {
       using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
@@ -348,7 +349,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await click('#model-restart');
     await status(deferred);
     const { csrf } = await evaluate<{ csrf: string }>("fetch('/api/bootstrap').then(response => response.json())");
-    runtime!.modelSeat.release(busySeat);
+    for (let seat = 0; seat < runtime!.modelSeat.size; seat++) runtime!.modelSeat.release(busySeat + seat);
     await until(async () => routed.get(busyTurn));
     assert.equal(routed.get(busyTurn), b);
     assert.deepEqual({ ...busyRun() }, { ...accepted, state: 'running' });
@@ -450,7 +451,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     assert.deepEqual(await values('#model-health input:checked'), [c]);
     console.log('Chromium verified model discovery, private metadata omission, alias notes in four pickers in zh-TW and en, unsaved edits and confirmation, automatic and deferred apply, reload, composer hint, default and session fallback.');
   } finally {
-    runtime?.modelSeat.release(busySeat);
+    for (let seat = 0; seat < (runtime?.modelSeat.size ?? 0); seat++) runtime?.modelSeat.release(busySeat + seat);
     releaseBusy.resolve();
     try { await page?.close(); }
     finally {
