@@ -724,6 +724,8 @@ summary { cursor: pointer; }
 .build-plan-card ol, .build-plan-card ul, .build-result-card ul { margin: 0; padding-inline-start: var(--space-4); }
 .build-plan-card li { margin-block: var(--space-0-5); }
 .build-plan-card li small { display: inline; margin-inline-start: var(--space-1); }
+.build-plan-parts { margin-block-start: var(--space-0-5); }
+.build-plan-card .build-plan-workflow-steps { list-style: none; padding-inline-start: 0; }
 .build-plan-values li { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; }
 .build-plan-name::after { content: ':'; }
 .build-plan-missing { color: var(--danger); }

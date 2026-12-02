@@ -455,3 +455,24 @@ test('the untouched 1.0.36 Workflow builder Skill is refreshed to plan SOP reque
   assert.match(skillSource(path, builder), /plan first[\s\S]*oep_build_plan[\s\S]*「照這個計畫建置」[\s\S]*build_directly: true[\s\S]*oep_build_assemble/);
   assert.deepEqual(upgraded.find(item => item.name === builder)?.enabledFor, ['main'], 'the refresh keeps the grant');
 });
+
+test('the untouched 1.0.38 Workflow builder Skill is refreshed to wait after a plan unless the owner says to build directly', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-default-skills-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const builder = 'oep-workflow-builder';
+  const shipped: [string, Buffer][] = [['LICENSE', readFileSync(`apps/adapter/default-skills/${builder}/LICENSE`)],
+    ['SKILL.md', readFileSync('tests/fixtures/upgrade/oep-workflow-builder-1.0.38.md')]];
+  const path = join(directory, 'web.sqlite');
+  skills(path);
+  const previous = parseSkill(new Map(shipped));
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare("DELETE FROM capability_defaults WHERE name='oep-workflow-builder-plan-wait-v1'").run();
+    db.prepare('UPDATE installed_skills SET description=?,instructions=?,files=? WHERE name=?')
+      .run(previous.description, previous.instructions, encoded(shipped), builder);
+  } finally { db.close(); }
+  assert.doesNotMatch(skillSource(path, builder), /end your turn and wait for the owner/);
+  const upgraded = skills(path);
+  assert.match(skillSource(path, builder), /`template_step`[\s\S]*end your turn and wait for the owner[\s\S]*explicitly says to build directly[\s\S]*result: "waiting"/);
+  assert.deepEqual(upgraded.find(item => item.name === builder)?.enabledFor, ['main'], 'the refresh keeps the grant');
+});

@@ -316,6 +316,21 @@ test('shows the three ways out on the review page and labels the local edition i
     // 「在這台 OEP 使用」 on an installed knowledge base names who can choose it.
     await browser.evaluate('document.querySelector("#knowledge-use-here").click()');
     await browser.ready("document.querySelector('#knowledge-use-here-status [data-knowledge-assistants]')?.dataset.knowledgeAssistants === 'main'");
+    // Un-ticking Main in 「變更」 (管理存取) updates the note at once instead of leaving 「可以選用的助理：主智能體」 (1.0.38 report).
+    const note = "document.querySelector('#knowledge-use-here-status [data-knowledge-assistants]')";
+    const access = "[...document.querySelectorAll('#file-preview .feature-preview:not([hidden]) input[type=checkbox]')]";
+    await browser.evaluate(`${note}.querySelector('[data-knowledge-assistants-change]').click()`);
+    await browser.ready(`${access}.some(box => box.checked && !box.disabled)`);
+    const main = await browser.evaluate<number>(`${access}.findIndex(box => box.checked)`);
+    await browser.evaluate(`${access}[${main}].click()`);
+    await browser.ready(`${note}?.dataset.knowledgeAssistants === ''`);
+    await inLocales(browser, async locale => {
+      await browser.ready(`${note}.innerText.startsWith(${JSON.stringify(locale === 'en' ? 'No assistant can choose it yet.' : '目前沒有助理可以選用。')})`);
+    });
+    // Ticking it again names Main again.
+    await browser.ready(`!${access}[${main}].disabled`);
+    await browser.evaluate(`${access}[${main}].click()`);
+    await browser.ready(`${note}?.dataset.knowledgeAssistants === 'main'`);
   } finally {
     await browser.close();
     await oep.close();

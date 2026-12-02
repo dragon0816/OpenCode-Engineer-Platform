@@ -44,6 +44,20 @@
 - [x] 驗證（rebase 到 main `bc3e0bf` 後）：lint 881 個檔案、typecheck 通過、`npm test` 548/548、機密掃描 1,734 個檔案零命中、`test:e2e:knowledge` 5/5、`test:e2e:bi-plugin` 15/15；rebase 前：`test:e2e:builder` 15/15、`test:e2e:sales-orders` 20/20、`test:e2e:capabilities` 22/22。`bi-plugin` 的 AEP Trend 評分儀表板測試在 rebase 前曾兩次逾時（與本次改動無關的區塊），之後單跑與整套皆通過。
 - [ ] 擁有者在公司測試電腦的安裝版 GUI 走一次：BI 建置 → 在這台 OEP 使用 → 助理直接引用並看到「本機・未發布」；對話建置 Sales OI 草稿 → 不預覽、不重新上傳 mapping 直接執行。
 
+### 1.0.38 現場回報：計畫先等擁有者、步驟對齊、範本中文化、知識庫優先、只用 Gateway 提供的模型（2026-12-02，分支 `t3/fix-plan-knowledge-localization`）
+
+[決策紀錄](DECISIONS.md#2026-12-02-field-report-on-1038-plans-wait-for-the-owner-plan-steps-match-the-run-template-text-follows-the-conversation-knowledge-before-the-web-served-models-only)
+
+- [x] 計畫產生的那一輪，OEP 依擁有者自己的訊息判斷：沒有「直接建／不用確認／build directly」等字句，`oep_build_assemble`（及同一草稿的範本、修改、試跑、寫入）回「等待擁有者」，卡片保留「照這個計畫建置」；模型自己送的 `build_directly` 不算。字句清單在 `build-phrases.json`，資料夾內同名檔可覆寫。
+- [x] 計畫卡片依 Workflow 實際步驟（與執行紀錄相同編號）分組列出計畫細項，並說明對應方式。
+- [x] Sales OI 範本的標題、說明、參數名稱、確認問題與選項依對話語言（zh-TW／en）寫入；步驟與活頁簿設定不變。
+- [x] 「變更」（管理存取）或助理設定改動後，「可以選用的助理」提示立即更新。
+- [x] 有授權知識庫的助理每輪先收到「Knowledge first」指示與知識庫清單，領域問題先查知識庫並引用，查不到、需要即時資訊或擁有者要求時才上網。
+- [x] 讀到 Gateway 的 `/v1/models` 後只用它提供的模型（選單、健康檢查、預設、本次執行），內建清單只在讀不到時暫用；Gateway 可連線後 15 秒內自動讀取，回「invalid model」時重新讀取而非重試。
+- [x] 測試：builder 合約 +2、default-skills +1、web-tools +1、gateway-models +2（並更新舊的內建清單預期）、`builder-plan` e2e 新增「一般請求只出計畫」對話、`build-plan-browser` 驗證分組與按鈕、`knowledge-local` 驗證提示更新、`capabilities` 驗證知識庫優先指示、新 `gateway-catalog-refresh` e2e（列入 `test:e2e:llm-gateway`）。
+- [x] 關卡：lint 886 個檔案、typecheck 通過、`npm test` 556/556、機密掃描零命中、`test:e2e:builder` 15/15、`test:e2e:knowledge` 5/5、`test:e2e:sales-orders` 20/20、`test:e2e:capabilities` 22/22（第一次跑時與其他工作同時執行，Skill 載入回合失敗 1 項、第二次 4 項為 503／逾時，單獨重跑全數通過）、`test:e2e:llm-gateway` 4/4、`build-plan-browser` 1/1。首次 `npm test` 在提交掛鉤同時執行時 547/556，逾時的檔案單獨重跑後只剩 1 項真實失敗（Gateway 交接後待選模型被自動選定），已修正並納入 556/556。
+- [ ] 公司測試電腦實測：一般請求 → 計畫卡片（有按鈕、3 個中文步驟）→「照這個計畫建置」→ 試跑通過 → 擁有者執行與 A5 報表一致；知識庫問題不先上網。同事電腦：不再送 claude-haiku，設定頁列出 Gateway 的三個模型。
+
 ### 知識庫儀表板外掛宿主（2026-12-02）
 
 - [x] 外掛可接收已啟用版本事件，依權限分頁讀取使用中的知識庫卡片，並以指定版本的卡片作為送審證據。 [決策紀錄](DECISIONS.md#2026-12-02-expose-active-knowledge-editions-to-plugins)

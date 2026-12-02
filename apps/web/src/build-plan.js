@@ -5,6 +5,9 @@ import { message, setText } from './i18n.js';
 
 const sources = { sop: message('buildPlan.source-sop'), attachment: message('buildPlan.source-attachment'),
   owner: message('buildPlan.source-owner'), template: message('buildPlan.source-template') };
+// What each Workflow step of a template does, in the UI language (the run log names the same steps by number).
+const templateSteps = { 'sales-orders': [message('buildPlan.sales-orders-step-1'), message('buildPlan.sales-orders-step-2'),
+  message('buildPlan.sales-orders-step-3')] };
 
 function content(node, tag, text, className) {
   const element = node(tag, undefined, className);
@@ -28,12 +31,35 @@ export function bindBuildCards({ node, button, send, openWorkflow }) {
     card.append(node('p', plan.template ? message('buildPlan.meta-template', { template: plan.template, revision: plan.revision })
       : message('buildPlan.meta', { revision: plan.revision }), 'build-plan-meta'));
     const steps = node('ol', undefined, 'build-plan-steps');
-    for (const step of plan.steps) {
-      const item = node('li');
-      item.append(content(node, 'span', step.text), content(node, 'small', step.capability, 'build-plan-capability'));
-      steps.append(item);
+    const workflowSteps = Array.isArray(plan.workflowSteps) ? plan.workflowSteps : [];
+    if (workflowSteps.length) {
+      // The same steps as the Workflow and its run log; the plan's parts are listed under the step they belong to.
+      steps.classList.add('build-plan-workflow-steps');
+      workflowSteps.forEach((capability, index) => {
+        const item = node('li');
+        item.dataset.workflowStep = String(index + 1);
+        const label = templateSteps[plan.template]?.[index];
+        item.append(node('strong', message('buildPlan.workflow-step', { step: index + 1 })));
+        if (label) item.append(document.createTextNode(' · '), node('span', label));
+        item.append(content(node, 'small', capability, 'build-plan-capability'));
+        const parts = plan.steps.filter(step => step.templateStep === index);
+        if (parts.length) {
+          const list = node('ul', undefined, 'build-plan-parts');
+          for (const step of parts) list.append(content(node, 'li', step.text));
+          item.append(list);
+        }
+        steps.append(item);
+      });
+      card.append(node('h4', message('buildPlan.steps')),
+        node('p', message('buildPlan.workflow-steps-note', { count: workflowSteps.length }), 'build-plan-meta'), steps);
+    } else {
+      for (const step of plan.steps) {
+        const item = node('li');
+        item.append(content(node, 'span', step.text), content(node, 'small', step.capability, 'build-plan-capability'));
+        steps.append(item);
+      }
+      card.append(node('h4', message('buildPlan.steps')), steps);
     }
-    card.append(node('h4', message('buildPlan.steps')), steps);
     if (plan.parameters.length) {
       const list = node('ul', undefined, 'build-plan-values');
       for (const parameter of plan.parameters) {

@@ -34,7 +34,11 @@ export type PlanParameter = { name: string; label?: string; value?: string | num
  */
 export type BuildPlan = { revision: number; at: number; title: string; template?: 'sales-orders'; steps: PlanStep[];
   parameters: PlanParameter[]; questions: string[]; folder?: string; buildDirectly: boolean; operations: unknown[];
-  assembled?: number };
+  assembled?: number;
+  /** The capability of each Workflow step of the template; each plan step's templateStep points into it. */
+  workflowSteps?: string[];
+  /** The chat turn that wrote this revision and the turn of the first revision: a plan waits for the owner in its own turn. */
+  turn?: string; firstTurn?: string };
 export type BuildRecord = { format: 1; id: string; kind: BuildKind; name: string; owner: BuildOwner; base?: string;
   state: BuildState; createdAt: number; updatedAt: number; digest: string; workflowId?: string; check?: CheckRecord;
   trials: TrialRecord[]; submission?: Submission; summary?: string; notCovered?: string[]; plan?: BuildPlan };

@@ -4,6 +4,9 @@
 //   revised. Turn 3: the owner sends 「照這個計畫建置」 and OEP assembles, checks and trials the draft with the mapping; the
 //   chat shows the plan cards (the first superseded) and a passing result card that offers Run.
 // - conversation B: the owner says to build directly; the model plans and assembles in the same turn without waiting.
+// - conversation C (field report on 1.0.38): a plain request ("build the Sales OI Workflow from this SOP, fiscal year …,
+//   output folder …"). The model claims build_directly and assembles in the same turn; OEP answers "waiting", builds nothing
+//   and the card keeps its button. 「照這個計畫建置」 in the next message builds it, with zh-TW template labels.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync } from 'node:fs';
@@ -55,7 +58,8 @@ const operations = [{ op: 'set_step_input', step: 1, input: 'actions', value: { 
 
 type Tool = { id: string; name: string; status: string; output: string; buildPlan?: { build: string; revision: number; current: boolean;
   assembled: boolean; buildDirectly: boolean; questions: string[]; parameters: { name: string; value?: unknown; missing: boolean; source?: string }[];
-  steps: { text: string; capability: string }[] }; buildResult?: { result: string; stage: string; workflow?: { id: string } } };
+  steps: { text: string; capability: string; templateStep?: number }[]; workflowSteps?: string[] };
+  buildResult?: { result: string; stage: string; workflow?: { id: string } } };
 
 test('An SOP becomes a plan with its open questions, the owner edits it by reply, and 「照這個計畫建置」 assembles and trials ' +
   'the draft in one conversation; "build directly" plans and assembles without waiting', { timeout: 500_000 }, async () => {
@@ -68,6 +72,7 @@ test('An SOP becomes a plan with its open questions, the owner edits it by reply
   let sop = '';
   let build = '';
   let direct = '';
+  let plain = '';
   const synthetic: typeof fetch = async (target, init) => {
     if (String(target).endsWith('/models')) return Response.json({ data: [{ id: alias }] });
     const body = String(init?.body);
@@ -101,6 +106,32 @@ test('An SOP becomes a plan with its open questions, the owner edits it by reply
         }
         assert.deepEqual(toolJson(results[0]).missing, []);
         return done('The plan is updated.');
+      }
+      if (prompt.includes('PLAIN-1')) {
+        switch (results.length) {
+          case 0: return call('oep_build_plan', { name: 'sales-oi-plain', title: 'Sales OI plain', template: 'sales-orders', steps,
+            build_directly: true, operations, folder: 'C:/Reports', parameters: [{ name: 'date_from', value: '2026-07-01', source: 'owner' },
+              { name: 'date_to', value: '2027-06-30', source: 'owner' }, { name: 'usd', value: 0.92, source: 'owner' },
+              { name: 'twd', value: 0.029, source: 'owner' }] });
+          case 1: {
+            const planned = toolJson(results[0]);
+            plain = String(planned.build);
+            assert.match(String(planned.next), /do not call oep_build_assemble in this turn.*never claim they did/, JSON.stringify(planned));
+            return call('oep_build_assemble', { build: plain });
+          }
+          default: {
+            const waiting = toolJson(results[1]);
+            assert.deepEqual([waiting.stage, waiting.result], ['plan', 'waiting'], JSON.stringify(waiting));
+            assert.match(String(waiting.next), /^Not built: this plan was made in this turn/);
+            return done('Here is the plan. Press 「照這個計畫建置」 when it looks right.');
+          }
+        }
+      }
+      if (prompt.includes('PLAIN-2')) {
+        if (!results.length) return call('oep_build_assemble', { build: plain });
+        const assembled = toolJson(results[0]);
+        assert.deepEqual([assembled.stage, assembled.result], ['done', 'pass'], JSON.stringify(assembled));
+        return done('Built from the plan.');
       }
       if (prompt.includes('照這個計畫建置')) {
         if (!results.length) return call('oep_build_assemble', { build });
@@ -178,9 +209,12 @@ test('An SOP becomes a plan with its open questions, the owner edits it by reply
       const card = tools(planned).find(tool => tool.buildPlan)!.buildPlan!;
       assert.deepEqual([card.revision, card.current, card.assembled, card.buildDirectly], [1, true, false, false]);
       assert.deepEqual(card.questions, ['Which fiscal year should the report cover?']);
-      assert.deepEqual(card.steps.map(step => step.capability), [targets.checkpoint, targets.web, salesWorkbookTarget]);
+      assert.deepEqual(card.steps.map(step => [step.capability, step.templateStep]),
+        [[targets.checkpoint, 0], [targets.web, 1], [salesWorkbookTarget, 2]]);
+      assert.deepEqual(card.workflowSteps, [targets.checkpoint, targets.web, salesWorkbookTarget], 'the Workflow steps of the run log');
       assert.deepEqual(card.parameters.filter(item => item.missing).map(item => item.name), ['date_from', 'date_to', 'crm_from', 'crm_to', 'twd']);
-      assert.deepEqual(card.parameters.find(item => item.name === 'mapping'), { name: 'mapping', label: 'Owner to department mapping (.xlsx)',
+      // Template labels follow the conversation's language (zh-TW for this assistant).
+      assert.deepEqual(card.parameters.find(item => item.name === 'mapping'), { name: 'mapping', label: '負責人與部門對照表（.xlsx）',
         value: 'owner-map.xlsx', source: 'attachment', missing: false });
       assert.equal(new BuildStore(root).files(build).size, 0, 'nothing is built before the owner says so');
 
@@ -216,6 +250,24 @@ test('An SOP becomes a plan with its open questions, the owner edits it by reply
       assert.equal(tools(directState).find(tool => tool.buildResult)!.buildResult!.result, 'pass');
       assert.deepEqual(sent.slice(3), ['oep_build_plan', 'oep_build_assemble'], 'one turn, no wait for the owner');
       assert.equal(new BuildStore(root).get(direct).state, 'trialed');
+
+      // Conversation C: a plain request is planned and waits, although the model claims "build directly".
+      const third = await conversation();
+      const { id: plainMapping } = await json(await api.bytes(third + '/attachments', 'owner-map.xlsx', Uint8Array.from(salesSopMapping())), 201);
+      const plainState = await turn(third, 'PLAIN-1 Build the Sales OI Workflow from this SOP, fiscal year 2026, output folder C:/Reports.',
+        [plainMapping]);
+      const plainPlan = tools(plainState).find(tool => tool.buildPlan)!.buildPlan!;
+      assert.deepEqual([plainPlan.buildDirectly, plainPlan.assembled, plainPlan.current], [false, false, true], 'the card keeps its button');
+      assert.equal(tools(plainState).some(tool => tool.buildResult), false, 'no result card while the plan waits');
+      assert.equal(new BuildStore(root).files(plain).size, 0, 'nothing is built before the owner says so');
+      const confirmed = await turn(third, 'PLAIN-2 照這個計畫建置');
+      assert.equal(tools(confirmed).find(tool => tool.buildResult)!.buildResult!.result, 'pass');
+      const plainDraft = JSON.parse(Buffer.from(new BuildStore(root).files(plain).get('workflow.json')!).toString('utf8')) as
+        { description: string; steps: { inputs: { prompt?: { value: string }; fields?: { value: { label: string }[] } } }[] };
+      assert.equal(plainDraft.steps[0].inputs.prompt!.value, '要搜尋所選期間的 CRM 銷售訂單，並寫出新的 Excel 活頁簿嗎？');
+      assert.equal(plainDraft.steps[0].inputs.fields!.value[0].label, '搜尋 CRM 並寫出活頁簿');
+      assert.match(plainDraft.description, /^依會計年度搜尋 CRM 銷售訂單/);
+      assert.deepEqual(sent.slice(5), ['oep_build_plan', 'oep_build_assemble', 'oep_build_assemble']);
       const calls = runtime.gatewaySince(0);
       assert.deepEqual(calls.filter(item => item.error), [], 'No model request failed at the relay');
     } finally { await app.close(); }

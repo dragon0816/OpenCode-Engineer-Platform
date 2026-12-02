@@ -729,7 +729,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       const browse = action(message('capabilities.knowledge-browse'), () => openKnowledge(id));
       browse.className = 'button-primary';
       // An imported file is usable at once by Main; the note names who can choose it and 「變更」 opens 管理存取.
-      row.append(metadata, assistantsNote(assistants, () => openKnowledge(id, { access: true })), browse, details);
+      row.append(metadata, assistantsNote(assistants, () => openKnowledge(id, { access: true }), id), browse, details);
       return row;
     }), message('capabilities.knowledge-empty'));
     filterKnowledge();

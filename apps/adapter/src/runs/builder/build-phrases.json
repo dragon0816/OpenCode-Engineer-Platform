@@ -1,0 +1,12 @@
+{
+  "direct": [
+    "直接建", "直接建置", "直接做", "直接組裝", "直接產生", "直接幫我建", "不用確認", "不需要確認", "不必確認", "免確認", "不用等我確認",
+    "不用先給我看計畫", "跳過計畫",
+    "build directly", "build it directly", "build it right away", "build right away", "no need to confirm", "without confirmation",
+    "without confirming", "don't wait for confirmation", "do not wait for confirmation", "skip the plan", "skip confirmation"
+  ],
+  "confirm": [
+    "照這個計畫建置", "照計畫建置", "照這個計畫建", "就照這個計畫", "開始建置", "確認建置", "可以建置", "建置吧", "請建置", "計畫沒問題",
+    "build from this plan", "build from the plan", "go ahead and build", "build it now", "start building", "the plan looks good", "plan approved"
+  ]
+}

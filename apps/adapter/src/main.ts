@@ -92,6 +92,7 @@ import { capabilityManagement } from './http/capabilities.ts';
 import { pythonEnvironmentRoutes } from './http/python-envs.ts';
 import { Builder } from './runs/builder/builder.ts';
 import { installedSalesScript } from './runs/builder/sales-template.ts';
+import { buildPhrases } from './runs/builder/build-phrases.ts';
 import { BuildStore } from './runs/builder/build-store.ts';
 import { PythonEnvironments } from './runs/python-env.ts';
 import { PythonSandbox } from './runs/python-sandbox.ts';
@@ -276,7 +277,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     fetchGateway?: typeof fetch; gatewayDetect?: { handoffPath: string; homes: GatewayHomes }; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
     pluginCredentials?: CredentialEnvironment['readCredentials']; pluginNetwork?: NonNullable<ConstructorParameters<typeof PluginRuntime>[7]>['request'];
-    builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener> }) {
+    builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener>;
+    /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
+    catalogRefreshMs?: number }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -432,7 +435,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     workflowStore: () => store.workflowStore(), workflows, sandbox: pythonSandbox, proposals, plugins,
     environment: owner => pythonEnvironments.ensure(owner.agent, owner.project).id,
     workflowsEnabled: () => enabledPreviews().includes('workflows'), redact: runtime.redact,
-    salesScript: () => installedSalesScript(pluginRoot) });
+    salesScript: () => installedSalesScript(pluginRoot), phrases: () => buildPhrases(pluginRoot) });
   chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments });
   chat.useOffice(office);
   // Secure secret entry: project secrets live in Windows Credential Manager (tests inject a fake store). Every value that
@@ -2847,6 +2850,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     try { refreshLocalMcpTrust(); } catch { /* Request-driven refresh will retry. */ }
   }, 2000);
   trustTimer.unref();
+  // The built-in model list only stands in until the gateway answers /v1/models (colleague report: a built-in alias the
+  // gateway does not serve failed with 400). Read the list as soon as the gateway is reachable, and again when the gateway
+  // says it does not serve a model, instead of failing on that model again and again.
+  // It has its own guard, so the owner's 「重新整理」 is never answered "busy" because of it.
+  let catalogRefreshing = false;
+  const catalogTimer = setInterval(() => {
+    if (!runtime.credentialsConfigured || runtime.modelsCurrent !== false || refreshingModels || catalogRefreshing) return;
+    catalogRefreshing = true;
+    void runtime.refreshModels(store).catch(() => false).finally(() => { catalogRefreshing = false; });
+  }, pluginOptions?.catalogRefreshMs ?? 15_000);
+  catalogTimer.unref();
   return {
     pairURL: () => auth.pairURL(),
     workbenchURL: () => auth.workbenchURL(),
@@ -2857,6 +2871,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     async close(keepPairing = false) {
       stopEditionEvents?.();
       clearInterval(trustTimer);
+      clearInterval(catalogTimer);
       scheduled.close();
       mcpOAuth.close();
       listener.handle = undefined;

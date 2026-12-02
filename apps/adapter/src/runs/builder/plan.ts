@@ -94,17 +94,31 @@ export function conversationFile(files: readonly ConversationFile[], reference: 
  * Returns a problem text when a value cannot be used.
  */
 export function normalizePlan(args: PlanArgs, context: { capabilities: ReadonlySet<string>; templateParameters?: TemplateParameter[];
-  files: readonly ConversationFile[]; revision: number; now: number; templateSteps?: number }): { plan: BuildPlan } | { problem: string } {
+  files: readonly ConversationFile[]; revision: number; now: number; templateSteps?: readonly string[]; buildDirectly?: boolean }):
+  { plan: BuildPlan } | { problem: string } {
   const steps: PlanStep[] = [];
+  const templateSteps = context.templateSteps;
+  const stepList = templateSteps?.map((capability, index) => `${index} ${capability}`).join(', ');
   for (const [index, step] of args.steps.entries()) {
     if (!context.capabilities.has(step.capability)) {
       return { problem: `Step ${index} uses ${step.capability}, which the builder cannot use. Use one of: ${[...context.capabilities].join(', ')}.` };
     }
-    if (step.template_step !== undefined && (context.templateSteps === undefined || step.template_step >= context.templateSteps)) {
+    if (step.template_step !== undefined && (templateSteps === undefined || step.template_step >= templateSteps.length)) {
       return { problem: `Step ${index}: template_step ${step.template_step} is not a step of ${args.template ? 'the template' : 'a template; ' +
-        'leave it out without a template'}${context.templateSteps ? ` (0 to ${context.templateSteps - 1})` : ''}.` };
+        'leave it out without a template'}${templateSteps?.length ? ` (0 to ${templateSteps.length - 1})` : ''}.` };
     }
-    steps.push({ text: step.text.trim(), capability: step.capability, ...(step.template_step !== undefined && { templateStep: step.template_step }) });
+    // With a template every plan step belongs to the Workflow step that does it, so the card shows the same steps as the run
+    // log. A step without template_step belongs to the only template step with its capability.
+    let templateStep = step.template_step;
+    if (templateSteps && templateStep === undefined) {
+      const matches = templateSteps.flatMap((capability, position) => capability === step.capability ? [position] : []);
+      if (matches.length !== 1) {
+        return { problem: `Step ${index}: give template_step, the Workflow step this part belongs to (${stepList}). The Workflow runs ` +
+          `${templateSteps.length} steps; several plan steps may belong to the same Workflow step.` };
+      }
+      templateStep = matches[0];
+    }
+    steps.push({ text: step.text.trim(), capability: step.capability, ...(templateStep !== undefined && { templateStep }) });
   }
   const given = new Map((args.parameters ?? []).map(parameter => [parameter.name, parameter]));
   const parameters: PlanParameter[] = [];
@@ -163,8 +177,8 @@ export function normalizePlan(args: PlanArgs, context: { capabilities: ReadonlyS
   }
   return { plan: { revision: context.revision, at: context.now, title: args.title.trim(), ...(args.template && { template: args.template }),
     steps, parameters, questions: (args.questions ?? []).map(question => question.trim()),
-    ...(args.folder && { folder: salesWorkbookFolder(args.folder) }), buildDirectly: args.build_directly === true,
-    operations: args.operations ?? [] } };
+    ...(args.folder && { folder: salesWorkbookFolder(args.folder) }), buildDirectly: context.buildDirectly ?? args.build_directly === true,
+    ...(templateSteps && { workflowSteps: [...templateSteps] }), operations: args.operations ?? [] } };
 }
 
 /** The failed step of a trial in plain words: step, capability, browser action, its target and the page. */

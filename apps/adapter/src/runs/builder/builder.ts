@@ -25,8 +25,9 @@ import type { WorkflowStore } from '../workflow-store.ts';
 import { BuildError, buildName, BuildStore, type BuildKind, type BuildOwner, type BuildPlan, type BuildRecord, type Finding,
   type Submission, type TrialRecord } from './build-store.ts';
 import { applyPatch, workflowOutline, type PatchOperation } from './patch.ts';
+import { buildPhrases, ownerIntent, type BuildPhrases } from './build-phrases.ts';
 import { conversationFile, normalizePlan, trialFailure, type ConversationFile, type PlanArgs, type TemplateParameter } from './plan.ts';
-import { salesOrdersGuide, salesOrdersTemplate, type InstalledSalesScript, type SalesTemplateValues } from './sales-template.ts';
+import { salesOrdersGuide, salesOrdersTemplate, type InstalledSalesScript, type SalesTemplateValues, type TemplateLocale } from './sales-template.ts';
 
 export const workflowFile = 'workflow.json';
 const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
@@ -43,13 +44,19 @@ const finding = (id: string, message: string, file?: string, line?: number): Fin
  * (ChatProposals) for that pairing only; a turn without one can draft, check and trial but not submit.
  */
 export type BuilderContext = { owner: BuildOwner; pairing?: Omit<ProposalContext, 'conversation'>; model: string; signal: AbortSignal;
-  current: () => void };
+  current: () => void;
+  /** The chat turn and the owner's own message: a plan made in this turn waits for the owner unless the message says otherwise. */
+  turn?: { id: string; text: string };
+  /** The conversation's language: template labels, descriptions and checkpoint questions are written in it. */
+  locale?: TemplateLocale };
 type Dependencies = {
   store: BuildStore; library: () => CapabilityLibrary; workflowStore: () => WorkflowStore; workflows?: WorkflowService;
   sandbox?: PythonSandbox; environment: (owner: BuildOwner) => string; proposals: ChatProposals; plugins?: PluginRegistry;
   workflowsEnabled: () => boolean; redact: (text: string) => string;
   /** The hand-built sales-orders Workflow's browser script from the owner's local company profile, when there is one. */
   salesScript?: () => InstalledSalesScript | undefined;
+  /** The owner's build-directly and plan-confirmation phrases (build-phrases.json, replaceable in the data folder). */
+  phrases?: () => BuildPhrases;
 };
 // Where each submission opens for the owner. The names are kept for the model-facing result.
 const reviewTargets = { 'builder-workflow': 'workflow-review', 'builder-skill': 'skill-install',
@@ -113,13 +120,13 @@ export class Builder {
   }
 
   /** The Sales OI template, built from the owner's working sales-orders browser script when the local profile has one. */
-  salesOrdersExample() {
+  salesOrdersExample(locale?: TemplateLocale) {
     const installed = this.installedSalesScript();
     return { source: installed ? 'installed sales-orders Workflow (local company profile)' : 'synthetic example',
       guide: salesOrdersGuide + (installed ? '\n- The browser actions and sites come from the installed hand-built sales-orders ' +
         'Workflow, which already works against this CRM; keep them unless the SOP says otherwise.' :
         '\n- The address, labels and selectors are synthetic placeholders: replace them with the ones the SOP names.'),
-      template: salesOrdersTemplate(installed) };
+      template: salesOrdersTemplate(installed, undefined, undefined, {}, undefined, locale) };
   }
 
   private workflowTargets() {
@@ -158,10 +165,40 @@ export class Builder {
     } catch { return undefined; }
   }
 
-  private planTemplate(template: PlanArgs['template']) {
+  private planTemplate(template: PlanArgs['template'], locale?: TemplateLocale) {
     if (!template) return undefined;
-    const definition = salesOrdersTemplate(this.installedSalesScript());
-    return { parameters: definition.parameters as TemplateParameter[], steps: definition.steps.length };
+    const definition = salesOrdersTemplate(this.installedSalesScript(), undefined, undefined, {}, undefined, locale);
+    return { parameters: definition.parameters as TemplateParameter[], steps: definition.steps.map(step => step.capability) };
+  }
+
+  private phrases() {
+    try { return this.deps.phrases?.() ?? buildPhrases(); } catch { return buildPhrases(); }
+  }
+
+  /**
+   * Whether the owner's message lets the model build from a plan made in this same turn: it asks to build directly, or it
+   * confirms a plan an earlier message showed. A plan from an earlier turn was shown already, so the model judges the
+   * owner's reply. Without a chat turn (no owner message) nothing waits.
+   */
+  private planGo(context: BuilderContext, plan: Pick<BuildPlan, 'turn'> | undefined, shownEarlier: boolean) {
+    if (!context.turn || plan && plan.turn !== context.turn.id) return true;
+    const intent = ownerIntent(context.turn.text, this.phrases());
+    return intent === 'direct' || intent === 'confirm' && shownEarlier;
+  }
+
+  /**
+   * The answer to a build call on a draft whose plan was made in this turn and waits for the owner (field report on 1.0.38:
+   * the model planned and built in one turn and wrote that the owner had asked to build directly). Undefined when it may go on.
+   */
+  planWaiting(context: BuilderContext, id: string) {
+    const record = this.deps.store.get(id, context.owner);
+    const plan = record.plan;
+    if (!plan || this.planGo(context, plan, plan.firstTurn !== context.turn?.id)) return undefined;
+    return { ...this.status(record), stage: 'plan', result: 'waiting',
+      next: 'Not built: this plan was made in this turn and the owner has not asked to build directly. Stop here. Reply with a ' +
+        'short summary of the plan (OEP shows it as a card with the button 「照這個計畫建置」) and its open questions, then end ' +
+        'your turn and wait for the owner. OEP builds after the owner presses the button, confirms by reply, or says to build ' +
+        'directly (for example 直接建 or "build directly"). Never write that the owner asked to build directly unless they did.' };
   }
 
   /**
@@ -173,12 +210,21 @@ export class Builder {
     if (!this.deps.workflowsEnabled()) throw new BuildError('workflows-disabled');
     const previous = args.build ? this.deps.store.get(args.build, context.owner) : undefined;
     if (previous && previous.kind !== 'workflow') throw new BuildError('build-plan-invalid', 'A plan belongs to a Workflow build.');
-    const template = this.planTemplate(args.template);
+    const template = this.planTemplate(args.template, context.locale);
+    // Only the owner's own message decides "build directly"; the model's build_directly counts only without a chat turn.
+    const intent = context.turn ? ownerIntent(context.turn.text, this.phrases()) : undefined;
+    const shownEarlier = Boolean(previous?.plan) && previous!.plan!.firstTurn !== context.turn?.id;
     const normalized = normalizePlan(args, { capabilities: new Set(this.workflowTargets().map(({ target }) => target)),
       templateParameters: template?.parameters, templateSteps: template?.steps, files,
-      revision: (previous?.plan?.revision ?? 0) + 1, now: Date.now() });
+      revision: (previous?.plan?.revision ?? 0) + 1, now: Date.now(), ...(context.turn && { buildDirectly: intent === 'direct' }) });
     if ('problem' in normalized) throw new BuildError('build-plan-invalid', normalized.problem);
     const plan = normalized.plan;
+    if (context.turn) {
+      plan.turn = context.turn.id;
+      const first = previous?.plan ? previous.plan.firstTurn : context.turn.id;
+      if (first) plan.firstTurn = first;
+    }
+    const confirmed = Boolean(context.turn) && !plan.buildDirectly && this.planGo(context, undefined, shownEarlier);
     // A revised plan keeps the SOP edits of the previous revision unless it brings its own.
     if (args.operations === undefined && previous?.plan) plan.operations = previous.plan.operations;
     const content = JSON.stringify(plan);
@@ -186,16 +232,20 @@ export class Builder {
     const record = previous ?? this.draft(context, { kind: 'workflow', name: args.name });
     const updated = this.deps.store.update(record.id, context.owner, current => ({ ...current, plan }));
     const missing = plan.parameters.filter(parameter => parameter.missing).map(({ name }) => name);
-    const { operations, ...shown } = plan;
+    const { operations, turn: _turn, firstTurn: _first, ...shown } = plan;
+    const stillMissing = missing.length ? ` Still missing: ${missing.join(', ')}; the trial needs them, so after assembling ask the owner for them.` : '';
     return { ...this.status(updated), plan: { ...shown, operations: operations.length }, missing, questions: plan.questions,
       next: plan.buildDirectly
-        ? `The owner asked to build directly: call oep_build_assemble {"build": "${updated.id}"} now without waiting for a reply.` +
-          (missing.length ? ` Still missing: ${missing.join(', ')}; the trial needs them, so after assembling ask the owner for them.` : '')
-        : 'OEP shows this plan to the owner as a card with the button 「照這個計畫建置」 (Build from this plan). Reply with a ' +
-          'two-line summary' + (plan.questions.length || missing.length ? ' and ask the open questions and missing values' : '') +
-          '. When the owner changes the plan or answers, call oep_build_plan again with build and the whole updated plan. ' +
-          'When the owner says to build (the button sends 「照這個計畫建置」 or "Build from this plan"), call oep_build_assemble. If the owner said to build ' +
-          'directly, call oep_build_assemble now.' };
+        ? `The owner asked to build directly: call oep_build_assemble {"build": "${updated.id}"} now without waiting for a reply.` + stillMissing
+        : confirmed
+          ? `The owner confirmed the plan in this message: call oep_build_assemble {"build": "${updated.id}"} now.` + stillMissing
+          : 'OEP shows this plan to the owner as a card with the button 「照這個計畫建置」 (Build from this plan). Reply with a ' +
+            'two-line summary' + (plan.questions.length || missing.length ? ' and ask the open questions and missing values' : '') +
+            (context.turn ? ', then end your turn and wait for the owner: do not call oep_build_assemble in this turn' +
+              (args.build_directly ? ' (the owner\'s message did not ask to build directly, so this plan waits; never claim they did)' : '') : '') +
+            '. When the owner changes the plan or answers, call oep_build_plan again with build and the whole updated plan. ' +
+            'When the owner says to build (the button sends 「照這個計畫建置」 or "Build from this plan"), call oep_build_assemble.' +
+            (context.turn ? '' : ' If the owner said to build directly, call oep_build_assemble now.') };
   }
 
   /**
@@ -208,6 +258,8 @@ export class Builder {
     let record = this.deps.store.get(args.build, context.owner);
     let plan = record.plan;
     if (!plan) throw new BuildError('build-plan-missing');
+    const waiting = this.planWaiting(context, record.id);
+    if (waiting) return waiting;
     if (args.operations) {
       const next: BuildPlan = { ...plan, operations: args.operations };
       plan = next;
@@ -242,7 +294,7 @@ export class Builder {
         findings: checked.findings, next: 'Fix each finding with oep_build_patch and run oep_build_check until pass, then ' +
           'oep_build_trial; or correct the plan\'s operations and call oep_build_assemble again.' };
     }
-    const uploads = new Set(this.planTemplate(plan.template)!.parameters.filter(({ kind }) => kind === 'upload').map(({ name }) => name));
+    const uploads = new Set(this.planTemplate(plan.template, context.locale)!.parameters.filter(({ kind }) => kind === 'upload').map(({ name }) => name));
     const missing = plan.parameters.filter(parameter => parameter.missing).map(({ name }) => name);
     if (missing.length) {
       return { ...this.status(this.deps.store.get(record.id, context.owner)), stage: 'trial', result: 'skipped', needs: missing,
@@ -353,7 +405,7 @@ export class Builder {
     record = this.nextVersionIfApproved(record, context);
     const values = { ...args.parameters };
     for (const key of ['usd', 'twd'] as const) if (typeof values[key] === 'string') values[key] = Number(values[key]);
-    const template = salesOrdersTemplate(this.installedSalesScript(), record.workflowId, args.folder, values, args.title);
+    const template = salesOrdersTemplate(this.installedSalesScript(), record.workflowId, args.folder, values, args.title, context.locale);
     const content = JSON.stringify(template, null, 2);
     if (this.deps.redact(content) !== content) throw new BuildError('build-secret');
     record = this.deps.store.write(record.id, context.owner, workflowFile, Buffer.from(content));

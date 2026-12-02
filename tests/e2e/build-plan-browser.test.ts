@@ -1,7 +1,9 @@
 // The SOP plan card in the workbench (docs/design/PROPOSAL_SOP_PLAN_THEN_BUILD.md), in Chromium with a synthetic model:
-// the plan shows its steps, values (the missing TWD rate as 待補) and question in both languages; the owner edits it by reply
-// and the first card says it was replaced; 「照這個計畫建置」 sends that sentence as the owner's message, OEP assembles and
-// trials the draft, and the result card offers Run, which opens the draft's run panel.
+// the plan shows its steps grouped under the Workflow's three steps (as in the run log), values (the missing TWD rate as
+// 待補) and question in both languages. The model claims "build directly" and tries to assemble in the same turn, but the
+// owner never said so: OEP answers "waiting" and the card keeps 「照這個計畫建置」 (field report on 1.0.38). The owner edits
+// it by reply and the first card says it was replaced; the button sends that sentence as the owner's message, OEP assembles
+// and trials the draft, and the result card offers Run, which opens the draft's run panel.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -20,10 +22,14 @@ import { waitForFixtureBroker } from './web-api.ts';
 
 const alias = 'synthetic-plan-card';
 const crm = 'https://crm.synthetic.example';
+// Six plan parts for the template's three Workflow steps; two leave template_step out and belong to the step of their capability.
 const steps = [
   { text: '在 CRM 搜尋前先請你確認', capability: targets.checkpoint, template_step: 0 },
-  { text: '開啟 CRM 訂單清單，依文件日期篩選並讀取每一頁', capability: targets.web, template_step: 1 },
-  { text: '用對照表把 Owner 換成部門，產生 Owner × 月份 EUR 活頁簿', capability: salesWorkbookTarget, template_step: 2 },
+  { text: '開啟 CRM 訂單清單', capability: targets.web },
+  { text: '依文件日期篩選訂單', capability: targets.web, template_step: 1 },
+  { text: '讀取每一頁訂單', capability: targets.web, template_step: 1 },
+  { text: '用對照表把 Owner 換成部門', capability: salesWorkbookTarget, template_step: 2 },
+  { text: '產生 Owner × 月份 EUR 活頁簿', capability: salesWorkbookTarget },
 ];
 const operations = [{ op: 'set', path: ['web', 'origins'], value: [crm] }];
 const known = [{ name: 'date_from', value: '2026-07-01', source: 'sop' }, { name: 'date_to', value: '2027-06-30', source: 'sop' },
@@ -55,9 +61,15 @@ test('the plan card shows the plan in both languages, follows edits by reply, bu
         const call = (name: string, args: object) => completion(model, toolCall(0, randomUUID(), name, args), 'tool_calls');
         const done = (text: string) => completion(model, [{ role: 'assistant', content: text }], 'stop');
         if (prompt.includes('CARD-PLAN')) {
-          if (results.length) { build = String(toolJson(results[0]).build); return done('計畫如上。TWD 匯率要用多少？'); }
+          // The model wrongly claims the owner asked to build directly and assembles at once; OEP makes the plan wait.
+          if (results.length === 1) { build = String(toolJson(results[0]).build); return call('oep_build_assemble', { build }); }
+          if (results.length === 2) {
+            const waiting = toolJson(results[1]);
+            assert.deepEqual([waiting.stage, waiting.result], ['plan', 'waiting'], JSON.stringify(waiting));
+            return done('計畫如上。TWD 匯率要用多少？');
+          }
           return call('oep_build_plan', { name: 'sales-oi-card', title: 'Sales OI 報表', template: 'sales-orders', steps, operations,
-            parameters: known, questions: ['SOP 沒寫 TWD 匯率，要用多少？'] });
+            parameters: known, questions: ['SOP 沒寫 TWD 匯率，要用多少？'], build_directly: true });
         }
         if (prompt.includes('CARD-EDIT')) {
           if (results.length) return done('已更新計畫。');
@@ -104,20 +116,31 @@ test('the plan card shows the plan in both languages, follows edits by reply, bu
             prompt.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
           })()`);
           await page.ready("document.querySelector('#composer-attachment-chips li')");
-          await submit('CARD-PLAN 請依附件的 SOP 建立 Workflow');
+          await submit('CARD-PLAN 請依附件的 SOP 建立 Workflow，會計年度 2026，輸出到 C:/Reports');
           const card = '.build-plan-card[data-current=true]';
           await page.ready(`document.querySelector('${card} [data-build-plan-action=build]')`, 90_000);
+          await page.ready(idle, 60_000);
           assert.equal(failure, undefined);
           const read = (selector: string) => page.evaluate<string>(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? ''`);
           assert.equal(await read(`${card} [data-build-plan-action=build]`), '照這個計畫建置');
+          assert.doesNotMatch(await read(card), /依你的指示直接建置/, 'the owner never asked to build directly');
+          assert.equal(await page.evaluate<number>("document.querySelectorAll('.build-result-card').length"), 0, 'nothing was built');
           assert.equal(await read(`${card} [data-parameter=twd] .build-plan-missing`), '待補');
           assert.equal(await read(`${card} [data-parameter=mapping] .build-plan-value`), 'owner-map.xlsx');
+          assert.equal(await read(`${card} [data-parameter=mapping] .build-plan-name`), '負責人與部門對照表（.xlsx） (mapping)');
           assert.match(await read(`${card} .build-plan-questions`), /TWD 匯率/);
-          assert.equal(await page.evaluate<number>(`document.querySelectorAll('${card} .build-plan-steps li').length`), 3);
+          // The card shows the Workflow's three steps, numbered as in the run log, with the six plan parts under them.
+          assert.deepEqual(await page.evaluate<string[]>(`[...document.querySelectorAll('${card} .build-plan-steps > li')]
+            .map(item => item.firstElementChild.textContent + ' · ' + item.children[1].textContent)`),
+          ['步驟 1 · 搜尋 CRM 前確認', '步驟 2 · 搜尋 CRM 銷售訂單並讀取每一頁', '步驟 3 · 對應負責人部門並寫出 EUR 活頁簿']);
+          assert.deepEqual(await page.evaluate<number[]>(`[...document.querySelectorAll('${card} .build-plan-steps > li')]
+            .map(item => item.querySelectorAll('.build-plan-parts li').length)`), [1, 3, 2]);
+          assert.match(await read(card), /有 3 個步驟，編號與執行紀錄相同/);
           assert.match(await read(`${card} .build-plan-hint`), /直接回覆/);
           await selectLocale(page, 'en');
           assert.equal(await read(`${card} [data-build-plan-action=build]`), 'Build from this plan');
           assert.equal(await read(`${card} [data-parameter=twd] .build-plan-missing`), 'To be provided');
+          assert.equal(await read(`${card} .build-plan-steps > li:nth-child(2) > span`), 'Search the CRM sales orders and read every page');
           assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'no horizontal scroll at 390 px');
           await selectLocale(page, 'zh-TW');
 

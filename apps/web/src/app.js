@@ -11,6 +11,7 @@ import { bindHostGrants } from './host-grants.js';
 import { bindJobs, loadJobSummary } from './jobs.js';
 import { scheduleHistory } from './scheduled-tasks.js';
 import { agentAvatar, agentIntroduction, agentName, bindAgents, codingChangeWorkflow } from './agents.js';
+import { refreshAssistantsNotes } from './bi-publication.js';
 import { bindProjectDialog } from './project-dialog.js';
 import { openProjectExplorer } from './project-explorer.js';
 import { bindChannels, channelName } from './channels.js';
@@ -2437,6 +2438,8 @@ function renderAgents() {
 
 async function refreshAgents() {
   const { agents: entries, externalModels: choices } = await request('/api/agents');
+  // Notes like 「可以選用的助理：…」 follow every grant change, also one made in 管理存取 or the assistant settings.
+  refreshAssistantsNotes(entries);
   const currentAgent = sessionAgent(current?.id);
   const modelsChanged = JSON.stringify(choices) !== JSON.stringify(externalModels) ||
     currentAgent?.modelSource !== entries.find(({ id }) => id === currentAgent?.id)?.modelSource;

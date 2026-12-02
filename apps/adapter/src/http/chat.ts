@@ -24,6 +24,7 @@ import { WebReadError, webReadIssue, webURL } from '../opencode/web-read.ts';
 import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, searxngSearch, webSearchFailure,
   type SearchProvider, type SearchReport } from '../opencode/web-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
+import { knowledgeFirst } from '../opencode/knowledge-first.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
@@ -123,7 +124,7 @@ type ToolCard = SearchReport & {
   buildResult?: BuildResultCard;
 };
 type BuildPlanCard = { build: string; revision: number; current: boolean; assembled: boolean; title: string; template?: string; buildDirectly: boolean;
-  steps: { text: string; capability: string }[]; questions: string[]; operations: number; folder?: string;
+  steps: { text: string; capability: string; templateStep?: number }[]; workflowSteps?: string[]; questions: string[]; operations: number; folder?: string;
   parameters: { name: string; label?: string; value?: string | number | boolean; source?: string; missing: boolean }[] };
 type BuildResultCard = { build: string; stage: string; result: 'pass' | 'fail' | 'skipped'; needs?: string[]; findings?: string[];
   failure?: { step?: number; target?: string; reason?: string; action?: number; do?: string; actionTarget?: string; page?: string };
@@ -237,6 +238,20 @@ export class ChatService {
     const { vault, revision } = answer ?? {};
     const kind = typeof vault === 'string' && typeof revision === 'string' ? this.editionKind?.(vault, revision) : undefined;
     return kind ? { knowledgeEdition: { kind, vault: vault as string, revision: revision as string } } : {};
+  }
+
+  /** The knowledge bases this turn may ask, with title and introduction, for the knowledge-first guidance. */
+  private grantedKnowledge(vaults: readonly string[], permissions: Parameters<typeof allowedModelTool>[0]) {
+    if (!vaults.length || !allowedModelTool(permissions, knowledgeTool)) return [];
+    let overview: { id: string; kind?: string; title: string; revision: string; introduction?: { description?: string } }[];
+    try { overview = this.runtime.knowledge?.overview() ?? []; } catch { return []; }
+    return vaults.flatMap(id => {
+      const entry = overview.find(item => item.id === id);
+      if (!entry) return [];
+      const about = entry.introduction?.description;
+      return [{ id, title: this.runtime.redact(entry.title), ...(entry.kind && { kind: entry.kind }),
+        ...(about && { about: this.runtime.redact(about) }), ...(this.editionKind?.(id, entry.revision) && { local: true }) }];
+    });
   }
 
   private labelEdition<T>(result: T): T {
@@ -587,8 +602,12 @@ export class ChatService {
         steps: plan.steps.slice(0, 20).flatMap(item => {
           const step = objectRecord(item);
           return step && typeof step.text === 'string' && typeof step.capability === 'string'
-            ? [{ text: redact(shortText(step.text, 300))!, capability: shortText(step.capability, 80)! }] : [];
+            ? [{ text: redact(shortText(step.text, 300))!, capability: shortText(step.capability, 80)!,
+              ...(Number.isSafeInteger(step.templateStep) && Number(step.templateStep) >= 0 && { templateStep: Number(step.templateStep) }) }] : [];
         }),
+        // The Workflow steps of the template (as in the run log); plan steps are grouped under the one they belong to.
+        ...(Array.isArray(plan.workflowSteps) && { workflowSteps: plan.workflowSteps.slice(0, 64).flatMap(item =>
+          typeof item === 'string' ? [shortText(item, 80)!] : []) }),
         parameters: (Array.isArray(plan.parameters) ? plan.parameters : []).slice(0, 20).flatMap(item => {
           const parameter = objectRecord(item);
           if (!parameter || typeof parameter.name !== 'string') return [];
@@ -1202,7 +1221,9 @@ export class ChatService {
         'Use prepare tools when the owner asks to create an OEP project or install a capability. The owner can review the resulting card. Report only the adapter-confirmed outcome from oep_proposal_status.' : '';
       const secretGuidance = allowedModelTool(scope.permissions, secretRequestTool) ?
         'When a token, password or key is needed, call oep_request_secret with a label, a reason and its destination. Never ask the owner to paste a secret into chat, and never repeat one. You only learn saved, cancelled, expired or waiting.' : '';
-      const additional = [quote, parts.text, fileReferences, earlierFiles, referenceContext, output, assistant, biQuerySkill(scope.bi), resultContext,
+      const knowledgeGuidance = knowledgeFirst(this.grantedKnowledge(scope.vaults, scope.permissions),
+        allowedModelTool(scope.permissions, webSearchTool));
+      const additional = [quote, parts.text, fileReferences, earlierFiles, referenceContext, output, assistant, knowledgeGuidance, biQuerySkill(scope.bi), resultContext,
         workflowContext, docsGuidance, proposalGuidance, secretGuidance]
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
@@ -1470,6 +1491,8 @@ export class ChatService {
           const ocr = () => sandboxOcr(ocrOptions('auto', 'auto', this.ledger.agentModelSource(scope.agentID) === 'gateway'),
             this.runtime.knowledge, scope.model);
           return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal, ocr,
+            // The owner's own message of this turn decides whether a plan made now may be built now (field report on 1.0.38).
+            turn: { id: input.id, text: input.text }, locale: scope.replyLocale ?? 'zh-TW',
             attachments: () => this.store.attachments(session.id).map(({ id, name: file }) => ({ id, name: file })),
             pairing: pairing && { owner: pairing.owner, current: pairing.current },
             current: () => { if (!liveScope()) throw new Error('Tool authorization changed'); toolSignal.throwIfAborted(); },
@@ -1607,7 +1630,7 @@ export class ChatService {
         pluginEventData: task?.pluginEventData,
         webEvidence: evidence.project,
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
-          allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential),
+          allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential, knowledgeGuidance !== ''),
         scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue, reject: attempt?.reject,
           brokered: this.runtime.toolTickets?.brokered },
         addTools,

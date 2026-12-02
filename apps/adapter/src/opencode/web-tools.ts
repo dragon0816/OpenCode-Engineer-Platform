@@ -87,9 +87,11 @@ export function webReadNotice(error: unknown) {
 
 export const webConfidential = 'Web lookup is blocked because this conversation contains confidential material. / 這個會話含有機密資料，已封鎖網路查詢。';
 
-export function webGuidance(read: boolean, search: boolean, searchEnabled: boolean, confidential: boolean) {
+export function webGuidance(read: boolean, search: boolean, searchEnabled: boolean, confidential: boolean, knowledge = false) {
+  // With granted knowledge bases, domain questions go to them first; the web is for what they cannot answer (1.0.38 report).
+  const knowledgeFirst = knowledge && search ? 'This assistant has granted knowledge bases: for a question they may cover, ask oep_knowledge_ask first and use oep_web_search only when the knowledge base has no answer, the question needs current information, or the owner asks for the web. ' : '';
   const guidance = search ?
-    'For current information (such as weather, latest, or this week) and explicit online lookups, call oep_web_search first. Include the place, date, or recency filter where relevant. Refine the query if the results do not cover the question. If searchFallback is present and the lookup succeeded, say which searchEngine supplied the results.' :
+    knowledgeFirst + 'For current information (such as weather, latest, or this week) and explicit online lookups, call oep_web_search first. Include the place, date, or recency filter where relevant. Refine the query if the results do not cover the question. If searchFallback is present and the lookup succeeded, say which searchEngine supplied the results.' :
     'For current information that requires search, explain the limitation in one sentence: ' + (confidential ? webConfidential :
       searchEnabled ? 'Web search is unavailable. Check the active search path in Settings → Model → Search.' :
         'Enable Web search in the assistant settings.');

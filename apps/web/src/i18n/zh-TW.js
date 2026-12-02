@@ -3492,4 +3492,9 @@ export default {
   'buildPlan.trial-page': "頁面 {page}",
   'buildPlan.trial-failed': "試跑失敗於 {where}：{reason}",
   'buildPlan.assemble-failed': "無法組裝草稿：{reason}",
+  'buildPlan.workflow-step': "步驟 {step}",
+  'buildPlan.workflow-steps-note': "這個 Workflow 執行時有 {count} 個步驟，編號與執行紀錄相同；計畫的每個細項列在負責它的步驟下。",
+  'buildPlan.sales-orders-step-1': "搜尋 CRM 前確認",
+  'buildPlan.sales-orders-step-2': "搜尋 CRM 銷售訂單並讀取每一頁",
+  'buildPlan.sales-orders-step-3': "對應負責人部門並寫出 EUR 活頁簿",
 };

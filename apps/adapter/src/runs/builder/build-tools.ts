@@ -225,7 +225,9 @@ export const builderTools = [{
     steps: { type: 'array', minItems: 1, maxItems: 20, description: 'The procedure in order, in the owner\'s words',
       items: { type: 'object', properties: { text: string(300, 'What the step does, for example "Open the CRM and filter the orders by fiscal year"'),
         capability: string(80, 'The capability from oep_capability_catalog that does it'),
-        template_step: { type: 'integer', minimum: 0, description: '0-based step of the template it uses' } }, required: ['text', 'capability'] } },
+        template_step: { type: 'integer', minimum: 0, description: '0-based Workflow step of the template this part belongs to ' +
+          '(sales-orders: 0 checkpoint, 1 CRM browser step, 2 mapping and workbook). Several plan steps may share one Workflow step; ' +
+          'the card groups them under it, as in the run log' } }, required: ['text', 'capability'] } },
     parameters: { type: 'array', maxItems: 20, description: 'Values the Workflow needs. Give value when the SOP, an attachment or the ' +
       'owner states it; leave value out when unknown (OEP lists it as missing). For a template, OEP adds its other parameters ' +
       'with their defaults and picks the attached mapping.',
@@ -235,11 +237,13 @@ export const builderTools = [{
     folder: string(2048, 'Absolute output folder when the owner gave one'),
     operations: { type: 'array', maxItems: 20, items: { type: 'object' }, description: 'SOP-specific oep_build_patch operations applied ' +
       'after the template (for example step 1 actions with the SOP\'s labels). Left out on a revised plan, the previous ones stay.' },
-    build_directly: { type: 'boolean', description: 'true when the owner said to build directly: then call oep_build_assemble right away' } },
+    build_directly: { type: 'boolean', description: 'true only when the owner\'s own message says to build directly (for example ' +
+      '直接建, "build directly", 不用確認). OEP checks the owner\'s message; a plain request to build a Workflow is not that' } },
   description: 'Plan a Workflow from an SOP before building it. Send the steps (each with its capability and template step), the ' +
     'values the Workflow needs (known or missing) and the open questions. OEP fills template defaults and the attached files and ' +
-    'shows the plan to the owner as a card with 「照這個計畫建置」. The owner can reply with changes: call it again with build and ' +
-    'the whole updated plan. Then oep_build_assemble builds it. Not an approval: when the owner said to build directly, assemble at once.',
+    'shows the plan to the owner as a card with 「照這個計畫建置」. Then stop and wait for the owner: the owner presses the button, ' +
+    'replies to confirm, or replies with changes (call it again with build and the whole updated plan). After that, ' +
+    'oep_build_assemble builds it. Only when the owner\'s message explicitly says to build directly, assemble in the same turn.',
   validate: (args: Args) => !planArgsProblem(args) && optional(args.build, uuidText) && boundedWorkflowValue(args, contentLimit),
   explain: (args: Args) => buildProblem(args, false) ?? planArgsProblem(args) ??
     (!boundedWorkflowValue(args, contentLimit) ? `The plan is over ${contentLimit / 1024} KiB; send the SOP edits with oep_build_assemble operations.` : undefined),
@@ -248,8 +252,10 @@ export const builderTools = [{
   properties: { build: buildId, operations: { type: 'array', maxItems: 20, items: { type: 'object' },
     description: 'oep_build_patch operations that replace the plan\'s SOP-specific edits' } },
   description: 'Build the Workflow from its plan on the OEP side: the template with the plan\'s values, the plan\'s edits, the check ' +
-    'and a trial with this conversation\'s attachments. The result names the exact problem when a step fails (the patch operation, ' +
-    'the check findings, or the trial step, action, target and page); fix it and call again. A passing draft can be run by the owner at once.',
+    'and a trial with this conversation\'s attachments. Call it after the owner confirmed the plan (or said to build directly); ' +
+    'in the turn that made the plan it answers result "waiting" otherwise. The result names the exact problem when a step fails ' +
+    '(the patch operation, the check findings, or the trial step, action, target and page); fix it and call again. A passing draft ' +
+    'can be run by the owner at once.',
   validate: (args: Args) => only(args, ['build', 'operations']) && uuidText(args.build) && optional(args.operations, value =>
     Array.isArray(value) && value.length <= 20 && value.every(operation => !patchOperationProblem(operation)) &&
     boundedWorkflowValue(value, contentLimit)),
@@ -347,9 +353,14 @@ export async function invokeBuilderTool(name: string, args: Args, context: Build
         files: result.files.map(file => ({ ...file, ref: `${result.run}/${file.path}` })) };
     }
     if (!builder) return { isError: true, error: 'builder-unavailable' };
+    // A draft whose plan was made in this turn waits for the owner, whichever build tool the model reaches for.
+    if (typeof args.build === 'string' && ([buildWriteTool, buildTrialTool, buildTemplateTool, buildPatchTool] as string[]).includes(name)) {
+      const waiting = builder.planWaiting(context, args.build);
+      if (waiting) return waiting;
+    }
     switch (name) {
       case catalogTool: return builder.catalog(context.owner);
-      case formatTool: return args.kind === 'sales-orders' ? { kind: args.kind, ...builder.salesOrdersExample() }
+      case formatTool: return args.kind === 'sales-orders' ? { kind: args.kind, ...builder.salesOrdersExample(context.locale) }
         : { kind: args.kind, format: formatText(args.kind as string) };
       case buildWriteTool: return builder.write(context, args as Parameters<Builder['write']>[1]);
       case buildCheckTool: return builder.check(context, args.build as string);
