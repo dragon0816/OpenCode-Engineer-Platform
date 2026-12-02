@@ -779,12 +779,12 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
 #file-preview:has(> .project-view:not([hidden])), .project-view, .project-view > .preview-body {
   display: flex; flex-direction: column; flex: 1; min-block-size: 0; min-inline-size: 0;
 }
-.project-view > h2, .project-explorer-toolbar, .project-tree-status, .project-preview-controls { flex: none; }
-.project-view :is(.project-tree, .project-code, .project-markdown, .project-html) {
+.project-view > h2, .project-explorer-toolbar, .project-tree-status, .project-file-status, .project-preview-controls { flex: none; }
+.project-view :is(.project-tree, .project-code, .project-markdown, .project-html, .project-pdf) {
   flex: 1; min-block-size: 0; min-inline-size: 0; overflow: auto; overscroll-behavior: contain;
 }
 .project-explorer-toolbar { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; margin-block-end: var(--space-2); }
-.project-tree-status:empty { display: none; }
+:is(.project-tree-status, .project-file-status):empty { display: none; }
 .preview-body :is(.project-tree, .project-tree ul) { list-style: none; padding-inline-start: 0; margin: 0; }
 .preview-body .project-tree ul { margin-inline-start: var(--space-3); }
 .project-tree-item { margin: 0; outline: none; }
@@ -811,7 +811,9 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
 }
 .project-source .hljs-emphasis { font-style: italic; }
 .project-source .hljs-strong { font-weight: 700; }
-.project-preview-controls { display: flex; gap: var(--space-1); margin-block-end: var(--space-2); }
+.project-preview-controls { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block-end: var(--space-2); }
+.project-file-status { margin: 0 0 var(--space-2); color: var(--muted); }
+.project-pdf { inline-size: 100%; border: 0; }
 .project-preview-controls [aria-pressed="true"] { color: var(--link); border-color: var(--link); background: var(--selected); }
 .project-markdown { padding: var(--space-2); }
 .project-markdown pre { white-space: pre-wrap; }

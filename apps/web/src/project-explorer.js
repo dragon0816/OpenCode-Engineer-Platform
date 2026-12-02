@@ -1,6 +1,6 @@
 import { errorText, rememberWorkbenchPreference, request, workbenchPreference } from './api.js';
 import { htmlFile, renderHTML } from './document-preview.js';
-import { message, setAttribute, setText } from './i18n.js';
+import { getLocale, message, setAttribute, setText } from './i18n.js';
 import { appendMarkdown } from './markdown.js';
 
 function element(tag, text, className) {
@@ -49,6 +49,7 @@ const fileLanguages = new Map(Object.entries({
   sql: 'sql', c: 'c', cpp: 'cpp', h: 'c', cs: 'csharp', java: 'java', go: 'go', rs: 'rust',
 }));
 const highlightLimit = 64 * 1024;
+const htmlImageLimit = 512 * 1024;
 
 function relativeImagePath(file, src) {
   if (!src || src.startsWith('/') || src.includes('\\') || /^[a-z][a-z\d+.-]*:/i.test(src)) return;
@@ -68,14 +69,26 @@ function relativeImagePath(file, src) {
   return parts.join('/');
 }
 
-function previewControls(body, code, text, file, type, read, signal) {
+async function htmlImage(result, signal) {
+  // The sandboxed HTML frame cannot fetch same-origin resources with the workbench's pairing.
+  if (result.kind !== 'image' || result.bytes > htmlImageLimit || !/^image\/(png|jpeg|gif|webp)$/.test(result.mime)) return;
+  const response = await request(result.url, { raw: true, signal });
+  const blob = await response.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+function previewControls(body, controls, code, text, file, type, read, signal) {
   const preview = element('div', null, type === 'markdown' ? 'project-markdown' : 'project-html');
-  const controls = element('div', null, 'project-preview-controls');
   controls.setAttribute('role', 'group');
   setAttribute(controls, 'aria-label', message('project.view-mode'));
   const sourceButton = button(message('project.source'), () => show(false));
   const previewButton = button(message('project.preview'), () => show(true));
-  controls.append(sourceButton, previewButton);
+  controls.prepend(sourceButton, previewButton);
   body.append(controls, preview);
   const key = type === 'markdown' ? 'markdownPreview' : 'htmlPreview';
   let rendered = false;
@@ -93,9 +106,7 @@ function previewControls(body, code, text, file, type, read, signal) {
       imageSource: node => relativeImagePath(file.path, node.getAttribute('src')?.trim()),
       loadImage: path => {
         if (!images.has(path) && images.size < 16) {
-          images.set(path, read(path).then(result =>
-            result.kind === 'image' ? 'data:' + result.mime + ';base64,' + result.base64 : undefined,
-          () => undefined));
+          images.set(path, read(path).then(result => htmlImage(result, signal)).catch(() => undefined));
         }
         return images.get(path);
       },
@@ -118,14 +129,34 @@ function previewControls(body, code, text, file, type, read, signal) {
   show(workbenchPreference(key, type === 'markdown'), false);
 }
 
-function fileContents(body, result, file, read, signal) {
+function fileContents(body, result, file, read, open, signal) {
   body.replaceChildren();
-  if (result.kind === 'image') {
+  const status = element('p', null, 'project-file-status');
+  status.setAttribute('role', 'status');
+  const original = button(message('project.open-original'), async () => {
+    original.disabled = true;
+    status.replaceChildren();
+    try { await open(); }
+    catch (error) {
+      if (!signal.aborted) setText(status, errorText(error, message('project.open-original-error')));
+    } finally { original.disabled = false; }
+  });
+  original.className = 'project-open-original';
+  const controls = element('div', null, 'project-preview-controls');
+  controls.append(original);
+  const size = () => new Intl.NumberFormat(getLocale()).format(result.bytes);
+  const details = message('project.file-details', { name: file.name, size, type: result.mime });
+  if (result.kind === 'pdf') {
+    const frame = element('iframe', null, 'project-pdf');
+    frame.title = file.name;
+    frame.src = result.url;
+    body.append(controls, status, frame);
+  } else if (result.kind === 'image') {
     const image = element('img', null, 'project-preview-image');
     image.alt = file.name;
-    image.src = 'data:' + result.mime + ';base64,' + result.base64;
-    image.addEventListener('error', () => setText(body, message('project.file-binary')), { once: true });
-    body.append(image);
+    image.src = result.url;
+    image.addEventListener('error', () => image.replaceWith(element('p', details)), { once: true });
+    body.append(controls, status, image);
   } else if (result.kind === 'text') {
     const text = result.text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
     const count = text.split('\n').length;
@@ -143,9 +174,15 @@ function fileContents(body, result, file, read, signal) {
       }).catch(() => { /* Keep the plain text if highlighting is unavailable. */ });
     }
     const previewType = language === 'markdown' ? 'markdown' : htmlFile(file.name) ? 'html' : null;
-    if (previewType) previewControls(body, code, text, file, previewType, read, signal);
+    if (result.truncated) body.append(element('p', message('project.text-truncated'), 'project-file-status'));
+    body.append(status);
+    if (previewType) previewControls(body, controls, code, text, file, previewType, read, signal);
+    else body.append(controls);
     body.append(code);
-  } else setText(body, result.kind === 'large' ? message('project.file-large') : message('project.file-binary'));
+  } else {
+    const description = result.kind === 'large' ? message('project.file-large', { size, limit: result.limit / (1024 * 1024) }) : details;
+    body.append(element('p', description), controls, status);
+  }
 }
 
 export function openProjectExplorer(preview, entry, openPreview) {
@@ -194,7 +231,7 @@ export function openProjectExplorer(preview, entry, openPreview) {
       try {
         const read = path => send({ action: 'read', path }, signal);
         const result = await read(file.path);
-        if (!signal.aborted) fileContents(tab.body, result, file, read, signal);
+        if (!signal.aborted) fileContents(tab.body, result, file, read, () => send({ action: 'open', path: file.path }, signal), signal);
       } catch (error) {
         if (!signal.aborted) setText(tab.body, file.pending && error.status === 404 ? message('project.file-pending') : errorText(error));
       }

@@ -38,7 +38,7 @@ const guideImages = new Set([
 ]);
 const exact = new Set([
   'LICENSE', 'package.json', 'package-lock.json',
-  'config/opencode.pin.json', 'config/opencode.example.jsonc',
+  'config/opencode.pin.json', 'config/opencode.example.jsonc', 'config/project-preview.json',
   'config/company-workflows.synthetic-chipset-map.json', 'config/company-workflows.synthetic-sales-orders.json',
   'docs/design/COMPANY_WORKFLOWS_LIVE_TEST.md',
   'scripts/phase0/probe-http.ts', 'scripts/phase0/probe-listeners.ts', 'scripts/phase0/probe-redaction.ts',

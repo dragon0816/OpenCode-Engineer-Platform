@@ -48,6 +48,7 @@ import { WebEvents } from './http/events.ts';
 import { attachLocalFiles, download, reportClientUpload, sendDownload, upload, uploadFailure } from './http/files.ts';
 import { contactsCsv, contactsVCard } from './runs/business-card-export.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
+import { projectPreviewTarget, projectPreviewURL, streamProjectPreview } from './http/project-preview.ts';
 import { pdfAssetType, pdfPackage } from './http/pdf-assets.ts';
 import { convertWorkbook, isAttachmentImage, maxUpload, uploadExtensions, uploadType, uuid } from './runs/attachments.ts';
 import { workbookMime } from './runs/web-workbook.ts';
@@ -925,6 +926,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const agentControl = /^\/api\/agents(?:\/[a-z\d_-]{1,80}(?:\/workspaces\/[a-z\d_-]{1,80}\/sessions)?)?$/.test(path);
     const projectChanges = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-changes(?:\/([a-f\d-]+))?$/.exec(path);
     const projectFiles = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files$/.exec(path);
+    const projectContent = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files\/content\/([\w-]{1,4500})\.([a-f\d]{64})$/.exec(path);
     const terminal = /^\/api\/agents\/([a-z\d_-]{1,80})\/terminal\/(list|open|([a-f\d-]{36})\/(stream|input|resize|close))$/.exec(path);
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
@@ -1225,28 +1227,54 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, management.previewProjectFolder(await body(request, 8192)));
       return;
     }
-    if (projectFiles) {
-      const [, assistant] = projectFiles;
+    if (projectFiles || projectContent) {
+      const assistant = (projectFiles ?? projectContent)![1];
       if (!store.agents().some(({ id, role, state }) => id === assistant && role === 'specialist' && state === 'active')) {
         throw new HttpError(404, 'agent-not-found');
+      }
+      const currentPairing = () => {
+        if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+      };
+      const folders = store.assistantProjects!;
+      const client = new AbortController();
+      response.once('close', () => { if (!response.writableFinished) client.abort(); });
+      const signal = AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]);
+      if (projectContent) {
+        if (method !== 'GET') throw new HttpError(405, 'method-not-allowed');
+        const [revision, relativePath, identity] = projectPreviewTarget(csrf, assistant, projectContent[2], projectContent[3]);
+        const range = header(request, 'if-range') ? '' : header(request, 'range');
+        await folders.preview(assistant, revision, relativePath, signal, file => {
+          currentPairing();
+          return streamProjectPreview(response, file, relativePath, identity, range, signal);
+        });
+        return;
       }
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const { action, path: relativePath, revision, ...rest } = await body(request, 8192);
       if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof relativePath !== 'string' ||
           relativePath.length > 1024) throw new HttpError(400, 'project-view-path');
-      if (action !== 'list' && action !== 'read' || (action === 'list' ?
+      if (action !== 'list' && action !== 'read' && action !== 'open' || (action === 'list' ?
         typeof rest.hideNoise !== 'boolean' || Object.keys(rest).length !== 1 : !relativePath || Object.keys(rest).length)) {
         throw new HttpError(400, 'project-view-path');
       }
-      const client = new AbortController();
-      response.once('close', () => client.abort());
-      const signal = AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]);
-      const result = await store.assistantProjects!.explore(assistant, revision, action === 'list'
-        ? { action, path: relativePath, hideNoise: rest.hideNoise as boolean } : { action, path: relativePath }, signal);
-      if (!response.destroyed) {
-        response.setHeader('Cache-Control', 'no-store');
-        send(response, 200, result);
+      currentPairing();
+      if (action === 'open') {
+        await folders.preview(assistant, revision, relativePath, signal, file => {
+          currentPairing();
+          return file.open();
+        }, 'open');
+        if (!response.destroyed) send(response, 200, {});
+        return;
       }
+      const result = action === 'list' ? await folders.explore(assistant, revision, { path: relativePath, hideNoise: rest.hideNoise as boolean }, signal)
+        : await folders.readPreview(assistant, revision, relativePath, signal);
+      currentPairing();
+      if (response.destroyed) return;
+      if (result.kind === 'pdf' || result.kind === 'image') {
+        const { identity, ...metadata } = result;
+        return send(response, 200, { ...metadata, url: projectPreviewURL(csrf, assistant, revision, relativePath, identity) });
+      }
+      send(response, 200, result);
       return;
     }
     if (projectChanges) {
