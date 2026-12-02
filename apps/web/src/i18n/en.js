@@ -3651,7 +3651,7 @@ export default {
   'routed.sending': "Sending to the current turn",
   'routed.delivery-unconfirmed': "Sent; delivery unconfirmed",
   'server.routed-message-changed': "The waiting message changed. Refresh it and try again.",
-  'server.routed-delivery-unconfirmed': "This message was sent. Delivery is unconfirmed, so it can no longer be changed or removed.",
+  'server.routed-delivery-unconfirmed': "This message is being sent to the current turn, so it cannot be changed or removed right now. If it is not delivered, it returns to the waiting messages.",
   'chat.queued-model': "Queued (model busy)",
   'chat.turn-concurrency-help': "Leave this blank or enter 0 for unlimited. Enter a positive whole number to cap concurrent turns.",
   'server.invalid-turn-concurrency': "Enter 0 or a positive whole number.",

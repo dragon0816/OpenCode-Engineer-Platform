@@ -3651,7 +3651,7 @@ export default {
   'routed.sending': "正在送給目前工作",
   'routed.delivery-unconfirmed': "已送出，尚未確認是否送達",
   'server.routed-message-changed': "這則待送訊息已變更，請重新載入後再試。",
-  'server.routed-delivery-unconfirmed': "這則訊息已送出，無法確認是否已送達。無法修改或移除。",
+  'server.routed-delivery-unconfirmed': "這則訊息正在送給目前工作，暫時無法修改或移除。若未送達，會回到等待中的訊息。",
   'chat.queued-model': "排隊中（模型忙碌）",
   'chat.turn-concurrency-help': "留白或輸入 0 代表不限數量。輸入正整數即可限制同時執行的回合數。",
   'server.invalid-turn-concurrency': "請輸入 0 或正整數。",
