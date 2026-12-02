@@ -154,7 +154,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
           try {
             const { assistants } = await request('/api/knowledge/use-here', { data: { vault: selected.id } });
             void onBindingsChanged().catch(() => {});
-            if (vault.value === selected.id) useStatus.replaceChildren(assistantsNote(assistants, () => void showAccess(selected, useHere)));
+            if (vault.value === selected.id) useStatus.replaceChildren(assistantsNote(assistants, () => void showAccess(selected, useHere), selected.id));
           } catch (error) {
             if (vault.value === selected.id) setText(useStatus, errorText(error));
           } finally { useHere.disabled = false; }

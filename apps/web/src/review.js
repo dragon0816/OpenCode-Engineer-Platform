@@ -328,7 +328,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
         if (kind === 'wiki' && row.localEdition && row.active) {
           action('publish', message('review.publish'));
           // 「在這台 OEP 使用」 gave the edition to Main (and the assistant that asked for it); 「變更」 opens 管理存取.
-          controls.append(assistantsNote(row.assistants, () => openKnowledge(row.vault, { access: true })));
+          controls.append(assistantsNote(row.assistants, () => openKnowledge(row.vault, { access: true }), row.vault));
         }
         const more = element('details');
         more.className = 'feature-more';
@@ -373,7 +373,7 @@ export function bindReview(anchor, onPublish, openPreview, openKnowledge) {
             publish.className = 'bi-primary';
             publish.dataset.biReviewPublish = '';
             mutationButtons.push(publish);
-            section.append(assistantsNote(row.assistants, () => openKnowledge(row.vault, { access: true })), notice);
+            section.append(assistantsNote(row.assistants, () => openKnowledge(row.vault, { access: true }), row.vault), notice);
           }
         } else if (row.status === 'approved' && (row.staleSource || row.staleBase)) {
           section.append(element('p', message(row.staleSource ? 'review.biStaleSource' : 'review.biStaleBase')));

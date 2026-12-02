@@ -1122,7 +1122,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (key !== assistantsKey) {
       assistantsKey = key;
       localAssistants.replaceChildren(...(key ? [assistantsNote(reviewProgress.assistants,
-        () => openKnowledge(current.vault, { access: true }))] : []));
+        () => openKnowledge(current.vault, { access: true }), current.vault)] : []));
     }
     if (vault !== linkedVault) {
       publicationLink.replaceChildren(...(vault ? [knowledgeLink(vault, openKnowledge)] : []));
