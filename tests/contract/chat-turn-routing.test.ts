@@ -63,6 +63,10 @@ function syntheticRuntime(alias: string) {
       sessions.get(sessionId)!.messages.push({ id: 'partial-' + turnId, type: 'assistant', time: { created: Date.now() },
         content: [{ type: 'text', text }] });
     },
+    interruptStream: (turnId: string, text: string) => {
+      const boundary = [...boundaries].find(entry => entry.id === turnId)!;
+      boundary.signal.addEventListener('abort', () => boundary.interruptedText?.(text), { once: true });
+    },
     gatewayCursor: () => 0, gatewaySince: () => [{ status: 200, output: 'text' }],
     client: {
       mcp: { list: async ({ location }: { location: { directory: string } }) =>
@@ -576,13 +580,13 @@ test('interrupt acknowledges the replacement, keeps partial output and runs that
     await running(session, first.text);
     const queued = { ...turn('Synthetic ordinary queue entry'), route: 'queue' as const };
     await chat.submit(session, queued);
-    const prior = store.get(first.id);
-    runtime.partialReply(session.upstreamID, prior.submissionID!, 'Synthetic partial output');
+    runtime.interruptStream(first.id, 'Synthetic partial output');
     const interrupt = { ...turn('Synthetic replacement task'), route: 'interrupt' as const };
     const result = await chat.submit(session, interrupt);
     assert.ok('routed' in result && result.routed.reason === 'owner-interrupt');
     await running(session, queued.text);
     assert.equal(store.get(first.id).state, 'cancelled');
+    assert.equal(store.get(first.id).partialReply, 'Synthetic partial output');
     assert.deepEqual(prompts.map(({ text }) => text), [first.text, interrupt.text, queued.text]);
     assert.ok((await chat.state(session)).messages?.some(item => item.text === 'Synthetic partial output'));
   } finally { finish(); }

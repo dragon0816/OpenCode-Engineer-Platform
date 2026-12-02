@@ -236,3 +236,177 @@ test('429 retries the same request after Retry-After, a 503 backs off, and anoth
     assert.ok(notifications.includes('first:false') && notifications.includes('second:true') && notifications.includes('second:false'));
   } finally { await relay.close(); }
 });
+
+test('stopping after an explicit overload refusal leaves the unread steer editable and pending', { timeout: 10_000 }, async () => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'review-overload-'));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const sessionId = 'synthetic-overload';
+  store.createSession({ id: sessionId, upstreamID: sessionId, agent: 'inspector', alias: 'synthetic', createdAt: 1 });
+  const messages = store.routedMessages();
+  const input = { id: 'steer', text: 'Synthetic steer', attachments: [], workbook: false };
+  messages.insert({ ...input, input, sessionId, targetRun: 'active', decision: 'merge', reason: 'default-steer',
+    state: 'pending', decidedBy: 'auto', hash: 'synthetic', createdAt: 1, latencyMs: 0 });
+  const busy = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  let requests = 0;
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic',
+    trace: () => {}, fetch: async () => {
+      requests++;
+      return new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+    } });
+  try {
+    const marker = turnMarker('active');
+    relay.setTurnBoundary({ id: 'active', marker, limits: historyLimitDefaults, signal: stop.signal,
+      merges: () => messages.merges('active').map(({ id, input }) => ({ id, text: input.text })),
+      claimMerges: ids => messages.claim(ids), consumed: ids => { messages.consume(ids); },
+      refusedMerges: ids => { messages.refuse(ids); },
+      modelBusy: waiting => { if (waiting) busy.resolve(); } });
+    const pending = fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+      headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'First' + marker }] }) });
+    await busy.promise;
+    stop.abort();
+    await pending;
+    assert.equal(requests, 1);
+    assert.equal(messages.get(input.id)?.error, undefined);
+    assert.deepEqual(messages.pending('active').map(item => item.id), [input.id]);
+    assert.equal(messages.revise(input.id, 'Known undelivered revision'), true);
+  } finally {
+    await relay.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an overload retry claims the revised steer and omits a steer removed during back-off', { timeout: 10_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'turn-routing-retry-'));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const sessionId = 'synthetic-retry';
+  store.createSession({ id: sessionId, upstreamID: sessionId, agent: 'inspector', alias: 'synthetic', createdAt: 1 });
+  const routed = store.routedMessages();
+  for (const id of ['revise', 'remove']) {
+    const input = { id, text: 'First ' + id, attachments: [], workbook: false };
+    routed.insert({ ...input, input, sessionId, targetRun: 'retry', decision: 'merge', reason: 'default-steer',
+      state: 'pending', decidedBy: 'auto', hash: 'synthetic', createdAt: 1, latencyMs: 0 });
+  }
+  const sent: string[] = [];
+  const dirty = Promise.withResolvers<void>();
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic',
+    trace: () => {}, fetch: async (_url, init) => {
+      sent.push(String(init?.body));
+      if (sent.length === 1) return new Response(null, { status: 503, headers: { 'Retry-After': '1' } });
+      return completion('synthetic', [{ role: 'assistant', content: 'OK' }], 'stop');
+    } });
+  t.after(() => relay.close());
+  const marker = turnMarker('retry');
+  relay.setTurnBoundary({ id: 'retry', marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+    merges: () => routed.merges('retry').map(({ id, input }) => ({ id, text: input.text })),
+    claimMerges: ids => routed.claim(ids), refusedMerges: ids => { routed.refuse(ids); },
+    consumed: ids => { routed.consume(ids); }, modelBusy: waiting => { if (waiting) dirty.resolve(); } });
+  const pending = fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'First' + marker }] }) });
+  await dirty.promise;
+  const revised = routed.revise('revise', 'Revised synthetic steer');
+  const removed = routed.revise('remove', null);
+  assert.equal((await pending).status, 200);
+  assert.ok(revised && removed);
+  assert.match(sent[0], /First revise.*First remove/s);
+  assert.match(sent[1], /Revised synthetic steer/);
+  assert.doesNotMatch(sent[1], /First revise|First remove/);
+  assert.equal(routed.get('revise')?.state, 'consumed');
+  assert.equal(routed.get('remove')?.state, 'removed');
+});
+
+test('a successful cooldown probe admits waiters gradually', { timeout: 10_000 }, async () => {
+  const count = 12;
+  const backoff = Promise.withResolvers<void>();
+  const probe = Promise.withResolvers<void>();
+  const queued = Promise.withResolvers<void>();
+  const admitted = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let requests = 0;
+  let waiters = 0;
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic',
+    trace: () => {}, fetch: async () => {
+      if (++requests === 1) return new Response(null, { status: 503 });
+      if (requests === 2) await probe.promise;
+      else {
+        admitted.resolve();
+        await finish.promise;
+      }
+      return completion('synthetic', [{ role: 'assistant', content: 'OK' }], 'stop');
+    } });
+  const post = (i: number) => {
+    const marker = turnMarker(String(i));
+    relay.setTurnBoundary({ id: String(i), marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+      modelBusy: waiting => {
+        if (!waiting) return;
+        if (i === 0) backoff.resolve();
+        if (++waiters === count) queued.resolve();
+      } });
+    return fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+      headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'Turn ' + i + marker }] }) });
+  };
+  const pending = [post(0)];
+  try {
+    await backoff.promise;
+    pending.push(...Array.from({ length: count - 1 }, (_, i) => post(i + 1)));
+    await queued.promise;
+    probe.resolve();
+    await admitted.promise;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.ok(requests < count + 1, `All ${count} waiters were admitted on the first success`);
+    finish.resolve();
+    assert.deepEqual((await Promise.all(pending)).map(response => response.status), Array(count).fill(200));
+    assert.equal(requests, count + 1);
+  } finally {
+    finish.resolve();
+    probe.resolve();
+    await Promise.allSettled(pending);
+    await relay.close();
+  }
+});
+
+
+test('interrupting a model stream preserves validated text deltas and withholds tool calls', { timeout: 10_000 }, async t => {
+  const stop = new AbortController();
+  const partial: string[] = [];
+  const traces: GatewayTrace[] = [];
+  const reading = Promise.withResolvers<void>();
+  const chunks = [
+    { choices: [{ index: 0, delta: { role: 'assistant', content: 'Partial ' } }] },
+    { choices: [{ index: 0, delta: { content: 'synthetic answer' } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'synthetic-call',
+      function: { name: 'synthetic_tool', arguments: 'unfinished' } }] } }] },
+  ];
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic',
+    trace: value => traces.push(value), fetch: async (_url, init) => {
+      const signal = init?.signal;
+      return new Response(new ReadableStream({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(Buffer.from('data: ' + JSON.stringify(chunk) + '\n\n'));
+          signal?.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+        },
+        pull() { reading.resolve(); },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    } });
+  t.after(() => relay.close());
+  const marker = turnMarker('partial');
+  relay.setTurnBoundary({ id: 'partial', marker, limits: historyLimitDefaults, signal: stop.signal,
+    interruptedText: (text: string) => partial.push(text) });
+  const pending = fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'First' + marker }] }) });
+  try {
+    await reading.promise;
+    await new Promise(resolve => setImmediate(resolve));
+  } finally { stop.abort(); }
+  const response = await pending;
+  assert.equal(response.status, 502);
+  assert.doesNotMatch(await response.text(), /synthetic_tool|unfinished/);
+  assert.deepEqual(partial, ['Partial synthetic answer']);
+  assert.equal(traces.length, 1);
+});

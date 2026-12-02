@@ -800,6 +800,14 @@ export class ChatService {
     } catch {
       if (!runs.some(({ external }) => external)) stateErrorDetail = webMessage('session-unavailable');
     }
+    for (const run of runs) {
+      if (!run.partialReply) continue;
+      messages ??= [];
+      const last = messages.findLastIndex(message => message.runId === run.id);
+      const text = stripTransportText(this.runtime.redact(run.partialReply));
+      messages.splice(last < 0 ? messages.length : last + 1, 0,
+        { id: run.id + '-interrupted-reply', role: 'assistant', text, runId: run.id, createdAt: run.finishedAt });
+    }
     if (runs.some(({ external }) => external)) {
       messages ??= [];
       for (const run of runs) {
@@ -1744,6 +1752,7 @@ export class ChatService {
     let endBoundary: (() => void) | void = undefined;
     let boundarySet = false;
     let workbookWritten = false;
+    const interruptedReplies: string[] = [];
     const pairing = this.pairedTurns.get(run.id);
     const paired = pairing?.product ? pairing : undefined;
     const startup = paired?.current() && this.runtime.startupReadiness?.begin();
@@ -2344,21 +2353,28 @@ export class ChatService {
       endBoundary = this.runtime.setTurnBoundary({ id: run.id, marker, limits: this.store.historyLimits(), signal,
         // Messages the owner sent during this turn and OEP merged into it reach the model at its next step.
         merges: () => routedMessages?.merges(run.id).map(({ id, input }) => ({ id, text: input.text, attachments: input.attachments })) ?? [],
+        interruptedText: text => interruptedReplies.push(text),
         modelBusy: waiting => this.markQueued(session, run.id, 'model', waiting),
         claimMerges: ids => {
           const claimed = routedMessages?.claim(ids.filter(id => !this.rerouting.has(id))) ?? [];
           if (claimed.length) {
             for (const id of claimed) {
               this.disclosing.add(id);
-              this.routedPairs.delete(id);
             }
             this.notify(session.id);
           }
           return claimed;
         },
-        consumed: ids => { if (routedMessages?.consume(ids).length) this.notify(session.id); },
+        refusedMerges: ids => { routedMessages?.refuse(ids); },
+        consumed: ids => {
+          for (const id of ids) this.routedPairs.delete(id);
+          if (routedMessages?.consume(ids).length) this.notify(session.id);
+        },
         mergeAttemptEnded: ids => {
-          for (const id of ids) this.disclosing.delete(id);
+          for (const id of ids) {
+            this.disclosing.delete(id);
+            if (routedMessages?.get(id)?.state !== 'pending') this.routedPairs.delete(id);
+          }
           this.notify(session.id);
         },
         beforeRequest: () => {
@@ -2479,7 +2495,7 @@ export class ChatService {
     if (cancelled.aborted || stopped) {
       state = 'cancelled';
       error = stopped;
-      result = {};
+      result = interruptedReplies.length ? { partialReply: interruptedReplies.join('\n\n') } : {};
       if (sent) {
         try {
           await client.session.interrupt({ sessionID }, call());

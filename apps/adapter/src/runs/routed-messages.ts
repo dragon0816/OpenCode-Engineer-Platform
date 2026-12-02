@@ -109,6 +109,13 @@ export class RoutedMessages {
     return ids.filter(id => update.run(now, id).changes > 0);
   }
 
+  /** A gateway refusal proves these revisions were not delivered. */
+  refuse(ids: readonly string[], now = Date.now()) {
+    const update = this.db.prepare(`UPDATE web_routed_messages SET state='pending', error=NULL, updated_at=MAX(updated_at+1,?)
+      WHERE id=? AND state='consumed' AND error='routed-delivery-unconfirmed'`);
+    return ids.filter(id => update.run(now, id).changes > 0);
+  }
+
   stopPending(agentId: string, now = Date.now()) {
     return this.db.prepare(`UPDATE web_routed_messages SET state='failed', error='agent-inactive', updated_at=MAX(updated_at+1,?)
       WHERE state='pending' AND session_id IN (SELECT session_id FROM session_ownership WHERE agent_id=?)

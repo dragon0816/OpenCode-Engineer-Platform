@@ -206,7 +206,7 @@ function merge(previous: JsonObject | undefined, next: JsonObject) {
  * tool-argument pieces are merged, so a long tool call takes few frames. Tool-call arguments that are not valid JSON stay
  * text (redacted as text): the scoped relay answers such a call with an error the model can act on.
  */
-export async function bufferedCompletion(response: Response, redact: Redact, received?: () => void) {
+export async function bufferedCompletion(response: Response, redact: Redact, received?: () => void, textDelta?: (text: string) => void) {
   const frames: JsonObject[] = [];
   const states = new Map<unknown, CallState>();
   let done = false;
@@ -241,8 +241,13 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
     const added = merge(frames.at(-1), frame);
     text += added || data.length;
     if (text > upstreamTextLimit) throw new CompletionFormatError('text-limit');
+    if (!added && frames.length >= upstreamFrameLimit) throw new CompletionFormatError('frame-limit');
+    if (textDelta) for (const value of frame.choices) {
+      const choice = value as JsonObject;
+      const content = objectOf(choice.delta)?.content;
+      if (choice.index === 0 && typeof content === 'string' && content) textDelta(content);
+    }
     if (added) continue;
-    if (frames.length >= upstreamFrameLimit) throw new CompletionFormatError('frame-limit');
     frames.push(frame);
   }
   // Some gateways end the stream without [DONE]; a finish reason still marks a complete answer.

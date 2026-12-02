@@ -94,6 +94,8 @@ export type RunRecord = {
   modelCalls?: ModelCall[];
   timing?: TurnTiming;
   delegationSummary?: string;
+  /** Validated text from the model response interrupted before OpenCode received it. */
+  partialReply?: string;
   /** Builder drafts this turn wrote before the owner stopped it or it failed; they stay available to continue. */
   partialBuilds?: { build: string; kind: string; name: string; state: string; files: number }[];
   external?: {
