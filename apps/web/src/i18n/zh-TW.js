@@ -719,6 +719,7 @@ export default {
   'capabilities.workflow-negative-choice': "不啟用 {label}",
   'capabilities.workflow-preview': "預覽試跑",
   'capabilities.workflow-approve': "核准並安裝",
+  'capabilities.workflow-trial-file': "預設使用助理試跑時的對話附件：{name}。要換檔案請另選。",
   'capabilities.workflow-run': "執行",
   'capabilities.workflow-assistant': "智能體",
   'capabilities.workflow-enable-chat': "允許此智能體在對話中執行工作流程",

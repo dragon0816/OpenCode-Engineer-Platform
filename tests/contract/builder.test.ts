@@ -197,14 +197,19 @@ test('a Workflow build is checked, trialed and submitted as an unapproved draft 
   assert.equal(submitted.reviewTarget, 'workflow-review');
   const draft = workflows.get(id);
   assert.equal(store.workflowStore().approved(draft), false);
-  assert.equal(workflows.inspect(id).latestPreview, undefined, 'agent trials never count as the owner preview');
+  // The assistant's passing trial counts: the owner can install the draft without previewing it again (owner decision
+  // 2026-12-02, no extra gates). Anything else is still refused.
+  const trialRun = builds.get(build).trials.findLast(item => item.result === 'pass')!.run;
+  assert.equal(workflows.inspect(id).latestPreview, trialRun);
+  assert.equal(store.workflowStore().latestSuccessfulPreview(draft), trialRun);
   assert.throws(() => workflows.approve(id, (trial as { status?: string }).status), HttpError);
   assert.equal(builder.proofForWorkflow(id)?.trials.length, 1);
   assert.deepEqual(builder.proofForWorkflow(id)?.notCovered, ['real lab data']);
-  // The owner previews and approves in the existing panel; the card then reports applied.
-  const preview = workflows.start(draft, 'preview', { value: 'ALDER-17' }, undefined, { assistant: 'main', model: 'synthetic' }, 'owner');
-  assert.equal((await preview.done).status, 'succeeded');
-  workflows.approve(id, preview.id);
+  // The trial used no attachment, so the run form has no default file.
+  assert.equal(builder.trialFiles(id), undefined);
+  // The owner approves in the existing panel with the trial as evidence; the card then reports applied.
+  workflows.approve(id, trialRun);
+  assert.equal(store.workflowStore().approved(draft), true);
   assert.equal(proposals.state(submitted.requestId, owner.session).state, 'applied');
   assert.equal(builds.get(build).state, 'approved');
   // A later edit moves to the next version and needs a new review.
@@ -571,6 +576,9 @@ test('oep_build_plan lists missing values and questions, an edited plan is a new
   assert.equal(done.workflowId, first.workflowId);
   assert.deepEqual(builder.planState(context.owner, build), { revision: 2, assembled: true });
   assert.deepEqual(builder.runOffer(context.owner, build), { workflowId: first.workflowId }, 'the owner can run the draft now');
+  // The owner's run form starts with the attachment the trial used for the mapping (owner decision 2026-12-02).
+  assert.deepEqual(builder.trialFiles(first.workflowId as string), { session: context.owner.session,
+    files: [{ parameter: 'mapping', attachment: mapping.id, name: 'owner-map.xlsx' }] });
   const draft = JSON.parse(readFileSync(join(builds.folder(build), workflowFile), 'utf8')) as { metadata: { title: string };
     web: { origins: string[] }; parameters: { name: string; default?: unknown }[]; steps: { inputs: { actions?: { value: unknown[] } } }[] };
   assert.equal(draft.metadata.title, 'Sales OI FY2026');
@@ -587,6 +595,7 @@ test('oep_build_plan lists missing values and questions, an edited plan is a new
   assert.deepEqual([checkFailure.stage, checkFailure.result], ['check', 'fail']);
   assert.match((checkFailure.findings as { message: string }[])[0].message, /step_index must be the 0-based index of an earlier step/);
   assert.equal(builder.runOffer(context.owner, build), undefined, 'a draft that no longer passes cannot be run from the card');
+  assert.equal(builder.trialFiles(first.workflowId as string), undefined, 'a changed draft has no trial attachment');
 
   // Values OEP cannot use are named with what would work.
   const unknownCapability = await call('oep_build_plan', { build, title: 'x', steps: [{ text: 'Send mail', capability: 'oep/mail@1.0.0' }] });

@@ -165,7 +165,9 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
             const inspect = () => api.post(workflowRoute + 'inspect', { id: workflowId }).then(response => json(response));
             const draft = await inspect();
             assert.equal(draft.approved, false);
-            assert.equal(draft.latestPreview, undefined);
+            // The assistant's passing trial counts, and its mapping attachment is the run form's default file.
+            assert.match(draft.latestPreview, /^[\da-f-]{36}$/);
+            assert.deepEqual(draft.trialFiles, [{ parameter: 'mapping', name: 'owner-map.xlsx' }]);
             assert.deepEqual(draft.proof.trials[0].inputs.at(-1), { name: 'mapping',
               sha256: createHash('sha256').update(mappingBytes).digest('hex') });
             assert.equal(draft.proof.trials[0].result, 'pass');
@@ -182,13 +184,12 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
               await page.command('Input.dispatchMouseEvent', { ...point, type, button: 'left', clickCount: 1 });
             }
             await ready('[data-builder-proof]');
-            await click(action('check'));
-            await ready(action('preview') + '.button-primary:not(:disabled)');
-            const chooseMapping = async () => {
-              await putBrowserFile(page, field('mapping'), mapping);
-              await page.ready(`document.querySelector('${field('mapping')}').files.length === 1 &&
-                !document.querySelector('${field('mapping')}').disabled`);
-            };
+            // No 「預覽試跑」 needed and no second upload (owner decision 2026-12-02): Approve is available, Run is the main
+            // action, and the mapping field starts with the conversation attachment the trial used.
+            await ready(action('approve') + ':not(:disabled)');
+            await ready(action('run') + '.button-primary:not(:disabled)');
+            await ready('[data-workflow-trial-file=mapping]');
+            assert.match(await page.evaluate<string>("document.querySelector('[data-workflow-trial-file=mapping]').textContent"), /owner-map\.xlsx/);
             const answer = async (approved: boolean) => {
               await page.ready("document.querySelector('[data-workflow-result=awaiting-input]') && " +
                 "document.querySelector('[data-workflow-action=resume]')");
@@ -203,7 +204,7 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
               // Outputs are no longer wrapped as {classification, data} since labels became informational (2026-11-30).
               return JSON.parse(await page.evaluate<string>("document.querySelector('[data-workflow-output]').textContent"));
             };
-            await chooseMapping();
+            // An optional owner preview with the trial's file.
             await click(action('preview'));
             await answer(true);
             const preview = await finished();
@@ -211,18 +212,17 @@ test('Chromium drafts a Sales OI Workflow from a Word SOP and mapping, then prev
             assert.equal(site.counts.previews, 2);
             assert.equal(site.counts.api, 0, 'Owner preview cannot submit the CRM search');
             assert.deepEqual(readdirSync(output), [], 'Owner preview cannot create a workbook');
-            await page.evaluate("window.confirm = () => true");
-            await ready(action('approve') + ':not(:disabled)');
-            await click(action('approve'));
-            await ready(action('run') + ':not([hidden])');
-            assert.equal((await inspect()).approved, true);
-            await chooseMapping();
+            // The owner's Run on the draft installs it as part of the run; the Workflow's own checkpoint still asks.
+            await ready(action('run') + ':not(:disabled)');
             await click(action('run'));
             await answer(false);
             assert.deepEqual(await finished(), { written: false });
+            assert.equal((await inspect()).approved, true);
+            await ready(action('approve') + '[hidden]');
             assert.equal(site.counts.api, 0, 'Declining the checkpoint cannot submit the search');
             assert.deepEqual(readdirSync(output), [], 'Declining the checkpoint cannot create a workbook');
-            await chooseMapping();
+            await ready('[data-workflow-trial-file=mapping]');
+            await ready(action('run') + ':not(:disabled)');
             await click(action('run'));
             await answer(true);
             const report = await finished();

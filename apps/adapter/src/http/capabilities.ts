@@ -23,6 +23,7 @@ import { companyWorkflows, previousCompanyDigests } from '../runs/company-workfl
 import { header } from './auth.ts';
 import { HttpError } from './errors.ts';
 import { grantKnowledgeUse } from './knowledge-local.ts';
+import { objectRecord } from '../opencode/tool-transport.ts';
 import type { WebMessageCode } from './messages.ts';
 import type { ProposalPlan } from '../runs/chat-proposals.ts';
 
@@ -48,7 +49,13 @@ function sourceName(request: IncomingMessage, code: WebMessageCode) {
   throw new HttpError(400, code);
 }
 
-export type BuilderProofs = { workflow: (id: string) => unknown; skillRevision: (name: string, revision: number) => unknown };
+export type BuilderProofs = { workflow: (id: string) => unknown; skillRevision: (name: string, revision: number) => unknown;
+  /** Upload parameters that the assistant's passing trial filled with a conversation attachment. */
+  trialFiles?: (id: string) => { parameter: string; name: string }[];
+  /** Reads that attachment again for the owner's run, or undefined when it is gone. */
+  trialFile?: (id: string, parameter: string) => { name: string; data: Buffer } | undefined };
+/** The run form's value for an upload parameter that uses the trial's attachment (the owner can pick another file). */
+export const trialFileValue = (parameter: string) => 'trial-attachment:' + parameter;
 
 export function capabilityManagement(store: WebStore, knowledge: Runtime['knowledge'], picker: ReferencePicker,
   workflows: WorkflowService, authoring: WorkflowAuthoring, defaultModel: () => string, proofs?: BuilderProofs) {
@@ -157,6 +164,19 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         }
         const input = await body();
         const { id, run, preview, assistant = 'main', enabled, parameters = {}, budget } = input;
+        // An upload parameter left on the trial's attachment is staged like a file the owner picked.
+        const stageTrialFiles = (workflowId: string, values: unknown) => {
+          const record = objectRecord(values);
+          if (!record) return values;
+          const staged = { ...record };
+          for (const [name, value] of Object.entries(record)) {
+            if (value !== trialFileValue(name)) continue;
+            const file = proofs?.trialFile?.(workflowId, name);
+            if (!file) throw new HttpError(422, 'workflow-upload-invalid');
+            staged[name] = workflows.uploads.add(file.name, file.data).id;
+          }
+          return staged;
+        };
         if (action === 'workspace') return workflows.chooseSource(input.kind ?? 'folder', input.locale, signal);
         if (action === 'choices') return workflows.formChoices(id, parameters, signal);
         if (action === 'status') return workflows.run(run);
@@ -185,7 +205,9 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         if (action === 'inspect') {
           // A draft submitted by the built-in agent carries its proof bundle (test evidence) for the review panel.
           const proof = proofs?.workflow(workflow.id);
-          return { ...workflows.inspect(id), assistants, catalog: workflowCatalog, ...(proof ? { proof } : {}) };
+          const trialFiles = proofs?.trialFiles?.(workflow.id) ?? [];
+          return { ...workflows.inspect(id), assistants, catalog: workflowCatalog, ...(proof ? { proof } : {}),
+            ...(trialFiles.length && { trialFiles }) };
         }
         const agent = assistants.find(agent => agent.id === assistant);
         if (!agent) throw new HttpError(404, 'workflow-unavailable');
@@ -194,7 +216,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           return { enabled };
         }
         if (action === 'preview' || action === 'run') {
-          const job = workflows.startOwner(workflow, action, parameters, budget,
+          const job = workflows.startOwner(workflow, action, stageTrialFiles(workflow.id, parameters), budget,
             { assistant: agent.id, defaultModel: defaultModel(), fromChat: input.fromChat === true, ownerClick: true });
           return { id: job.id };
         }

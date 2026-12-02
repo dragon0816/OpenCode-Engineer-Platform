@@ -1481,7 +1481,7 @@ export class ChatService {
                   : 'This conversation has no attachments; ask the owner to attach the file.');
               }
               const file = this.attachments.read(session.id, this.workspace(session), record.id, !original);
-              return { name: file.name, data: file.data };
+              return { id: record.id, name: file.name, data: file.data };
             } }, building.builder, building.sandbox, this.pythonEnvironment(scope.agentID, session.project));
         }
         if (name === terminalTool) {

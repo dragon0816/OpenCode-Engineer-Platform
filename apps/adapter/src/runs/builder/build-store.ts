@@ -16,7 +16,9 @@ export type TrialRecord = { case: string; digest: string; result: 'pass' | 'fail
   inputs: { name: string; sha256: string }[]; run?: string; status?: string;
   log?: { step: number; target: string; state: string; reason?: string; action?: number;
     detail?: { do: string; target?: string; page?: string; timeoutSeconds?: number }; limit?: unknown }[];
-  outputs?: { name: string; sha256: string; bytes: number }[]; output?: string; error?: string; expected?: string };
+  outputs?: { name: string; sha256: string; bytes: number }[]; output?: string; error?: string; expected?: string;
+  /** Conversation attachments a Workflow trial used for its upload parameters; the owner's run form uses them by default. */
+  files?: { parameter: string; attachment: string; name: string }[] };
 export type Submission = { digest: string; proofDigest: string; requestId: string; at: number;
   target: { kind: 'workflow'; id: string } | { kind: 'skill-revision'; name: string; revision: number } |
     { kind: 'skill-install'; name: string } | { kind: 'plugin-install'; id: string; packageDigest: string } };

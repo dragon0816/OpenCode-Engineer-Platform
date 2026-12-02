@@ -510,7 +510,11 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
         advanced.open = false;
       }
       const fields = state.fields ?? [];
-      const runtimeFields = fields.filter(field => field.scope === 'runtime' && field.channels.includes('web'));
+      // An upload the assistant's passing trial filled starts with that conversation attachment; the owner can pick another.
+      const trialFiles = new Map((state.trialFiles ?? []).map(({ parameter, name }) => [parameter, name]));
+      const runtimeFields = fields.filter(field => field.scope === 'runtime' && field.channels.includes('web')).map(field =>
+        field.kind === 'upload' && !field.multiple && trialFiles.has(field.name)
+          ? { ...field, default: 'trial-attachment:' + field.name, trialFile: trialFiles.get(field.name) } : field);
       const staticFields = fields.filter(field => field.scope === 'static');
       readParameters = renderWorkflowFields(input, runtimeFields, readParameters(), chooseWorkspace, uploadFiles, resolveChoices);
       input.prepend(element('legend', message('capabilities.workflow-input')));

@@ -275,7 +275,7 @@ export const pythonToolDefinition = {
 
 export const builderToolNames = new Set<string>(builderTools.map(({ name }) => name));
 
-export type BuilderInvocation = BuilderContext & { readAttachment: (id: string, original?: boolean) => { name: string; data: Buffer };
+export type BuilderInvocation = BuilderContext & { readAttachment: (id: string, original?: boolean) => { name: string; data: Buffer; id?: string };
   /** The conversation's attachments (ID and file name, oldest first) for build plans and their trial. */
   attachments?: () => ConversationFile[];
   /** OCR for sandbox Python (documents.ocr), built for this turn's assistant and classification. */

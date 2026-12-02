@@ -546,7 +546,19 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const gitReferences = new GitReferences(root, pluginOptions?.attachmentGit ?? projectGit);
   const loginExchanges = new Map<string, { owner: string; relay: LoginExchange }>();
   const capabilities = capabilityManagement(store, runtime.knowledge, referencePicker ?? pickLocalReference, workflows, workflowAuthoring, () => runtime.alias,
-    { workflow: id => builder.proofForWorkflow(id), skillRevision: (name, revision) => builder.proofForSkillRevision(name, revision) });
+    { workflow: id => builder.proofForWorkflow(id), skillRevision: (name, revision) => builder.proofForSkillRevision(name, revision),
+      // The run form of a chat-built draft starts with the attachment its trial used (owner decision 2026-12-02).
+      trialFiles: id => builder.trialFiles(id)?.files.map(({ parameter, name }) => ({ parameter, name: runtime.redact(name) })) ?? [],
+      trialFile: (id, parameter) => {
+        const trial = builder.trialFiles(id);
+        const file = trial?.files.find(item => item.parameter === parameter);
+        const session = trial && sessions.get(trial.session);
+        if (!file || !session) return;
+        try {
+          const read = chat.attachments.read(session.id, chat.workspace(session), file.attachment, false);
+          return { name: read.name, data: read.data };
+        } catch { return undefined; }
+      } });
   const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
     benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value, localEdition };

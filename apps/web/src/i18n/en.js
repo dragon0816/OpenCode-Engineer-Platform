@@ -719,6 +719,7 @@ export default {
   'capabilities.workflow-negative-choice': "Skip {label}",
   'capabilities.workflow-preview': "Preview run",
   'capabilities.workflow-approve': "Approve and install",
+  'capabilities.workflow-trial-file': "Uses the conversation attachment from the assistant's trial: {name}. Choose a file to use another one.",
   'capabilities.workflow-run': "Run",
   'capabilities.workflow-assistant': "Assistant",
   'capabilities.workflow-enable-chat': "Allow this assistant to run the Workflow in chat",

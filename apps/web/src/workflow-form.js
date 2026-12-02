@@ -13,12 +13,13 @@ export function renderWorkflowFields(container, fields, values, chooseFolder, up
     const title = document.createElement('span');
     title.textContent = field.label;
     title.setAttribute('data-ui-content', '');
-    const { control, put, read, updateChoices, loading, suggestions } = controlFor(field, uploadFiles);
+    const { control, put, read, updateChoices, loading, suggestions, note } = controlFor(field, uploadFiles);
     control.required = field.required && field.kind !== 'upload';
     control.dataset.workflowField = field.name;
     put(values[field.name] ?? field.default);
     label.append(title, control);
     if (suggestions) label.append(suggestions);
+    if (note) label.append(note);
     container.append(label);
     if (field.help) {
       const help = document.createElement('small');
@@ -74,10 +75,21 @@ function controlFor(field, uploadFiles) {
     control.accept = field.accept?.join(',') ?? '';
     let current;
     let pending = false;
+    // The conversation attachment the assistant's trial used is the default until the owner picks a file.
+    const note = field.trialFile ? document.createElement('small') : undefined;
+    if (note) {
+      note.dataset.workflowTrialFile = field.name;
+      note.setAttribute('data-ui-content', '');
+      setText(note, message('capabilities.workflow-trial-file', { name: field.trialFile }));
+    }
     control.addEventListener('change', async () => {
       current = undefined;
+      if (note) note.hidden = Boolean(control.files.length);
       control.setCustomValidity('');
-      if (!control.files.length) return;
+      if (!control.files.length) {
+        if (field.trialFile) current = field.default;
+        return;
+      }
       pending = true;
       control.disabled = true;
       try {
@@ -86,10 +98,16 @@ function controlFor(field, uploadFiles) {
       } finally {
         pending = false;
         control.disabled = false;
-        if (!current) control.value = '';
+        if (!current) {
+          control.value = '';
+          if (field.trialFile) {
+            current = field.default;
+            note.hidden = false;
+          }
+        }
       }
     });
-    return { control, put(value) { current = value; }, read: () => current, loading: () => pending };
+    return { control, note, put(value) { current = value; }, read: () => current, loading: () => pending };
   }
   if (field.kind === 'boolean' || field.kind === 'select' && !field.allowOther) {
     const control = document.createElement('select');

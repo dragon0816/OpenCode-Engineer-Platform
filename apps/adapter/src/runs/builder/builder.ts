@@ -519,7 +519,7 @@ export class Builder {
 
   async trial(context: BuilderContext, args: { build: string; case: string; parameters?: Record<string, unknown>;
     inputs?: { name: string; content: string }[]; uploads?: Record<string, string>; expect?: string },
-    readAttachment?: (id: string) => { name: string; data: Buffer }) {
+    readAttachment?: (id: string) => { name: string; data: Buffer; id?: string }) {
     const record = this.deps.store.get(args.build, context.owner);
     if (record.check?.digest !== record.digest || record.check.result !== 'pass') throw new BuildError('build-check-required');
     const inputs = (args.inputs ?? []).map(({ name, content }) => ({ name, data: Buffer.from(content, 'utf8') }));
@@ -532,6 +532,7 @@ export class Builder {
       const uploads = this.deps.workflows.uploads;
       const staged: string[] = [];
       const uploadProof: { name: string; sha256: string }[] = [];
+      const trialFiles: NonNullable<TrialRecord['files']> = [];
       const fields = checkWorkflow(workflow).parameters;
       // An attachment of the conversation given as the value of an upload parameter is staged like uploads.
       const chosen: Record<string, string> = { ...args.uploads };
@@ -553,6 +554,7 @@ export class Builder {
           const picked = uploads.add(file.name, file.data);
           staged.push(picked.id);
           uploadProof.push({ name: parameter, sha256: sha256(file.data) });
+          trialFiles.push({ parameter, attachment: file.id ?? id, name: file.name });
           values[parameter] = picked.id;
         }
         run = await this.deps.workflows.start(saved, 'preview', values, undefined, {
@@ -566,7 +568,8 @@ export class Builder {
         run: run.id, status: run.status,
         log: run.log.map(({ step, target, state, reason, action, detail, limit }) => ({ step, target, state,
           ...(reason && { reason }), ...(action !== undefined && { action }), ...(detail && { detail }), ...(limit !== undefined && { limit }) })), outputs: [{ name: 'outputs', sha256: sha256(outputs), bytes: outputs.length }],
-        ...(run.error && { error: run.error }), ...(args.expect && { expected: args.expect }) };
+        ...(run.error && { error: run.error }), ...(args.expect && { expected: args.expect }),
+        ...(trialFiles.length && { files: trialFiles }) };
     } else {
       if (Object.keys(args.uploads ?? {}).length) throw new BuildError('build-trial-upload-invalid');
       const files = this.deps.store.files(record.id);
@@ -703,6 +706,24 @@ export class Builder {
     for (const record of this.deps.store.list()) {
       if (record.kind === 'workflow' && record.submission?.target.kind === 'workflow' && record.submission.target.id === workflowId &&
           record.submission.digest === record.digest) return this.proof(record);
+    }
+  }
+
+  /**
+   * The conversation attachments that the passing trial of a Workflow draft used for its upload parameters, so the owner's
+   * run form starts with the same files (owner decision 2026-12-02). Only a build whose current files are this draft counts.
+   */
+  trialFiles(workflowId: string) {
+    const current = this.deps.library().workflow(workflowId);
+    if (!current) return;
+    for (const record of this.deps.store.list()) {
+      if (record.kind !== 'workflow' || record.workflowId !== workflowId || !record.owner.session) continue;
+      const trial = record.trials.findLast(item => item.digest === record.digest && item.result === 'pass');
+      if (!trial?.files?.length) continue;
+      try {
+        if (workflowDigest(this.workflowFor(record)) !== workflowDigest(current)) continue;
+      } catch { continue; }
+      return { session: record.owner.session, files: trial.files };
     }
   }
 
