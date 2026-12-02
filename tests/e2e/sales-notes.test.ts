@@ -115,9 +115,12 @@ test('installs Sales notes and processes photos, split albums and scoped correct
   const page = await chromium(join(root, 'chromium'));
   try {
     await page.command('Page.navigate', { url: adapter.pairURL() });
-    await page.ready("location.hash === '' && !document.querySelector('#open-capabilities').disabled");
-    await page.evaluate(`document.querySelector('#open-capabilities').click(); document.querySelector('#capability-workflows').click();
-      document.querySelector('#workflow-add').open = true`);
+    await page.ready("location.hash === '' && document.querySelector('#open-review')?.checkVisibility() && !document.querySelector('#open-capabilities').disabled");
+    await page.evaluate("document.querySelector('#open-capabilities').click()");
+    await page.ready("document.querySelector('#capability-workflows')?.checkVisibility()");
+    await page.evaluate("document.querySelector('#capability-workflows').click()");
+    await page.ready("document.querySelector('#workflow-add summary')?.checkVisibility()");
+    await page.evaluate("document.querySelector('#workflow-add summary').click()");
     await page.ready('document.querySelector("#import-sales-notes").checkVisibility()');
     await inLocales(page, async locale => {
       assert.equal(await page.evaluate('document.querySelector("#import-sales-notes").textContent'),
