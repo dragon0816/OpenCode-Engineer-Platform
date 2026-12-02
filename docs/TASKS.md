@@ -1285,3 +1285,15 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Reproduce all 12 targeted failures on `6b8ed843` and verify the regressions with isolated Windows data.
 - [x] Pass lint (934 files), typecheck and the source scan (1,791 files, zero hits). The full suite passed 653 tests and the focused routing, relay and Gateway suites passed 124. Each skipped the opt-in bundled desktop sign-in case.
 - [x] Pass Chromium routing, plan, archive and terminal (12), external helpers and installers (22 + 8), release install (1), builder (15), and upgrade and rollback (7).
+
+## 2026-12-02 Close the fourth round of concurrent-message routing findings
+
+[Decision record](DECISIONS.md#2026-12-02-consolidate-assistant-text-safety-project-writer-ownership-and-interrupt-recovery)
+
+- [x] Strip transport markers before redacting whole credentials and withholding trailing prefixes. Exercise both marker positions in interrupted streams and check the common sanitizer directly.
+- [x] Recover and stop the same Windows Job identities for helpers, terminals and assistant commands. Verify that a wrapper can exit with live descendants while the physical folder stays reserved.
+- [x] Retry a dropped Stop request and settle a workbook submission already present in the transcript after restart. Verify one admission of the saved replacement.
+- [x] Release Gateway capacity when waiting for a folder and leave the folder free while waiting for capacity. Reject malformed completion payloads before increasing cooldown admission.
+- [x] Resolve an ordinary composer send against the saved server default and keep Tab and deliberate menu choices explicit. Preserve the queue and resume draining if project archival is rejected.
+- [x] Pass lint (936 files), typecheck and the source scan (1,793 files, zero hits). The full suite passed 666 tests. The routing, relay and Gateway contracts passed 147. Both skipped the opt-in bundled desktop sign-in case.
+- [x] Pass Chromium routing, plan, archive and terminal (12), external helpers and helper installers (22 + 8), release build and installation (1), builder (15), and upgrade and rollback (7), with isolated test data.
