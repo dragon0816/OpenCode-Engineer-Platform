@@ -1,17 +1,19 @@
 import { execFile, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { atRepo } from '../../../launcher/src/paths.ts';
+import { windowsProcess } from './process-identity.ts';
 import type { ProjectLocks } from './turn-routing.ts';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const kinds = ['helper', 'terminal', 'command'] as const;
 const terminalScript = atRepo('scripts/windows/project-terminal.ps1');
 const run = promisify(execFile);
+const revokedSuffix = '.permit.revoked';
 
 type Writer = { kind: typeof kinds[number]; project: string; session?: string };
 type Reservation = Writer & { id: string; folder: string; owner: string };
@@ -44,30 +46,16 @@ async function windowsMembers(id: string, stop: boolean) {
 }
 
 /**
- * The fallback for a machine where the Job observer cannot run (it compiles native code with Add-Type). It uses only
- * built-in cmdlets, which also work where PowerShell is restricted to Constrained Language Mode. The start time tells the
- * wrapper from an unrelated process that received its PID later. Ending the wrapper ends its tree: everything it started
- * is in its kill-on-close Job, and the wrapper holds that Job's only handle.
+ * The fallback for a machine where the Job observer cannot run (it compiles native code with Add-Type). The wrapper is
+ * identified by the creation time it wrote when it consumed its permit, and identified and ended through one process
+ * handle (see windowsProcess), so a process that received its PID later is never touched. Ending the wrapper ends its
+ * tree: everything it started is in its kill-on-close Job, and the wrapper holds that Job's only handle. True when the
+ * wrapper is gone. Throws when it cannot be verified.
  */
 export async function windowsWrapperGone(pid: number, started: string, stop: boolean) {
-  if (!Number.isSafeInteger(pid) || pid <= 0 || !/^\d{1,20}$/.test(started)) throw new Error('Invalid wrapper identity');
-  const present = `$wrapper = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; ` +
-    `if (-not $wrapper -or $wrapper.StartTime.ToFileTimeUtc() -ne ${started}) { 'gone'; exit 0 }`;
-  const script = [
-    present,
-    ...(stop ? [
-      `Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue`,
-      `Wait-Process -Id ${pid} -Timeout 10 -ErrorAction SilentlyContinue`,
-      present,
-    ] : []),
-    `'alive'`,
-  ].join('; ');
-  const { stdout } = await run(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
-    windowsHide: true, timeout: 30_000, maxBuffer: 4096, env: powershellEnv(),
-  });
-  const answer = stdout.trim();
-  if (answer !== 'gone' && answer !== 'alive') throw new Error('Could not verify the project writer wrapper');
-  return answer === 'gone';
+  const state = await windowsProcess(pid, started, stop);
+  if (state === 'unknown') throw new Error('Could not verify the project writer wrapper');
+  return state === 'gone';
 }
 
 const running = (child: ChildProcess) => child.exitCode === null && child.signalCode === null;

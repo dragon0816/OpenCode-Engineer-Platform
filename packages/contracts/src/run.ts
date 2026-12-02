@@ -103,8 +103,11 @@ export type RunRecord = {
     provider: 'codex_cli' | 'claude_code' | 'cursor_agent' | 'gemini_cli'; text: string; digest: string; includesSources: boolean;
     reply?: string; copyDirectory?: string; manifestSha256?: string; files?: { index: number; name: string; deleted: boolean }[];
     timings?: HelperTurnTiming;
-    /** `startedAt` is when OEP started the process `pid`; it tells the helper from a later process with the same PID. */
-    helperJob?: { id?: string; pid?: number; startedAt?: number; projectIdentity?: string };
+    /**
+     * `created` is the creation time the operating system reports for the process `pid` (an opaque token); it tells the
+     * helper from a later process with the same PID. A record without it is never used to signal a process.
+     */
+    helperJob?: { id?: string; pid?: number; created?: string; projectIdentity?: string };
     helperSession?: { id: string; scope: string };
     issue?: { code: string; item?: string };
   };

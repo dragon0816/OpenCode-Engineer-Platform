@@ -1616,8 +1616,17 @@ export class ChatService {
           this.store.change(run.id, 'running', helperJob ? { external: { ...item, helperJob } } : {});
           this.notify(session.id);
         }, capture, { timing, writerJob,
-          onJob: writerJob ? undefined : pid => this.store.change(run.id, 'running',
-            { external: { ...item, helperJob: { pid, startedAt: Date.now(), projectIdentity } } }),
+          onJob: writerJob ? undefined : (pid, created) => {
+            this.store.change(run.id, 'running', { external: { ...item, helperJob: { pid, projectIdentity } } });
+            // The system's own creation time joins the record once it is known. Until then the PID is never signalled.
+            void created.then(value => {
+              const latest = this.store.get(run.id);
+              const job = latest.external?.helperJob;
+              if (value && latest.state === 'running' && job?.pid === pid && !job.id) {
+                this.store.change(run.id, 'running', { external: { ...latest.external!, helperJob: { ...job, created: value } } });
+              }
+            });
+          },
           resume: native?.scope === scope ? native.id : undefined,
           publish: text => {
             if (active.aborted) return;
@@ -1673,12 +1682,12 @@ export class ChatService {
 
   private recheckHelper(workId: string, run: RunRecord, session?: WebSession) {
     if (!run.external?.helperJob || this.helperRechecks.has(workId) || this.stop.signal.aborted) return;
-    const { pid, startedAt } = run.external.helperJob;
+    const { pid, created } = run.external.helperJob;
     let ticks = 0;
     const timer = setInterval(() => {
-      // A PID that still answers may belong to an unrelated process by now. The start time settles it.
-      if (pid !== undefined && startedAt !== undefined && ticks++ % 15 === 0 && !this.helperStopped(run)) {
-        void recordedProcess({ pid, startedAt }).then(state => { if (state === 'gone') this.endedHelpers.add(run.id); });
+      // A PID that still answers may belong to an unrelated process by now. The creation time settles it.
+      if (pid !== undefined && created !== undefined && ticks++ % 15 === 0 && !this.helperStopped(run)) {
+        void recordedProcess({ pid, created }).then(state => { if (state === 'gone') this.endedHelpers.add(run.id); });
       }
       const work = this.dispatcher.items.get(workId);
       if (work?.state === 'running') return;
@@ -1853,7 +1862,7 @@ export class ChatService {
         // No Job to ask: a helper outside a project folder, a host without Jobs, or a record without a process. The
         // owner's Stop is the way out. The recorded process is ended when it is verifiably the helper, and the turn
         // closes either way so that the messages waiting behind it run.
-        if (job?.pid !== undefined) await endRecordedProcess({ pid: job.pid, startedAt: job.startedAt }).catch(() => undefined);
+        if (job?.pid !== undefined) await endRecordedProcess({ pid: job.pid, created: job.created }).catch(() => undefined);
         this.endedHelpers.add(id);
       }
       let work = this.dispatcher.items.byRun(this.store.runStore, id);

@@ -16,7 +16,7 @@ import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.
 import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
-import { recordedProcess } from '../../apps/adapter/src/runs/process-identity.ts';
+import { processCreated, recordedProcess } from '../../apps/adapter/src/runs/process-identity.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { canonicalWorkspaceDirectory } from '../../apps/adapter/src/runs/workspace.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
@@ -245,7 +245,7 @@ test('under an owner cap of one, a helper turn runs in its place ahead of Gatewa
   } finally { await helper.close(); }
 });
 
-test('a helper outside a project folder records its process with its start time', { timeout: 60_000 }, async () => {
+test('a helper outside a project folder records its process with the creation time the system reports', { timeout: 60_000 }, async () => {
   const helper = await helperChat('codex_cli');
   try {
     const agent = 'folderless-synthetic';
@@ -256,13 +256,14 @@ test('a helper outside a project folder records its process with its start time'
     const turn = await helper.submit('3000', session);
     const job = await until(async () => {
       const recorded = helper.store.get(turn.id).external?.helperJob;
-      return recorded?.pid !== undefined ? recorded : undefined;
+      return recorded?.pid !== undefined && recorded.created !== undefined ? recorded : undefined;
     }, 20_000);
     assert.equal(job.id, undefined, 'no project folder, so no writer Job');
-    assert.equal(typeof job.startedAt, 'number');
-    // The record identifies the running helper, and would not match a later process that received its PID.
-    assert.equal(await recordedProcess({ pid: job.pid!, startedAt: job.startedAt }), 'running');
-    assert.equal(await recordedProcess({ pid: job.pid!, startedAt: job.startedAt! - 3_600_000 }), 'gone');
+    // The record carries the creation time the system reports, not a clock reading of OEP's own.
+    assert.equal(job.created, await processCreated(job.pid!));
+    // It identifies the running helper, and does not match another process that received its PID, however close in time.
+    assert.equal(await recordedProcess({ pid: job.pid!, created: job.created }), 'running');
+    assert.equal(await recordedProcess({ pid: job.pid!, created: job.created + '0' }), 'gone');
     assert.equal((await turn.complete).state, 'verified');
   } finally { await helper.close(); }
 });

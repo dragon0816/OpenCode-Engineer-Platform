@@ -17,6 +17,11 @@ export type CliReceipt = {
   reason?: 'external-cli-output-limit' | 'external-cli-start-failed';
 };
 // A helper CLI found on this computer. It runs directly under the owner's Windows account.
+/**
+ * Hears the PID of the helper's process and, once the system has answered, its creation time (undefined when the
+ * process ended first or the system could not be asked).
+ */
+export type HelperProcessStarted = (pid: number, created: Promise<string | undefined>) => void;
 export type HelperCli = {
   prepare?(): Promise<void>;
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
@@ -24,13 +29,13 @@ export type HelperCli = {
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>>, signal: AbortSignal,
     release: (guardedJob?: boolean) => void | Promise<void>, timeoutMs?: number, streaming?: {
       stdout?: ReturnType<typeof cliTextStream>;
-      onJob?: (pid: number) => void;
+      onJob?: HelperProcessStarted;
       writerJob?: WriterJob;
       onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
     }): Promise<CliReceipt>;
 };
 export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void;
-  onJob?: (pid: number) => void; writerJob?: WriterJob };
+  onJob?: HelperProcessStarted; writerJob?: WriterJob };
 export interface ExternalLauncher {
   // Find the provider's CLI. A stopped receipt requires every process the CLI started to have ended.
   connect(provider: Provider, signal: AbortSignal): Promise<{ installation: 'unknown' | 'missing'; issue?: HelperIssue } | HelperCli>;

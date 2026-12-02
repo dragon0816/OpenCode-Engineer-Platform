@@ -15,6 +15,7 @@ import type { TurnBoundary } from '../../apps/adapter/src/opencode/turn-limits.t
 import type { WebSession } from '../../apps/adapter/src/runs/web-store.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
+import { processCreated } from '../../apps/adapter/src/runs/process-identity.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
 
@@ -629,7 +630,7 @@ test('the owner can always stop a recovered helper that has no Job, and a reused
   const sessions = await Promise.all(kinds.map(() => chat.create('inspector')));
   const commands = kinds.map(() => spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000)'], { windowsHide: true, stdio: 'ignore' }));
   await Promise.all(commands.map(child => once(child, 'spawn')));
-  const spawned = Date.now();
+  const created = await Promise.all(commands.map(async child => (await processCreated(child.pid!))!));
   const alive = (child: typeof commands[number]) => child.exitCode === null && child.signalCode === null;
   t.after(async () => {
     await Promise.all(commands.filter(alive).map(async child => {
@@ -639,9 +640,11 @@ test('the owner can always stop a recovered helper that has no Job, and a reused
     }));
   });
   const helperJobs = {
-    recorded: { pid: commands[0].pid!, startedAt: spawned, projectIdentity: 'synthetic-folder' },
-    // The helper started an hour before the process that answers on this PID now.
-    reused: { pid: commands[1].pid!, startedAt: spawned - 3_600_000, projectIdentity: 'synthetic-folder' },
+    recorded: { pid: commands[0].pid!, created: created[0], projectIdentity: 'synthetic-folder' },
+    // The helper was created one second before the process that answers on this PID now (reviewer probe, round 6: a
+    // two-second tolerance used to take that newer process for the helper).
+    reused: { pid: commands[1].pid!, created: process.platform === 'win32' ? String(BigInt(created[1]) - 10_000_000n) : 'synthetic earlier creation',
+      projectIdentity: 'synthetic-folder' },
     'no-start-time': { pid: commands[2].pid! },
     'no-process': undefined,
   };
@@ -682,16 +685,24 @@ test('the owner can always stop a recovered helper that has no Job, and a reused
   assert.equal(alive(commands[1]), true);
   assert.equal(admitted, false, 'the first helper still owns the folder');
 
-  // Stop ends the helper it can identify, closes the turn, and the queued message runs.
+  // Stop closes the turn and the queued message runs. On Windows it also ends the helper it identified, through the
+  // handle it identified it with. Elsewhere a process cannot be held between the check and the signal, so it is left
+  // alone and keeps its folder until it is gone.
   const ended = once(commands[0], 'exit');
   assert.equal((await resumed.chat.cancel(sessions[0], ids[0])).state, 'cancelled');
+  if (process.platform !== 'win32') {
+    await running(sessions[0], queued.text);
+    assert.equal(alive(commands[0]), true);
+    assert.equal(admitted, false, 'a helper that is verifiably still running keeps its folder');
+    commands[0].kill();
+  }
   await ended;
   await next;
   assert.equal(admitted, true);
   await running(sessions[0], queued.text);
   assert.ok(prompts.some(prompt => prompt.session === sessions[0].upstreamID && prompt.text === queued.text));
 
-  // Without a recorded start time the PID cannot be identified, so nothing is signalled; the turn still closes.
+  // Without a recorded creation time the PID cannot be identified, so nothing is signalled; the turn still closes.
   assert.equal((await resumed.chat.cancel(sessions[2], ids[2])).state, 'cancelled');
   assert.equal(alive(commands[2]), true);
   // A turn with no recorded process at all closes too.

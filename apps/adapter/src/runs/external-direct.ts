@@ -5,7 +5,8 @@ import { dirname, isAbsolute, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
 import { cliVersion, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
-import type { CliReceipt, ExternalLauncher, HelperCli } from './external-executor.ts';
+import type { CliReceipt, ExternalLauncher, HelperCli, HelperProcessStarted } from './external-executor.ts';
+import { processCreated } from './process-identity.ts';
 import type { Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
 import { writerJobArgs, type WriterJob } from './project-writer-jobs.ts';
@@ -186,7 +187,7 @@ type Launch = {
   input?: string; job?: boolean; jobRunner?: string; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
   onOutput?: () => void;
   stdout?: NonNullable<Parameters<HelperCli['run']>[5]>['stdout'];
-  onJob?: (pid: number) => void;
+  onJob?: HelperProcessStarted;
   writerJob?: WriterJob;
   onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
 };
@@ -324,7 +325,10 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
     });
     if (launch.onJob && child.pid) {
       try {
-        launch.onJob(child.pid);
+        // Node holds this child's process handle until it exits, so the PID cannot pass to another process before then:
+        // a creation time read while the child is still running is the child's own.
+        launch.onJob(child.pid, processCreated(child.pid).then(
+          created => child.exitCode === null && child.signalCode === null ? created : undefined, () => undefined));
         // The Windows Job wrapper starts the helper only after its PID is recorded.
         if (job) child.stdin.write('1');
       } catch {
