@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { AddressInfo } from 'node:net';
 import type { ModelCall } from '../../../../packages/contracts/src/run.ts';
 import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
-import { boundedUpstreamText, bufferedCompletion, CompletionFormatError, redactFields, redactJson, upstreamJson } from '../../../../scripts/phase0/probe-redaction.ts';
+import { boundedUpstreamText, bufferedCompletion, CompletionFormatError, redactFields, redactJson, upstreamJson, validateCompletion } from '../../../../scripts/phase0/probe-redaction.ts';
 
 import { countModelTools, latestTurnUser, limitHistory, markerIndex } from './turn-limits.ts';
 import { injectMerged } from './merged-messages.ts';
@@ -606,8 +606,7 @@ export async function startGateway(options: GatewayConnection & {
             response.end(`${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`);
             return;
           } else {
-            const value = upstreamJson(await boundedUpstreamText(upstream, received)) as { choices?: unknown[]; error?: unknown } | null;
-            if (!Array.isArray(value?.choices) || !value.choices.length || value.error) throw new Error('Invalid completion');
+            const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)));
             policy?.addTools?.(countModelTools([value]));
             signal.throwIfAborted();
             completion = observeCompletion([value]);

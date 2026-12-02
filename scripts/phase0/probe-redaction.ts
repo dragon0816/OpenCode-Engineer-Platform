@@ -156,6 +156,29 @@ const present = (value: unknown) => value !== undefined && value !== null;
 const liveKeys = (value: JsonObject) => Object.keys(value).filter(key => present(value[key]));
 const objectOf = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : undefined;
 
+/** Validate the wire fields before forwarding them or treating the completion as successful. */
+function completionMessage(value: unknown) {
+  const message = objectOf(value);
+  if (!message || ['content', 'reasoning_content', 'refusal', 'role'].some(field =>
+    present(message[field]) && typeof message[field] !== 'string') ||
+    present(message.tool_calls) && !Array.isArray(message.tool_calls) ||
+    present(message.function_call) && !objectOf(message.function_call)) throw new CompletionFormatError('invalid-frame');
+  return message;
+}
+
+export function validateCompletion(value: unknown) {
+  const completion = objectOf(value);
+  if (!completion || present(completion.error) || !Array.isArray(completion.choices) ||
+      !completion.choices.length) throw new CompletionFormatError('invalid-frame');
+  for (const entry of completion.choices) {
+    const choice = objectOf(entry);
+    if (!choice || present(choice.index) && !Number.isSafeInteger(choice.index) ||
+        present(choice.finish_reason) && typeof choice.finish_reason !== 'string') throw new CompletionFormatError('invalid-frame');
+    completionMessage(choice.message);
+  }
+  return completion;
+}
+
 type CallState = { calls: Map<number, { id?: unknown; name?: unknown }>; last: number };
 
 /**
@@ -248,9 +271,13 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
       if (!present(choice.index) && frame.choices.length === 1) choice.index = 0;
       if (!Number.isSafeInteger(choice.index)) throw new CompletionFormatError('invalid-frame');
       if (choice.message === null) delete choice.message;
-      if (present(choice.finish_reason)) finished = true;
-      const delta = objectOf(choice.delta);
-      if (delta) {
+      if (present(choice.finish_reason)) {
+        if (typeof choice.finish_reason !== 'string') throw new CompletionFormatError('invalid-frame');
+        finished = true;
+      }
+      if (present(choice.message)) completionMessage(choice.message);
+      if (present(choice.delta)) {
+        const delta = completionMessage(choice.delta);
         const state = states.get(choice.index) ?? { calls: new Map(), last: -1 };
         states.set(choice.index, state);
         normalizeToolCalls(delta, state);

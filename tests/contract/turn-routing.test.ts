@@ -449,3 +449,40 @@ test('cooldown waits for a successful finished stream before expanding', { timeo
     await relay.close();
   }
 });
+test('cooldown rejects a completion with an invalid text payload', { timeout: 10_000 }, async () => {
+  const count = 12;
+  let requests = 0;
+  const held = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const probeHeaders = Promise.withResolvers<void>();
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic',
+    trace: () => {}, fetch: async () => {
+      if (++requests === 1) return new Response(null, { status: 503 });
+      if (requests === 2) probeHeaders.resolve();
+      return new Response(new ReadableStream({ async start(controller) {
+        await held.promise;
+        controller.enqueue(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":42},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+        controller.close();
+      } }), { headers: { 'content-type': 'text/event-stream' } });
+    } });
+  const post = (index: number) => {
+    const marker = turnMarker(String(index));
+    relay.setTurnBoundary({ id: String(index), marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+      modelBusy: value => { if (index === 0 && value) waiting.resolve(); } });
+    return fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+      headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'Turn ' + index + marker }] }) });
+  };
+  const pending = [post(0)];
+  try {
+    await waiting.promise;
+    pending.push(...Array.from({ length: count - 1 }, (_, index) => post(index + 1)));
+    await probeHeaders.promise;
+    await new Promise(resolve => setTimeout(resolve, 175));
+    assert.equal(requests, 2, 'only the original 503 and probe should be sent while the probe stream is unfinished');
+  } finally {
+    held.resolve();
+    const statuses = await Promise.all(pending).then(responses => responses.map(response => response.status));
+    await relay.close(); assert.deepEqual(statuses, Array(count).fill(502));
+  }
+});
