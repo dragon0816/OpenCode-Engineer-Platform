@@ -378,11 +378,12 @@ test('interrupting a model stream preserves validated text deltas and withholds 
   const reading = Promise.withResolvers<void>();
   const chunks = [
     { choices: [{ index: 0, delta: { role: 'assistant', content: 'Partial ' } }] },
-    { choices: [{ index: 0, delta: { content: 'synthetic answer' } }] },
+    { choices: [{ index: 0, delta: { content: 'synthetic answer: synthetic-private-' } }] },
+    { choices: [{ index: 0, delta: { content: 'credential-prefix' } }] },
     { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'synthetic-call',
       function: { name: 'synthetic_tool', arguments: 'unfinished' } }] } }] },
   ];
-  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic',
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: 'synthetic-private-credential-prefix-remaining', alias: 'synthetic',
     trace: value => traces.push(value), fetch: async (_url, init) => {
       const signal = init?.signal;
       return new Response(new ReadableStream({
@@ -407,6 +408,44 @@ test('interrupting a model stream preserves validated text deltas and withholds 
   const response = await pending;
   assert.equal(response.status, 502);
   assert.doesNotMatch(await response.text(), /synthetic_tool|unfinished/);
-  assert.deepEqual(partial, ['Partial synthetic answer']);
+  assert.deepEqual(partial, ['Partial synthetic answer: ']);
   assert.equal(traces.length, 1);
+});
+
+test('cooldown waits for a successful finished stream before expanding', { timeout: 10_000 }, async () => {
+  const count = 12;
+  let requests = 0;
+  const held = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  const probeHeaders = Promise.withResolvers<void>();
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic',
+    trace: () => {}, fetch: async () => {
+      if (++requests === 1) return new Response(null, { status: 503 });
+      if (requests === 2) probeHeaders.resolve();
+      return new Response(new ReadableStream({ async start(controller) {
+        await held.promise;
+        controller.enqueue(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"Synthetic answer"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+        controller.close();
+      } }), { headers: { 'content-type': 'text/event-stream' } });
+    } });
+  const post = (index: number) => {
+    const marker = turnMarker(String(index));
+    relay.setTurnBoundary({ id: String(index), marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+      modelBusy: value => { if (index === 0 && value) waiting.resolve(); } });
+    return fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+      headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'Turn ' + index + marker }] }) });
+  };
+  const pending = [post(0)];
+  try {
+    await waiting.promise;
+    pending.push(...Array.from({ length: count - 1 }, (_, index) => post(index + 1)));
+    await probeHeaders.promise;
+    await new Promise(resolve => setTimeout(resolve, 175));
+    assert.equal(requests, 2, 'only the original 503 and probe should be sent while the probe stream is unfinished');
+  } finally {
+    held.resolve();
+    await Promise.allSettled(pending);
+    await relay.close();
+  }
 });

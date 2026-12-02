@@ -5,6 +5,16 @@ import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
 import type { GatewayTrace } from '../../apps/adapter/src/opencode/gateway.ts';
 import { bufferedCompletion, CompletionFormatError, redactFields } from '../../scripts/phase0/probe-redaction.ts';
 
+test('interrupted redaction withholds a case-insensitive or escaped credential prefix', () => {
+  const redact = redactFields(['sample-value-complete']);
+  assert.equal(redact.interrupted('Output: SAMPLE-VAL'), 'Output: ');
+  assert.equal(redact.interrupted('Output: %73%61%6'), 'Output: ');
+  assert.equal(redact.interrupted(String.raw`Output: \u0073ample-valu`), 'Output: ');
+  assert.equal(redact.interrupted('Output: sample-value-complete'), '[redacted]');
+  assert.equal(redact.interrupted('Output: safe answer.'), 'Output: safe answer.');
+  assert.equal(redact('Output: SAMPLE-VAL'), 'Output: SAMPLE-VAL');
+});
+
 test('Relay restricts path, credential, model and redirects, and reports all upstream failures', async () => {
   const traces: GatewayTrace[] = [];
   let calls = 0;

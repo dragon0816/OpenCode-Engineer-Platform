@@ -541,11 +541,7 @@ export async function startGateway(options: GatewayConnection & {
               body: prepared.payload,
             });
             upstreamStatus = upstream.status;
-            if (!policy || ![429, 503, 529].includes(upstream.status)) {
-              attempt?.finish(upstream.ok);
-              attempt = undefined;
-              break;
-            }
+            if (!policy || ![429, 503, 529].includes(upstream.status)) break;
             clearTimeout(idleTimer);
             refuseMerges?.();
             finishMerges?.();
@@ -576,7 +572,10 @@ export async function startGateway(options: GatewayConnection & {
             // Validate the model's original argument fields before adding or masking relay metadata.
             const partial: string[] = [];
             const interrupted = () => {
-              if (partial.length) policy?.interruptedText?.(redact(partial.join('')).toWellFormed());
+              if (partial.length) {
+                const text = stripTransportText(redactSecrets.interrupted(partial.join(''))).toWellFormed();
+                if (text) policy?.interruptedText?.(text);
+              }
             };
             policy?.signal.addEventListener('abort', interrupted, { once: true });
             let frames: Awaited<ReturnType<typeof bufferedCompletion>>;
@@ -626,7 +625,7 @@ export async function startGateway(options: GatewayConnection & {
         upstreamStatus === null && localGatewayRestarting(options.url, reason) ? 'local-gateway-restarting' :
         upstreamStatus === null ? 'transport' : 'invalid-completion';
     } finally {
-      attempt?.finish();
+      attempt?.finish(status === 200);
       finishMerges?.();
       clearTimeout(idleTimer);
       outages.delete(abort);

@@ -1,22 +1,40 @@
 export function redactFields(secrets: string[]) {
   const markers = [...new Set(secrets.filter(Boolean))];
-  return (value: string) => {
+  const lower = markers.map(secret => secret.toLowerCase());
+  const maxLength = lower.reduce((length, secret) => Math.max(length, secret.length), 0);
+  const redact = (value: string, interrupted = false) => {
     let decoded = value;
+    let safe = value;
     for (let layer = 0; layer < 8; layer++) {
-      if (markers.some((secret) => decoded.toLowerCase().includes(secret.toLowerCase()))) return '[redacted]';
+      const folded = decoded.toLowerCase();
+      if (lower.some(secret => folded.includes(secret))) return '[redacted]';
+      if (interrupted && lower.length) {
+        // An interruption can split a credential or an escape sequence at the very end.
+        const end = decoded.replace(/(?:%[a-f\d]?|\\(?:u[a-f\d]{0,3})?)$/i, '');
+        for (let length = Math.min(end.length, maxLength); length > 0; length--) {
+          const tail = end.slice(-length).toLowerCase();
+          if (lower.some(secret => secret.startsWith(tail))) {
+            safe = end.slice(0, -length);
+            break;
+          }
+        }
+        if (safe === value && end !== decoded) safe = end;
+        decoded = end;
+      }
       const next = decoded.replace(/(?:%[a-f\d]{2})+/gi, (part) => {
         try { return decodeURIComponent(part); }
         catch (error) { if (error instanceof URIError) return part; throw error; }
       }).replace(/\\u([a-f\d]{4})|\\(["/\\])/gi, (_, code: string | undefined, escaped: string) =>
         code ? String.fromCharCode(Number.parseInt(code, 16)) : escaped);
-      if (next === decoded) return value;
+      if (next === decoded) return safe;
       decoded = next;
     }
     return '[redacted]';
   };
+  return Object.assign((value: string) => redact(value), { interrupted: (value: string) => redact(value, true) });
 }
 
-type Redact = ReturnType<typeof redactFields>;
+type Redact = (value: string) => string;
 export function redactJson(value: unknown, redact: Redact): unknown {
   if (typeof value === 'string') return redact(value);
   if (Array.isArray(value)) return value.map((item) => redactJson(item, redact));
