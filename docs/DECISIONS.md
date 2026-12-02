@@ -2699,3 +2699,33 @@ Branch `t3/windows-system-proxy-support`. Field reports on 1.0.38 came from a co
   - `tests/contract/web-tools.test.ts`: a script-only page.
   - `tests/e2e/web-tools.test.ts`: a timeout falls back within 10 s; an empty Bing page falls back and Bing is demoted, with attempt records; search through a synthetic proxy, with loopback refused and a proxy refusal named.
 - Open: a live check on the company PC. Expected: search answers from DuckDuckGo after Bing's empty page, `service.log` has one `web-search-attempt` line per engine, and a JavaScript-only page reports that it needs a browser. A live check behind a real proxy (PAC with NTLM or Kerberos) is still needed where such a network exists.
+
+## 2026-12-02 Chat turn latency: timings, transport, prompt size and tool loops
+
+Branch `t3/instrument-optimize-turn-pipeline`. On the company PC (1.0.38, built-in Gateway) a direct "Reply OK" call took 1–2 s, but OEP turns took 25–60 s: a plain turn spent 4–6 s outside the model and tool turns 35–75 %. The first prompt was about 10.4k tokens even for "OK". `web-turns.jsonl` recorded model calls only.
+
+**Where the time went** (fake model, 0 s per call, measured with `npm run benchmark:turn`)
+
+- Every OpenCode API call opened a new connection and ran `netstat -ano` twice (listener and peer ownership check), 60–350 ms per call and over 1 s on a busy PC. A plain turn made 12–13 such calls in sequence (session read, permission update, broker check, prompt, outcome polling, submission count, reply read), about 2.6–3.5 s.
+- Each turn started two workspace worker threads (Skill projection, model workspace check), each with Python attribute probes: about 0.7–1.6 s.
+- The permission update was sent on every turn even when unchanged.
+
+**Decisions**
+
+- Transport (`ownerCheckedFetch`, opt-in `reuse`): every new connection is still checked before any request bytes. A connection that passed is not checked again, because the peer of an established TCP connection cannot change. Reads (GET, HEAD) reuse idle keep-alive connections; a read that hits a connection the server just closed is retried on a newly checked one. Writes (prompt, update, interrupt, permission replies) run only on a connection that never carried a request: checked for that request or kept briefly as a spare (at most 4, dropped after 4 s idle). `prewarm()` checks one spare at turn start, so the submission does not wait for netstat. Rejected: caching the netstat table (weakens the per-connection guard), a longer peer budget (already rejected in 2026-11), pooling writes (a stale keep-alive connection could make a submission's delivery uncertain).
+- Turn preparation runs in parallel: web search source, session read, one workspace worker (`prepareTurn`: model workspace check and Skill projection share one Windows probe, or a single probe when every Skill folder already exists), broker readiness, connection prewarm. The workspace path is checked against the session before the worker starts. If the granted Skills changed meanwhile, they are projected again. The session permission update is skipped when OpenCode already holds the identical rule list (`samePermissions`).
+- Instrumentation: each run record, `web-turns.jsonl` line and public run carries `timing` (queue, named phases, model calls with first-byte time, OEP tool runs with name, duration and outcome, overhead, the first request's estimated prompt size by part). Each `gateway.jsonl` model call carries `firstByteMs` and `prompt` (system, tools, tool count, history, this turn, attachments, total; estimated tokens of the request as sent upstream). No prompt, reply or tool content is logged. The chat shows one 「進階」 line per turn.
+- Prompt size: the builder (11 tools), sandbox Python, Office (4) and Main's install/project proposal tools (7) are offered only when the conversation needs them: their Skill was loaded (skill tool call or `<skill_content>`), one of their tools was used earlier in the kept history, or the owner's own words of this turn (before the turn marker, not OEP's appended context) mention the subject. A group engaged in an earlier turn of the conversation (Skill loaded or tool used), and the builder group while the conversation has open drafts, stays offered after its calls leave the history window. A system line tells the model which Skill brings withheld tools. This is not a permission or gate: the tools stay granted and come with the Skill. The Skill catalog drops each `<name>` line that repeats the `<id>` and cuts descriptions over 300 characters at a sentence. Provider prompt caching is left to the gateway; OEP keeps tool order and system text stable within a conversation. Rejected for now: Anthropic `cache_control` markers (needs a live check that the company LiteLLM drops them for other providers).
+- Tool loops (guidance, no limit): a short system line asks for direct answers to chit-chat, batched independent lookups (parallel tool calls were already allowed), granted knowledge before the web, and no repeated identical calls. An identical repeated lookup in one turn (web search/read, SearXNG, knowledge, BI, docs, specialists list, capability catalog/format) is answered from its first result with a `repeated` note; tools that act or observe changing state always run again.
+- Streaming: there is no buffering until the turn ends; each model call's text reaches OpenCode and the chat when that call ends (the benchmark checks the reply is visible before the turn is recorded). Token-by-token streaming is not done: the relay replaces a whole answer with `[redacted]` when a credential or gateway marker appears anywhere in it, so forwarding earlier tokens would leak text that the rule must hide. Changing that rule needs an owner decision.
+
+**Results** (`npm run benchmark:turn -- --runs 5`, fake model, medians; "before" is `300c4a0`, run back-to-back on the same PC; an earlier baseline on the same PC under heavy load had 4.9–8.5 s plain-turn overhead)
+
+| Scenario | Before total / OEP overhead | After total / OEP overhead |
+| --- | --- | --- |
+| Plain turn, 0 s model | 1.59 s / 1.59 s | 0.32 s / 0.32 s |
+| Plain turn, 1.5 s model | 4.28 s / 2.58 s | 2.02 s / 0.52 s |
+| 3-call tool turn, 0 s model | 1.78 s / 1.78 s | 0.49 s / 0.49 s |
+| 3-call tool turn, 1.5 s model each | 6.39 s / 1.77 s | 5.09 s / 0.57 s |
+
+First prompt for "OK" (estimated tokens): 11,203 → 5,125 (tools 7,583 in 35 definitions → 1,964 in 12; system 3,275 → 2,816). The reply is visible in the conversation state about 20 ms after the model call ends, before the turn is recorded.

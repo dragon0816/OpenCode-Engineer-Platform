@@ -92,6 +92,14 @@ export function allowedModelTool(permissions: readonly Permission[], name: strin
   return rule?.effect === 'allow';
 }
 
+/** Whether OpenCode already holds exactly these rules, in this order. */
+export function samePermissions(current: unknown, wanted: readonly Permission[]) {
+  return Array.isArray(current) && current.length === wanted.length && current.every((rule, index) => {
+    const { action, resource, effect } = (rule ?? {}) as Partial<Permission>;
+    return action === wanted[index].action && resource === wanted[index].resource && effect === wanted[index].effect;
+  });
+}
+
 export function retainsPermissions(admitted: readonly Permission[], current: readonly Permission[]) {
   return admitted.every((rule) => rule.effect === 'deny' || current.some((next) => next.effect === 'allow' &&
     next.action === rule.action && next.resource === rule.resource)) &&

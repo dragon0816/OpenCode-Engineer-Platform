@@ -44,6 +44,8 @@ const tasks = {
   },
   projectSkills: (workspace: string, skills: Parameters<typeof projectSkills>[1]) => projectSkills(workspace, skills, check),
   checkDirectory: (directory: string) => { checkDirectory(directory); },
+  // One worker per turn: the model workspace check and the Skill projection share a Windows attribute probe.
+  prepareTurn: (workspace: string, skills: Parameters<typeof projectSkills>[1]) => projectSkills(workspace, skills, check, [workspace]),
   projectInputs: (...args: WithoutCheck<Parameters<typeof readProjectInputs>>) => readProjectInputs(...args, check),
   projectGit: (...args: WithoutCheck<Parameters<typeof readProjectGit>>) => readProjectGit(...args, check),
   helperProject: (...args: WithoutCheck<Parameters<typeof readHelperProject>>) => readHelperProject(...args, check),

@@ -38,7 +38,9 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
     if (body.includes('Reply with exactly OEP-READY.')) return Response.json({ choices: [{ message: { content: 'OEP-READY' }, finish_reason: 'stop' }] });
     const { model, messages, tools } = JSON.parse(body) as WireRequest & { stream: boolean };
     const names = (tools ?? []).map(({ function: fn }) => fn?.name ?? '');
-    for (const name of [...builderToolNames, ...officeToolNames, pythonTool, terminalTool]) assert.ok(names.includes(name), name);
+    // Builder turns get the builder group and sandbox Python; the Office group waits until the owner mentions Office files.
+    for (const name of [...builderToolNames, pythonTool, terminalTool]) assert.ok(names.includes(name), name);
+    for (const name of officeToolNames) assert.ok(!names.includes(name), name);
     // No model tool approves, installs, enables or grants. The only names with such a word are the Doctor prepare tools,
     // which stage a card like the builder does (tests/contract/chat-proposals.test.ts: they cannot self-approve).
     assert.deepEqual(names.filter(name => name.startsWith('oep_') && /approve|install|enable|grant/.test(name) && !prepareOnly.has(name)), []);

@@ -58,6 +58,14 @@
 - [x] 測試：builder 合約 +2、default-skills +1、web-tools +1、gateway-models +2（並更新舊的內建清單預期）、`builder-plan` e2e 新增「一般請求只出計畫」對話、`build-plan-browser` 驗證分組與按鈕、`knowledge-local` 驗證提示更新、`capabilities` 驗證知識庫優先指示、新 `gateway-catalog-refresh` e2e（列入 `test:e2e:llm-gateway`）。
 - [x] 關卡：lint 886 個檔案、typecheck 通過、`npm test` 556/556、機密掃描零命中、`test:e2e:builder` 15/15、`test:e2e:knowledge` 5/5、`test:e2e:sales-orders` 20/20、`test:e2e:capabilities` 22/22（第一次跑時與其他工作同時執行，Skill 載入回合失敗 1 項、第二次 4 項為 503／逾時，單獨重跑全數通過）、`test:e2e:llm-gateway` 4/4、`build-plan-browser` 1/1。首次 `npm test` 在提交掛鉤同時執行時 547/556，逾時的檔案單獨重跑後只剩 1 項真實失敗（Gateway 交接後待選模型被自動選定），已修正並納入 556/556。
 - [ ] 公司測試電腦實測：一般請求 → 計畫卡片（有按鈕、3 個中文步驟）→「照這個計畫建置」→ 試跑通過 → 擁有者執行與 A5 報表一致；知識庫問題不先上網。同事電腦：不再送 claude-haiku，設定頁列出 Gateway 的三個模型。
+### 對話回合速度：計時、連線、提示大小與工具迴圈（2026-12-02，分支 `t3/instrument-optimize-turn-pipeline`）
+
+- [x] 每個回合記錄各階段時間、每次模型呼叫的首字時間與提示大小（依部分估算）、每次工具的名稱、時間與結果（不含內容）；對話「進階」顯示一行摘要。 [決策紀錄](DECISIONS.md#2026-12-02-chat-turn-latency-timings-transport-prompt-size-and-tool-loops)
+- [x] OpenCode 連線檢查後重複使用（讀取）或預先檢查一條備用（送出），不再每個請求跑兩次 netstat；回合準備改為並行，權限未變時不再更新。假模型 0 秒時一般回合 OEP 額外時間 1.59 秒 → 0.32 秒。
+- [x] 建置器、Python、Office、安裝工具群組只在需要時提供；Skill 清單精簡。「OK」首次提示約 11.2k → 5.1k tokens。
+- [x] 工具使用指引（閒聊直接回答、可並行查詢、先查已授權知識庫）與同回合相同查詢沿用第一次結果；不設任何上限。
+- [ ] 在公司測試電腦（TP401555）安裝版以真實模型重量：一般回合與工具回合的「進階」計時、首字時間、提示 tokens，並確認建置器（A4）流程在工具群組按需提供下仍順利。
+- [ ] 擁有者決定：是否改變「整段回覆含憑證標記就整段遮蔽」的規則，以便逐字串流回覆（目前每次模型呼叫結束即顯示）。
 
 ### 知識庫儀表板外掛宿主（2026-12-02）
 

@@ -275,6 +275,41 @@ function bindRowMenu(menu, trigger, actions) {
 const jump = find('jump-latest');
 const transcriptNavigation = bindTranscriptNavigation(messages, find('transcript-navigation'), find('transcript-preview'), jump);
 
+const seconds = (ms) => ((ms ?? 0) / 1000).toFixed(1);
+
+/** The turn's 「進階」 timing: one compact line, the phases, and each OEP tool run (names and durations only). */
+function turnTiming(run, previous) {
+  const { timing } = run;
+  const card = previous ?? node('details', '', 'turn-timing');
+  card.dataset.timing = run.id;
+  const line = joinText([
+    message('chat.timing-total-seconds', { seconds: seconds(timing.totalMs) }),
+    joinText([message('chat.timing-model-count-seconds', { count: timing.modelCalls, seconds: seconds(timing.modelMs) }),
+      timing.firstTokenMs !== undefined && message('chat.timing-first-token-seconds', { seconds: seconds(timing.firstTokenMs) })]
+      .filter(Boolean), ' '),
+    timing.toolCalls && message('chat.timing-tools-count-seconds', { count: timing.toolCalls, seconds: seconds(timing.toolMs) }),
+    message('chat.timing-oep-seconds', { seconds: seconds(timing.overheadMs) }),
+    timing.prompt && message('chat.timing-prompt-tokens', { tokens: (timing.prompt.total / 1000).toFixed(1) }),
+  ].filter(Boolean), ' · ');
+  const phases = timing.phases ?? {};
+  const prepare = ['search', 'session', 'prepare', 'skills', 'permissions', 'workspace', 'broker', 'prompt']
+    .reduce((sum, name) => sum + (phases[name] ?? 0), timing.queueMs ?? 0);
+  const finish = ['settle', 'reply', 'workbook', 'finish'].reduce((sum, name) => sum + (phases[name] ?? 0), 0);
+  const tools = (timing.tools ?? []).map(({ name, ms, outcome }) => {
+    const params = { name, seconds: seconds(ms) };
+    if (outcome === 'repeated') return message('chat.timing-tool-seconds-repeated', params);
+    if (outcome === 'error') return message('chat.timing-tool-seconds-failed', params);
+    return message('chat.timing-tool-seconds', params);
+  });
+  const signature = JSON.stringify(timing);
+  if (card.dataset.signature === signature) return card;
+  card.dataset.signature = signature;
+  card.replaceChildren(node('summary', message('ui.advanced')), node('p', line),
+    node('p', message('chat.timing-phases', { prepare: seconds(prepare), submit: seconds(phases.submit), loop: seconds(phases.loop),
+      finish: seconds(finish) })), ...(tools.length ? [node('p', joinText(tools, ' · '))] : []));
+  return card;
+}
+
 function toolCard(tool, previous) {
   const card = previous ?? node('details', '', 'tool-card');
   if (!previous) {
@@ -429,6 +464,7 @@ function render(context) {
     const priorProposals = new Map([...messages.querySelectorAll('[data-proposal]')].map(card => [card.dataset.proposal, card]));
     const priorChanges = new Map([...messages.querySelectorAll('[data-helper-project-change]')].map(card => [card.dataset.helperProjectChange, card]));
     const priorTimings = new Map([...messages.querySelectorAll('[data-helper-timing]')].map(card => [card.dataset.helperTiming, card]));
+    const priorTurnTimings = new Map([...messages.querySelectorAll('.turn-timing')].map(card => [card.dataset.timing, card]));
     const activity = [...(state.activity ?? [])].sort((left, right) => left.createdAt - right.createdAt);
     let eventIndex = 0;
     const appendEvents = (through) => {
@@ -496,8 +532,8 @@ function render(context) {
     }
     appendEvents(Infinity);
     for (const run of state.runs) {
-      const anchor = anchors.get(run.id);
-      if (anchor && run.finishedAt && run.helperTiming) anchor.append(helperTimingDetails(run.helperTiming, run.id, priorTimings.get(run.id)));
+    const priorTimings = new Map([...messages.querySelectorAll('[data-helper-timing]')].map(card => [card.dataset.helperTiming, card]));
+    const priorTurnTimings = new Map([...messages.querySelectorAll('.turn-timing')].map(card => [card.dataset.timing, card]));
     }
     if (!readOnly && assistant) for (const change of state.projectChanges ?? []) {
       const card = helperChangeNotice(context, assistant, change, priorChanges.get(change.id));

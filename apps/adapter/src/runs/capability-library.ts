@@ -699,16 +699,27 @@ export class CapabilityLibrary {
   }
 }
 
-export function projectSkills(workspace: string, skills: readonly Pick<Skill, 'name' | 'instructions'>[], check = () => {}) {
+export function projectSkills(workspace: string, skills: readonly Pick<Skill, 'name' | 'instructions'>[], check = () => {},
+  alsoCheck: readonly string[] = []) {
   const root = join(workspace, skillDiscovery);
-  mkdirSync(root, { recursive: true });
-  checkDirectory(root);
   const enabled = new Map(skills.map(({ name, instructions }) => [name, instructions]));
+  const directory = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory();
+  // Further directories (the turn's model workspace) are checked in the same Windows probe as the Skill files. When
+  // every folder already exists (the usual turn), nothing is created before that single probe; otherwise the root is
+  // checked first, before any folder is created inside it.
+  const existing = alsoCheck.length > 0 && directory(root) && [...enabled.keys()].every(name => directory(join(root, name)));
+  if (!existing) {
+    mkdirSync(root, { recursive: true });
+    if (alsoCheck.length) {
+      const first = batchWorkspaceChecks([...alsoCheck, root]);
+      for (const path of [...alsoCheck, root]) first.directory(path);
+    } else checkDirectory(root);
+  }
   const entries = new Map<string, { folder: string; target: string }>();
   for (const name of enabled.keys()) {
     check();
     const folder = join(root, name);
-    if (!lstatSync(folder, { throwIfNoEntry: false })) mkdirSync(folder);
+    if (!existing && !lstatSync(folder, { throwIfNoEntry: false })) mkdirSync(folder);
     entries.set(name, { folder, target: join(folder, 'SKILL.md') });
   }
   for (const entry of readdirSync(root, { withFileTypes: true })) {
@@ -719,13 +730,21 @@ export function projectSkills(workspace: string, skills: readonly Pick<Skill, 'n
     }
   }
   const rejected: string[] = [];
-  if (!entries.size) return { changed: false, rejected };
-  const paths = [root];
+  const unchecked = existing ? alsoCheck : [];
+  if (!entries.size) {
+    if (unchecked.length) {
+      const batch = batchWorkspaceChecks([...unchecked, root]);
+      for (const path of [...unchecked, root]) batch.directory(path);
+    }
+    return { changed: false, rejected };
+  }
+  const paths = [...unchecked, root];
   for (const [name, { folder, target }] of entries) {
     paths.push(folder);
     if (enabled.has(name)) paths.push(target);
   }
   const batch = batchWorkspaceChecks(paths);
+  for (const path of unchecked) batch.directory(path);
   batch.directory(root);
   let changed = false;
   for (const [name, { folder, target }] of entries) {

@@ -42,7 +42,9 @@ test('the paired agent terminal runs Python and project-folder commands without 
     if (body.includes('Reply with exactly OEP-READY.')) return Response.json({ choices: [{ message: { content: 'OEP-READY' }, finish_reason: 'stop' }] });
     const { model, messages, tools } = JSON.parse(body) as WireRequest;
     const names = (tools ?? []).map(({ function: fn }) => fn?.name ?? '');
-    for (const name of [...builderToolNames, ...officeToolNames, pythonTool, terminalTool]) assert.ok(names.includes(name), name);
+    assert.ok(names.includes(terminalTool));
+    // A terminal turn does not mention building, Office files or logs, so those tool groups are not sent.
+    for (const name of [...builderToolNames, ...officeToolNames, pythonTool]) assert.ok(!names.includes(name), name);
     const lastUser = messages.findLastIndex(message => message.role === 'user');
     const prompt = JSON.stringify(messages[lastUser]?.content);
     const results = messages.slice(lastUser + 1).filter(message => message.role === 'tool');
