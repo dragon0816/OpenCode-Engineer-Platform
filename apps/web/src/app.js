@@ -383,6 +383,29 @@ function helperChangeNotice(context, assistant, change, previous) {
   return card;
 }
 
+function helperTimingDetails(timing, runId, previous) {
+  if (previous) return previous;
+  const details = node('details', undefined, 'helper-turn-timing');
+  details.dataset.helperTiming = runId;
+  details.append(node('summary', message('ui.advanced')));
+  const breakdown = node('dl');
+  const labels = [
+    ['totalMs', message('chat.helper-timing-total')], ['queueMs', message('chat.helper-timing-queue')],
+    ['projectMs', message('chat.helper-timing-project')], ['pendingMs', message('chat.helper-timing-pending')],
+    ['attachmentsMs', message('chat.helper-timing-attachments')], ['copyMs', message('chat.helper-timing-copy')],
+    ['preflightMs', message('chat.helper-timing-preflight')], ['webSearchMs', message('chat.helper-timing-web-search')],
+    ['spawnToOutputMs', message('chat.helper-timing-first-output')], ['cliMs', message('chat.helper-timing-cli')],
+    ['collectMs', message('chat.helper-timing-collect')], ['proposalMs', message('chat.helper-timing-proposal')],
+  ];
+  for (const [field, label] of labels) {
+    if (typeof timing[field] !== 'number') continue;
+    breakdown.append(node('dt', label),
+      node('dd', message('chat.helper-timing-ms', { milliseconds: formatNumber(timing[field]) })));
+  }
+  details.append(breakdown);
+  return details;
+}
+
 function render(context) {
   const { state, id } = context;
   if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
@@ -404,6 +427,7 @@ function render(context) {
     const eventCards = new Map([...messages.querySelectorAll('.event-card')].map((card) => [card.dataset.event, card]));
     const priorProposals = new Map([...messages.querySelectorAll('[data-proposal]')].map(card => [card.dataset.proposal, card]));
     const priorChanges = new Map([...messages.querySelectorAll('[data-helper-project-change]')].map(card => [card.dataset.helperProjectChange, card]));
+    const priorTimings = new Map([...messages.querySelectorAll('[data-helper-timing]')].map(card => [card.dataset.helperTiming, card]));
     const activity = [...(state.activity ?? [])].sort((left, right) => left.createdAt - right.createdAt);
     let eventIndex = 0;
     const appendEvents = (through) => {
@@ -470,6 +494,10 @@ function render(context) {
       if (item.runId) anchors.set(item.runId, entry);
     }
     appendEvents(Infinity);
+    for (const run of state.runs) {
+      const anchor = anchors.get(run.id);
+      if (anchor && run.finishedAt && run.helperTiming) anchor.append(helperTimingDetails(run.helperTiming, run.id, priorTimings.get(run.id)));
+    }
     if (!readOnly && assistant) for (const change of state.projectChanges ?? []) {
       const card = helperChangeNotice(context, assistant, change, priorChanges.get(change.id));
       const anchor = anchors.get(change.runId);
