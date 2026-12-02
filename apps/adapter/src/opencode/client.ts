@@ -37,13 +37,15 @@ export function openCodeEndpoint(port: number, pid: number, password: string, al
     const owned = await listeners(signal);
     return alive() && owned.length === 1 && owned[0] === `127.0.0.1:${port}`;
   };
+  // Checked connections are reused for reads or kept briefly unused as spares (see ownerCheckedFetch), so a turn does not
+  // run netstat for every request.
   const guarded = ownerCheckedFetch(url, ownsListener, async (peer, signal) => {
     const connections = await table(signal);
     return alive() && ownsWindowsPeer(connections, pid, peer);
-  }, undefined, () => starting() ? 5_000 : 750);
+  }, undefined, () => starting() ? 5_000 : 750, { idleMs: 4_000 });
   const client = OpenCode.make({ baseUrl: url, fetch: guarded, headers: { authorization } });
   return {
-    client, listeners,
+    client, listeners, prewarm: guarded.prewarm,
     request: (path: '/api/info' | '/api/event', signal: AbortSignal, authenticated = true) =>
       guarded(`${url}${path}`, { headers: authenticated ? { authorization } : {}, signal }),
   };
