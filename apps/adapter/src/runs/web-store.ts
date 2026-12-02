@@ -1280,6 +1280,9 @@ export class WebStore extends Ledger {
   private writeModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[]) {
     const selection = this.modelSelection(builtIns);
     this.writeCatalog(catalog);
+    // Without a saved selection the served defaults are derived when read (discoveredDefaults), and a pending model choice
+    // after a gateway handoff stays pending (no default is written here).
+    if (!this.db.prepare('SELECT 1 FROM web_model_selection WHERE id = 1').get()) return;
     // Once the gateway's list is known only its models stay selected; built-ins it does not serve are dropped.
     const choices = new Set(catalog.ids);
     const remaining = selection.ids.filter((id) => choices.has(id));
