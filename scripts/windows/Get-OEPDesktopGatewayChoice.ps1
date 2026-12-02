@@ -147,6 +147,14 @@ function Test-PreflightGatewayFirewall {
 function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
     $phaseFile = Join-Path $PSScriptRoot 'gateway-phase.txt'
     [IO.File]::WriteAllText($phaseFile, 'config')
+    $presetMode = $null
+    if ($EmbeddedGatewayConfig -and $gatewayConfigDirectory) {
+        try { $mode = (Read-SetupJson (Join-Path $gatewayConfigDirectory 'oep-gateway.json')).mode } catch { $mode = $null }
+        if ($mode -is [string] -and $mode -cin @('local', 'lan', 'remote')) {
+            $presetMode = $mode
+            [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'gateway-preset-mode.txt'), $presetMode, [Text.Encoding]::ASCII)
+        }
+    }
     $address = ConvertTo-PreflightGatewayUri (Read-PreflightGatewayAddress)
     $customHome = ([string]$env:OEP_GATEWAY_HOME).Trim()
     $homePath = if ($customHome -and $env:OEP_TEST_ISOLATED_INSTALL -ne '1') { $customHome }
@@ -160,7 +168,7 @@ function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
         else { 'existing' }
     }
     $currentLan = $installed -and $builtin.allow_lan -is [bool] -and $builtin.allow_lan
-    $defaultMode = if ($current -eq 'remote') { 'remote' } elseif ($currentLan) { 'lan' } else { 'local' }
+    $defaultMode = if ($presetMode) { $presetMode } elseif ($current -eq 'remote') { 'remote' } elseif ($currentLan) { 'lan' } else { 'local' }
     Write-SetupLog "gateway preflight configuration: $($Clock.ElapsedMilliseconds) ms"
     $Clock.Restart()
     [IO.File]::WriteAllText($phaseFile, 'detect')

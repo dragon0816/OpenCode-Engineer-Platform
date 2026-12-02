@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -26,8 +26,8 @@ function setupFixture() {
   mkdirSync(data);
   const env = { ...process.env, OEP_MAINTENANCE_TEST: '1', OEP_TEST_ISOLATED_INSTALL: '1',
     OEP_DATA_DIR: data, LOCALAPPDATA: root, TEMP: root, TMP: root };
-  const run = (args: string[], status = 0) => {
-    const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-File', setup, '-Log', log,
+  const run = (args: string[], status = 0, script = setup) => {
+    const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Log', log,
       '-InstallRoot', install, '-DataRoot', data, ...args], { encoding: 'utf8', timeout: 30_000, env });
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stdout + result.stderr + (existsSync(log) ? readFileSync(log, 'utf8') : ''));
@@ -70,6 +70,111 @@ test('interactive setup collects the gateway mode in a native NSIS page before i
   assert.doesNotMatch(script, /Windows\.Forms|ShowDialog/);
   assert.match(nsis, /\$\(FirewallRemovalText\)/);
   assert.match(nsis, /Function FailSetup\s+MessageBox [\s\S]+?SetErrorLevel 1\s+Quit\s+FunctionEnd/);
+  assert.match(nsis, /!ifdef COMPANY_GATEWAY_CONFIG\s+\$\{If\} \$ExtractTo == ""\s+File \/oname=oep-gateway\.json "\$\{COMPANY_GATEWAY_CONFIG\}"/);
+  assert.match(nsis, /\$\{SetupTarget\} \$\{SetupGateway\} -Log .+ -PrepareGatewayPage/);
+  assert.match(nsis, /\$\{SetupTarget\} \$\{SetupGateway\} -ProgressWindow/);
+});
+
+const companyConfig = {
+  formatVersion: 1, authentication: 'windows-integrated', upstreamUrl: 'https://chat.example.invalid/api',
+  models: [{ name: 'fixture-company-model', upstream: 'fixture-company-upstream' }], mode: 'local',
+};
+
+test('desktop build rejects invalid, repository and linked repository company config paths before packaging', () => {
+  const base = requireTestDataDir();
+  mkdirSync(base, { recursive: true });
+  const root = mkdtempSync(join(base, 'company-build-'));
+  try {
+    const input = join(root, 'invalid.json');
+    writeFileSync(input, '{"upstreamUrl":"https://chat.example.invalid/api",');
+    const output = join(root, 'output');
+    const run = (args: string[], configPath?: string) => {
+      const env = { ...process.env, npm_execpath: 'fixture-npm', OEP_COMPANY_GATEWAY_CONFIG: configPath };
+      const result = spawnSync(process.execPath, ['scripts/release/build-desktop.mjs', '0.0.0', output, ...args],
+        { env, encoding: 'utf8', timeout: 15_000 });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.doesNotMatch(result.stdout + result.stderr, /chat\.example\.invalid|fixture-company-model/);
+      assert.ok(!existsSync(output));
+      return result.stderr;
+    };
+    assert.match(run([], input), /Invalid company gateway config/);
+    writeFileSync(input, JSON.stringify({ ...companyConfig, models: [] }));
+    assert.match(run(['--company-config', input]), /Invalid company gateway config/);
+    assert.match(run(['--company-config', 'package.json'], input), /Use an absolute path/);
+    assert.match(run(['--company-config', resolve('package.json')]), /must be outside the repository and its worktrees/);
+    const link = join(root, 'repo-link');
+    symlinkSync(resolve('.'), link, windows ? 'junction' : 'dir');
+    assert.match(run(['--company-config', join(link, 'package.json')]), /must be outside the repository and its worktrees/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('company preflight selects the embedded mode and a real sidecar overrides its mode and upstream', { skip: !windows }, () => {
+  const fixture = setupFixture();
+  try {
+    const privateDir = join(fixture.root, 'setup-private');
+    const sidecarDir = join(fixture.root, 'setup-exe');
+    mkdirSync(privateDir);
+    mkdirSync(sidecarDir);
+    const script = join(privateDir, 'Install-OEPDesktop.ps1');
+    copyFileSync(setup, script);
+    copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(privateDir, 'OEP-Maintenance.ps1'));
+    copyFileSync(resolve('scripts/windows/Get-OEPDesktopGatewayChoice.ps1'), join(privateDir, 'Get-OEPDesktopGatewayChoice.ps1'));
+    const currentAddress = 'https://existing-gateway.example.invalid/v1';
+    Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: currentAddress });
+    writeFileSync(join(privateDir, 'oep-gateway.json'), JSON.stringify(companyConfig));
+    const files = {
+      'OEP.exe': readFileSync(process.execPath),
+      'package.json': Buffer.from('{"type":"module"}'),
+      'vendor/llm-gateway/wheels.json': Buffer.from('{}'),
+      'scripts/windows/setup-config.ts': readFileSync(resolve('apps/adapter/src/llm-gateway/setup-config.ts')),
+      'scripts/windows/gateway-handoff.ts': Buffer.from(`
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gatewaySettingsJson, readGatewaySetupConfig } from './setup-config.ts';
+const [action, first, second] = process.argv.slice(2);
+if (action === 'inspect') {
+  const path = join(first, 'oep-gateway.json');
+  let presetMode;
+  try { presetMode = JSON.parse(readFileSync(path, 'utf8')).mode; } catch {}
+  console.log(JSON.stringify({ defaultMode: 'remote', presetMode }));
+} else if (action === 'install-builtin') {
+  const config = await readGatewaySetupConfig(second);
+  if (typeof config !== 'object') process.exit(1);
+  writeFileSync(join(process.env.OEP_DATA_DIR, 'settings.json'), JSON.stringify(gatewaySettingsJson(config)));
+  console.log('builtin-sign-in-pending');
+}
+`),
+      'scripts/windows/Install-OEP.ps1': Buffer.from('param($Source,$InstallRoot,$DataRoot,[switch]$SetupProgress,[switch]$VerifiedPayload)\nexit 0\n'),
+    };
+    const version = '7.8.9';
+    const manifest = { format: 1, platform: 'windows-x64', variant: 'desktop', version,
+      files: Object.entries(files).map(([path, content]) => ({ path, size: content.length, sha256: sha256(content) })) };
+    const manifestBytes = Buffer.from(JSON.stringify(manifest));
+    const payload = zipSync({ ...files, 'config/release.manifest.json': manifestBytes }, { level: 0 });
+    const archive = join(privateDir, 'release.zip');
+    writeFileSync(archive, payload);
+    const args = ['-ManifestSha256', sha256(manifestBytes), '-ReleaseVersion', version, '-SetupDirectory', sidecarDir, '-EmbeddedGatewayConfig'];
+    const installArgs = [...args, '-Source', archive, '-PackageSha256', sha256(payload)];
+    const check = (mode: string, upstream: string, model: string) => {
+      fixture.run([...args, '-PrepareGatewayPage'], 0, script);
+      assert.equal(readFileSync(join(privateDir, 'gateway-choice.txt'), 'utf8').split(/\r?\n/)[0], mode);
+      assert.equal(readFileSync(join(privateDir, 'gateway-preset-mode.txt'), 'utf8'), mode);
+      assert.ok(!existsSync(join(privateDir, 'payload')));
+      fixture.run([...installArgs, '-GatewayMode', mode], 0, script);
+      const settings = JSON.parse(readFileSync(join(fixture.data, 'settings.json'), 'utf8'));
+      assert.equal(settings.upstream, upstream);
+      assert.equal(settings.default_model, model);
+      assert.doesNotMatch(readFileSync(fixture.log, 'utf8'), /chat\.example\.invalid|override\.example\.invalid|fixture-company-model|fixture-override/);
+      assert.ok(!existsSync(join(privateDir, 'payload')));
+    };
+    check('local', companyConfig.upstreamUrl, 'fixture-company-model');
+    const override = { ...companyConfig, upstreamUrl: 'https://override.example.invalid/api', models: ['fixture-override'], mode: 'lan' };
+    writeFileSync(join(sidecarDir, 'oep-gateway.json'), JSON.stringify(override));
+    check('lan', override.upstreamUrl, override.models[0]);
+    fixture.run([...installArgs, '-Silent'], 0, script);
+    assert.match(readFileSync(fixture.log, 'utf8'), /gateway choice lan/);
+  } finally { fixture.cleanup(); }
 });
 
 test('gateway progress polls a cancellable worker and defers all archive work to the install section', () => {
