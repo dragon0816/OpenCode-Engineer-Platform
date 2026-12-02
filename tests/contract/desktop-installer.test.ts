@@ -26,9 +26,9 @@ function setupFixture() {
   mkdirSync(data);
   const env = { ...process.env, OEP_MAINTENANCE_TEST: '1', OEP_TEST_ISOLATED_INSTALL: '1',
     OEP_DATA_DIR: data, LOCALAPPDATA: root, TEMP: root, TMP: root };
-  const run = (args: string[], status = 0, script = setup) => {
+  const run = (args: string[], status = 0, script = setup, cwd?: string) => {
     const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Log', log,
-      '-InstallRoot', install, '-DataRoot', data, ...args], { encoding: 'utf8', timeout: 30_000, env });
+      '-InstallRoot', install, '-DataRoot', data, ...args], { encoding: 'utf8', timeout: 30_000, env, cwd });
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stdout + result.stderr + (existsSync(log) ? readFileSync(log, 'utf8') : ''));
     return result.stdout;
@@ -323,9 +323,10 @@ test('setup checks the ZIP SHA-256 before extraction and the extractor rejects a
   const fixture = setupFixture();
   try {
     const contents = Buffer.from('synthetic ZIP CRC test contents');
+    const filename = '資料/é/data.txt';
     const manifest = { format: 1, platform: 'windows-x64', variant: 'desktop', version: '7.8.9',
-      files: [{ path: 'data.txt', size: contents.length, sha256: sha256(contents) }] };
-    const zip = Buffer.from(zipSync({ 'data.txt': contents,
+      files: [{ path: filename, size: contents.length, sha256: sha256(contents) }] };
+    const zip = Buffer.from(zipSync({ [filename]: contents,
       'config/release.manifest.json': Buffer.from(JSON.stringify(manifest)) }, { level: 0 }));
     const corrupt = Buffer.from(zip);
     const dataOffset = corrupt.indexOf(contents);
@@ -338,11 +339,20 @@ test('setup checks the ZIP SHA-256 before extraction and the extractor rejects a
     fixture.run([...args, sha256(zip)], 1);
     assert.match(readFileSync(fixture.log, 'utf8'), /ZIP 的 SHA-256/);
     assert.ok(!existsSync(output));
-    fixture.run([...args.slice(0, 3), join(fixture.root, 'bad-crc'), '-PackageSha256', sha256(corrupt)], 1);
-    assert.match(readFileSync(fixture.log, 'utf8'), /CRC 失敗/);
+    const pluginDir = join(fixture.root, 'fake NSIS 目錄');
+    mkdirSync(pluginDir);
+    writeFileSync(join(pluginDir, 'System.dll'), 'synthetic native plugin');
+    fixture.run([...args.slice(0, 3), join(fixture.root, 'bad-crc'), '-PackageSha256', sha256(corrupt)], 1, setup, pluginDir);
+    const failure = readFileSync(fixture.log, 'utf8');
+    assert.match(failure, /tar: exit code [1-9]\d* \| stderr: .*(?:CRC|checksum)/i);
+    assert.match(failure, /extract: using \.NET ZIP extraction/);
+    assert.match(failure, /extract: failed: .*CRC mismatch/);
+    assert.doesNotMatch(failure, /CRC helper unavailable/);
     writeFileSync(source, zip);
-    fixture.run([...args, sha256(zip)]);
-    assert.deepEqual(readFileSync(join(output, 'data.txt')), contents);
+    fixture.run([...args, sha256(zip)], 0, setup, pluginDir);
+    assert.deepEqual(readFileSync(join(output, filename)), contents);
+    const success = readFileSync(fixture.log, 'utf8').slice(failure.length);
+    assert.doesNotMatch(success, /\.NET ZIP extraction/);
   } finally { fixture.cleanup(); }
 });
 
