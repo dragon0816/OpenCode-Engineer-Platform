@@ -142,20 +142,27 @@ export class ProjectWriterJobs {
     return entry;
   }
 
-  /** Takes the launch permit away. True when it was still there: its wrapper launched nothing and never will. */
+  /**
+   * Takes the launch permit away. True when it was still there: its wrapper launched nothing and never will. False when
+   * the wrapper consumed it. Undefined when the file could not be moved (for example while antivirus holds it): the
+   * permit may still be usable.
+   */
   private revoke(id: string) {
     const revoked = this.permit(id) + '.revoked';
     try { renameSync(this.permit(id), revoked); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw error;
-    }
-    rmSync(revoked, { force: true });
+    catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : undefined; }
+    this.remove(revoked);
     return true;
   }
 
+  private remove(path: string) {
+    try { rmSync(path, { force: true }); }
+    catch { /* A leftover file is harmless: only a reservation record restores a reservation, and that is removed first. */ }
+  }
+
   private forget(id: string) {
-    for (const path of [this.file(id), this.permit(id), this.launch(id)]) rmSync(path, { force: true });
+    rmSync(this.file(id), { force: true });
+    for (const path of [this.permit(id), this.launch(id)]) this.remove(path);
   }
 
   has(id: string) { return this.entries.has(id); }
@@ -230,7 +237,10 @@ export class ProjectWriterJobs {
 
   private async free(entry: Entry, stop: boolean) {
     const { id } = entry.record;
-    if (this.revoke(id)) return true;
+    const revoked = this.revoke(id);
+    if (revoked) return true;
+    // A permit that could not be taken away can still start a writer, so only the owner's Stop goes on without it.
+    if (revoked === undefined && !stop) return false;
     let members: number;
     try { members = await this.members!(id, stop); }
     catch { return this.freeWithoutObserver(entry, stop); }

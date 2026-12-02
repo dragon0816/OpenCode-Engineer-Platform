@@ -430,3 +430,27 @@ test('a stopped helper ends with its wrapper when its Job cannot be stopped', { 
   assert.equal((await done).exit, null);
   await eventually(() => gone(worker), 'the helper outlived its wrapper');
 });
+
+test('a launch permit that cannot be taken away keeps the folder until the owner stops the writer', { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-locked-permit-'));
+  const folder = 'synthetic-locked-folder';
+  const id = randomUUID();
+  mkdirSync(journal(root));
+  writeFileSync(join(journal(root), id + '.json'), JSON.stringify({ id, folder, owner: 'turn', kind: 'command', project: 'synthetic' }));
+  writeFileSync(join(journal(root), id + '.permit'), '');
+  // Something else holds the permit (antivirus, for example): it cannot be renamed away.
+  mkdirSync(join(journal(root), id + '.permit.revoked'));
+  writeFileSync(join(journal(root), id + '.permit.revoked', 'held'), '');
+  const stops: boolean[] = [];
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, async (_id, stop) => { stops.push(stop); return 0; });
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  assert.equal(locks.holder(folder), 'writer:' + id);
+  await new Promise(resolve => setTimeout(resolve, 2200));
+  // A usable permit can still start a writer, so an empty Job is not enough to release the folder by itself.
+  assert.equal(locks.holder(folder), 'writer:' + id);
+  assert.deepEqual(stops, []);
+  assert.equal(await jobs.stop(id, 'synthetic'), true);
+  assert.deepEqual(stops, [true]);
+  await admitted(locks, folder, 'next-writer');
+});
