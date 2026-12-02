@@ -172,7 +172,7 @@ export class WorkItems {
       WHERE id=? AND state='queued'`).run(id).changes);
   }
 
-  resolve(id: string, leaseId: string, outcome: ResolvedOutcome, reason: 'owner-resolved' | 'runtime-reconciled' = 'owner-resolved') {
+  resolve(id: string, leaseId: string, outcome: ResolvedOutcome, reason: 'owner-resolved' | 'runtime-reconciled' | 'runtime-submission-absent' = 'owner-resolved') {
     return Boolean(this.db.prepare(`UPDATE agent_work_items SET state=?,lease_id=NULL,lease_until=NULL,reason_code=?
       WHERE id=? AND lease_id=? AND state='indeterminate'`).run(outcome, reason, id, leaseId).changes);
   }

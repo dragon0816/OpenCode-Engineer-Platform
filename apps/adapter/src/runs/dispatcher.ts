@@ -8,12 +8,12 @@ type Handler = {
   retryBeforeStart?: (item: WorkLease, now: number) => number | undefined;
   recoverBeforeStart?: boolean;
   recover?: (item: WorkLease) => Promise<Recovery | undefined>;
-  canResolve?: (item: WorkLease, outcome: ResolvedOutcome) => Promise<boolean>;
+  canResolve?: (item: WorkLease, outcome: ResolvedOutcome, reason: string) => Promise<boolean>;
   resolved?: (item: WorkLease, outcome: ResolvedOutcome) => void;
   expired?: (item: WorkItem) => void;
   expireInTransaction?: (item: WorkItem) => void;
   finish?: (item: WorkLease, result: Result) => boolean;
-  resolve?: (item: WorkLease, outcome: ResolvedOutcome, reason?: 'owner-resolved' | 'runtime-reconciled') => boolean;
+  resolve?: (item: WorkLease, outcome: ResolvedOutcome, reason?: 'owner-resolved' | 'runtime-reconciled' | 'runtime-submission-absent') => boolean;
 };
 const pending = (item: WorkItem) => item.state === 'queued' || item.state === 'running';
 
@@ -92,11 +92,11 @@ export class Dispatcher {
     return cancelled;
   }
 
-  async resolve(id: string, leaseId: string, outcome: ResolvedOutcome, reason: 'owner-resolved' | 'runtime-reconciled' = 'owner-resolved') {
+  async resolve(id: string, leaseId: string, outcome: ResolvedOutcome, reason: 'owner-resolved' | 'runtime-reconciled' | 'runtime-submission-absent' = 'owner-resolved') {
     const item = this.items.get(id);
     if (item?.state !== 'indeterminate' || item.leaseId !== leaseId) return false;
     const handler = this.handlers.get(item.payload.kind);
-    if (handler?.canResolve && !await handler.canResolve({ ...item, leaseId }, outcome)) return false;
+    if (handler?.canResolve && !await handler.canResolve({ ...item, leaseId }, outcome, reason)) return false;
     if (!(handler?.resolve?.({ ...item, leaseId }, outcome, reason) ?? this.items.resolve(id, leaseId, outcome, reason))) return false;
     handler?.resolved?.({ ...item, leaseId, reasonCode: reason }, outcome);
     this.notify(id);

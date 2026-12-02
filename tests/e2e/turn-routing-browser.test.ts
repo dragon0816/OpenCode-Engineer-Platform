@@ -54,10 +54,10 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
         await page.ready("document.querySelector('#new-session')?.disabled === false && location.hash === ''");
         await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
         const labels = {
-          'zh-TW': { merged: '已併入目前工作', forked: '已另開對話處理：', toFork: '改成另開', toMerge: '改成併入', send: '送出新訊息',
+          'zh-TW': { merged: '已併入目前工作', forked: '已另開對話處理：', toFork: '改成另開', copy: '複製到草稿', send: '送出新訊息',
             queued: '排在目前工作之後', mode: '送出方式', stopped: '已停止這次處理' },
           en: { merged: 'Merged into the current work', forked: 'Handled in a new conversation:', toFork: 'Open separately',
-            toMerge: 'Merge instead', send: 'Send message', queued: 'Runs after the current work', mode: 'How to send',
+            copy: 'Copy to draft', send: 'Send message', queued: 'Runs after the current work', mode: 'How to send',
             stopped: 'This turn was stopped' },
         } as const;
         const active = "document.querySelector('[aria-current=true][data-session]')?.dataset.session";
@@ -106,7 +106,9 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           await send('SYNTHETIC SEPARATE QUESTION ' + locale, 'fork');
           const forked = "document.querySelector('[data-routed][data-decision=fork]')";
           await page.ready(`${forked}?.querySelector('[data-routed-open]') && ${forked}.querySelector('.routed-label').textContent === ${JSON.stringify(label.forked)}`, 60_000);
-          assert.equal(await page.evaluate(`${forked}.querySelector('[data-routed-action=merge]').textContent`), label.toMerge);
+          await page.ready(`${forked}?.querySelector('[data-routed-action=copy]')`, 60_000);
+          assert.equal(await page.evaluate(`${forked}.querySelector('[data-routed-action=copy]').textContent`), label.copy);
+          assert.equal(await page.evaluate(`!!${forked}.querySelector('[data-routed-action=merge]')`), false);
           const forkedId = await page.evaluate<string>(`${forked}.dataset.routed`);
           const fork = await page.evaluate<string>(`${forked}.querySelector('[data-routed-open]').dataset.routedOpen`);
           // The new conversation is in the session list at once, while the original turn still runs.
@@ -159,23 +161,30 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           await page.evaluate(`(() => {
             const original = window.fetch;
             window.fetch = async (url, options) => {
-              if (String(url).endsWith('/routed-messages') && JSON.parse(options.body).action === 'remove') {
-                window.fetch = original;
-                await new Promise(resolve => window.resumeSyntheticRemoval = resolve);
+              if (String(url).endsWith('/routed-messages') && JSON.parse(options.body).action === 'recall') {
+                await new Promise(resolve => window.resumeSyntheticRecall = resolve);
+                const response = await original(url, options);
+                window.syntheticRecallCommitted = response.ok;
+                return new Promise(() => {});
               }
               return original(url, options);
             };
             document.querySelector('#prompt').focus();
           })()`);
           await key('ArrowUp', 38, 1);
-          await page.ready(`window.resumeSyntheticRemoval && ${waitingRow(tabId)} && ${chip} &&
-            !document.querySelector('#reply-chip').hidden && document.querySelector('#send-mode').value === 'queue' &&
-            document.querySelector('#prompt').value === 'SYNTHETIC TAB QUEUED ${locale}'`, 30_000);
-          await page.evaluate("document.querySelector('#prompt').setSelectionRange(999, 999)");
-          await page.command('Input.insertText', { text: ' more owner text' });
-          await page.evaluate("window.resumeSyntheticRemoval(); delete window.resumeSyntheticRemoval");
-          await page.ready(`document.querySelector('#prompt').value === 'SYNTHETIC TAB QUEUED ${locale} more owner text' &&
-            !${waitingRow(tabId)} && ${chip} && !document.querySelector('#reply-chip').hidden`, 30_000);
+          await page.ready(`window.resumeSyntheticRecall && ${waitingRow(tabId)} && !${chip} &&
+            document.querySelector('#prompt').value === ''`, 30_000);
+          await page.command('Input.insertText', { text: 'more owner text' });
+          await page.evaluate("window.resumeSyntheticRecall()");
+          await page.ready("window.syntheticRecallCommitted", 30_000);
+          // Reload after the server commit but before the browser receives the response.
+          await page.command('Page.reload');
+          await page.ready(`document.querySelector('#prompt').value === ${JSON.stringify('SYNTHETIC TAB QUEUED ' + locale + '\n\nmore owner text')} &&
+            !${waitingRow(tabId)} && ${chip} && !document.querySelector('#reply-chip').hidden &&
+            document.querySelector('#send-mode').value === 'queue'`, 45_000);
+          await page.command('Page.reload');
+          await page.ready(`document.querySelector('#prompt').value === ${JSON.stringify('SYNTHETIC TAB QUEUED ' + locale + '\n\nmore owner text')} &&
+            ${chip} && !document.querySelector('#reply-chip').hidden`, 45_000);
           await page.evaluate(`document.querySelector('#prompt').value = '';
             document.querySelector('#send-mode').value = 'merge';
             document.querySelector('#clear-reply').click();
@@ -188,10 +197,14 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
             .map(button => button.getBoundingClientRect().height)`);
           assert.ok(sizes.length && sizes.every(height => height >= 40), 'correction buttons are touch-sized');
 
-          // One click each way: the merged message moves to a new conversation, the forked one into the running work.
           await page.evaluate(`${routedEntry(mergedId)}.querySelector('[data-routed-action=fork]').click()`);
           await page.ready(`${routedEntry(mergedId)}?.dataset.decision === 'fork' && ${routedEntry(mergedId)}.querySelector('[data-routed-open]')`, 60_000);
-          await page.evaluate(`${routedEntry(forkedId)}.querySelector('[data-routed-action=merge]').click()`);
+          await page.evaluate(`${routedEntry(forkedId)}.querySelector('[data-routed-action=copy]').click()`);
+          await page.ready(`document.querySelector('#prompt').value === 'SYNTHETIC SEPARATE QUESTION ${locale}'`);
+          assert.equal(await page.evaluate(`[...document.querySelectorAll('[data-routed][data-decision=merge]')]
+            .some(entry => entry.textContent.includes('SYNTHETIC SEPARATE QUESTION'))`), false);
+          assert.ok(!delivered.some(part => part.includes('SYNTHETIC SEPARATE QUESTION ' + locale)));
+          await page.evaluate("document.querySelector('#composer').requestSubmit(document.querySelector('#send-while-running'))");
           const copied = `[...document.querySelectorAll('[data-routed][data-decision=merge]')]
             .find(entry => entry.textContent.includes('SYNTHETIC SEPARATE QUESTION'))?.dataset.routed`;
           await page.ready(copied, 60_000);

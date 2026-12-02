@@ -254,7 +254,7 @@ test('an explicit fork runs in parallel in a new conversation of the same assist
   assert.equal(routes()[0].modelCall, false);
 });
 
-test('correcting a fork that already ran a model step copies it and preserves the earlier run', async (t) => {
+test('a started fork can be copied to a draft only and preserves the earlier run', async (t) => {
   const { chat, store, gate, steps, turn, running, created, runtime } = await harness(t);
   const session = await chat.create('inspector');
   const releaseFirst = gate('Prepare the synthetic budget');
@@ -270,9 +270,10 @@ test('correcting a fork that already ran a model step copies it and preserves th
   const fork = created[0];
   await running(fork, 'Use the synthetic Q3 numbers instead');
   runtime.partialReply(fork.upstreamID, store.get(forked.id).submissionID!, 'Synthetic partial fork output');
-  const moved = await chat.reroute(session, forked.id, 'merge');
-  assert.deepEqual([moved.decision, moved.reason, moved.decidedBy, moved.state], ['merge', 'owner-copied', 'owner', 'pending']);
-  assert.notEqual(moved.id, forked.id);
+  await assert.rejects(chat.reroute(session, forked.id, 'merge'), (error: { detail?: { code: string } }) => error.detail?.code === 'routed-message-used');
+  const copy = chat.copyRouted(session, forked.id);
+  assert.equal(copy.draft.text, forked.text);
+  assert.equal(store.routedMessages().forSession(session.id).length, 1);
   assert.equal(store.turn(fork.id, forked.id)?.run.state, 'running');
   assert.equal(store.sessions().some(({ id }) => id === fork.id), true);
   assert.equal(store.routedMessages().get(forked.id)?.state, 'forked');
@@ -293,9 +294,11 @@ test('correcting a fork that already ran a model step copies it and preserves th
   releaseFirst();
   await until(() => store.get(first.id).state === 'verified');
   const last = steps.filter(entry => entry.turn === 'Prepare the synthetic budget').at(-1)!;
-  assert.ok(last.user.some(text => text.includes('Use the synthetic Q3 numbers instead')), 'the moved message was merged');
+  assert.ok(!last.user.some(text => text.includes(forked.text)), 'copying alone did not send the fork back');
   assert.ok(!last.user.some(text => text.includes('show the synthetic totals')), 'the message moved out is not merged');
-  assert.equal(store.routedMessages().get(moved.id)?.state, 'consumed');
+  const explicit = turn(copy.draft.text);
+  await chat.submit(session, explicit);
+  await running(session, forked.text);
 });
 
 test('an owner-set cap of three queues the fourth conversation', async (t) => {
@@ -422,6 +425,29 @@ test('correcting a fork during session creation revokes its admission before the
   assert.equal(store.sessions().length, 1);
   assert.deepEqual(prompts.map(({ text }) => text), [first.text]);
   assert.equal(steps.filter(({ user }) => user.some(text => text.includes(message.text))).length, 1);
+});
+
+test('a recovered gateway run with no durable submission closes the missing turn and runs its interrupt replacement once', { timeout: 15000 }, async t => {
+  const { store, chat, turn, restart, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('not sent before crash');
+  const now = Date.now();
+  store.saveTurn(session.id, { id: first.id, mode: 'web-chat', state: 'accepted', createdAt: now, workspace: chat.workspace(session),
+    alias: session.alias, sessionID: session.upstreamID, submissionID: 'synthetic-absent', retries: 0, errors: [] }, 'hash', undefined, {
+    agentId: 'main', source: 'direct', sourceKey: 'web:' + first.id, effectClass: 'verified_read', run: { store: 'web', id: first.id },
+    payload: { kind: 'web-turn', serialKey: 'web:' + session.id, sessionId: session.id, input: first },
+  });
+  const work = store.workItems.claim(() => true)!;
+  assert.ok(store.workItems.markStarted(work));
+  store.change(first.id, 'running');
+  const next = { ...turn('replace the lost request'), route: 'interrupt' as const };
+  assert.equal((await chat.submit(session, next)).state, 'routed');
+  const reopened = await restart();
+  await until(() => reopened.store.get(first.id).state === 'failed', 4000);
+  await until(() => reopened.store.routedMessages().get(next.id)?.state === 'follow-up');
+  await until(() => prompts.length === 1);
+  assert.equal(reopened.store.workItems.get(work.id)?.state, 'failed');
+  assert.deepEqual(prompts.map(prompt => prompt.text), [next.text]);
 });
 
 test('startup drains terminal-run pending messages and recovers a pre-admission follow-up and fork', async t => {

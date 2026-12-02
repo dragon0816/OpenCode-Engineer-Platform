@@ -356,7 +356,12 @@ export class ChatService {
     this.modelSeat = runtime.modelSeat ?? new ModelSeat(store.runStore === 'web' ? store.turnConcurrency() : defaultTurnConcurrency);
     this.root = canonicalWorkspaceDirectory(root);
     this.audit = audit;
-    this.notify = notify;
+    this.notify = sessionID => {
+      notify(sessionID);
+      if (this.store.runStore !== 'web') return;
+      const origin = this.store.routedMessages().forkOrigin(sessionID);
+      if (origin) notify(origin.sessionId);
+    };
     this.attachments = new AttachmentService(store);
     if (store.references) this.references = new LocalReferences(store.references, root, picker);
     this.delegations = delegations;
@@ -381,7 +386,7 @@ export class ChatService {
           item.payload.channel as Destination | undefined) };
       },
       recover: (item) => this.recoverTurn(item),
-      canResolve: (item, outcome) => this.canResolveTurn(item, outcome),
+      canResolve: (item, outcome, reason) => this.canResolveTurn(item, outcome, reason),
       resolve: (item, outcome, reason) => this.dispatcher.items.resolve(item.id, item.leaseId, outcome, reason),
       resolved: (item, outcome) => this.resolveTurn(item, outcome),
     });
@@ -390,7 +395,7 @@ export class ChatService {
       catch { /* An unsafe or unavailable workspace is rejected when used. */ }
       for (const run of this.store.turns(session.id).filter(run => active.has(run.state) || run.state === 'indeterminate')) {
         const work = this.dispatcher.items.byRun(this.store.runStore, run.id);
-        if ((work?.reasonCode === 'owner-resolved' || work?.reasonCode === 'runtime-reconciled') && work.state !== 'queued' && work.state !== 'running' &&
+        if ((work?.reasonCode === 'owner-resolved' || work?.reasonCode === 'runtime-reconciled' || work?.reasonCode === 'runtime-submission-absent') && work.state !== 'queued' && work.state !== 'running' &&
             work.state !== 'indeterminate' && work.state !== 'timed_out') this.resolveTurn(work, work.state);
         else if (work?.state === 'cancelled' && run.state === 'accepted') this.resolveTurn(work, 'cancelled');
         else if (!work && active.has(run.state)) {
@@ -1061,7 +1066,8 @@ export class ChatService {
   private publicRouted(record: RoutedMessage) {
     const fork = record.forkSession ? this.store.sessions(true, record.forkSession)[0] : undefined;
     const run = record.runId && this.store.hasTurn(record.runId) ? this.store.get(record.runId) : undefined;
-    return { id: record.id, decision: record.decision, reason: record.reason, ...(record.note && { note: record.note }),
+    const copyOnly = Boolean(record.consumedAt || run && run.state !== 'accepted');
+    return { id: record.id, decision: record.decision, reason: record.reason, ...(record.note && record.reason !== 'owner-recalled' && { note: record.note }),
       decidedBy: record.decidedBy, state: record.state, text: stripTransportText(this.runtime.redact(record.input.text)),
       attachments: record.input.attachments.length, createdAt: record.createdAt, targetRun: record.targetRun,
       ...(record.reply && { reply: { id: record.reply.id, text: this.runtime.redact(record.reply.text) } }),
@@ -1072,6 +1078,7 @@ export class ChatService {
       ...(record.consumedAt && { consumedAt: record.consumedAt }),
       ...(record.state === 'pending' && { revision: record.updatedAt, queuePosition: record.queuePosition, draft: { attachments: record.input.attachments, projectFiles: record.input.projectFiles,
         workbook: record.input.workbook, route: record.input.route, text: stripTransportText(this.runtime.redact(record.input.text)) } }),
+      ...(copyOnly && { copyOnly }),
       editable: record.state === 'pending' && record.decision !== 'fork' };
   }
 
@@ -1092,6 +1099,23 @@ export class ChatService {
     if (!routed.revise(id, text)) throw new HttpError(409, 'routed-message-used');
     this.logRoute({ message: id, session: session.id, target: record.targetRun, decision: record.decision,
       reason: text === null ? 'owner-removed' : 'owner-edited', decidedBy: 'owner', modelCall: false, latencyMs: 0 });
+    this.notify(session.id);
+    return this.publicRouted(routed.get(id)!);
+  }
+
+  recallRouted(session: WebSession, id: string, revision: number, token: string) {
+    const routed = this.store.routedMessages();
+    const record = routed.get(id);
+    if (!record || record.sessionId !== session.id) throw new HttpError(404, 'routed-message-not-found');
+    if (record.state === 'removed' && record.reason === 'owner-recalled' && record.note === token) return this.publicRouted(record);
+    if (record.error === 'routed-delivery-unconfirmed') throw new HttpError(409, 'routed-delivery-unconfirmed');
+    if (record.state === 'consumed' || record.state === 'follow-up' || record.state === 'forked') {
+      throw new HttpError(409, 'routed-message-used');
+    }
+    if (this.rerouting.has(id)) throw new HttpError(409, 'routed-message-busy');
+    if (!routed.recall(id, revision, token)) throw new HttpError(409, 'routed-message-changed');
+    this.logRoute({ message: id, session: session.id, target: record.targetRun, decision: record.decision,
+      reason: 'owner-recalled', decidedBy: 'owner', modelCall: false, latencyMs: 0 });
     this.notify(session.id);
     return this.publicRouted(routed.get(id)!);
   }
@@ -1220,12 +1244,17 @@ export class ChatService {
     routed.update(item.id, { targetRun, ...(item.decision === 'merge' && { decision: 'queue', reason: 'turn-ended' }) });
   }
 
-  /**
-   * The owner's one-click correction. 「改成併入」 stops the forked turn if it is still running and merges the message
-   * into the original conversation's running turn, or runs it there next when nothing is running. 「改成另開」 takes a
-   * merged message back from the running turn when it has not used it yet (or withdraws its follow-up turn) and starts
-   * it in a new conversation.
-   */
+  copyRouted(session: WebSession, id: string) {
+    this.executionOwner(session);
+    const record = this.store.routedMessages().get(id);
+    if (!record || record.sessionId !== session.id) throw new HttpError(404, 'routed-message-not-found');
+    const item = this.publicRouted(record);
+    if (!item.copyOnly || item.error === 'routed-delivery-unconfirmed') throw new HttpError(409, 'routed-message-changed');
+    return { draft: { text: item.text, attachments: record.input.attachments, projectFiles: record.input.projectFiles,
+      workbook: record.input.workbook }, reply: item.reply };
+  }
+
+  /** Changes the route only after verifying that the prior work can still be withdrawn. */
   async reroute(session: WebSession, id: string, to: 'merge' | 'queue' | 'fork', pair?: Pairing) {
     const { owner } = this.executionOwner(session);
     if (this.stoppingAgents.has(owner.agentID)) throw new HttpError(409, 'agent-inactive');
@@ -1234,13 +1263,10 @@ export class ChatService {
     if (!record || record.sessionId !== session.id) throw new HttpError(404, 'routed-message-not-found');
     if (this.rerouting.has(id)) throw new HttpError(409, 'routed-message-busy');
     if (record.decision === to && record.state !== 'failed' || record.state === 'removed') throw new HttpError(409, 'routed-message-unchanged');
-    // The running work already read a merged message: it can still start separately, but not wait for later.
     if (record.error === 'routed-delivery-unconfirmed') throw new HttpError(409, 'routed-delivery-unconfirmed');
-    if (to === 'queue' && record.consumedAt) throw new HttpError(409, 'routed-message-used');
+    if (record.consumedAt) throw new HttpError(409, 'routed-message-used');
     this.rerouting.add(id);
-    if (pair) this.routedPairs.set(id, pair);
     const started = performance.now();
-    let corrected = id;
     try {
       const fork = record.forkSession ? this.store.sessions(true, record.forkSession)[0] : undefined;
       const priorSession = record.decision === 'fork' ? fork : session;
@@ -1252,40 +1278,33 @@ export class ChatService {
         withdraw = cancelled.state === 'cancelled';
         if (withdraw && priorSession === session) this.releaseRouted(session, prior.id);
       }
+      if (!withdraw) throw new HttpError(409, 'routed-message-used');
       this.executionOwner(session);
       if (this.stoppingAgents.has(owner.agentID)) throw new HttpError(409, 'agent-inactive');
-      if (withdraw && record.decision === 'fork') {
+      if (record.decision === 'fork') {
         this.forks.get(id)?.abort();
         if (fork && this.store.turns(fork.id).length <= (prior ? 1 : 0)) this.store.hideSession(fork.id);
       }
-      const copy = !withdraw || Boolean(record.consumedAt);
+      if (pair) this.routedPairs.set(id, pair);
       const current = this.runningTurn(session);
       const target = current ?? this.store.turns(session.id).at(-1);
       const gateway = this.ledger.agentModelSource(owner.agentID) === 'gateway';
       const canMergeInput = gateway && this.canMergeInput(session, record.input, record.reply);
       const decision = to === 'merge' && (!canMergeInput || current?.state === 'indeterminate') ? 'queue' : to;
-      const reason: RouteReason = copy ? 'owner-copied' : decision !== to ? !gateway ? 'helper-needs-follow-up' : 'input-needs-follow-up' :
+      const reason: RouteReason = decision !== to ? !gateway ? 'helper-needs-follow-up' : 'input-needs-follow-up' :
         ({ merge: 'owner-merge', queue: 'owner-queue', fork: 'owner-fork' } as const)[to];
       const change = { decision, reason, decidedBy: 'owner', state: decision === 'fork' ? 'forked' : 'pending',
         targetRun: target?.id ?? record.targetRun, forkSession: undefined, runId: undefined, error: undefined } as const;
-      if (copy) {
-        corrected = randomUUID();
-        const { updatedAt: _updatedAt, ...original } = record;
-        routed.insert({ ...original, ...change, id: corrected, input: { ...record.input, id: corrected }, consumedAt: undefined,
-          createdAt: Date.now() });
-        if (pair) this.routedPairs.set(corrected, pair);
-      } else {
-        routed.update(id, change);
-      }
-      this.logRoute({ message: corrected, session: session.id, target: change.targetRun, decision, reason,
+      routed.update(id, change);
+      this.logRoute({ message: id, session: session.id, target: change.targetRun, decision, reason,
         decidedBy: 'owner', modelCall: false, latencyMs: performance.now() - started });
-      if (decision === 'fork') await this.fork(session, corrected, this.stop.signal);
+      if (decision === 'fork') await this.fork(session, id, this.stop.signal);
       else if (!current) await this.flushMerges(session, change.targetRun);
     } finally {
       this.rerouting.delete(id);
       this.notify(session.id);
     }
-    return this.publicRouted(routed.get(corrected)!);
+    return this.publicRouted(routed.get(id)!);
   }
 
   private forkedFrom(sessionId: string) {
@@ -1421,11 +1440,6 @@ export class ChatService {
     return session;
   }
 
-  private async inspectRuntime(workId: string, run: RunRecord) {
-    this.modelSeat.hold(workId);
-    return this.turnSettlement(run.sessionID!, run.submissionID!).catch(() => undefined);
-  }
-
   private async turnSettlement(sessionID: string, submissionID: string, stop?: AbortSignal) {
     const { client } = this.runtime;
     const options = () => ({ signal: stop ? AbortSignal.any([call().signal, stop]) : call().signal });
@@ -1433,27 +1447,33 @@ export class ChatService {
       client.session.active(options()), client.session.inbox.list({ sessionID }, options()), client.permission.list({ sessionID }, options()),
       client.session.get({ sessionID }, options()), latestMessages(client, sessionID, submissionID, stop),
     ]);
-    if (session.id !== sessionID || active[sessionID] || inbox.length || permissions.length || (await client.session.active(options()))[sessionID]) return;
-    const reply = turnReply(data, submissionID);
+    if (session.id !== sessionID || active[sessionID] || inbox.length || permissions.length) return;
+    // A submission may have left the inbox while the first transcript read was in flight.
+    const reply = turnReply(data, submissionID) ??
+      turnReply(await latestMessages(client, sessionID, submissionID, stop), submissionID);
+    if ((await client.session.active(options()))[sessionID]) return;
     return { succeeded: Boolean(reply?.final || session.outcome === 'succeeded' && reply?.answer),
-      settled: Boolean(reply && session.outcome) };
+      settled: Boolean(reply && session.outcome), absent: !reply };
   }
 
-  private reconcileWhenIdle(workId: string, run: RunRecord) {
+  private reconcileWhenIdle(workId: string, run: RunRecord, afterRestart = false) {
     if (this.reconciling.has(workId) || this.stop.signal.aborted) return;
     const signal = this.stop.signal;
     const watch = async () => {
+      let previouslyAbsent = false;
       while (!signal.aborted) {
         await delay(1_000, undefined, { signal });
         const item = this.dispatcher.items.get(workId);
         if (!item || this.store.get(run.id).state !== 'indeterminate') return;
         if (item.state !== 'indeterminate' || !item.leaseId) continue;
         const evidence = await this.turnSettlement(run.sessionID!, run.submissionID!, signal).catch(() => undefined);
-        if (evidence?.succeeded || evidence?.settled) {
-          const resolved = await this.dispatcher.resolve(workId, item.leaseId, evidence.succeeded ? 'succeeded' : 'failed', 'runtime-reconciled')
-            .catch(() => false);
+        const absent = afterRestart && evidence?.absent === true;
+        if (evidence?.succeeded || evidence?.settled || absent && previouslyAbsent) {
+          const resolved = await this.dispatcher.resolve(workId, item.leaseId, evidence?.succeeded ? 'succeeded' : 'failed',
+            absent ? 'runtime-submission-absent' : 'runtime-reconciled').catch(() => false);
           if (resolved) return;
         }
+        previouslyAbsent = absent;
       }
     };
     this.reconciling.set(workId, watch().catch(() => {}).finally(() => { this.reconciling.delete(workId); }));
@@ -1604,7 +1624,8 @@ export class ChatService {
       this.recheckHelper(item.id, run);
       return;
     }
-    const evidence = await this.inspectRuntime(item.id, run);
+    this.modelSeat.hold(item.id);
+    const evidence = await this.turnSettlement(run.sessionID!, run.submissionID!).catch(() => undefined);
     if (run.state !== 'indeterminate') this.store.change(run.id, 'indeterminate', {
       errors: ['OEP restarted before this turn could be verified. The message was not resent'],
     });
@@ -1612,15 +1633,15 @@ export class ChatService {
       this.resolveTurn(item, 'succeeded');
       return { state: 'succeeded' } as const;
     }
-    if (item.source === 'direct' && run.mode === 'web-chat' && this.store.runStore === 'web') this.reconcileWhenIdle(item.id, run);
+    if (item.source === 'direct' && run.mode === 'web-chat' && this.store.runStore === 'web') this.reconcileWhenIdle(item.id, run, true);
   }
 
-  async canResolveTurn(item: WorkLease, outcome: ResolvedOutcome) {
+  async canResolveTurn(item: WorkLease, outcome: ResolvedOutcome, reason?: string) {
     if (!item.runId || !this.store.hasTurn(item.runId)) return outcome !== 'succeeded';
     const run = this.store.get(item.runId);
     if (run.external) return outcome === 'cancelled' && this.helperStopped(run);
     const evidence = await this.turnSettlement(run.sessionID!, run.submissionID!).catch(() => undefined);
-    return Boolean(evidence && (outcome !== 'succeeded' || run.state === 'verified' ||
+    return Boolean(evidence && (reason !== 'runtime-submission-absent' || evidence.absent) && (outcome !== 'succeeded' || run.state === 'verified' ||
           run.mode === 'web-chat' && evidence.succeeded));
   }
 

@@ -144,6 +144,12 @@ export class RoutedMessages {
       AND decision IN ('merge', 'queue')`).run(JSON.stringify({ ...record.input, text }), now, id).changes > 0;
   }
 
+  recall(id: string, revision: number, token: string, now = Date.now()) {
+    return this.db.prepare(`UPDATE web_routed_messages SET state='removed', reason='owner-recalled', note=?,
+      updated_at=MAX(updated_at+1,?) WHERE id=? AND updated_at=? AND state='pending' AND decision='queue'`)
+      .run(token, now, id, revision).changes > 0;
+  }
+
   /** Marks merged messages as delivered to the model; returns the IDs that changed. */
   consume(ids: readonly string[], now = Date.now()) {
     const update = this.db.prepare(`UPDATE web_routed_messages SET consumed_at=?, error=NULL, updated_at=MAX(updated_at+1,?)

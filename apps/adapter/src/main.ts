@@ -2947,6 +2947,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           throw new HttpError(400, 'invalid-json');
         }
         send(response, 200, chat.reviseRouted(session, input.id, input.action === 'edit' ? input.text as string : null, input.revision));
+      } else if (input.action === 'recall') {
+        if (typeof input.token !== 'string' || !uuid.test(input.token) || typeof input.revision !== 'number' ||
+            !Number.isSafeInteger(input.revision)) throw new HttpError(400, 'invalid-json');
+        send(response, 200, chat.recallRouted(session, input.id, input.revision, input.token));
+      } else if (input.action === 'copy') {
+        send(response, 200, chat.copyRouted(session, input.id));
       } else if (input.action === 'move' && (input.offset === -1 || input.offset === 1)) {
         chat.moveRouted(session, input.id, input.offset);
         send(response, 200, {});

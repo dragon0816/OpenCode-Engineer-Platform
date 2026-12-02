@@ -209,7 +209,7 @@ function setControls() {
   attachPastedPaths.hidden = !current?.pathPaste;
   attachPastedPaths.disabled = pick.disabled;
   const blocked = !current ? true : (!gatewayConfigured && (assistant?.modelSource ?? 'gateway') === 'gateway') ||
-    uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating || current.takingBack);
+    uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating || current.recall?.pending);
   const busy = Boolean(current) && activeStates.has(current.state?.runs.at(-1)?.state);
   send.disabled = !current ? !canStartMainSession() || !gatewayConfigured || uploadBusy || sending || stopped : blocked || busy;
   sendWhileRunning.hidden = !cancellable || !busy;
@@ -504,6 +504,7 @@ function render(context) {
       while (routedIndex < routed.length && routed[routedIndex].createdAt <= through) {
         const item = routed[routedIndex++];
         const entry = routedEntry(item, { readOnly, busy: Boolean(context.rerouting), open: openRoutedSession,
+          copy: routedId => void copyRoutedMessage(context, routedId),
           reroute: (routedId, to) => void rerouteMessage(context, routedId, to) });
         entries.set(item.id, entry);
         fragment.append(entry);
@@ -642,7 +643,6 @@ function forkedFromNotice(origin) {
 // Messages still waiting for the running work (插入目前工作 before its next step, or 排在後面): edit, remove or move them.
 function renderWaiting(context) {
   const waiting = current === context && !stopped ? waitingRouted(context.state?.routed) : [];
-  pendingMessages.hidden = !waiting.length;
   const items = new Map([...pendingList.children].map((item) => [item.dataset.pending, item]));
   const rows = waiting.map((item) => {
     const prior = items.get(item.id);
@@ -673,11 +673,11 @@ function renderWaiting(context) {
       setAttribute(editor, 'aria-label', message('routed.edit'));
       text.replaceWith(editor);
       actions.replaceChildren();
-      button(message('routed.save'), 'save', () => void reviseWaiting(context, item.id, editor.value));
+      button(message('routed.save'), 'save', () => void reviseWaiting(context, item.id, editor.value, item.revision));
       button(message('routed.cancel-edit'), 'cancel', () => { context.editingRouted = undefined; renderWaiting(context); });
       editor.focus();
     });
-    button(message('routed.remove'), 'remove', () => void reviseWaiting(context, item.id, null));
+    button(message('routed.remove'), 'remove', () => void reviseWaiting(context, item.id, null, item.revision));
     const queue = waiting.filter(other => other.targetRun === item.targetRun && other.decision === 'queue' &&
       !other.reason.endsWith('-interrupt'));
     const position = queue.indexOf(item);
@@ -688,6 +688,9 @@ function renderWaiting(context) {
     row.append(body, actions);
     return row;
   });
+  const ongoingEdit = items.get(context.editingRouted);
+  if (ongoingEdit && !rows.includes(ongoingEdit)) rows.push(ongoingEdit);
+  pendingMessages.hidden = !rows.length;
   pendingList.replaceChildren(...rows);
 }
 
@@ -704,17 +707,19 @@ async function moveWaiting(context, id, offset) {
   }
 }
 
-async function reviseWaiting(context, id, text) {
+async function reviseWaiting(context, id, text, revision) {
   if (context.rerouting || stopped || text !== null && !text.trim()) return;
   context.rerouting = true;
   try {
-    const routed = await request(`${context.path}/routed-messages`, { data: text === null ? { id, action: 'remove' } : { id, action: 'edit', text } });
+    const routed = await request(`${context.path}/routed-messages`, {
+      data: { id, revision, ...(text === null ? { action: 'remove' } : { action: 'edit', text }) },
+    });
+    context.editingRouted = undefined;
     if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((item) => item.id !== routed.id), routed];
   } catch (error) {
-    if (current === context) showError(error);
+    if (current === context) { context.requestError = true; showError(error); }
   } finally {
     context.rerouting = false;
-    context.editingRouted = undefined;
     if (current === context && context.state) render(context);
     refresh(context);
   }
@@ -1360,6 +1365,14 @@ function refresh(context) {
         else if (selected.get(id) === file) context.selected.delete(id);
       }
       context.state = state;
+      if (context.restoreRecall) {
+        context.restoreRecall = false;
+        for (const id of context.recall.composer.attachments) if (files.has(id)) context.selected.set(id, files.get(id));
+        if (context.recall.pending) void finishRecall(context);
+      } else if (context.recallRetry && context.recall?.pending && !context.rerouting) {
+        const item = state.routed?.find(({ id }) => id === context.recall.pending.id);
+        if (item?.state !== 'pending' || item?.revision !== context.recall.pending.revision) void finishRecall(context);
+      }
       render(context);
     } catch (error) {
       if (current === context && !stopped) {
@@ -1726,7 +1739,7 @@ rightPanel.addEventListener('keydown', (event) => {
 });
 document.addEventListener('keydown', (event) => {
   const disclosure = event.target.closest?.('details:is(#top-menu, .feature-more, #shortcuts)[open]');
-  if (event.key === 'Escape' && !event.defaultPrevented && disclosure) {
+  if (event.key === 'Escape' && !composing(event) && !event.defaultPrevented && disclosure) {
     event.preventDefault();
     disclosure.open = false;
     disclosure.querySelector('summary').focus();
@@ -1743,6 +1756,7 @@ function select(id) {
   voice.cancel();
   find('project-read').open = false;
   setAttachMenu(false);
+  if (current) saveRecallComposer(current);
   if (current) drafts.set(current.id, { text: prompt.value, projectFiles: find('composer-project-files').value,
     route: sendMode.value, workbook: current.draftWorkbook });
   current?.events.close();
@@ -1787,7 +1801,13 @@ function select(id) {
   localStorage.setItem('oep.activeSession', id);
   collapsedGroups.delete(scope.workspaceId);
   setText(sessionTitle, sessionLabel(session));
-  const draft = drafts.get(id);
+  const recall = readRecall(id);
+  const draft = recall?.composer ?? drafts.get(id);
+  if (recall) {
+    drafts.set(id, draft);
+    if (draft.reply) replies.set(id, draft.reply);
+    else replies.delete(id);
+  }
   prompt.value = draft?.text ?? '';
   sendMode.value = draft?.route ?? defaultBusyInputMode;
   messages.replaceChildren(node('p', message('chat.loading-session'), 'empty'));
@@ -1803,6 +1823,8 @@ function select(id) {
   const context = { id, path, abort: new AbortController(), events, selected: selections.get(id), draftUploads: draftUploads.get(id) };
   current = context;
   context.draftWorkbook = draft?.workbook;
+  context.recall = recall;
+  context.restoreRecall = Boolean(recall);
   updateAttachmentCount();
   updateProjectRead();
   renderReply();
@@ -3752,6 +3774,7 @@ async function removeSession(session, opener) {
     await request(path + '/remove', { data: { decision } });
     if (decision !== 'accept') return;
     drafts.delete(session.id);
+    forgetRecall(session.id);
     replies.delete(session.id);
     selections.delete(session.id);
     draftUploads.delete(session.id);
@@ -3901,6 +3924,7 @@ prompt.addEventListener('paste', (event) => {
   }
 });
 prompt.addEventListener('input', () => {
+  if (current) saveRecallComposer(current);
   const paste = current?.pathPaste;
   if (paste && prompt.value.slice(paste.start, paste.start + paste.text.length) !== paste.text) {
     current.pathPaste = undefined;
@@ -3973,7 +3997,7 @@ const executeCommand = bindCommands(prompt, find('slash-palette'), find('command
 });
 
 prompt.addEventListener('keydown', (event) => {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (event.key !== 'Enter' || event.shiftKey || composing(event)) return;
   event.preventDefault();
   if (!send.disabled) find('composer').requestSubmit(send);
   else if (!sendWhileRunning.hidden && !sendWhileRunning.disabled) find('composer').requestSubmit(sendWhileRunning);
@@ -3982,7 +4006,7 @@ prompt.addEventListener('keydown', (event) => {
 // message after this turn (排在後面), and Alt+Up takes the latest waiting message back into the composer to edit it.
 // Tab keeps its normal focus move when the composer is empty or no turn runs. The slash palette keeps its own keys.
 prompt.addEventListener('keydown', (event) => {
-  if (event.isComposing || !find('slash-palette').hidden) return;
+  if (composing(event) || !find('slash-palette').hidden) return;
   const running = !sendWhileRunning.hidden && !sendWhileRunning.disabled;
   if (event.key === 'Escape' && !cancelTurn.hidden && !cancelTurn.disabled) {
     event.preventDefault();
@@ -3992,6 +4016,9 @@ prompt.addEventListener('keydown', (event) => {
     event.preventDefault();
     sendMode.value = 'queue';
     find('composer').requestSubmit(sendWhileRunning);
+  } else if (event.key === 'ArrowUp' && event.altKey && current?.recall?.pending) {
+    event.preventDefault();
+    void finishRecall(current);
   } else if (event.key === 'ArrowUp' && event.altKey && !prompt.value && current) {
     const latest = waitingRouted(current.state?.routed).findLast(item => item.decision === 'queue');
     if (!latest) return;
@@ -4000,66 +4027,127 @@ prompt.addEventListener('keydown', (event) => {
   }
 });
 
+function composing(event) {
+  return event.isComposing || event.keyCode === 229;
+}
+
 async function takeBackWaiting(context, item) {
-  if (context.rerouting || stopped || !item.draft) return;
-  const { draft, reply } = item;
-  const projectInput = find('composer-project-files');
-  const previous = { text: prompt.value, route: sendMode.value, projectFiles: projectInput.value,
-    workbook: context.draftWorkbook, reply: replies.get(context.id) };
-  const files = new Map(context.state.attachments.map(file => [file.id, file]));
-  if (draft.attachments.some(id => !files.has(id) && !context.selected.has(id))) {
+  if (context.rerouting || stopped || !item.draft || context.recall?.pending) return;
+  const available = new Set(context.state.attachments.map(({ id }) => id));
+  if (item.draft.attachments.some(id => !available.has(id) && !context.selected.has(id))) {
     context.requestError = true;
     showError(message('server.session-attachment-not-found'));
     refresh(context);
     return;
   }
-  const added = draft.attachments.filter(id => files.has(id) && !context.selected.has(id));
-  const recalledProjectFiles = [...new Set([...previous.projectFiles.split(/\r?\n/), ...draft.projectFiles ?? []].filter(Boolean))].join('\n');
-  context.rerouting = true;
-  context.takingBack = true;
-  prompt.value = [previous.text, draft.text].filter(Boolean).join('\n\n');
-  const restoredText = prompt.value;
-  projectInput.value = recalledProjectFiles;
-  context.draftWorkbook = draft.workbook;
-  const recalledMode = item.reason.endsWith('-interrupt') ? 'interrupt' : item.decision;
-  sendMode.value = recalledMode;
-  for (const id of added) context.selected.set(id, files.get(id));
-  if (reply) replies.set(context.id, reply);
+  const pending = { id: item.id, revision: item.revision, token: crypto.randomUUID(), draft: item.draft, reply: item.reply,
+    route: item.reason.endsWith('-interrupt') ? 'interrupt' : item.decision };
+  context.recall = { pending, composer: composerSnapshot(context) };
+  try { persistRecall(context); }
+  catch {
+    context.recall = undefined;
+    context.requestError = true;
+    showError(message('routed.recall-storage-unavailable'));
+    return;
+  }
+  prompt.focus();
+  await finishRecall(context);
+}
+
+function recallKey(id) { return 'oep.recalledDraft.' + id; }
+
+function forgetRecall(id) {
+  try { sessionStorage.removeItem(recallKey(id)); } catch { /* Storage may be unavailable. */ }
+}
+
+function readRecall(id) {
+  try { return JSON.parse(sessionStorage.getItem(recallKey(id))); }
+  catch { return null; }
+}
+
+function persistRecall(context) {
+  sessionStorage.setItem(recallKey(context.id), JSON.stringify(context.recall));
+}
+
+function composerSnapshot(context) {
+  return { text: prompt.value, projectFiles: find('composer-project-files').value, route: sendMode.value,
+    workbook: context.draftWorkbook, reply: replies.get(context.id), attachments: [...context.selected.keys()] };
+}
+
+function saveRecallComposer(context) {
+  if (!context.recall || context.restoreRecall) return;
+  context.recall.composer = composerSnapshot(context);
+  try { persistRecall(context); } catch { /* The last saved transfer can still be reconciled on reload. */ }
+}
+
+function insertRoutedDraft(context, { draft, reply, route }) {
+  const files = new Map(context.state.attachments.map(file => [file.id, file]));
+  const projectInput = find('composer-project-files');
+  // The recalled text and edits made while its request ran meet only after the server commits the recall.
+  prompt.value = [draft.text, prompt.value].filter(Boolean).join('\n\n');
+  projectInput.value = [...new Set([...projectInput.value.split(/\r?\n/), ...draft.projectFiles ?? []].filter(Boolean))].join('\n');
+  context.draftWorkbook ||= draft.workbook;
+  if (route) sendMode.value = route;
+  for (const id of draft.attachments) if (files.has(id)) context.selected.set(id, files.get(id));
+  if (reply && !replies.has(context.id)) replies.set(context.id, reply);
   renderReply();
   updateAttachmentCount();
-  setControls();
   prompt.focus();
+}
+
+async function finishRecall(context) {
+  const pending = context.recall?.pending;
+  if (!pending || context.rerouting || stopped) return;
+  context.rerouting = true;
+  context.recallRetry = false;
+  setControls();
   try {
-    const routed = await request(`${context.path}/routed-messages`, { data: { id: item.id, action: 'remove', revision: item.revision } });
-    if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((entry) => entry.id !== item.id), routed];
+    const { id, revision, token } = pending;
+    const routed = await request(`${context.path}/routed-messages`, {
+      data: { id, action: 'recall', revision, token }, signal: context.abort?.signal,
+    });
+    if (current !== context) return;
+    context.state.routed = [...(context.state.routed ?? []).filter(entry => entry.id !== id), routed];
+    context.recall.pending = undefined;
+    insertRoutedDraft(context, pending);
+    context.requestError = false;
+    saveRecallComposer(context);
   } catch (error) {
-    // A definitive conflict leaves the server in charge of the message. Preserve any typing since the draft was restored.
-    if (error instanceof RequestError) {
-      const saved = current === context ? { text: prompt.value, projectFiles: projectInput.value, route: sendMode.value } : drafts.get(context.id);
-      if (saved?.text === restoredText) {
-        for (const id of added) if (context.selected.get(id) === files.get(id)) context.selected.delete(id);
-        if (reply && replies.get(context.id) === reply) {
-          if (previous.reply) replies.set(context.id, previous.reply);
-          else replies.delete(context.id);
-        }
-        if (current === context) {
-          prompt.value = previous.text;
-          if (projectInput.value === recalledProjectFiles) projectInput.value = previous.projectFiles;
-          if (sendMode.value === recalledMode) sendMode.value = previous.route;
-          context.draftWorkbook = previous.workbook;
-          renderReply();
-          updateAttachmentCount();
-        } else if (saved) drafts.set(context.id, previous);
+    if (current !== context) return;
+    if (error instanceof RequestError && error.status < 500) {
+      if (error.detail?.code === 'routed-message-busy') context.recallRetry = true;
+      else {
+        context.recall.pending = undefined;
+        saveRecallComposer(context);
       }
     }
-    if (current === context) { context.requestError = true; showError(error); }
+    context.requestError = true;
+    showError(error instanceof RequestError && error.detail?.code === 'routed-message-used' ? message('routed.recall-already-sent') : error);
   } finally {
     context.rerouting = false;
-    context.takingBack = false;
     if (current === context && context.state) render(context);
     refresh(context);
   }
 }
+
+async function copyRoutedMessage(context, id) {
+  if (context.rerouting || context.recall?.pending || stopped) return;
+  context.rerouting = true;
+  try {
+    const draft = await request(`${context.path}/routed-messages`, { data: { id, action: 'copy' } });
+    if (current === context) {
+      insertRoutedDraft(context, draft);
+      saveRecallComposer(context);
+    }
+  } catch (error) {
+    if (current === context) { context.requestError = true; showError(error); }
+  } finally {
+    context.rerouting = false;
+    if (current === context && context.state) render(context);
+  }
+}
+
+window.addEventListener('pagehide', () => { if (current) saveRecallComposer(current); });
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !event.defaultPrevented && !event.target.closest?.('dialog[open]') &&
       !chatView.hidden && !find('composer').hidden && !prompt.disabled) {
@@ -4107,6 +4195,8 @@ find('composer').addEventListener('submit', async (event) => {
     if (replies.get(context.id) === reference) replies.delete(context.id);
     if (current === context) renderReply();
     drafts.delete(context.id);
+    forgetRecall(context.id);
+    context.recall = undefined;
     if (current === context) {
       sendMode.value = defaultBusyInputMode;
       context.draftWorkbook = undefined;

@@ -5,7 +5,7 @@ export const isBusyInputMode = (value: unknown): value is BusyInputMode => busyI
 
 export type RouteReason = 'default-steer' | 'default-queue' | 'default-fork' | 'default-interrupt' | 'input-needs-follow-up' | 'helper-needs-follow-up' |
   'turn-ended' | 'owner-copied' | 'previous-unverified' | 'owner-merge' | 'owner-queue' | 'owner-fork' |
-  'owner-interrupt' | 'owner-edited' | 'owner-removed';
+  'owner-interrupt' | 'owner-edited' | 'owner-removed' | 'owner-recalled';
 
 /**
  * One writer per project folder: turns that may change an assistant's project files take its lock and others wait

@@ -65,7 +65,7 @@ export function enteredMarker(item) {
  * One routed message: the owner's text, where it went and the correction button.
  * `open(sessionId)` opens the forked conversation; `reroute(id, to)` moves the message.
  */
-export function routedEntry(item, { open, reroute, readOnly, busy }) {
+export function routedEntry(item, { open, reroute, copy, readOnly, busy }) {
   const entry = element('article', '', 'message user routed-message');
   entry.dataset.id = item.id;
   entry.dataset.routed = item.id;
@@ -122,14 +122,16 @@ export function routedEntry(item, { open, reroute, readOnly, busy }) {
       control.type = 'button';
       control.dataset.routedAction = to;
       control.disabled = busy;
-      control.addEventListener('click', () => reroute(item.id, to));
+      control.addEventListener('click', () => to === 'copy' ? copy(item.id) : reroute(item.id, to));
       actions.append(control);
     };
-    // Every other choice is one click away; a message the running work already read cannot wait for later.
-    if (item.decision !== 'merge') button('merge', message('routed.change-to-merge'));
-    if (item.decision !== 'queue' && !item.consumedAt) button('queue', message('routed.change-to-queue'));
-    if (item.decision !== 'fork' || item.state === 'failed') {
-      button('fork', item.decision === 'fork' ? message('routed.retry-fork') : message('routed.change-to-fork'));
+    if (item.copyOnly) button('copy', message('routed.copy-to-draft'));
+    else {
+      if (item.decision !== 'merge') button('merge', message('routed.change-to-merge'));
+      if (item.decision !== 'queue') button('queue', message('routed.change-to-queue'));
+      if (item.decision !== 'fork' || item.state === 'failed') {
+        button('fork', item.decision === 'fork' ? message('routed.retry-fork') : message('routed.change-to-fork'));
+      }
     }
     entry.append(actions);
   }
