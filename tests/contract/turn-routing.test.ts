@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { ServerResponse } from 'node:http';
 import { test } from 'node:test';
 import { startGateway, type GatewayTrace } from '../../apps/adapter/src/opencode/gateway.ts';
-import { deliveryEvidence, deliveryReceipt, injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts';
+import { deliveryAttempt, deliveryProven, injectMerged, toolCallIds } from '../../apps/adapter/src/opencode/merged-messages.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { nonceMarker } from '../../apps/adapter/src/opencode/tool-transport.ts';
 import { historyLimitDefaults, turnMarker, type TurnBoundary } from '../../apps/adapter/src/opencode/turn-limits.ts';
@@ -751,11 +751,12 @@ async function steerRelay(t: { after: (cleanup: () => Promise<void> | void) => v
   relay.setTurnBoundary({ id: 'active', marker, limits: historyLimitDefaults, signal: new AbortController().signal,
     merges: () => routed.merges('active').map(({ id, input }) => ({ id, text: input.text })),
     claimMerges: ids => { const claimed = routed.claim(ids); if (claimed.length) calls.push('claim'); return claimed; },
-    forwarding: (ids, receipt) => { calls.push('forwarding'); routed.forwarding(ids, receipt); },
-    returnMerges: (ids, forwarded) => { calls.push(forwarded ? 'return-forwarded' : 'return'); routed.unclaim(ids, forwarded); },
+    forwarding: (ids, attempt) => { calls.push('forwarding'); routed.forwarding(ids, attempt); },
+    returnMerges: ids => { calls.push('return'); routed.unclaim(ids); },
+    unwritten: (ids, attempt) => { calls.push('unwritten'); routed.unwritten(ids, attempt); },
     consumed: ids => { calls.push('consumed'); routed.consume(ids); } });
-  const post = (stream = true, history: object[] = []) => fetch(relay.baseURL + '/chat/completions', { method: 'POST',
-    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+  const post = (stream = true, history: object[] = [], headers: Record<string, string> = {}) => fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json', ...headers },
     body: JSON.stringify({ model: 'synthetic', stream, messages: [{ role: 'user', content: 'Current work' + marker }, ...history] }) });
   const record = () => routed.get(input.id)!;
   return { routed, input, post, record, calls, traces, bodies };
@@ -783,7 +784,7 @@ test('a steer whose completion could not be written because OpenCode closed the 
   assert.equal(untouched, true);
   await until(() => record().state === 'pending');
   assert.deepEqual([record().state, record().error, record().consumedAt, record().delivery], ['pending', undefined, undefined, undefined]);
-  assert.deepEqual(calls, ['claim', 'forwarding', 'return-forwarded'], 'the claim returned once it was known that nothing was written');
+  assert.deepEqual(calls, ['claim', 'forwarding', 'unwritten'], 'the claim returned once it was known that nothing was written');
   // The retry of the step claims the message again, carries it, and this time OpenCode receives the completion.
   const retry = await post();
   assert.equal(retry.status, 200);
@@ -814,7 +815,7 @@ test('a steer whose completion was being written when the connection closed is n
   // Still claimed: not delivered, not back in the queue, and it cannot be edited, removed or run as a follow-up.
   assert.deepEqual(calls, ['claim', 'forwarding']);
   assert.deepEqual([record().state, record().error, record().consumedAt], ['consumed', 'routed-delivery-unconfirmed', undefined]);
-  assert.deepEqual(record().delivery?.calls, ['call-first'], 'the receipt names what OpenCode would hold if it received the completion');
+  assert.deepEqual(record().delivery?.map(({ calls }) => calls), [['call-first']], 'the record names what OpenCode would hold if it received the completion');
   assert.deepEqual(routed.pending('active'), []);
   assert.deepEqual(routed.unclaim([input.id]), [], 'a claim whose completion was being written is not returned blindly');
   assert.equal(routed.revise(input.id, 'Edit while delivery is unsettled', record().updatedAt), false);
@@ -825,7 +826,7 @@ test('a steer whose completion was being written when the connection closed is n
   assert.equal(next.status, 200);
   await next.text();
   await until(() => record().consumedAt !== undefined);
-  assert.deepEqual(calls, ['claim', 'forwarding', 'consumed']);
+  assert.deepEqual(calls, ['claim', 'forwarding', 'forwarding', 'consumed'], 'the second attempt is recorded too');
   const sent = JSON.parse(bodies[1]).messages as { role: string; content: unknown }[];
   assert.deepEqual(sent.map(({ role }) => role), ['user', 'user', 'assistant', 'tool'], 'carried where it was first delivered');
   assert.match(String(sent[1].content), /Synthetic steer text/);
@@ -891,20 +892,81 @@ test('a cooldown does not widen after a stream without any choice', { timeout: 1
   for (const response of await Promise.all(waiting)) assert.equal(response.status, 200);
 });
 
-test('a delivery receipt is found in OpenCode’s replies by its tool calls or its text', () => {
+// Reviewer probe (round 7): the completion of a second request that carried the same steer was written to a connection
+// that closed as well. Only the first attempt had a record, so the transcript, which held the second completion's tool
+// call, was read as "not delivered" and the steer ran again as a follow-up.
+test('every ambiguous write of a completion that carries a steer leaves its own record, and none returns the steer', { timeout: 20_000 }, async t => {
+  let answers = 0;
+  const relayed = await steerRelay(t, async () => completion('synthetic', toolCall(0, 'synthetic-call-' + ++answers, 'synthetic_tool', {}), 'tool_calls'));
+  const { record, calls, post, bodies, routed, input } = relayed;
+  const claimed = () => [record().state, record().error, record().consumedAt];
+  const writeHead = ServerResponse.prototype.writeHead;
+  // First attempt: only the headers leave OEP before the connection is destroyed. OpenCode has no completion.
+  ServerResponse.prototype.writeHead = function (this: ServerResponse, ...args: Parameters<ServerResponse['writeHead']>) {
+    const result = writeHead.apply(this, args);
+    const headers = args.find(value => value && typeof value === 'object') as Record<string, unknown> | undefined;
+    if (headers?.['content-type'] === 'text/event-stream') {
+      this.flushHeaders();
+      this.destroy();
+    }
+    return result;
+  } as ServerResponse['writeHead'];
+  try { await assert.rejects(post().then(response => response.text())); }
+  finally { ServerResponse.prototype.writeHead = writeHead; }
+  await until(() => record().delivery?.length === 1);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.deepEqual(claimed(), ['consumed', 'routed-delivery-unconfirmed', undefined]);
+  // Second attempt: OpenCode receives the whole completion, but the connection closes behind it, so OEP cannot tell.
+  const second = await post(true, [], { connection: 'close' });
+  assert.ok((await second.text()).includes('synthetic-call-2'));
+  await until(() => record().delivery?.length === 2);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.match(String(JSON.parse(bodies[1]).messages[1].content), /Synthetic steer text/, 'the second request carried the steer');
+  assert.deepEqual(claimed(), ['consumed', 'routed-delivery-unconfirmed', undefined]);
+  assert.deepEqual(record().delivery?.map(({ calls }) => calls), [['synthetic-call-1'], ['synthetic-call-2']]);
+  assert.deepEqual(calls, ['claim', 'forwarding', 'forwarding']);
+  // What OpenCode's transcript holds after this (the second tool call) proves the delivery.
+  assert.equal(deliveryProven(new Set(['synthetic-call-2']), record().delivery!), true);
+  // Third attempt: not one byte is written. That attempt did not happen, but the two before it may have arrived, so the
+  // steer does not return to the queue.
+  ServerResponse.prototype.writeHead = function (this: ServerResponse, ...args: Parameters<ServerResponse['writeHead']>) {
+    const headers = args.find(value => value && typeof value === 'object') as Record<string, unknown> | undefined;
+    if (headers?.['content-type'] === 'text/event-stream') { this.destroy(); return this; }
+    return writeHead.apply(this, args);
+  } as ServerResponse['writeHead'];
+  try { await assert.rejects(post()); }
+  finally { ServerResponse.prototype.writeHead = writeHead; }
+  await until(() => calls.includes('unwritten'));
+  assert.deepEqual(claimed(), ['consumed', 'routed-delivery-unconfirmed', undefined]);
+  assert.deepEqual(record().delivery?.map(({ calls }) => calls), [['synthetic-call-1'], ['synthetic-call-2']]);
+  assert.deepEqual(routed.pending('active'), []);
+  assert.deepEqual(routed.unclaim([input.id]), []);
+  assert.equal(routed.revise(input.id, 'Edit while delivery is unsettled', record().updatedAt), false);
+});
+
+test('a delivery is proven only by a tool call the completion introduced, never by text', () => {
   const frames = [{ choices: [{ index: 0, delta: { role: 'assistant', content: 'Synthetic ' } }] },
     { choices: [{ index: 0, delta: { content: 'answer', tool_calls: [{ index: 0, id: 'call-a', function: { name: 'tool', arguments: '{}' } }] } }] },
+    { choices: [{ index: 0, delta: { tool_calls: [{ index: 1, id: 'call-reused', function: { name: 'tool', arguments: '{}' } }] } }] },
     { choices: [{ index: 1, delta: { content: 'another choice', tool_calls: [{ index: 0, id: 'call-other' }] } }] },
     { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }];
-  const receipt = deliveryReceipt('delivery-1', frames);
-  assert.deepEqual([receipt.id, receipt.calls, typeof receipt.text], ['delivery-1', ['call-a'], 'string']);
-  assert.deepEqual(deliveryReceipt('delivery-2', [{ choices: [{ index: 0, message: { content: ' Synthetic answer\n', tool_calls: [{ id: 'call-a' }] } }] }]),
-    { ...receipt, id: 'delivery-2' }, 'a whole completion and a streamed one leave the same receipt');
-  assert.equal(deliveryEvidence([{ calls: ['call-earlier'], text: '' }, { calls: ['call-a'], text: '' }], receipt), 'present');
-  assert.equal(deliveryEvidence([{ calls: [], text: 'Synthetic answer ' }], receipt), 'present');
-  assert.equal(deliveryEvidence([{ calls: ['call-earlier'], text: 'Synthetic' }], receipt), 'absent');
-  assert.equal(deliveryEvidence([], receipt), 'absent');
-  const empty = deliveryReceipt('delivery-3', [{ choices: [{ index: 0, delta: { reasoning_content: 'Synthetic reasoning' } }] }]);
-  assert.deepEqual(empty, { id: 'delivery-3', calls: [] });
-  assert.equal(deliveryEvidence([{ calls: [], text: '' }], empty), 'unknown', 'nothing to look for is never taken as not delivered');
+  // An ID the conversation already held identifies nothing: a provider that reuses IDs would make an earlier call match.
+  const known = toolCallIds([{ role: 'user', content: 'Question' }, { role: 'assistant', tool_calls: [{ id: 'call-reused' }] },
+    { role: 'tool', tool_call_id: 'call-reused', content: 'Synthetic result' }, { role: 'tool', tool_call_id: 'call-result-only' }]);
+  assert.deepEqual([...known].sort(), ['call-result-only', 'call-reused']);
+  const attempt = deliveryAttempt('delivery-1', frames, known);
+  assert.deepEqual(attempt, { id: 'delivery-1', calls: ['call-a'] });
+  assert.deepEqual(deliveryAttempt('delivery-2', [{ choices: [{ index: 0, message: { content: ' Synthetic answer\n',
+    tool_calls: [{ id: 'call-a' }, { id: 'call-reused' }] } }] }], known),
+  { ...attempt, id: 'delivery-2' }, 'a whole completion and a streamed one leave the same record');
+  assert.equal(deliveryProven(new Set(['call-earlier', 'call-a']), [attempt]), true);
+  assert.equal(deliveryProven(new Set(['call-earlier', 'call-reused']), [attempt]), false);
+  assert.equal(deliveryProven(new Set(), [attempt]), false);
+  // Any attempt that carried the message proves it.
+  assert.equal(deliveryProven(new Set(['call-b']), [attempt, { id: 'delivery-3', calls: ['call-b'] }]), true);
+  // A completion with text only leaves nothing that identifies it, whatever OpenCode holds.
+  const textOnly = deliveryAttempt('delivery-4', [{ choices: [{ index: 0, delta: { content: 'I will check' } }] }], new Set());
+  assert.deepEqual(textOnly, { id: 'delivery-4', calls: [] });
+  assert.equal(deliveryProven(new Set(['call-a']), [textOnly]), false);
+  assert.equal(deliveryProven(new Set(), []), false);
 });

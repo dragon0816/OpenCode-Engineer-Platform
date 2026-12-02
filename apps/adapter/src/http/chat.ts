@@ -84,7 +84,7 @@ import { toolUseGuidance } from '../opencode/tool-groups.ts';
 import { terminalGitExecutable } from '../runs/terminal-git.ts';
 import { type BusyInputMode, type RouteReason } from '../runs/turn-routing.ts';
 import type { RoutedMessage } from '../runs/routed-messages.ts';
-import { deliveryEvidence, type DeliveredReply } from '../opencode/merged-messages.ts';
+import { deliveryProven } from '../opencode/merged-messages.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
@@ -273,7 +273,8 @@ export class ChatService {
   /** Helper turns whose process is over although its PID may answer: the owner stopped the turn, or the PID was reused. */
   private readonly endedHelpers = new Set<string>();
   /** Forwarded claims whose completion left nothing to look for in OpenCode's transcript; they are not checked again. */
-  private readonly unknownDeliveries = new Set<string>();
+  /** Unconfirmed deliveries this process already looked up in OpenCode's transcript without finding proof. */
+  private readonly unprovenDeliveries = new Set<string>();
   /**
    * Sanitizes assistant text before it is shown or saved. Complete text only has whole secrets replaced. `cut` marks text
    * that was cut off (a reply still streaming, a truncated slice), where a trailing credential prefix is withheld too.
@@ -433,9 +434,9 @@ export class ChatService {
       if (this.stop.signal.aborted) return;
       const activeAgents = new Set(this.store.agents().filter(agent => agent.state === 'active').map(agent => agent.id));
       this.store.routedMessages().recoverFollowUps();
-      // No model request survives a restart. A claim whose completion was never written returns to its queue. One whose
-      // completion the relay had begun to write keeps its receipt and is settled against OpenCode's transcript when its
-      // turn is closed (see settleDeliveries).
+      // No model request survives a restart. A claim whose completion was never written returns to its queue. One with
+      // an attempt on record stays claimed: it is retired only if OpenCode's transcript proves the delivery (see
+      // proveDeliveries) and is never sent again by OEP itself.
       this.store.routedMessages().unclaim(this.store.routedMessages().unconfirmed());
       for (const session of this.store.sessions()) {
         const owner = this.store.sessionOwner(session);
@@ -1100,8 +1101,8 @@ export class ChatService {
     const failedFollowUp = record.state === 'follow-up' && run?.state === 'failed' && run.unsubmitted;
     const restoreToDraft = Boolean(failedFollowUp || record.state === 'failed' && record.decision !== 'fork' &&
       record.error !== 'agent-inactive' && record.error !== 'routed-delivery-unconfirmed');
-    // A claim that no request is carrying should not exist (it returns to the queue). If one does, the owner can still
-    // copy the text back to the composer.
+    // A claim no request is carrying any more is one whose delivery could not be confirmed. OEP neither sends it again
+    // nor retires it: the owner sees it as unconfirmed and can copy the text back to the composer.
     const unconfirmed = record.error === 'routed-delivery-unconfirmed' && !this.disclosing.has(record.id);
     const copyOnly = Boolean(restoreToDraft || record.consumedAt || unconfirmed || run && run.state !== 'accepted');
     return { id: record.id, decision: record.decision, reason: record.reason, ...(record.note && record.reason !== 'owner-recalled' && { note: record.note }),
@@ -1230,12 +1231,12 @@ export class ChatService {
     if (running) return running.then(() => this.flushMerges(session, runId));
     const routed = this.store.routedMessages();
     // The turn is over. A claim no request is carrying any more, whose completion was never written, was not delivered:
-    // its message runs next. One whose completion the relay began to write is settled against OpenCode's transcript first.
+    // its message runs next. One with an attempt on record is looked up in OpenCode's transcript, once per start.
     routed.unclaim(routed.unconfirmed(runId).filter(id => !this.disclosing.has(id)));
-    const forwarded = routed.forwarded(runId).filter(({ id }) => !this.disclosing.has(id) && !this.unknownDeliveries.has(id));
+    const forwarded = routed.forwarded(runId).filter(({ id }) => !this.disclosing.has(id) && !this.unprovenDeliveries.has(id));
     if (!forwarded.length && !routed.pending(runId).length) return Promise.resolve();
     const drain = (async () => {
-      if (forwarded.length) await this.settleDeliveries(session, runId, forwarded);
+      if (forwarded.length) await this.proveDeliveries(session, runId, forwarded);
       if (routed.pending(runId).length) await this.drainRouted(session, runId);
     })().finally(() => {
       this.draining.delete(session.id);
@@ -1246,34 +1247,33 @@ export class ChatService {
   }
 
   /**
-   * The turn is over, so OpenCode is done with every model request of it. Its transcript now decides about a completion
-   * the relay began to write without learning whether it arrived: if the transcript holds that completion, the messages
-   * it carried were delivered; if it does not, nothing the completion asked for ran and the messages return to the queue.
-   * When the transcript cannot be read, or the completion left nothing to look for, the messages stay as they are (never
-   * sent again by OEP itself) and the owner can copy them to the draft.
+   * The turn is over and the relay began to write a completion that carried these messages without learning whether it
+   * arrived. A message is retired here only on proof: an assistant message of this turn in OpenCode's transcript holds a
+   * tool call that one of the recorded attempts introduced. Everything else leaves the message as it is: claimed, shown
+   * as unconfirmed with 「複製到草稿」, and never sent again by OEP. Nothing here returns a message to the queue, because
+   * a transcript without the tool call does not prove that the completion never arrived.
    */
-  private async settleDeliveries(session: WebSession, runId: string, records: RoutedMessage[]) {
+  private async proveDeliveries(session: WebSession, runId: string, records: RoutedMessage[]) {
     const routed = this.store.routedMessages();
+    for (const record of records) this.unprovenDeliveries.add(record.id);
     const submission = this.store.hasTurn(runId) ? this.store.get(runId).submissionID : undefined;
-    let replies: DeliveredReply[];
+    const held = new Set<string>();
     try {
       if (!submission) return;
       const data = await latestMessages(this.runtime.client, session.upstreamID, submission, this.stop.signal);
       const own = data.findIndex(({ id, type }) => id === submission && type === 'user');
-      if (own < 0) return;
-      // Newest first: everything before the turn's own message came after it.
-      replies = data.slice(0, own).flatMap(message => message.type === 'assistant' ? [{
-        calls: message.content.flatMap(part => part.type === 'tool' ? [part.id] : []),
-        text: message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join(''),
-      }] : []);
+      // Newest first: the turn's replies are in front of its own message, up to the next turn's message.
+      for (let index = own - 1; index >= 0 && data[index].type !== 'user'; index--) {
+        const message = data[index];
+        if (message.type !== 'assistant') continue;
+        for (const part of message.content) if (part.type === 'tool') held.add(part.id);
+      }
     } catch { return; }
     for (const record of records) {
-      const evidence = deliveryEvidence(replies, record.delivery!);
-      if (evidence === 'present') {
-        this.routedPairs.delete(record.id);
-        routed.consume([record.id]);
-      } else if (evidence === 'absent') routed.unclaim([record.id], true);
-      else this.unknownDeliveries.add(record.id);
+      if (!deliveryProven(held, record.delivery ?? [])) continue;
+      this.routedPairs.delete(record.id);
+      this.unprovenDeliveries.delete(record.id);
+      routed.consume([record.id]);
     }
   }
 
@@ -2612,8 +2612,9 @@ export class ChatService {
           }
           return claimed;
         },
-        forwarding: (ids, receipt) => { routedMessages?.forwarding(ids, receipt); },
-        returnMerges: (ids, forwarded) => { routedMessages?.unclaim(ids, forwarded); },
+        forwarding: (ids, attempt) => { routedMessages?.forwarding(ids, attempt); },
+        returnMerges: ids => { routedMessages?.unclaim(ids); },
+        unwritten: (ids, attempt) => { routedMessages?.unwritten(ids, attempt); },
         consumed: ids => {
           for (const id of ids) this.routedPairs.delete(id);
           if (routedMessages?.consume(ids).length) this.notify(session.id);

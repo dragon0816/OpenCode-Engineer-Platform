@@ -497,7 +497,7 @@ const messages = {
   'routed-message-unchanged': "這則訊息已經是這樣處理。",
   'routed-message-busy': "這則訊息正在移動，請稍候再試。",
   'routed-message-changed': "這則待送訊息已變更，請重新載入後再試。",
-  'routed-delivery-unconfirmed': "這則訊息正在送給目前工作，暫時無法修改或移除。若未送達，會回到等待中的訊息。",
+  'routed-delivery-unconfirmed': "這則訊息已送往目前工作，現在無法修改或移除。確定沒有送達時，它會回到等待中的訊息；無法確認時，OEP 不會自動重送，你可以複製到草稿再決定。",
   'routed-message-used': "目前工作已讀取這則訊息，無法再修改或排到後面。",
   'routed-fork-unavailable': "這則訊息無法另開對話處理（含有本機參照）。",
   'routed-fork-failed': "無法另開對話處理這則訊息。",

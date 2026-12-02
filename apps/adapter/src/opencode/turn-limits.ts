@@ -1,5 +1,5 @@
 import type { RelayScope } from './scoped-completion.ts';
-import type { DeliveryReceipt, MergedMessage } from './merged-messages.ts';
+import type { DeliveryAttempt, MergedMessage } from './merged-messages.ts';
 
 // OEP does not limit how long a turn runs or how many tools it calls (owner decision 2026-12-01): OpenCode, the model
 // provider or the external helper decides when to give up, and the owner can stop a turn. These settings only bound the
@@ -113,18 +113,20 @@ export type TurnBoundary = {
   merges?: () => readonly MergedMessage[];
   /** Claims the merged messages a model request is about to carry; returns the IDs it may send. */
   claimMerges?: (ids: readonly string[]) => readonly string[];
-  /** OpenCode received the completion that first carried these messages: they are delivered. */
+  /** OpenCode received a completion whose request carried these messages: they are delivered. */
   consumed?: (ids: readonly string[]) => void;
   /**
-   * The relay is about to write the completion that first carries these messages. The receipt is saved first, so that
-   * OpenCode's own record can settle the delivery if the write, or OEP itself, is cut short.
+   * The relay is about to write a completion whose request carried these messages, for the first time or again while an
+   * earlier attempt is unsettled. Every such attempt is saved before its first byte is written.
    */
-  forwarding?: (ids: readonly string[], receipt: DeliveryReceipt) => void;
+  forwarding?: (ids: readonly string[], attempt: DeliveryAttempt) => void;
+  /** The request never came to write a completion: nothing of it reached OpenCode, and its claims go back to their queue. */
+  returnMerges?: (ids: readonly string[]) => void;
   /**
-   * No model output of the request reached OpenCode: these claims go back to their queue. `forwarded` says the write had
-   * started and was then found not to have arrived (no byte left OEP, or OpenCode's record does not hold it).
+   * Not one byte of this attempt was written. Its record is dropped, and a message that no other attempt carried goes
+   * back to its queue.
    */
-  returnMerges?: (ids: readonly string[], forwarded?: boolean) => void;
+  unwritten?: (ids: readonly string[], attempt: string) => void;
   /** The request that claimed these messages is over, whatever its outcome. */
   mergeAttemptEnded?: (ids: readonly string[]) => void;
 };

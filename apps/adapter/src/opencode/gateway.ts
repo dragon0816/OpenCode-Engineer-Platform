@@ -7,7 +7,7 @@ import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
 import { boundedUpstreamText, bufferedCompletion, CompletionFormatError, redactFields, redactJson, upstreamJson, validateCompletion } from '../../../../scripts/phase0/probe-redaction.ts';
 
 import { countModelTools, latestTurnUser, limitHistory, markerIndex } from './turn-limits.ts';
-import { deliveryReceipt, injectMerged } from './merged-messages.ts';
+import { deliveryAttempt, injectMerged, toolCallIds } from './merged-messages.ts';
 import type { TurnBoundary } from './turn-limits.ts';
 import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce, withoutToolCalls } from './scoped-completion.ts';
 import { objectRecord, safeModelText, stripTransport } from './tool-transport.ts';
@@ -404,7 +404,8 @@ export async function startGateway(options: GatewayConnection & {
   const backoff = new GatewayBackoff();
   const delivered = new WeakMap<TurnBoundary, Map<string, string>>();
   // Merged messages whose completion was written to a connection that closed around the write. Later requests of the turn
-  // keep carrying them at the same place, and the next completion OpenCode verifiably receives settles them as delivered.
+  // keep carrying them at the same place. Each of those is a further attempt with its own record, and the first
+  // completion OpenCode verifiably receives settles them as delivered.
   const unsettled = new WeakMap<TurnBoundary, Set<string>>();
   let requests = 0;
   const outages = new Set<AbortController>();
@@ -566,15 +567,17 @@ export async function startGateway(options: GatewayConnection & {
           }
           const { definitions, carried } = prepared;
           /**
-           * Writes the completion to OpenCode and settles the merged messages it carried by what happened to that write.
-           * Until the write starts nothing the model produced has reached OpenCode, so every earlier outcome (an upstream
-           * error, an unusable stream, Stop, a connection that is already closed) returns the claim in `finally`.
+           * Writes the completion to OpenCode and settles the merged messages its request carried by what happened to
+           * that write. Until the write starts nothing the model produced has reached OpenCode, so every earlier outcome
+           * (an upstream error, an unusable stream, Stop, a connection that is already closed) returns the claim in
+           * `finally`. Every attempt is recorded before its first byte is written. Then:
            * - The whole completion was handed to a connection that is still open afterwards: delivered.
-           * - The connection closed and not one byte had been written to it: not delivered, the claim returns.
-           * - The connection closed around the write: not known here. The receipt saved before the write lets OpenCode's
-           *   own transcript decide when the turn is over (the adapter does that). Meanwhile the message is neither
-           *   retired nor claimed again; later requests of the turn carry it at the same place, and the next completion
-           *   that does arrive settles it as delivered.
+           * - The connection closed and not one byte had been written to it: this attempt did not happen. Its record is
+           *   dropped, and a message no other attempt carried returns to its queue.
+           * - The connection closed around the write: not known. The message stays claimed. OEP never sends it again
+           *   by itself and never retires it on a guess. Later requests of the turn carry it at the same place, and the
+           *   first completion that verifiably arrives settles it as delivered. If none does, the adapter looks for the
+           *   recorded tool calls in OpenCode's transcript, and otherwise leaves the decision to the owner.
            */
           const forward = async (contentType: string, body: string, frames: readonly unknown[]) => {
             const write = () => {
@@ -588,7 +591,9 @@ export async function startGateway(options: GatewayConnection & {
               abort.abort();
               throw new Error('OpenCode closed the connection');
             }
-            if (carried) policy.forwarding?.(carried.ids, deliveryReceipt(randomUUID(), frames));
+            const ids = [...open ?? [], ...carried?.ids ?? []];
+            const attempt = deliveryAttempt(randomUUID(), frames, toolCallIds(messages));
+            policy.forwarding?.(ids, attempt);
             returnMerges = undefined;
             const before = socket.bytesWritten;
             const written = new Promise<boolean>(resolve => {
@@ -600,13 +605,12 @@ export async function startGateway(options: GatewayConnection & {
             const finished = await written && (await nextLoop(), !socket.destroyed);
             if (finished) {
               if (carried) delivered.set(policy, new Map([...delivered.get(policy) ?? [], ...carried.anchors]));
-              policy.consumed?.([...open ?? [], ...carried?.ids ?? []]);
+              policy.consumed?.(ids);
               unsettled.delete(policy);
-            } else if (!carried) return;
-            else if (socket.bytesWritten === before) policy.returnMerges?.(carried.ids, true);
+            } else if (socket.bytesWritten === before) policy.unwritten?.(ids, attempt.id);
             else {
-              delivered.set(policy, new Map([...delivered.get(policy) ?? [], ...carried.anchors]));
-              unsettled.set(policy, new Set([...open ?? [], ...carried.ids]));
+              if (carried) delivered.set(policy, new Map([...delivered.get(policy) ?? [], ...carried.anchors]));
+              unsettled.set(policy, new Set(ids));
             }
           };
           signal.throwIfAborted();

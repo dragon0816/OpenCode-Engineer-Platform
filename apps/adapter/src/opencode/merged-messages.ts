@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto';
-
 /**
  * Messages the owner sent while a turn was running and that OEP merged into it (owner decision 2026-12-02). The relay
  * adds them to the model request as additional user messages: a message is first delivered with the next model request
@@ -57,47 +55,54 @@ export function injectMerged<T extends Message>(messages: readonly T[], current:
 }
 
 /**
- * What OEP keeps of a completion that first carried merged messages, to settle later whether OpenCode received it.
- * `id` names the delivery. `calls` are the completion's tool call IDs and `text` the SHA-256 of its assistant text
- * (absent when it has none), both exactly as forwarded: OpenCode stores the tool calls and the text in its transcript.
+ * What OEP keeps of one attempt to hand OpenCode a completion that carried merged messages. `id` names the attempt.
+ * `calls` are the tool call IDs the completion introduced: IDs the conversation did not hold before it. OpenCode stores
+ * the tool calls of a completion it received under those IDs, so one of them in the turn's transcript identifies that
+ * completion exactly. A completion that introduced no tool call (text only) leaves nothing that identifies it: equal
+ * text can come from any reply, so text is never used as evidence.
  */
-export type DeliveryReceipt = { id: string; calls: string[]; text?: string };
-/** An assistant message as OpenCode holds it: its tool call IDs and its text. */
-export type DeliveredReply = { calls: readonly string[]; text: string };
+export type DeliveryAttempt = { id: string; calls: string[] };
 
-const textDigest = (text: string) => text.trim() ? createHash('sha256').update(text.trim()).digest('hex') : undefined;
-
-type CompletionPayload = { content?: unknown; tool_calls?: { id?: unknown }[] };
+type CompletionPayload = { tool_calls?: { id?: unknown }[] };
 type CompletionChoice = { index?: unknown; delta?: CompletionPayload; message?: CompletionPayload };
 
-/** The receipt of a completion as it is forwarded, streamed (its frames) or whole. Only the first choice counts. */
-export function deliveryReceipt(id: string, frames: readonly unknown[]): DeliveryReceipt {
+/** The tool call IDs a model request already holds: those of earlier assistant messages and of tool results. */
+export function toolCallIds(messages: readonly unknown[]) {
+  const ids = new Set<string>();
+  for (const message of messages as { tool_calls?: unknown; tool_call_id?: unknown }[]) {
+    if (typeof message?.tool_call_id === 'string') ids.add(message.tool_call_id);
+    for (const call of Array.isArray(message?.tool_calls) ? message.tool_calls as { id?: unknown }[] : []) {
+      if (typeof call?.id === 'string') ids.add(call.id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * The record of an attempt to forward a completion, streamed (its frames) or whole. Only the first choice counts, and
+ * only tool call IDs that are not in `known` (the IDs the request already held): a provider that reuses IDs would
+ * otherwise make an earlier tool call look like this completion.
+ */
+export function deliveryAttempt(id: string, frames: readonly unknown[], known: ReadonlySet<string>): DeliveryAttempt {
   const calls = new Set<string>();
-  let text = '';
   for (const frame of frames as { choices?: CompletionChoice[] }[]) {
     for (const choice of Array.isArray(frame?.choices) ? frame.choices : []) {
       if ((choice?.index ?? 0) !== 0) continue;
       const payload = choice.delta ?? choice.message;
-      if (typeof payload?.content === 'string') text += payload.content;
       for (const call of Array.isArray(payload?.tool_calls) ? payload.tool_calls : []) {
-        if (typeof call?.id === 'string' && call.id) calls.add(call.id);
+        if (typeof call?.id === 'string' && call.id && !known.has(call.id)) calls.add(call.id);
       }
     }
   }
-  const digest = textDigest(text);
-  return { id, calls: [...calls], ...(digest && { text: digest }) };
+  return { id, calls: [...calls] };
 }
 
 /**
- * Whether OpenCode holds the completion of `receipt`, once the turn is over and OpenCode is done with every request of
- * it. `replies` are all assistant messages OpenCode holds after the turn's own message.
- *
- * - `present`: a reply carries one of the completion's tool calls, or is its text.
- * - `absent`: no reply does. Nothing the completion asked for was run, so its messages can be sent again.
- * - `unknown`: the completion had neither text nor tool calls, so there is nothing to look for. It is never sent again.
+ * Whether OpenCode verifiably received one of the completions that carried a merged message. `held` are the tool call
+ * IDs of the assistant messages OpenCode holds for the turn. True only when one of them was introduced by one of the
+ * attempts. False means "not proven", never "not delivered": the absence of a tool call proves nothing, because the
+ * completion may have been received and its tool not started, or may have had no tool call at all.
  */
-export function deliveryEvidence(replies: readonly DeliveredReply[], receipt: DeliveryReceipt) {
-  if (replies.some(reply => reply.calls.some(call => receipt.calls.includes(call)) ||
-      receipt.text !== undefined && textDigest(reply.text) === receipt.text)) return 'present' as const;
-  return receipt.text === undefined && !receipt.calls.length ? 'unknown' as const : 'absent' as const;
+export function deliveryProven(held: ReadonlySet<string>, attempts: readonly DeliveryAttempt[]) {
+  return attempts.some(attempt => attempt.calls.some(call => held.has(call)));
 }
