@@ -2,7 +2,7 @@
 // Synthetic data only. The model is a fake chat-completions endpoint behind the real knowledge relay, so no tokens are used.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -272,11 +272,16 @@ test('shows the three ways out on the review page and labels the local edition i
       }
       await assertUiTextInThemes(browser, preview);
     });
-    // The offline export panel names an unpublished review.
+    // One click on 「匯出離線檔」 downloads the file; the panel then names the unpublished review and offers it again.
     await browser.evaluate(`document.querySelector('${preview} [data-review-export-offline]').click()`);
+    const downloads = join(root, 'browser-profile', 'downloads');
+    const file = await until(async () => readdirSync(downloads).find(name => name.endsWith('.oepkb')), 15_000);
+    assert.equal(readPortable(readFileSync(join(downloads, file))).manifest.revision, 'review-' + sha256('browser-wiki'));
     await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
+    assert.match(await browser.evaluate<string>('document.querySelector("#knowledge-export-download").textContent'), /^(再下載一次|Download again)$/);
     assert.match(await browser.evaluate<string>('document.querySelector("#file-preview .feature-preview:not([hidden])").innerText'),
       /尚未發布|not published/);
+    assert.ok(await browser.evaluate<string>('document.querySelector("[data-export-downloaded]").dataset.exportDownloaded') === file);
     await browser.evaluate("document.querySelector('#close-files').click()");
     await browser.evaluate("document.querySelector('#open-review').click()");
     await browser.ready("document.querySelector('#review-wiki-pending button')?.checkVisibility()");

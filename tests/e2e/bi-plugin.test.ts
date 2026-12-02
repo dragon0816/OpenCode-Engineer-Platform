@@ -1846,7 +1846,7 @@ test('installs BI Knowledge and publishes cited PDF and HTTPS evidence through o
             await click(browser, '#bi-builder-export-knowledge');
             await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
             assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").textContent'),
-              locale === 'zh-TW' ? '下載知識庫檔案' : 'Download knowledge file');
+              locale === 'zh-TW' ? '再下載一次' : 'Download again');
             await closePreview(browser);
             const state = (await (await api.get(endpoint)).json()).reviews.find(({ id }: { id: string }) => id === review.id);
             const exported = await api.post('/api/capabilities/knowledge/export', { vault: review.vault, revision: state.publication });

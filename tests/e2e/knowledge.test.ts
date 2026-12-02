@@ -84,11 +84,13 @@ test('downloads a confidential .oepkb in both Chromium locales and imports it in
       await inLocales(browser, async locale => {
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export").textContent'),
           locale === 'en' ? 'Export offline file' : '匯出離線檔');
+        // One click downloads the file (field report on 1.0.35); the panel offers it again.
         await browser.evaluate('document.querySelector("#knowledge-export").click()');
         await browser.ready('document.querySelector("#knowledge-export-download")?.checkVisibility()');
         assert.equal(await browser.evaluate('!!document.querySelector("#knowledge-export-confirm-confidential")'), false);
         assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").disabled'), false);
-        if (locale === 'en') await browser.evaluate('document.querySelector("#knowledge-export-download").click()');
+        assert.equal(await browser.evaluate('document.querySelector("#knowledge-export-download").textContent'),
+          locale === 'en' ? 'Download again' : '再下載一次');
       });
       const downloads = join(profile, 'downloads');
       const file = await until(async () => readdirSync(downloads).find(name => name.endsWith('.oepkb')), 15_000);
