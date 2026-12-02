@@ -2845,10 +2845,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   // The built-in model list only stands in until the gateway answers /v1/models (colleague report: a built-in alias the
   // gateway does not serve failed with 400). Read the list as soon as the gateway is reachable, and again when the gateway
   // says it does not serve a model, instead of failing on that model again and again.
+  // It has its own guard, so the owner's 「重新整理」 is never answered "busy" because of it.
+  let catalogRefreshing = false;
   const catalogTimer = setInterval(() => {
-    if (!runtime.credentialsConfigured || runtime.modelsCurrent !== false || refreshingModels) return;
-    refreshingModels = true;
-    void runtime.refreshModels(store).catch(() => false).finally(() => { refreshingModels = false; });
+    if (!runtime.credentialsConfigured || runtime.modelsCurrent !== false || refreshingModels || catalogRefreshing) return;
+    catalogRefreshing = true;
+    void runtime.refreshModels(store).catch(() => false).finally(() => { catalogRefreshing = false; });
   }, pluginOptions?.catalogRefreshMs ?? 15_000);
   catalogTimer.unref();
   return {
