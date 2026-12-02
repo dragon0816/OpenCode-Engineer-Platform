@@ -133,6 +133,7 @@ export class TelegramSalesNotes {
         signal.throwIfAborted();
         const { field, value } = patch;
         const saved = this.workflows.saveKnowledgeCard({ vault: salesNotesVault, id: card, operation: key, fields: { [field]: value },
+          ...(field === 'Customer/company' && { title: value.slice(0, 512).toWellFormed() }),
           confidence: { [field]: 1 }, provenance: { [field]: { source: salesSource(card), basis: 'telegram-correction',
             evidence: value, messageId: message.message_id ?? null, receivedAt: new Date(this.inbox.receivedAt(owner.accountId, id)).toISOString() } } });
         return this.changed(locale, message, saved, field);

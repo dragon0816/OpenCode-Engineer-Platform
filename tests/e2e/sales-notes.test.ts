@@ -16,6 +16,8 @@ import { startKnowledgeRuntime } from '../../apps/launcher/src/knowledge.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
+import { chromium } from './chromium.ts';
+import { inLocales } from './gui-locales.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
 
@@ -110,8 +112,20 @@ test('installs Sales notes and processes photos, split albums and scoped correct
     return JSON.parse(text);
   };
   const post = (action: string, values = {}) => api.post(base + action, { id: salesNotesWorkflowId, ...values }).then(json);
-  const imported = await post('import-sales-notes');
-  assert.ok(imported.some((item: { id: string }) => item.id === salesNotesWorkflowId));
+  const page = await chromium(join(root, 'chromium'));
+  try {
+    await page.command('Page.navigate', { url: adapter.pairURL() });
+    await page.ready("location.hash === '' && !document.querySelector('#open-capabilities').disabled");
+    await page.evaluate(`document.querySelector('#open-capabilities').click(); document.querySelector('#capability-workflows').click();
+      document.querySelector('#workflow-add').open = true`);
+    await page.ready('document.querySelector("#import-sales-notes").checkVisibility()');
+    await inLocales(page, async locale => {
+      assert.equal(await page.evaluate('document.querySelector("#import-sales-notes").textContent'),
+        locale === 'en' ? 'Sales meeting notes' : 'Sales 筆記');
+    });
+    await page.evaluate('document.querySelector("#import-sales-notes").click()');
+    await page.ready(`document.querySelector(${JSON.stringify(`[data-feature-focus="workflow-${salesNotesWorkflowId}"]`)})`);
+  } finally { await page.close(); }
   const image = await json(await api.bytes(base + 'upload', 'test-note.png', page1));
   const preview = await post('preview', { parameters: { photos: [image.id], caption } });
   const trial = await until(async () => {
@@ -149,7 +163,9 @@ test('installs Sales notes and processes photos, split albums and scoped correct
     entry.id === vault && entry.title === 'Sales 筆記' && entry.localEdition));
   const path = String(first.fields['Source note']);
   assert.equal((await fetch(api.origin + path)).status, 401);
-  const archive = Buffer.from(await (await api.get(path)).arrayBuffer());
+  const download = await api.get(path);
+  assert.equal(download.headers.get('cache-control'), 'no-store');
+  const archive = Buffer.from(await download.arrayBuffer());
   const entries = unzipSync(archive);
   const raw = JSON.parse(Buffer.from(entries['note.json']).toString());
   assert.equal(raw.text, transcript);
@@ -187,7 +203,10 @@ test('installs Sales notes and processes photos, split albums and scoped correct
   assert.deepEqual(revised.fieldStates?.Budget, { confidence: 1 });
   assert.equal(after.cards.find(card => card.id === second.id)?.fields.Budget, '480,000 TWD');
   assert.deepEqual(Buffer.from(await (await api.get(path)).arrayBuffer()), archive);
+  queue.push(message(6, { text: '公司：Copper Finch Optics', reply_to_message: { message_id: update.id } }));
+  assert.match((await replyFor(6)).text, /已將客戶／公司改成 Copper Finch Optics/);
+  assert.equal(knowledge.reviewStore.snapshot(vault)?.cards.find(card => card.id === first.id)?.title, 'Copper Finch Optics');
   assert.deepEqual(downloaded, ['page1.png', 'page1.png', 'page2.png']);
   assert.equal(calls.length, 3);
-  assert.deepEqual(replies.map(reply => reply.target), [2, 3, 5]);
+  assert.deepEqual(replies.map(reply => reply.target), [2, 3, 5, 6]);
 });
