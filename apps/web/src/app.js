@@ -80,6 +80,7 @@ const send = find('send');
 const sendWhileRunning = find('send-while-running');
 // 自動判斷 (default), 插入目前工作, 排在後面 or 另開對話 for the next message sent while the turn runs.
 const sendMode = find('send-mode');
+let defaultBusyInputMode = 'merge';
 const runningHint = find('composer-running-hint');
 const pendingMessages = find('pending-messages');
 const pendingList = find('pending-message-list');
@@ -173,7 +174,7 @@ function showContinue(latest) {
 
 function runningID(context) {
   const latest = context?.state?.runs.at(-1);
-  return context?.pendingID ?? (activeStates.has(latest?.state) && latest.state !== 'indeterminate' ? latest.id : undefined);
+  return context?.pendingID ?? (activeStates.has(latest?.state) && (latest.state !== 'indeterminate' || latest.external) ? latest.id : undefined);
 }
 
 function setControls() {
@@ -198,7 +199,7 @@ function setControls() {
   voice.update();
   const projectInputs = find('composer-project-input');
   const previous = projectInputs.dataset.session;
-  if (previous !== (current?.id ?? '')) find('composer-project-files').value = '';
+  if (previous !== (current?.id ?? '')) find('composer-project-files').value = drafts.get(current?.id)?.projectFiles ?? '';
   projectInputs.dataset.session = current?.id ?? '';
   projectInputs.hidden = !current || !assistant?.projectFolder ||
     assistant.modelSource === 'gateway' || stopped || inactive;
@@ -208,7 +209,7 @@ function setControls() {
   attachPastedPaths.hidden = !current?.pathPaste;
   attachPastedPaths.disabled = pick.disabled;
   const blocked = !current ? true : (!gatewayConfigured && (assistant?.modelSource ?? 'gateway') === 'gateway') ||
-    uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating);
+    uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating || current.takingBack);
   const busy = Boolean(current) && activeStates.has(current.state?.runs.at(-1)?.state);
   send.disabled = !current ? !canStartMainSession() || !gatewayConfigured || uploadBusy || sending || stopped : blocked || busy;
   sendWhileRunning.hidden = !cancellable || !busy;
@@ -651,7 +652,7 @@ function renderWaiting(context) {
     row.dataset.pending = item.id;
     row.dataset.decision = item.decision;
     const body = node('div');
-    body.append(node('span', item.decision === 'queue' ? message('routed.waiting-queue') : message('routed.waiting-merge'), 'pending-kind'));
+    body.append(node('span', item.reason.endsWith('-interrupt') ? message('routed.interrupting') : item.decision === 'queue' ? message('routed.waiting-queue') : message('routed.waiting-merge'), 'pending-kind'));
     const text = node('p', item.text, 'pending-text');
     body.append(text);
     const actions = node('div', '', 'pending-actions');
@@ -677,6 +678,11 @@ function renderWaiting(context) {
       editor.focus();
     });
     button(message('routed.remove'), 'remove', () => void reviseWaiting(context, item.id, null));
+    const queue = waiting.filter(other => other.targetRun === item.targetRun && other.decision === 'queue' &&
+      !other.reason.endsWith('-interrupt'));
+    const position = queue.indexOf(item);
+    if (position > 0) button(message('routed.move-up'), 'up', () => void moveWaiting(context, item.id, -1));
+    if (position >= 0 && position < queue.length - 1) button(message('routed.move-down'), 'down', () => void moveWaiting(context, item.id, 1));
     if (item.decision === 'queue') button(message('routed.change-to-merge'), 'merge', () => void rerouteMessage(context, item.id, 'merge'));
     else button(message('routed.change-to-queue'), 'queue', () => void rerouteMessage(context, item.id, 'queue'));
     row.append(body, actions);
@@ -685,12 +691,25 @@ function renderWaiting(context) {
   pendingList.replaceChildren(...rows);
 }
 
+async function moveWaiting(context, id, offset) {
+  if (context.rerouting || stopped) return;
+  context.rerouting = true;
+  try {
+    await request(`${context.path}/routed-messages`, { data: { id, action: 'move', offset } });
+  } catch (error) {
+    if (current === context) { context.requestError = true; showError(error); }
+  } finally {
+    context.rerouting = false;
+    refresh(context);
+  }
+}
+
 async function reviseWaiting(context, id, text) {
   if (context.rerouting || stopped || text !== null && !text.trim()) return;
   context.rerouting = true;
   try {
     const routed = await request(`${context.path}/routed-messages`, { data: text === null ? { id, action: 'remove' } : { id, action: 'edit', text } });
-    if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((item) => item.id !== id), routed];
+    if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((item) => item.id !== routed.id), routed];
   } catch (error) {
     if (current === context) showError(error);
   } finally {
@@ -726,7 +745,7 @@ async function rerouteMessage(context, id, to) {
   if (current === context) render(context);
   try {
     const routed = await request(`${context.path}/routed-messages`, { data: { id, to } });
-    if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((item) => item.id !== id), routed];
+    if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((item) => item.id !== routed.id), routed];
   } catch (error) {
     if (current === context) showError(error);
   } finally {
@@ -1302,7 +1321,7 @@ function updateProgress() {
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
   const label = latest?.queued && latest.state === 'accepted'
-    ? latest.queued === 'project' ? message('chat.queued-project') : message('chat.queued-pool')
+    ? ({ project: message('chat.queued-project'), model: message('chat.queued-model'), pool: message('chat.queued-pool') })[latest.queued]
     : current.pendingAt || latest?.state === 'running' ? message('chat.generating-a-reply') : statuses[latest?.state];
   const text = elapsed === undefined ? (label ?? message('chat.waiting-for-a-message')) : message('chat.status-elapsed-seconds-s', { status: label, seconds: elapsed });
   if (progress.textContent !== resolveText(text)) setText(progress, text);
@@ -1724,7 +1743,8 @@ function select(id) {
   voice.cancel();
   find('project-read').open = false;
   setAttachMenu(false);
-  if (current) drafts.set(current.id, { text: prompt.value });
+  if (current) drafts.set(current.id, { text: prompt.value, projectFiles: find('composer-project-files').value,
+    route: sendMode.value, workbook: current.draftWorkbook });
   current?.events.close();
   current?.abort.abort();
   find('chat-browser-handoff').replaceChildren();
@@ -1769,6 +1789,7 @@ function select(id) {
   setText(sessionTitle, sessionLabel(session));
   const draft = drafts.get(id);
   prompt.value = draft?.text ?? '';
+  sendMode.value = draft?.route ?? defaultBusyInputMode;
   messages.replaceChildren(node('p', message('chat.loading-session'), 'empty'));
   attachmentList.replaceChildren();
   emptyList(artifactList, message('ui.no-downloadable-files-yet'));
@@ -1781,6 +1802,7 @@ function select(id) {
   const events = new EventSource(`${path}/events`);
   const context = { id, path, abort: new AbortController(), events, selected: selections.get(id), draftUploads: draftUploads.get(id) };
   current = context;
+  context.draftWorkbook = draft?.workbook;
   updateAttachmentCount();
   updateProjectRead();
   renderReply();
@@ -3200,13 +3222,19 @@ function modelDirty() {
 const limitLabels = {
   recentMessages: message('chat.recent-messages'), historyBytes: message('chat.history-size-limit'),
   turnConcurrency: message('chat.turn-concurrency'),
+  busyInputMode: message('routed.default-send-mode'),
 };
 const limitsStatus = find('limits-status');
 const saveLimits = find('save-limits');
 let savedLimits;
 const limitInputs = new Map();
-function applyLimits({ values, fields, concurrency }) {
-  // Turns that run at the same time across conversations; it protects the gateway's quota and is not a turn limit.
+function applyLimits({ values, fields, concurrency, busyInputMode }) {
+  if (busyInputMode) {
+    if (sendMode.value === defaultBusyInputMode) sendMode.value = busyInputMode;
+    defaultBusyInputMode = busyInputMode;
+    values = { ...values, busyInputMode };
+    fields = { ...fields, busyInputMode: {} };
+  }
   if (concurrency) {
     values = { ...values, turnConcurrency: concurrency.value };
     fields = { ...fields, turnConcurrency: { min: concurrency.min, max: concurrency.max, initial: concurrency.initial } };
@@ -3217,14 +3245,19 @@ function applyLimits({ values, fields, concurrency }) {
       const id = `limit-${key}`;
       const label = node('label', limitLabels[key]);
       label.htmlFor = id;
-      const input = node('input');
+      const mode = key === 'busyInputMode';
+      const input = node(mode ? 'select' : 'input');
       input.id = id;
-      input.type = 'number';
-      input.min = field.min;
-      input.max = field.max;
-      input.required = true;
+      if (mode) {
+        for (const option of sendMode.options) input.append(option.cloneNode(true));
+      } else {
+        input.type = 'number';
+        input.min = field.min;
+        if (field.max !== undefined) input.max = field.max;
+        input.required = key !== 'turnConcurrency';
+      }
       const range = { min: field.min, max: field.max, initial: field.initial };
-      const help = node('small', key === 'turnConcurrency' ? message('chat.turn-concurrency-help', range)
+      const help = node('small', mode ? message('routed.default-send-mode-help') : key === 'turnConcurrency' ? message('chat.turn-concurrency-help', range)
         : message('chat.range-min-max-default-initial', range));
       help.id = `${id}-help`;
       input.setAttribute('aria-describedby', help.id);
@@ -3233,12 +3266,16 @@ function applyLimits({ values, fields, concurrency }) {
       find('limit-fields').append(row);
       limitInputs.set(key, input);
     }
-    limitInputs.get(key).value = values[key];
+    limitInputs.get(key).value = key === 'turnConcurrency' && !values[key] ? '' : values[key];
   }
   saveLimits.disabled = stopped;
 }
+function limitValue(key, input) {
+  if (key === 'busyInputMode') return input.value;
+  return key === 'turnConcurrency' && !input.value ? 0 : input.valueAsNumber;
+}
 function limitsDirty() {
-  return savedLimits && [...limitInputs].some(([key, input]) => input.valueAsNumber !== savedLimits[key]);
+  return savedLimits && [...limitInputs].some(([key, input]) => limitValue(key, input) !== savedLimits[key]);
 }
 find('limits-settings').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -3246,7 +3283,7 @@ find('limits-settings').addEventListener('submit', async (event) => {
   saveLimits.disabled = true;
   settingsSaving = true;
   setText(limitsStatus, message('chat.saving'));
-  const data = Object.fromEntries([...limitInputs].map(([key, input]) => [key, input.valueAsNumber]));
+  const data = Object.fromEntries([...limitInputs].map(([key, input]) => [key, limitValue(key, input)]));
   for (const input of limitInputs.values()) input.disabled = true;
   try {
     applyLimits(await request('/api/settings/limits', { data }));
@@ -3265,7 +3302,7 @@ function discardSettings() {
   if (!window.confirm(t('chat.discard-unsaved-settings'))) return false;
   if (appearanceDirty()) applyAppearance(savedAppearance);
   if (modelDirty()) applyModel(modelSettings);
-  if (limitsDirty()) for (const [key, input] of limitInputs) input.value = savedLimits[key];
+  if (limitsDirty()) for (const [key, input] of limitInputs) input.value = key === 'turnConcurrency' && !savedLimits[key] ? '' : savedLimits[key];
   [appearanceStatus, modelStatus, limitsStatus].forEach(element => setText(element, ''));
   return true;
 }
@@ -3956,7 +3993,7 @@ prompt.addEventListener('keydown', (event) => {
     sendMode.value = 'queue';
     find('composer').requestSubmit(sendWhileRunning);
   } else if (event.key === 'ArrowUp' && event.altKey && !prompt.value && current) {
-    const latest = waitingRouted(current.state?.routed).sort((left, right) => right.createdAt - left.createdAt)[0];
+    const latest = waitingRouted(current.state?.routed).findLast(item => item.decision === 'queue');
     if (!latest) return;
     event.preventDefault();
     void takeBackWaiting(current, latest);
@@ -3964,20 +4001,61 @@ prompt.addEventListener('keydown', (event) => {
 });
 
 async function takeBackWaiting(context, item) {
-  if (context.rerouting || stopped) return;
+  if (context.rerouting || stopped || !item.draft) return;
+  const { draft, reply } = item;
+  const projectInput = find('composer-project-files');
+  const previous = { text: prompt.value, route: sendMode.value, projectFiles: projectInput.value,
+    workbook: context.draftWorkbook, reply: replies.get(context.id) };
+  const files = new Map(context.state.attachments.map(file => [file.id, file]));
+  if (draft.attachments.some(id => !files.has(id) && !context.selected.has(id))) {
+    context.requestError = true;
+    showError(message('server.session-attachment-not-found'));
+    refresh(context);
+    return;
+  }
+  const added = draft.attachments.filter(id => files.has(id) && !context.selected.has(id));
+  const recalledProjectFiles = [...new Set([...previous.projectFiles.split(/\r?\n/), ...draft.projectFiles ?? []].filter(Boolean))].join('\n');
   context.rerouting = true;
+  context.takingBack = true;
+  prompt.value = [previous.text, draft.text].filter(Boolean).join('\n\n');
+  const restoredText = prompt.value;
+  projectInput.value = recalledProjectFiles;
+  context.draftWorkbook = draft.workbook;
+  const recalledMode = item.reason.endsWith('-interrupt') ? 'interrupt' : item.decision;
+  sendMode.value = recalledMode;
+  for (const id of added) context.selected.set(id, files.get(id));
+  if (reply) replies.set(context.id, reply);
+  renderReply();
+  updateAttachmentCount();
+  setControls();
+  prompt.focus();
   try {
-    const routed = await request(`${context.path}/routed-messages`, { data: { id: item.id, action: 'remove' } });
+    const routed = await request(`${context.path}/routed-messages`, { data: { id: item.id, action: 'remove', revision: item.revision } });
     if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((entry) => entry.id !== item.id), routed];
-    if (current === context && !prompt.value) {
-      prompt.value = item.text;
-      sendMode.value = item.decision === 'queue' ? 'queue' : 'merge';
-      prompt.focus();
-    }
   } catch (error) {
-    if (current === context) showError(error);
+    // A definitive conflict leaves the server in charge of the message. Preserve any typing since the draft was restored.
+    if (error instanceof RequestError) {
+      const saved = current === context ? { text: prompt.value, projectFiles: projectInput.value, route: sendMode.value } : drafts.get(context.id);
+      if (saved?.text === restoredText) {
+        for (const id of added) if (context.selected.get(id) === files.get(id)) context.selected.delete(id);
+        if (reply && replies.get(context.id) === reply) {
+          if (previous.reply) replies.set(context.id, previous.reply);
+          else replies.delete(context.id);
+        }
+        if (current === context) {
+          prompt.value = previous.text;
+          if (projectInput.value === recalledProjectFiles) projectInput.value = previous.projectFiles;
+          if (sendMode.value === recalledMode) sendMode.value = previous.route;
+          context.draftWorkbook = previous.workbook;
+          renderReply();
+          updateAttachmentCount();
+        } else if (saved) drafts.set(context.id, previous);
+      }
+    }
+    if (current === context) { context.requestError = true; showError(error); }
   } finally {
     context.rerouting = false;
+    context.takingBack = false;
     if (current === context && context.state) render(context);
     refresh(context);
   }
@@ -4007,7 +4085,7 @@ find('composer').addEventListener('submit', async (event) => {
   const projectInput = find('composer-project-files');
   const projectFiles = !projectInput.closest('[hidden]') ? projectInput.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) : [];
   const data = { text: prompt.value, attachments: [...context.selected.keys()], replyTo: reference?.id,
-    ...(projectFiles.length && { projectFiles }), ...(whileRunning && sendMode.value !== 'auto' && { route: sendMode.value }) };
+    ...(projectFiles.length && { projectFiles }), ...(context.draftWorkbook && { workbook: true }), ...(whileRunning && sendMode.value !== defaultBusyInputMode && { route: sendMode.value }) };
   const previous = submitted.get(context.id);
   const signature = JSON.stringify(data);
   const id = previous?.signature === signature ? previous.id : crypto.randomUUID();
@@ -4029,7 +4107,10 @@ find('composer').addEventListener('submit', async (event) => {
     if (replies.get(context.id) === reference) replies.delete(context.id);
     if (current === context) renderReply();
     drafts.delete(context.id);
-    sendMode.value = 'auto';
+    if (current === context) {
+      sendMode.value = defaultBusyInputMode;
+      context.draftWorkbook = undefined;
+    }
     if (result.routed) {
       // Routed while a turn runs: merged into it or started in a new conversation; no new turn in this one.
       if (context.state) context.state.routed = [...(context.state.routed ?? []).filter(({ id: prior }) => prior !== id), result.routed];
@@ -4182,6 +4263,8 @@ try {
   const legacyKnowledge = legacyKnowledgeLink(location.hash) ||
     ['oep.activeView', 'oep.view'].some(key => localStorage.getItem(key) === 'knowledge');
   const bootstrap = await connect();
+  defaultBusyInputMode = bootstrap.busyInputMode ?? 'merge';
+  sendMode.value = defaultBusyInputMode;
   restoreSidebar();
   commandBlocks.restore();
   if (!localStorage.getItem('oep.locale') && bootstrap.setupLocale) {

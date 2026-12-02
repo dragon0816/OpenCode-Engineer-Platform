@@ -1,5 +1,6 @@
+import { ProjectLocks } from './turn-routing.ts';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
@@ -454,6 +455,7 @@ export function writeProjectEdit(binding: Binding, files: ProjectFile[], action:
 }
 
 export class ProjectFolders {
+  readonly writers = new ProjectLocks();
   private readonly db: DatabaseSync;
   private readonly root: string;
   private readonly transaction: <T>(operation: () => T) => T;
@@ -496,6 +498,16 @@ export class ProjectFolders {
 
   get(agent: string) {
     return this.db.prepare('SELECT * FROM assistant_project_folders WHERE agent_id=?').get(agent) as Binding | undefined;
+  }
+
+  async withWriter<T>(agent: string, owner: string, signal: AbortSignal, operation: () => T | Promise<T>,
+    queued?: (waiting: boolean) => void) {
+    const binding = this.get(agent);
+    if (!binding) return operation();
+    return this.writers.run(binding.identity, owner, signal, () => {
+      this.requireBinding(agent, binding);
+      return operation();
+    }, queued);
   }
 
   terminalDirectory(agent: string, revision: number) {
@@ -933,7 +945,7 @@ export class ProjectFolders {
   }
 
   async stage(agent: string, id: string, source: Source, origin: Origin, proposed: readonly ChangeFile[], bindingRevision?: number,
-    signal = AbortSignal.timeout(30_000), regeneration?: Regeneration) {
+    signal = AbortSignal.timeout(30_000), regeneration?: Regeneration, writer?: string) {
     const binding = this.get(agent);
     if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision) {
       throw conflict();
@@ -963,7 +975,7 @@ export class ProjectFolders {
           row.binding_revision !== binding.revision || row.binding_identity !== binding.identity) throw conflict();
       this.audit('project-change-staged:' + agent + ':' + id);
     });
-    if (binding.access === 'write' && binding.mode === 'direct' && origin === 'local') await this.apply(agent, id, 'apply', signal);
+    if (binding.access === 'write' && binding.mode === 'direct' && origin === 'local') await this.apply(agent, id, 'apply', signal, undefined, writer);
     return this.detail(agent, id);
   }
 
@@ -1010,7 +1022,12 @@ export class ProjectFolders {
     });
   }
 
-  async apply(agent: string, id: string, action: 'apply' | 'revert', signal = AbortSignal.timeout(60_000), expectedRunId?: string) {
+  async apply(agent: string, id: string, action: 'apply' | 'revert', signal = AbortSignal.timeout(60_000), expectedRunId?: string,
+    writer: string = randomUUID()) {
+    return this.withWriter(agent, writer, signal, () => this.applyChange(agent, id, action, signal, expectedRunId));
+  }
+
+  private async applyChange(agent: string, id: string, action: 'apply' | 'revert', signal: AbortSignal, expectedRunId?: string) {
     const row = this.find(agent, id);
     if (expectedRunId) {
       const regeneration = row.regeneration && JSON.parse(row.regeneration) as Regeneration;

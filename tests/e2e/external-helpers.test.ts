@@ -139,7 +139,7 @@ test('a message merged into a running helper turn becomes the next input of the 
     const merged = await helper.chat.submit(helper.session, { id: randomUUID(), text: 'ok', attachments: [], workbook: false });
     assert.equal(merged.state, 'routed');
     assert.ok('routed' in merged);
-    assert.deepEqual([merged.routed.decision, merged.routed.reason, merged.routed.state], ['merge', 'short-continuation', 'pending']);
+    assert.deepEqual([merged.routed.decision, merged.routed.reason, merged.routed.state], ['queue', 'helper-needs-follow-up', 'pending']);
     const initial = await first.complete;
     assert.equal(initial.state, 'verified', JSON.stringify(initial.external?.issue));
     // A helper CLI cannot take input mid-run: the merged message is queued as the next turn and resumes the same session.

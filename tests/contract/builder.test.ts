@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -6,7 +7,7 @@ import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { readSkillZip, readWorkflow } from '../../apps/adapter/src/runs/capability-library.ts';
 import { builderToolNames, pythonTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { Builder, staticPython, workflowFile } from '../../apps/adapter/src/runs/builder/builder.ts';
-import { builderTools, invokeBuilderTool, pythonToolDefinition } from '../../apps/adapter/src/runs/builder/build-tools.ts';
+import { builderTools, buildTrialTool, buildWriteTool, invokeBuilderTool, pythonToolDefinition } from '../../apps/adapter/src/runs/builder/build-tools.ts';
 import { BuildStore } from '../../apps/adapter/src/runs/builder/build-store.ts';
 import { installedSalesScript, salesOrdersTemplate, salesTemplateText } from '../../apps/adapter/src/runs/builder/sales-template.ts';
 import { buildPhrases, ownerIntent } from '../../apps/adapter/src/runs/builder/build-phrases.ts';
@@ -732,4 +733,35 @@ test('the sales-orders template speaks the conversation language and keeps its s
     parameters: template.parameters.map(({ label: _label, ...rest }) => rest),
     steps: template.steps.map((step, index) => index ? step : { capability: step.capability }) });
   assert.equal(shape(chinese), shape(english), 'only the words differ, never the steps, bindings or workbook settings');
+});
+
+test('a draft trial serializes edits to the same draft while another draft remains usable', async (t) => {
+  const { context, builder } = fixture(t);
+  const draft = randomUUID();
+  const other = randomUUID();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  t.mock.method(builder, 'planWaiting', () => undefined);
+  t.mock.method(builder, 'trial', async () => {
+    calls.push('trial');
+    entered.resolve();
+    await release.promise;
+    return { result: 'pass' };
+  });
+  t.mock.method(builder, 'write', (_context: unknown, args: { build: string }) => {
+    calls.push(args.build);
+    return { build: args.build };
+  });
+  const invocation = { ...context, locale: 'en' as const, readAttachment: () => assert.fail('Synthetic draft has no attachments') };
+  const testDraft = invokeBuilderTool(buildTrialTool, { build: draft, case: 'synthetic' }, invocation, builder);
+  try {
+    await entered.promise;
+    const update = invokeBuilderTool(buildWriteTool, { build: draft, path: 'workflow.json' }, invocation, builder);
+    assert.deepEqual(await invokeBuilderTool(buildWriteTool, { build: other, path: 'workflow.json' }, invocation, builder), { build: other });
+    assert.deepEqual(calls, ['trial', other]);
+    release.resolve();
+    await Promise.all([testDraft, update]);
+    assert.deepEqual(calls, ['trial', other, draft]);
+  } finally { release.resolve(); }
 });

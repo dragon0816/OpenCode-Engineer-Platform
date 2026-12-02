@@ -81,7 +81,7 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
         modelSeat.run(() => model(question, evidence, signal, repair), signal))]));
     const ask = () => benchmarks.get(defaultAlias())!;
     // MCP asks already hold the OpenCode turn's model seat.
-    const nested = new ModelSeat();
+    const nested = new ModelSeat(1);
     const scoped = new Map([...models].map(([alias, model]) => [alias, new KnowledgeAsk(queryStore, model)]));
     const scopedAsk = async (input: AskRequest, signal: AbortSignal, resolve: () => AskScope | undefined, inTurn = false,
       beforeRequest?: () => void) => {
@@ -115,9 +115,6 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
         modelSeat.run(() => knowledgeCompletion(relay!, models.has(model) ? model : defaultAlias(), prompt, input, signal, beforeRequest, maxTokens), signal),
       workflowInTurn: (prompt: string, input: unknown, signal: AbortSignal, model: string, beforeRequest?: () => void, maxTokens?: number) =>
         nested.run(() => knowledgeCompletion(relay!, model, prompt, input, signal, beforeRequest, maxTokens), signal),
-      // One short model call outside the turn seats (the relatedness check of a message sent during a running turn).
-      quick: (prompt: string, input: unknown, signal: AbortSignal, model: string) =>
-        knowledgeCompletion(relay!, model, prompt, input, signal, undefined, 60),
       close };
   } catch (error) {
     try { await close(); }

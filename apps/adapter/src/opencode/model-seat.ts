@@ -1,13 +1,11 @@
 /** Turns that may run at the same time across conversations unless the owner sets another number (owner decision 2026-12-02). */
-export const defaultTurnConcurrency = 3;
-export const maxTurnConcurrency = 8;
+export const defaultTurnConcurrency = 0;
 
 type Waiter = { start: () => void; abort: () => void };
 
 /**
  * A FIFO pool of model seats. Work runs at once while fewer than `capacity` seats are taken and waits in order otherwise.
- * It protects the gateway's quota; it is not a turn limit. A hold keeps one seat taken after its work ends, until the
- * holder is released (a turn whose upstream session may still be active). Capacity 1 is the former single model seat.
+ * A capacity of zero admits every turn. Indeterminate work is tracked separately from active work.
  */
 export class ModelSeat {
   private capacity: number;
@@ -15,12 +13,12 @@ export class ModelSeat {
   private readonly holds = new Set<string>();
   private readonly queue: Waiter[] = [];
 
-  constructor(capacity = 1) {
+  constructor(capacity = defaultTurnConcurrency) {
     this.capacity = ModelSeat.clamp(capacity);
   }
 
   private static clamp(value: number) {
-    return Number.isSafeInteger(value) ? Math.min(Math.max(value, 1), maxTurnConcurrency) : 1;
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
   }
 
   /** Changes the number of seats; waiting work starts at once when seats were added. */
@@ -44,7 +42,7 @@ export class ModelSeat {
       try { return await work(); }
       finally { this.active--; this.pump(); }
     };
-    if (!this.queue.length && this.taken < this.capacity) {
+    if (!this.queue.length && (!this.capacity || this.active < this.capacity)) {
       this.active++;
       return execute();
     }
@@ -77,7 +75,7 @@ export class ModelSeat {
   }
 
   private pump() {
-    while (this.queue.length && this.taken < this.capacity) {
+    while (this.queue.length && (!this.capacity || this.active < this.capacity)) {
       this.active++;
       this.queue.shift()!.start();
     }

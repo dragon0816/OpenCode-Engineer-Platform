@@ -21,8 +21,9 @@ import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capab
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
+import { defaultBusyInputMode, isBusyInputMode, type BusyInputMode } from './turn-routing.ts';
 import { RoutedMessages } from './routed-messages.ts';
-import { defaultTurnConcurrency, maxTurnConcurrency } from '../opencode/model-seat.ts';
+import { defaultTurnConcurrency } from '../opencode/model-seat.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
 import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
@@ -304,6 +305,10 @@ export class WebStore extends Ledger {
   attention() { return new AttentionStore(this.db, (work) => this.transaction(work)); }
   /** Messages sent while a turn of the same conversation was running (web conversations only). */
   routedMessages() { return new RoutedMessages(this.db); }
+
+  moveRouted(sessionId: string, id: string, offset: -1 | 1) {
+    return this.transaction(() => this.routedMessages().move(sessionId, id, offset));
+  }
   knowledgeGit() {
     return new KnowledgeGitState(this.db, (work) => this.transaction(work));
   }
@@ -1036,15 +1041,26 @@ export class WebStore extends Ledger {
   turnConcurrency() {
     const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'turn-concurrency:%' ORDER BY id DESC LIMIT 1").get();
     const value = row ? Number(String(row.section).slice('turn-concurrency:'.length)) : defaultTurnConcurrency;
-    return Number.isSafeInteger(value) && value >= 1 && value <= maxTurnConcurrency ? value : defaultTurnConcurrency;
+    return Number.isSafeInteger(value) && value >= 0 ? value : defaultTurnConcurrency;
   }
 
   saveTurnConcurrency(value: unknown) {
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > maxTurnConcurrency) {
+    if (value === '' || value === null) value = 0;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
       throw new HttpError(400, 'invalid-turn-concurrency');
     }
     if (value !== this.turnConcurrency()) this.auditSettings('turn-concurrency:' + value);
     return value;
+  }
+
+  busyInputMode(): BusyInputMode {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'busy-input-mode:%' ORDER BY id DESC LIMIT 1").get();
+    const value = String(row?.section ?? '').slice('busy-input-mode:'.length);
+    return isBusyInputMode(value) ? value : defaultBusyInputMode;
+  }
+
+  saveBusyInputMode(value: BusyInputMode) {
+    if (value !== this.busyInputMode()) this.auditSettings('busy-input-mode:' + value);
   }
 
   gatewaySetupSkipped() {
@@ -1406,8 +1422,9 @@ export class WebStore extends Ledger {
   }
 
   saveTurn(sessionID: string, run: RunRecord, hash: string, reply?: { id: string; text: string }, work?: WorkRequest,
-    delegationId?: string, firstMessage?: string) {
+    delegationId?: string, firstMessage?: string, onAccept?: (run: RunRecord) => void) {
     this.transaction(() => {
+      onAccept?.(run);
       this.insert(run);
       if (firstMessage && !this.telegram && !delegationId) {
         const text = firstMessage.trim().replace(/\s+/gu, ' ');

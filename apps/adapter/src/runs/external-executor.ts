@@ -21,12 +21,13 @@ export type HelperCli = {
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>>, signal: AbortSignal,
-    release: () => void | Promise<void>, timeoutMs?: number, streaming?: {
+    release: (guardedJob?: boolean) => void | Promise<void>, timeoutMs?: number, streaming?: {
       stdout?: ReturnType<typeof cliTextStream>;
+      onJob?: (pid: number) => void;
       onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
     }): Promise<CliReceipt>;
 };
-export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void };
+export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void; onJob?: (pid: number) => void };
 export interface ExternalLauncher {
   // Find the provider's CLI. A stopped receipt requires every process the CLI started to have ended.
   connect(provider: Provider, signal: AbortSignal): Promise<{ installation: 'unknown' | 'missing'; issue?: HelperIssue } | HelperCli>;
@@ -123,8 +124,8 @@ export class ExternalExecutor {
       this.status(provider).installation !== 'detected' ? 'external-cli-unsupported' : 'external-cli-login-unavailable');
   }
 
-  async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: (version: CliVersion) => void | Promise<void>,
-    validate: () => Promise<unknown>, { timing, resume, publish }: ExternalTurnExecution) {
+  async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: (version: CliVersion, guardedJob?: boolean) => void | Promise<void>,
+    validate: () => Promise<unknown>, { timing, resume, publish, onJob }: ExternalTurnExecution) {
     const provider = snapshot.provider;
     if (this.#authenticating) throw new DelegationError('external-auth-busy');
     const key = provider + ':' + snapshot.sessionId;
@@ -148,16 +149,17 @@ export class ExternalExecutor {
       const cli = cliResult.value;
       const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, this.status(provider).version);
       let launchedAt: number | undefined;
-      receipt = await cli.run(args, copy, signal, async () => {
+      receipt = await cli.run(args, copy, signal, async guardedJob => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
         signal.throwIfAborted();
-        await start(this.status(provider).version!);
+        await start(this.status(provider).version!, guardedJob);
         signal.throwIfAborted();
         released = true;
         launchedAt = performance.now();
       }, undefined, {
+        onJob,
         stdout: cliTextStream(provider, publish),
         onTiming: (elapsed, first) => {
           timing.add('cliMs', elapsed);

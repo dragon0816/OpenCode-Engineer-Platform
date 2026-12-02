@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { ProjectLocks } from '../turn-routing.ts';
 // Broker MCP tools for the capability builder (design OEP_AGENT_CAPABILITY_BUILDER A.2) and sandbox Python.
 // Every tool is proposal-only: there is no tool that approves, installs, enables or grants anything.
 import { readFileSync } from 'node:fs';
@@ -330,7 +332,18 @@ const failure = (error: unknown) => {
 };
 
 /** Runs one builder or sandbox tool for the current turn. Unknown names return undefined. */
+const draftWriters = new ProjectLocks();
+
 export async function invokeBuilderTool(name: string, args: Args, context: BuilderInvocation, builder?: Builder,
+  sandbox?: PythonSandbox, environment?: string): Promise<unknown> {
+  if (builder && uuidText(args.build) && name !== buildStatusTool) {
+    return draftWriters.run((args.build as string).toLowerCase(), randomUUID(), context.signal,
+      () => invokeBuilderOperation(name, args, context, builder, sandbox, environment));
+  }
+  return invokeBuilderOperation(name, args, context, builder, sandbox, environment);
+}
+
+async function invokeBuilderOperation(name: string, args: Args, context: BuilderInvocation, builder?: Builder,
   sandbox?: PythonSandbox, environment?: string) {
   try {
     if (name === pythonTool) {

@@ -148,7 +148,7 @@ export class ExternalDelegations {
     if (!helperReady(this.status(provider))) throw new DelegationError('external-cli-login-unavailable');
   }
 
-  async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: () => void | Promise<void>, validate: () => Promise<unknown>,
+  async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: Parameters<ExternalExecutor['executeTurn']>[2], validate: () => Promise<unknown>,
     options: Parameters<ExternalExecutor['executeTurn']>[4]) {
     this.requiresReady(snapshot.provider);
     if (!this.options.executor) throw new DelegationError('external-model-execution-unavailable');

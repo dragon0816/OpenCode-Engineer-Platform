@@ -29,7 +29,7 @@ export class DelegationService {
   private readonly dispatcher: Dispatcher;
   private readonly notify: (sessionID: string) => void;
   private readonly stopped = new Map<string, AbortController>();
-  private readonly preparationQueue = new ModelSeat();
+  private readonly preparationQueue = new ModelSeat(1);
   private external?: ExternalDelegations;
 
   constructor(central: WebStore, webRoot: string, dispatcher: Dispatcher, notify: (sessionID: string) => void = () => {}) {

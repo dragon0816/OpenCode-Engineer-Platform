@@ -90,7 +90,7 @@ test('uses the owner delegation queue budget and leaves ordinary direct work une
 test('accepts other agents and verified reads concurrently while model work waits for one seat', async (t) => {
   const { items } = seed(t);
   const queue = new Dispatcher(items);
-  const seat = new ModelSeat();
+  const seat = new ModelSeat(1);
   const accepted: string[] = [];
   const modeled: string[] = [];
   const { promise: release, resolve } = Promise.withResolvers<void>();
@@ -276,9 +276,8 @@ test('restart inspects the turn in OpenCode and the owner API resolves it only a
     assert.deepEqual(checked, new Set(['active', 'inbox', 'messages']));
     assert.equal(web.get('run').state, 'indeterminate');
     assert.equal(items.get(lease.id)?.state, 'indeterminate');
-    // The turn in doubt keeps one model seat until OEP can show its session is idle; other conversations' work still
-    // runs in the remaining seats (owner decision 2026-12-02, three seats by default).
-    assert.equal(modelSeat.size, 3);
+    // Keep the unknown turn on record without blocking work in other conversations.
+    assert.equal(modelSeat.size, 0);
     assert.equal(modelSeat.taken, 1);
     let acquired = false;
     void modelSeat.run(async () => { acquired = true; modelRan(); });

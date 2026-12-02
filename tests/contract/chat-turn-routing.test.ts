@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
+import { brokerMcpName, readFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { ChatService } from '../../apps/adapter/src/http/chat.ts';
 import { injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts';
 import type { TurnBoundary } from '../../apps/adapter/src/opencode/turn-limits.ts';
-import type { RelatednessModel } from '../../apps/adapter/src/runs/turn-routing.ts';
 import type { WebSession } from '../../apps/adapter/src/runs/web-store.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 
 type Message = { id: string; type: 'user' | 'assistant'; text?: string; time: { created: number };
@@ -26,14 +31,18 @@ function syntheticRuntime(alias: string) {
   const boundaries = new Set<TurnBoundary>();
   const anchors = new WeakMap<TurnBoundary, Map<string, string>>();
   const steps: { session: string; turn: string; user: string[] }[] = [];
-  const prompts: { session: string; text: string }[] = [];
+  const prompts: { session: string; text: string; files?: unknown[] }[] = [];
   const gates = new Map<string, PromiseWithResolvers<void>>();
+  let creation: { entered: PromiseWithResolvers<void>; release: PromiseWithResolvers<void> } | undefined;
   let created = 0;
   const step = (session: string, turn: string, wire: Wire[]) => {
     const current = wire.findLastIndex(message => message.role === 'user');
     const boundary = [...boundaries].find(entry => String(wire[current].content).includes(entry.marker.trim()));
     let body = wire;
-    const merges = boundary?.merges?.() ?? [];
+    const candidates = boundary?.merges?.() ?? [];
+    const fresh = candidates.filter(({ id }) => !anchors.get(boundary!)?.has(id)).map(({ id }) => id);
+    const claimed = new Set(boundary?.claimMerges?.(fresh) ?? fresh);
+    const merges = candidates.filter(({ id }) => anchors.get(boundary!)?.has(id) || claimed.has(id));
     if (boundary && merges.length) {
       const delivered = anchors.get(boundary) ?? new Map<string, string>();
       anchors.set(boundary, delivered);
@@ -44,33 +53,46 @@ function syntheticRuntime(alias: string) {
     steps.push({ session, turn, user: body.filter(message => message.role === 'user').map(message => String(message.content).split('\n\n[OEP')[0]) });
   };
   const runtime = {
-    alias, aliases: [alias], redact: (text: string) => text,
+    alias, aliases: [alias], modelSeat: new ModelSeat(), redact: (text: string) => text,
     setTurnBoundary: (value?: TurnBoundary) => {
       if (!value) { boundaries.clear(); return; }
       boundaries.add(value);
       return () => { boundaries.delete(value); };
     },
+    partialReply: (sessionId: string, turnId: string, text: string) => {
+      sessions.get(sessionId)!.messages.push({ id: 'partial-' + turnId, type: 'assistant', time: { created: Date.now() },
+        content: [{ type: 'text', text }] });
+    },
     gatewayCursor: () => 0, gatewaySince: () => [{ status: 200, output: 'text' }],
     client: {
+      mcp: { list: async ({ location }: { location: { directory: string } }) =>
+        ({ data: [{ name: brokerMcpName, status: { status: 'connected' } }], location }) },
       session: {
         create: async (input: object) => {
+          const paused = creation;
+          creation = undefined;
+          paused?.entered.resolve();
+          await paused?.release.promise;
           const id = 'synthetic-session-' + ++created;
           sessions.set(id, { profile: { ...input, id }, messages: [], busy: false });
           return { ...input, id };
         },
-        prompt: async (input: { id: string; text: string; sessionID: string }) => {
+        prompt: async (input: { id: string; text: string; sessionID: string; files?: unknown[] }) => {
           const session = sessions.get(input.sessionID)!;
           const first = input.text.split('\n')[0];
-          prompts.push({ session: input.sessionID, text: first });
+          prompts.push({ session: input.sessionID, text: first, files: input.files });
           session.messages.push({ id: input.id, type: 'user', text: input.text, time: { created: Date.now() } });
           session.busy = true;
           const stopped = Promise.withResolvers<void>();
-          session.interrupt = () => stopped.resolve();
+          session.interrupt = () => {
+            session.busy = false;
+            stopped.resolve();
+          };
           void (async () => {
             const wire: Wire[] = [{ role: 'user', content: input.text }];
             step(input.sessionID, first, wire);
             const gate = gates.get(first);
-            if (gate) await Promise.race([gate.promise, stopped.promise]);
+            if (gate && await Promise.race([gate.promise.then(() => true), stopped.promise.then(() => false)]) === false) return;
             wire.push({ role: 'assistant', content: '' }, { role: 'tool', tool_call_id: 'call-' + input.id, content: 'Synthetic tool result' });
             step(input.sessionID, first, wire);
             session.messages.push({ id: 'reply-' + input.id, type: 'assistant', time: { created: Date.now() },
@@ -103,7 +125,11 @@ function syntheticRuntime(alias: string) {
     gates.set(text, entry);
     return () => entry.resolve();
   };
-  return { runtime, prompts, steps, gate };
+  const gateCreation = () => {
+    creation = { entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() };
+    return creation;
+  };
+  return { runtime, prompts, steps, gate, gateCreation };
 }
 
 async function until<T>(check: () => T | undefined | false | Promise<T | undefined | false>, timeout = 8_000) {
@@ -116,55 +142,60 @@ async function until<T>(check: () => T | undefined | false | Promise<T | undefin
   }
 }
 
-async function harness(t: { after: (cleanup: () => Promise<void> | void) => void }, model?: RelatednessModel, budgetMs?: number) {
+async function harness(t: { after: (cleanup: () => Promise<void> | void) => void }) {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-turn-routing-'));
   for (const folder of ['sessions', 'model-work']) mkdirSync(join(root, folder));
-  const store = new WebStore(join(root, 'web.sqlite'));
+  let store = new WebStore(join(root, 'web.sqlite'));
   const alias = 'synthetic-model-a';
   const synthetic = syntheticRuntime(alias);
   const created: WebSession[] = [];
   const audit = join(root, 'audit.jsonl');
-  const chat = new ChatService(store, synthetic.runtime as unknown as Runtime, root, audit, () => {});
-  chat.useRouting({ model, budgetMs });
+  let chat = new ChatService(store, synthetic.runtime as unknown as Runtime, root, audit, () => {});
   chat.onSessionCreated(session => created.push(session));
   t.after(async () => { await chat.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
+  const restart = async () => {
+    await chat.close();
+    store.close();
+    store = new WebStore(join(root, 'web.sqlite'));
+    chat = new ChatService(store, synthetic.runtime as unknown as Runtime, root, audit, () => {});
+    chat.onSessionCreated(session => created.push(session));
+    return { chat, store };
+  };
   const turn = (text: string) => ({ id: randomUUID(), text, attachments: [], workbook: false });
   const running = (session: WebSession, text: string) => until(() =>
     synthetic.prompts.some(prompt => prompt.session === session.upstreamID && prompt.text === text));
   const routes = () => readFileSync(audit, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
     .filter(entry => entry.event === 'turn-route');
-  return { ...synthetic, store, chat, created, turn, running, routes };
+  return { ...synthetic, store, chat, created, turn, running, routes, restart };
 }
 
-test('a short continuation merges into the running turn without a model call and reaches the model at its next step', async (t) => {
-  let checks = 0;
-  const { chat, store, gate, steps, turn, running, routes } = await harness(t, async () => { checks++; return { content: '{"related":false}' }; });
+test('default steer sends even an unrelated message at the next model step without a classifier', async (t) => {
+  const { chat, store, gate, steps, turn, running, routes } = await harness(t);
   const session = await chat.create('inspector');
   const release = gate('Draft the synthetic report');
   const first = turn('Draft the synthetic report');
   await chat.submit(session, first);
   await running(session, 'Draft the synthetic report');
-  const merged = turn('繼續');
+  const merged = turn('An unrelated synthetic question');
   const result = await chat.submit(session, merged);
   assert.equal(result.state, 'routed');
   assert.ok('routed' in result);
-  assert.deepEqual([result.routed.decision, result.routed.reason, result.routed.state], ['merge', 'short-continuation', 'pending']);
-  assert.equal(checks, 0, 'a short continuation needs no model call');
+  assert.deepEqual([result.routed.decision, result.routed.reason, result.routed.state], ['merge', 'default-steer', 'pending']);
   // The same message ID sent again (a retry) returns the same decision.
   assert.equal((await chat.submit(session, merged)).state, 'routed');
   release();
   await until(() => store.get(first.id).state === 'verified');
   const turnSteps = steps.filter(entry => entry.turn === 'Draft the synthetic report');
   assert.equal(turnSteps.length, 2);
-  assert.ok(!turnSteps[0].user.some(text => text.includes('繼續')), 'the first step ran before the message arrived');
-  assert.ok(turnSteps[1].user.some(text => text.includes('繼續')), 'the next step carries the merged message');
+  assert.ok(!turnSteps[0].user.some(text => text.includes(merged.text)), 'the first step ran before the message arrived');
+  assert.ok(turnSteps[1].user.some(text => text.includes(merged.text)), 'the next step carries the merged message');
   const state = await chat.state(session);
   assert.equal(state.routed[0].state, 'consumed');
   assert.equal(store.turns(session.id).length, 1, 'a consumed merge starts no turn of its own');
   const [logged] = routes();
-  assert.deepEqual([logged.decision, logged.reason, logged.modelCall], ['merge', 'short-continuation', false]);
+  assert.deepEqual([logged.decision, logged.reason, logged.modelCall], ['merge', 'default-steer', false]);
   assert.equal(typeof logged.latencyMs, 'number');
-  assert.ok(!JSON.stringify(routes()).includes('繼續'), 'the route log carries no message content');
+  assert.ok(!JSON.stringify(routes()).includes(merged.text), 'the route log carries no message content');
 });
 
 test('a merged message is run as the follow-up turn when the running turn ends first', async (t) => {
@@ -191,24 +222,17 @@ test('a merged message is run as the follow-up turn when the running turn ends f
     ['Check the synthetic invoice', '好']);
 });
 
-test('an unrelated message forks into a new conversation of the same assistant and runs at the same time', async (t) => {
-  const inputs: unknown[] = [];
-  const { chat, store, gate, prompts, turn, running, created, routes } = await harness(t, async (_prompt, input) => {
-    inputs.push(input);
-    return { content: '{"related": false, "reason": "a different task"}' };
-  });
+test('an explicit fork runs in parallel in a new conversation of the same assistant', async (t) => {
+  const { chat, store, gate, prompts, turn, running, created, routes } = await harness(t);
   const session = await chat.create('inspector');
   const release = gate('Write the synthetic migration plan');
   const first = turn('Write the synthetic migration plan');
   await chat.submit(session, first);
   await running(session, 'Write the synthetic migration plan');
   const separate = turn('What is the capital of the synthetic country?');
-  const result = await chat.submit(session, separate);
+  const result = await chat.submit(session, { ...separate, route: 'fork' });
   assert.ok('routed' in result);
-  assert.deepEqual([result.routed.decision, result.routed.reason, result.routed.state], ['fork', 'model-unrelated', 'forked']);
-  assert.equal(result.routed.note, 'a different task');
-  assert.equal(inputs.length, 1);
-  assert.deepEqual(Object.keys(inputs[0] as object).sort(), ['message', 'progress', 'running']);
+  assert.deepEqual([result.routed.decision, result.routed.reason, result.routed.state], ['fork', 'owner-fork', 'forked']);
   assert.equal(created.length, 1, 'the new conversation is announced for the session list');
   const fork = created[0];
   assert.equal(result.routed.forkSession, fork.id);
@@ -223,69 +247,40 @@ test('an unrelated message forks into a new conversation of the same assistant a
   await until(() => store.get(first.id).state === 'verified');
   assert.equal(store.turns(session.id).length, 1);
   assert.equal(prompts.length, 2);
-  assert.equal(routes()[0].modelCall, true);
+  assert.equal(routes()[0].modelCall, false);
 });
 
-test('a relatedness check that times out or cannot decide forks', async (t) => {
-  const { chat, store, gate, turn, running, routes } = await harness(t, (_prompt, _input, signal) => new Promise((resolve) => {
-    signal.addEventListener('abort', () => resolve({ failure: 'unavailable' }), { once: true });
-  }), 80);
-  const session = await chat.create('inspector');
-  const release = gate('Index the synthetic archive');
-  const first = turn('Index the synthetic archive');
-  await chat.submit(session, first);
-  await running(session, 'Index the synthetic archive');
-  const result = await chat.submit(session, turn('Translate this synthetic paragraph into French please'));
-  assert.ok('routed' in result);
-  assert.deepEqual([result.routed.decision, result.routed.reason], ['fork', 'check-timeout']);
-  // The decision itself stays within the check's budget (the new conversation is opened after it).
-  const [logged] = routes();
-  assert.equal(logged.reason, 'check-timeout');
-  assert.ok(logged.latencyMs < 1_000, String(logged.latencyMs));
-  release();
-  await until(() => store.get(first.id).state === 'verified');
-
-  const uncertain = await harness(t, async () => ({ content: '{"related": null, "reason": "unclear"}' }));
-  const other = await uncertain.chat.create('inspector');
-  const hold = uncertain.gate('Compare the synthetic quotes');
-  await uncertain.chat.submit(other, uncertain.turn('Compare the synthetic quotes'));
-  await uncertain.running(other, 'Compare the synthetic quotes');
-  const verdict = await uncertain.chat.submit(other, uncertain.turn('Maybe also the synthetic suppliers list from last week'));
-  assert.ok('routed' in verdict);
-  assert.deepEqual([verdict.routed.decision, verdict.routed.reason], ['fork', 'model-uncertain']);
-  hold();
-});
-
-test('the owner moves a forked message into the running turn and a merged message into a new conversation', async (t) => {
-  let related = false;
-  const { chat, store, gate, steps, turn, running, created } = await harness(t, async () =>
-    ({ content: JSON.stringify({ related, reason: 'synthetic' }) }));
+test('correcting a fork that already ran a model step copies it and preserves the earlier run', async (t) => {
+  const { chat, store, gate, steps, turn, running, created, runtime } = await harness(t);
   const session = await chat.create('inspector');
   const releaseFirst = gate('Prepare the synthetic budget');
   const first = turn('Prepare the synthetic budget');
   await chat.submit(session, first);
   await running(session, 'Prepare the synthetic budget');
 
-  // 「改成併入」: the forked turn is stopped and the message reaches the running turn at its next step.
+  // The fork is already running when the owner corrects it.
   const releaseFork = gate('Use the synthetic Q3 numbers instead');
   const forked = turn('Use the synthetic Q3 numbers instead');
-  const routed = await chat.submit(session, forked);
+  const routed = await chat.submit(session, { ...forked, route: 'fork' });
   assert.ok('routed' in routed && routed.routed.decision === 'fork');
   const fork = created[0];
   await running(fork, 'Use the synthetic Q3 numbers instead');
+  runtime.partialReply(fork.upstreamID, store.get(forked.id).submissionID!, 'Synthetic partial fork output');
   const moved = await chat.reroute(session, forked.id, 'merge');
-  assert.deepEqual([moved.decision, moved.reason, moved.decidedBy, moved.state], ['merge', 'owner-merge', 'owner', 'pending']);
-  assert.equal(store.turn(fork.id, forked.id)?.run.state, 'cancelled');
-  assert.equal(store.sessions().some(({ id }) => id === fork.id), false, 'the conversation opened only for this message is hidden');
+  assert.deepEqual([moved.decision, moved.reason, moved.decidedBy, moved.state], ['merge', 'owner-copied', 'owner', 'pending']);
+  assert.notEqual(moved.id, forked.id);
+  assert.equal(store.turn(fork.id, forked.id)?.run.state, 'running');
+  assert.equal(store.sessions().some(({ id }) => id === fork.id), true);
+  assert.equal(store.routedMessages().get(forked.id)?.state, 'forked');
+  assert.ok((await chat.state(fork)).messages?.some(message => message.text === 'Synthetic partial fork output'));
   releaseFork();
-  await assert.rejects(chat.reroute(session, forked.id, 'merge'), { status: 409 });
+  await until(() => store.get(forked.id).state === 'verified');
 
   // 「改成另開」: a merged message the turn has not read yet leaves the turn and starts in a new conversation.
-  related = true;
   const merged = turn('And show the synthetic totals per team');
   const result = await chat.submit(session, merged);
   assert.ok('routed' in result);
-  assert.deepEqual([result.routed.decision, result.routed.reason], ['merge', 'model-related']);
+  assert.deepEqual([result.routed.decision, result.routed.reason], ['merge', 'default-steer']);
   const separated = await chat.reroute(session, merged.id, 'fork');
   assert.deepEqual([separated.decision, separated.reason, separated.state], ['fork', 'owner-fork', 'forked']);
   assert.equal(created.length, 2);
@@ -296,11 +291,12 @@ test('the owner moves a forked message into the running turn and a merged messag
   const last = steps.filter(entry => entry.turn === 'Prepare the synthetic budget').at(-1)!;
   assert.ok(last.user.some(text => text.includes('Use the synthetic Q3 numbers instead')), 'the moved message was merged');
   assert.ok(!last.user.some(text => text.includes('show the synthetic totals')), 'the message moved out is not merged');
-  assert.equal(store.routedMessages().get(forked.id)?.state, 'consumed');
+  assert.equal(store.routedMessages().get(moved.id)?.state, 'consumed');
 });
 
-test('up to three turns run at the same time and the fourth waits as 「排隊中」', async (t) => {
-  const { chat, store, gate, prompts, turn } = await harness(t);
+test('an owner-set cap of three queues the fourth conversation', async (t) => {
+  const { chat, store, gate, prompts, turn, runtime } = await harness(t);
+  runtime.modelSeat.setCapacity(store.saveTurnConcurrency(3));
   const conversations = await Promise.all([1, 2, 3, 4].map(() => chat.create('inspector')));
   const releases = [1, 2, 3, 4].map(index => gate('Synthetic long task ' + index));
   const turns = conversations.map((_, index) => turn('Synthetic long task ' + (index + 1)));
@@ -323,17 +319,16 @@ test('up to three turns run at the same time and the fourth waits as 「排隊�
 
 test('the turn concurrency setting changes how many turns run at once', async (t) => {
   const { store } = await harness(t);
-  assert.equal(store.turnConcurrency(), 3);
+  assert.equal(store.turnConcurrency(), 0);
   assert.equal(store.saveTurnConcurrency(5), 5);
   assert.equal(store.turnConcurrency(), 5);
-  assert.throws(() => store.saveTurnConcurrency(0), { status: 400 });
-  assert.throws(() => store.saveTurnConcurrency(9), { status: 400 });
-  assert.equal(store.turnConcurrency(), 5);
+  assert.equal(store.saveTurnConcurrency(''), 0);
+  assert.equal(store.saveTurnConcurrency(99), 99);
+  assert.equal(store.turnConcurrency(), 99);
 });
 
 test('the owner chooses 插入目前工作, 排在後面 or 另開對話, and edits or removes a waiting message before it is used', async (t) => {
-  let checks = 0;
-  const { chat, store, gate, steps, prompts, turn, running, created } = await harness(t, async () => { checks++; return { content: '{"related":true}' }; });
+  const { chat, store, gate, steps, prompts, turn, running, created } = await harness(t);
   const session = await chat.create('inspector');
   const release = gate('Draft the synthetic agenda');
   const first = turn('Draft the synthetic agenda');
@@ -345,7 +340,6 @@ test('the owner chooses 插入目前工作, 排在後面 or 另開對話, and ed
   const queuedSecond = await chat.submit(session, { ...turn('Then archive the synthetic agenda'), route: 'queue' });
   const merged = await chat.submit(session, { ...turn('Use a table'), route: 'merge' });
   const forked = await chat.submit(session, { ...turn('Unrelated synthetic question'), route: 'fork' });
-  assert.equal(checks, 0, 'an explicit choice needs no relatedness check');
   for (const [result, decision, reason] of [[queued, 'queue', 'owner-queue'], [merged, 'merge', 'owner-merge'], [forked, 'fork', 'owner-fork']] as const) {
     assert.ok('routed' in result);
     assert.deepEqual([result.routed.decision, result.routed.reason, result.routed.decidedBy], [decision, reason, 'owner']);
@@ -401,4 +395,233 @@ test('a queued message moves into the running turn with one click', async (t) =>
   await until(() => store.get(first.id).state === 'verified');
   assert.ok(steps.filter(entry => entry.turn === 'Summarise the synthetic minutes').at(-1)!.user.some(text => text.includes('under 100 words')));
   assert.equal(store.turns(session.id).length, 1);
+});
+
+test('correcting a fork during session creation revokes its admission before the original turn consumes it', async t => {
+  const { chat, store, turn, running, gate, gateCreation, prompts, steps } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('Prepare the synthetic summary');
+  const finish = gate(first.text);
+  await chat.submit(session, first);
+  await running(session, first.text);
+  const message = { ...turn('One synthetic detail'), route: 'fork' as const };
+  const creation = gateCreation();
+  const submit = chat.submit(session, message);
+  try {
+    await creation.entered.promise;
+    assert.equal((await chat.reroute(session, message.id, 'merge')).state, 'pending');
+    finish();
+    await until(() => store.routedMessages().get(message.id)?.state === 'consumed');
+  } finally { creation.release.resolve(); }
+  await submit;
+  await until(() => store.get(first.id).state === 'verified');
+  assert.equal(store.sessions().length, 1);
+  assert.deepEqual(prompts.map(({ text }) => text), [first.text]);
+  assert.equal(steps.filter(({ user }) => user.some(text => text.includes(message.text))).length, 1);
+});
+
+test('startup drains terminal-run pending messages and recovers a pre-admission follow-up and fork', async t => {
+  const { chat, store, restart, turn, running, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('Finish synthetic work before the crash');
+  await chat.submit(session, first);
+  await running(session, first.text);
+  await until(() => store.get(first.id).state === 'verified');
+  // Persist the values visible in SQLite after terminal status committed and before the drain began.
+  const add = (text: string, state: 'pending' | 'follow-up' | 'forked') => {
+    const input = turn(text);
+    store.routedMessages().insert({ id: input.id, sessionId: session.id, targetRun: first.id,
+      decision: state === 'forked' ? 'fork' : 'queue', reason: 'owner-queue', decidedBy: 'owner',
+      state, hash: input.id, input, ...(state === 'follow-up' && { runId: randomUUID() }),
+      latencyMs: 0, createdAt: Date.now() });
+    return input.id;
+  };
+  const firstQueued = add('Synthetic pending after terminal', 'pending');
+  const secondQueued = add('Synthetic interrupted admission', 'follow-up');
+  const forked = add('Synthetic interrupted fork', 'forked');
+
+  const resumed = await restart();
+  await until(() => resumed.store.turns(session.id).filter(({ state }) => state === 'verified').length === 3);
+  await until(() => {
+    const item = resumed.store.routedMessages().get(forked);
+    return item?.runId && resumed.store.get(item.runId).state === 'verified';
+  });
+  assert.deepEqual(prompts.filter(entry => entry.session === session.upstreamID).map(({ text }) => text),
+    [first.text, 'Synthetic pending after terminal', 'Synthetic interrupted admission']);
+  const a = resumed.store.routedMessages().get(firstQueued)!;
+  const b = resumed.store.routedMessages().get(secondQueued)!;
+  assert.equal(b.targetRun, a.runId);
+  assert.equal(resumed.store.workItems.byRun('web', b.runId!)?.payload.sessionId, session.id);
+});
+
+test('a Gateway merge with a workbook, native attachment or quote queues the full input', async t => {
+  const { chat, store, running, turn, gate, prompts } = await harness(t);
+  const session = await chat.create('workbook');
+  const first = turn('Work on the synthetic workbook');
+  const finish = gate(first.text);
+  await chat.submit(session, first);
+  await running(session, first.text);
+  const uploads = (chat as unknown as { attachments: AttachmentService; workspace(session: WebSession): string });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8DYAAAAASUVORK5CYII=', 'base64');
+  const id = uploads.attachments.importVerified(session.id, uploads.workspace(session), { name: 'fixture.png', mime: 'image/png' }, png) as string;
+  const reply = { id: store.get(first.id).submissionID!, text: first.text };
+  const image = { ...turn('Work from this synthetic image'), route: 'merge' as const, attachments: [id], replyTo: reply.id };
+  const response = await chat.submit(session, image, reply);
+  assert.ok('routed' in response);
+  assert.equal(response.routed.decision, 'queue');
+  assert.equal(response.routed.reason, 'input-needs-follow-up');
+  assert.deepEqual(response.routed.draft?.attachments, [id]);
+  const workbook = { ...turn('Create a synthetic workbook'), workbook: true, route: 'merge' as const };
+  const workbookRoute = await chat.submit(session, workbook);
+  assert.ok('routed' in workbookRoute && workbookRoute.routed.decision === 'queue');
+  finish();
+  const item = await until(() => {
+    const current = store.routedMessages().get(image.id);
+    return current?.runId ? current : undefined;
+  });
+  assert.deepEqual({ ...store.reply(item.runId!) }, reply);
+  assert.deepEqual((store.workItems.byRun('web', item.runId!)?.payload.input as typeof image).attachments, [id]);
+  await running(session, image.text);
+  assert.equal(prompts.find(prompt => prompt.text === image.text)?.files?.length, 1, 'OpenCode receives the native image');
+  const workbookRun = await until(() => store.routedMessages().get(workbook.id)?.runId);
+  assert.equal(store.get(workbookRun).mode, 'web-workbook');
+  assert.equal((store.workItems.byRun('web', workbookRun)?.payload.input as typeof workbook).workbook, true);
+});
+
+test('a recovered helper job cannot be stopped while alive, frees other conversations and clears when the job is gone', async t => {
+  const { chat, store, restart, turn, running, runtime } = await harness(t);
+  runtime.modelSeat.setCapacity(1);
+  const sessions = [await chat.create('inspector'), await chat.create('inspector')];
+  const commands = sessions.map(() => spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000)'], { windowsHide: true, stdio: 'ignore' }));
+  t.after(async () => {
+    await Promise.all(commands.filter(child => child.exitCode === null && child.signalCode === null).map(async child => {
+      const done = once(child, 'exit');
+      child.kill();
+      await done;
+    }));
+  });
+  const ids = sessions.map((session, index) => {
+    const input = turn('Synthetic helper waiting for recovery');
+    store.saveTurn(session.id, { id: input.id, mode: 'external-chat', state: 'accepted', workspace: '', createdAt: Date.now(),
+      sessionID: session.upstreamID, retries: 0, errors: [], external: { provider: 'codex_cli', text: input.text,
+        digest: 'synthetic', includesSources: false, helperJob: { pid: commands[index].pid! } } }, input.id, undefined,
+    { agentId: 'main', source: 'direct', sourceKey: 'web:' + input.id, effectClass: 'verified_read',
+      run: { store: 'web', id: input.id }, payload: { kind: 'web-turn', sessionId: session.id, serialKey: 'web:' + session.id, input } });
+    const lease = store.workItems.claim(item => item.runId === input.id)!;
+    assert.ok(store.workItems.markStarted(lease));
+    store.change(input.id, 'running');
+    return input.id;
+  });
+  const resumed = await restart();
+  await until(() => ids.every(id => resumed.store.workItems.byRun('web', id)?.state === 'indeterminate'));
+  await assert.rejects(resumed.chat.cancel(sessions[0], ids[0]), { status: 409 });
+  const independent = await resumed.chat.create('inspector');
+  const input = turn('Synthetic independent conversation');
+  await resumed.chat.submit(independent, input);
+  await running(independent, input.text);
+  for (const [index, child] of commands.entries()) {
+    const gone = once(child, 'exit');
+    child.kill();
+    await gone;
+    if (index === 0) assert.equal((await resumed.chat.cancel(sessions[index], ids[index])).state, 'cancelled');
+    else await until(() => resumed.store.get(ids[index]).state === 'cancelled');
+    assert.equal(resumed.store.workItems.byRun('web', ids[index])?.state, 'cancelled');
+  }
+  await until(() => runtime.modelSeat.taken === 0);
+});
+
+test('ten running conversations enter the unlimited pool without waiting', async t => {
+  const { chat, store, prompts, turn, gate } = await harness(t);
+  const sessions = [];
+  for (let index = 0; index < 10; index++) sessions.push(await chat.create('inspector'));
+  const inputs = sessions.map((_, index) => turn('Synthetic concurrent work ' + index));
+  const release = inputs.map(input => gate(input.text));
+  try {
+    await Promise.all(sessions.map((session, index) => chat.submit(session, inputs[index])));
+    await until(() => prompts.length === 10, 20_000);
+    assert.ok(inputs.every(input => store.get(input.id).state === 'running'));
+    assert.ok((await Promise.all(sessions.map(session => chat.state(session)))).every(state => !state.runs[0].queued));
+  } finally { for (const finish of release) finish(); }
+  await until(() => inputs.every(input => store.get(input.id).state === 'verified'), 20_000);
+});
+
+test('the saved queue default and explicit reordering survive admission and preserve queue order', async t => {
+  const { chat, store, gate, turn, running, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const original = turn('Synthetic original task');
+  const finish = gate(original.text);
+  await chat.submit(session, original);
+  await running(session, original.text);
+  store.saveBusyInputMode('queue');
+  const first = turn('Synthetic first queued task');
+  const second = turn('Synthetic second queued task');
+  const firstResult = await chat.submit(session, first);
+  assert.ok('routed' in firstResult && firstResult.routed.reason === 'default-queue');
+  await chat.submit(session, second);
+  chat.moveRouted(session, second.id, -1);
+  assert.deepEqual(store.routedMessages().pending(original.id).map(({ id }) => id), [second.id, first.id]);
+  finish();
+  await running(session, first.text);
+  assert.deepEqual(prompts.map(({ text }) => text), [original.text, second.text, first.text]);
+});
+
+test('interrupt acknowledges the replacement, keeps partial output and runs that message before the queue', async t => {
+  const { chat, store, gate, turn, running, prompts, runtime } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('Synthetic task to interrupt');
+  const finish = gate(first.text);
+  try {
+    await chat.submit(session, first);
+    await running(session, first.text);
+    const queued = { ...turn('Synthetic ordinary queue entry'), route: 'queue' as const };
+    await chat.submit(session, queued);
+    const prior = store.get(first.id);
+    runtime.partialReply(session.upstreamID, prior.submissionID!, 'Synthetic partial output');
+    const interrupt = { ...turn('Synthetic replacement task'), route: 'interrupt' as const };
+    const result = await chat.submit(session, interrupt);
+    assert.ok('routed' in result && result.routed.reason === 'owner-interrupt');
+    await running(session, queued.text);
+    assert.equal(store.get(first.id).state, 'cancelled');
+    assert.deepEqual(prompts.map(({ text }) => text), [first.text, interrupt.text, queued.text]);
+    assert.ok((await chat.state(session)).messages?.some(item => item.text === 'Synthetic partial output'));
+  } finally { finish(); }
+});
+
+test('an explicitly selected local reference is read in its follow-up, outside the old turn', { skip: process.platform !== 'win32' }, async t => {
+  const { chat, store, running, turn, gate, runtime } = await harness(t);
+  type Tool = (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
+  const tools = new Map<string, Tool>();
+  Object.assign(runtime, { toolTickets: {
+    begin: ({ runID }: { runID: string }, _signal: AbortSignal, _live: unknown, invoke: Tool) => {
+      tools.set(runID, invoke);
+      return { close: () => {} };
+    },
+  } });
+  const local = guardedFixtureDirectory('oep-routing-reference-');
+  t.after(() => rmSync(local, { recursive: true, force: true }));
+  const path = join(local, 'synthetic.txt');
+  writeFileSync(path, 'Synthetic selected local data');
+  const session = await chat.create('inspector');
+  const [reference] = await chat.references!.attach(session.id, [path], () => true);
+  const original = turn('Synthetic task without a reference');
+  const finishOriginal = gate(original.text);
+  const followUp = turn('Read the new synthetic reference');
+  const finishFollowUp = gate(followUp.text);
+  try {
+    await chat.submit(session, original);
+    await running(session, original.text);
+    const result = await chat.submit(session, { ...followUp, route: 'merge', attachments: [reference.id] });
+    assert.ok('routed' in result);
+    assert.deepEqual([result.routed.decision, result.routed.reason], ['queue', 'input-needs-follow-up']);
+    const read = (run: string) => tools.get(run)!(readFileTool, { reference: reference.id }, AbortSignal.timeout(5_000));
+    assert.equal((await read(original.id) as { error: string }).error, 'reference-not-found');
+    finishOriginal();
+    await running(session, followUp.text);
+    const admitted = store.routedMessages().get(followUp.id)?.runId;
+    assert.ok(admitted);
+    assert.match(JSON.stringify(await read(admitted)), /Synthetic selected local data/);
+  } finally {
+    finishOriginal();
+    finishFollowUp();
+  }
 });

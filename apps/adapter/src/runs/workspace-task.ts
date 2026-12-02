@@ -1,17 +1,24 @@
 import { Worker } from 'node:worker_threads';
+import { ModelSeat } from '../opencode/model-seat.ts';
 import { HttpError } from '../http/errors.ts';
 import { DelegationError } from './delegation-ledger.ts';
 import type { WorkspaceRequest, WorkspaceTask, WorkspaceTaskReply } from './workspace-task-worker.ts';
 
-let active = 0;
+const workspaceWorkers = new ModelSeat(8);
 const idle: Worker[] = [];
 const reuse = new Set<keyof WorkspaceTask>(['helperProject', 'stageHelperTurn', 'collectHelperTurn']);
 export class UnverifiedWorkspaceCleanup extends Error {}
 
-export async function workspaceTask<K extends keyof WorkspaceTask>(operation: K,
+export function workspaceTask<K extends keyof WorkspaceTask>(operation: K,
+  args: WorkspaceTask[K]['args'], signal: AbortSignal): Promise<WorkspaceTask[K]['result']> {
+  const run = () => executeWorkspaceTask(operation, args, signal);
+  // Bound worker threads without rejecting a turn when many independent conversations start together.
+  return operation === 'discardCopy' ? run() : workspaceWorkers.run(run, signal);
+}
+
+async function executeWorkspaceTask<K extends keyof WorkspaceTask>(operation: K,
   args: WorkspaceTask[K]['args'], signal: AbortSignal): Promise<WorkspaceTask[K]['result']> {
   signal.throwIfAborted();
-  if (active >= 8 && operation !== 'discardCopy') throw new HttpError(409, 'project-folder-conflict');
   // Let the worker finish the current bounded Windows call and verify cleanup or rollback before returning.
   const cancellation = new Int32Array(new SharedArrayBuffer(4));
   const cancel = () => Atomics.store(cancellation, 0, 1);
@@ -32,7 +39,6 @@ export async function workspaceTask<K extends keyof WorkspaceTask>(operation: K,
     worker = created;
   }
   const activeWorker = worker;
-  active++;
   signal.addEventListener('abort', cancel, { once: true });
   let received = false;
   try {
@@ -56,12 +62,9 @@ export async function workspaceTask<K extends keyof WorkspaceTask>(operation: K,
     throw new Error('Workspace operation failed');
   } finally {
     signal.removeEventListener('abort', cancel);
-    try {
-      if (received && reusable && idle.length < 2) {
-        idle.push(activeWorker);
-        activeWorker.unref();
-      } else await activeWorker.terminate();
-    }
-    finally { active--; }
+    if (received && reusable && idle.length < 2) {
+      idle.push(activeWorker);
+      activeWorker.unref();
+    } else await activeWorker.terminate();
   }
 }

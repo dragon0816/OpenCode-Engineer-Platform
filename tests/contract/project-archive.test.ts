@@ -87,7 +87,10 @@ test('archiving a project stops its work and keeps every record; deleting an ass
       const scope = `/api/agents/${entry.id}/workspaces/${entry.id}/sessions`;
       const session = await (await post(scope, {})).json();
       const helperSession = await (await post(scope, {})).json();
-      for (let seat = 0; seat < runtime.modelSeat.size; seat++) runtime.modelSeat.hold(`fixture-${seat}`);
+      runtime.modelSeat.setCapacity(1);
+      const blocker = Promise.withResolvers<void>();
+      void runtime.modelSeat.run(() => blocker.promise);
+      t.after(() => blocker.resolve());
       const send = async (text: string, route?: 'queue' | 'fork') => {
         const response = await post(`${scope}/${session.id}/turns`, { id: randomUUID(), text, attachments: [], workbook: false, route });
         assert.equal(response.status, 202, await response.clone().text());

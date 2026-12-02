@@ -125,7 +125,8 @@ import { loadProductDocs } from './runs/product-docs.ts';
 import { Doctor, doctorArea, doctorAreas } from './runs/doctor.ts';
 import { maintenanceReaders, plainPath } from './runs/doctor-maintenance.ts';
 import { webLedgerVersion } from './runs/ledger.ts';
-import { defaultTurnConcurrency, maxTurnConcurrency } from './opencode/model-seat.ts';
+import { isBusyInputMode } from './runs/turn-routing.ts';
+import { defaultTurnConcurrency } from './opencode/model-seat.ts';
 import { ChatProposals, ProposalFault, SecretRetry, type ProposalPlan } from './runs/chat-proposals.ts';
 import { ProjectSecrets, secretValue, useProjectSecrets, windowsSecretStore, type SecretDestination, type SecretStore } from './runs/secret-entry.ts';
 import { fetchProposalFile, proposalPlan, withProposalArtifact } from './http/chat-proposal-plans.ts';
@@ -239,8 +240,8 @@ async function body(request: IncomingMessage, limit = 128 * 1024) {
 function parseTurn(input: Record<string, unknown>): Turn {
   const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route } = input;
   if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation', 'projectFiles', 'route'].includes(key)) ||
-      // How a message sent while a turn runs is handled: automatic (default), 插入目前工作, 排在後面 or 另開對話.
-      (route !== undefined && !['auto', 'merge', 'queue', 'fork'].includes(route as string)) ||
+      // Older clients may still send auto, which uses the saved busy-input mode.
+      (route !== undefined && route !== 'auto' && !isBusyInputMode(route)) ||
       (projectFiles !== undefined && (!Array.isArray(projectFiles) || projectFiles.length > 30 ||
         !projectFiles.every((file) => typeof file === 'string' && file.length > 0 && file.length <= 240) ||
         new Set(projectFiles.map((file: string) => file.toLowerCase())).size !== projectFiles.length)) ||
@@ -253,7 +254,7 @@ function parseTurn(input: Record<string, unknown>): Turn {
   }
   return { id, text, attachments, workbook: workbook ?? false, ...(replyTo === undefined ? {} : { replyTo }),
     ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }),
-    ...((route === 'merge' || route === 'queue' || route === 'fork') && { route }) };
+    ...(isBusyInputMode(route) && { route }) };
 }
 
 function secureHeaders(response: ServerResponse, styleNonce?: string) {
@@ -1367,7 +1368,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, { csrf, instance, agents, alias: runtime.alias, version: runtime.version,
         attachments: { maxBytes: maxUpload, extensions: uploadExtensions, nativePicker: Boolean(referencePicker) ||
           process.platform === 'win32' && Boolean(process.env.SystemRoot) },
-        previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(), workbenchSettings: store.workbenchSettings(),
+        busyInputMode: store.busyInputMode(), previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(), workbenchSettings: store.workbenchSettings(),
         gatewaySetup: setup ? setupSaved ? 'saved' : !remoteSetup && store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
         ...(setup && remoteSetup && { gatewayRemoteSetup: true, gatewaySetupAddress: setup.savedRemoteAddress() }),
         ...(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup && { gatewayBuiltinActive: true }),
@@ -1924,15 +1925,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/limits') {
       if (method === 'POST') {
-        const { turnConcurrency, ...input } = await body(request);
+        const { turnConcurrency, busyInputMode, ...input } = await body(request);
         const limits = parseHistoryLimits(input);
-        if (!limits) throw new HttpError(400, 'invalid-turn-limits');
+        if (!limits || busyInputMode !== undefined && !isBusyInputMode(busyInputMode)) throw new HttpError(400, 'invalid-turn-limits');
         // Turns that run at the same time across conversations (protects the gateway's quota; not a turn limit).
         if (turnConcurrency !== undefined) runtime.modelSeat?.setCapacity(store.saveTurnConcurrency(turnConcurrency));
+        if (isBusyInputMode(busyInputMode)) store.saveBusyInputMode(busyInputMode);
         store.saveHistoryLimits(limits);
       }
       send(response, 200, { values: store.historyLimits(), fields: historyLimitFields,
-        concurrency: { value: store.turnConcurrency(), min: 1, max: maxTurnConcurrency, initial: defaultTurnConcurrency } });
+        concurrency: { value: store.turnConcurrency(), min: 0, initial: defaultTurnConcurrency }, busyInputMode: store.busyInputMode() });
       return;
     }
     if (path === '/api/settings/projects/root') {
@@ -2936,7 +2938,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (input.action === 'edit' && (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 16_000)) {
           throw new HttpError(400, 'invalid-message');
         }
-        send(response, 200, chat.reviseRouted(session, input.id, input.action === 'edit' ? input.text as string : null));
+        if (input.revision !== undefined && (typeof input.revision !== 'number' || !Number.isSafeInteger(input.revision))) {
+          throw new HttpError(400, 'invalid-json');
+        }
+        send(response, 200, chat.reviseRouted(session, input.id, input.action === 'edit' ? input.text as string : null, input.revision));
+      } else if (input.action === 'move' && (input.offset === -1 || input.offset === 1)) {
+        chat.moveRouted(session, input.id, input.offset);
+        send(response, 200, {});
       } else if (input.to === 'merge' || input.to === 'queue' || input.to === 'fork') {
         send(response, 200, await chat.reroute(session, input.id, input.to, { owner: csrf, current: () => auth.stillPaired(csrf) }));
       } else throw new HttpError(400, 'invalid-json');

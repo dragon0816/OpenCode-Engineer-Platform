@@ -96,6 +96,7 @@ export type TurnBoundary = {
   /** Delegated turns only: counts model tool calls against the delegation's tool budget. */
   addTools?: (count: number) => void;
   beforeRequest?: () => void;
+  modelBusy?: (waiting: boolean) => void;
   webEvidence?: (content: unknown, current: boolean) => unknown;
   webGuidance?: string;
   /** How to keep the turn to the tool calls it needs (added to the system prompt). */
@@ -109,5 +110,7 @@ export type TurnBoundary = {
   /** Messages merged into this running turn (see merged-messages.ts), in the order the owner sent them. */
   merges?: () => readonly MergedMessage[];
   /** Told which merged messages a model request delivered for the first time. */
+  mergeAttemptEnded?: (ids: readonly string[]) => void;
+  claimMerges?: (ids: readonly string[]) => readonly string[];
   consumed?: (ids: readonly string[]) => void;
 };

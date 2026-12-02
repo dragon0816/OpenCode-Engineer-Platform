@@ -1,5 +1,6 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { AddressInfo } from 'node:net';
 import type { ModelCall } from '../../../../packages/contracts/src/run.ts';
 import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
@@ -273,6 +274,60 @@ export function gatewaySearch(options: GatewayConnection) {
 
 // The relay only detects a dead connection: a model request stops after this long without any upstream bytes. There is
 // no total time limit; the model provider decides how long a request runs (owner decision 2026-12-01).
+function retryAfter(value: string | null, now: number) {
+  if (!value) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(value)) {
+    const milliseconds = Number(value) * 1000;
+    return Number.isFinite(milliseconds) ? milliseconds : 0;
+  }
+  return Math.max(0, (Date.parse(value) || now) - now);
+}
+
+type Cooldown = { until: number; failures: number; settled?: Promise<void> };
+
+/** Refusals keep the original model request alive. One probe per alias reopens it after the cooldown. */
+class GatewayBackoff {
+  private readonly cooling = new Map<string, Cooldown>();
+
+  async attempt(model: string, signal: AbortSignal, queued?: (waiting: boolean) => void) {
+    let waiting = false;
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        const current = this.cooling.get(model);
+        if (!current) return { current };
+        if (!waiting) { waiting = true; queued?.(true); }
+        const remaining = current.until - Date.now();
+        if (remaining > 0) {
+          await delay(Math.min(remaining, 2 ** 31 - 1), undefined, { signal });
+        } else if (current.settled) {
+          const ended = Promise.withResolvers<void>();
+          const abort = () => ended.reject(signal.reason);
+          signal.addEventListener('abort', abort, { once: true });
+          try { await Promise.race([current.settled, ended.promise]); }
+          finally { signal.removeEventListener('abort', abort); }
+        } else {
+          const probe = Promise.withResolvers<void>();
+          current.settled = probe.promise;
+          return { current, finish: () => { delete current.settled; probe.resolve(); } };
+        }
+      }
+    } finally { if (waiting) queued?.(false); }
+  }
+
+  overloaded(model: string, retry: string | null, attempt: Cooldown | undefined) {
+    const now = Date.now();
+    const current = this.cooling.get(model);
+    const failures = current === attempt ? (current?.failures ?? 0) + 1 : current?.failures ?? 1;
+    const until = now + Math.max(Math.min(30_000, 500 * 2 ** Math.min(6, failures - 1)), retryAfter(retry, now));
+    this.cooling.set(model, { failures, until: Math.max(current?.until ?? 0, until) });
+  }
+
+  recovered(model: string, attempt: Cooldown | undefined) {
+    if (attempt && this.cooling.get(model) === attempt) this.cooling.delete(model);
+  }
+}
+
 export const relayIdleMs = 600_000;
 
 export async function startGateway(options: GatewayConnection & {
@@ -303,6 +358,7 @@ export async function startGateway(options: GatewayConnection & {
   // Turns of different conversations run at the same time; a request belongs to the turn whose marker its latest
   // turn message carries (owner decision 2026-12-02).
   const turns = new Set<TurnBoundary>();
+  const backoff = new GatewayBackoff();
   const delivered = new WeakMap<TurnBoundary, Map<string, string>>();
   let requests = 0;
   const outages = new Set<AbortController>();
@@ -318,6 +374,8 @@ export async function startGateway(options: GatewayConnection & {
     let firstByteMs: number | undefined;
     let idleTimer: NodeJS.Timeout | undefined;
     let turnID: string | null = null;
+    let attempt: Awaited<ReturnType<GatewayBackoff['attempt']>> | undefined;
+    let finishMerges: (() => void) | undefined;
     const abort = new AbortController();
     response.once('close', () => abort.abort());
     outages.add(abort);
@@ -355,7 +413,6 @@ export async function startGateway(options: GatewayConnection & {
           // sends no bytes for relayIdleMs is treated as dead.
           const idle = new AbortController();
           const silence = () => idle.abort(new DOMException('The model sent no data', 'TimeoutError'));
-          idleTimer = setTimeout(silence, idleMs);
           let sentAt = 0;
           const received = () => {
             firstByteMs ??= Date.now() - sentAt;
@@ -364,12 +421,26 @@ export async function startGateway(options: GatewayConnection & {
           };
           const signal = AbortSignal.any([abort.signal, idle.signal, ...(policy ? [policy.signal] : [])]);
           signal.throwIfAborted();
+          const model = body.model;
+          attempt = policy && await backoff.attempt(model, signal, policy.modelBusy);
+          const authorize = () => {
+            signal.throwIfAborted();
+            if (scope && !scope.live()) throw new Error('Turn scope changed');
+            policy?.beforeRequest?.();
+          };
           let withholding: ReturnType<typeof withheldTools> | undefined;
           let merged: ReturnType<typeof injectMerged<(typeof messages)[number]>> | undefined;
           let mergedAnchors: Map<string, string> | undefined;
+          authorize();
           if (filtered && policy) {
             const current = markerIndex(filtered, policy.marker);
-            const merges = policy.merges?.() ?? [];
+            const candidates = policy.merges?.() ?? [];
+            const anchors = delivered.get(policy);
+            const fresh = candidates.filter(({ id }) => !anchors?.has(id)).map(({ id }) => id);
+            const claimedMerges = policy.claimMerges?.(fresh) ?? fresh;
+            if (claimedMerges.length && policy.mergeAttemptEnded) finishMerges = () => policy.mergeAttemptEnded!(claimedMerges);
+            const claimed = new Set(claimedMerges);
+            const merges = candidates.filter(({ id }) => anchors?.has(id) || claimed.has(id));
             // Grouped tools this turn does not need yet; the owner's own words come before the turn marker.
             const ownText = [textOf(filtered[current]?.content).split(policy.marker)[0], ...merges.map(({ text }) => text)].join('\n');
             withholding = scope ? withheldTools(filtered, ownText, policy?.keepGroups) : undefined;
@@ -403,23 +474,42 @@ export async function startGateway(options: GatewayConnection & {
               : message);
           }
           const definitions = scope && allowedToolDefinitions(body.tools, scope);
-          if (definitions && withholding?.withheld.size) {
-            definitions.tools = definitions.tools?.filter(tool => !withholding.withheld.has(String(objectRecord(objectRecord(tool)?.function)?.name)));
-            for (const name of withholding.withheld) definitions.names.delete(name);
+          const withheld = withholding?.withheld;
+          if (definitions && withheld?.size) {
+            definitions.tools = definitions.tools?.filter(tool => !withheld.has(String(objectRecord(objectRecord(tool)?.function)?.name)));
+            for (const name of withheld) definitions.names.delete(name);
           }
           if (definitions) body.tools = definitions.tools;
-          policy?.beforeRequest?.();
           const sent = (options.managed ? stripTransport(body) : body) as RequestBody;
           prompt = promptParts(sent);
-          sentAt = Date.now();
-          const upstream = await (options.fetch ?? fetch)(target, {
-            method: 'POST', redirect: 'manual', signal,
-            headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(options) },
-            body: JSON.stringify(sent),
-          });
-          upstreamStatus = upstream.status;
+          const payload = JSON.stringify(sent);
+          let upstream: Response;
+          for (;;) {
+            sentAt = Date.now();
+            idleTimer = setTimeout(silence, idleMs);
+            upstreamStatus = null;
+            upstream = await (options.fetch ?? fetch)(target, {
+              method: 'POST', redirect: 'manual', signal,
+              headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(options) },
+              body: payload,
+            });
+            upstreamStatus = upstream.status;
+            if (!policy || ![429, 503, 529].includes(upstream.status)) {
+              if (policy) backoff.recovered(model, attempt?.current);
+              break;
+            }
+            clearTimeout(idleTimer);
+            backoff.overloaded(model, upstream.headers.get('retry-after'), attempt?.current);
+            attempt?.finish?.();
+            attempt = undefined;
+            await upstream.body?.cancel().catch(() => undefined);
+            attempt = await backoff.attempt(model, signal, policy.modelBusy);
+            authorize();
+          }
+          attempt?.finish?.();
+          attempt = undefined;
           if (upstream.ok && policy && mergedAnchors && merged?.fresh.length) {
-            delivered.set(policy, mergedAnchors);
+            delivered.set(policy, new Map([...delivered.get(policy) ?? [], ...mergedAnchors]));
             policy.consumed?.(merged.fresh);
           }
           if (!upstream.ok) {
@@ -478,6 +568,8 @@ export async function startGateway(options: GatewayConnection & {
         upstreamStatus === null && localGatewayRestarting(options.url, reason) ? 'local-gateway-restarting' :
         upstreamStatus === null ? 'transport' : 'invalid-completion';
     } finally {
+      attempt?.finish?.();
+      finishMerges?.();
       clearTimeout(idleTimer);
       outages.delete(abort);
       options.trace({ request: id, status, upstreamStatus, elapsedMs: Date.now() - started, error, ...(issue && { issue }), ...completion,

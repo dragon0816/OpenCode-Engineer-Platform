@@ -100,6 +100,7 @@ export type RunRecord = {
     provider: 'codex_cli' | 'claude_code' | 'cursor_agent' | 'gemini_cli'; text: string; digest: string; includesSources: boolean;
     reply?: string; copyDirectory?: string; manifestSha256?: string; files?: { index: number; name: string; deleted: boolean }[];
     timings?: HelperTurnTiming;
+    helperJob?: { pid?: number };
     helperSession?: { id: string; scope: string };
     issue?: { code: string; item?: string };
   };

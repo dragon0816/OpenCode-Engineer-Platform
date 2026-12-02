@@ -138,7 +138,24 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     await assert.rejects(() => settings.apply('bi', readOnly, 'apply'), error('project-folder-conflict'));
     await assert.rejects(() => stage(randomUUID(), 'local', 'original', 'unbound change', recipient), error('project-folder-conflict'));
     assert.equal(read(), 'original');
-    assert.equal((await settings.apply(writer, copied, 'apply')).state, 'applied');
+    // The second assistant names the same physical folder with different casing. While its writer owns the folder,
+    // Apply by the first assistant must wait before touching the proposal or the project.
+    const locked = Promise.withResolvers<void>();
+    const releaseWriter = Promise.withResolvers<void>();
+    const webWrite = settings.withWriter('bi', 'synthetic-web-writer', AbortSignal.timeout(20_000), async () => {
+      locked.resolve();
+      await releaseWriter.promise;
+    });
+    await locked.promise;
+    assert.equal(settings.writers.holder(settings.get(writer)!.identity), 'synthetic-web-writer');
+    const applyAfterWriter = settings.apply(writer, copied, 'apply');
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(settings.detail(writer, copied).state, 'pending');
+      assert.equal(read(), 'original');
+    } finally { releaseWriter.resolve(); }
+    await webWrite;
+    assert.equal((await applyAfterWriter).state, 'applied');
     assert.equal((await settings.apply(writer, copied, 'apply')).state, 'applied');
     assert.equal(read(), 'helper change');
     assert.equal((await settings.apply(writer, copied, 'revert')).state, 'reverted');

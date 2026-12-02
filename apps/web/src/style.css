@@ -1198,7 +1198,7 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
 :root[data-density="compact"] .session-list li { padding-block: var(--space-0-5); }
 
 #limit-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: var(--space-3); margin-bottom: var(--space-3); }
-#limit-fields :is(input, small) { display: block; max-width: 100%; }
+#limit-fields :is(input, select, small) { display: block; max-width: 100%; }
 #limit-fields small { color: var(--muted); }
 #session-alias { max-width: 100%; }
 
@@ -1208,7 +1208,7 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
 }
 .settings-layout { padding: var(--space-4) var(--page-gutter); }
 #settings-view #settings-nav button[aria-current="page"] { border-color: var(--link); background: var(--selected); }
-#limit-fields input { background: var(--surface); color: inherit; }
+#limit-fields :is(input, select) { background: var(--surface); color: inherit; }
 .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block: var(--space-2); }
 .settings-actions [role="status"]:empty { display: none; }
 #default-alias { max-width: 100%; }

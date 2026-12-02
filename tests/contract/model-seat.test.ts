@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 
 test('the shared model seat preserves FIFO order through cancellation and failure', async () => {
-  const seat = new ModelSeat();
+  const seat = new ModelSeat(1);
   const release = Promise.withResolvers<void>();
   const calls: string[] = [];
   const web = seat.run(async () => {

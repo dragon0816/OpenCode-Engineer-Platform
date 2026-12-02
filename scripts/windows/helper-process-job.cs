@@ -24,6 +24,9 @@ public static class HelperProcessJob
 
 public sealed partial class PhaseZeroJob
 {
+    [DllImport("kernel32.dll", EntryPoint = "ReadFile", SetLastError = true)]
+    private static extern bool ReadReleaseByte(IntPtr handle, byte[] data, int length, out int read, IntPtr overlapped);
+
     // Starts an external helper CLI inside this Job with the caller's own token, environment and standard handles, and
     // waits for it to end. The Job does not restrict the CLI; it only lets the caller end every process the CLI started.
     public uint RunInherited(string executable, string commandLine, string directory)
@@ -33,6 +36,14 @@ public sealed partial class PhaseZeroJob
         const uint UseStandardHandles = 0x100;
         const uint HandleFlagInherit = 0x1;
         var handles = new[] { GetStdHandle(-10), GetStdHandle(-11), GetStdHandle(-12) };
+        if (Environment.GetEnvironmentVariable("OEP_HELPER_RELEASE_BYTE") == "1")
+        {
+            Environment.SetEnvironmentVariable("OEP_HELPER_RELEASE_BYTE", null);
+            byte[] release = new byte[1];
+            int read;
+            if (!ReadReleaseByte(handles[0], release, 1, out read, IntPtr.Zero) || read != 1 || release[0] != (byte)'1')
+                return 251;
+        }
         foreach (IntPtr handle in handles)
         {
             if (handle != IntPtr.Zero && handle != new IntPtr(-1)) SetHandleInformation(handle, HandleFlagInherit, HandleFlagInherit);

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { startGateway, type GatewayTrace } from '../../apps/adapter/src/opencode/gateway.ts';
@@ -6,55 +9,8 @@ import { injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { nonceMarker } from '../../apps/adapter/src/opencode/tool-transport.ts';
 import { historyLimitDefaults, turnMarker, type TurnBoundary } from '../../apps/adapter/src/opencode/turn-limits.ts';
-import { asksQuestion, isShortContinuation, parseVerdict, ProjectLocks, quickRoute, relatednessAlias, routeMessage }
-  from '../../apps/adapter/src/runs/turn-routing.ts';
+import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 import { completion } from '../e2e/synthetic-completion.ts';
-
-const message = (text: string, attachments: string[] = [], replyTo?: string) => ({ text, attachments, replyTo });
-
-test('short continuations, answers, files and quotes of the running turn are related without a model call', () => {
-  for (const text of ['好', '好的。', '繼續', '继续', 'ok', 'OK!', 'go on', '可以', '對', '嗯嗯', 'yes', 'continue…']) {
-    assert.equal(isShortContinuation(text), true, text);
-  }
-  for (const text of ['好的，另外幫我查一下天氣', 'ok but use the other file', 'okay so what about tomorrow', '']) {
-    assert.equal(isShortContinuation(text), false, text);
-  }
-  assert.equal(asksQuestion('要用 A 還是 B？'), true);
-  assert.equal(asksQuestion('Which format do you want?'), true);
-  assert.equal(asksQuestion('Done.'), false);
-  assert.equal(quickRoute(message('繼續'), {}), 'short-continuation');
-  assert.equal(quickRoute(message('請看這份', ['file-1']), {}), 'attachments');
-  assert.equal(quickRoute(message('改成這樣', [], 'assistant-1'), { messageIds: ['assistant-1'] }), 'reply-to-running');
-  assert.equal(quickRoute(message('用 B'), { progress: '要用 A 還是 B？' }), 'answers-question');
-  assert.equal(quickRoute(message('Write a poem about the synthetic sea'), { progress: 'Working on the table.' }), undefined);
-});
-
-test('the relatedness check uses one model call and forks when it is late, fails or is unsure', async () => {
-  const running = { request: 'Draft the synthetic report', progress: 'Reading the data.' };
-  const calls: unknown[] = [];
-  const answer = (content?: string, failure?: string) => async (_prompt: string, input: unknown) => {
-    calls.push(input);
-    return { content, failure };
-  };
-  const related = await routeMessage(message('Use the Q3 sheet instead'), running, answer('{"related": true, "reason": "same report"}'));
-  assert.deepEqual([related.decision, related.reason, related.note, related.modelCall], ['merge', 'model-related', 'same report', true]);
-  assert.deepEqual(calls[0], { running: 'Draft the synthetic report', progress: 'Reading the data.', message: 'Use the Q3 sheet instead' });
-  assert.equal((await routeMessage(message('Book a flight'), running, answer('```json\n{"related": false}\n```'))).reason, 'model-unrelated');
-  assert.equal((await routeMessage(message('Book a flight'), running, answer('{"related": null}'))).reason, 'model-uncertain');
-  assert.equal((await routeMessage(message('Book a flight'), running, answer('not json'))).reason, 'model-uncertain');
-  assert.equal((await routeMessage(message('Book a flight'), running, answer(undefined, 'unavailable'))).reason, 'check-failed');
-  assert.equal((await routeMessage(message('Book a flight'), running, async () => { throw new Error('synthetic'); })).reason, 'check-failed');
-  assert.equal((await routeMessage(message('Book a flight'), running, undefined)).reason, 'check-unavailable');
-  const late = await routeMessage(message('Book a flight'), running, () => new Promise(() => {}), 50);
-  assert.deepEqual([late.decision, late.reason], ['fork', 'check-timeout']);
-  assert.ok(late.latencyMs < 1_000);
-  const quick = await routeMessage(message('ok'), running, () => { throw new Error('not called'); });
-  assert.deepEqual([quick.decision, quick.reason, quick.modelCall], ['merge', 'short-continuation', false]);
-  assert.deepEqual(parseVerdict('{"related": true, "reason": "' + 'x'.repeat(300) + '"}').reason?.length, 120);
-  assert.equal(relatednessAlias(['gpt-main', 'gpt-4o-mini'], 'gpt-main'), 'gpt-4o-mini');
-  assert.equal(relatednessAlias(['claude-sonnet', 'claude-haiku-4'], 'claude-sonnet'), 'claude-haiku-4');
-  assert.equal(relatednessAlias(['synthetic-main'], 'synthetic-main'), 'synthetic-main');
-});
 
 test('the model seats run up to their number of tasks at once and queue the rest in order', async () => {
   const seats = new ModelSeat(3);
@@ -73,11 +29,11 @@ test('the model seats run up to their number of tasks at once and queue the rest
   releases[0]();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(started, [1, 2, 3, 4]);
-  // A hold keeps a seat after its work ends, until it is released.
+  // An indeterminate turn stays recorded and does not use a configured seat.
   seats.hold('in-doubt');
   releases[1]();
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.deepEqual(started, [1, 2, 3, 4]);
+  assert.deepEqual(started, [1, 2, 3, 4, 5]);
   seats.release('in-doubt');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(started, [1, 2, 3, 4, 5]);
@@ -90,8 +46,8 @@ test('the model seats run up to their number of tasks at once and queue the rest
   for (const release of releases) release();
   await Promise.all(tasks);
   assert.equal(seats.taken, 0);
-  assert.equal(new ModelSeat(0).size, 1);
-  assert.equal(new ModelSeat(99).size, 8);
+  assert.equal(new ModelSeat(0).size, 0);
+  assert.equal(new ModelSeat(99).size, 99);
 });
 
 test('one turn at a time changes a project folder; others wait in order and read-only work never waits', async () => {
@@ -182,5 +138,101 @@ test('the relay keeps concurrent turns apart, records each call with its turn an
     assert.equal((await post(second.text('Translate the synthetic note'))).status, 200);
     endSecond();
     assert.equal((await post(second.text('Translate the synthetic note'))).status, 409);
+  } finally { await relay.close(); }
+});
+
+test('a relay claims the exact revision before posting and never replays an ambiguous disclosure', async () => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'routing-disclosure-'));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const sessionId = 'synthetic-disclosure';
+  store.createSession({ id: sessionId, upstreamID: sessionId, agent: 'inspector', alias: 'synthetic', createdAt: 1 });
+  const routed = store.routedMessages();
+  const input = { id: 'synthetic-input', text: 'Original synthetic revision', attachments: [], workbook: false };
+  routed.insert({ id: input.id, targetRun: 'active', sessionId, decision: 'merge', reason: 'default-steer', state: 'pending',
+    decidedBy: 'auto', input, hash: 'synthetic', createdAt: 1, latencyMs: 0 });
+  assert.equal(routed.revise(input.id, 'Edited before the relay'), true);
+  const sent = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic', web: true,
+    trace: () => {}, fetch: async (_target, init) => {
+      if (++calls === 1) {
+        sent.resolve(String(init?.body));
+        await release.promise;
+        throw new Error('Synthetic disconnect after upload');
+      }
+      assert.doesNotMatch(String(init?.body), /Edited before the relay/);
+      return completion('synthetic', [{ role: 'assistant', content: 'Synthetic follow-up' }], 'stop');
+    },
+  });
+  try {
+    const marker = turnMarker('active');
+    relay.setTurnBoundary({ id: 'active', marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+      merges: () => routed.merges('active').map(({ id, input }) => ({ id, text: input.text })),
+      claimMerges: ids => routed.claim(ids), consumed: ids => { routed.consume(ids); } });
+    const post = () => fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+      headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'Current work' + marker }] }) });
+    const pending = post();
+    const disclosed = await sent.promise;
+    assert.match(disclosed, /Edited before the relay/);
+    assert.doesNotMatch(disclosed, /Original synthetic revision/);
+    assert.equal(routed.revise(input.id, 'Attempt to edit after delivery'), false);
+    assert.equal(routed.revise(input.id, null), false);
+    assert.deepEqual(routed.pending('active'), []);
+    release.resolve();
+    assert.equal((await pending).status, 502);
+    assert.equal(routed.get(input.id)?.error, 'routed-delivery-unconfirmed');
+    assert.equal((await post()).status, 200);
+    assert.equal(calls, 2);
+  } finally {
+    release.resolve();
+    await relay.close();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('429 retries the same request after Retry-After, a 503 backs off, and another alias keeps running', async () => {
+  const queued = Promise.withResolvers<void>();
+  const calls: { model: string; payload: string; at: number }[] = [];
+  const notifications: string[] = [];
+  let busyCalls = 0;
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'busy',
+    aliases: ['busy', 'free'], web: true, trace: () => {}, fetch: async (_target, init) => {
+      const payload = String(init?.body);
+      const { model } = JSON.parse(payload);
+      calls.push({ model, payload, at: Date.now() });
+      if (model === 'busy') {
+        if (++busyCalls === 1) return new Response(null, { status: 429, headers: { 'Retry-After': '1' } });
+        if (busyCalls === 2) return new Response(null, { status: 503 });
+      }
+      return completion(model, [{ role: 'assistant', content: 'Synthetic model ready' }], 'stop');
+    },
+  });
+  const post = (id: string, model: string) => {
+    const marker = turnMarker(id);
+    relay.setTurnBoundary({ id, marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+      modelBusy: waiting => {
+        notifications.push(id + ':' + waiting);
+        if (id === 'first' && waiting) queued.resolve();
+      } });
+    return fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+      headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+      body: JSON.stringify({ model, stream: true, messages: [{ role: 'user', content: id + marker }] }) });
+  };
+  try {
+    const first = post('first', 'busy');
+    await queued.promise;
+    const second = post('second', 'busy');
+    assert.equal((await post('other-model', 'free')).status, 200);
+    assert.equal(busyCalls, 1);
+    assert.deepEqual((await Promise.all([first, second])).map(response => response.status), [200, 200]);
+    const busy = calls.filter(call => call.model === 'busy');
+    assert.ok(busy[1].at - busy[0].at >= 990);
+    assert.ok(busy[2].at - busy[1].at >= 950);
+    assert.equal(busy.length, 4);
+    assert.ok(busy.slice(1).some(call => call.payload === busy[0].payload));
+    assert.ok(notifications.includes('first:false') && notifications.includes('second:true') && notifications.includes('second:false'));
   } finally { await relay.close(); }
 });

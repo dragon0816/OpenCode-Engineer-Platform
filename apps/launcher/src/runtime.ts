@@ -11,7 +11,6 @@ import { supervise } from './supervisor.ts';
 import { startKnowledgeRuntime } from './knowledge.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { defaultTurnConcurrency, ModelSeat } from '../../adapter/src/opencode/model-seat.ts';
-import { relatednessAlias } from '../../adapter/src/runs/turn-routing.ts';
 import { startBrokerMcp } from '../../adapter/src/opencode/broker-mcp.ts';
 import { discoverRemoteMcp } from '../../adapter/src/opencode/remote-mcp-broker.ts';
 import type { InitialMcpConnection, RemoteMcpBroker, RemoteMcpTransport } from '../../adapter/src/opencode/remote-mcp-broker.ts';
@@ -315,12 +314,6 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       get customMcp() { return customDefinitions; }, get remoteMcp() { return remoteMcp; }, reloadCustomMcp, mcpOAuth, mcpFingerprint,
       startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
-      get relatedness() {
-        const served = quickAliases();
-        if (!knowledge || !served.length) return;
-        return (prompt: string, input: unknown, signal: AbortSignal) =>
-          knowledge!.quick(prompt, input, signal, relatednessAlias(served, served.includes(alias) ? alias : served[0]));
-      },
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
       voice: credentialsConfigured ? gatewayVoice(settings, () => modelCatalog) : undefined,
       browserSearch: localSearch,

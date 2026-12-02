@@ -15,6 +15,15 @@ const reasons = {
   'check-unavailable': message('routed.reason.check-unavailable'),
   'previous-unverified': message('routed.reason.previous-unverified'),
   'turn-ended-unverified': message('routed.reason.turn-ended-unverified'),
+  'input-needs-follow-up': message('routed.reason.input-needs-follow-up'),
+  'turn-ended': message('routed.reason.turn-ended'),
+  'default-steer': message('routed.reason.default-steer'),
+  'default-queue': message('routed.reason.default-queue'),
+  'default-fork': message('routed.reason.default-fork'),
+  'default-interrupt': message('routed.reason.default-interrupt'),
+  'owner-interrupt': message('routed.reason.owner-interrupt'),
+  'helper-needs-follow-up': message('routed.reason.helper-needs-follow-up'),
+  'owner-copied': message('routed.reason.owner-copied'),
   'owner-merge': message('routed.reason.owner-merge'),
   'owner-queue': message('routed.reason.owner-queue'),
   'owner-fork': message('routed.reason.owner-fork'),
@@ -38,7 +47,7 @@ export function visibleRouted(routed) {
 
 /** Messages still waiting (not yet used by the running work): shown above the composer, where they can be changed. */
 export function waitingRouted(routed) {
-  return (routed ?? []).filter((item) => item.editable);
+  return (routed ?? []).filter((item) => item.editable).sort((left, right) => left.queuePosition - right.queuePosition);
 }
 
 /** The timeline marker where a merged message entered the running work. */
@@ -74,7 +83,13 @@ export function routedEntry(item, { open, reroute, readOnly, busy }) {
   const status = element('p', '', 'routed-status');
   status.setAttribute('role', 'status');
   const label = element('span', '', 'routed-label');
-  if (item.state === 'failed') {
+  if (item.inDelivery && !item.consumedAt) {
+    setText(label, message('routed.sending'));
+    status.append(label);
+  } else if (item.error === 'routed-delivery-unconfirmed') {
+    setText(label, message('routed.delivery-unconfirmed'));
+    status.append(label);
+  } else if (item.state === 'failed') {
     setText(label, item.decision === 'fork' ? message('routed.fork-failed') : message('routed.follow-up-failed'));
     status.append(label);
   } else if (item.decision === 'merge') {
@@ -83,7 +98,7 @@ export function routedEntry(item, { open, reroute, readOnly, busy }) {
     if (item.state === 'pending') status.append(' ', element('span', message('routed.merged-pending'), 'routed-detail'));
     else if (item.consumedAt) status.append(' ', element('span', message('routed.merged-read', { time: formatDate(item.consumedAt) }), 'routed-detail'));
   } else if (item.decision === 'queue') {
-    setText(label, message('routed.queued'));
+    setText(label, message(item.reason.endsWith('-interrupt') ? 'routed.interrupting' : 'routed.queued'));
     status.append(label);
   } else if (item.forkSession) {
     setText(label, message('routed.forked'));
@@ -100,7 +115,7 @@ export function routedEntry(item, { open, reroute, readOnly, busy }) {
   const reason = element('small', message('routed.reason', { reason: routedReasonText(item.reason) }), 'routed-reason');
   if (item.note) setAttribute(reason, 'title', item.note);
   entry.append(reason);
-  if (!readOnly) {
+  if (!readOnly && item.error !== 'routed-delivery-unconfirmed') {
     const actions = element('div', '', 'routed-actions');
     const button = (to, text) => {
       const control = element('button', text);

@@ -45,7 +45,6 @@ test('the built-in model list only stands in until the gateway answers /v1/model
       assert.deepEqual(runtime.aliases, builtIns, 'no gateway list yet: the built-ins stand in');
       assert.ok(asked.includes('claude-haiku-4-5-20251001'), 'the start-up health check met the unserved built-in');
       assert.equal(runtime.modelsCurrent, false);
-      assert.equal(typeof runtime.relatedness, 'undefined', 'routing does not use built-in stand-ins');
       const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
         { catalogRefreshMs: 100 });
       try {
@@ -75,10 +74,6 @@ test('the built-in model list only stands in until the gateway answers /v1/model
         assert.deepEqual(runtime.aliases, ['gpt-5.4-mini']);
         assert.equal(runtime.alias, 'gpt-5.4-mini');
         assert.equal(runtime.modelsCurrent, true);
-        const quickMark = asked.length;
-        const relatedness = await runtime.relatedness?.('Synthetic routing check', {}, AbortSignal.timeout(5_000));
-        assert.deepEqual(relatedness, { content: 'Synthetic reply' });
-        assert.deepEqual(asked.slice(quickMark), ['gpt-5.4-mini']);
         const mark = asked.length;
         assert.equal((await api.post('/api/settings/model/recheck', {})).status, 200);
         assert.deepEqual(asked.slice(mark), ['gpt-5.4-mini'], 'health checks no longer send the unserved built-in');

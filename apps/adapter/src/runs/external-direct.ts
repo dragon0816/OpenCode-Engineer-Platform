@@ -184,6 +184,7 @@ type Launch = {
   input?: string; job?: boolean; jobRunner?: string; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
   onOutput?: () => void;
   stdout?: NonNullable<Parameters<HelperCli['run']>[5]>['stdout'];
+  onJob?: (pid: number) => void;
   onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
 };
 
@@ -191,9 +192,10 @@ type Launch = {
 const jobLeftovers = 250;
 const jobFailure = 251;
 
-function startProcess({ file, args, cwd, environment, job, jobRunner }: Launch): ChildProcessWithoutNullStreams {
+function startProcess({ file, args, cwd, environment, job, jobRunner, onJob }: Launch): ChildProcessWithoutNullStreams {
   const command = helperCommand(file, args, environment);
   if (job && process.platform === 'win32') {
+    if (onJob) environment = { ...environment, OEP_HELPER_RELEASE_BYTE: '1' };
     const encoded = Buffer.from(command.line, 'utf8').toString('base64');
     if (jobRunner) return spawn(jobRunner, [command.file, encoded, cwd], { cwd, env: environment, stdio: 'pipe', windowsHide: true });
     return spawn(windowsPowerShell(environment), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', jobScript,
@@ -311,6 +313,16 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
         finish(exit);
       }, 3_000);
     });
+    if (job && launch.onJob && child.pid) {
+      try {
+        launch.onJob(child.pid);
+        child.stdin.write('1');
+      } catch {
+        stop();
+        child.stdin.end();
+        return;
+      }
+    }
     if (relay?.answer) child.stdin.write(relay.answer);
     if (input !== undefined) child.stdin.end(input);
     else if (!relay) child.stdin.end();
@@ -439,7 +451,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           stop.throwIfAborted();
           const jobRunner = await prepareJob();
           stop.throwIfAborted();
-          await release();
+          await release(Boolean(job && streaming?.onJob));
           stop.throwIfAborted();
           const env = environment('run');
           const runArgs = provider === 'gemini_cli' ? geminiDirectRunArgs(args, env, copy.work.root) : args;

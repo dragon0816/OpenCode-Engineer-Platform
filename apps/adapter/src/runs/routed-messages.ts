@@ -19,7 +19,7 @@ import type { Turn } from '../http/chat.ts';
 export type RoutedState = 'pending' | 'consumed' | 'follow-up' | 'forked' | 'failed' | 'removed';
 export type RouteDecision = 'merge' | 'queue' | 'fork';
 export type RoutedMessage = {
-  id: string; sessionId: string; targetRun: string; decision: RouteDecision; reason: string; note?: string;
+  queuePosition?: number; id: string; sessionId: string; targetRun: string; decision: RouteDecision; reason: string; note?: string;
   decidedBy: 'auto' | 'owner'; state: RoutedState; hash: string; input: Turn; reply?: { id: string; text: string };
   forkSession?: string; runId?: string; consumedAt?: number; error?: string; latencyMs: number; createdAt: number; updatedAt: number;
 };
@@ -27,7 +27,7 @@ type Row = Record<string, unknown>;
 
 const columns = `id, session_id AS sessionId, target_run AS targetRun, decision, reason, note, decided_by AS decidedBy, state,
   request_hash AS hash, input, reply, fork_session AS forkSession, run_id AS runId, consumed_at AS consumedAt, error,
-  latency_ms AS latencyMs, created_at AS createdAt, updated_at AS updatedAt`;
+  latency_ms AS latencyMs, created_at AS createdAt, updated_at AS updatedAt, rowid AS queuePosition`;
 
 function decode(row: Row): RoutedMessage {
   const value = Object.fromEntries(Object.entries(row).filter(([, entry]) => entry !== null)) as Row;
@@ -72,11 +72,45 @@ export class RoutedMessages {
   /** Merged messages the turn has not used yet and messages queued for after it, in the order the owner sent them. */
   pending(targetRun: string) {
     return (this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE target_run=? AND decision IN ('merge', 'queue')
-      AND state='pending' ORDER BY created_at, rowid`).all(targetRun) as Row[]).map(decode);
+      AND state='pending' ORDER BY CASE WHEN reason IN ('owner-interrupt','default-interrupt') THEN 0 ELSE 1 END,
+      rowid`).all(targetRun) as Row[]).map(decode);
+  }
+
+  /** Swaps adjacent queue positions while preserving timestamps and IDs. Runs inside a WebStore transaction. */
+  move(sessionId: string, id: string, offset: -1 | 1) {
+    const record = this.get(id);
+    if (record?.sessionId !== sessionId || record.state !== 'pending' || record.decision !== 'queue' ||
+        record.reason.endsWith('-interrupt')) return false;
+    const queue = this.pending(record.targetRun).filter(item => item.decision === 'queue' && !item.reason.endsWith('-interrupt'));
+    const adjacent = queue[queue.findIndex(item => item.id === id) + offset];
+    if (!adjacent) return false;
+    const swap = this.db.prepare('UPDATE web_routed_messages SET rowid=? WHERE id=?');
+    swap.run(-record.queuePosition!, id);
+    swap.run(record.queuePosition!, adjacent.id);
+    swap.run(adjacent.queuePosition!, id);
+    return true;
+  }
+
+  recoverFollowUps() {
+    this.db.exec(`UPDATE web_routed_messages SET state='pending', run_id=NULL, updated_at=updated_at+1
+      WHERE state='follow-up' AND NOT EXISTS (SELECT 1 FROM web_turns WHERE run_id=web_routed_messages.run_id)`);
+  }
+
+  unfinishedForks(sessionId: string) {
+    return (this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE session_id=? AND state='forked'
+      AND (run_id IS NULL OR NOT EXISTS (SELECT 1 FROM web_turns WHERE run_id=web_routed_messages.run_id))
+      ORDER BY created_at, rowid`).all(sessionId) as Row[]).map(decode);
+  }
+
+  /** Once a request can leave the relay, the disclosed revision cannot be edited or replayed as a new turn. */
+  claim(ids: readonly string[], now = Date.now()) {
+    const update = this.db.prepare(`UPDATE web_routed_messages SET state='consumed', error='routed-delivery-unconfirmed',
+      updated_at=MAX(updated_at+1,?) WHERE id=? AND decision='merge' AND state='pending'`);
+    return ids.filter(id => update.run(now, id).changes > 0);
   }
 
   stopPending(agentId: string, now = Date.now()) {
-    return this.db.prepare(`UPDATE web_routed_messages SET state='failed', error='agent-inactive', updated_at=?
+    return this.db.prepare(`UPDATE web_routed_messages SET state='failed', error='agent-inactive', updated_at=MAX(updated_at+1,?)
       WHERE state='pending' AND session_id IN (SELECT session_id FROM session_ownership WHERE agent_id=?)
       RETURNING id, session_id AS sessionId`).all(now, agentId) as { id: string; sessionId: string }[];
   }
@@ -94,19 +128,19 @@ export class RoutedMessages {
    */
   revise(id: string, text: string | null, now = Date.now()) {
     if (text === null) {
-      return this.db.prepare(`UPDATE web_routed_messages SET state='removed', updated_at=? WHERE id=? AND state='pending'
+      return this.db.prepare(`UPDATE web_routed_messages SET state='removed', updated_at=MAX(updated_at+1,?) WHERE id=? AND state='pending'
         AND decision IN ('merge', 'queue')`).run(now, id).changes > 0;
     }
     const record = this.get(id);
     if (!record) return false;
-    return this.db.prepare(`UPDATE web_routed_messages SET input=?, updated_at=? WHERE id=? AND state='pending'
+    return this.db.prepare(`UPDATE web_routed_messages SET input=?, updated_at=MAX(updated_at+1,?) WHERE id=? AND state='pending'
       AND decision IN ('merge', 'queue')`).run(JSON.stringify({ ...record.input, text }), now, id).changes > 0;
   }
 
   /** Marks merged messages as delivered to the model; returns the IDs that changed. */
   consume(ids: readonly string[], now = Date.now()) {
-    const update = this.db.prepare(`UPDATE web_routed_messages SET state='consumed', consumed_at=?, updated_at=?
-      WHERE id=? AND decision='merge' AND state='pending'`);
+    const update = this.db.prepare(`UPDATE web_routed_messages SET consumed_at=?, error=NULL, updated_at=MAX(updated_at+1,?)
+      WHERE id=? AND state='consumed' AND error='routed-delivery-unconfirmed'`);
     return ids.filter(id => update.run(now, now, id).changes > 0);
   }
 
@@ -117,7 +151,7 @@ export class RoutedMessages {
     const entries = Object.entries(change).filter(([key]) => key in fields) as [keyof typeof fields, unknown][];
     if (!entries.length) return false;
     const sql = entries.map(([key]) => `${fields[key]}=?`).join(', ');
-    return this.db.prepare(`UPDATE web_routed_messages SET ${sql}, updated_at=? WHERE id=?`)
+    return this.db.prepare(`UPDATE web_routed_messages SET ${sql}, updated_at=MAX(updated_at+1,?) WHERE id=?`)
       .run(...entries.map(([, value]) => (value ?? null) as string | number | null), now, id).changes > 0;
   }
 }

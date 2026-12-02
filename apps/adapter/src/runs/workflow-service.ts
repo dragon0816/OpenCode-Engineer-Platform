@@ -49,7 +49,7 @@ import { workflowSourceRef, type WorkflowCardWrite } from '../../../../packages/
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
-  write?: (name: string, content: string) => ReturnType<ControlledFiles['write']>;
+  write?: (name: string, content: string) => ReturnType<ControlledFiles['write']> | Promise<ReturnType<ControlledFiles['write']>>;
   workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean; pluginEvent?: boolean;
   sources?: WorkflowSource[]; skills?: readonly string[]; origin?: WorkflowRun['origin']; hostOwner?: boolean;
   note?: WorkflowNoteOrigin;
@@ -706,7 +706,7 @@ export class WorkflowService {
                 previewFiles.set(plan.name, { text: inputs.content as string, bytes: plan.bytes, sha256: plan.sha256 });
               }
               const write = (name: string, content: string) => ownFiles().write(name, content);
-              const receipt = mode === 'preview' ? plan : (context.write ?? write)(plan.name, inputs.content as string);
+              const receipt = mode === 'preview' ? plan : await (context.write ?? write)(plan.name, inputs.content as string);
               if (mode === 'run' && !context.write) exported.push(receipt);
               result = receipt;
               written.set(index, receipt);
