@@ -1259,3 +1259,15 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Allow uncapped turns by default, preserve the optional owner cap, and retry with per-model cooldowns after overload.
 - [x] Exercise both version 036 upgrade to 037 and preservation of a populated 037 snapshot through upgrade and rollback in the maintenance fixture.
 - [x] Verify with isolated synthetic data: lint 933 files, typecheck, contract tests 634 passed and one opt-in bundled setup test skipped, scan 1,790 files with zero hits, external helpers and install 29 passed, builder 15 passed, routing/plan/archive browser 7 passed, and upgrade/rollback 7 passed.
+
+## 2026-12-02 Close the busy-input routing review findings
+
+[Decision record](DECISIONS.md#2026-12-02-reconcile-interrupted-chat-work-pace-recovery-and-preserve-unsent-drafts)
+
+- [x] Drain interrupt replacements after a restart when OpenCode confirms the original submission is absent.
+- [x] Move only unstarted requests and copy later requests to an unsent draft.
+- [x] Keep the interactive terminal and its child processes under the physical project writer lock.
+- [x] Release definitively refused steers, reclaim the latest revision on retry and increase admissions progressively after overload.
+- [x] Preserve validated assistant text on interrupt and validate tool calls before forwarding them.
+- [x] Recover queued-message drafts after reload, preserve typing during recall, and guard queue edits and IME shortcuts.
+- [x] Verify on isolated Windows fixtures. Lint checked 934 files and typecheck passed. The source scan found zero hits in 1,791 files. The full suite passed 643 tests and the focused routing, relay and Gateway suite passed 121, each with the same opt-in bundled desktop sign-in case skipped. Chromium passed 12 tests across routing, plan, archive and the interactive terminal. External helpers and their installers passed 29, release installation passed 1, builder passed 15, and upgrade and rollback passed 7.
