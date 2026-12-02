@@ -127,14 +127,36 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           await page.evaluate(`${waitingRow(removeId)}.querySelector('[data-pending-action=up]').click()`);
           await page.ready(`document.querySelector('#pending-message-list [data-decision=queue]').dataset.pending === "${removeId}"`);
           await page.evaluate(`${waitingRow(queuedId)}.querySelector('[data-pending-action=edit]').click()`);
+          // Reviewer probe (round 6): the list is refreshed while the owner types in the editor with an IME. The refresh
+          // used to rebuild every row, which detached the editor: it lost the focus and the composition was cut off.
+          const editor = `${waitingRow(queuedId)}?.querySelector('textarea')`;
+          assert.equal(await page.evaluate(`document.activeElement === ${editor}`), true);
           await page.evaluate(`(() => {
-            const editor = ${waitingRow(queuedId)}.querySelector('textarea');
+            const editor = ${editor};
+            window.editorEvents = [];
+            for (const type of ['compositionstart', 'compositionend', 'blur']) editor.addEventListener(type, () => window.editorEvents.push(type));
+            editor.dataset.probe = 'same-editor';
+            editor.setSelectionRange(editor.value.length, editor.value.length);
+          })()`);
+          await page.command('Input.imeSetComposition', { text: 'ㄓㄨㄥ', selectionStart: 3, selectionEnd: 3 });
+          await page.ready("window.editorEvents.includes('compositionstart')");
+          // Another waiting message is removed, so the server's update redraws the list around the open editor.
+          await page.evaluate(`${waitingRow(removeId)}.querySelector('[data-pending-action=remove]').click()`);
+          await page.ready(`!${waitingRow(removeId)} && !${routedEntry(removeId)}`, 30_000);
+          assert.deepEqual(await page.evaluate<string[]>('window.editorEvents'), ['compositionstart'],
+            'the refresh neither ended the composition nor took the focus');
+          assert.equal(await page.evaluate(`document.activeElement === ${editor} && ${editor}.dataset.probe === 'same-editor'`), true,
+            'the same editor is still attached and focused');
+          // The composition can still be finished, and the text arrives in the editor.
+          await page.command('Input.insertText', { text: '中' });
+          assert.equal(await page.evaluate(`${editor}.value`), 'SYNTHETIC QUEUED FIRST ' + locale + '中');
+          assert.equal(await page.evaluate<string[]>('window.editorEvents').then(events => events.includes('blur')), false);
+          await page.evaluate(`(() => {
+            const editor = ${editor};
             editor.value = 'SYNTHETIC QUEUED EDITED ${locale}';
             ${waitingRow(queuedId)}.querySelector('[data-pending-action=save]').click();
           })()`);
           await page.ready(`${waitingRow(queuedId)}?.querySelector('.pending-text')?.textContent === 'SYNTHETIC QUEUED EDITED ${locale}'`, 30_000);
-          await page.evaluate(`${waitingRow(removeId)}.querySelector('[data-pending-action=remove]').click()`);
-          await page.ready(`!${waitingRow(removeId)} && !${routedEntry(removeId)}`, 30_000);
           // Keys as in Codex: Tab sends the typed message after this turn; Alt+Up takes the latest waiting one back.
           const key = async (name: string, code: number, modifiers = 0) => {
             for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code, modifiers });

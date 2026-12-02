@@ -693,7 +693,16 @@ function renderWaiting(context) {
   const ongoingEdit = items.get(context.editingRouted);
   if (ongoingEdit && !rows.includes(ongoingEdit)) rows.push(ongoingEdit);
   pendingMessages.hidden = !rows.length;
-  pendingList.replaceChildren(...rows);
+  if (!ongoingEdit) {
+    pendingList.replaceChildren(...rows);
+    return;
+  }
+  // The row being edited stays attached and is never moved: a detached or moved editor loses the focus, and an IME
+  // composition in it is cut off. The other rows are replaced around it.
+  for (const row of [...pendingList.children]) if (row !== ongoingEdit) row.remove();
+  const position = rows.indexOf(ongoingEdit);
+  ongoingEdit.before(...rows.slice(0, position));
+  ongoingEdit.after(...rows.slice(position + 1));
 }
 
 async function moveWaiting(context, id, offset, revision) {
@@ -716,7 +725,8 @@ async function reviseWaiting(context, id, text, revision) {
     const routed = await request(`${context.path}/routed-messages`, {
       data: { id, revision, ...(text === null ? { action: 'remove' } : { action: 'edit', text }) },
     });
-    context.editingRouted = undefined;
+    // Removing or saving one message leaves an editor that is open on another message alone.
+    if (context.editingRouted === id) context.editingRouted = undefined;
     if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((item) => item.id !== routed.id), routed];
   } catch (error) {
     if (current === context) { context.requestError = true; showError(error); }
