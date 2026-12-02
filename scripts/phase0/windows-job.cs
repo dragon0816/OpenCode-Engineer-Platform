@@ -90,8 +90,8 @@ public sealed partial class PhaseZeroJob : IDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr CreateJobObject(IntPtr attributes, IntPtr name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetInformationJobObject(IntPtr job, int kind, ref ExtendedLimits data, uint size);
     [DllImport("kernel32.dll", EntryPoint = "SetInformationJobObject", SetLastError = true)]
@@ -166,10 +166,16 @@ public sealed partial class PhaseZeroJob : IDisposable
     public PhaseZeroJob(uint maximumProcesses, ulong maximumMemory, long userTimeLimit)
         : this(maximumProcesses, maximumMemory, userTimeLimit, false) { }
 
-    private PhaseZeroJob(uint maximumProcesses, ulong maximumMemory, long userTimeLimit, bool plugin)
+    private PhaseZeroJob(uint maximumProcesses, ulong maximumMemory, long userTimeLimit, bool plugin, string name = null)
     {
-        job = CreateJobObject(IntPtr.Zero, IntPtr.Zero);
-        if (job == IntPtr.Zero) throw new Win32Exception();
+        job = CreateJobObject(IntPtr.Zero, name);
+        int createError = Marshal.GetLastWin32Error();
+        if (job == IntPtr.Zero) throw new Win32Exception(createError);
+        if (name != null && createError == 183)
+        {
+            Dispose();
+            throw new Win32Exception(createError);
+        }
         const uint KillOnJobClose = 0x2000;
         const int ExtendedLimitInformation = 9;
         var limits = new ExtendedLimits { Basic = new BasicLimits { Flags = KillOnJobClose } };

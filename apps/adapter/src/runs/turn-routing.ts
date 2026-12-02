@@ -25,8 +25,10 @@ export class ProjectLocks {
   /** Restores ownership before admitting work after restart. Previously launched jobs may overlap. */
   recover(key: string, owner: string) {
     const entry = this.held.get(key);
-    if (entry) entry.owners.add(owner);
-    else this.held.set(key, { owners: new Set([owner]), waiting: [] });
+    if (entry) {
+      entry.owners.add(owner);
+      for (const waiter of entry.waiting) waiter.notify();
+    } else this.held.set(key, { owners: new Set([owner]), waiting: [] });
   }
 
   /** Resolves once `owner` holds the lock of `key`; `queued` is told while it waits. Re-entrant for the same owner. */

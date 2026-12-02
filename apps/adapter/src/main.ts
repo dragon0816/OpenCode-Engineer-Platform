@@ -567,7 +567,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await telegram.stopAgentWork(id);
       await finish();
     }),
-    closeProjectTerminals: (id) => terminals.closeProject(id) });
+    closeProjectTerminals: async (id) => {
+      if (!await store.assistantProjects!.writerJobs.stopProject(id).catch(() => false)) {
+        throw new HttpError(409, 'project-writer-stop-unverified');
+      }
+      await terminals.closeProject(id);
+    } });
   const terminals = new ProjectTerminals(root);
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
@@ -957,13 +962,25 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const projectFiles = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files$/.exec(path);
     const projectContent = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files\/content\/([\w-]{1,4500})\.([a-f\d]{64})$/.exec(path);
     const terminal = /^\/api\/agents\/([a-z\d_-]{1,80})\/terminal\/(list|open|([a-f\d-]{36})\/(stream|input|resize|close))$/.exec(path);
+    const projectWriter = /^\/api\/agents\/([a-z\d_-]{1,80})\/writer\/([a-f\d-]{36})\/stop$/.exec(path);
     const telegramHistory = /^\/api\/agents\/([a-z\d_-]{1,80})\/telegram-history(?:\/([\da-f-]+))?$/.exec(path);
     const { csrf } = auth.authorize(request,
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
       path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
-      agentControl || Boolean(telegramHistory || projectChanges || projectFiles || terminal) || path.endsWith('/voice-policy') ||
+      agentControl || Boolean(telegramHistory || projectChanges || projectFiles || terminal || projectWriter) || path.endsWith('/voice-policy') ||
       path === '/api/settings/host-grants' || path === '/api/python-envs');
+    if (projectWriter) {
+      if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      const [, project, id] = projectWriter;
+      const input = await body(request, 1024);
+      if (Object.keys(input).length) throw new HttpError(400, 'invalid-json');
+      if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+      if (!await store.assistantProjects!.writerJobs.stop(id, project).catch(() => false)) {
+        throw new HttpError(409, 'project-writer-stop-unverified');
+      }
+      return send(response, 200, {});
+    }
     if (terminal) {
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const [, project, action, id, operation] = terminal;
@@ -974,16 +991,23 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (action === 'list') return send(response, 200, terminals.list(project, csrf));
       if (action === 'open') {
         const folders = store.assistantProjects!;
+        const identity = folders.get(project)!.identity;
         folders.terminalDirectory(project, binding.revision);
-        return send(response, 201, terminals.open(project, binding.revision, csrf, input, (id, signal, launch, waiting) =>
-          folders.withWriter(project, `terminal:${project}:${id}`, signal, () => {
+        return send(response, 201, terminals.open(project, binding.revision, csrf, input, (id, signal, launch, waiting) => {
+          const owner = `terminal:${project}:${id}`;
+          return folders.withWriter(project, owner, signal, () => {
             if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
             if (terminalBinding(project)?.revision !== binding.revision) throw new HttpError(404, 'terminal-unbound');
             const path = folders.terminalDirectory(project, binding.revision);
             let secrets: Record<string, string>;
             try { secrets = projectEnvSecrets.environment(project); } catch { secrets = {}; }
-            return launch(path, secrets);
-          }, waiting)));
+            return folders.writerJobs.run(identity, owner, { kind: 'terminal', project }, signal,
+              job => launch(path, secrets, job));
+          }, queued => {
+            const holder = queued && folders.writers.holder(identity);
+            waiting(queued, holder ? folders.writerJobs.blocker(holder) : undefined);
+          });
+        }));
       }
       if (operation === 'stream') return terminals.stream(project, csrf, id, input, response);
       if (operation === 'input') terminals.input(project, csrf, id, input);

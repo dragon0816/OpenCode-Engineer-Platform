@@ -8,6 +8,7 @@ import type { WorkspaceTask } from './workspace-task-worker.ts';
 import type { OutputDirectory } from './workspace-write.ts';
 import type { ExternalTiming } from './external-timing.ts';
 import type { WorkingCopy } from './external-turn-copy.ts';
+import type { WriterJob } from './project-writer-jobs.ts';
 
 type Copy = WorkspaceTask['stageCopy']['result']['staged'];
 export type CliReceipt = {
@@ -24,10 +25,12 @@ export type HelperCli = {
     release: (guardedJob?: boolean) => void | Promise<void>, timeoutMs?: number, streaming?: {
       stdout?: ReturnType<typeof cliTextStream>;
       onJob?: (pid: number) => void;
+      writerJob?: WriterJob;
       onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
     }): Promise<CliReceipt>;
 };
-export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void; onJob?: (pid: number) => void };
+export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void;
+  onJob?: (pid: number) => void; writerJob?: WriterJob };
 export interface ExternalLauncher {
   // Find the provider's CLI. A stopped receipt requires every process the CLI started to have ended.
   connect(provider: Provider, signal: AbortSignal): Promise<{ installation: 'unknown' | 'missing'; issue?: HelperIssue } | HelperCli>;
@@ -125,7 +128,7 @@ export class ExternalExecutor {
   }
 
   async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: (version: CliVersion, guardedJob?: boolean) => void | Promise<void>,
-    validate: () => Promise<unknown>, { timing, resume, publish, onJob }: ExternalTurnExecution) {
+    validate: () => Promise<unknown>, { timing, resume, publish, onJob, writerJob }: ExternalTurnExecution) {
     const provider = snapshot.provider;
     if (this.#authenticating) throw new DelegationError('external-auth-busy');
     const key = provider + ':' + snapshot.sessionId;
@@ -159,7 +162,7 @@ export class ExternalExecutor {
         released = true;
         launchedAt = performance.now();
       }, undefined, {
-        onJob,
+        onJob, writerJob,
         stdout: cliTextStream(provider, publish),
         onTiming: (elapsed, first) => {
           timing.add('cliMs', elapsed);

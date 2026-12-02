@@ -56,6 +56,7 @@ import { workspaceTask } from '../runs/workspace-task.ts';
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { ExternalTiming } from '../runs/external-timing.ts';
+import type { WriterJob } from '../runs/project-writer-jobs.ts';
 import { externalError } from './external-helpers.ts';
 import { blockedExternalName, blockedExternalText } from '../runs/external-sources.ts';
 import { docsTool, doctorTool, proposalAction, proposalStatusTool } from '../opencode/product-tools.ts';
@@ -404,7 +405,8 @@ export class ChatService {
           this.store.change(run.id, run.state === 'accepted' ? 'failed' : 'indeterminate',
             { errors: ['OEP restarted before this turn could be verified. The message was not resent'] });
         }
-        if (run.external?.helperJob && !this.helperStopped(run) && this.store.get(run.id).state !== 'cancelled') {
+        if (run.external?.helperJob && !run.external.helperJob.id && !this.helperStopped(run) &&
+            this.store.get(run.id).state !== 'cancelled') {
           const folders = this.ledger.assistantProjects;
           const owner = this.store.sessionOwner(session);
           const identity = run.external.helperJob.projectIdentity ?? (owner && folders?.get(owner.agentID)?.identity);
@@ -1338,8 +1340,11 @@ export class ChatService {
 
   private projectBlocker(runId: string) {
     const identity = this.waitingForProject.get(runId);
-    const holder = identity && this.ledger.assistantProjects?.writers.holder(identity);
+    const folders = this.ledger.assistantProjects;
+    const holder = identity && folders?.writers.holder(identity);
     if (!holder) return;
+    const writer = folders?.writerJobs.blocker(holder);
+    if (writer) return writer;
     if (holder.startsWith('terminal:')) {
       const [, project, id] = holder.split(':');
       return { kind: 'terminal' as const, project, id };
@@ -1548,6 +1553,7 @@ export class ChatService {
     const item = run.external!;
     const started = performance.now();
     const timing = new ExternalTiming();
+    let executionSignal = signal;
     Object.assign(timing.values, item.timings);
     const acceptedMs = timing.values.totalMs;
     timing.add('queueMs', Date.now() - run.createdAt);
@@ -1584,20 +1590,27 @@ export class ChatService {
       const native = prior?.state === 'verified' && prior.external?.provider === item.provider ? prior.external.helperSession : undefined;
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-helper-unavailable');
-      const execute = () => worker.executeTurn(initial, signal, async (_version, guardedJob) => {
-        await capture();
-        delegation?.beforeRequest();
-        start();
-        this.store.change(run.id, 'running', guardedJob ? { external: { ...item, helperJob: { projectIdentity } } } : {});
-        this.notify(session.id);
-      }, capture, { timing,
-        onJob: pid => this.store.change(run.id, 'running', { external: { ...item, helperJob: { pid, projectIdentity } } }),
-        resume: native?.scope === scope ? native.id : undefined,
-        publish: text => {
-          if (signal.aborted) return;
-          this.externalReplies.set(run.id, this.safeReply(text.slice(0, 24_000)));
+      const launch = (writerJob: WriterJob | undefined, active: AbortSignal) => {
+        executionSignal = active;
+        return worker.executeTurn(initial, active, async (_version, guardedJob) => {
+          await capture();
+          active.throwIfAborted();
+          delegation?.beforeRequest();
+          start();
+          const helperJob = writerJob ? { id: writerJob.id, projectIdentity } : guardedJob ? { projectIdentity } : undefined;
+          this.store.change(run.id, 'running', helperJob ? { external: { ...item, helperJob } } : {});
           this.notify(session.id);
-        } });
+        }, capture, { timing, writerJob,
+          onJob: writerJob ? undefined : pid => this.store.change(run.id, 'running', { external: { ...item, helperJob: { pid, projectIdentity } } }),
+          resume: native?.scope === scope ? native.id : undefined,
+          publish: text => {
+            if (active.aborted) return;
+            this.externalReplies.set(run.id, this.safeReply(text.slice(0, 24_000)));
+            this.notify(session.id);
+          } });
+      };
+      const execute = () => projectIdentity ? folders!.writerJobs.run(projectIdentity, run.id,
+        { kind: 'helper', project: project!.assistant, session: session.id }, signal, launch) : launch(undefined, signal);
       let admitted = projectIdentity ? undefined : this.modelSeat.run(execute, signal, poolStatus);
       while (!admitted) {
         const writers = folders!.writers;
@@ -1626,7 +1639,7 @@ export class ChatService {
           files: changes.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });
     } catch (error) {
       if (this.store.get(run.id).state === 'cancelled') return;
-      const state = error instanceof ExternalExecutionUnknown ? 'indeterminate' : signal.aborted ? 'cancelled' : 'failed';
+      const state = error instanceof ExternalExecutionUnknown ? 'indeterminate' : executionSignal.aborted ? 'cancelled' : 'failed';
       const issue = error instanceof ExternalExecutionUnknown ? { code: 'external-stop-unverified' } :
         error instanceof DelegationError ? { code: error.code, item: error.item } :
           { code: error instanceof HttpError && error.detail.code.startsWith('project-') ? error.detail.code : 'external-cli-failed' };
@@ -1641,6 +1654,7 @@ export class ChatService {
   private helperStopped(run: RunRecord) {
     const job = run.external?.helperJob;
     if (!job) return false; // Older launchers did not record an owned job.
+    if (job.id) return this.ledger.assistantProjects?.writerJobs.has(job.id) === false;
     if (job.pid === undefined) return true; // The wrapper cannot start its child until its PID is recorded.
     try { process.kill(job.pid, 0); }
     catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
@@ -1783,7 +1797,7 @@ export class ChatService {
       const session = this.store.sessions(true, sessionID)[0];
       if (!session) continue;
       const current = this.store.get(run);
-      if (active.has(current.state)) await this.cancel(session, run);
+      if (active.has(current.state) || current.state === 'indeterminate' && current.external?.helperJob?.id) await this.cancel(session, run);
       const work = this.dispatcher.items.byRun(this.store.runStore, run);
       if (work?.state === 'running' && active.has(current.state)) await this.dispatcher.wait(work.id);
       const latest = this.store.get(run);
@@ -1812,6 +1826,10 @@ export class ChatService {
         this.notify(session.id);
       } else await execution.done;
     } else if (run.state === 'indeterminate' && run.external) {
+      const job = run.external.helperJob?.id;
+      if (job && !await this.ledger.assistantProjects?.writerJobs.stop(job).catch(() => false)) {
+        throw new HttpError(409, 'external-stop-unverified');
+      }
       if (!this.helperStopped(run)) throw new HttpError(409, 'external-stop-unverified');
       let work = this.dispatcher.items.byRun(this.store.runStore, id);
       if (work?.state === 'running') work = await this.dispatcher.wait(work.id);
@@ -2360,9 +2378,11 @@ export class ChatService {
             if (!pairing?.current() || !liveScope() || !allowedModelTool(scope.permissions, name)) {
               return { isError: true, error: 'terminal-command-unavailable' };
             }
-            if (!binding) return { isError: true, error: 'terminal-project-unavailable' };
+            if (!binding || !projects) return { isError: true, error: 'terminal-project-unavailable' };
             try {
-              return await runTerminalFolder(binding.path, command, toolSignal, this.runtime.redact);
+              return await projects.writerJobs.run(binding.identity, writer,
+                { kind: 'command', project: scope.agentID, session: session.id }, toolSignal,
+                (job, active) => runTerminalFolder(binding.path, command, active, this.runtime.redact, process.env, job));
             } catch (error) {
               toolSignal.throwIfAborted();
               return { isError: true, error: error instanceof HttpError ? error.detail.code : 'terminal-stopped' };

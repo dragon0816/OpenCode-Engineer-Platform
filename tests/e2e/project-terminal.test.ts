@@ -140,7 +140,9 @@ test('the paired Chromium project terminal preserves output and copies selection
           pids.add(pid);
           if (locale === 'en' && width === 1440) {
             await click('#terminal-new');
-            await browser.ready("document.querySelector('#terminal-status').textContent.includes('Waiting for other work to finish writing')");
+            await browser.ready("document.querySelector('#terminal-status').textContent.includes('Waiting for the program in the terminal to finish')");
+            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.textContent'), 'Stop');
+            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.hidden'), false);
             assert.equal(await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length"), 2);
             await click('#terminal-close');
             await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 1");
@@ -174,6 +176,19 @@ test('the paired Chromium project terminal preserves output and copies selection
           await click('#terminal-close');
           await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 0");
           await until(async () => !alive(pid) || undefined);
+          if (locale === 'en' && width === 1440) {
+            await click('#terminal-new');
+            await browser.ready(`${screen}.some(line => line.startsWith('PS '))`);
+            await click('#terminal-new');
+            await visible('#terminal-stop-writer');
+            await click('#terminal-stop-writer');
+            await browser.ready(`${screen}.some(line => line.startsWith('PS '))`);
+            await browser.ready("document.querySelector('#terminal-stop-writer').hidden");
+            await click('#terminal-close');
+            await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 1");
+            await click('#terminal-close');
+            await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 0");
+          }
 
           const blockMarker = 'RUN-' + randomUUID().slice(0, 8);
           // Windows clipboard text uses CRLF. The string literal also checks the shell received the literal CRLF and tab.

@@ -26,6 +26,7 @@ const messages = {
   'terminal-missing': '找不到這個終端機。',
   'terminal-waiting-writer': '正在等待其他工作寫入完成。若有其他終端機使用此資料夾，請先關閉它。',
   'terminal-ended': '這個終端機已結束。',
+  'project-writer-stop-unverified': '無法確認專案資料夾的工作已停止。',
   'terminal-input-busy': '輸入過多。請等終端機處理完再輸入。',
   'project-folder-invalid': '請選擇支援的本機專案資料夾。',
   'projects-root-invalid': '請選擇 OEP 安裝目錄、資料目錄及系統資料夾以外的本機專案根目錄。',

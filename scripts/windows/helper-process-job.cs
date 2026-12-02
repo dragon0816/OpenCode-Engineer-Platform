@@ -9,8 +9,14 @@ public static class HelperProcessJob
     {
         try
         {
-            if (args.Length != 3) return 251;
+            if (args.Length != 3 && args.Length != 6) return 251;
             string commandLine = Encoding.UTF8.GetString(Convert.FromBase64String(args[1]));
+            if (args.Length == 6)
+            {
+                int exit = PhaseZeroJob.RunTerminalProcess(args[0], commandLine, args[2], Int32.Parse(args[3]), null,
+                    args[4], args[5]);
+                return (int)Math.Min(unchecked((uint)exit), 249);
+            }
             using (var job = new PhaseZeroJob())
             {
                 uint code = job.RunInherited(args[0], commandLine, args[2]);

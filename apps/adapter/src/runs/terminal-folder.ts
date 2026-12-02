@@ -10,6 +10,7 @@ import { HttpError } from '../http/errors.ts';
 import { refusedTerminalCommand, type TerminalCommand } from '../opencode/terminal-tools.ts';
 import { blockedExternalText } from './external-sources.ts';
 import { windowsArgument, windowsPowerShell } from './external-direct.ts';
+import { writerJobArgs, type WriterJob } from './project-writer-jobs.ts';
 
 export const terminalFolderOutputLimit = 8_000;
 const captureLimit = 64 * 1024;
@@ -42,7 +43,7 @@ export function resolveProgram(program: string, env: NodeJS.ProcessEnv) {
 const cmdArgument = (value: string) => '"' + value.replace(/"/g, '""') + '"';
 
 export async function runTerminalFolder(folder: string, command: TerminalCommand, signal: AbortSignal,
-  redact: (text: string) => string, env: NodeJS.ProcessEnv = process.env) {
+  redact: (text: string) => string, env: NodeJS.ProcessEnv = process.env, writerJob?: WriterJob) {
   if (!command.folder) throw new HttpError(400, 'terminal-command-unavailable');
   if (refusedTerminalCommand(command.program, command.args)) throw new HttpError(403, 'terminal-command-refused');
   const environment = terminalFolderEnvironment(env);
@@ -54,14 +55,15 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   const comspec = environment.ComSpec ?? join(environment.SystemRoot ?? 'C:\\Windows', 'System32', 'cmd.exe');
   const argv = batch ? ['/d', '/s', '/c', '"' + [cmdArgument(executable), ...command.args.map(cmdArgument)].join(' ') + '"'] : command.args;
   const program = batch ? comspec : executable;
-  const jobDirectory = process.platform === 'win32' ? mkdtempSync(join(tmpdir(), 'oep-folder-job-')) : undefined;
+  const windows = process.platform === 'win32';
+  const jobDirectory = windows && !writerJob ? mkdtempSync(join(tmpdir(), 'oep-folder-job-')) : undefined;
   const stopFile = jobDirectory && join(jobDirectory, 'stop');
   const line = batch ? [windowsArgument(program), ...argv].join(' ') : [program, ...argv].map(windowsArgument).join(' ');
   const options = { cwd: folder, env: environment, windowsHide: true, shell: false } as const;
-  const child = stopFile
+  const child = windows
     ? spawn(windowsPowerShell(environment), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', atRepo('scripts/windows/project-terminal.ps1'), '-Executable', program, '-CommandLine', Buffer.from(line).toString('base64'),
-      '-OwnerProcess', String(process.pid), '-StopFile', stopFile], options)
+      '-OwnerProcess', String(process.pid), ...(stopFile ? ['-StopFile', stopFile] : []), ...writerJobArgs(writerJob)], options)
     : spawn(program, argv, options);
   child.stdin.on('error', () => {});
   child.stdin.end();
@@ -77,7 +79,8 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   }));
   const stopTree = () => {
     if (child.pid === undefined || child.exitCode !== null) return;
-    if (stopFile) writeFileSync(stopFile, '');
+    if (writerJob) void writerJob.stop().catch(() => {});
+    else if (stopFile) writeFileSync(stopFile, '');
     else child.kill('SIGKILL');
   };
   let timedOut = false;

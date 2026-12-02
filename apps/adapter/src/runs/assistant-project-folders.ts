@@ -1,4 +1,5 @@
-import { ProjectLocks } from './turn-routing.ts';
+import { ProjectLocks, type WriterSeat } from './turn-routing.ts';
+import { ProjectWriterJobs } from './project-writer-jobs.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
@@ -456,6 +457,7 @@ export function writeProjectEdit(binding: Binding, files: ProjectFile[], action:
 
 export class ProjectFolders {
   readonly writers = new ProjectLocks();
+  readonly writerJobs: ProjectWriterJobs;
   private readonly db: DatabaseSync;
   private readonly root: string;
   private readonly transaction: <T>(operation: () => T) => T;
@@ -471,6 +473,7 @@ export class ProjectFolders {
     this.root = root;
     this.transaction = transaction;
     this.audit = audit;
+    this.writerJobs = new ProjectWriterJobs(root, this.writers);
   }
 
   location(agent: string) {
@@ -501,7 +504,7 @@ export class ProjectFolders {
   }
 
   async withWriter<T>(agent: string, owner: string, signal: AbortSignal, operation: () => T | Promise<T>,
-    queued?: (waiting: boolean) => void, admission?: Parameters<ProjectLocks['runWithSeat']>[5]) {
+    queued?: (waiting: boolean) => void, admission?: WriterSeat) {
     const binding = this.get(agent);
     if (!binding) return operation();
     const write = () => {
@@ -719,7 +722,7 @@ export class ProjectFolders {
     });
   }
 
-  close() { this.closed.abort(); }
+  close() { this.closed.abort(); this.writerJobs.close(); }
 
   private busy(identity: string) {
     return Boolean(this.db.prepare("SELECT 1 FROM assistant_project_changes WHERE binding_identity=? AND state IN ('applying','reverting') LIMIT 1").get(identity));

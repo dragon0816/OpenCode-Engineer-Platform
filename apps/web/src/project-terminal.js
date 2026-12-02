@@ -10,6 +10,20 @@ const projectKey = assistant => assistant?.state === 'active' && assistant.role 
 const route = workspace => '/api/agents/' + workspace.id + '/terminal/';
 const call = (workspace, action, data = {}) => request(route(workspace) + action, { data });
 
+export function projectWriterStatus(blocker, fallback) {
+  switch (blocker?.kind) {
+    case 'terminal': return message('chat.queued-project-terminal');
+    case 'helper': return message('chat.queued-project-helper');
+    case 'command': return message('chat.queued-project-command');
+    case 'job': return message('chat.queued-project-job');
+    default: return fallback;
+  }
+}
+
+export function stopProjectWriter({ project, jobId }) {
+  return request(`/api/agents/${project}/writer/${jobId}/stop`, { data: {} });
+}
+
 function theme(display) {
   const { backgroundColor, color, colorScheme } = getComputedStyle(display);
   const dark = colorScheme === 'dark';
@@ -37,6 +51,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
   const close = find('terminal-close');
   const copy = find('terminal-send-to-chat');
   const status = find('terminal-status');
+  const stopWriter = find('terminal-stop-writer');
   const reconnect = find('terminal-reconnect');
   const projects = new Map();
   let workspace;
@@ -60,7 +75,17 @@ export function bindProjectTerminal(prompt, transferSelection) {
     close.disabled = !active || active.closing;
     copy.disabled = !active?.terminal.hasSelection();
     reconnect.hidden = !active?.disconnected;
+    stopWriter.hidden = !active?.waiting || active.ended || !active.blocker?.jobId;
   }
+
+  stopWriter.addEventListener('click', async () => {
+    const session = active;
+    if (!session?.waiting || !session.blocker?.jobId) return;
+    stopWriter.disabled = true;
+    try { await stopProjectWriter(session.blocker); }
+    catch (error) { if (active === session) showStatus(errorText(error)); }
+    finally { stopWriter.disabled = false; }
+  });
 
   function fitActive() {
     if (!active || !active.display.checkVisibility()) return;
@@ -94,10 +119,11 @@ export function bindProjectTerminal(prompt, transferSelection) {
           const event = JSON.parse(frame.slice(6));
           if (typeof event.waiting === 'boolean') {
             session.waiting = event.waiting;
+            session.blocker = event.blocker;
             session.terminal.options.disableStdin = event.waiting;
-            session.notice = event.waiting ? message('server.terminal-waiting-writer') : undefined;
+            session.notice = event.waiting ? projectWriterStatus(event.blocker, message('server.terminal-waiting-writer')) : undefined;
             if (!event.waiting) session.ready.resolve(true);
-            if (active === session) showStatus(session.notice);
+            if (active === session) { showStatus(session.notice); controls(); }
           }
           if (event.reset) session.terminal.reset();
           if (event.data) {
@@ -163,8 +189,9 @@ export function bindProjectTerminal(prompt, transferSelection) {
     const session = { id: record.id, shell: record.shell, path: route(target) + record.id, number: ++target.ordinal,
       display, terminal, fit, cursor: 0, queued: 0, input: Promise.resolve(), alreadyEnded: record.ended };
     session.waiting = record.waiting;
+    session.blocker = record.blocker;
     session.ready = Promise.withResolvers();
-    if (session.waiting) session.notice = message('server.terminal-waiting-writer');
+    if (session.waiting) session.notice = projectWriterStatus(record.blocker, message('server.terminal-waiting-writer'));
     terminal.onData(text => sendInput(session, text));
     terminal.onSelectionChange(controls);
     terminal.onResize(({ cols, rows }) => {

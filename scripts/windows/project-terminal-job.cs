@@ -9,6 +9,67 @@ using Microsoft.Win32.SafeHandles;
 
 public sealed partial class PhaseZeroJob
 {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenJobObject(uint access, bool inheritHandle, string name);
+
+    private static string WriterName(string writer)
+    {
+        return @"Local\OEP.Writer." + Guid.ParseExact(writer, "D").ToString("D");
+    }
+
+    // Serialize startup with observation. Once the adapter revokes the permit, a zero count cannot be followed by
+    // a late process creation by a wrapper that was paused or still loading the native code.
+    private static T WithWriterGate<T>(string writer, Func<T> operation)
+    {
+        if (String.IsNullOrEmpty(writer)) return operation();
+        using (var gate = new Mutex(false, WriterName(writer) + ".Launch"))
+        {
+            try { gate.WaitOne(); }
+            catch (AbandonedMutexException) { /* The current caller now owns the gate. */ }
+            try { return operation(); }
+            finally { gate.ReleaseMutex(); }
+        }
+    }
+
+    public static uint WriterMembers(string writer, bool stop)
+    {
+        return WithWriterGate(writer, () =>
+        {
+            const uint Query = 0x0004, Terminate = 0x0008;
+            IntPtr handle = OpenJobObject(Query | (stop ? Terminate : 0), false, WriterName(writer));
+            if (handle == IntPtr.Zero)
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error == 2) return 0u;
+                throw new Win32Exception(error);
+            }
+            try
+            {
+                uint active = WriterActiveMembers(handle);
+                if (!stop || active == 0) return active;
+                if (!TerminateJobObject(handle, 1))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (WriterActiveMembers(handle) == 0) return 0u;
+                    throw new Win32Exception(error);
+                }
+                var elapsed = Stopwatch.StartNew();
+                while ((active = WriterActiveMembers(handle)) != 0 && elapsed.ElapsedMilliseconds < 10000)
+                    Thread.Sleep(20);
+                return active;
+            }
+            finally { CloseHandle(handle); }
+        });
+    }
+
+    private static uint WriterActiveMembers(IntPtr handle)
+    {
+        Accounting state;
+        if (!QueryInformationJobObject(handle, 1, out state, (uint)Marshal.SizeOf(typeof(Accounting)), IntPtr.Zero))
+            throw new Win32Exception();
+        return state.ActiveProcesses;
+    }
+
     private ProcessInfo StartTerminalProcess(string executable, string commandLine, string folder)
     {
         const int JobListAttribute = 0x0002000D, HandleListAttribute = 0x00020002;
@@ -51,21 +112,26 @@ public sealed partial class PhaseZeroJob
         }
     }
 
-    public static int RunTerminalWorker(string executable, string script, string folder, int ownerProcess, string stopFile)
+    public static int RunTerminalWorker(string executable, string script, string folder, int ownerProcess, string stopFile,
+        string writer, string permit)
     {
-        return RunTerminalProcess(executable, "\"" + executable + "\" \"" + script + "\"", folder, ownerProcess, stopFile) == 0 ? 0 : 1;
+        return RunTerminalProcess(executable, "\"" + executable + "\" \"" + script + "\"", folder, ownerProcess, stopFile,
+            writer, permit) == 0 ? 0 : 1;
     }
 
-    public static int RunTerminalProcess(string executable, string commandLine, string folder, int ownerProcess, string stopFile)
+    public static int RunTerminalProcess(string executable, string commandLine, string folder, int ownerProcess, string stopFile,
+        string writer, string permit)
     {
         using (var owner = Process.GetProcessById(ownerProcess))
         using (var ownerExit = new EventWaitHandle(false, EventResetMode.ManualReset))
         using (var workerExit = new EventWaitHandle(false, EventResetMode.ManualReset))
-        using (var job = new PhaseZeroJob())
+        using (var job = new PhaseZeroJob(0, 0, 0, false, String.IsNullOrEmpty(writer) ? null : WriterName(writer)))
         {
             ownerExit.SafeWaitHandle = new SafeWaitHandle(owner.Handle, false);
-            if (owner.HasExited || File.Exists(stopFile)) return 1;
-            var worker = job.StartTerminalProcess(executable, commandLine, folder);
+            var worker = WithWriterGate(writer, () => owner.HasExited || File.Exists(stopFile) ||
+                !String.IsNullOrEmpty(writer) && !File.Exists(permit)
+                ? new ProcessInfo() : job.StartTerminalProcess(executable, commandLine, folder));
+            if (worker.Process == IntPtr.Zero) return 1;
             workerExit.SafeWaitHandle = new SafeWaitHandle(worker.Process, true);
             try
             {

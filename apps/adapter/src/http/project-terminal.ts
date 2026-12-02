@@ -5,6 +5,7 @@ import type { ServerResponse } from 'node:http';
 import { join, win32 } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from './errors.ts';
+import { writerJobArgs, type ProjectWriterBlocker, type WriterJob } from '../runs/project-writer-jobs.ts';
 
 const inputLimit = 8192;
 const pasteFlag = 0x8000;
@@ -15,8 +16,8 @@ const totalLimit = 8;
 type Shell = 'powershell' | 'cmd' | 'git-bash';
 type Size = { cols: number; rows: number };
 type Binding = { revision: number };
-type WithWriter = (id: string, signal: AbortSignal, launch: (path: string, secrets: Record<string, string>) => Promise<void>,
-  waiting: (waiting: boolean) => void) => Promise<void>;
+type WithWriter = (id: string, signal: AbortSignal, launch: (path: string, secrets: Record<string, string>, job?: WriterJob) => Promise<void>,
+  waiting: (waiting: boolean, blocker?: ProjectWriterBlocker) => void) => Promise<void>;
 type Frame = { id: number; data: string };
 type Terminal = {
   id: string;
@@ -25,9 +26,11 @@ type Terminal = {
   owner: string;
   shell: Shell;
   child?: ChildProcessWithoutNullStreams;
+  job?: WriterJob;
   stop: AbortController;
   stopFile: string;
   waiting: boolean;
+  blocker?: ProjectWriterBlocker;
   exitCode?: number | null;
   finished: Promise<void>;
   closing: boolean;
@@ -111,7 +114,7 @@ export class ProjectTerminals {
   list(project: string, owner: string) {
     return { shells: [...this.shells().keys()], sessions: [...this.sessions.values()]
       .filter(session => session.project === project && session.owner === owner && !session.closing)
-      .map(({ id, shell, ended, waiting }) => ({ id, shell, ended, waiting })) };
+      .map(({ id, shell, ended, waiting, blocker }) => ({ id, shell, ended, waiting, blocker })) };
   }
 
   open(project: string, revision: number, owner: string, input: Record<string, unknown>, withWriter: WithWriter) {
@@ -127,9 +130,13 @@ export class ProjectTerminals {
       stop: new AbortController(), stopFile: join(this.root, '.terminal-stop-' + id), waiting: false,
       finished: Promise.resolve(), closing: false, ended: false, frames: [], bytes: 0, cursor: 0 };
     this.sessions.set(id, session);
-    session.finished = withWriter(id, session.stop.signal, (path, secrets) => this.launch(session, path, executable, dimensionsAtOpen, secrets),
-      waiting => {
-        if (waiting) session.waiting = true;
+    session.finished = withWriter(id, session.stop.signal, (path, secrets, job) =>
+      this.launch(session, path, executable, dimensionsAtOpen, secrets, job),
+      (waiting, blocker) => {
+        if (!waiting) return;
+        session.waiting = true;
+        session.blocker = blocker;
+        if (session.stream && !session.closing) sendFrame(session.stream, { waiting, blocker });
       }).catch(() => { session.exitCode = 1; }).finally(() => {
         session.ended = true;
         rmSync(session.stopFile, { force: true });
@@ -138,18 +145,21 @@ export class ProjectTerminals {
           session.stream.end();
         }
       });
-    return { id, shell, ended: false, waiting: session.waiting };
+    return { id, shell, ended: false, waiting: session.waiting, blocker: session.blocker };
   }
 
-  private launch(session: Terminal, path: string, executable: string, { cols, rows }: Size, secrets: Record<string, string>) {
+  private launch(session: Terminal, path: string, executable: string, { cols, rows }: Size, secrets: Record<string, string>,
+    job?: WriterJob) {
     session.stop.signal.throwIfAborted();
     const child = spawn(systemPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
       '-File', atRepo('scripts/windows/project-terminal.ps1'), '-Node', process.execPath, '-OwnerProcess', String(process.pid),
-      '-StopFile', session.stopFile],
+      ...(job ? writerJobArgs(job) : ['-StopFile', session.stopFile])],
     { cwd: path, windowsHide: true, env: { ...withSecrets(shellEnvironment(), secrets), OEP_TERMINAL_SHELL: executable,
       OEP_TERMINAL_COLS: String(cols), OEP_TERMINAL_ROWS: String(rows), ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } });
     session.child = child;
+    session.job = job;
     session.waiting = false;
+    session.blocker = undefined;
     if (session.stream && !session.closing) sendFrame(session.stream, { waiting: false });
     child.stdin.on('error', () => {});
     child.on('error', () => {});
@@ -213,7 +223,7 @@ export class ProjectTerminals {
     response.on('close', () => { if (session.stream === response) session.stream = undefined; });
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
     response.flushHeaders();
-    if (!session.ended) sendFrame(response, { waiting: session.waiting });
+    if (!session.ended) sendFrame(response, { waiting: session.waiting, blocker: session.blocker });
     const first = session.frames[0]?.id ?? session.cursor + 1;
     if (after < first - 1) sendFrame(response, { reset: true });
     for (const frame of session.frames) if (frame.id > after && !response.destroyed) sendFrame(response, frame);
@@ -227,7 +237,7 @@ export class ProjectTerminals {
   private async destroy(session: Terminal) {
     if (!session.closing) {
       // The supervisor acknowledges closure by exiting only after the Windows Job has no descendants.
-      if (session.child && !session.ended) writeFileSync(session.stopFile, '');
+      if (session.child && !session.ended && !session.job) writeFileSync(session.stopFile, '');
       session.closing = true;
       session.stream?.end();
       session.stop.abort();
