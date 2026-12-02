@@ -310,7 +310,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
         if (!aliases.includes(name)) throw new Error('Model alias is not approved');
         alias = name;
       },
-      endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact, addRedactionMarker: relay.addMarker, knowledge,
+      endpoint: supervisor.endpoint, client, stop, finished: supervisor.finished, redact: relay.redact,
+      redactModelText: relay.redactModelText, addRedactionMarker: relay.addMarker, knowledge,
       get customMcp() { return customDefinitions; }, get remoteMcp() { return remoteMcp; }, reloadCustomMcp, mcpOAuth, mcpFingerprint,
       startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,

@@ -10,7 +10,7 @@ import { countModelTools, latestTurnUser, limitHistory, markerIndex } from './tu
 import { injectMerged } from './merged-messages.ts';
 import type { TurnBoundary } from './turn-limits.ts';
 import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce, withoutToolCalls } from './scoped-completion.ts';
-import { objectRecord, stripTransport, stripTransportText } from './tool-transport.ts';
+import { objectRecord, safeModelText, stripTransport } from './tool-transport.ts';
 import { compactSkillCatalog, withheldGuidance, withheldTools } from './tool-groups.ts';
 import { allowedModelTool } from './permissions.ts';
 import { windowsCredentials } from '../runs/custom-mcp-credentials.ts';
@@ -378,7 +378,8 @@ export async function startGateway(options: GatewayConnection & {
   // Secrets the owner enters in OEP during this run (secure secret entry) join the fixed markers at once.
   const added = new Set<string>();
   let redactSecrets = redactFields([...markers, key]);
-  const redact = (value: string) => stripTransportText(redactSecrets(value));
+  const redact = (value: string) => safeModelText(value, redactSecrets);
+  const redactModelText = (value: string) => safeModelText(value, redactSecrets.interrupted);
   const addMarker = (value: string) => {
     // Very short values would mask unrelated text, so only values of 8 characters or more become markers.
     if (typeof value !== 'string' || value.length < 8 || added.has(value)) return;
@@ -573,7 +574,7 @@ export async function startGateway(options: GatewayConnection & {
             const partial: string[] = [];
             const interrupted = () => {
               if (partial.length) {
-                const text = stripTransportText(redactSecrets.interrupted(partial.join(''))).toWellFormed();
+                const text = redactModelText(partial.join(''));
                 if (text) policy?.interruptedText?.(text);
               }
             };
@@ -581,7 +582,7 @@ export async function startGateway(options: GatewayConnection & {
             let frames: Awaited<ReturnType<typeof bufferedCompletion>>;
             try {
               frames = await bufferedCompletion(upstream, redactSecrets, received,
-                policy?.interruptedText ? text => partial.push(text) : undefined);
+                policy?.interruptedText ? text => partial.push(text) : undefined, redactModelText);
             } finally { policy?.signal.removeEventListener('abort', interrupted); }
             policy?.addTools?.(countModelTools(frames));
             signal.throwIfAborted();
@@ -606,7 +607,7 @@ export async function startGateway(options: GatewayConnection & {
             response.end(`${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`);
             return;
           } else {
-            const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)));
+            const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)), redactModelText);
             policy?.addTools?.(countModelTools([value]));
             signal.throwIfAborted();
             completion = observeCompletion([value]);
@@ -640,7 +641,7 @@ export async function startGateway(options: GatewayConnection & {
     server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
   });
   return {
-    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key, redact, addMarker, ping,
+    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key, redact, redactModelText, addMarker, ping,
     requestCursor: () => requests,
     /** Adds a running turn and returns the function that ends it; without a turn, ends every turn. */
     setTurnBoundary: (value?: TurnBoundary) => {

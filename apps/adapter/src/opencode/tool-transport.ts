@@ -8,6 +8,17 @@ export function stripTransportText(value: string) {
     .replaceAll(transportField, '[redacted]');
 }
 
+/** The last operation on assistant text is redaction, including any withheld suffix. */
+export function safeModelText(value: string, redact: (normalized: string) => string) {
+  let normalized = value.toWellFormed();
+  for (let layer = 0; layer < 8; layer++) {
+    const stripped = stripTransportText(normalized);
+    if (stripped === normalized) return redact(normalized);
+    normalized = stripped;
+  }
+  return '[redacted]';
+}
+
 export function objectRecord(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
 }

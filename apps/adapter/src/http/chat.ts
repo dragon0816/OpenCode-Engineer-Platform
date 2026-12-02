@@ -30,7 +30,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
 import { defaultTurnConcurrency, ModelSeat } from '../opencode/model-seat.ts';
-import { nonceMarker, objectRecord, stripTransportText, transportField } from '../opencode/tool-transport.ts';
+import { nonceMarker, objectRecord, safeModelText, stripTransportText, transportField } from '../opencode/tool-transport.ts';
 import { isAttachmentImage, AttachmentService, proposalPackageType, publicAttachment, uuid } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
 import type { LocalReference } from '../runs/reference-ledger.ts';
@@ -243,7 +243,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
   Partial<Pick<Runtime, 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'exaSearch' | 'webSearch' | 'browserSearch' | 'logWebSearch' |
-    'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
+    'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness' | 'redactModelText'>>;
 type Pairing = { owner: string; current: () => boolean };
 type SubmitResult = (ReturnType<typeof publicRun> & { modelFallback?: string }) | ReturnType<ChatService['routedResult']>;
 /** Why a turn has not started yet: all turn seats are taken, or another turn is changing the same project folder. */
@@ -264,6 +264,7 @@ export class ChatService {
   private readonly reconciling = new Map<string, Promise<void>>();
   private readonly externalSnapshots = new Map<string, Awaited<ReturnType<typeof externalTurnSnapshot>>>();
   private readonly externalReplies = new Map<string, string>();
+  private safeReply = (text: string) => this.runtime.redactModelText?.(text) ?? safeModelText(text, this.runtime.redact);
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
   private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean; product: boolean }>();
@@ -774,7 +775,7 @@ export class ChatService {
             reply: runID ? this.store.reply(runID) : undefined, createdAt: message.time?.created }];
         }
         if (message.type !== 'assistant') return [];
-        const text = message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('');
+        const text = this.safeReply(message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join(''));
         const tools = message.content.flatMap((part): ToolCard[] => {
           if (part.type !== 'tool') return [];
           const state = part.state;
@@ -800,7 +801,7 @@ export class ChatService {
             [...(state.content ?? []).flatMap(entry => entry.type === 'text' ? [entry.text] : []), state.error]));
         }
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
-          text: stripTransportText(this.runtime.redact(text)), createdAt: message.time?.created, tools }] : [];
+          text, createdAt: message.time?.created, tools }] : [];
       });
       if (unverified && !status?.[sessionID] && !inbox.length && !permissions.length && !this.recovering.has(unverified.id)) {
         const work = this.dispatcher.items.byRun(this.store.runStore, unverified.id);
@@ -816,7 +817,7 @@ export class ChatService {
       if (!run.partialReply) continue;
       messages ??= [];
       const last = messages.findLastIndex(message => message.runId === run.id);
-      const text = stripTransportText(this.runtime.redact(run.partialReply));
+      const text = this.safeReply(run.partialReply);
       messages.splice(last < 0 ? messages.length : last + 1, 0,
         { id: run.id + '-interrupted-reply', role: 'assistant', text, runId: run.id, createdAt: run.finishedAt });
     }
@@ -830,7 +831,7 @@ export class ChatService {
           createdAt: run.createdAt, reply: this.store.reply(run.id) });
         const text = run.state === 'verified' || run.state === 'cancelled' || run.state === 'indeterminate' ? item.reply : run.state === 'running' ? this.externalReplies.get(run.id) : undefined;
         if (text) messages.push({ id: run.id + '-external-reply', role: 'assistant',
-          text, runId: run.id, createdAt: run.finishedAt ?? run.createdAt });
+          text: this.safeReply(text), runId: run.id, createdAt: run.finishedAt ?? run.createdAt });
       }
       messages.sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
     }
@@ -1588,7 +1589,7 @@ export class ChatService {
         resume: native?.scope === scope ? native.id : undefined,
         publish: text => {
           if (signal.aborted) return;
-          this.externalReplies.set(run.id, stripTransportText(this.runtime.redact(text)).toWellFormed());
+          this.externalReplies.set(run.id, this.safeReply(text.slice(0, 24_000)));
           this.notify(session.id);
         } });
       let admitted = projectIdentity ? undefined : this.modelSeat.run(execute, signal, poolStatus);
@@ -1604,7 +1605,7 @@ export class ChatService {
       }
       const result = await admitted;
       const { copyDirectory, changes, manifestSha256, proposed } = result;
-      const reply = stripTransportText(this.runtime.redact(result.reply)).slice(0, 24_000).toWellFormed();
+      const reply = this.safeReply(result.reply.slice(0, 24_000));
       if (project && proposed.length) await timing.measure('proposalMs', async () => {
         const folders = this.ledger.assistantProjects!;
         const files = proposed.map(({ path, before, after }) => ({ path, before, after: after && Buffer.from(after) }));
@@ -1627,7 +1628,7 @@ export class ChatService {
       const prior = this.store.get(run.id);
       this.store.change(run.id, state, { finishedAt: Date.now(), ...(state === 'failed' && prior.state === 'accepted' && { unsubmitted: true }),
         external: { ...prior.external!, issue, timings: report(),
-        ...(partial && { reply: partial.slice(0, 24_000).toWellFormed() }) } });
+        ...(partial && { reply: partial }) } });
     } finally { this.externalReplies.delete(run.id); }
   }
 
@@ -2533,7 +2534,7 @@ export class ChatService {
           clock.mark('workbook');
         }
         if (delegation && answer) {
-          const summary = toolText(answer.trim(), this.runtime.redact).slice(0, 2000).toWellFormed();
+          const summary = this.safeReply(toolText(answer.trim(), this.safeReply).slice(0, 2000));
           const outputs: (OpenFile & { name: string; mime?: string })[] = files.outputs().filter(({ name }) => name !== workbookInput);
           if (result.artifact?.identity) outputs.push({ name: workbookName, mime: workbookMime,
             ...openWorkspaceFile(scopedPath(join(this.sessionRoot(session), 'artifacts'), run.id), workbookName, workbookLimit, result.artifact.identity) });
@@ -2588,7 +2589,7 @@ export class ChatService {
     if (cancelled.aborted || stopped) {
       state = 'cancelled';
       error = stopped;
-      result = interruptedReplies.length ? { partialReply: interruptedReplies.join('\n\n') } : {};
+      result = interruptedReplies.length ? { partialReply: this.safeReply(interruptedReplies.join('\n\n')) } : {};
       if (sent) {
         try {
           await client.session.interrupt({ sessionID }, call());

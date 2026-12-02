@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
 import type { GatewayTrace } from '../../apps/adapter/src/opencode/gateway.ts';
 import { bufferedCompletion, CompletionFormatError, redactFields } from '../../scripts/phase0/probe-redaction.ts';
+import { nonceMarker, safeModelText } from '../../apps/adapter/src/opencode/tool-transport.ts';
 
 test('interrupted redaction withholds a case-insensitive or escaped credential prefix', () => {
   const redact = redactFields(['sample-value-complete']);
@@ -204,5 +205,18 @@ test('Gateway stream variations are accepted: no choices, no index, no [DONE], r
       await response.body?.cancel();
     });
     assert.deepEqual([trace.error, trace.issue], ['invalid-completion', issue]);
+  }
+});
+test('the model-text sanitizer handles transport markers, full values, and withheld suffixes in order', () => {
+  const marker = nonceMarker('b'.repeat(64));
+  const redact = redactFields(['SAMPLE-VALUE-XYZ']).interrupted;
+  const safe = (value: string) => safeModelText(value, redact);
+  for (const [value, expected] of [
+    ['Synthetic output: SAMPLE-VAL' + marker, 'Synthetic output: '],
+    ['Synthetic output: SAMPLE-' + marker + 'VALUE-XYZ', '[redacted]'],
+    ['Synthetic output.' + marker, 'Synthetic output.'],
+  ]) {
+    assert.equal(safe(value), expected);
+    assert.equal(safe(expected), expected);
   }
 });

@@ -88,7 +88,7 @@ export async function boundedUpstreamText(response: Response, received?: () => v
 }
 
 type JsonObject = Record<string, unknown>;
-type Piece = { object: JsonObject; field: string; text: string };
+type Piece = { object: JsonObject; field: string; text: string; assistantText: boolean };
 
 // Bounds of one streamed completion. A long tool-call argument (a Workflow file) arrives as thousands of frames of a few
 // hundred bytes each, most of it frame overhead: about 1.1 MB for a 12 KB Workflow, so the earlier 2 MB cap on the raw
@@ -155,18 +155,19 @@ async function* streamEvents(response: Response, received?: () => void) {
 const present = (value: unknown) => value !== undefined && value !== null;
 const liveKeys = (value: JsonObject) => Object.keys(value).filter(key => present(value[key]));
 const objectOf = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value as JsonObject : undefined;
+const completionTextFields = ['content', 'reasoning_content', 'refusal'];
 
 /** Validate the wire fields before forwarding them or treating the completion as successful. */
 function completionMessage(value: unknown) {
   const message = objectOf(value);
-  if (!message || ['content', 'reasoning_content', 'refusal', 'role'].some(field =>
+  if (!message || [...completionTextFields, 'role'].some(field =>
     present(message[field]) && typeof message[field] !== 'string') ||
     present(message.tool_calls) && !Array.isArray(message.tool_calls) ||
     present(message.function_call) && !objectOf(message.function_call)) throw new CompletionFormatError('invalid-frame');
   return message;
 }
 
-export function validateCompletion(value: unknown) {
+export function validateCompletion(value: unknown, redactText: Redact) {
   const completion = objectOf(value);
   if (!completion || present(completion.error) || !Array.isArray(completion.choices) ||
       !completion.choices.length) throw new CompletionFormatError('invalid-frame');
@@ -174,7 +175,11 @@ export function validateCompletion(value: unknown) {
     const choice = objectOf(entry);
     if (!choice || present(choice.index) && !Number.isSafeInteger(choice.index) ||
         present(choice.finish_reason) && typeof choice.finish_reason !== 'string') throw new CompletionFormatError('invalid-frame');
-    completionMessage(choice.message);
+    const message = completionMessage(choice.message);
+    for (const field of completionTextFields) {
+      const text = message[field];
+      if (typeof text === 'string') message[field] = redactText(text);
+    }
   }
   return completion;
 }
@@ -247,7 +252,8 @@ function merge(previous: JsonObject | undefined, next: JsonObject) {
  * tool-argument pieces are merged, so a long tool call takes few frames. Tool-call arguments that are not valid JSON stay
  * text (redacted as text): the scoped relay answers such a call with an error the model can act on.
  */
-export async function bufferedCompletion(response: Response, redact: Redact, received?: () => void, textDelta?: (text: string) => void) {
+export async function bufferedCompletion(response: Response, redact: Redact, received?: () => void, textDelta?: (text: string) => void,
+  redactText = redact) {
   const frames: JsonObject[] = [];
   const states = new Map<unknown, CallState>();
   let done = false;
@@ -298,11 +304,11 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
   // Some gateways end the stream without [DONE]; a finish reason still marks a complete answer.
   if (!frames.length || !done && !finished) throw new CompletionFormatError('incomplete');
   const groups = new Map<string, Piece[]>();
-  const group = (value: unknown, path: string, field: string, parent: JsonObject) => {
+  const group = (value: unknown, path: string, field: string, parent: JsonObject, assistantText = false) => {
     if (typeof value === 'string') {
       const key = JSON.stringify([path, field]);
       const pieces = groups.get(key) ?? [];
-      pieces.push({ object: parent, field, text: value });
+      pieces.push({ object: parent, field, text: value, assistantText });
       groups.set(key, pieces);
     } else if (Array.isArray(value)) {
       for (const [index, item] of value.entries()) {
@@ -318,12 +324,20 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
     }
   };
   for (const frame of frames) {
-    for (const choice of frame.choices as JsonObject[]) group(choice.delta, `choice/${choice.index}`, 'delta', choice);
+    for (const choice of frame.choices as JsonObject[]) {
+      for (const kind of ['delta', 'message']) {
+        const message = objectOf(choice[kind]);
+        if (!message) continue;
+        for (const [field, value] of Object.entries(message)) {
+          group(value, `choice/${choice.index}/${kind}`, field, message, completionTextFields.includes(field));
+        }
+      }
+    }
   }
   for (const pieces of groups.values()) {
     const joined = pieces.map((piece) => piece.text).join('');
     const first = pieces[0];
-    let clean = redact(joined);
+    let clean = (first.assistantText ? redactText : redact)(joined);
     if (first.field === 'arguments' && joined) {
       let parsed: unknown;
       let readable = true;

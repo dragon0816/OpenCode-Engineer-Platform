@@ -371,7 +371,9 @@ test('a successful cooldown probe admits waiters gradually', { timeout: 10_000 }
 });
 
 
-test('interrupting a model stream preserves validated text deltas and withholds tool calls', { timeout: 10_000 }, async t => {
+for (const complete of [false, true]) test(
+  `interrupted assistant text strips transport markers before checking ${complete ? 'whole values' : 'trailing prefixes'}`,
+  { timeout: 10_000 }, async t => {
   const stop = new AbortController();
   const partial: string[] = [];
   const traces: GatewayTrace[] = [];
@@ -379,7 +381,7 @@ test('interrupting a model stream preserves validated text deltas and withholds 
   const chunks = [
     { choices: [{ index: 0, delta: { role: 'assistant', content: 'Partial ' } }] },
     { choices: [{ index: 0, delta: { content: 'synthetic answer: synthetic-private-' } }] },
-    { choices: [{ index: 0, delta: { content: 'credential-prefix' } }] },
+    { choices: [{ index: 0, delta: { content: 'credential-prefix' + nonceMarker('a'.repeat(64)) + (complete ? '-remaining' : '') } }] },
     { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'synthetic-call',
       function: { name: 'synthetic_tool', arguments: 'unfinished' } }] } }] },
   ];
@@ -408,7 +410,7 @@ test('interrupting a model stream preserves validated text deltas and withholds 
   const response = await pending;
   assert.equal(response.status, 502);
   assert.doesNotMatch(await response.text(), /synthetic_tool|unfinished/);
-  assert.deepEqual(partial, ['Partial synthetic answer: ']);
+  assert.deepEqual(partial, [complete ? '[redacted]' : 'Partial synthetic answer: ']);
   assert.equal(traces.length, 1);
 });
 
