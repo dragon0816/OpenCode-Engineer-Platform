@@ -27,6 +27,8 @@ XPStyle on
 !define InstallProgressControl 1004
 !define NsisProgressMaximum 30000
 !define SetupProgressMaximum 120000
+!define NotifyOuterNext 0x408 ; NSIS WM_NOTIFY_OUTER_NEXT
+!define PreflightTimeoutMs 6000
 !define SetupPowerShell '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1"'
 !define SetupRelease '-Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath"'
 !define SetupTarget '-SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE'
@@ -47,6 +49,7 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 
 !define MUI_ICON "${ICON}"
 !define MUI_ABORTWARNING
+!define MUI_CUSTOMFUNCTION_ABORT CancelGatewayPreflight
 !define MUI_WELCOMEPAGE_TEXT "$(WelcomeText)"
 !define MUI_COMPONENTSPAGE_NODESC
 !define MUI_FINISHPAGE_RUN
@@ -54,6 +57,7 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchOEP
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
+Page custom ShowGatewayPreflight
 Page custom ShowGatewayPage SaveGatewayChoice
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowSetupResult
@@ -83,6 +87,14 @@ LangString Failed ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成，詳細�
 LangString Failed ${LANG_ENGLISH} "OEP setup did not complete. See the setup log for details.$\r$\n$LogPath$\r$\n$\r$\nOpen the log now?"
 LangString GatewayTitle ${LANG_TRADCHINESE} "選擇 LLM Gateway"
 LangString GatewayTitle ${LANG_ENGLISH} "Choose an LLM gateway"
+LangString PreflightTitle ${LANG_TRADCHINESE} "正在檢查安裝前的設定"
+LangString PreflightTitle ${LANG_ENGLISH} "Checking setup settings"
+LangString PreflightInstalled ${LANG_TRADCHINESE} "正在檢查已安裝的 OEP 版本…"
+LangString PreflightInstalled ${LANG_ENGLISH} "Checking the installed version of OEP…"
+LangString PreflightConfig ${LANG_TRADCHINESE} "正在讀取目前的 Gateway 設定…"
+LangString PreflightConfig ${LANG_ENGLISH} "Reading the current gateway settings…"
+LangString PreflightGateway ${LANG_TRADCHINESE} "正在檢查是否已有 LLM Gateway…"
+LangString PreflightGateway ${LANG_ENGLISH} "Checking for an existing LLM gateway…"
 LangString GatewaySubtitle ${LANG_TRADCHINESE} "選擇 OEP 使用的 Gateway。"
 LangString GatewaySubtitle ${LANG_ENGLISH} "Choose the gateway OEP will use."
 LangString GatewayLocal ${LANG_TRADCHINESE} "安裝內建 Gateway，僅供這台電腦使用"
@@ -118,6 +130,11 @@ Var GatewayRemoteRadio
 Var GatewayLocalInfo
 Var GatewayRemoteInfo
 Var GatewayPrepared
+Var PreflightProcess
+Var PreflightStarted
+Var PreflightBar
+Var PreflightStatus
+Var PreflightPhase
 
 Function .onInit
   ${GetParameters} $R0
@@ -172,28 +189,112 @@ Function CheckInstalled
   ${EndIf}
 FunctionEnd
 
-Function ShowGatewayPage
-  ; The wizard owns the controls. Hidden PowerShell only inspects the verified release.
-  ${If} $GatewayPrepared != 1
-    StrCpy $ProgressWindow 0
+Function ShowGatewayPreflight
+  ${If} $GatewayPrepared == 1
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(PreflightTitle)" "$(GatewaySubtitle)"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
     Call PrepareSetup
-    Call CheckInstalled
-    ${If} $0 == 0
-      StrCpy $SkipLaunch 1
-      Abort
+    Call FailSetup
+  ${EndIf}
+  ${NSD_CreateLabel} 0 16u 100% 16u "$(PreflightInstalled)"
+  Pop $PreflightStatus
+  ${NSD_CreateProgressBar} 0 36u 100% 12u ""
+  Pop $PreflightBar
+  GetDlgItem $0 $HWNDPARENT 1
+  EnableWindow $0 0
+  GetDlgItem $0 $HWNDPARENT 3
+  EnableWindow $0 0
+  ${NSD_CreateTimer} PollGatewayPreflight 100
+  nsDialogs::Show
+FunctionEnd
+
+Function StartGatewayPreflight
+  System::Call 'kernel32::GetTickCount() i .s'
+  Pop $PreflightStarted
+  Call PrepareSetup
+  File "${WINDOWS_SCRIPTS}\Get-OEPDesktopGatewayChoice.ps1"
+  StrCpy $0 '${SetupPowerShell} ${SetupTarget} -Log "$LogPath" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -PrepareGatewayPage $Repair'
+  ; setup.exe is x86. STARTUPINFOW is 68 bytes, and PROCESS_INFORMATION is 16 bytes.
+  System::Call '*(i 68, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0) p .r1'
+  System::Alloc 16
+  Pop $2
+  System::Call 'kernel32::CreateProcessW(p 0, t r0, p 0, p 0, i 0, i 0x08000000, p 0, p 0, p r1, p r2) i .r3'
+  ${If} $3 != 0
+    System::Call '*$2(p .r4, p .r5)'
+    StrCpy $PreflightProcess $4
+    System::Call 'kernel32::CloseHandle(p r5)'
+  ${EndIf}
+  System::Free $1
+  System::Free $2
+  ${If} $3 == 0
+    StrCpy $0 "could not start"
+    Call LogGatewayPreflight
+    Call FailSetup
+  ${EndIf}
+FunctionEnd
+
+Function PollGatewayPreflight
+  ; Let the native Cancel confirmation finish before changing pages or reporting an error.
+  System::Call 'user32::IsWindowEnabled(p $HWNDPARENT) i .r0'
+  ${If} $0 == 0
+    Return
+  ${EndIf}
+  ${If} $PreflightProcess == ""
+    Call StartGatewayPreflight
+    Return
+  ${EndIf}
+  System::Call 'kernel32::WaitForSingleObject(p $PreflightProcess, i 0) i .r0'
+  ${If} $0 == 258 ; WAIT_TIMEOUT
+    ${If} ${FileExists} "$PLUGINSDIR\gateway-phase.txt"
+      ClearErrors
+      FileOpen $0 "$PLUGINSDIR\gateway-phase.txt" r
+      ${IfNot} ${Errors}
+        FileRead $0 $1
+        FileClose $0
+        ${If} $1 != $PreflightPhase
+          StrCpy $PreflightPhase $1
+          ${If} $1 == "config"
+            ${NSD_SetText} $PreflightStatus "$(PreflightConfig)"
+            SendMessage $PreflightBar ${PBM_SETPOS} 33 0
+          ${ElseIf} $1 == "detect"
+            ${NSD_SetText} $PreflightStatus "$(PreflightGateway)"
+            SendMessage $PreflightBar ${PBM_SETPOS} 66 0
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
     ${EndIf}
-    !insertmacro MUI_HEADER_TEXT "$(GatewayTitle)" "$(Extracting)"
-    Call ExtractSetupArchive
-    nsExec::ExecToLog '${SetupPowerShell} ${SetupRelease} ${SetupTarget} -PrepareGatewayPage'
-    Pop $0
-    ${If} $0 != 0
-      Call FailSetup
+    System::Call 'kernel32::GetTickCount() i .r0'
+    IntOp $0 $0 - $PreflightStarted
+    ${If} $0 < ${PreflightTimeoutMs}
+      Return
     ${EndIf}
-    ${IfNot} ${FileExists} "$PLUGINSDIR\gateway-choice.txt"
-      ; Another setup may have finished installing this version during preflight.
-      StrCpy $SkipLaunch 1
-      Abort
+    ; A slow configuration check must not hold the gateway choice indefinitely.
+    System::Call 'kernel32::TerminateProcess(p $PreflightProcess, i 1)'
+    StrCpy $0 "timed out"
+  ${ElseIf} $0 == 0 ; WAIT_OBJECT_0
+    System::Call 'kernel32::GetExitCodeProcess(p $PreflightProcess, *i .r0) i .r1'
+    ${If} $1 == 0
+      StrCpy $0 "could not read exit code"
     ${EndIf}
+  ${Else}
+    System::Call 'kernel32::TerminateProcess(p $PreflightProcess, i 1)'
+    StrCpy $0 "could not read process state"
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p $PreflightProcess)'
+  StrCpy $PreflightProcess ""
+  ${NSD_KillTimer} PollGatewayPreflight
+  Call LogGatewayPreflight
+  ${If} $0 == "timed out"
+    StrCpy $GatewayMode "remote"
+    StrCpy $GatewayLocalInfo "unknown"
+    StrCpy $GatewayRemoteInfo "new"
+  ${ElseIf} $0 != 0
+    Call FailSetup
+  ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-choice.txt"
     FileOpen $0 "$PLUGINSDIR\gateway-choice.txt" r
     FileRead $0 $GatewayMode
     FileRead $0 $GatewayLocalInfo
@@ -202,7 +303,40 @@ Function ShowGatewayPage
     ${TrimNewLines} $GatewayMode $GatewayMode
     ${TrimNewLines} $GatewayLocalInfo $GatewayLocalInfo
     ${TrimNewLines} $GatewayRemoteInfo $GatewayRemoteInfo
-    StrCpy $GatewayPrepared 1
+  ${Else}
+    StrCpy $SkipLaunch 1
+  ${EndIf}
+  StrCpy $GatewayPrepared 1
+  SendMessage $PreflightBar ${PBM_SETPOS} 100 0
+  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${NotifyOuterNext}, p 1, p 0)'
+FunctionEnd
+
+Function LogGatewayPreflight
+  System::Call 'kernel32::GetTickCount() i .r1'
+  IntOp $1 $1 - $PreflightStarted
+  ClearErrors
+  FileOpen $2 "$LogPath" a
+  ${IfNot} ${Errors}
+    FileSeek $2 0 END
+    FileWrite $2 "gateway preflight wizard: $1 ms ($0)$\r$\n"
+    FileClose $2
+  ${EndIf}
+FunctionEnd
+
+Function CancelGatewayPreflight
+  ${If} $PreflightProcess != ""
+    ${NSD_KillTimer} PollGatewayPreflight
+    System::Call 'kernel32::TerminateProcess(p $PreflightProcess, i 1)'
+    System::Call 'kernel32::CloseHandle(p $PreflightProcess)'
+    StrCpy $PreflightProcess ""
+    StrCpy $0 "cancelled"
+    Call LogGatewayPreflight
+  ${EndIf}
+FunctionEnd
+
+Function ShowGatewayPage
+  ${If} $SkipLaunch == 1
+    Abort
   ${EndIf}
   !insertmacro MUI_HEADER_TEXT "$(GatewayTitle)" "$(GatewaySubtitle)"
   nsDialogs::Create 1018
@@ -212,7 +346,7 @@ Function ShowGatewayPage
   ${EndIf}
   ${NSD_CreateRadioButton} 0 0 100% 12u "$(GatewayLocal)"
   Pop $GatewayLocalRadio
-  ${If} $GatewayLocalInfo == "firewall"
+  ${If} $GatewayLocalInfo != "local"
     StrCpy $0 "$(GatewayLocalFirewall)"
   ${Else}
     StrCpy $0 "$(GatewayLocalDetail)"
@@ -283,6 +417,7 @@ Section "-Install"
       SendMessage $ProgressWindow ${PBM_SETRANGE32} 0 ${SetupProgressMaximum}
     ${EndIf}
     ${If} $GatewayPrepared != 1
+    ${OrIf} $GatewayLocalInfo == "unknown"
       Call CheckInstalled
       ${If} $0 == 0
         StrCpy $SkipLaunch 1
@@ -290,9 +425,7 @@ Section "-Install"
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ${If} $GatewayPrepared != 1
-    Call ExtractSetupArchive
-  ${EndIf}
+  Call ExtractSetupArchive
   ${If} $ExtractTo != ""
     nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ManifestSha256 "${MANIFEST_SHA256}" -ReleaseVersion "${VERSION}" -Log "$LogPath" -ExtractTo "$ExtractTo"'
     Pop $0
@@ -312,7 +445,7 @@ Section "-Install"
   ${If} ${Silent}
     StrCpy $1 "$1 -Silent"
   ${Else}
-    StrCpy $1 "$1 -UsePreparedPayload -GatewayMode $GatewayMode"
+    StrCpy $1 "$1 -GatewayMode $GatewayMode"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.

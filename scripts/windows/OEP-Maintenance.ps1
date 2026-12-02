@@ -96,11 +96,30 @@ function Entry-OEP($Root, [string]$Relative) {
     # Manifest paths are validated above and all callers supply filesystem roots.
     [IO.Path]::Combine($Root, $Relative.Replace('/', '\'))
 }
-function Hash-OEP($Path, $Base) {
+function Hash-OEP($Path, $Base, [string]$ProgressPhase) {
     Check-OEP '讀取檔案以計算 SHA-256 失敗。' $Path $Base
     $stream = [IO.File]::OpenRead($Path)
     $sha = [Security.Cryptography.SHA256]::Create()
-    try { [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+    try {
+        $hash = if (!$ProgressPhase -or !$stream.Length) { $sha.ComputeHash($stream) }
+        else {
+            $buffer = [byte[]]::new(1MB)
+            $lastPercent = 0
+            Write-MaintenanceProgress $ProgressPhase 0 100
+            while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                [void]$sha.TransformBlock($buffer, 0, $count, $buffer, 0)
+                $percent = [int]([Math]::Floor(10.0 * $stream.Position / $stream.Length) * 10)
+                if ($percent -gt $lastPercent -and $percent -lt 100) {
+                    Write-MaintenanceProgress $ProgressPhase $percent 100
+                    $lastPercent = $percent
+                }
+            }
+            [void]$sha.TransformFinalBlock($buffer, 0, 0)
+            Write-MaintenanceProgress $ProgressPhase 100 100
+            $sha.Hash
+        }
+        [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()
+    }
     finally { $sha.Dispose(); $stream.Dispose() }
 }
 function Read-OEP($Path, $Base) {
@@ -509,10 +528,20 @@ function Expand-Release($Archive, $Destination, [string]$PackageSha256, [string]
     Check-OEP '開啟 ZIP 失敗。' $Archive
     $locked = [IO.File]::OpenRead($Archive)
     try {
-        Write-MaintenanceProgress $SetupPhase
-        if ($PackageSha256 -ne (Hash-OEP $Archive)) { Fail-OEP 'ZIP 的 SHA-256 與 SHA256SUMS 不符。' $Archive }
+        $clock = if (Get-Command Write-SetupLog -ErrorAction SilentlyContinue) { [Diagnostics.Stopwatch]::StartNew() }
+        $hashProgress = $SetupProgress -and $MaintenanceProgressHandler -and $SetupPhase -eq 'verify'
+        try {
+            if ($hashProgress) { $actual = Hash-OEP $Archive -ProgressPhase $SetupPhase }
+            else {
+                Write-MaintenanceProgress $SetupPhase
+                $actual = Hash-OEP $Archive
+            }
+            if ($PackageSha256 -ne $actual) { Fail-OEP 'ZIP 的 SHA-256 與 SHA256SUMS 不符。' $Archive }
+        } finally { if ($clock) { Write-SetupLog "package verify: $($clock.ElapsedMilliseconds) ms" } }
+        if ($clock) { $clock.Restart() }
         Write-MaintenanceProgress 'extract'
-        Expand-VerifiedRelease $Archive $Destination
+        try { Expand-VerifiedRelease $Archive $Destination }
+        finally { if ($clock) { Write-SetupLog "package extract: $($clock.ElapsedMilliseconds) ms" } }
     } finally { $locked.Dispose() }
 }
 function Expand-VerifiedRelease($Archive, $Destination) {
