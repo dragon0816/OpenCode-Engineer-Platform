@@ -992,11 +992,15 @@ test('imports Skills and AEP Workflows, loads only enabled Skill text, and binds
       assert.equal(names.includes(biQueryTool), Boolean(boundBiVault));
       if (!boundBiVault) {
         assert.doesNotMatch(user, /BI knowledge-query procedure/);
+        assert.doesNotMatch(user, /Knowledge first\./);
         return completion(model, [{ role: 'assistant', content: 'Synthetic BI unavailable' }], 'stop');
       }
       assert.ok(names.includes(knowledgeTool));
       assert.match(user, /BI knowledge-query procedure/);
       assert.ok(user.includes(boundBiVault));
+      // Granted knowledge comes before the web: the turn lists it with its edition label (field report on 1.0.38).
+      assert.match(user, /Knowledge first\. The owner granted the knowledge bases listed below/);
+      assert.ok(user.includes(`\\"id\\":\\"${boundBiVault}\\"`) && user.includes('本機・未發布'), 'the granted vault is listed as local');
       if (latest?.role !== 'tool') return completion(model, toolCall(0, 'imported_bi_card',
         biQueryTool, { vault: boundBiVault, card: passage.cardId }), 'tool_calls');
       assert.match(JSON.stringify(latest.content), /±0\.8 dB/);

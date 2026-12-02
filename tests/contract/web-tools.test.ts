@@ -10,6 +10,7 @@ import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:
 import { gatewaySearch } from '../../apps/adapter/src/opencode/gateway.ts';
 import { readableMarkdown, requestPinned, WebReadError, webReader, webReadIssue, webReadMaxBytes, webURL } from '../../apps/adapter/src/opencode/web-read.ts';
 import { hideWebEvidence, webEvidence, webGuidance } from '../../apps/adapter/src/opencode/web-tools.ts';
+import { knowledgeFirst } from '../../apps/adapter/src/opencode/knowledge-first.ts';
 import { allowedModelTool, sessionPermissions, webReadTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -359,4 +360,17 @@ test('browser search preserves existing engine preferences and persists the fall
     assert.equal(reopened.browserSearchEngine(), 'google');
     assert.equal(reopened.browserSearchFallbackOrder(), 'duckduckgo');
   } finally { reopened.close(); }
+});
+
+// Field report on 1.0.38: Main searched the web (27.7 s, failed) before asking the knowledge base it had been granted.
+test('an assistant with granted knowledge asks it before searching the web and cites it', () => {
+  assert.equal(knowledgeFirst([], true), '');
+  const guidance = knowledgeFirst([{ id: 'synthetic-rf', title: 'Synthetic RF notes', kind: 'bi', about: 'Synthetic tester options', local: true }], true);
+  assert.match(guidance, /^Knowledge first\. .*ask the relevant knowledge base with oep_knowledge_ask before anything else.*cite the knowledge base/);
+  assert.match(guidance, /Call oep_web_search only when the knowledge base has no answer .*or when the owner asks to search the web/);
+  assert.match(guidance, /"id":"synthetic-rf","title":"Synthetic RF notes","kind":"bi","about":"Synthetic tester options","edition":"本機・未發布/);
+  assert.doesNotMatch(knowledgeFirst([{ id: 'synthetic-rf', title: 'Synthetic RF notes' }], false), /oep_web_search/);
+  // The system web guidance agrees: with knowledge, web search is the fallback for domain questions.
+  assert.match(webGuidance(true, true, true, false, true), /^This assistant has granted knowledge bases: for a question they may cover, ask oep_knowledge_ask first and use oep_web_search only when/);
+  assert.doesNotMatch(webGuidance(true, true, true, false), /granted knowledge bases/);
 });
