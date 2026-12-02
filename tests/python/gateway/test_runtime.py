@@ -178,6 +178,14 @@ HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()
         self.paths.log.write_text("=== gateway start synthetic ===\nModuleNotFoundError: " + token, encoding="utf-8")
         self.assertEqual(issue(), {"code": "crashed", "summary": "runtime-import"})
 
+    def test_model_verification_requires_every_configured_alias(self) -> None:
+        rows = [{"id": "model-a"}, {"id": "synthetic-extra"}]
+        with mock_patch.object(control, "_request", return_value=(200, {"data": rows})) as request:
+            self.assertEqual(control.verify_models(self.paths), {"ok": False, "code": "models_missing"})
+            rows.append({"id": "model-b"})
+            self.assertEqual(control.verify_models(self.paths), {"ok": True, "port": 4000, "count": 2})
+        request.assert_called_with("http://127.0.0.1:4000/v1/models", "", None, 10.0)
+
 
 class Launcher(HomeCase):
     def setUp(self) -> None:

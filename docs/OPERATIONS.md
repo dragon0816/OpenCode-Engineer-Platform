@@ -114,7 +114,7 @@ pwsh -NoProfile -File .\scripts\windows\Rollback-OEP.ps1
 ## Desktop application (Electron)
 
 - Build with `npm run build:desktop -- <version>`. It writes:
-  - `dist/OEP-<version>-windows-x64-desktop-setup.exe` verifies the embedded release ZIP against the published SHA-256 before extracting it. Setup exits early when the installed version and manifest hash match. Use `/REPAIR` for selective repair and add `/S` for silent mode. Upgrades and repairs require PowerShell 7. If setup stopped a running OEP, it reopens the app through Windows Explorer. The final log line includes the log path, `%TEMP%\OEP-setup-<version>.log`.
+  - `dist/OEP-<version>-windows-x64-desktop-setup.exe` verifies the embedded release ZIP against the published SHA-256 before extracting it. If the installed version and manifest hash match, setup reuses the installed files and can configure the gateway again. Use `/REPAIR` for selective repair and add `/S` for silent mode. Upgrades and repairs require PowerShell 7. If setup stopped a running OEP, it reopens the app through Windows Explorer. The final log line includes the per-run log path, `%TEMP%\OEP-setup-<version>-<run>.log`.
   - `dist/OEP-<version>-windows-x64-desktop.zip` is the portable copy (run `OEP.exe`) and the source for `Upgrade-OEP.ps1 -Source`. To install from the extracted folder using `Install OEP.cmd`, keep the original ZIP and its `SHA256SUMS` beside the extracted folder.
   - `dist/OEP-<version>-windows-x64-desktop.build.json`: sizes, hashes and the release manifest hash. `SHA256SUMS` lists both files.
   - The build runs `setup.exe /EXTRACT=<folder>` and checks every extracted file against `config/release.manifest.json`.

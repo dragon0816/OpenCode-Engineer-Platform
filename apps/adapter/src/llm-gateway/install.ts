@@ -4,10 +4,10 @@ import type { GatewayBuiltinStage } from '../../../../packages/contracts/src/gat
 import { pythonGatewayCli } from './control.ts';
 import type { GatewayCli } from './control.ts';
 import type { GatewayHomes } from './detect.ts';
-import { importGatewayUpstream, startConfiguredGateway } from './import-upstream.ts';
+import { findLocalGatewayUpstream } from './import-upstream.ts';
 import { changeFirewallRule, firewallHelperScript, firewallRuleState, removeGatewayFirewallRule } from './lan.ts';
 import type { CommandRunner, FirewallRemoval } from './lan.ts';
-import { builtinGatewayPort, chooseGatewayPort } from './port.ts';
+import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from './port.ts';
 import { installGatewayRuntime, runtimeAvailable } from './runtime.ts';
 import { gatewaySettingsJson, readGatewaySetupConfig } from './setup-config.ts';
 
@@ -15,34 +15,57 @@ export type BuiltinInstallOptions = {
   source: string; setupDir?: string; home: string; version: string; allowLan: boolean; silent?: boolean;
   cli?: GatewayCli; firewall?: CommandRunner; installRuntime?: typeof installGatewayRuntime;
   portAvailable?: (port: number) => Promise<boolean>; homes?: GatewayHomes;
+  existing?: boolean; onProgress?: (progress: BuiltinSetupProgress) => void;
   onFirewallRemoval?: (removal: FirewallRemoval) => void;
 };
+
+type BuiltinSetupStep = 'runtime' | 'stop' | 'port' | 'settings' | 'render' | 'autostart' | 'sign-in' | 'start' | 'models';
+export type BuiltinSetupProgress = { step: BuiltinSetupStep; result: 'ok' | 'failed' | 'missing' | 'invalid'; port?: number; count?: number };
 
 /** Install the runtime and initialize the home before starting the gateway or registering it at logon. */
 export async function installBuiltinGateway(options: BuiltinInstallOptions): Promise<GatewayBuiltinStage> {
   const { source, setupDir, home, version } = options;
-  if (!runtimeAvailable(source)) return 'builtin-unavailable';
+  const report = (step: BuiltinSetupStep, result: BuiltinSetupProgress['result'], numbers = {}) => options.onProgress?.({ step, result, ...numbers });
+  if (!runtimeAvailable(source)) { report('runtime', 'missing'); return 'builtin-unavailable'; }
   const config = setupDir ? await readGatewaySetupConfig(setupDir) : 'absent';
   const runtime = join(home, 'runtime');
   const cli = options.cli ?? pythonGatewayCli(join(runtime, 'python.exe'), join(runtime, 'oep_gateway_run.py'), home);
+  const run = async (args: string[]) => (await cli(args).catch(() => undefined))?.json;
+  const previous = options.existing ? await run(['status']) : undefined;
+  const wasRunning = previous?.ours === true && previous.state !== 'stopped';
+  if (previous?.managed === false) { report('settings', 'failed'); return 'builtin-not-ours'; }
+  if (wasRunning) {
+    if ((await run(['stop']))?.ok !== true) { report('stop', 'failed'); return 'builtin-start-failed'; }
+    report('stop', 'ok');
+  }
+  try { await (options.installRuntime ?? installGatewayRuntime)(source, home); }
+  catch {
+    if (wasRunning) await run(['start']);
+    report('runtime', 'failed');
+    return 'builtin-failed';
+  }
+  report('runtime', 'ok');
+  const priorIssue = (previous?.issue as { code?: unknown } | null)?.code;
+  const usable = previous?.configured === true && priorIssue !== 'config-invalid' && priorIssue !== 'models-invalid';
+  const imported = typeof config !== 'object' && !usable ? await findLocalGatewayUpstream(home, options.homes).catch(() => undefined) : undefined;
+  const preset = typeof config === 'object' ? config : imported?.config;
+  const preferred = await builtinGatewayPort(home) ?? (usable && validGatewayPort(previous?.port) ? previous.port : preset?.port);
+  const port = await chooseGatewayPort(preferred, options.portAvailable);
+  if (!port) { report('port', 'failed'); return 'builtin-port-busy'; }
+  report('port', 'ok');
   const settingsFile = join(home, 'setup-settings.json');
-  let upstream: Record<string, unknown>;
-  let port: number;
+  let configured = false;
   try {
-    await (options.installRuntime ?? installGatewayRuntime)(source, home);
-    const chosen = await chooseGatewayPort(await builtinGatewayPort(home), options.portAvailable);
-    if (!chosen) return 'builtin-port-busy';
-    port = chosen;
     await mkdir(home, { recursive: true });
-    const settings = typeof config === 'object' ? gatewaySettingsJson(config) : {};
+    const settings = preset ? gatewaySettingsJson(preset) : {};
     await writeFile(settingsFile, JSON.stringify({ ...settings, port, allow_lan: false }) + '\n');
-    const result = await cli(['init', '--python', join(runtime, 'python.exe'), '--version', version, '--settings-json', settingsFile]);
-    if (result.json?.ok !== true) return 'builtin-failed';
-    upstream = result.json;
-    if (upstream.configured !== true) {
-      upstream = await importGatewayUpstream(home, cli, setupDir, options.homes) ?? upstream;
-    }
-  } catch { return 'builtin-failed'; }
+    const args = ['init', '--force', '--settings-only', '--python', join(runtime, 'python.exe'), '--version', version, '--settings-json', settingsFile];
+    if (imported?.envFile && imported.variable) args.push('--upstream-token-file', imported.envFile, '--upstream-token-name', imported.variable);
+    const result = await run(args);
+    if (result?.ok !== true) { report('settings', 'failed'); return 'builtin-config-invalid'; }
+    configured = result.configured === true;
+    report('settings', configured ? 'ok' : config === 'invalid' ? 'invalid' : 'missing');
+  } catch { report('settings', 'failed'); return 'builtin-config-invalid'; }
   finally { await rm(settingsFile, { force: true }).catch(() => {}); }
 
   let lan: GatewayBuiltinStage | undefined;
@@ -58,11 +81,24 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
     options.onFirewallRemoval(removal);
     if (removal === 'declined' || removal === 'failed' || removal === 'skipped') lan = 'builtin-firewall-removal-pending';
   }
-  await cli(['autostart', '--on']).catch(() => undefined);
-  const configured = upstream.configured === true;
-  const signedIn = configured && await startConfiguredGateway(cli, upstream);
-  if (lan) return lan;
-  if (config === 'invalid' && !configured) return 'builtin-config-invalid';
-  if (!configured) return 'builtin-needs-upstream';
-  return signedIn ? 'builtin-installed' : 'builtin-sign-in-pending';
+  if (!options.existing) report('autostart', (await run(['autostart', '--on']))?.ok === true ? 'ok' : 'failed');
+  if (!configured) return lan ?? (config === 'invalid' ? 'builtin-config-invalid' : 'builtin-needs-upstream');
+  if ((await run(['sync']))?.ok !== true) { report('render', 'failed'); return lan ?? 'builtin-render-failed'; }
+  report('render', 'ok');
+  if ((await run(['refresh-token', '--force']))?.ok !== true) { report('sign-in', 'failed'); return lan ?? 'builtin-sign-in-pending'; }
+  report('sign-in', 'ok');
+  const started = await run(['start', '--wait', '65']);
+  if (started?.ok !== true || started.state !== 'serving' || started.ours !== true) {
+    report('start', 'failed');
+    return lan ?? 'builtin-start-failed';
+  }
+  report('start', 'ok');
+  const models = await run(['verify-models']);
+  const count = models?.count;
+  if (models?.ok !== true || models.port !== port || typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 64) {
+    report('models', 'failed');
+    return lan ?? 'builtin-models-failed';
+  }
+  report('models', 'ok', { port, count });
+  return lan ?? 'builtin-installed';
 }

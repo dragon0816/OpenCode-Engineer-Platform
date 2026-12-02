@@ -232,7 +232,8 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     }
     if (args[0] === 'start' || args[0] === 'restart') { serving = true; issue = null; }
     return { code: 0, json: { ok: true, configured, port: 4105, state: serving ? 'serving' : 'stopped', ours: serving,
-      issue, config_stale: stale, token: { present: tokenPresent, expired, ...(tokenPresent && { days_left: 21 }) } } };
+      issue: issue ?? (!configured ? { code: 'upstream-missing' } : !tokenPresent ? { code: 'token-missing' } : null),
+      config_stale: stale, token: { present: tokenPresent, expired, ...(tokenPresent && { days_left: 21 }) } } };
   } });
   const page = await chromium(join(root, 'browser'));
   const handoff = Promise.withResolvers<string>();

@@ -4,9 +4,12 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { zipSync } from 'fflate';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { unzipSync, zipSync } from 'fflate';
 import { BuiltinGateway, clipboardCommand, gatewayView, localGatewayFailure, localGatewayStartingMessage, localGatewayStoppedMessage,
   pythonGatewayCli, useBuiltinGateway } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { describeTurnError } from '../../apps/adapter/src/http/messages.ts';
@@ -25,6 +28,7 @@ import { applyGatewayHandoff, findGateway, installBuiltinGateway, refreshBuiltin
 import { startupGatewayConnection } from '../../apps/launcher/src/gateway-connection.ts';
 import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile, gatewayRemoteSetupFile } from '../../packages/contracts/src/gateway-handoff.ts';
 import { desktopSetupArchive } from '../fixtures/desktop-setup-archive.ts';
+import { requireTestDataDir } from '../test-data-guard.ts';
 
 const scratch = () => {
   mkdirSync(resolve('.phase0/tmp'), { recursive: true });
@@ -133,6 +137,7 @@ test('launch and connection tests synchronize valid gateway settings and try mis
   } });
   try {
     await gateway.startOnLaunch();
+    assert.deepEqual(calls.splice(0), [['status'], ['sync'], ['refresh-token']]);
     token = { present: true, expired: true };
     await gateway.startOnLaunch();
     assert.deepEqual(calls.splice(0), [['status']]);
@@ -149,7 +154,6 @@ test('launch and connection tests synchronize valid gateway settings and try mis
     assert.equal((await gateway.test(true)).passed, true);
     assert.deepEqual(calls.splice(0), [['status'], ['sync'], ['restart', '--wait', '30'], ['status'], ['test'], ['status']]);
     await gateway.startOnLaunch();
-    assert.deepEqual(calls.splice(0), [['status'], ['sync'], ['refresh-token']]);
     assert.deepEqual(calls, [['status']]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
@@ -340,7 +344,12 @@ function setupCli(home: string, calls: string[][]): GatewayCli {
   const real = pythonGatewayCli(python, bootstrap, home);
   return async (args) => {
     calls.push(args);
-    if (args[0] === 'init' || args[0] === 'set') return real(args);
+    if (['init', 'set', 'sync'].includes(args[0])) return real(args);
+    if (args[0] === 'start') return { code: 0, json: { ok: true, state: 'serving', ours: true } };
+    if (args[0] === 'verify-models') {
+      const { port, models } = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
+      return { code: 0, json: { ok: true, port, count: models.length } };
+    }
     return { code: 0, json: { ok: true } };
   };
 }
@@ -397,7 +406,7 @@ test('setup imports a detected LiteLLM configuration and only its referenced ups
     assert.ok(!storedEnv.includes(foreignKey) && !storedEnv.includes('OTHER='));
     assert.ok(!JSON.stringify(calls).includes(token), 'The upstream credential is not on the command line');
     assert.ok(!JSON.stringify(settings).includes(token), 'The upstream credential is not in gateway settings');
-    assert.deepEqual(calls.map(args => args[0]), ['init', 'set', 'autostart', 'start']);
+    assert.deepEqual(calls.map(args => args[0]), ['init', 'autostart', 'sync', 'refresh-token', 'start', 'verify-models']);
     assert.equal(readFileSync(join(home, 'handoff.json'), 'utf8'), handoff);
 
     const marker = join(root, gatewayBuiltinSetupFile);
@@ -467,8 +476,8 @@ test('setup leaves the foreign gateway on 4000 and hands off the built-in gatewa
       portAvailable: async candidate => { probed.push(candidate); return candidate === port; },
       firewall: async (argv) => { elevations.push(argv); return { code: 0, stdout: '' }; } });
     assert.equal(stage, 'builtin-installed');
-    assert.deepEqual(probed, [4000, 4100]);
-    assert.deepEqual(calls.map(args => args[0]), ['init', 'set', 'autostart', 'refresh-token', 'start']);
+    assert.deepEqual(probed, [4100]);
+    assert.deepEqual(calls.map(args => args[0]), ['init', 'set', 'autostart', 'sync', 'refresh-token', 'start', 'verify-models']);
     assert.deepEqual(elevations[0].slice(-2), ['-Port', '4100']);
     assert.ok(!existsSync(join(home, 'setup-settings.json')));
     const settings = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
@@ -708,6 +717,154 @@ else console.log(args[1] === 'installer-ok' ? 'configured' : 'settings-failed');
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+const bundledDesktop = process.env.OEP_TEST_DESKTOP_RELEASE && resolve(process.env.OEP_TEST_DESKTOP_RELEASE);
+
+test('desktop setup signs in and selects the bundled gateway on fresh install and same-version repair',
+  { skip: process.platform !== 'win32' || !bundledDesktop, timeout: 300_000 }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gw-'));
+    const home = join(root, 'gw');
+    const runtime = join(home, 'runtime');
+    const source = join(root, 'release');
+    const windows = join(source, 'scripts', 'windows');
+    const install = join(root, 'installed');
+    const data = join(root, 'data');
+    const logs = join(root, 'setup.log');
+    const result = join(root, 'gateway-setup-result.txt');
+    const fixtureVersion = '9.1.0';
+    requireTestDataDir();
+    const jwt = [Buffer.from('{"alg":"none"}').toString('base64url'),
+      Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 30 * 86_400 })).toString('base64url'), randomUUID()].join('.');
+    let signIns = 0;
+    let authorized = 0;
+    const server = createServer((request, response) => {
+      if (request.url === '/oauth/oidc/login') {
+        signIns++;
+        return response.writeHead(302, { location: '/signed-in' }).end();
+      }
+      if (request.url === '/signed-in') return response.writeHead(200, { 'set-cookie': 'token=' + jwt + '; Path=/; HttpOnly' }).end();
+      if (request.method === 'POST' && request.url === '/v1/chat/completions' && request.headers.authorization === 'Bearer ' + jwt) {
+        authorized++;
+        request.resume();
+        return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+          id: 'chatcmpl-setup-fixture', object: 'chat.completion', created: 0, model: 'synthetic',
+          choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+        }));
+      }
+      response.writeHead(401).end();
+    });
+    const socket = createServer();
+    const control = pythonGatewayCli(join(runtime, 'python.exe'), join(runtime, 'oep_gateway_run.py'), home);
+    try {
+      await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+      await new Promise<void>(done => socket.listen(0, '127.0.0.1', done));
+      const port = (socket.address() as AddressInfo).port;
+      await new Promise<void>(done => socket.close(() => done()));
+      const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+      const models = ['preset-a', 'preset-b'];
+      writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: origin + '/v1', models,
+        defaultModel: models[0], port }));
+      writeFileSync(join(root, 'klist.cmd'), '@echo krbtgt/synthetic\r\n');
+      mkdirSync(windows, { recursive: true });
+      copyFileSync(process.execPath, join(source, 'OEP.exe'));
+      writeFileSync(join(source, 'package.json'), '{"type":"module"}');
+      const files = unzipSync(readFileSync(bundledDesktop!), { filter: ({ name }) => !name.endsWith('/') &&
+        (name.startsWith('vendor/python/') || name.startsWith('vendor/llm-gateway/')) });
+      assert.ok(files['vendor/python/python.exe'] && files['vendor/llm-gateway/wheels.json']);
+      const workerFiles = readdirSync(resolve('workers/python/oep_gateway')).filter(name => name.endsWith('.py'))
+        .map(name => 'workers/python/oep_gateway/' + name).concat('workers/python/oep_gateway_run.py');
+      for (const name of workerFiles) files[name] = readFileSync(resolve(name));
+      for (const [name, bytes] of Object.entries(files)) {
+        const target = join(source, name);
+        mkdirSync(join(target, '..'), { recursive: true });
+        writeFileSync(target, bytes);
+      }
+      writeFileSync(join(windows, 'Install-OEP.ps1'), [
+        'param($Source, $InstallRoot, $DataRoot, [switch]$SetupProgress, [switch]$VerifiedPayload)',
+        '$target = Join-Path $InstallRoot $env:FIXTURE_VERSION',
+        '[void][IO.Directory]::CreateDirectory((Join-Path $target "scripts/windows"))',
+        '[void][IO.Directory]::CreateDirectory($DataRoot)',
+        'Copy-Item -LiteralPath (Join-Path $Source "OEP.exe"), (Join-Path $Source "package.json") -Destination $target',
+        'Copy-Item -LiteralPath (Join-Path $Source "scripts/windows/gateway-handoff.ts") -Destination (Join-Path $target "scripts/windows")',
+        '$pointer = @{ version = $env:FIXTURE_VERSION; manifestSha256 = $env:FIXTURE_MANIFEST } | ConvertTo-Json -Compress',
+        '[IO.File]::WriteAllText((Join-Path $InstallRoot "current.json"), $pointer)',
+      ].join('\r\n'));
+      writeFileSync(join(windows, 'gateway-handoff.ts'), [
+        'import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        'import { applyGatewayHandoff, formatGatewaySetupProgress, inspectGatewayChoice, installBuiltinGateway, refreshBuiltinGateway, selectLocalGateway } from ' +
+          JSON.stringify(pathToFileURL(resolve('scripts/windows/gateway-handoff.ts')).href) + ';',
+        'import { pythonGatewayCli } from ' + JSON.stringify(pathToFileURL(resolve('apps/adapter/src/llm-gateway/control.ts')).href) + ';',
+        'import { builtinGatewayPort } from ' + JSON.stringify(pathToFileURL(resolve('apps/adapter/src/llm-gateway/port.ts')).href) + ';',
+        'const [action, source, prior, ...rest] = process.argv.slice(2);',
+        'appendFileSync(process.env.FIXTURE_TRACE, action + "\\n");',
+        'const home = process.env.OEP_GATEWAY_HOME, homes = { oep: home }, handoff = join(home, "handoff.json");',
+        'const runtime = join(home, "runtime");',
+        'const real = pythonGatewayCli(join(runtime, "python.exe"), join(runtime, "oep_gateway_run.py"), home);',
+        'const cli = args => args[0] === "autostart" ? Promise.resolve({ code: 0, json: { ok: true } }) : real(args);',
+        'const options = { home, homes, source, cli, allowLan: false, onProgress: progress => console.log(formatGatewaySetupProgress(progress)) };',
+        'const values = {};',
+        'const creds = { readCredentials: () => values, writeCredential: (name, value) => { values[name] = value; } };',
+        'if (action === "inspect") console.log(JSON.stringify(await inspectGatewayChoice(source, handoff, undefined, homes)));',
+        'else if (action === "install-builtin") console.log(await installBuiltinGateway({ ...options, setupDir: prior, version: rest[1] }));',
+        'else if (action === "refresh-builtin") console.log(await refreshBuiltinGateway({ ...options, start: rest[0] === "start", setupDir: rest[2], firewall: async () => ({ code: 0, stdout: "absent" }) }));',
+        'else if (action === "builtin-port") console.log(await builtinGatewayPort(home));',
+        'else if (action === "apply" || action === "select-local") {',
+        '  const outcome = action === "apply" ? await applyGatewayHandoff(source, handoff, prior, creds, fetch, homes, rest[0])',
+        '    : await selectLocalGateway(source, handoff, prior, creds, fetch, homes);',
+        '  appendFileSync(process.env.FIXTURE_TRACE, outcome + "\\n");',
+        '  mkdirSync(source, { recursive: true });',
+        '  writeFileSync(join(source, "fixture-credentials.json"), JSON.stringify(values));',
+        '  console.log(outcome);',
+        '}',
+      ].join('\n'));
+      const archive = desktopSetupArchive(root, source, fixtureVersion, Object.keys(files));
+      const shell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const run = promisify(execFile);
+      const trace = join(root, 'trace.txt');
+      for (const broken of [false, true]) {
+        if (broken) {
+          assert.equal((await control(['stop'])).json?.ok, true);
+          writeFileSync(join(home, 'gateway.json'), '{\n  "models": ["obsolete"],\n}\n');
+        }
+        await run(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve('scripts/windows/Install-OEPDesktop.ps1'),
+          ...archive, '-SetupDirectory', root, '-Log', logs, '-InstallRoot', install, '-DataRoot', data,
+          '-GatewayMode', 'local', '-GatewayPortFile', join(root, 'gateway-port.txt')],
+        { env: { ...process.env, LOCALAPPDATA: root, TEMP: root, TMP: root, OEP_DATA_DIR: data, OEP_GATEWAY_HOME: home,
+          OEP_MAINTENANCE_TEST: '1', OEP_TEST_ISOLATED_INSTALL: '1', OEP_REPO_ROOT: resolve('.'), PATH: root + ';' + process.env.PATH,
+          FIXTURE_VERSION: fixtureVersion, FIXTURE_MANIFEST: archive.at(-1), FIXTURE_TRACE: trace }, windowsHide: true, timeout: 140_000 });
+        const log = readFileSync(logs, 'utf8');
+        assert.ok(!log.includes(jwt));
+        assert.deepEqual(readFileSync(result, 'utf8').trim().split(/\r?\n/), ['ready', String(port), '2'], log + readFileSync(trace, 'utf8'));
+        assert.match(log, new RegExp('gateway-step settings ok[\\s\\S]+gateway-step render ok[\\s\\S]+gateway-step sign-in ok' +
+          '[\\s\\S]+gateway-step start ok[\\s\\S]+gateway-step models ok ' + port + ' 2[\\s\\S]+gateway-step apply ok'));
+        assert.equal(log.includes('Matching OEP release.'), broken);
+        assert.equal(signIns, broken ? 2 : 1);
+        const settings = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
+        assert.deepEqual(settings.models, models.map(name => ({ name, upstream: name, note: '' })));
+        assert.match(readFileSync(join(home, 'litellm-config.yaml'), 'utf8'), /model_name: preset-b/);
+        const store = new WebStore(join(data, 'web', 'web.sqlite'));
+        try { assert.equal(store.gatewayUsesBuiltin(), true); } finally { store.close(); }
+        const saved = JSON.parse(readFileSync(join(data, 'fixture-credentials.json'), 'utf8'));
+        assert.equal(saved[gatewayCredentialNames[0]], 'http://127.0.0.1:' + port + '/v1');
+        assert.ok(!saved[gatewayCredentialNames[1]]);
+        const response = await fetch(saved[gatewayCredentialNames[0]] + '/chat/completions', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15_000),
+          body: JSON.stringify({ model: models[0], messages: [{ role: 'user', content: 'setup fixture' }] }),
+        });
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).choices[0].message.content, 'OK');
+        assert.equal(authorized, broken ? 2 : 1);
+      }
+    } finally {
+      if (existsSync(join(runtime, 'python.exe'))) await control(['stop']).catch(() => undefined);
+      server.closeAllConnections();
+      server.close();
+      if (socket.listening) socket.close();
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    }
+  });
 
 test('chat failures on a refused loopback gateway say not running or still starting, with a pointer to Settings', async () => {
   const restart = 'The local gateway is restarting. Try again in a minute.';

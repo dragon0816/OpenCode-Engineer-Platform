@@ -10,13 +10,14 @@ import { builtinGatewayConnection, findBuiltinGateway, findGateway, findOtherLoc
   readHandoff, sameLocalGateway, writeDetectedHandoff } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
-import { importGatewayUpstream, startConfiguredGateway } from '../../apps/adapter/src/llm-gateway/import-upstream.ts';
+import { findLocalGatewayUpstream, importGatewayUpstream, startConfiguredGateway } from '../../apps/adapter/src/llm-gateway/import-upstream.ts';
 import { firewallHelperScript, firewallRuleState } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner, FirewallRemoval } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, runtimeAvailable, runtimeChanged } from '../../apps/adapter/src/llm-gateway/runtime.ts';
-import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
+import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from '../../apps/adapter/src/llm-gateway/port.ts';
 import { installBuiltinGateway } from '../../apps/adapter/src/llm-gateway/install.ts';
+import type { BuiltinSetupProgress } from '../../apps/adapter/src/llm-gateway/install.ts';
 import { gatewayCredentialEnvironment, gatewayCredentialNames, gatewayCredentialValues } from '../../apps/adapter/src/opencode/gateway.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { GatewayBuiltinStage, GatewayHandoffStage } from '../../packages/contracts/src/gateway-handoff.ts';
@@ -24,6 +25,10 @@ import { gatewayHandoffStage } from '../../packages/contracts/src/gateway-handof
 
 const defaultHealth = 'http://127.0.0.1:4000/health/liveliness';
 export { installBuiltinGateway };
+
+export function formatGatewaySetupProgress({ step, result, port, count }: BuiltinSetupProgress) {
+  return `gateway-step ${step} ${result}` + (port && count ? ` ${port} ${count}` : '');
+}
 export { findGateway, gatewayHomes, parseGatewayHandoff, readGatewayKey } from '../../apps/adapter/src/llm-gateway/detect.ts';
 export type { FoundGateway, GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 const installerTimeout = 600_000;
@@ -98,7 +103,7 @@ export async function inspectGatewayChoice(setupDir: string, handoffPath: string
   const lan = installed ? fields(await readJson(join(homes.oep!, 'gateway.json')).catch(() => undefined))?.allow_lan === true : false;
   const defaultMode = currentMode === 'remote' ? 'remote' : lan ? 'lan' : 'local';
   return { currentMode, defaultMode, existingLocal: currentMode === 'existing' || Boolean(other), installed,
-    legacyLanPreset: preset?.allowLan === true, presetMode, currentLan: lan };
+    legacyLanPreset: preset?.allowLan === true, presetMode, currentLan: lan, hasSetupConfig: Boolean(parseGatewaySetupConfig(preset)) };
 }
 
 export function gatewayInstallerExit(code: number | null): GatewayHandoffStage {
@@ -164,7 +169,12 @@ export async function prepareGateway(setupDir: string, handoffPath: string, fetc
 export async function refreshBuiltinGateway(options: { source: string; home: string; cli?: GatewayCli;
   installRuntime?: typeof installGatewayRuntime; allowLan?: boolean; start?: boolean; firewall?: CommandRunner;
   silent?: boolean; portAvailable?: (port: number) => Promise<boolean>; setupDir?: string; homes?: GatewayHomes;
+  onProgress?: (progress: BuiltinSetupProgress) => void;
   onFirewallRemoval?: (removal: FirewallRemoval) => void }): Promise<GatewayBuiltinStage> {
+  const manifest = options.start && fields(await readJson(join(options.source, 'config', 'release.manifest.json')).catch(() => undefined));
+  const version = manifest && typeof manifest.version === 'string' ? manifest.version : undefined;
+  if (version) return installBuiltinGateway({ ...options, version,
+    allowLan: options.allowLan === true, existing: true });
   const { source, home } = options;
   const runtime = join(home, 'runtime');
   if (!runtimeAvailable(source) || !(await stat(join(runtime, 'runtime.json')).catch(() => undefined))?.isFile()) return 'builtin-not-ours';
@@ -260,22 +270,28 @@ if (import.meta.main) {
   const [action, location, prior, ...rest] = process.argv.slice(2);
   try {
     const onFirewallRemoval = (removal: FirewallRemoval) => console.log('firewall-removal-' + removal);
+    const onProgress = (progress: BuiltinSetupProgress) => console.log(formatGatewaySetupProgress(progress));
     const home = builtinGatewayHome();
     const path = home ? join(home, 'handoff.json') : '';
     if (action === 'inspect') {
       // inspect <setup folder> <data root> <silent|interactive>; setup receives mode and status only.
       const silent = rest[0] === 'silent';
-      const choice = await inspectGatewayChoice(location, path, configuredAddress(prior), gatewayHomes(), fetch, silent);
+      const homes = gatewayHomes();
+      const choice = await inspectGatewayChoice(location, path, configuredAddress(prior), homes, fetch, silent);
+      if (silent && home && !choice.presetMode && !choice.hasSetupConfig && (!choice.currentMode || choice.currentMode === 'local')) {
+        choice.hasSetupConfig = Boolean(await findLocalGatewayUpstream(home, homes).catch(() => undefined));
+      }
       const firewallOpen = !silent && choice.installed && await firewallRuleState() === 'present';
       console.log(JSON.stringify({ ...choice, firewallOpen }));
     } else if (action === 'refresh-builtin') {
       // refresh-builtin <release folder> <yes|no|keep for LAN access> <start|keep> <silent|interactive> [setup folder]
       console.log(home ? await refreshBuiltinGateway({ source: location, home, start: rest[0] === 'start', silent: rest[1] === 'silent',
-        setupDir: rest[2], allowLan: prior === 'yes' ? true : prior === 'no' ? false : undefined, onFirewallRemoval }) : 'builtin-not-ours');
+        setupDir: rest[2], allowLan: prior === 'yes' ? true : prior === 'no' ? false : undefined,
+        onFirewallRemoval, onProgress }) : 'builtin-not-ours');
     } else if (action === 'install-builtin') {
       // install-builtin <release folder> <setup folder> <yes|no for LAN access> <OEP version> <silent|interactive>
       console.log(home ? await installBuiltinGateway({ source: location, setupDir: prior, home, allowLan: rest[0] === 'yes',
-        version: rest[1] ?? '0.0.0', silent: rest[2] === 'silent', ...(rest[0] === 'no' && { onFirewallRemoval }) }) : 'builtin-failed');
+        version: rest[1] ?? '0.0.0', silent: rest[2] === 'silent', onProgress, ...(rest[0] === 'no' && { onFirewallRemoval }) }) : 'builtin-failed');
     } else if (action === 'builtin-port') {
       if (home) console.log(await builtinGatewayPort(home) ?? '');
     } else if (action === 'select-local') {
