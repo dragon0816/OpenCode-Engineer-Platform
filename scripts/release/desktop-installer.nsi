@@ -162,8 +162,10 @@ SectionEnd
 
 Function PrepareSetup
   InitPluginsDir
-  StrCpy $LogPath "$TEMP\OEP-setup-${VERSION}.log"
-  Delete "$LogPath"
+  ${If} $LogPath == ""
+    ${GetFileName} "$PLUGINSDIR" $0
+    StrCpy $LogPath "$TEMP\OEP-setup-${VERSION}-$0.log"
+  ${EndIf}
   SetOutPath "$PLUGINSDIR"
   SetDetailsPrint none
   File "${WINDOWS_SCRIPTS}\Install-OEPDesktop.ps1"

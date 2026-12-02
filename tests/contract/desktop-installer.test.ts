@@ -87,6 +87,8 @@ test('gateway progress polls a cancellable worker and defers all archive work to
     /-Source|SetupRelease|release\.zip|ExtractSetupArchive|CheckInstalled|nsExec::|ExecWait/);
   assert.match(nsis, /Section "-Install"[\s\S]+?Call ExtractSetupArchive[\s\S]+?nsExec::ExecToLog .+SetupRelease/);
   assert.equal([...nsis.matchAll(/Call ExtractSetupArchive/g)].length, 1);
+  assert.match(functionBody('PrepareSetup'), /\$\{If\} \$LogPath == ""[\s\S]+?OEP-setup-\$\{VERSION\}-\$0\.log/);
+  assert.doesNotMatch(nsis, /Delete "\$LogPath"/);
 });
 
 test('gateway preflight reads only local configuration and logs its phases without opening the package',
@@ -138,6 +140,12 @@ test('gateway preflight reads only local configuration and logs its phases witho
       assert.ok(!log.includes(remote));
       assert.doesNotMatch(log, /package (verify|extract):/);
       assert.ok(!existsSync(join(fixture.root, 'payload')));
+
+      fixture.run(['-Source', join(fixture.root, 'release.zip'), '-PackageSha256', digest,
+        '-ExtractTo', join(fixture.root, 'extract')], 1);
+      const combinedLog = readFileSync(fixture.log, 'utf8');
+      assert.ok(combinedLog.startsWith(log));
+      assert.match(combinedLog.slice(log.length), /OEP desktop setup/);
 
       rmSync(state);
       writeFileSync(join(fixture.install, 'current.json'), JSON.stringify({ version: '7.8.9', manifestSha256: digest }));
