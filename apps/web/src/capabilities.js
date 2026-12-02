@@ -798,6 +798,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   find('import-aep-engineering').addEventListener('click', () => void mutate('workflows', 'import-aep-engineering', { data: {} }));
   find('import-aep-cards').addEventListener('click', () => void mutate('workflows', 'import-aep-cards', { data: {} }));
   find('import-oep-samples').addEventListener('click', () => void mutate('workflows', 'import-oep-samples', { data: {} }));
+  find('import-sales-notes').addEventListener('click', () => void mutate('workflows', 'import-sales-notes', { data: {} }));
   find('import-aep-company').addEventListener('click', () => void mutate('workflows', 'import-aep-company', { data: {} }));
   find('create-workflow-sop').addEventListener('click', () => createFromSop(find('workflow-add').firstElementChild));
   upload('import-published-knowledge', 'published-knowledge-file', (file) =>

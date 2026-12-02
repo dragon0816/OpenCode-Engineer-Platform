@@ -2299,6 +2299,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, await uploadReviewSource(runtime.knowledge.reviewStore, request));
       return;
     }
+    const workflowSource = /^\/api\/knowledge\/workflow-source\/([a-z][a-z0-9-]{0,63})\/([a-f0-9]{64})$/.exec(path);
+    if (workflowSource && method === 'GET') {
+      const data = runtime.knowledge?.reviewStore.workflowCardSource(workflowSource[1], workflowSource[2]);
+      if (!data) throw new HttpError(404, 'source-not-found');
+      response.setHeader('Cache-Control', 'no-store');
+      sendDownload(response, { name: `note-${workflowSource[2].slice(0, 12)}.zip`, data, sha256: sha256(data) }, 'application/zip');
+      return;
+    }
     if (extraction && path === '/api/knowledge/conversion-passage' && method === 'POST') {
       try { send(response, 200, extraction.editedPassage((await body(request, 4096)).locator)); }
       catch { throw new HttpError(422, 'review-failed'); }

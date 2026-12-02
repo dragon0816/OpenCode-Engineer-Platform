@@ -105,7 +105,8 @@ export class ChannelSpool {
     this.spoolDb.prepare(`INSERT INTO channel_outbound
       (account_id,conversation_key,binding_revision,agent_id,effect_key,payload)
       VALUES (?,?,?,?,?,?) ON CONFLICT(account_id,effect_key) DO NOTHING`)
-      .run(...destination(message), message.effectKey, JSON.stringify({ text: message.text, locale: message.locale, buttons: message.buttons }));
+      .run(...destination(message), message.effectKey, JSON.stringify({ text: message.text, locale: message.locale,
+        buttons: message.buttons, replyTo: message.replyTo }));
   }
 
   completeInbound(eventKey: string, message: OutboundMessage, failed: boolean, workId?: string, completed?: () => void) {
@@ -136,10 +137,10 @@ export class ChannelSpool {
         effect_key AS effectKey, payload, attempts`)
       .get(binding.accountId, binding.bindingRevision ?? null, binding.agentId ?? null, now, now);
     if (!row) return;
-    const { text, locale, buttons } = JSON.parse(String(row.payload)) as Pick<OutboundMessage, 'text' | 'locale' | 'buttons'>;
+    const { text, locale, buttons, replyTo } = JSON.parse(String(row.payload)) as Pick<OutboundMessage, 'text' | 'locale' | 'buttons' | 'replyTo'>;
     return { accountId: binding.accountId, bindingRevision: Number(row.bindingRevision), agentId: String(row.agentId),
       conversationKey: String(row.conversationKey), effectKey: String(row.effectKey),
-      attempts: Number(row.attempts), text, locale, ...(buttons && { buttons }) };
+      attempts: Number(row.attempts), text, locale, ...(buttons && { buttons }), ...(replyTo && { replyTo }) };
   }
 
   finishOutbound(message: Claimed, outcome: Delivery) {

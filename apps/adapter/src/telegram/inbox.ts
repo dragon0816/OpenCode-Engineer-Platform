@@ -17,7 +17,11 @@ export type Message = {
   date?: number;
   chat: { id: number; type: string };
   message_thread_id?: number;
+  message_id?: number;
+  media_group_id?: string;
+  reply_to_message?: { message_id: number };
   text?: string;
+  caption?: string;
   callback?: string;
   document?: { file_id: string; file_name?: string; file_size?: number; mime_type?: string };
   photo?: { file_id: string; file_size?: number }[];
@@ -57,10 +61,16 @@ export function telegramBatch(bot: Bot, owner: string, updates: Update[], checkp
       events.push({ eventKey, receivedAt: now, conversationKey: '', lane: 'work', reasonCode: 'unauthorized-update' });
       continue;
     }
-    const { text, document, photo } = message;
+    const { text, document, photo, caption } = message;
+    const message_id = Number.isSafeInteger(message.message_id) && message.message_id! > 0 ? message.message_id : undefined;
+    const date = Number.isSafeInteger(message.date) && message.date! > 0 && message.date! < 253402300800 ? message.date : undefined;
+    const group = typeof message.media_group_id === 'string' && /^[\dA-Za-z_-]{1,80}$/.test(message.media_group_id) ? message.media_group_id : undefined;
+    const replyId = message.reply_to_message?.message_id;
+    const reply = Number.isSafeInteger(replyId) && replyId! > 0 ? { message_id: replyId! } : undefined;
     const conversationKey = legacy ? topicKey(topic) : `chat:${owner}:${topicKey(topic)}`;
     events.push({ eventKey, receivedAt: now, conversationKey, lane: telegramLane(bot, callback ? undefined : text),
-      payload: callback ? { callback: callback.data } : { text, document, photo } });
+      payload: callback ? { callback: callback.data } : { text, document, photo, caption, message_id, date,
+        media_group_id: group, reply_to_message: reply, ...(photo && { from: { id: message.from!.id } }) } });
   }
   return { events, nextCheckpoint: String(next) };
 }
@@ -136,6 +146,29 @@ export class TelegramInbox extends ChannelSpool {
     return this.db.prepare(`SELECT status,payload FROM channel_inbound WHERE account_id=? AND binding_revision=?
       AND agent_id=? AND conversation_key=? AND event_key=? AND work_id=?`)
       .get(destination.accountId, destination.bindingRevision, destination.agentId, destination.conversationKey, String(event), workId);
+  }
+
+  album(destination: Destination, group: string) {
+    return this.db.prepare(`SELECT event_key AS id, received_at AS received, payload FROM channel_inbound
+      WHERE account_id=? AND binding_revision=? AND agent_id=? AND conversation_key=?
+      AND json_extract(payload, '$.media_group_id')=? AND json_type(payload, '$.photo')='array' ORDER BY rowid LIMIT 11`)
+      .all(destination.accountId, destination.bindingRevision, destination.agentId, destination.conversationKey, group)
+      .map(row => ({ id: Number(row.id), received: Number(row.received), message: JSON.parse(String(row.payload)) as Message }));
+  }
+
+  relatedMessage(destination: Destination, messageId: number) {
+    const result = this.db.prepare(`SELECT i.event_key AS id, i.payload FROM channel_inbound i
+      WHERE i.account_id=? AND i.binding_revision=? AND i.agent_id=? AND i.conversation_key=? AND
+      (json_extract(i.payload, '$.message_id')=? OR i.event_key IN (SELECT substr(o.effect_key, 8) FROM channel_outbound o
+        WHERE o.account_id=i.account_id AND o.binding_revision=i.binding_revision AND o.agent_id=i.agent_id
+        AND o.conversation_key=i.conversation_key AND o.state='sent' AND o.provider_receipt=? AND o.effect_key GLOB 'update-*')) LIMIT 1`)
+      .get(destination.accountId, destination.bindingRevision, destination.agentId, destination.conversationKey, messageId, String(messageId));
+    if (result) return { id: Number(result.id), message: JSON.parse(String(result.payload)) as Message };
+  }
+
+  receivedAt(accountId: string, event: number) {
+    return Number(this.db.prepare('SELECT received_at FROM channel_inbound WHERE account_id=? AND event_key=?')
+      .get(accountId, String(event))?.received_at ?? Date.now());
   }
 
   handedOffWork() {

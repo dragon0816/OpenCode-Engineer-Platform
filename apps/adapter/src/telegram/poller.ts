@@ -144,7 +144,7 @@ export class TelegramTransport implements ChannelTransport {
     }, signal);
   }
 
-  async deliver(message: Pick<OutboundMessage, 'conversationKey' | 'text' | 'buttons'>, signal: AbortSignal,
+  async deliver(message: Pick<OutboundMessage, 'conversationKey' | 'text' | 'buttons' | 'replyTo'>, signal: AbortSignal,
     attempts: number, clock: () => number, edit?: number): Promise<Delivery> {
     const topic = this.topic(message.conversationKey);
     if (topic === undefined) return { state: 'failed', reasonCode: 'invalid-destination' };
@@ -152,6 +152,7 @@ export class TelegramTransport implements ChannelTransport {
       const result = await this.api.call<{ message_id?: number }>(edit ? 'editMessageText' : 'sendMessage', {
         chat_id: this.owner, text: message.text.slice(0, 4000),
         ...(edit ? { message_id: edit } : topic ? { message_thread_id: topic } : {}),
+        ...(!edit && message.replyTo && { reply_parameters: { message_id: message.replyTo, allow_sending_without_reply: true } }),
         ...(message.buttons?.length && { reply_markup: { inline_keyboard: message.buttons.map(row =>
           row.map(button => ({ text: button.text, callback_data: button.callbackData }))) } }),
       }, signal);

@@ -14,6 +14,7 @@ import type { TelegramWorkflowFlow } from './workflow-flow.ts';
 import type { WebEvents } from '../http/events.ts';
 import type { ProgressResult, TurnProgress } from './progress.ts';
 import { parseIntakeCallback, type IntakeDispatcher, type IntakeReceipt } from '../plugins/intake.ts';
+import type { TelegramSalesNotes } from './sales-notes.ts';
 
 export function turnId(accountId: string, update: number) {
   const hex = createHash('sha256').update(accountId + '-' + update).digest('hex').slice(0, 32);
@@ -21,7 +22,7 @@ export function turnId(accountId: string, update: number) {
 }
 
 type Lease = { id: string; start: () => void; signal: AbortSignal; progress?: TurnProgress;
-  result?: (result: ProgressResult) => void; pluginIntake?: boolean };
+  result?: (result: ProgressResult) => void; pluginIntake?: boolean; salesNote?: boolean };
 
 export class TelegramRouter {
   private readonly inbox: TelegramInbox;
@@ -34,13 +35,14 @@ export class TelegramRouter {
   private readonly events?: Pick<WebEvents, 'watchHarness'>;
   private readonly intake?: IntakeDispatcher;
   readonly workflows?: TelegramWorkflowFlow;
+  readonly salesNotes?: TelegramSalesNotes;
   readonly bi: BiService;
 
   constructor(inbox: TelegramInbox, runtime: Runtime, chat: ChatService, sessions: WebStore, biApi?: TelegramApi,
     locale: (agentId: string) => ChannelLocale = () => 'zh-TW', fileApi: (accountId: string) => TelegramApi | undefined = () => biApi,
     biModel: () => string | undefined = () => undefined, externalSource: (agentId: string) => boolean = () => false,
     workflows?: TelegramWorkflowFlow, workbench?: () => string | undefined, events?: Pick<WebEvents, 'watchHarness'>,
-    intake?: IntakeDispatcher) {
+    intake?: IntakeDispatcher, salesNotes?: TelegramSalesNotes) {
     this.inbox = inbox;
     this.chat = chat;
     this.sessions = sessions;
@@ -51,6 +53,7 @@ export class TelegramRouter {
     this.workbench = workbench;
     this.events = events;
     this.intake = intake;
+    this.salesNotes = salesNotes;
     this.bi = new BiService(inbox, biProposalServices(runtime.knowledge, biModel), intake);
   }
 
@@ -125,6 +128,11 @@ export class TelegramRouter {
   async handle(row: Intake, signal: AbortSignal, lease?: Lease) {
     const message = JSON.parse(row.payload) as Message;
     const origin = row.destination ?? { ...legacyBinding(row.bot), conversationKey: topicKey(row.topic) };
+    if (row.bot === 'main' && this.salesNotes && (lease?.salesNote ??
+        (!this.workflows?.wants(origin, message.text ?? '') && this.salesNotes.wants(origin, message)))) {
+      const reply = await this.salesNotes.handle(origin, row.id, message, signal, () => lease?.result?.('failed'));
+      return lease || typeof reply === 'string' ? reply : reply.text;
+    }
     if (row.bot === 'main' && this.intake && (lease?.pluginIntake ?? (message.callback ? parseIntakeCallback(message.callback) :
       !this.workflows?.wants(origin, message.text ?? '') && this.wantsIntake(origin, message)))) {
       const locale = this.locale(origin.agentId);

@@ -134,7 +134,13 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
       const fields = node('dl');
       for (const [key, value] of Object.entries(card.fields)) {
         const field = node('dd');
-        field.append(valueView(value));
+        if (key === 'Source note' && typeof value === 'string' &&
+            /^\/api\/knowledge\/workflow-source\/[a-z][a-z0-9-]{0,63}\/[a-f0-9]{64}$/.test(value)) {
+          const link = node('a', message('cards.download-workflow-source'));
+          link.href = value;
+          link.download = '';
+          field.append(link);
+        } else field.append(valueView(value));
         const provenance = node('details');
         provenance.append(node('summary', message('cards.field-source')), valueView(card.fieldProvenance?.[key]));
         const state = node('details');

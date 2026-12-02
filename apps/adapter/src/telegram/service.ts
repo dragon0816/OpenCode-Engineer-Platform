@@ -27,6 +27,7 @@ import type { WebEvents } from '../http/events.ts';
 import { TurnProgress } from './progress.ts';
 import type { IntakeDispatcher, IntakeReceipt } from '../plugins/intake.ts';
 import type { Destination } from '../channels/transport.ts';
+import { TelegramSalesNotes } from './sales-notes.ts';
 
 export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: boolean, ledger: WebStore, dispatcher: Dispatcher,
   environment?: TelegramEnvironment, delegations?: DelegationService, pipeline?: ScheduledPipeline, clock = Date.now,
@@ -48,16 +49,23 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
   const stop = new AbortController();
   const accounts: TelegramAccounts = new TelegramAccounts(ledger, inbox, sessions, enabledForLaunch, stop.signal,
     (row, now, deadline) => inbound.handoff(row, now, deadline), environment);
-  const workflowForms = workflows && new TelegramWorkflowFlow(workflows, ledger, () => runtime.alias, owner => {
+  const activeBinding = (owner: Destination) => {
     const account = accounts.connections.get(owner.accountId);
     return !!account && !account.stop.signal.aborted && account.account.agentId === owner.agentId &&
       account.account.bindingRevision === owner.bindingRevision;
-  });
+  };
+  const workflowForms = workflows && new TelegramWorkflowFlow(workflows, ledger, () => runtime.alias, activeBinding);
+  const salesNotes = workflows && new TelegramSalesNotes(inbox, workflows, ledger, runtime.knowledge?.reviewStore, activeBinding, () => runtime.alias,
+    (owner, id, limit, signal) => {
+      const client = accounts.connections.get(owner.accountId)?.client;
+      if (!client) throw new Error('Telegram file unavailable');
+      return client.file(id, limit, signal);
+    });
   const router: TelegramRouter = new TelegramRouter(inbox, runtime, chat, sessions, undefined, (id) => ledger.channelLocale(id),
     (id) => accounts.connections.get(id)?.client, () => {
       const model = ledger.executionProfile('bi', 'bi')?.defaultModel;
       return model && runtime.aliases.includes(model) ? model : undefined;
-    }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms, workbench, events, intake);
+    }, (id) => ledger.agentModelSource(id) !== 'gateway', workflowForms, workbench, events, intake, salesNotes);
   const inbound = dispatchTelegram(dispatcher, inbox, chat, router, accounts, (id) => ledger.channelLocale(id), runtime.redact, (id) => ledger.messageTrigger(id));
   const knowledge = runtime.knowledge?.reviewStore;
   const notices = delegationNotices(inbox, ledger, sessions, runtime.redact);
