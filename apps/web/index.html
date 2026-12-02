@@ -745,6 +745,10 @@
       </div>
       <form id="composer">
         <div id="chat-browser-handoff"></div>
+        <section id="pending-messages" hidden aria-labelledby="pending-messages-title">
+          <h3 id="pending-messages-title" data-i18n="routed.waiting-title"></h3>
+          <ol id="pending-message-list"></ol>
+        </section>
         <label id="composer-project-input" hidden>
           <span data-i18n="project.helper-files"></span>
           <textarea id="composer-project-files" rows="2" maxlength="3600"></textarea>
@@ -790,9 +794,19 @@
               <span id="voice-recording-status" role="status" hidden></span>
             </div>
           </div>
-          <button id="send" type="submit" disabled data-i18n="ui.send"></button>
-          <button id="cancel-turn" class="button-danger" type="button" hidden data-i18n="ui.stop-processing"></button>
+          <div class="composer-send">
+            <button id="send" type="submit" disabled data-i18n="ui.send"></button>
+            <select id="send-mode" hidden data-i18n-aria-label="routed.send-mode" data-i18n-title="routed.send-mode">
+              <option value="auto" data-i18n="routed.mode-auto"></option>
+              <option value="merge" data-i18n="routed.mode-merge"></option>
+              <option value="queue" data-i18n="routed.mode-queue"></option>
+              <option value="fork" data-i18n="routed.mode-fork"></option>
+            </select>
+            <button id="send-while-running" type="submit" hidden disabled data-i18n="ui.send-while-running" data-i18n-title="ui.send-while-running-help"></button>
+            <button id="cancel-turn" class="button-danger" type="button" hidden data-i18n="ui.stop-processing"></button>
+          </div>
         </div>
+        <p id="composer-running-hint" class="composer-running-hint" hidden data-i18n="routed.running-hint"></p>
         <div class="composer-status">
           <small id="session-model-help" data-i18n="ui.changes-apply-to-the-next-message"></small>
           <small id="session-model-hint" hidden><a id="choose-more-models" href="#settings-model" data-i18n="model.choose-more"></a></small>

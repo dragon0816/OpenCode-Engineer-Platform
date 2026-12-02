@@ -82,12 +82,19 @@ test('a multi-tool turn keeps its relay scope across OpenCode output continuatio
   mkdirSync(root, { recursive: true });
   const alias = 'synthetic-relay-loop';
   const requests: WireRequest[] = [];
+  const firstCall = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const mergedText = 'Include the second synthetic constraint.';
   const synthetic: typeof fetch = async (target, init) => {
     if (String(target).endsWith('/models')) return Response.json({ data: [{ id: alias }] });
     const text = String(init?.body);
     if (text.includes('Reply with exactly OEP-READY.')) return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
     const body = JSON.parse(text) as WireRequest;
     requests.push(body);
+    if (requests.length === 1) {
+      firstCall.resolve();
+      await releaseFirst.promise;
+    }
     if (requests.length <= 4) return completion(body.model, toolCall(0, `call_loop_${requests.length}`, statusTool, {}), 'tool_calls');
     if (requests.length === 5) return completion(body.model, [{ role: 'assistant', content: 'Synthetic opening.' }], 'length');
     return completion(body.model, [{ role: 'assistant', content: 'Synthetic final answer.' }], 'stop');
@@ -106,6 +113,11 @@ test('a multi-tool turn keeps its relay scope across OpenCode output continuatio
       const turn = randomUUID();
       const cursor = runtime.gatewayCursor();
       assert.equal((await api.post(route + '/turns', { id: turn, text: 'Synthetic tool-loop question', attachments: [], workbook: false })).status, 202);
+      await firstCall.promise;
+      const merge = await api.post(route + '/turns', { id: randomUUID(), text: mergedText, attachments: [], workbook: false, route: 'merge' });
+      assert.equal(merge.status, 202);
+      assert.equal((await merge.json()).routed.state, 'pending');
+      releaseFirst.resolve();
       const result = await until(async () => {
         const snapshot = await (await api.get(route + '/state')).json() as {
           runs: { id: string; state: string }[]; messages: { text: string; runId?: string }[];
@@ -117,8 +129,15 @@ test('a multi-tool turn keeps its relay scope across OpenCode output continuatio
       assert.deepEqual(trace.map(call => call.status), [200, 200, 200, 200, 200, 200]);
       assert.equal(result.run.state, 'verified');
       assert.match(JSON.stringify(requests[5].messages.at(-1)?.content), /last response hit the output token limit/);
+      for (const { messages } of requests.slice(1)) {
+        const mergeAt = messages.findIndex(message => JSON.stringify(message.content)?.includes(mergedText));
+        assert.ok(mergeAt > 0);
+        assert.equal(messages[mergeAt].role, 'user');
+        assert.equal(messages[mergeAt - 1].role, 'tool');
+        assert.equal(messages.filter(message => JSON.stringify(message.content)?.includes(mergedText)).length, 1);
+      }
       assert.doesNotMatch(JSON.stringify(requests), /OEP policy_nonce/);
       assert.ok(result.messages.some(message => message.runId === turn && message.text === 'Synthetic final answer.'));
-    } finally { await app.close(); }
+    } finally { releaseFirst.resolve(); await app.close(); }
   } finally { assert.equal((await runtime.stop()).orphans, 0); }
 });

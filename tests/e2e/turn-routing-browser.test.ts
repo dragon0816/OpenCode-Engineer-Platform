@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { chromium } from './chromium.ts';
+import { selectLocale } from './gui-locales.ts';
+import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
+import { dataDirectory } from './test-data.ts';
+import { waitForFixtureBroker } from './web-api.ts';
+
+const text = (content: unknown) => typeof content === 'string' ? content :
+  Array.isArray(content) ? content.map(part => (part as { text?: string }).text ?? '').join('') : '';
+
+test('Chromium routes messages sent during a turn: markers, send menu, waiting messages, corrections, timeline and Esc in both locales at 390 px', { timeout: 420_000 }, async () => {
+  const root = join(dataDirectory(), 'routing');
+  const audit = join(root, 'run');
+  mkdirSync(audit, { recursive: true });
+  const alias = 'synthetic-routing';
+  const small = 'synthetic-routing-mini';
+  const url = 'http://example.invalid/v1';
+  let release = Promise.withResolvers<void>();
+  let calls = 0;
+  // A synthetic model. The long task's first step waits until the test releases it and then calls a status tool, so
+  // the turn makes a second model step that receives the merged messages. The relatedness check calls the separate
+  // question unrelated. Everything else answers at once.
+  const fakeModel: typeof fetch = async (target, init) => {
+    if (String(target) === url + '/models') return Response.json({ data: [{ id: alias }, { id: small }] });
+    const { model, messages } = JSON.parse(String(init?.body)) as WireRequest;
+    const system = text(messages.find(({ role }) => role === 'system')?.content);
+    if (system.startsWith('You route chat messages')) {
+      assert.equal(model, small);
+      return Response.json({ id: 'synthetic', object: 'chat.completion', created: 1, model,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"related": false, "reason": "a separate question"}' } }] });
+    }
+    // The turn's own message is the last owner message OEP did not merge in (merged ones may arrive with any request).
+    const own = text(messages.findLast(({ role, content }) => role === 'user' && !text(content).startsWith('[The owner sent'))?.content);
+    const current = messages.findLastIndex(({ role, content }) => role === 'user' && !text(content).startsWith('[The owner sent'));
+    if (own.startsWith('SYNTHETIC_LONG_TASK') && !messages.slice(current).some(({ role }) => role === 'tool')) {
+      await release.promise;
+      return completion(model, toolCall(0, 'status-' + ++calls, statusTool, {}), 'tool_calls');
+    }
+    return completion(model, [{ role: 'assistant', content: 'SYNTHETIC_REPLY' }], 'stop');
+  };
+  const runtime = await startRuntime(audit, { url, key: randomUUID(), alias, fetch: fakeModel, isolatedJob: true }, join(root, 'profile'));
+  try {
+    const web = await startAdapter(root, runtime, () => {}, true);
+    try {
+      const page = await chromium(join(root, 'br'));
+      try {
+        await page.command('Page.navigate', { url: web.pairURL() });
+        await page.ready("document.querySelector('#new-session')?.disabled === false && location.hash === ''");
+        await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+        const labels = {
+          'zh-TW': { merged: '已併入目前工作', forked: '已另開對話處理：', toFork: '改成另開', toMerge: '改成併入', send: '送出新訊息',
+            queued: '排在目前工作之後', mode: '送出方式', stopped: '已停止這次處理' },
+          en: { merged: 'Merged into the current work', forked: 'Handled in a new conversation:', toFork: 'Open separately',
+            toMerge: 'Merge instead', send: 'Send message', queued: 'Runs after the current work', mode: 'How to send',
+            stopped: 'This turn was stopped' },
+        } as const;
+        const active = "document.querySelector('[aria-current=true][data-session]')?.dataset.session";
+        const routedEntry = (id: string) => `document.querySelector('[data-routed="${id}"]')`;
+        const waitingRow = (id: string) => `document.querySelector('#pending-message-list [data-pending="${id}"]')`;
+        for (const locale of ['zh-TW', 'en'] as const) {
+          const label = labels[locale];
+          await selectLocale(page, locale);
+          release = Promise.withResolvers<void>();
+          const previous = await page.evaluate(active);
+          await page.evaluate("document.querySelector('#new-session').click()");
+          await page.ready(`${active} && ${active} !== ${JSON.stringify(previous)} && !document.querySelector('#pick').disabled`);
+          const session = await page.evaluate<string>(active);
+          await waitForFixtureBroker(runtime.client, join(root, 'model-work', session));
+          // Waits until the composer finished the previous message (cleared and a send button enabled), then sends.
+          const send = async (value: string, mode?: 'merge' | 'queue' | 'fork') => {
+            await page.ready(`document.querySelector('#prompt').value === '' &&
+              (!document.querySelector('#send').disabled || !document.querySelector('#send-while-running').hidden &&
+                !document.querySelector('#send-while-running').disabled)`, 30_000);
+            await page.evaluate(`(() => {
+              if (${JSON.stringify(mode ?? '')}) document.querySelector('#send-mode').value = ${JSON.stringify(mode ?? '')};
+              const prompt = document.querySelector('#prompt');
+              prompt.value = ${JSON.stringify(value)};
+              const running = document.querySelector('#send-while-running');
+              document.querySelector('#composer').requestSubmit(running.hidden ? document.querySelector('#send') : running);
+            })()`);
+          };
+          const routedId = (match: string) => page.ready(`[...document.querySelectorAll('[data-routed]')]
+            .find(entry => entry.textContent.includes(${JSON.stringify(match)}))?.dataset.routed`, 60_000) as Promise<unknown> as Promise<string>;
+          await send('SYNTHETIC_LONG_TASK ' + locale);
+          // While the turn runs, the composer offers a send button and the send menu next to Stop, and a hint.
+          await page.ready("!document.querySelector('#send-while-running').hidden && !document.querySelector('#send-while-running').disabled && !document.querySelector('#cancel-turn').hidden", 60_000);
+          assert.equal(await page.evaluate("document.querySelector('#send-while-running').textContent"), label.send);
+          assert.equal(await page.evaluate("document.querySelector('#send-mode').getAttribute('aria-label')"), label.mode);
+          assert.equal(await page.evaluate("document.querySelector('#send-mode').value"), 'auto');
+          assert.equal(await page.evaluate("document.querySelector('#composer-running-hint').hidden"), false);
+
+          // Automatic: a short continuation merges, a separate question forks into a new conversation.
+          await send(locale === 'zh-TW' ? '好' : 'ok');
+          const merged = "document.querySelector('[data-routed][data-decision=merge]')";
+          await page.ready(`${merged}?.querySelector('.routed-label')?.textContent === ${JSON.stringify(label.merged)}`, 30_000);
+          const mergedId = await page.evaluate<string>(`${merged}.dataset.routed`);
+          assert.equal(await page.evaluate(`${merged}.querySelector('[data-routed-action=fork]').textContent`), label.toFork);
+          await send('SYNTHETIC SEPARATE QUESTION ' + locale);
+          const forked = "document.querySelector('[data-routed][data-decision=fork]')";
+          await page.ready(`${forked}?.querySelector('[data-routed-open]') && ${forked}.querySelector('.routed-label').textContent === ${JSON.stringify(label.forked)}`, 60_000);
+          assert.equal(await page.evaluate(`${forked}.querySelector('[data-routed-action=merge]').textContent`), label.toMerge);
+          const forkedId = await page.evaluate<string>(`${forked}.dataset.routed`);
+          const fork = await page.evaluate<string>(`${forked}.querySelector('[data-routed-open]').dataset.routedOpen`);
+          // The new conversation is in the session list at once, while the original turn still runs.
+          await page.ready(`document.querySelector('[data-session="${fork}"]')`, 30_000);
+          assert.equal(await page.evaluate("!document.querySelector('#cancel-turn').hidden"), true);
+
+          // The send menu: 排在後面 twice; the menu returns to automatic after each message.
+          await send('SYNTHETIC QUEUED FIRST ' + locale, 'queue');
+          const queuedId = await routedId('SYNTHETIC QUEUED FIRST');
+          assert.equal(await page.evaluate("document.querySelector('#send-mode').value"), 'auto');
+          await send('SYNTHETIC QUEUED REMOVE ' + locale, 'queue');
+          const removeId = await routedId('SYNTHETIC QUEUED REMOVE');
+          await page.ready(`${routedEntry(queuedId)}?.querySelector('.routed-label')?.textContent === ${JSON.stringify(label.queued)}`, 30_000);
+          // Waiting messages above the composer: edit one, remove the other.
+          await page.ready(`${waitingRow(queuedId)} && ${waitingRow(removeId)}`, 30_000);
+          await page.evaluate(`${waitingRow(queuedId)}.querySelector('[data-pending-action=edit]').click()`);
+          await page.evaluate(`(() => {
+            const editor = ${waitingRow(queuedId)}.querySelector('textarea');
+            editor.value = 'SYNTHETIC QUEUED EDITED ${locale}';
+            ${waitingRow(queuedId)}.querySelector('[data-pending-action=save]').click();
+          })()`);
+          await page.ready(`${waitingRow(queuedId)}?.querySelector('.pending-text')?.textContent === 'SYNTHETIC QUEUED EDITED ${locale}'`, 30_000);
+          await page.evaluate(`${waitingRow(removeId)}.querySelector('[data-pending-action=remove]').click()`);
+          await page.ready(`!${waitingRow(removeId)} && !${routedEntry(removeId)}`, 30_000);
+          // Keys as in Codex: Tab sends the typed message after this turn; Alt+Up takes the latest waiting one back.
+          const key = async (name: string, code: number, modifiers = 0) => {
+            for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code, modifiers });
+          };
+          await page.evaluate(`(() => { const prompt = document.querySelector('#prompt'); prompt.value = 'SYNTHETIC TAB QUEUED ${locale}'; prompt.focus(); })()`);
+          await key('Tab', 9);
+          const tabId = await routedId('SYNTHETIC TAB QUEUED');
+          await page.ready(`${routedEntry(tabId)}?.dataset.decision === 'queue' && ${waitingRow(tabId)} && document.querySelector('#prompt').value === ''`, 30_000);
+          await page.evaluate("document.querySelector('#prompt').focus()");
+          await key('ArrowUp', 38, 1);
+          await page.ready(`document.querySelector('#prompt').value === 'SYNTHETIC TAB QUEUED ${locale}' && !${waitingRow(tabId)} &&
+            document.querySelector('#send-mode').value === 'queue'`, 30_000);
+          await page.evaluate("document.querySelector('#prompt').value = ''; document.querySelector('#send-mode').value = 'auto';");
+
+          assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'no horizontal scroll at 390 px: ' +
+            await page.evaluate<string>(`JSON.stringify([...document.querySelectorAll('body *')].filter(element => element.getBoundingClientRect().right > innerWidth + 1 &&
+              element.getClientRects().length).slice(0, 6).map(element => (element.id || element.className || element.tagName) + ':' + Math.round(element.getBoundingClientRect().right)))`));
+          const sizes = await page.evaluate<number[]>(`[...document.querySelectorAll('[data-routed-action], [data-pending-action]')]
+            .map(button => button.getBoundingClientRect().height)`);
+          assert.ok(sizes.length && sizes.every(height => height >= 40), 'correction buttons are touch-sized');
+
+          // One click each way: the merged message moves to a new conversation, the forked one into the running work.
+          await page.evaluate(`${routedEntry(mergedId)}.querySelector('[data-routed-action=fork]').click()`);
+          await page.ready(`${routedEntry(mergedId)}?.dataset.decision === 'fork' && ${routedEntry(mergedId)}.querySelector('[data-routed-open]')`, 60_000);
+          await page.evaluate(`${routedEntry(forkedId)}.querySelector('[data-routed-action=merge]').click()`);
+          await page.ready(`${routedEntry(forkedId)}?.dataset.decision === 'merge' &&
+            ${routedEntry(forkedId)}.querySelector('.routed-label').textContent === ${JSON.stringify(label.merged)}`, 60_000);
+
+          // The turn's next step reads the merged message: a marker shows where it entered the running work. The queued
+          // message then runs as the conversation's next turn.
+          release.resolve();
+          await page.ready(`document.querySelector('.message.assistant [data-routed-entered="${forkedId}"]')`, 90_000);
+          await page.ready(`[...document.querySelectorAll('#messages .message.user')].some(entry => entry.textContent.includes('SYNTHETIC QUEUED EDITED ${locale}')) &&
+            !${routedEntry(queuedId)} && document.querySelector('#pending-messages').hidden && !document.querySelector('#send').disabled`, 90_000);
+          assert.ok(await page.evaluate<number>("[...document.querySelectorAll('#messages .message.assistant')].filter(entry => entry.textContent.includes('SYNTHETIC_REPLY')).length") >= 2);
+          assert.equal(await page.evaluate("document.querySelector('#error').innerText"), '');
+
+          // Esc in the composer stops a running turn.
+          release = Promise.withResolvers<void>();
+          await send('SYNTHETIC_LONG_TASK again ' + locale);
+          await page.ready("!document.querySelector('#cancel-turn').hidden && !document.querySelector('#cancel-turn').disabled", 60_000);
+          await page.evaluate("document.querySelector('#prompt').focus()");
+          for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+          await page.ready(`document.querySelector('#progress').textContent.startsWith(${JSON.stringify(label.stopped)}) && !document.querySelector('#send').disabled`, 60_000);
+          release.resolve();
+
+          // The forked conversation links back to this one; the link in this conversation opens it.
+          const moved = await page.evaluate<string>(`${routedEntry(mergedId)}.querySelector('[data-routed-open]').dataset.routedOpen`);
+          await page.evaluate(`${routedEntry(mergedId)}.querySelector('[data-routed-open]').click()`);
+          await page.ready(`${active} === ${JSON.stringify(moved)}`, 30_000);
+          await page.ready(`document.querySelector('[data-forked-from="${session}"]') && document.querySelector('#messages').textContent.includes('SYNTHETIC_REPLY')`, 60_000);
+        }
+      } finally { await page.close(); }
+    } finally { await web.close(); }
+  } finally {
+    release.resolve();
+    assert.equal((await runtime.stop()).orphans, 0);
+  }
+});

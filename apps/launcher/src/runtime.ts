@@ -10,7 +10,8 @@ import { waitForOutcome } from '../../adapter/src/opencode/reconcile.ts';
 import { supervise } from './supervisor.ts';
 import { startKnowledgeRuntime } from './knowledge.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
-import { ModelSeat } from '../../adapter/src/opencode/model-seat.ts';
+import { defaultTurnConcurrency, ModelSeat } from '../../adapter/src/opencode/model-seat.ts';
+import { relatednessAlias } from '../../adapter/src/runs/turn-routing.ts';
 import { startBrokerMcp } from '../../adapter/src/opencode/broker-mcp.ts';
 import { discoverRemoteMcp } from '../../adapter/src/opencode/remote-mcp-broker.ts';
 import type { InitialMcpConnection, RemoteMcpBroker, RemoteMcpTransport } from '../../adapter/src/opencode/remote-mcp-broker.ts';
@@ -38,7 +39,7 @@ import { atStartupStage, writeStartupFailure } from './startup-failure.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
-type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web' | 'managed' | 'scoped'> & {
+type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web' | 'managed' | 'scoped' | 'additionalAlias'> & {
   isolatedJob?: boolean; remoteMcpTransport?: RemoteMcpTransport;
   mcpCredentials?: CredentialEnvironment; openMcpBrowser?: (url: string) => Promise<void>; mcpFingerprint?: ReadMcpFingerprint;
   readWebPage?: ReturnType<typeof webReader>;
@@ -75,6 +76,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   let modelCatalog: GatewayModelCatalog | undefined;
   // True after the gateway said it does not serve a model this run uses: the model list is read again.
   let catalogStale = false;
+  const quickAliases = () => !catalogStale && modelCatalog ? modelCatalog.ids : [];
   async function refreshModels(store: WebStore) {
     if (!credentialsConfigured) return false;
     const catalog = await discoverGatewayModels(settings);
@@ -118,8 +120,10 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     // A model the gateway does not serve means the list is out of date: read /v1/models again instead of retrying it.
     invalidModel: () => { catalogStale = true; },
   });
-  const gatewaySince = (cursor: number) => requests.filter((request) => request.request > cursor);
-  const modelSeat = new ModelSeat();
+  const gatewaySince = (cursor: number, turn?: string) => requests.filter(request =>
+    request.request > cursor && (turn === undefined || request.turn === turn));
+  // Turns of different conversations share these seats; OEP sets the owner's number once its settings are read.
+  const modelSeat = new ModelSeat(defaultTurnConcurrency);
   let supervisor: Awaited<ReturnType<typeof supervise>>;
   const startupReadiness = new StartupReadiness();
   let knowledge: Awaited<ReturnType<typeof startKnowledgeRuntime>> | undefined;
@@ -179,7 +183,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   try {
     if (profile) {
       startup.stage = 'knowledge';
-      knowledge = await startKnowledgeRuntime(profile, root, { ...settings, alias, aliases }, () => alias, modelSeat);
+      knowledge = await startKnowledgeRuntime(profile, root, { ...settings, alias, aliases,
+        additionalAlias: name => quickAliases().includes(name), invalidModel: () => { catalogStale = true; } }, () => alias, modelSeat);
     }
     if (toolTickets) {
       startup.stage = 'broker';
@@ -310,6 +315,12 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       get customMcp() { return customDefinitions; }, get remoteMcp() { return remoteMcp; }, reloadCustomMcp, mcpOAuth, mcpFingerprint,
       startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
+      get relatedness() {
+        const served = quickAliases();
+        if (!knowledge || !served.length) return;
+        return (prompt: string, input: unknown, signal: AbortSignal) =>
+          knowledge!.quick(prompt, input, signal, relatednessAlias(served, served.includes(alias) ? alias : served[0]));
+      },
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
       voice: credentialsConfigured ? gatewayVoice(settings, () => modelCatalog) : undefined,
       browserSearch: localSearch,

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { defaultTurnConcurrency, ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
@@ -25,6 +26,7 @@ test('archiving a project stops its work and keeps every record; deleting an ass
     aliasHealth: () => [{ alias: 'synthetic-archive', healthy: true }], checkAliases: async () => true,
     setTurnBoundary: () => undefined, redact: (value: string) => value,
     endpoint: { request: async () => new Response(null, { status: 503 }) },
+    modelSeat: new ModelSeat(defaultTurnConcurrency),
     client: {
       session: { create: async (input: object) => ({ ...input, id: randomUUID() }) },
       message: { list: async () => ({ data: [] }) },
@@ -84,16 +86,28 @@ test('archiving a project stops its work and keeps every record; deleting an ass
       const entry = await project('Synthetic busy project', folder);
       const scope = `/api/agents/${entry.id}/workspaces/${entry.id}/sessions`;
       const session = await (await post(scope, {})).json();
-      // A queued turn, and a helper turn whose stop stayed unverified. The latter held its lease and never resolved,
-      // so removing the project answered agent-busy for good.
-      const accepted = randomUUID();
+      const helperSession = await (await post(scope, {})).json();
+      for (let seat = 0; seat < runtime.modelSeat.size; seat++) runtime.modelSeat.hold(`fixture-${seat}`);
+      const send = async (text: string, route?: 'queue' | 'fork') => {
+        const response = await post(`${scope}/${session.id}/turns`, { id: randomUUID(), text, attachments: [], workbook: false, route });
+        assert.equal(response.status, 202, await response.clone().text());
+        return response.json();
+      };
+      const { id: accepted } = await send('Synthetic project turn');
+      const { routed: queue } = await send('Synthetic queued reply', 'queue');
+      assert.equal(queue.state, 'pending');
+      const { routed: fork } = await send('Synthetic separate task', 'fork');
+      assert.equal(fork.state, 'forked');
+      assert.notEqual(fork.forkSession, session.id);
+      const forked = db.prepare('SELECT run_id AS run FROM web_routed_messages WHERE id=?').get(fork.id)?.run as string;
+      assert.equal(db.prepare('SELECT state FROM runs WHERE id=?').get(forked)?.state, 'accepted');
+      // A helper turn whose stop stayed unverified still holds its lease.
       const helper = randomUUID();
       const record = (id: string, state: string, extra = {}) => JSON.stringify({ id, state, createdAt: Date.now(), workspace: '',
         mode: 'web-chat', retries: 0, errors: [], ...extra });
-      db.prepare('INSERT INTO runs VALUES (?,?,?)').run(accepted, 'accepted', record(accepted, 'accepted'));
       db.prepare('INSERT INTO runs VALUES (?,?,?)').run(helper, 'indeterminate', record(helper, 'indeterminate',
         { external: { provider: 'codex_cli', issue: { code: 'external-stop-unverified' } } }));
-      for (const run of [accepted, helper]) db.prepare('INSERT INTO web_turns VALUES (?,?,?)').run(session.id, run, 'synthetic');
+      db.prepare('INSERT INTO web_turns VALUES (?,?,?)').run(helperSession.id, helper, 'synthetic');
       const work = randomUUID();
       db.prepare(`INSERT INTO agent_work_items (id,agent_id,source,source_key,effect_class,state,enqueued_at,ready_at,lease_id,lease_until,
         run_store,run_id,payload) VALUES (?,?,'direct',?,'write','indeterminate',?,?,?,?,'web',?,?)`).run(work, entry.id, 'synthetic-' + work,
@@ -113,8 +127,12 @@ test('archiving a project stops its work and keeps every record; deleting an ass
       const body = await archived.json();
       assert.equal(body.agent.state, 'archived');
       assert.deepEqual(body.agent.projectFolder, view, 'the project keeps its folder binding');
-      const states = db.prepare('SELECT state FROM runs WHERE id IN (?,?)').all(accepted, helper);
+      const states = db.prepare('SELECT state FROM runs WHERE id IN (?,?,?)').all(accepted, helper, forked);
+      assert.equal(states.length, 3);
       assert.ok(states.every(({ state }) => state === 'cancelled'), JSON.stringify(states));
+      assert.deepEqual({ ...db.prepare('SELECT state,error,run_id AS run FROM web_routed_messages WHERE id=?').get(queue.id) },
+        { state: 'failed', error: 'agent-inactive', run: null });
+      for (let seat = 0; seat < runtime.modelSeat.size; seat++) runtime.modelSeat.release(`fixture-${seat}`);
       assert.deepEqual({ ...db.prepare('SELECT state,lease_id AS lease FROM agent_work_items WHERE id=?').get(work) },
         { state: 'cancelled', lease: null });
       assert.equal((await post(`/api/agents/${entry.id}/terminal/list`, {})).status, 404);

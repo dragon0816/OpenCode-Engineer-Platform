@@ -1,0 +1,122 @@
+import { formatDate, message, setAttribute, setText } from './i18n.js';
+
+// Messages the owner sent while the conversation's turn was running (owner decision 2026-12-02): merged into the running
+// work (「已併入目前工作」) or started in a new conversation (「已另開對話處理：<link>」), each with a one-click correction.
+const reasons = {
+  'short-continuation': message('routed.reason.short-continuation'),
+  'answers-question': message('routed.reason.answers-question'),
+  attachments: message('routed.reason.attachments'),
+  'reply-to-running': message('routed.reason.reply-to-running'),
+  'model-related': message('routed.reason.model-related'),
+  'model-unrelated': message('routed.reason.model-unrelated'),
+  'model-uncertain': message('routed.reason.model-uncertain'),
+  'check-timeout': message('routed.reason.check-timeout'),
+  'check-failed': message('routed.reason.check-failed'),
+  'check-unavailable': message('routed.reason.check-unavailable'),
+  'previous-unverified': message('routed.reason.previous-unverified'),
+  'turn-ended-unverified': message('routed.reason.turn-ended-unverified'),
+  'owner-merge': message('routed.reason.owner-merge'),
+  'owner-queue': message('routed.reason.owner-queue'),
+  'owner-fork': message('routed.reason.owner-fork'),
+};
+
+export function routedReasonText(reason) {
+  return reasons[reason] ?? message('routed.reason.other');
+}
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) setText(node, text);
+  if (className) node.className = className;
+  return node;
+}
+
+/** The routed messages a conversation shows: a merged message that became the next turn shows as that turn instead. */
+export function visibleRouted(routed) {
+  return (routed ?? []).filter((item) => item.state !== 'follow-up' && item.state !== 'removed');
+}
+
+/** Messages still waiting (not yet used by the running work): shown above the composer, where they can be changed. */
+export function waitingRouted(routed) {
+  return (routed ?? []).filter((item) => item.editable);
+}
+
+/** The timeline marker where a merged message entered the running work. */
+export function enteredMarker(item) {
+  const marker = element('p', '', 'routed-entered');
+  marker.dataset.routedEntered = item.id;
+  marker.setAttribute('role', 'note');
+  const text = item.text.length > 80 ? item.text.slice(0, 79) + '…' : item.text;
+  marker.append(element('span', '↳'), element('span', message('routed.entered-here', { text })));
+  setAttribute(marker, 'title', formatDate(item.consumedAt));
+  return marker;
+}
+
+/**
+ * One routed message: the owner's text, where it went and the correction button.
+ * `open(sessionId)` opens the forked conversation; `reroute(id, to)` moves the message.
+ */
+export function routedEntry(item, { open, reroute, readOnly, busy }) {
+  const entry = element('article', '', 'message user routed-message');
+  entry.dataset.id = item.id;
+  entry.dataset.routed = item.id;
+  entry.dataset.decision = item.decision;
+  entry.dataset.state = item.state;
+  entry.tabIndex = -1;
+  const role = element('strong', message('chat.you'));
+  setAttribute(role, 'title', formatDate(item.createdAt));
+  entry.append(role);
+  if (item.reply) entry.append(element('blockquote', item.reply.text, 'message-quote'));
+  const body = element('div');
+  body.append(element('p', item.text));
+  if (item.attachments) body.append(element('p', message('routed.attachments', { count: item.attachments }), 'routed-attachments'));
+  entry.append(body);
+  const status = element('p', '', 'routed-status');
+  status.setAttribute('role', 'status');
+  const label = element('span', '', 'routed-label');
+  if (item.state === 'failed') {
+    setText(label, item.decision === 'fork' ? message('routed.fork-failed') : message('routed.follow-up-failed'));
+    status.append(label);
+  } else if (item.decision === 'merge') {
+    setText(label, message('routed.merged'));
+    status.append(label);
+    if (item.state === 'pending') status.append(' ', element('span', message('routed.merged-pending'), 'routed-detail'));
+    else if (item.consumedAt) status.append(' ', element('span', message('routed.merged-read', { time: formatDate(item.consumedAt) }), 'routed-detail'));
+  } else if (item.decision === 'queue') {
+    setText(label, message('routed.queued'));
+    status.append(label);
+  } else if (item.forkSession) {
+    setText(label, message('routed.forked'));
+    const link = element('button', item.forkTitle || message('routed.new-conversation'), 'link-button routed-link');
+    link.type = 'button';
+    link.dataset.routedOpen = item.forkSession;
+    link.addEventListener('click', () => open(item.forkSession));
+    status.append(label, ' ', link);
+  } else {
+    setText(label, message('routed.forking'));
+    status.append(label);
+  }
+  entry.append(status);
+  const reason = element('small', message('routed.reason', { reason: routedReasonText(item.reason) }), 'routed-reason');
+  if (item.note) setAttribute(reason, 'title', item.note);
+  entry.append(reason);
+  if (!readOnly) {
+    const actions = element('div', '', 'routed-actions');
+    const button = (to, text) => {
+      const control = element('button', text);
+      control.type = 'button';
+      control.dataset.routedAction = to;
+      control.disabled = busy;
+      control.addEventListener('click', () => reroute(item.id, to));
+      actions.append(control);
+    };
+    // Every other choice is one click away; a message the running work already read cannot wait for later.
+    if (item.decision !== 'merge') button('merge', message('routed.change-to-merge'));
+    if (item.decision !== 'queue' && !item.consumedAt) button('queue', message('routed.change-to-queue'));
+    if (item.decision !== 'fork' || item.state === 'failed') {
+      button('fork', item.decision === 'fork' ? message('routed.retry-fork') : message('routed.change-to-fork'));
+    }
+    entry.append(actions);
+  }
+  return entry;
+}

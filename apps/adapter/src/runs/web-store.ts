@@ -17,10 +17,12 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
+import { RoutedMessages } from './routed-messages.ts';
+import { defaultTurnConcurrency, maxTurnConcurrency } from '../opencode/model-seat.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
 import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
@@ -239,6 +241,7 @@ export class WebStore extends Ledger {
         if (version < projectsRootVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/034_projects_root.sql'), 'utf8'));
         if (version < hostGrantsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/035_host_grants.sql'), 'utf8'));
         if (version < terminalProjectChangesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/036_terminal_project_changes.sql'), 'utf8'));
+        if (!telegram && version < routedMessagesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/037_routed_messages.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -272,6 +275,7 @@ export class WebStore extends Ledger {
           verifyKnowledgeGit(db);
           AttentionStore.verify(db);
           HostGrants.verify(db);
+          RoutedMessages.verify(db);
         }
       },
     });
@@ -298,6 +302,8 @@ export class WebStore extends Ledger {
 
   pluginEvents() { return new PluginEventStore(this.db, (work) => this.transaction(work)); }
   attention() { return new AttentionStore(this.db, (work) => this.transaction(work)); }
+  /** Messages sent while a turn of the same conversation was running (web conversations only). */
+  routedMessages() { return new RoutedMessages(this.db); }
   knowledgeGit() {
     return new KnowledgeGitState(this.db, (work) => this.transaction(work));
   }
@@ -1024,6 +1030,21 @@ export class WebStore extends Ledger {
       }
       return settings;
     });
+  }
+
+  /** Turns that may run at the same time across conversations (protects the gateway's quota; not a turn limit). */
+  turnConcurrency() {
+    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'turn-concurrency:%' ORDER BY id DESC LIMIT 1").get();
+    const value = row ? Number(String(row.section).slice('turn-concurrency:'.length)) : defaultTurnConcurrency;
+    return Number.isSafeInteger(value) && value >= 1 && value <= maxTurnConcurrency ? value : defaultTurnConcurrency;
+  }
+
+  saveTurnConcurrency(value: unknown) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > maxTurnConcurrency) {
+      throw new HttpError(400, 'invalid-turn-concurrency');
+    }
+    if (value !== this.turnConcurrency()) this.auditSettings('turn-concurrency:' + value);
+    return value;
   }
 
   gatewaySetupSkipped() {

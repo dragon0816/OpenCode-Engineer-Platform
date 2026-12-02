@@ -74,11 +74,11 @@ test('the project menu and project settings archive and unarchive a project with
       const railRow = (id: string) => `#project-rail-list [data-project-agent="${id}"]`;
       const archivedRow = (id: string) => `#archived-project-list [data-archived-project="${id}"]`;
       const fits = () => browser.evaluate<boolean>('document.documentElement.scrollWidth <= innerWidth');
-      const showSidebar = async (width: number, id: string) => {
+      const showSidebar = async (width: number) => {
         if (width >= 600) return;
-        // The narrow layout hides the sidebar behind its toggle.
-        await browser.evaluate(`(() => { if (!document.querySelector('#project-rail-list')?.checkVisibility()) document.querySelector('#toggle-sidebar').click(); })()`);
-        await visible(railRow(id) + ' summary');
+        // Closing animates display, so a child can still report visible after the overlay has closed.
+        await browser.evaluate(`(() => { if (document.querySelector('#session-sidebar').hidden) document.querySelector('#toggle-sidebar').click(); })()`);
+        await browser.ready("!document.querySelector('#session-sidebar').hidden");
       };
       let round = 0;
       for (const [locale, width] of [['zh-TW', 390], ['en', 390], ['zh-TW', 1440]] as const) {
@@ -92,7 +92,8 @@ test('the project menu and project settings archive and unarchive a project with
           await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 860, deviceScaleFactor: 1, mobile: false });
           await browser.evaluate(`localStorage.setItem('oep.locale', ${JSON.stringify(locale)}); location.reload()`);
           await browser.ready(`document.documentElement.lang === ${JSON.stringify(locale)} && ${get(railRow(id))}`);
-          await showSidebar(width, id);
+          await showSidebar(width);
+          await visible(railRow(id) + ' summary');
 
           await click(railRow(id) + ' summary');
           await visible(railRow(id) + ' [data-archive-project]');
@@ -110,7 +111,10 @@ test('the project menu and project settings archive and unarchive a project with
           assert.equal(records(id), kept);
           assert.equal(readFileSync(join(folder, 'source.py'), 'utf8'), 'print("synthetic")\n');
 
+          await showSidebar(width);
+          await visible('#archived-projects > summary');
           await click('#archived-projects > summary');
+          assert.equal(await browser.evaluate(get('#archived-projects') + '.open'), true);
           await visible(archivedRow(id) + ' [data-unarchive-project]');
           assert.equal(await text(archivedRow(id) + ' [data-unarchive-project]'), words.unarchive);
           assert.equal(await fits(), true);

@@ -35,6 +35,7 @@ import { bindBuilderReview } from './builder-review.js';
 import { bindBuildCards } from './build-plan.js';
 import { bindProjectTerminal } from './project-terminal.js';
 import { bindCommandBlocks } from './command-block.js';
+import { enteredMarker, routedEntry, visibleRouted, waitingRouted } from './routed-messages.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -75,6 +76,13 @@ const projectTerminal = bindProjectTerminal(prompt, text => {
   return true;
 });
 const send = find('send');
+// While a turn runs, a new message is routed: merged into the running work or started in a new conversation.
+const sendWhileRunning = find('send-while-running');
+// 自動判斷 (default), 插入目前工作, 排在後面 or 另開對話 for the next message sent while the turn runs.
+const sendMode = find('send-mode');
+const runningHint = find('composer-running-hint');
+const pendingMessages = find('pending-messages');
+const pendingList = find('pending-message-list');
 const cancelTurn = find('cancel-turn');
 const stop = find('stop');
 const messages = find('messages');
@@ -199,10 +207,14 @@ function setControls() {
   find('project-reference-button').disabled = pick.disabled;
   attachPastedPaths.hidden = !current?.pathPaste;
   attachPastedPaths.disabled = pick.disabled;
-  send.disabled = !current ? !canStartMainSession() || !gatewayConfigured || uploadBusy || sending || stopped :
-    (!gatewayConfigured && (assistant?.modelSource ?? 'gateway') === 'gateway') ||
-    uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating) ||
-    activeStates.has(current.state?.runs.at(-1)?.state);
+  const blocked = !current ? true : (!gatewayConfigured && (assistant?.modelSource ?? 'gateway') === 'gateway') ||
+    uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating);
+  const busy = Boolean(current) && activeStates.has(current.state?.runs.at(-1)?.state);
+  send.disabled = !current ? !canStartMainSession() || !gatewayConfigured || uploadBusy || sending || stopped : blocked || busy;
+  sendWhileRunning.hidden = !cancellable || !busy;
+  sendWhileRunning.disabled = blocked || !busy;
+  sendMode.hidden = runningHint.hidden = sendWhileRunning.hidden;
+  sendMode.disabled = sendWhileRunning.disabled;
 }
 
 function canStartMainSession() {
@@ -485,8 +497,30 @@ function render(context) {
     const entries = new Map();
     const assistant = sessionAgent(id);
     const terminal = projectTerminal.commands(assistant, () => current === context && !stopped);
+    const routed = visibleRouted(state.routed).sort((left, right) => left.createdAt - right.createdAt);
+    let routedIndex = 0;
+    const appendRouted = (through) => {
+      while (routedIndex < routed.length && routed[routedIndex].createdAt <= through) {
+        const item = routed[routedIndex++];
+        const entry = routedEntry(item, { readOnly, busy: Boolean(context.rerouting), open: openRoutedSession,
+          reroute: (routedId, to) => void rerouteMessage(context, routedId, to) });
+        entries.set(item.id, entry);
+        fragment.append(entry);
+      }
+    };
+    const entered = new Map();
+    for (const item of [...(state.routed ?? [])].filter((routedItem) => routedItem.consumedAt).sort((left, right) => left.consumedAt - right.consumedAt)) {
+      entered.set(item.targetRun, [...(entered.get(item.targetRun) ?? []), item]);
+    }
+    const lastOfRun = new Map();
+    const placeEntered = (runId, through, target) => {
+      const list = entered.get(runId);
+      while (list?.length && list[0].consumedAt <= through) target.append(enteredMarker(list.shift()));
+    };
     for (const item of state.messages) {
+      appendRouted(item.createdAt ?? 0);
       appendEvents(item.createdAt ?? 0);
+      if (item.role === 'assistant' && item.runId) placeEntered(item.runId, item.createdAt ?? 0, fragment);
       const entry = node('article', '', `message ${item.role}`);
       entry.dataset.id = item.id;
       entries.set(item.id, entry);
@@ -515,6 +549,7 @@ function render(context) {
           notice.setAttribute('role', 'status');
           entry.append(notice);
         }
+        if (item.runId) placeEntered(item.runId, tool.startedAt, entry);
         entry.append(toolCard(tool, previous.get(tool.id)));
         const buildCard = buildCards.render(tool, readOnly);
         if (buildCard) entry.append(buildCard);
@@ -530,8 +565,13 @@ function render(context) {
       }
       fragment.append(entry);
       if (item.runId) anchors.set(item.runId, entry);
+      if (item.runId && item.role === 'assistant') lastOfRun.set(item.runId, entry);
     }
+    for (const [runId, list] of entered) for (const item of list) lastOfRun.get(runId)?.append(enteredMarker(item));
+    appendRouted(Infinity);
+    if (state.forkedFrom) fragment.prepend(forkedFromNotice(state.forkedFrom));
     appendEvents(Infinity);
+    void syncForkSessions(context);
     for (const run of state.runs) {
     const priorTimings = new Map([...messages.querySelectorAll('[data-helper-timing]')].map(card => [card.dataset.helperTiming, card]));
     const priorTurnTimings = new Map([...messages.querySelectorAll('.turn-timing')].map(card => [card.dataset.timing, card]));
@@ -582,7 +622,118 @@ function render(context) {
   else context.recheckDelay = undefined;
   renderPanel(context);
   updateNotes(context);
+  renderWaiting(context);
   setControls();
+}
+
+// A conversation OEP opened for a message sent during another conversation's turn links back to it.
+function forkedFromNotice(origin) {
+  const notice = node('p', '', 'forked-from');
+  notice.dataset.forkedFrom = origin.session;
+  notice.append(node('span', message('routed.forked-from')), ' ');
+  const link = node('button', origin.title || message('routed.original-conversation'), 'link-button routed-link');
+  link.type = 'button';
+  link.addEventListener('click', () => { if (knownSessions.has(origin.session)) select(origin.session); });
+  notice.append(link);
+  return notice;
+}
+
+// Messages still waiting for the running work (插入目前工作 before its next step, or 排在後面): edit, remove or move them.
+function renderWaiting(context) {
+  const waiting = current === context && !stopped ? waitingRouted(context.state?.routed) : [];
+  pendingMessages.hidden = !waiting.length;
+  const items = new Map([...pendingList.children].map((item) => [item.dataset.pending, item]));
+  const rows = waiting.map((item) => {
+    const prior = items.get(item.id);
+    // Keep a row the owner is editing.
+    if (prior && context.editingRouted === item.id) return prior;
+    const row = node('li');
+    row.dataset.pending = item.id;
+    row.dataset.decision = item.decision;
+    const body = node('div');
+    body.append(node('span', item.decision === 'queue' ? message('routed.waiting-queue') : message('routed.waiting-merge'), 'pending-kind'));
+    const text = node('p', item.text, 'pending-text');
+    body.append(text);
+    const actions = node('div', '', 'pending-actions');
+    const button = (label, action, handler) => {
+      const control = node('button', label);
+      control.type = 'button';
+      control.dataset.pendingAction = action;
+      control.disabled = Boolean(context.rerouting);
+      control.addEventListener('click', handler);
+      actions.append(control);
+      return control;
+    };
+    button(message('routed.edit'), 'edit', () => {
+      context.editingRouted = item.id;
+      const editor = node('textarea');
+      editor.value = item.text;
+      editor.maxLength = 16_000;
+      setAttribute(editor, 'aria-label', message('routed.edit'));
+      text.replaceWith(editor);
+      actions.replaceChildren();
+      button(message('routed.save'), 'save', () => void reviseWaiting(context, item.id, editor.value));
+      button(message('routed.cancel-edit'), 'cancel', () => { context.editingRouted = undefined; renderWaiting(context); });
+      editor.focus();
+    });
+    button(message('routed.remove'), 'remove', () => void reviseWaiting(context, item.id, null));
+    if (item.decision === 'queue') button(message('routed.change-to-merge'), 'merge', () => void rerouteMessage(context, item.id, 'merge'));
+    else button(message('routed.change-to-queue'), 'queue', () => void rerouteMessage(context, item.id, 'queue'));
+    row.append(body, actions);
+    return row;
+  });
+  pendingList.replaceChildren(...rows);
+}
+
+async function reviseWaiting(context, id, text) {
+  if (context.rerouting || stopped || text !== null && !text.trim()) return;
+  context.rerouting = true;
+  try {
+    const routed = await request(`${context.path}/routed-messages`, { data: text === null ? { id, action: 'remove' } : { id, action: 'edit', text } });
+    if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((item) => item.id !== id), routed];
+  } catch (error) {
+    if (current === context) showError(error);
+  } finally {
+    context.rerouting = false;
+    context.editingRouted = undefined;
+    if (current === context && context.state) render(context);
+    refresh(context);
+  }
+}
+
+// A message routed into a new conversation: the session list shows that conversation as soon as OEP opens it.
+async function syncForkSessions(context) {
+  const missing = (context.state?.routed ?? []).some((item) => item.forkSession && !knownSessions.has(item.forkSession));
+  const scope = sessionScopes.get(context.id);
+  if (!missing || !scope || context.syncingForks || stopped) return;
+  context.syncingForks = true;
+  try {
+    const entries = await request(sessionsPath(scope.agentId, scope.workspaceId));
+    for (const session of entries) if (!knownSessions.has(session.id)) addSession(session, scope.agentId, scope.workspaceId);
+    renderSessions();
+  } catch { /* The next refresh tries again. */ }
+  finally { context.syncingForks = false; }
+}
+
+async function openRoutedSession(id) {
+  if (!knownSessions.has(id) && current) await syncForkSessions(current);
+  if (knownSessions.has(id)) select(id);
+}
+
+async function rerouteMessage(context, id, to) {
+  if (context.rerouting || stopped) return;
+  context.rerouting = true;
+  if (current === context) render(context);
+  try {
+    const routed = await request(`${context.path}/routed-messages`, { data: { id, to } });
+    if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((item) => item.id !== id), routed];
+  } catch (error) {
+    if (current === context) showError(error);
+  } finally {
+    context.rerouting = false;
+    if (current === context && context.state) render(context);
+    refresh(context);
+  }
 }
 
 function renderPanel(context) {
@@ -1150,7 +1301,9 @@ function updateProgress() {
   const latest = current.state?.runs.at(-1);
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
-  const label = current.pendingAt || latest?.state === 'running' ? message('chat.generating-a-reply') : statuses[latest?.state];
+  const label = latest?.queued && latest.state === 'accepted'
+    ? latest.queued === 'project' ? message('chat.queued-project') : message('chat.queued-pool')
+    : current.pendingAt || latest?.state === 'running' ? message('chat.generating-a-reply') : statuses[latest?.state];
   const text = elapsed === undefined ? (label ?? message('chat.waiting-for-a-message')) : message('chat.status-elapsed-seconds-s', { status: label, seconds: elapsed });
   if (progress.textContent !== resolveText(text)) setText(progress, text);
 }
@@ -3046,12 +3199,18 @@ function modelDirty() {
 }
 const limitLabels = {
   recentMessages: message('chat.recent-messages'), historyBytes: message('chat.history-size-limit'),
+  turnConcurrency: message('chat.turn-concurrency'),
 };
 const limitsStatus = find('limits-status');
 const saveLimits = find('save-limits');
 let savedLimits;
 const limitInputs = new Map();
-function applyLimits({ values, fields }) {
+function applyLimits({ values, fields, concurrency }) {
+  // Turns that run at the same time across conversations; it protects the gateway's quota and is not a turn limit.
+  if (concurrency) {
+    values = { ...values, turnConcurrency: concurrency.value };
+    fields = { ...fields, turnConcurrency: { min: concurrency.min, max: concurrency.max, initial: concurrency.initial } };
+  }
   savedLimits = values;
   for (const [key, field] of Object.entries(fields)) {
     if (!limitInputs.has(key)) {
@@ -3064,7 +3223,9 @@ function applyLimits({ values, fields }) {
       input.min = field.min;
       input.max = field.max;
       input.required = true;
-      const help = node('small', message('chat.range-min-max-default-initial', { min: field.min, max: field.max, initial: field.initial }));
+      const range = { min: field.min, max: field.max, initial: field.initial };
+      const help = node('small', key === 'turnConcurrency' ? message('chat.turn-concurrency-help', range)
+        : message('chat.range-min-max-default-initial', range));
       help.id = `${id}-help`;
       input.setAttribute('aria-describedby', help.id);
       const row = node('div');
@@ -3778,7 +3939,49 @@ prompt.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
   if (!send.disabled) find('composer').requestSubmit(send);
+  else if (!sendWhileRunning.hidden && !sendWhileRunning.disabled) find('composer').requestSubmit(sendWhileRunning);
 });
+// Keys while a turn runs, as in Codex: Esc stops the turn (pending merged messages then run next), Tab sends the typed
+// message after this turn (排在後面), and Alt+Up takes the latest waiting message back into the composer to edit it.
+// Tab keeps its normal focus move when the composer is empty or no turn runs. The slash palette keeps its own keys.
+prompt.addEventListener('keydown', (event) => {
+  if (event.isComposing || !find('slash-palette').hidden) return;
+  const running = !sendWhileRunning.hidden && !sendWhileRunning.disabled;
+  if (event.key === 'Escape' && !cancelTurn.hidden && !cancelTurn.disabled) {
+    event.preventDefault();
+    cancelTurn.click();
+  } else if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && running &&
+      prompt.value.trim() && !prompt.value.startsWith('/')) {
+    event.preventDefault();
+    sendMode.value = 'queue';
+    find('composer').requestSubmit(sendWhileRunning);
+  } else if (event.key === 'ArrowUp' && event.altKey && !prompt.value && current) {
+    const latest = waitingRouted(current.state?.routed).sort((left, right) => right.createdAt - left.createdAt)[0];
+    if (!latest) return;
+    event.preventDefault();
+    void takeBackWaiting(current, latest);
+  }
+});
+
+async function takeBackWaiting(context, item) {
+  if (context.rerouting || stopped) return;
+  context.rerouting = true;
+  try {
+    const routed = await request(`${context.path}/routed-messages`, { data: { id: item.id, action: 'remove' } });
+    if (context.state) context.state.routed = [...(context.state.routed ?? []).filter((entry) => entry.id !== item.id), routed];
+    if (current === context && !prompt.value) {
+      prompt.value = item.text;
+      sendMode.value = item.decision === 'queue' ? 'queue' : 'merge';
+      prompt.focus();
+    }
+  } catch (error) {
+    if (current === context) showError(error);
+  } finally {
+    context.rerouting = false;
+    if (current === context && context.state) render(context);
+    refresh(context);
+  }
+}
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !event.defaultPrevented && !event.target.closest?.('dialog[open]') &&
       !chatView.hidden && !find('composer').hidden && !prompt.disabled) {
@@ -3789,7 +3992,8 @@ document.addEventListener('keydown', (event) => {
 find('composer').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (prompt.value.startsWith('/')) { await executeCommand(); return; }
-  if (send.disabled || !prompt.value.trim()) return;
+  const whileRunning = send.disabled && !sendWhileRunning.hidden && !sendWhileRunning.disabled;
+  if ((send.disabled && !whileRunning) || !prompt.value.trim()) return;
   if (!current) {
     // First message with no session open: start a Main session, then send the typed text in it.
     const text = prompt.value;
@@ -3803,7 +4007,7 @@ find('composer').addEventListener('submit', async (event) => {
   const projectInput = find('composer-project-files');
   const projectFiles = !projectInput.closest('[hidden]') ? projectInput.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) : [];
   const data = { text: prompt.value, attachments: [...context.selected.keys()], replyTo: reference?.id,
-    ...(projectFiles.length && { projectFiles }) };
+    ...(projectFiles.length && { projectFiles }), ...(whileRunning && sendMode.value !== 'auto' && { route: sendMode.value }) };
   const previous = submitted.get(context.id);
   const signature = JSON.stringify(data);
   const id = previous?.signature === signature ? previous.id : crypto.randomUUID();
@@ -3825,7 +4029,11 @@ find('composer').addEventListener('submit', async (event) => {
     if (replies.get(context.id) === reference) replies.delete(context.id);
     if (current === context) renderReply();
     drafts.delete(context.id);
-    if (!context.state?.runs.some((run) => run.id === id)) {
+    sendMode.value = 'auto';
+    if (result.routed) {
+      // Routed while a turn runs: merged into it or started in a new conversation; no new turn in this one.
+      if (context.state) context.state.routed = [...(context.state.routed ?? []).filter(({ id: prior }) => prior !== id), result.routed];
+    } else if (!context.state?.runs.some((run) => run.id === id)) {
       context.pendingID = id;
       context.pendingAt = Date.now();
     }
@@ -3834,7 +4042,8 @@ find('composer').addEventListener('submit', async (event) => {
     context.fileKey = undefined;
     if (current === context) {
       updateAttachmentCount();
-      prompt.value = '';
+      // A turn may still run, so the owner can already be typing the next message: keep anything new.
+      if (prompt.value === data.text) prompt.value = '';
       projectInput.value = '';
       updateProgress();
     }

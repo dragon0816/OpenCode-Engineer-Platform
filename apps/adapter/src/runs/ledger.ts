@@ -40,7 +40,8 @@ export const attentionVersion = 33;
 export const projectsRootVersion = 34;
 export const hostGrantsVersion = 35;
 export const terminalProjectChangesVersion = 36;
-export const webLedgerVersion = terminalProjectChangesVersion;
+export const routedMessagesVersion = 37;
+export const webLedgerVersion = routedMessagesVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

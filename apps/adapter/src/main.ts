@@ -125,6 +125,7 @@ import { loadProductDocs } from './runs/product-docs.ts';
 import { Doctor, doctorArea, doctorAreas } from './runs/doctor.ts';
 import { maintenanceReaders, plainPath } from './runs/doctor-maintenance.ts';
 import { webLedgerVersion } from './runs/ledger.ts';
+import { defaultTurnConcurrency, maxTurnConcurrency } from './opencode/model-seat.ts';
 import { ChatProposals, ProposalFault, SecretRetry, type ProposalPlan } from './runs/chat-proposals.ts';
 import { ProjectSecrets, secretValue, useProjectSecrets, windowsSecretStore, type SecretDestination, type SecretStore } from './runs/secret-entry.ts';
 import { fetchProposalFile, proposalPlan, withProposalArtifact } from './http/chat-proposal-plans.ts';
@@ -167,6 +168,7 @@ const assets = new Map([
   ['/project-highlight.js', ['vendor/project-highlight.js', 'text/javascript; charset=utf-8']],
   ['/project-terminal.js', ['src/project-terminal.js', 'text/javascript; charset=utf-8']],
   ['/command-block.js', ['src/command-block.js', 'text/javascript; charset=utf-8']],
+  ['/routed-messages.js', ['src/routed-messages.js', 'text/javascript; charset=utf-8']],
   ['/shell-command.js', ['src/shell-command.js', 'text/javascript; charset=utf-8']],
   ['/terminal-emulator.js', ['vendor/terminal-emulator.js', 'text/javascript; charset=utf-8']],
   ['/terminal-emulator.css', ['vendor/terminal-emulator.css', 'text/css; charset=utf-8']],
@@ -235,8 +237,10 @@ async function body(request: IncomingMessage, limit = 128 * 1024) {
 }
 
 function parseTurn(input: Record<string, unknown>): Turn {
-  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles } = input;
-  if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation', 'projectFiles'].includes(key)) ||
+  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route } = input;
+  if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation', 'projectFiles', 'route'].includes(key)) ||
+      // How a message sent while a turn runs is handled: automatic (default), 插入目前工作, 排在後面 or 另開對話.
+      (route !== undefined && !['auto', 'merge', 'queue', 'fork'].includes(route as string)) ||
       (projectFiles !== undefined && (!Array.isArray(projectFiles) || projectFiles.length > 30 ||
         !projectFiles.every((file) => typeof file === 'string' && file.length > 0 && file.length <= 240) ||
         new Set(projectFiles.map((file: string) => file.toLowerCase())).size !== projectFiles.length)) ||
@@ -248,7 +252,8 @@ function parseTurn(input: Record<string, unknown>): Turn {
     throw new HttpError(400, 'invalid-message');
   }
   return { id, text, attachments, workbook: workbook ?? false, ...(replyTo === undefined ? {} : { replyTo }),
-    ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }) };
+    ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }),
+    ...((route === 'merge' || route === 'queue' || route === 'fork') && { route }) };
 }
 
 function secureHeaders(response: ServerResponse, styleNonce?: string) {
@@ -440,6 +445,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }
   const chat: ChatService = new ChatService(store, runtime, root, join(runtime.root, 'web-turns.jsonl'), (id) => events.notify(id), store, dispatcher,
     delegations, referencePicker, workflows, productDocs, doctor, proposals);
+  runtime.modelSeat?.setCapacity(store.turnConcurrency());
+  // A message forked into a new conversation of the same assistant appears in the session list at once.
+  chat.onSessionCreated((session) => {
+    sessions.set(session.id, session);
+    upstreamIDs.set(session.upstreamID, session.id);
+  });
   // Capability builder (B0): per-project sandbox Python and builder tools. Submissions are ChatProposals cards.
   const pythonEnvironments = new PythonEnvironments(pluginRoot);
   const pythonSandbox = new PythonSandbox(pluginRoot, pythonEnvironments);
@@ -551,7 +562,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }));
   const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets,
     gitRemoteNames, localEdition, importedEdition: (vault, revision) => editionKind(vault, revision) === 'imported',
-    stopAgentWork: async (id) => { await chat.stopAgentWork(id); await telegram.stopAgentWork(id); },
+    withStoppedAgentWork: (id, finish) => chat.withStoppedAgentWork(id, async () => {
+      await telegram.stopAgentWork(id);
+      await finish();
+    }),
     closeProjectTerminals: (id) => terminals.closeProject(id) });
   const terminals = new ProjectTerminals();
   const terminalBinding = (id: string) => {
@@ -1910,11 +1924,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/limits') {
       if (method === 'POST') {
-        const limits = parseHistoryLimits(await body(request));
+        const { turnConcurrency, ...input } = await body(request);
+        const limits = parseHistoryLimits(input);
         if (!limits) throw new HttpError(400, 'invalid-turn-limits');
+        // Turns that run at the same time across conversations (protects the gateway's quota; not a turn limit).
+        if (turnConcurrency !== undefined) runtime.modelSeat?.setCapacity(store.saveTurnConcurrency(turnConcurrency));
         store.saveHistoryLimits(limits);
       }
-      send(response, 200, { values: store.historyLimits(), fields: historyLimitFields });
+      send(response, 200, { values: store.historyLimits(), fields: historyLimitFields,
+        concurrency: { value: store.turnConcurrency(), min: 1, max: maxTurnConcurrency, initial: defaultTurnConcurrency } });
       return;
     }
     if (path === '/api/settings/projects/root') {
@@ -2909,6 +2927,19 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         undefined, undefined, AbortSignal.any([client.signal, timeout]), { owner: csrf, current: () => auth.stillPaired(csrf) });
       session.title = store.sessions(true, id)[0]?.title;
       send(response, 202, result);
+    }
+    else if (method === 'POST' && resource === 'routed-messages' && item === undefined) {
+      const input = await body(request);
+      if (typeof input.id !== 'string' || !uuid.test(input.id)) throw new HttpError(400, 'invalid-json');
+      if (input.action === 'edit' || input.action === 'remove') {
+        // A waiting message (not yet delivered to the running work) can be edited or removed.
+        if (input.action === 'edit' && (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 16_000)) {
+          throw new HttpError(400, 'invalid-message');
+        }
+        send(response, 200, chat.reviseRouted(session, input.id, input.action === 'edit' ? input.text as string : null));
+      } else if (input.to === 'merge' || input.to === 'queue' || input.to === 'fork') {
+        send(response, 200, await chat.reroute(session, input.id, input.to, { owner: csrf, current: () => auth.stillPaired(csrf) }));
+      } else throw new HttpError(400, 'invalid-json');
     }
     else if (method === 'POST' && resource === 'cancel-turn') {
       const input = await body(request);

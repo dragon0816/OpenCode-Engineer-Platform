@@ -276,8 +276,13 @@ test('restart inspects the turn in OpenCode and the owner API resolves it only a
     assert.deepEqual(checked, new Set(['active', 'inbox', 'messages']));
     assert.equal(web.get('run').state, 'indeterminate');
     assert.equal(items.get(lease.id)?.state, 'indeterminate');
+    // The turn in doubt keeps one model seat until OEP can show its session is idle; other conversations' work still
+    // runs in the remaining seats (owner decision 2026-12-02, three seats by default).
+    assert.equal(modelSeat.size, 3);
+    assert.equal(modelSeat.taken, 1);
     let acquired = false;
     void modelSeat.run(async () => { acquired = true; modelRan(); });
+    assert.equal(acquired, true);
     const launch = new URL(app.pairURL());
     const { origin } = launch;
     const url = origin + '/api/work-items';
@@ -299,12 +304,13 @@ test('restart inspects the turn in OpenCode and the owner API resolves it only a
     const headers = { cookie, 'x-oep-csrf': csrf };
     assert.equal((await post({ ...decision, leaseId: 'old' }, headers)).status, 409);
     assert.equal((await post(decision, headers)).status, 409);
-    assert.equal(acquired, false);
+    assert.equal(modelSeat.taken, 1, 'the seat stays held while the upstream session may still be active');
     upstreamActive = false;
     assert.equal((await post(decision, headers)).status, 200);
     assert.equal(items.get(lease.id)?.state, 'cancelled');
     assert.equal(items.get(lease.id)?.leaseId, null);
     assert.equal(web.get('run').state, 'cancelled');
+    assert.equal(modelSeat.taken, 0);
     await waitForModel;
   } finally {
     modelSeat.release(lease.id);

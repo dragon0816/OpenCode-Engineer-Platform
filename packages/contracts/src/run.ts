@@ -35,6 +35,8 @@ export type ModelCall = {
   firstByteMs?: number;
   /** Estimated prompt tokens of the request as sent upstream, by part (sizes only, never content). */
   prompt?: PromptSize;
+  /** The run the request belonged to (scoped relay only; null when it matched no running turn). */
+  turn?: string | null;
 };
 
 export type PromptSize = { system: number; tools: number; toolCount: number; history: number; turn: number; attachments: number; total: number };

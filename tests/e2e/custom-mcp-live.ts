@@ -18,12 +18,15 @@ mkdirSync(audit);
 mkdirSync(profile);
 const requests = new Map<string, string[]>();
 const toolReplies = new Map<string, string>();
+const modelSteps = new Map<string, { ready: boolean; release: PromiseWithResolvers<void> }>();
+const mergedText = 'Keep going after the synthetic tool error.';
 let restarts = 0;
 const runtime = await startRuntime(audit, {
   url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-mcp-live', isolatedJob: true,
   fetch: async (_target, init) => {
     const { model, messages, tools } = JSON.parse(String(init?.body)) as WireRequest;
-    const text = JSON.stringify(messages.findLast(message => message.role === 'user')?.content);
+    const text = JSON.stringify(messages.findLast(message => message.role === 'user' &&
+      !JSON.stringify(message.content)?.includes(mergedText))?.content);
     const prompt = /SYNTHETIC-LIVE-\d/.exec(text)?.[0];
     if (prompt) requests.set(prompt, tools?.flatMap((tool) => tool.function?.name ?? []) ?? []);
     if (prompt === 'SYNTHETIC-LIVE-4' || prompt === 'SYNTHETIC-LIVE-5') {
@@ -31,10 +34,14 @@ const runtime = await startRuntime(audit, {
       if (!result) {
         const tool = tools?.find(tool => tool.function?.name?.endsWith('_synthetic_catalog'))?.function?.name;
         assert.ok(tool);
+        const step = modelSteps.get(prompt)!;
+        step.ready = true;
+        await step.release.promise;
         return completion(model, [{ role: 'assistant', content: 'Synthetic partial answer.' },
           ...toolCall(0, 'call_synthetic_mcp', tool, { slow: prompt === 'SYNTHETIC-LIVE-5' })], 'tool_calls');
       }
       toolReplies.set(prompt, JSON.stringify(result.content));
+      assert.match(JSON.stringify(messages[messages.indexOf(result) + 1]?.content), /Keep going after the synthetic tool error/);
       return completion(model, [{ role: 'assistant', content: 'Synthetic final answer after the tool error.' }], 'stop');
     }
     return completion(model, [{ role: 'assistant', content: 'Synthetic reply' }], 'stop');
@@ -106,7 +113,13 @@ await import(${JSON.stringify(new URL('../fixtures/mcp/stdio.mjs', import.meta.u
     assert.ok((await turn('SYNTHETIC-LIVE-2')).includes(tool), 'the new tool reaches the model without a restart');
 
     for (const [prompt, reason] of [['SYNTHETIC-LIVE-4', 'tool-execution-failed'], ['SYNTHETIC-LIVE-5', 'tool-execution-timeout']]) {
+      const step = { ready: false, release: Promise.withResolvers<void>() };
+      modelSteps.set(prompt, step);
       const { route, run } = await ask(prompt);
+      await until(async () => step.ready || undefined, 30_000);
+      const merged = await post(route + '/turns', { id: randomUUID(), text: mergedText, attachments: [], workbook: false, route: 'merge' }, 202);
+      assert.equal(merged.routed.state, 'pending');
+      step.release.resolve();
       const state = await until(async () => {
         const response = await fetch(origin + route + '/state', { headers: { cookie } });
         assert.equal(response.status, 200);
@@ -128,7 +141,10 @@ await import(${JSON.stringify(new URL('../fixtures/mcp/stdio.mjs', import.meta.u
     // The same pairing still works.
     assert.equal((await fetch(origin + '/api/settings/mcp/custom', { headers: { cookie } })).status, 200);
     console.log(JSON.stringify({ added: tool, coldStartRetried: true, failedToolTurnsVerified: toolReplies.size, restarts }));
-  } finally { await adapter.close(); }
+  } finally {
+    for (const { release } of modelSteps.values()) release.resolve();
+    await adapter.close();
+  }
 } finally {
   const cleanup = await runtime.stop();
   assert.equal(cleanup.orphans, 0);

@@ -82,8 +82,8 @@ function bindInput(value: unknown) {
 export const projectGitFolder = 'project-git';
 export type AgentManagementOptions = { secrets?: Secrets; git?: ProjectGit; dataRoot?: string; gitRemoteNames?: () => Map<string, string>;
   localEdition?: (vault: string, revision: string) => boolean; importedEdition?: (vault: string, revision: string) => boolean;
-  /** Stops the assistant's unfinished turns before it is archived or deleted. */
-  stopAgentWork?: (id: string) => Promise<void>;
+  /** Stops unfinished turns and prevents new chat work until the archive or delete finishes. */
+  withStoppedAgentWork?: (id: string, finish: () => Promise<void>) => Promise<void>;
   /** Closes the project terminals of the assistant before it is archived or deleted. */
   closeProjectTerminals?: (id: string) => Promise<unknown> };
 
@@ -375,12 +375,14 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
           throw new HttpError(409, 'agent-channel-bound');
         }
         // Stop the assistant's own turns and terminals so nothing keeps running once it leaves the lists.
-        await options.stopAgentWork?.(id);
-        await options.closeProjectTerminals?.(id);
-        // Archiving keeps every record, including the project folder binding and its access, so restoring brings the
-        // project back as it was (DECISIONS 2026-12-02 Project archive). Deleting an assistant still detaches its folder.
-        if (action === 'archive') store.updateAgent(id, revision, null, telegram.agentStatus(id), false);
-        else telegram.archiveAgent(id, revision, telegram.agentStatus(id), removeProject);
+        const finish = async () => {
+          await options.closeProjectTerminals?.(id);
+          // Archiving keeps the project binding and its access. Deleting an assistant detaches its folder.
+          if (action === 'archive') store.updateAgent(id, revision, null, telegram.agentStatus(id), false);
+          else telegram.archiveAgent(id, revision, telegram.agentStatus(id), removeProject);
+        };
+        if (options.withStoppedAgentWork) await options.withStoppedAgentWork(id, finish);
+        else await finish();
       } else {
         if (keys.length) throw invalid();
         if (action === 'restore') store.restoreAgent(id, revision);

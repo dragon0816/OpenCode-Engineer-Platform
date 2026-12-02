@@ -57,7 +57,7 @@ export function importKnowledgeRepository(path: string, folder: string, source?:
 }
 
 export async function startKnowledgeRuntime(profile: string, audit: string,
-  options: Pick<Parameters<typeof startGateway>[0], 'url' | 'key' | 'alias' | 'fetch'> & { aliases: readonly string[] },
+  options: Pick<Parameters<typeof startGateway>[0], 'url' | 'key' | 'alias' | 'fetch' | 'additionalAlias' | 'invalidModel'> & { aliases: readonly string[] },
   defaultAlias: () => string, modelSeat: ModelSeat) {
   const databaseRoot = dirname(profile);
   const path = join(databaseRoot, knowledgeFile);
@@ -115,6 +115,9 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
         modelSeat.run(() => knowledgeCompletion(relay!, models.has(model) ? model : defaultAlias(), prompt, input, signal, beforeRequest, maxTokens), signal),
       workflowInTurn: (prompt: string, input: unknown, signal: AbortSignal, model: string, beforeRequest?: () => void, maxTokens?: number) =>
         nested.run(() => knowledgeCompletion(relay!, model, prompt, input, signal, beforeRequest, maxTokens), signal),
+      // One short model call outside the turn seats (the relatedness check of a message sent during a running turn).
+      quick: (prompt: string, input: unknown, signal: AbortSignal, model: string) =>
+        knowledgeCompletion(relay!, model, prompt, input, signal, undefined, 60),
       close };
   } catch (error) {
     try { await close(); }
