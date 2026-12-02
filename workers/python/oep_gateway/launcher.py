@@ -19,7 +19,6 @@ import importlib
 import importlib.metadata
 import logging
 import os
-import socket
 import sys
 from collections.abc import Callable, MutableMapping, Sequence
 from hmac import compare_digest
@@ -44,6 +43,7 @@ from oep_gateway.config import (
     read_launch_config,
     validate_config_text,
 )
+from oep_gateway.control import port_in_use
 
 #: Remote fetches LiteLLM makes at import or startup, each replaced by the
 #: copy it ships. Set only where the person has not set them.
@@ -52,6 +52,7 @@ OFFLINE_ENVIRONMENT = {
     "LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS": "True",
     "LITELLM_LOCAL_BLOG_POSTS": "True",
     "LITELLM_LOCAL_POLICY_TEMPLATES": "True",
+    "LITELLM_DONT_SHOW_FEEDBACK_BOX": "True",
     # No admin UI or Swagger page on a personal gateway.
     "DISABLE_ADMIN_UI": "True",
     "NO_DOCS": "True",
@@ -65,14 +66,6 @@ EXIT_PATCH = 3
 def offline_environment(environ: MutableMapping[str, str]) -> None:
     for name, value in OFFLINE_ENVIRONMENT.items():
         environ.setdefault(name, value)
-
-
-def port_in_use(port: int, host: str = LOOPBACK, timeout: float = 0.5) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
 
 
 def litellm_version() -> str | None:

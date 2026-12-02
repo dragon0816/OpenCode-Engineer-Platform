@@ -63,6 +63,13 @@ class GatewayModel:
 class GatewayConfigError(ValueError):
     """The settings or the rendered configuration are not usable."""
 
+    def __init__(self, message: str, *, field: str = "", line: int | None = None,
+                 column: int | None = None) -> None:
+        super().__init__(message)
+        self.field = field
+        self.line = line
+        self.column = column
+
 
 def default_home(environ: Mapping[str, str] | None = None) -> Path:
     env = os.environ if environ is None else environ
@@ -153,12 +160,12 @@ class GatewaySettings:
             raise GatewayConfigError("the sign-in path must start with / and be a plain path")
         names = [model.name for model in self.models]
         if len(names) != len(set(names)):
-            raise GatewayConfigError("each model name may appear once")
+            raise GatewayConfigError("each model name may appear once", field="models")
         for model in self.models:
             if not _NAME.match(model.name) or not _NAME.match(model.upstream):
-                raise GatewayConfigError(f"model name not accepted: {model.name!r}")
+                raise GatewayConfigError("a model name is invalid", field="models")
         if self.default_model and self.default_model not in names:
-            raise GatewayConfigError("the default model must be one of the models")
+            raise GatewayConfigError("the default model must be one of the models", field="models")
 
     @property
     def configured(self) -> bool:
@@ -196,15 +203,18 @@ class GatewaySettings:
     def from_json(cls, data: Mapping[str, object]) -> GatewaySettings:
         raw_models = data.get("models", [])
         if not isinstance(raw_models, Sequence) or isinstance(raw_models, str):
-            raise GatewayConfigError("models must be a list")
+            raise GatewayConfigError("models must be a list", field="models")
         parsed = []
         for item in raw_models:
+            if isinstance(item, str):
+                parsed.append(GatewayModel(item, item))
+                continue
             if not isinstance(item, Mapping):
-                raise GatewayConfigError("each model is an object with name and upstream")
+                raise GatewayConfigError("each model must be a name or an object with name and upstream", field="models")
             name, upstream = item.get("name"), item.get("upstream", item.get("name"))
             note = item.get("note", "")
             if not isinstance(name, str) or not isinstance(upstream, str):
-                raise GatewayConfigError("each model needs a name and an upstream")
+                raise GatewayConfigError("each model needs a name and an upstream", field="models")
             parsed.append(GatewayModel(name, upstream, note if isinstance(note, str) else ""))
         port = data.get("port", DEFAULT_PORT)
         upstream = data.get("upstream", "")
@@ -237,19 +247,53 @@ class GatewaySettings:
         return Path(self.secrets_file) if self.secrets_file else paths.secrets
 
 
-def load_settings(paths: GatewayPaths) -> GatewaySettings:
-    """The settings in the gateway home, or the empty defaults when there are none."""
+def read_settings_object(paths: GatewayPaths) -> Mapping[str, object]:
     try:
         text = paths.settings.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
-        return GatewaySettings()
+        return {}
+    except (UnicodeError, OSError) as error:
+        raise GatewayConfigError(f"{SETTINGS_FILE} could not be read as UTF-8") from error
     try:
         data = json.loads(text)
-    except ValueError as error:
-        raise GatewayConfigError(f"{SETTINGS_FILE} is not valid JSON") from error
+    except json.JSONDecodeError as error:
+        raise GatewayConfigError(f"{SETTINGS_FILE} is not valid JSON (line {error.lineno}, column {error.colno})",
+                                 line=error.lineno, column=error.colno) from error
     if not isinstance(data, dict):
         raise GatewayConfigError(f"{SETTINGS_FILE} must hold an object")
-    return GatewaySettings.from_json(data)
+    return data
+
+
+def load_settings(paths: GatewayPaths) -> GatewaySettings:
+    """The settings in the gateway home, or the empty defaults when there are none."""
+    return GatewaySettings.from_json(read_settings_object(paths))
+
+
+def repairable_settings(paths: GatewayPaths) -> tuple[GatewaySettings, bool]:
+    """Keep independently valid settings when an explicit write repairs the file."""
+    try:
+        data = read_settings_object(paths)
+    except GatewayConfigError:
+        return GatewaySettings(), True
+    try:
+        return GatewaySettings.from_json(data), False
+    except GatewayConfigError:
+        accepted: dict[str, object] = {}
+        for name in GatewaySettings().to_json():
+            if name not in data or name == "default_model":
+                continue
+            candidate = {**accepted, name: data[name]}
+            try:
+                GatewaySettings.from_json(candidate)
+            except GatewayConfigError:
+                continue
+            accepted = candidate
+        if "default_model" in data:
+            try:
+                return GatewaySettings.from_json({**accepted, "default_model": data["default_model"]}), True
+            except GatewayConfigError:
+                pass
+        return GatewaySettings.from_json(accepted), True
 
 
 def save_settings(paths: GatewayPaths, settings: GatewaySettings) -> None:
@@ -368,14 +412,24 @@ def validate_config_text(text: str, allow_lan: bool = False) -> list[str]:
     return problems
 
 
+def derived_config_stale(paths: GatewayPaths, settings: GatewaySettings, expected: str | None = None) -> bool:
+    if not settings.managed or not settings.configured:
+        return False
+    try:
+        return (paths.config.stat().st_mtime_ns < paths.settings.stat().st_mtime_ns or
+                paths.config.read_text(encoding="utf-8") != (expected if expected is not None else render_config(settings)))
+    except (OSError, UnicodeError):
+        return True
+
+
 def read_launch_config(paths: GatewayPaths, settings: GatewaySettings) -> str:
-    """Migrate an older built-in loopback config before it starts."""
-    text = paths.config.read_text(encoding="utf-8")
-    if settings.managed and not settings.allow_lan and not validate_config_text(text, allow_lan=True):
-        text = _MASTER_KEY_SETTING.sub(r"\1 null", text, count=1)
-        write_atomically(paths.config, text)
-        write_handoff(paths, settings)
-    return text
+    if settings.managed:
+        expected = render_config(settings)
+        if derived_config_stale(paths, settings, expected):
+            write_atomically(paths.config, expected)
+            write_handoff(paths, settings)
+        return expected
+    return paths.config.read_text(encoding="utf-8")
 
 
 def write_handoff(paths: GatewayPaths, settings: GatewaySettings, version: str | None = None) -> None:
@@ -412,7 +466,7 @@ def write_handoff(paths: GatewayPaths, settings: GatewaySettings, version: str |
 
 
 def init_home(
-    paths: GatewayPaths, settings: GatewaySettings | None = None, *, force: bool = False
+    paths: GatewayPaths, settings: GatewaySettings | None = None, *, force: bool = False, render: bool = True
 ) -> list[Path]:
     """Write gateway.json and litellm-config.yaml.
 
@@ -426,7 +480,7 @@ def init_home(
         save_settings(paths, settings or GatewaySettings())
         written.append(paths.settings)
     current = load_settings(paths)
-    if current.configured and (force or settings is not None or not paths.config.exists()):
+    if render and current.configured and (force or settings is not None or not paths.config.exists()):
         write_atomically(paths.config, render_config(current))
         written.append(paths.config)
     paths.logs.mkdir(parents=True, exist_ok=True)

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import socket
 import subprocess
+import sys
+import time
 import types
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch as mock_patch
 
 from gateway.support import HomeCase, fake_jwt, settings
 from oep_gateway import cli, control, launcher, patch, secrets_file, state, token_refresh
@@ -63,14 +68,87 @@ class Status(HomeCase):
 
         result = control.start(self.paths, {}, probe=lambda _p: False, alive=lambda pid: pid == 99, spawner=spawner)
         self.assertEqual(result.state, "starting")
-        self.assertEqual(spawned[0][1:3], ["-I", str(python.parent / "oep_gateway_run.py")])
-        self.assertEqual(spawned[0][3:6], ["--home", str(self.home), "launch"])
+        self.assertEqual(spawned[0][:6], [str(python), "-I", "-X", "utf8", "-u", str(python.parent / "oep_gateway_run.py")])
+        self.assertEqual(spawned[0][6:9], ["--home", str(self.home), "launch"])
         # The command must parse with the real command line (the gateway exits at once otherwise).
-        parsed = cli.parser().parse_args(spawned[0][3:])
+        parsed = cli.parser().parse_args(spawned[0][6:])
         self.assertEqual((parsed.action, parsed.home), ("launch", str(self.home)))
         task = control.launch_command(python, self.paths, refresh_if_due=True)
-        parsed = cli.parser().parse_args(task[3:])
+        parsed = cli.parser().parse_args(task[6:])
         self.assertEqual((parsed.action, parsed.refresh_if_due), ("launch", True))
+
+    def test_start_waits_for_an_existing_start_instead_of_spawning_twice(self) -> None:
+        state.update(self.paths.state, pid=42)
+        ready = False
+
+        def sleep(_seconds: float) -> None:
+            nonlocal ready
+            ready = True
+
+        def unexpected_spawn(*_args: object) -> int:
+            self.fail("starting an existing gateway spawned a second copy")
+
+        result = control.start(self.paths, {}, wait_seconds=2, probe=lambda _p: ready,
+                               alive=lambda pid: pid == 42, occupied=lambda _p: False,
+                               sleep=sleep, spawner=unexpected_spawn)
+        self.assertEqual((result.state, result.pid), ("serving", 42))
+
+    def test_detached_start_keeps_serving_with_redirected_utf8(self) -> None:
+        with socket.socket() as candidate:
+            candidate.bind(("127.0.0.1", 0))
+            port = candidate.getsockname()[1]
+        save_settings(self.paths, settings(python=sys.executable, port=port))
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(3600))
+        bootstrap = self.home / "fixture.py"
+        bootstrap.write_text(f"""import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+assert sys.flags.utf8_mode == 1 and not sys.stdout.isatty()
+print('Gateway starting \\u2588\\U0001f680', flush=True)
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == '/health/liveliness' else 404)
+        self.end_headers()
+HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()
+""", encoding="utf-8")
+        children: list[subprocess.Popen] = []
+        popen = subprocess.Popen
+
+        def launch(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            children.append(child)
+            return child
+
+        env = {**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}
+        try:
+            with mock_patch.object(control, "bootstrap_of", return_value=bootstrap), mock_patch.object(subprocess, "Popen", side_effect=launch):
+                result = control.start(self.paths, env, wait_seconds=8)
+            self.assertEqual((result.state, result.ours), ("serving", True))
+            self.assertEqual(result.pid, children[0].pid)
+            time.sleep(0.25)
+            self.assertTrue(control.health(port))
+            self.assertIn("Gateway starting \u2588\U0001f680", self.read(self.paths.log))
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    control.kill_tree(child.pid)
+                child.wait(timeout=5)
+
+    def test_start_reports_a_classified_error_when_the_child_exits_early(self) -> None:
+        with socket.socket() as candidate:
+            candidate.bind(("127.0.0.1", 0))
+            port = candidate.getsockname()[1]
+        save_settings(self.paths, settings(python=sys.executable, port=port))
+        token = fake_jwt(3600)
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, token)
+        bootstrap = self.home / "exit.py"
+        bootstrap.write_text(f"raise ImportError({token!r})\n", encoding="utf-8")
+        with mock_patch.object(control, "bootstrap_of", return_value=bootstrap), mock_patch.object(cli, "emit") as emit:
+            self.assertEqual(cli.main(["--home", str(self.home), "start", "--wait", "8"]), 1)
+        report = emit.call_args.args[0]
+        self.assertEqual((report["state"], report["code"], report["log_file"]), ("stopped", "crashed", "logs/gateway.log"))
+        self.assertEqual(report["issue"], {"code": "crashed", "summary": "runtime-import"})
+        self.assertEqual(report["log_summary"], "The gateway could not import a required component.")
+        self.assertNotIn(token, str(report))
 
     def test_start_refuses_unconfigured_or_unmanaged(self) -> None:
         save_settings(self.paths, GatewaySettings())
@@ -80,6 +158,25 @@ class Status(HomeCase):
         with self.assertRaises(control.GatewayControlError) as raised:
             control.start(self.paths, {}, probe=lambda _p: False, alive=lambda _p: False, spawner=lambda *_: 1)
         self.assertEqual(raised.exception.code, "not_managed")
+
+    def test_status_explains_stopped_gateway_and_summarizes_crashes_without_log_values(self) -> None:
+        def issue(occupied: bool = False):
+            return control.status(self.paths, {}, probe=lambda _p: False, alive=lambda _p: False,
+                                  occupied=lambda _p: occupied).issue
+
+        save_settings(self.paths, GatewaySettings())
+        self.assertEqual(issue(), {"code": "upstream-missing"})
+        save_settings(self.paths, settings())
+        self.assertEqual(issue(), {"code": "token-missing"})
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(-60))
+        self.assertEqual(issue(), {"code": "token-expired"})
+        token = fake_jwt(3600)
+        secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, token)
+        self.assertEqual(issue(), {"code": "not-running"})
+        self.assertEqual(issue(occupied=True), {"code": "port-in-use"})
+        state.update(self.paths.state, pid=123456)
+        self.paths.log.write_text("=== gateway start synthetic ===\nModuleNotFoundError: " + token, encoding="utf-8")
+        self.assertEqual(issue(), {"code": "crashed", "summary": "runtime-import"})
 
 
 class Launcher(HomeCase):
@@ -244,9 +341,17 @@ class Autostart(HomeCase):
         self.assertIn("--refresh-if-due", script)
         refused = control.set_autostart(self.paths, True, {}, runner=lambda _a: completed(1), run_key=keys)
         self.assertTrue(refused["run_key"])
-        self.assertIn("launch", keys.value or "")
+        self.assertIn("start --refresh-if-due", keys.value or "")
         control.set_autostart(self.paths, False, {}, runner=lambda _a: completed(1), run_key=keys)
         self.assertIsNone(keys.value)
+
+    def test_existing_windowless_logon_registration_routes_through_start(self) -> None:
+        result = control.status(self.paths, {}, probe=lambda _p: False, occupied=lambda _p: False)
+        arguments = ["--home", str(self.home), "launch", "--refresh-if-due"]
+        with mock_patch.object(sys, "executable", str(self.home / "pythonw.exe")), \
+             mock_patch.object(control, "start", return_value=result) as start, mock_patch.object(cli, "emit"):
+            cli.main(arguments)
+        start.assert_called_once_with(self.paths, refresh_if_due=True)
 
 
 class Patch(unittest.TestCase):

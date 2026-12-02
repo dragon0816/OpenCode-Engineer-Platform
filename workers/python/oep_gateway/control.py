@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import socket
 import subprocess
 import sys
 import time
@@ -28,12 +30,15 @@ from pathlib import Path
 
 from oep_gateway import LOOPBACK, PINNED_LITELLM_VERSION, secrets_file, state
 from oep_gateway.config import (
+    MASTER_KEY_VARIABLE,
     TOKEN_VARIABLE,
     GatewayConfigError,
     GatewayPaths,
     GatewaySettings,
+    derived_config_stale,
     load_settings,
     read_launch_config,
+    repairable_settings,
     validate_config_text,
 )
 from oep_gateway.token_refresh import POWERSHELL_SWITCHES, powershell_executable, quoted
@@ -68,6 +73,14 @@ def health(port: int, timeout: float = 2.0) -> bool:
         return False
 
 
+def port_in_use(port: int) -> bool:
+    try:
+        with socket.create_connection((LOOPBACK, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
 def process_alive(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -92,13 +105,16 @@ def process_alive(pid: int) -> bool:
     return True
 
 
-def gateway_python(settings: GatewaySettings, environ: Mapping[str, str]) -> Path:
-    chosen = settings.python or environ.get(PYTHON_VARIABLE, "") or sys.executable
-    return Path(chosen)
+def gateway_python(paths: GatewayPaths, settings: GatewaySettings, environ: Mapping[str, str]) -> Path:
+    chosen = settings.python or environ.get(PYTHON_VARIABLE)
+    if chosen:
+        return Path(chosen)
+    bundled = paths.runtime / "python.exe"
+    return bundled if settings.managed and bundled.is_file() else Path(sys.executable)
 
 
 def windowless(python: Path) -> Path:
-    """pythonw.exe beside python.exe, so autostart opens no console."""
+    """Keep the autostart trampoline quiet until it spawns the gateway with a log."""
     candidate = python.with_name("pythonw.exe")
     if python.name.lower() == "python.exe" and candidate.is_file():
         return candidate
@@ -142,6 +158,9 @@ class GatewayStatus:
     auth_current: bool = False
     started_at: str | None = None
     autostart: dict[str, object] = field(default_factory=dict)
+    issue: dict[str, object] | None = None
+    config_stale: bool = False
+    port_changed: bool = False
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -165,7 +184,35 @@ class GatewayStatus:
             "auth_current": self.auth_current,
             "started_at": self.started_at,
             "autostart": self.autostart,
+            "issue": self.issue,
+            "config_stale": self.config_stale,
+            "port_changed": self.port_changed,
         }
+
+
+def crash_summary(log: Path) -> str:
+    """Classify the tail of the last start. Log text can echo upstream credentials."""
+    try:
+        with log.open("rb") as source:
+            source.seek(max(0, source.seek(0, os.SEEK_END) - 16384))
+            tail = source.read(16384).decode("utf-8", "replace").rsplit("=== gateway start ", 1)[-1]
+    except OSError:
+        return "unexpected-exit"
+    startup_error = False
+    for line in reversed(tail.splitlines()[-40:]):
+        if re.search(r"address already in use|winerror 10048|errno 98", line, re.I):
+            return "address-in-use"
+        if "the streaming patch" in line or line.startswith("gateway: cannot patch"):
+            return "runtime-patch"
+        if "LiteLLM is not installed" in line or "ModuleNotFoundError:" in line or "ImportError:" in line:
+            return "runtime-import"
+        if "UnicodeEncodeError:" in line:
+            return "output-encoding"
+        if "yaml." in line:
+            return "invalid-yaml"
+        if "Application startup failed" in line or "Traceback (most recent call last)" in line:
+            startup_error = True
+    return "startup-error" if startup_error else "unexpected-exit"
 
 
 def status(
@@ -174,32 +221,55 @@ def status(
     *,
     probe: Callable[[int], bool] = health,
     alive: Callable[[int], bool] = process_alive,
+    occupied: Callable[[int], bool] = port_in_use,
     autostart_query: Callable[[], dict[str, object]] | None = None,
 ) -> GatewayStatus:
     env = os.environ if environ is None else environ
     problems: list[str] = []
+    issue: dict[str, object] | None = None
     try:
         settings = load_settings(paths)
     except GatewayConfigError as error:
-        settings = GatewaySettings()
+        settings, _ = repairable_settings(paths)
         problems.append(str(error))
+        issue = {"code": "models-invalid" if error.field == "models" else "config-invalid"}
+        if error.line is not None:
+            issue.update(line=error.line, column=error.column)
+    valid_settings = issue is None
     problems += settings.problems()
     if settings.configured:
         try:
             problems += validate_config_text(paths.config.read_text(encoding="utf-8"), settings.allow_lan)
-        except FileNotFoundError:
+        except (OSError, UnicodeError):
             problems.append("no_configuration")
-    values = secrets_file.read(settings.secrets_path(paths))
+    try:
+        values = secrets_file.read(settings.secrets_path(paths))
+    except (OSError, UnicodeError):
+        values = {}
     token = secrets_file.token_info(values.get(TOKEN_VARIABLE))
     facts = state.read(paths.state)
     raw_pid = facts.get("pid")
     pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else None
     running = pid is not None and alive(pid)
-    serving = probe(settings.port)
+    same_port = facts.get("port", settings.port) == settings.port
+    serving = (issue is None or running) and probe(settings.port)
     current = "serving" if serving else "starting" if running else "stopped"
     refreshed = facts.get("last_refresh_at")
     refresh_error = facts.get("last_refresh_error")
     started_at = facts.get("started_at")
+    if issue is None and (not serving or not (running and same_port)):
+        if serving or (not running or not same_port) and occupied(settings.port):
+            issue = {"code": "port-in-use"}
+        elif not settings.configured:
+            issue = {"code": "upstream-missing"}
+        elif not token.present:
+            issue = {"code": "token-missing"}
+        elif token.expired():
+            issue = {"code": "token-expired"}
+        elif not running:
+            summary = ("runtime-launch" if facts.get("start_failed") is True
+                       else crash_summary(paths.log) if pid is not None else None)
+            issue = {"code": "crashed", "summary": summary} if summary else {"code": "not-running"}
     return GatewayStatus(
         state=current,
         port=settings.port,
@@ -207,18 +277,21 @@ def status(
         pid=pid if running else None,
         config_problems=problems,
         token=token.to_json(),
-        key_present=settings.allow_lan and bool(secrets_file.master_key(settings.secrets_path(paths))),
+        key_present=settings.allow_lan and bool(values.get(MASTER_KEY_VARIABLE)),
         last_refresh_at=refreshed if isinstance(refreshed, str) else None,
         last_refresh_error=refresh_error if isinstance(refresh_error, str) else None,
         last_test=facts.get("last_test"),
-        litellm_version=installed_litellm(gateway_python(settings, env)),
+        litellm_version=installed_litellm(gateway_python(paths, settings, env)),
         managed=settings.managed,
         configured=settings.configured,
         upstream_configured=bool(settings.upstream),
         allow_lan=settings.allow_lan,
-        auth_current=running and facts.get("auth_mode") == settings.auth_mode,
+        auth_current=running and same_port and facts.get("auth_mode") == settings.auth_mode,
         started_at=started_at if running and isinstance(started_at, str) else None,
         autostart=autostart_query() if autostart_query else {},
+        issue=issue,
+        config_stale=valid_settings and derived_config_stale(paths, settings),
+        port_changed=running and not same_port,
     )
 
 
@@ -239,9 +312,15 @@ def bootstrap_of(python: Path) -> Path:
     return python.parent / BOOTSTRAP
 
 
-def launch_command(python: Path, paths: GatewayPaths, *, refresh_if_due: bool = False) -> list[str]:
+def bootstrap_command(python: Path, paths: GatewayPaths, action: str) -> list[str]:
     # Bytecode is cached in the runtime folder (the user's own profile): without it every start recompiles LiteLLM.
-    command = [str(python), "-I", str(bootstrap_of(python)), "--home", str(paths.home), "launch"]
+    # -I ignores PYTHONIOENCODING and PYTHONUTF8. The console executable writes UTF-8 to the redirected log.
+    return [str(python), "-I", "-X", "utf8", "-u", str(bootstrap_of(python)), "--home", str(paths.home), action]
+
+
+def launch_command(python: Path, paths: GatewayPaths, *, refresh_if_due: bool = False) -> list[str]:
+    console = python.with_name("python.exe") if python.name.lower() == "pythonw.exe" else python
+    command = bootstrap_command(console, paths, "launch")
     if refresh_if_due:
         command.append("--refresh-if-due")
     return command
@@ -263,11 +342,7 @@ def spawn_detached(command: Sequence[str], log: Path, environ: Mapping[str, str]
     rotate_log(log)
     flags = 0
     if sys.platform == "win32":
-        flags = (
-            subprocess.CREATE_NEW_PROCESS_GROUP
-            | subprocess.DETACHED_PROCESS
-            | subprocess.CREATE_NO_WINDOW
-        )
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     with log.open("ab") as output:
         output.write(f"=== gateway start {datetime.now(UTC).isoformat()} ===\n".encode())
         output.flush()
@@ -288,34 +363,41 @@ def start(
     environ: Mapping[str, str] | None = None,
     *,
     wait_seconds: float = 0.0,
+    refresh_if_due: bool = False,
     probe: Callable[[int], bool] = health,
     alive: Callable[[int], bool] = process_alive,
+    occupied: Callable[[int], bool] = port_in_use,
     spawner: Spawner = spawn_detached,
     sleep: Callable[[float], None] = time.sleep,
 ) -> GatewayStatus:
     env = dict(os.environ if environ is None else environ)
-    current = status(paths, env, probe=probe, alive=alive)
-    if current.state in ("serving", "starting"):
-        return current
+    current = status(paths, env, probe=probe, alive=alive, occupied=occupied)
     settings = load_settings(paths)
-    refuse_unmanaged(settings, "start")
-    problems = settings.problems()
-    if not problems:
-        try:
+    if current.issue and current.issue["code"] == "port-in-use":
+        return current
+    if current.state == "serving":
+        return current
+    pid = current.pid
+    if pid is None:
+        refuse_unmanaged(settings, "start")
+        problems = settings.problems()
+        if not problems:
             problems = validate_config_text(read_launch_config(paths, settings), settings.allow_lan)
-        except FileNotFoundError:
-            problems = ["no_configuration"]
-    if problems:
-        raise GatewayControlError("config", "; ".join(problems))
-    python = gateway_python(settings, env)
-    pid = spawner(launch_command(windowless(python), paths), paths.log, env)
-    state.update(paths.state, pid=pid, started_at=state.now_text(), port=settings.port)
+        if problems:
+            raise GatewayControlError("config", "; ".join(problems))
+        python = gateway_python(paths, settings, env)
+        try:
+            pid = spawner(launch_command(python, paths, refresh_if_due=refresh_if_due), paths.log, env)
+        except OSError:
+            state.update(paths.state, pid=None, start_failed=True)
+            return status(paths, env, probe=probe, alive=alive, occupied=occupied)
+        state.update(paths.state, pid=pid, started_at=state.now_text(), port=settings.port, start_failed=None)
     deadline = time.monotonic() + wait_seconds
     while wait_seconds > 0 and time.monotonic() < deadline:
-        if probe(settings.port) or not alive(pid):
+        if not alive(pid) or probe(settings.port):
             break
-        sleep(1.0)
-    return status(paths, env, probe=probe, alive=alive)
+        sleep(max(0.0, min(0.5, deadline - time.monotonic())))
+    return status(paths, env, probe=probe, alive=alive, occupied=occupied)
 
 
 def stop(
@@ -403,6 +485,20 @@ def _request(
             return int(error.code), json.loads(text)
         except ValueError:
             return int(error.code), text
+
+
+def verify_models(paths: GatewayPaths) -> dict[str, object]:
+    settings = load_settings(paths)
+    expected = {model.name for model in settings.models}
+    try:
+        code, listing = _request(f"http://{LOOPBACK}:{settings.port}/v1/models", "", None, 10.0)
+    except (OSError, ValueError):
+        return {"ok": False, "code": "not_running"}
+    rows = listing.get("data") if isinstance(listing, dict) else None
+    names = {row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)} if isinstance(rows, list) else set()
+    if code != 200 or not expected or not expected.issubset(names):
+        return {"ok": False, "code": "models_missing"}
+    return {"ok": True, "port": settings.port, "count": len(expected)}
 
 
 def test(
@@ -577,7 +673,8 @@ def set_autostart(
         return {"on": False, "task": False, "run_key": False}
     settings = load_settings(paths)
     refuse_unmanaged(settings, "autostart")
-    command = launch_command(windowless(gateway_python(settings, env)), paths, refresh_if_due=True)
+    python = windowless(gateway_python(paths, settings, env))
+    command = [*bootstrap_command(python, paths, "start"), "--refresh-if-due"]
     registered = runner(register_command(command))
     if registered.returncode == 0:
         keys.delete()
