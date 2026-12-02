@@ -99,12 +99,12 @@ export async function startCustomMcpBridge(definition: CustomStdioMcp, readCrede
         });
     });
     let nextId = 0;
-    const current = () => {
-      try { return !socket.destroyed && mcpExecutableIdentity(definition.command[0]) === original; }
+    const trustedExecutable = () => {
+      try { return mcpExecutableIdentity(definition.command[0]) === original; }
       catch { return false; }
     };
     async function send(method: string, phase: keyof CustomStdioMcp['timeouts'], params: unknown, signal?: AbortSignal) {
-      if (!current()) throw new Error('Local MCP executable changed or disconnected');
+      if (socket.destroyed || !trustedExecutable()) throw new Error('Local MCP executable changed or disconnected');
       const timer = AbortSignal.timeout(definition.timeouts[phase]);
       const stop = signal ? AbortSignal.any([signal, timer]) : timer;
       stop.throwIfAborted();
@@ -122,6 +122,6 @@ export async function startCustomMcpBridge(definition: CustomStdioMcp, readCrede
       try { socket.write(JSON.stringify(message) + '\n'); return await reply.promise; }
       finally { stop.removeEventListener('abort', abort); pending.delete(id); }
     }
-    return { send, close, current };
+    return { send, close, trustedExecutable };
   } catch (error) { await close(); throw error; }
 }

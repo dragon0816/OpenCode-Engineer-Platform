@@ -14,7 +14,7 @@ import { knowledgeMcpName, knowledgeToolName } from '../opencode/knowledge-mcp.t
 import { call } from '../opencode/client.ts';
 import { localGatewayRestartMessage, providerID } from '../opencode/gateway.ts';
 import { localGatewayFailure } from '../llm-gateway/control.ts';
-import { waitForOutcome } from '../opencode/reconcile.ts';
+import { TurnObservationUnavailable, waitForOutcome } from '../opencode/reconcile.ts';
 import { awaitBrokerReady, createSession, latestMessages, promptID, settledSubmissionCount, submitOnce, validateSessionProfile,
   withReadyPeer } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
@@ -41,7 +41,7 @@ import type { Destination } from '../channels/transport.ts';
 import type { ProjectID, WebSession, WebStore } from '../runs/web-store.ts';
 import { publishWorkbook, workbookLimit, workbookMime, workbookName } from '../runs/web-workbook.ts';
 import { readFileResult, runFiles, workbookInput } from '../runs/controlled-files.ts';
-import { ProbeDeadlineError, transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
+import { ProbeDeadlineError, ProbeTransportError, transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
 import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { HttpError } from './errors.ts';
 import { describeTurnError, webMessage } from './messages.ts';
@@ -1152,8 +1152,10 @@ export class ChatService {
     if (!item.runId || !this.store.hasTurn(item.runId)) return;
     const run = this.store.get(item.runId);
     if (run.state === 'indeterminate' || run.state === 'accepted' && outcome !== 'succeeded') {
+      const errors = outcome === 'succeeded' ? [] : outcome === 'failed' && item.reasonCode === 'runtime-reconciled'
+        ? ['OpenCode ended the turn before it produced a final answer'] : run.errors;
       this.store.change(run.id, outcome === 'succeeded' ? 'verified' : outcome,
-        { finishedAt: Date.now(), ...(outcome === 'succeeded' && { errors: [] }) });
+        { finishedAt: Date.now(), errors });
       const session = this.store.sessions(true).find(({ upstreamID }) => upstreamID === run.sessionID);
       if (session) this.notify(session.id);
     }
@@ -1742,6 +1744,10 @@ export class ChatService {
             return { isError: true, error: error instanceof HttpError ? error.detail.code : 'terminal-stopped' };
           }
         }
+        const custom = this.runtime.remoteMcp;
+        if (custom?.tools.some(tool => tool.name === name)) {
+          return await custom.invoke(name, args, toolSignal) ?? { isError: true, error: 'tool-result-unavailable' };
+        }
         if (name === delegateTool) confidential();
         if (name !== readFileTool) return this.delegations?.invoke(name, args, {
           store: this.store, session, input, channel, attachments: this.attachments, workspace: () => this.workspace(session),
@@ -1842,7 +1848,8 @@ export class ChatService {
       const answer = final || (completed && completion?.answer);
       clock.mark('reply');
       if (!verified || (!input.workbook && !workbookWritten && !answer) || (delegation && !answer)) {
-        error = await modelTurnFailure(calls);
+        error = outcome !== 'succeeded' && calls.every(call => call.status === 200) && (completion?.answer || clock.hasToolFailure())
+          ? 'OpenCode ended the turn before it produced a final answer' : await modelTurnFailure(calls);
       } else {
         signal.throwIfAborted();
         if (input.workbook || workbookWritten) {
@@ -1877,21 +1884,27 @@ export class ChatService {
         const calls = this.runtime.gatewaySince(cursor);
         error = calls.some((call) => call.error === 'local-gateway-restarting') ? await localGatewayFailure(localGatewayRestartMessage) :
           calls.some((call) => call.error === 'timeout') ? 'The model gateway timed out. OEP requested cancellation and will check the session' :
-            'The turn could not be confirmed. OEP requested cancellation and will check the session';
-        try { await client.session.interrupt({ sessionID }, call()); }
-        catch { /* The durable inbox and active status remain authoritative. */ }
-        if (!delegation && !task && !input.workbook && !workbookWritten && !signal.aborted) {
-          const evidence = await until(async deadline => {
-            const checking = AbortSignal.any([signal, deadline]);
-            checking.throwIfAborted();
-            const observed = await this.turnSettlement(sessionID, run.submissionID!, checking).catch(() => undefined);
-            return observed?.settled || observed?.succeeded ? observed : undefined;
-          }, 8_000).catch(() => undefined);
-          if (evidence) {
-            sent = false;
-            state = evidence.succeeded ? 'verified' : 'failed';
-            error = evidence.succeeded ? undefined : calls.length ? await modelTurnFailure(calls) : 'The turn could not be completed';
-          }
+            reason instanceof TurnObservationUnavailable || transportCause(reason) instanceof ProbeTransportError
+              ? 'The OpenCode session could not be read. OEP is checking the saved turn messages' :
+              'OEP could not confirm the submission in OpenCode. It is checking the saved turn messages';
+        const canInspect = !delegation && !task && !input.workbook && !workbookWritten && !signal.aborted;
+        const inspect = async (deadline: AbortSignal) => {
+          const checking = AbortSignal.any([signal, deadline]);
+          checking.throwIfAborted();
+          const observed = await this.turnSettlement(sessionID, run.submissionID!, checking).catch(() => undefined);
+          return observed?.settled || observed?.succeeded ? observed : undefined;
+        };
+        let evidence = canInspect ? await inspect(AbortSignal.timeout(2_000)).catch(() => undefined) : undefined;
+        if (!evidence) {
+          try { await client.session.interrupt({ sessionID }, call()); }
+          catch { /* The durable inbox and active status remain authoritative. */ }
+          if (canInspect) evidence = await until(inspect, 5_000).catch(() => undefined);
+        }
+        if (evidence) {
+          sent = false;
+          state = evidence.succeeded ? 'verified' : 'failed';
+          error = evidence.succeeded ? undefined : calls.some(call => call.status !== 200) ? await modelTurnFailure(calls) :
+            'OpenCode ended the turn before it produced a final answer';
         }
       } else if (reason instanceof HttpError) error = reason.message;
       else if (this.stop.signal.aborted) error = 'OEP stopped before this turn could finish';

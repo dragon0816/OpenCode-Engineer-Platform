@@ -98,7 +98,7 @@ export class Dispatcher {
     const handler = this.handlers.get(item.payload.kind);
     if (handler?.canResolve && !await handler.canResolve({ ...item, leaseId }, outcome)) return false;
     if (!(handler?.resolve?.({ ...item, leaseId }, outcome, reason) ?? this.items.resolve(id, leaseId, outcome, reason))) return false;
-    handler?.resolved?.({ ...item, leaseId }, outcome);
+    handler?.resolved?.({ ...item, leaseId, reasonCode: reason }, outcome);
     this.notify(id);
     this.kick();
     return true;

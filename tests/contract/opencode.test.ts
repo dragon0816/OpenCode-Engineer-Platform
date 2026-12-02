@@ -120,21 +120,22 @@ test('turn cancellation aborts both in-flight submission checks', async (t) => {
   assert.deepEqual(interrupted.sort(), ['inbox', 'messages']);
 });
 
-test('a missed peer ownership observation leaves the admitted turn running', async () => {
+test('a missed peer or interrupted socket observation leaves an active tool running', async () => {
   let observed = 0;
   const client = {
-    session: { get: async () => ({ outcome: 'succeeded' }), active: async () => ({}) },
+    session: { get: async () => ({ outcome: 'succeeded' }), active: async () => observed === 3 ? { ses_test: true } : {} },
     permission: { list: async () => {
       if (++observed === 1) {
         throw Object.assign(new Error('Transport', { cause: new PeerOwnershipTimeout() }), {
           name: 'ClientError', reason: 'Transport',
         });
       }
+      if (observed === 2) throw new ProbeTransportError();
       return [];
     } },
   } as unknown as OpenCodeClient;
   assert.equal(await waitForOutcome(client, 'ses_test'), 'succeeded');
-  assert.equal(observed, 2);
+  assert.equal(observed, 4);
   const unrelated = new ProbeTransportError('OpenCode listener ownership not verified');
   client.permission.list = async () => { throw unrelated; };
   await assert.rejects(waitForOutcome(client, 'ses_test'), error => error === unrelated);

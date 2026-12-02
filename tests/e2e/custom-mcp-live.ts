@@ -7,7 +7,7 @@ import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { customMcpName } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
-import { completion } from './synthetic-completion.ts';
+import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
 
@@ -17,14 +17,26 @@ const profile = join(root, 'profile');
 mkdirSync(audit);
 mkdirSync(profile);
 const requests = new Map<string, string[]>();
+const toolReplies = new Map<string, string>();
 let restarts = 0;
 const runtime = await startRuntime(audit, {
   url: 'http://example.invalid/v1', key: randomUUID(), alias: 'synthetic-mcp-live', isolatedJob: true,
   fetch: async (_target, init) => {
     const { model, messages, tools } = JSON.parse(String(init?.body)) as WireRequest;
-    const text = JSON.stringify(messages.at(-1)?.content);
+    const text = JSON.stringify(messages.findLast(message => message.role === 'user')?.content);
     const prompt = /SYNTHETIC-LIVE-\d/.exec(text)?.[0];
     if (prompt) requests.set(prompt, tools?.flatMap((tool) => tool.function?.name ?? []) ?? []);
+    if (prompt === 'SYNTHETIC-LIVE-4' || prompt === 'SYNTHETIC-LIVE-5') {
+      const result = messages.findLast(message => message.role === 'tool');
+      if (!result) {
+        const tool = tools?.find(tool => tool.function?.name?.endsWith('_synthetic_catalog'))?.function?.name;
+        assert.ok(tool);
+        return completion(model, [{ role: 'assistant', content: 'Synthetic partial answer.' },
+          ...toolCall(0, 'call_synthetic_mcp', tool, { slow: prompt === 'SYNTHETIC-LIVE-5' })], 'tool_calls');
+      }
+      toolReplies.set(prompt, JSON.stringify(result.content));
+      return completion(model, [{ role: 'assistant', content: 'Synthetic final answer after the tool error.' }], 'stop');
+    }
     return completion(model, [{ role: 'assistant', content: 'Synthetic reply' }], 'stop');
   },
 }, profile, []);
@@ -45,9 +57,15 @@ try {
       assert.equal(response.status, status, JSON.stringify(body));
       return body;
     };
-    const turn = async (prompt: string) => {
+    const ask = async (prompt: string) => {
       const { id } = await post('/api/projects/default/sessions', { agent: 'inspector' }, 201);
-      await post(`/api/projects/default/sessions/${id}/turns`, { id: randomUUID(), text: prompt, attachments: [], workbook: false }, 202);
+      const route = `/api/projects/default/sessions/${id}`;
+      const run = randomUUID();
+      await post(route + '/turns', { id: run, text: prompt, attachments: [], workbook: false }, 202);
+      return { route, run };
+    };
+    const turn = async (prompt: string) => {
+      await ask(prompt);
       return until(async () => requests.get(prompt), 30_000);
     };
     assert.deepEqual((await turn('SYNTHETIC-LIVE-1')).filter(name => name.startsWith('oep_custom_')), []);
@@ -66,8 +84,8 @@ await import(${JSON.stringify(new URL('../fixtures/mcp/stdio.mjs', import.meta.u
 `);
     const created = await post('/api/settings/mcp/custom', {
       action: 'create', name: 'Synthetic live catalog', transport: 'stdio', enabled: true,
-      command: [process.execPath, cold], cwd: root, environment: [],
-      timeouts: { startup: 5000, catalog: 5000, execution: 5000 }, dataScope: 'Synthetic', appliesToProjects: ['default'],
+      command: [process.execPath, cold, '--tool-errors'], cwd: root, environment: [],
+      timeouts: { startup: 5000, catalog: 5000, execution: 500 }, dataScope: 'Synthetic', appliesToProjects: ['default'],
     });
     const server = created.servers.find(({ id }: { id: string }) => id === created.changedId);
     // Adding the server is the owner's action: it is trusted, connected and needs no restart.
@@ -87,13 +105,29 @@ await import(${JSON.stringify(new URL('../fixtures/mcp/stdio.mjs', import.meta.u
     const tool = `${customMcpName(server.id)}_synthetic_catalog`;
     assert.ok((await turn('SYNTHETIC-LIVE-2')).includes(tool), 'the new tool reaches the model without a restart');
 
+    for (const [prompt, reason] of [['SYNTHETIC-LIVE-4', 'tool-execution-failed'], ['SYNTHETIC-LIVE-5', 'tool-execution-timeout']]) {
+      const { route, run } = await ask(prompt);
+      const state = await until(async () => {
+        const response = await fetch(origin + route + '/state', { headers: { cookie } });
+        assert.equal(response.status, 200);
+        const snapshot = await response.json();
+        const record = snapshot.runs.find(({ id }: { id: string }) => id === run);
+        if (record && ['verified', 'failed', 'indeterminate', 'cancelled'].includes(record.state)) return { snapshot, record };
+      }, 30_000);
+      assert.equal(state.record.state, 'verified', state.record.error);
+      assert.ok(toolReplies.get(prompt)?.includes(reason), toolReplies.get(prompt));
+      assert.ok(state.record.timing.tools.some((entry: { outcome: string }) => entry.outcome === 'error'));
+      assert.ok(state.snapshot.messages.some((item: { text: string }) => item.text === 'Synthetic partial answer.'));
+      assert.ok(state.snapshot.messages.some((item: { text: string }) => item.text === 'Synthetic final answer after the tool error.'));
+    }
+
     const removed = await post('/api/settings/mcp/custom', { action: 'remove', id: server.id });
     assert.equal(removed.restartRequired, false);
     assert.equal((await turn('SYNTHETIC-LIVE-3')).includes(tool), false);
     assert.equal(restarts, 0, 'OEP did not restart');
     // The same pairing still works.
     assert.equal((await fetch(origin + '/api/settings/mcp/custom', { headers: { cookie } })).status, 200);
-    console.log(JSON.stringify({ added: tool, coldStartRetried: true, restarts }));
+    console.log(JSON.stringify({ added: tool, coldStartRetried: true, failedToolTurnsVerified: toolReplies.size, restarts }));
   } finally { await adapter.close(); }
 } finally {
   const cleanup = await runtime.stop();

@@ -9,7 +9,7 @@ import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
 
-type Message = { id: string; type: 'user' | 'assistant'; text?: string; finish?: 'stop'; content?: { type: 'text'; text: string }[] };
+type Message = { id: string; type: 'user' | 'assistant'; text?: string; finish?: 'stop' | 'tool-calls'; content?: { type: 'text'; text: string }[] };
 
 // A synthetic OpenCode session whose first turn stays active until the test releases it, like a turn that is still
 // finishing its post-reply bookkeeping when the owner sends the next message.
@@ -22,9 +22,9 @@ function syntheticRuntime(alias: string, first = 'normal') {
   let profile: Record<string, unknown> = {};
   const runtime = {
     alias, aliases: [alias], setTurnBoundary: () => undefined,
-    gatewayCursor: () => 0, gatewaySince: () => prompts.length === 1 && first !== 'normal'
-      ? [{ status: 409 }, ...(first === 'final-before-error' ? [{ status: 200, output: 'text' }] : [])]
-      : [{ status: 200, output: 'text' }], redact: (text: string) => text,
+    gatewayCursor: () => 0, gatewaySince: () => prompts.length !== 1 || first === 'normal' ? [{ status: 200, output: 'text' }]
+      : first === 'partial-before-error' ? [{ status: 200, output: 'tool' }]
+      : [{ status: 409 }, ...(first === 'final-before-error' ? [{ status: 200, output: 'text' }] : [])], redact: (text: string) => text,
     client: {
       session: {
         create: async (input: object) => (profile = { ...input, id: 'synthetic-session' }),
@@ -34,7 +34,9 @@ function syntheticRuntime(alias: string, first = 'normal') {
           busy = true;
           void (prompts.length === 1 ? release.promise : Promise.resolve()).then(() => {
             if (prompts.length !== 1 || first !== 'outcome-read-failed') {
-              messages.push({ id: 'reply-' + input.id, type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'Synthetic reply' }] });
+              const partial = prompts.length === 1 && first === 'partial-before-error';
+              messages.push({ id: 'reply-' + input.id, type: 'assistant', finish: partial ? 'tool-calls' : 'stop',
+                content: [{ type: 'text', text: partial ? 'Synthetic partial answer' : 'Synthetic reply' }] });
             }
             busy = false;
           });
@@ -100,7 +102,9 @@ test('a message sent while the previous turn finishes waits behind it instead of
   } finally { await chat.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-for (const [behavior, expected] of [['outcome-read-failed', 'failed'], ['final-before-error', 'verified']] as const) {
+for (const [behavior, expected] of [
+  ['outcome-read-failed', 'failed'], ['final-before-error', 'verified'], ['partial-before-error', 'failed'],
+] as const) {
   test(`a queued message advances after ${behavior}`, { timeout: 30_000 }, async () => {
     const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-turn-reconcile-'));
     for (const folder of ['sessions', 'model-work']) mkdirSync(join(root, folder));
@@ -119,6 +123,11 @@ for (const [behavior, expected] of [['outcome-read-failed', 'failed'], ['final-b
       assert.deepEqual(prompts, [first.text, next.text]);
       assert.equal(store.get(first.id).state, expected);
       assert.equal(store.get(first.id).errors.length, expected === 'verified' ? 0 : 1);
+      if (behavior === 'partial-before-error') {
+        const snapshot = await chat.state(session);
+        assert.equal(snapshot.runs.find(run => run.id === first.id)?.errorDetail?.code, 'turn-reply-incomplete');
+        assert.ok(snapshot.messages?.some(message => message.runId === first.id && message.text === 'Synthetic partial answer'));
+      }
     } finally { release(); await chat.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
   });
 }

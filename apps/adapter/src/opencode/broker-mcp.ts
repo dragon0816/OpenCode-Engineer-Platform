@@ -27,6 +27,8 @@ const schema = (properties: Record<string, unknown>, required: string[] = []) =>
 const readOnly = { readOnlyHint: true, destructiveHint: false };
 
 const builderTool = (tool: string) => (builderToolNames as readonly string[]).includes(tool);
+const toolError = (error: string, message: string) => ({ isError: true,
+  content: [{ type: 'text', text: JSON.stringify({ isError: true, error, message }) }] });
 
 /** The tool result for a call OEP did not run because its arguments could not be used. It tells the model how to fix it. */
 export function rejectedToolResult(tool: string, rejected: RejectedCall, inputSchema?: unknown) {
@@ -129,19 +131,39 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
       if (typeof name !== 'string' || signal.aborted) return;
       const tool = `${brokerMcpName}_${name}`;
       const grant = tickets.consume(tool, args);
-      const active = AbortSignal.any([signal, grant.signal]);
-      active.throwIfAborted();
+      const turn = AbortSignal.any([signal, grant.signal]);
+      turn.throwIfAborted();
       if (grant.rejected) {
         const definition = [...ownTools, ...customTools()].find(item => item.name === name);
         return { content: [{ type: 'text', text: JSON.stringify(rejectedToolResult(tool, grant.rejected, definition?.inputSchema)) }],
           isError: true };
       }
-      const result = tool === statusTool ? { agent: grant.scope.name || 'OEP', workspace: grant.scope.workspaceName }
-        : await grant.invoke?.(tool, grant.args, active) ?? await remote.invoke(tool, grant.args, active);
-      active.throwIfAborted();
-      grant.assertCurrent();
-      if (result !== undefined) return { content: [{ type: 'text', text: JSON.stringify(stripTransport(result)) }],
-        ...((objectRecord(result)?.state === 'error' || objectRecord(result)?.isError === true) && { isError: true }) };
+      // Return a tool result before OpenCode's existing MCP request deadline, including when a tool ignores cancellation.
+      const budget = AbortSignal.timeout(initial.timeout - Math.min(1_000, Math.floor(initial.timeout / 10)));
+      const active = AbortSignal.any([turn, budget]);
+      const interrupted = Promise.withResolvers<never>();
+      const abort = () => interrupted.reject(active.reason);
+      active.addEventListener('abort', abort, { once: true });
+      const execute = async () => {
+        if (tool === statusTool) return { agent: grant.scope.name || 'OEP', workspace: grant.scope.workspaceName };
+        const result = await grant.invoke?.(tool, grant.args, active);
+        active.throwIfAborted();
+        return result ?? await remote.invoke(tool, grant.args, active);
+      };
+      try {
+        const result = await Promise.race([execute(), interrupted.promise]);
+        active.throwIfAborted();
+        grant.assertCurrent();
+        if (result === undefined) return toolError('tool-unavailable', 'This tool is currently unavailable. Continue with the information you have.');
+        return { content: [{ type: 'text', text: JSON.stringify(stripTransport(result)) }],
+          ...((objectRecord(result)?.state === 'error' || objectRecord(result)?.isError === true) && { isError: true }) };
+      } catch (error) {
+        turn.throwIfAborted();
+        grant.assertCurrent();
+        return budget.aborted || error instanceof DOMException && error.name === 'TimeoutError'
+          ? toolError('tool-execution-timeout', 'The tool timed out. Continue with the information you have or use another authorized tool.')
+          : toolError('tool-execution-failed', 'The tool failed. Continue with the information you have or use another authorized tool.');
+      } finally { active.removeEventListener('abort', abort); }
     },
   });
   return {
