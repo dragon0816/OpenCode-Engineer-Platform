@@ -1,20 +1,63 @@
-// npm run build:desktop [-- <version> [<output folder>]]
+// npm run build:desktop [-- <version> [<output folder>] [--company-config <absolute file>]]
 // Builds dist/OEP-<version>-windows-x64-desktop.zip (portable copy and upgrade source) and
 // dist/OEP-<version>-windows-x64-desktop-setup.exe (NSIS), then extracts the
 // finished installer and checks every extracted file against the release manifest.
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { unzipSync } from 'fflate';
+import { gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { desktopIcon } from './desktop-icon.mjs';
 import { signFile } from './desktop.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const nsisPin = JSON.parse(readFileSync(join(root, 'config/runtime.pin.json'), 'utf8')).nsis;
+
+function repositoryDirectories() {
+  try {
+    const entries = execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: root, encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'] }).split('\0');
+    const directories = [root, ...entries.filter(entry => entry.startsWith('worktree ')).map(entry => entry.slice(9))];
+    return [...new Set(directories.flatMap(directory => {
+      try { return [resolve(directory), realpathSync.native(directory)]; }
+      catch (error) { if (error.code === 'ENOENT') return [resolve(directory)]; throw error; }
+    }))];
+  } catch { throw new Error('Could not verify that the company gateway config is outside the repository.'); }
+}
+
+function insideRepository(path, directories) {
+  return directories.some(directory => {
+    const suffix = relative(directory, path);
+    return suffix === '' || (!isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..' + sep));
+  });
+}
+
+function readCompanyConfig(path, directories) {
+  if (!isAbsolute(path) || (process.platform === 'win32' && parse(path).root.length === 1)) {
+    throw new Error('Use an absolute path for the company gateway config.');
+  }
+  const outside = 'The company gateway config must be outside the repository and its worktrees.';
+  if (insideRepository(resolve(path), directories)) throw new Error(outside);
+  let physical;
+  try { physical = realpathSync.native(path); }
+  catch { throw new Error('Could not open the company gateway config file.'); }
+  if (insideRepository(physical, directories)) throw new Error(outside);
+  let bytes;
+  try {
+    if (!statSync(physical).isFile()) throw new Error();
+    bytes = readFileSync(physical);
+  } catch { throw new Error('Could not read the company gateway config file.'); }
+  try {
+    const value = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+    if (parseGatewaySetupConfig(value)) return bytes;
+  } catch { /* Parser errors can contain config values. */ }
+  throw new Error('Invalid company gateway config. Supply a valid oep-gateway.json with an upstream URL and models.');
+}
 
 async function cached(url, expected) {
   const cache = join(root, 'dist', '.cache');
@@ -68,11 +111,19 @@ export function verifyInstallerPayload(folder) {
 }
 
 async function main() {
-  const [version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version, output = join(root, 'dist')] =
-    process.argv.slice(2);
+  let args;
+  try {
+    args = parseArgs({ options: { 'company-config': { type: 'string' } }, allowPositionals: true });
+    if (args.positionals.length > 2) throw new Error();
+  } catch { throw new Error('Use npm run build:desktop -- <version> [output folder] [--company-config <absolute file>].'); }
+  const [version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version, output = join(root, 'dist')] = args.positionals;
   if (!/^\d+\.\d+\.\d+$/.test(version) || !process.env.npm_execpath) {
     throw new Error('Use npm run build:desktop with a three-part version.');
   }
+  const companyPath = args.values['company-config'] ?? process.env.OEP_COMPANY_GATEWAY_CONFIG;
+  const repository = companyPath === undefined ? [] : repositoryDirectories();
+  const companyConfig = companyPath === undefined ? undefined : readCompanyConfig(companyPath, repository);
+  if (companyConfig) console.log('company config: present/valid');
   const out = resolve(output);
   execFileSync(process.execPath, [join(root, 'scripts/release/build-release.mjs'), version, out, '--desktop'], { stdio: 'inherit' });
   const zipName = 'OEP-' + version + '-windows-x64-desktop.zip';
@@ -87,15 +138,43 @@ async function main() {
     const makensis = join(nsis, 'nsis-' + nsisPin.version, 'makensis.exe');
     const icon = join(scratch, 'oep.ico');
     writeFileSync(icon, desktopIcon());
-    const setup = join(scratch, setupName);
-    const started = Date.now();
-    execFileSync(makensis, ['-V2', '-INPUTCHARSET', 'UTF8', '-DVERSION=' + version, '-DPAYLOAD=' + zipPath,
-      '-DPAYLOAD_SHA256=' + sha256(zip), '-DMANIFEST_SHA256=' + manifestSha256, '-DWINDOWS_SCRIPTS=' + join(root, 'scripts/windows'),
-      '-DOUTFILE=' + setup, '-DICON=' + icon, join(root, 'scripts/release/desktop-installer.nsi')], { stdio: 'inherit' });
-    const compressSeconds = Math.round((Date.now() - started) / 1000);
+    const zipSha256 = sha256(zip);
+    const compile = async (name, defines = []) => {
+      const setup = join(scratch, name);
+      const started = Date.now();
+      const compilerArgs = ['-V2', '-INPUTCHARSET', 'UTF8', '-DVERSION=' + version, '-DPAYLOAD=' + zipPath,
+        '-DPAYLOAD_SHA256=' + zipSha256, '-DMANIFEST_SHA256=' + manifestSha256, '-DWINDOWS_SCRIPTS=' + join(root, 'scripts/windows'),
+        '-DOUTFILE=' + setup, '-DICON=' + icon, ...defines, join(root, 'scripts/release/desktop-installer.nsi')];
+      const code = await new Promise((resolve, reject) => {
+        const compiler = spawn(makensis, compilerArgs, { stdio: 'inherit', windowsHide: true });
+        compiler.once('error', reject);
+        compiler.once('close', resolve);
+      });
+      if (code !== 0) throw new Error('NSIS could not compile ' + name + '.');
+      return { setup, compressSeconds: Math.round((Date.now() - started) / 1000) };
+    };
+    const verify = (setup, check) => {
+      execFileSync(setup, ['/EXTRACT=' + check], { stdio: 'ignore', timeout: 600_000, env: { ...process.env, TEMP: scratch, TMP: scratch } });
+      return verifyInstallerPayload(check);
+    };
+    const companyName = 'OEP-' + version + '-windows-x64-desktop-company-setup.exe';
+    const editions = [[setupName]];
+    if (companyConfig) {
+      if (insideRepository(realpathSync.native(scratch), repository)) {
+        throw new Error('The temporary directory for the company gateway config must be outside the repository and its worktrees.');
+      }
+      const embedded = join(scratch, gatewaySetupConfigFile);
+      writeFileSync(embedded, companyConfig, { mode: 0o600 });
+      editions.push([companyName, ['-DCOMPANY_GATEWAY_CONFIG=' + embedded]]);
+    }
+    // Both compilers read the same ZIP. Wait for both before removing their temporary inputs.
+    const compiled = await Promise.allSettled(editions.map(([name, defines]) => compile(name, defines)));
+    const [{ setup, compressSeconds }, company] = compiled.map(result => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
     const check = join(scratch, 'check');
-    execFileSync(setup, ['/EXTRACT=' + check], { stdio: 'ignore', timeout: 600_000 });
-    const manifest = verifyInstallerPayload(check);
+    const manifest = verify(setup, check);
     const installer = signFile(readFileSync(setup), 'setup.exe');
     writeFileSync(join(out, setupName), installer);
     const installedBytes = manifest.files.reduce((sum, file) => sum + file.size, 0) +
@@ -108,13 +187,19 @@ async function main() {
       version, electron: manifest.components.find(({ name }) => name === 'Electron')?.version, nsis: nsisPin.version,
       releaseManifestSha256: manifestSha256,
       installedFiles: manifest.files.length + 1, installedBytes,
-      zip: { name: zipName, bytes: zip.length, sha256: sha256(zip) },
+      zip: { name: zipName, bytes: zip.length, sha256: zipSha256 },
       setup: { name: setupName, bytes: installer.length, sha256: sha256(installer), signed: Boolean(process.env.OEP_SIGN_COMMAND) },
       compressSeconds,
     };
     writeFileSync(join(out, 'OEP-' + version + '-windows-x64-desktop.build.json'), JSON.stringify(report, null, 2) + '\n');
     const mib = (bytes) => (bytes / 1048576).toFixed(1) + ' MiB';
     console.log(setupName + ' ' + mib(installer.length) + '; installed ' + mib(installedBytes) + '; payload matches the release manifest.');
+    if (company) {
+      verify(company.setup, join(scratch, 'check-company'));
+      const companyInstaller = signFile(readFileSync(company.setup), 'company-setup.exe');
+      writeFileSync(join(out, companyName), companyInstaller);
+      console.log(companyName + ' SHA-256 ' + sha256(companyInstaller) + ' (internal distribution only)');
+    }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

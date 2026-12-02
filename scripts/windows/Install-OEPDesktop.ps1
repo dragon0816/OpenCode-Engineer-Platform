@@ -19,7 +19,8 @@ param(
     [int]$InstallerLanguage,
     [long]$ProgressWindow,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
-    [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" })
+    [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" }),
+    [switch]$EmbeddedGatewayConfig
 )
 # Bootstrap of the OEP desktop installer (setup.exe). It installs a first copy with
 # Install-OEP.ps1, or upgrades an existing installation, including the browser flavor,
@@ -192,7 +193,7 @@ function Read-GatewayChoice {
     try {
         $tool = Join-Path $payload 'scripts\windows\gateway-handoff.ts'
         $result = @(Invoke-NodeOEP (Join-Path $payload 'OEP.exe') @(
-            '--disable-warning=ExperimentalWarning', $tool, 'inspect', $SetupDirectory, $DataRoot, $interaction) $payload)
+            '--disable-warning=ExperimentalWarning', $tool, 'inspect', $gatewayConfigDirectory, $DataRoot, $interaction) $payload)
         if ($LASTEXITCODE -eq 0 -and $result.Count -eq 1 -and $result[0] -is [string]) {
             $choice = $result[0] | ConvertFrom-Json
             if ($choice.defaultMode -cin @('local', 'lan', 'remote')) { return $choice }
@@ -240,6 +241,10 @@ try {
             Write-SetupLog 'exit 0'
             exit 0
         }
+    }
+    $gatewayConfigDirectory = $SetupDirectory
+    if ($EmbeddedGatewayConfig -and $SetupDirectory -and ![IO.File]::Exists((Join-Path $SetupDirectory 'oep-gateway.json'))) {
+        $gatewayConfigDirectory = $PSScriptRoot
     }
     if ($PrepareGatewayPage) {
         $preflightClock.Restart()
@@ -348,9 +353,9 @@ try {
         Write-SetupProgress 'gateway'
         if ($choice.installed) {
             $start = if ($localSelected) { 'start' } else { 'keep' }
-            $builtin = Invoke-GatewaySetup $payload 'refresh-builtin' @($payload, $allowLan, $start, $interaction, $SetupDirectory) 'builtin-refresh-failed'
+            $builtin = Invoke-GatewaySetup $payload 'refresh-builtin' @($payload, $allowLan, $start, $interaction, $gatewayConfigDirectory) 'builtin-refresh-failed'
         } else {
-            $builtin = Invoke-GatewaySetup $payload 'install-builtin' @($payload, $SetupDirectory, $allowLan, [string]$manifest.version, $interaction) 'builtin-failed'
+            $builtin = Invoke-GatewaySetup $payload 'install-builtin' @($payload, $gatewayConfigDirectory, $allowLan, [string]$manifest.version, $interaction) 'builtin-failed'
         }
         if ($builtin -cnotin @('builtin-unavailable', 'builtin-failed', 'builtin-port-busy')) {
             $prepared = 'installer-ok'

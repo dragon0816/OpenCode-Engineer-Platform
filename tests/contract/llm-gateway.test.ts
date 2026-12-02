@@ -159,7 +159,8 @@ test('oep-gateway.json is parsed strictly and carries no secret or default addre
     default_model: 'model-a', models: [{ name: 'model-a', upstream: 'model-a', note: '' }, { name: 'model-b', upstream: 'up-b', note: '' }] });
   // The repository carries no upstream default: only documentation examples and the LiteLLM cost-map host appear.
   const sources = [...readdirSync('apps/adapter/src/llm-gateway').map(name => join('apps/adapter/src/llm-gateway', name)),
-    'scripts/windows/gateway-handoff.ts', 'scripts/windows/Set-OEPGatewayFirewall.ps1',
+    'scripts/windows/gateway-handoff.ts', 'scripts/windows/Set-OEPGatewayFirewall.ps1', 'scripts/windows/Install-OEPDesktop.ps1',
+    'scripts/windows/Get-OEPDesktopGatewayChoice.ps1', 'scripts/release/build-desktop.mjs', 'scripts/release/desktop-installer.nsi',
     ...readdirSync('workers/python/oep_gateway').filter(name => name.endsWith('.py')).map(name => join('workers/python/oep_gateway', name))];
   for (const path of sources) {
     for (const [url] of readFileSync(path, 'utf8').matchAll(/https:\/\/[A-Za-z0-9.-]+/g)) {

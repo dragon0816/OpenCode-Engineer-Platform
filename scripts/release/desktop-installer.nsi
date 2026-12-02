@@ -32,6 +32,11 @@ XPStyle on
 !define SetupPowerShell '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1"'
 !define SetupRelease '-Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath"'
 !define SetupTarget '-SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE'
+!ifdef COMPANY_GATEWAY_CONFIG
+  !define SetupGateway "-EmbeddedGatewayConfig"
+!else
+  !define SetupGateway ""
+!endif
 
 Name "OEP ${VERSION}"
 OutFile "${OUTFILE}"
@@ -168,6 +173,11 @@ Function PrepareSetup
   SetDetailsPrint none
   File "${WINDOWS_SCRIPTS}\Install-OEPDesktop.ps1"
   File "${WINDOWS_SCRIPTS}\OEP-Maintenance.ps1"
+  !ifdef COMPANY_GATEWAY_CONFIG
+    ${If} $ExtractTo == ""
+      File /oname=oep-gateway.json "${COMPANY_GATEWAY_CONFIG}"
+    ${EndIf}
+  !endif
   SetDetailsPrint both
 FunctionEnd
 
@@ -217,7 +227,7 @@ Function StartGatewayPreflight
   Pop $PreflightStarted
   Call PrepareSetup
   File "${WINDOWS_SCRIPTS}\Get-OEPDesktopGatewayChoice.ps1"
-  StrCpy $0 '${SetupPowerShell} ${SetupTarget} -Log "$LogPath" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -PrepareGatewayPage $Repair'
+  StrCpy $0 '${SetupPowerShell} ${SetupTarget} ${SetupGateway} -Log "$LogPath" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -PrepareGatewayPage $Repair'
   ; setup.exe is x86. STARTUPINFOW is 68 bytes, and PROCESS_INFORMATION is 16 bytes.
   System::Call '*(i 68, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0) p .r1'
   System::Alloc 16
@@ -290,6 +300,22 @@ Function PollGatewayPreflight
   Call LogGatewayPreflight
   ${If} $0 == "timed out"
     StrCpy $GatewayMode "remote"
+    !ifdef COMPANY_GATEWAY_CONFIG
+      ; The worker records a valid preset before probing other gateways.
+      ${If} ${FileExists} "$PLUGINSDIR\gateway-preset-mode.txt"
+        ClearErrors
+        FileOpen $0 "$PLUGINSDIR\gateway-preset-mode.txt" r
+        ${IfNot} ${Errors}
+          FileRead $0 $1
+          FileClose $0
+          ${If} $1 == "local"
+          ${OrIf} $1 == "lan"
+          ${OrIf} $1 == "remote"
+            StrCpy $GatewayMode $1
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    !endif
     StrCpy $GatewayLocalInfo "unknown"
     StrCpy $GatewayRemoteInfo "new"
   ${ElseIf} $0 != 0
@@ -449,7 +475,7 @@ Section "-Install"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  nsExec::ExecToLog '${SetupPowerShell} ${SetupRelease} ${SetupTarget} -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" $1 $Repair'
+  nsExec::ExecToLog '${SetupPowerShell} ${SetupRelease} ${SetupTarget} ${SetupGateway} -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" $1 $Repair'
   Pop $0
   ${If} ${FileExists} "$PLUGINSDIR\gateway-port.txt"
     FileOpen $1 "$PLUGINSDIR\gateway-port.txt" r
