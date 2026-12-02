@@ -207,10 +207,17 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           await page.command('Page.reload');
           await page.ready(`document.querySelector('#prompt').value === ${JSON.stringify('SYNTHETIC TAB QUEUED ' + locale + '\n\nmore owner text')} &&
             ${chip} && !document.querySelector('#reply-chip').hidden`, 45_000);
-          await page.evaluate(`document.querySelector('#prompt').value = '';
+          // The page redraws the attachment chips while it loads the conversation after the reload, so the chip seen a
+          // moment ago can be gone for an instant. The draft is cleared in one step, once the chip is there.
+          await page.ready(`(() => {
+            const remove = ${chip}?.querySelector('button:last-child');
+            if (!remove) return false;
+            document.querySelector('#prompt').value = '';
             document.querySelector('#send-mode').value = 'merge';
             document.querySelector('#clear-reply').click();
-            ${chip}.querySelector('button:last-child').click();`);
+            remove.click();
+            return true;
+          })()`, 45_000);
 
           assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'no horizontal scroll at 390 px: ' +
             await page.evaluate<string>(`JSON.stringify([...document.querySelectorAll('body *')].filter(element => element.getBoundingClientRect().right > innerWidth + 1 &&
