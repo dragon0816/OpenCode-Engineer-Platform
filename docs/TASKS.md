@@ -1147,5 +1147,6 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Show a timing breakdown in 「進階」 and log durations without conversation or project content.
 - [x] Exercise native session IDs, project additions, edits and deletions, pending draft continuation, historical downloads, streaming, and timing with fake CLIs.
 - [x] Compare the fake CLI under native launch and OEP chat on a synthetic project. [Benchmark](reviews/EXTERNAL_HELPER_TURN_BENCHMARK.md)
-- [x] Lint checked 887 files, typecheck passed, and scan found zero matches in 1,741 files. The execution segment of `test:e2e:external-helpers` passed 18/18. The installer segment passed seven cases on the first run and the Codex archive case passed when rerun with the Windows PowerShell module path.
+- [x] Lint checked 887 files, typecheck passed, and scan found zero matches in 1,741 files. The execution segment of `test:e2e:external-helpers` passed 18/18. The installer segment passed 8/8 with the Windows PowerShell module path set.
+- [ ] The default-concurrency `npm test` run passed 552 cases, skipped one, and failed the Skill projection process-count assertion after a Windows probe retried. The isolated rerun passed all 12 cases covering Skill projection, helper sign-in, maintenance and localization.
 - [ ] Measure native and OEP cold and resumed turns with the owner's real CLIs on the reported computer.

@@ -15,6 +15,8 @@ All updated 400-file turns completed. The cold turn took 4.993 s. In this run, w
 
 A repeat on the same host returned 445, 938 and 2,454 ms at 0 s delay, and 626, 1,700 and 2,261 ms at 2 s delay. Across both runs, the warm median was 1.335 s and six of eleven warm turns met the target. The slower samples spent the most time in project verification or waiting for first CLI output.
 
+A third run returned 392, 2,107 and 2,940 ms at 0 s delay, and 867, 903 and 1,045 ms at 2 s delay. Across all three runs, the warm median was 1.045 s, the maximum was 2.940 s, and ten of seventeen warm turns met the 1.5 s target.
+
 | Updated phase | Warm observed range |
 | --- | ---: |
 | Project input and final verification | 318–1,369 ms |
