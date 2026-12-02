@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from 'node:zlib';
 import { gatewaySearch } from '../../apps/adapter/src/opencode/gateway.ts';
+import { exaCredentialName, exaSearch } from '../../apps/adapter/src/opencode/exa-search.ts';
+import { activeWebSearch, runWebSearch } from '../../apps/adapter/src/opencode/web-search.ts';
 import { readableMarkdown, requestPinned, WebReadError, webReader, webReadIssue, webReadMaxBytes, webURL } from '../../apps/adapter/src/opencode/web-read.ts';
 import { hideWebEvidence, webEvidence, webGuidance } from '../../apps/adapter/src/opencode/web-tools.ts';
 import { knowledgeFirst } from '../../apps/adapter/src/opencode/knowledge-first.ts';
@@ -349,23 +351,99 @@ test('assistant web settings default by role, persist independently and keep nat
   } finally { reopened.close(); }
 });
 
-test('browser search preserves existing engine preferences and persists the fallback order', t => {
-  const directory = mkdtempSync(join(tmpdir(), 'oep-browser-search-settings-'));
+function exaFixture(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'oep-exa-search-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const path = join(directory, 'web.sqlite');
-  const store = new WebStore(path);
-  try {
-    assert.equal(store.browserSearchEngine(), 'bing');
-    assert.equal(store.browserSearchFallbackOrder(), 'bing');
-    store.saveBrowserSearchEngine('google');
-    assert.equal(store.browserSearchFallbackOrder(), 'bing');
-    store.saveBrowserSearchEngine('google', 'duckduckgo');
-  } finally { store.close(); }
-  const reopened = new WebStore(path);
-  try {
-    assert.equal(reopened.browserSearchEngine(), 'google');
-    assert.equal(reopened.browserSearchFallbackOrder(), 'duckduckgo');
-  } finally { reopened.close(); }
+  const commands = new Map<string, string>();
+  const credentials = {
+    readCredentials(names: string[]) {
+      assert.deepEqual(names, [exaCredentialName]);
+      return Object.fromEntries(names.map(name => [name, commands.get(name)]));
+    },
+    writeCredential(name: string, value: string | null) {
+      assert.equal(name, exaCredentialName);
+      if (value === null) commands.delete(name);
+      else commands.set(name, value);
+    },
+  };
+  return { file: join(directory, 'cooldown.json'), credentials };
+}
+
+const exaPayload = (content: string) => ({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: content }] } });
+
+test('Exa uses the hosted OpenCode search transport and returns only bounded, public results', async t => {
+  const { file, credentials } = exaFixture(t);
+  const marker = 'synthetic-exa-credential';
+  const calls: (string | null)[] = [];
+  const events: object[] = [];
+  const blocks = [`Title: Synthetic result\nURL: ${article}\nPublished: 2026-12-01\nHighlights:\nFixture text`,
+    `Title: Duplicate\nURL: ${article}#duplicate`, `Title: Private\nURL: http://${[192, 168, 1, 2].join('.')}/a`,
+    'Title: Loopback\nURL: http://127.0.0.1/a', `Title: Credential\nURL: https://example.com/${marker}`];
+  const fetchExa: typeof fetch = async (url, init) => {
+    assert.equal(url, 'https://mcp.exa.ai/mcp');
+    assert.equal(init?.redirect, 'manual');
+    assert.deepEqual(JSON.parse(String(init?.body)), { jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'web_search_exa', arguments: { query: 'synthetic research', numResults: 8 } } });
+    calls.push(new Headers(init?.headers).get('x-api-key'));
+    return new Response('event: message\r\ndata: ' + JSON.stringify(exaPayload(blocks.join('\n\n---\n\n'))) + '\r\n\r\n');
+  };
+  const exa = exaSearch(file, credentials, value => value, { fetch: fetchExa, onAttempt: event => events.push(event) });
+  const runtime = { exaSearch: exa };
+  const provider = activeWebSearch(runtime, { gatewaySearchDefault: () => undefined, searxngFallback: () => false })!;
+  const args = { query: ' synthetic research ', max_results: 20 };
+  const signal = new AbortController().signal;
+  const run = () => runWebSearch(runtime, provider, args, signal, () => {});
+  assert.equal((await run()).searchEngine, 'exa');
+  exa.saveKey(marker);
+  assert.deepEqual((await run()).results, [{ title: 'Synthetic result', url: article, snippet: 'Fixture text', date: '2026-12-01' }]);
+  assert.deepEqual(calls, [null, marker]);
+  assert.ok(events.every(event => Object.keys(event).sort().join(',') === 'durationMs,engine,outcome,results,status'));
+  assert.doesNotMatch(JSON.stringify(events), /synthetic|credential/i);
+  exa.saveKey(null);
+  assert.equal(exa.status().keyConfigured, false);
+});
+
+test('Exa cooldown survives a restart, skips requests until Retry-After, and clears on success', async t => {
+  const { file, credentials } = exaFixture(t);
+  let now = Date.UTC(2026, 11, 2);
+  let requests = 0;
+  const attempts: { outcome: string; status?: number }[] = [];
+  const open = () => exaSearch(file, credentials, value => value, {
+    now: () => now, onAttempt: event => attempts.push(event),
+    fetch: async () => ++requests === 1 ? new Response(null, { status: 429, headers: { 'Retry-After': '120' } }) :
+      Response.json(exaPayload('')),
+  });
+  const run = (exa: ReturnType<typeof open>) => exa.search({ query: 'synthetic' }, new AbortController().signal, () => {});
+  await assert.rejects(run(open()), { reason: 'exa-quota' });
+  const restarted = open();
+  assert.deepEqual(restarted.status(), { state: 'quota-exhausted', until: now + 120_000, keyConfigured: false });
+  await assert.rejects(run(restarted), { reason: 'exa-quota' });
+  assert.equal(requests, 1);
+  assert.equal(attempts.length, 1);
+  now += 120_000;
+  assert.deepEqual(await run(restarted), []);
+  assert.equal(existsSync(file), false);
+  assert.equal(open().status().state, 'available');
+  assert.deepEqual(attempts.map(({ outcome, status }) => [outcome, status]), [['exa-quota', 429], ['no-results', 200]]);
+});
+
+test('Exa puts HTTP 402, reported MCP quota failures and network outages on a default cooldown', async t => {
+  const { file, credentials } = exaFixture(t);
+  const now = Date.UTC(2026, 11, 2);
+  const failures: [typeof fetch, string, string][] = [
+    [async () => new Response(null, { status: 402 }), 'exa-quota', 'quota-exhausted'],
+    [async () => Response.json({ jsonrpc: '2.0', id: 1, result: { isError: true,
+      content: [{ type: 'text', text: 'Request failed: insufficient credits' }] } }), 'exa-quota', 'quota-exhausted'],
+    [async () => { throw new Error('synthetic network failure'); }, 'exa-unavailable', 'failing'],
+  ];
+  for (const [fetch, reason, state] of failures) {
+    const exa = exaSearch(file, credentials, value => value, { fetch, now: () => now });
+    await assert.rejects(exa.search({ query: 'synthetic' }, new AbortController().signal, () => {}), { reason });
+    assert.deepEqual(exa.status(), { state, until: now + 3_600_000, keyConfigured: false });
+    exa.saveKey('new-synthetic-key');
+    exa.saveKey(null);
+    assert.equal(existsSync(file), false);
+  }
 });
 
 // Field report on 1.0.38: Main searched the web (27.7 s, failed) before asking the knowledge base it had been granted.

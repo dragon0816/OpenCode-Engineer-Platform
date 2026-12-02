@@ -462,6 +462,8 @@ export function searchIssueText(issue) {
     case 'proxy-upstream': return message('web.network-proxy-upstream');
     case 'dns': return message('web.network-dns');
     case 'rate-limit': return message('web.rate-limit');
+    case 'exa-quota': return message('web.exa-quota');
+    case 'exa-unavailable': return message('web.exa-unavailable');
     case 'gateway-unavailable': return message('web.gateway-unavailable');
     case 'no-results': return message('web.no-results');
     case 'searxng-unavailable': return message('web.searxng-unavailable');
@@ -469,7 +471,8 @@ export function searchIssueText(issue) {
   }
 }
 
-const searchEngines = { bing: 'Bing', duckduckgo: 'DuckDuckGo', google: 'Google', searxng: 'SearXNG', gateway: 'Gateway' };
+const searchEngines = { exa: 'Exa (OpenCode)', bing: 'Bing', duckduckgo: 'DuckDuckGo', google: 'Google', searxng: 'SearXNG', gateway: 'Gateway' };
+const searchOrder = ['exa', 'duckduckgo', 'bing', 'searxng', 'gateway'];
 
 export function searchFallbackText({ from, to, reason }, succeeded) {
   const params = { from: searchEngines[from], to: searchEngines[to], reason };
@@ -487,12 +490,13 @@ function searxngStateText({ state, error = '' }) {
 
 export function bindBrowserSearch() {
   const find = id => document.getElementById(id);
-  const select = find('browser-search-engine');
-  const order = find('browser-search-fallback');
+  const key = find('exa-search-key');
+  const clearKey = find('exa-search-clear');
+  const keyStatus = find('exa-search-key-status');
   const save = find('browser-search-save');
   const status = find('browser-search-status');
-  const privacy = find('browser-search-privacy');
   const path = find('active-search-path');
+  const sources = find('search-source-status');
   const test = find('test-search');
   const testStatus = find('test-search-status');
   const searxng = find('searxng-fallback');
@@ -507,20 +511,32 @@ export function bindBrowserSearch() {
   let refreshPending = false;
 
   function controls() {
-    order.disabled = select.disabled = busy || saved === undefined;
-    searxng.disabled = select.disabled || !local?.available;
+    const disabled = busy || saved === undefined;
+    key.disabled = disabled || !saved?.exaAvailable;
+    clearKey.disabled = key.disabled || !saved?.keyConfigured;
+    searxng.disabled = disabled || !local?.available;
     searxngTest.disabled = busy || checking || !local?.available || !searxng.checked;
-    save.disabled = select.disabled || select.value === saved.engine && order.value === saved.fallbackOrder &&
+    save.disabled = disabled || (key.disabled || !key.value.trim()) &&
       (searxng.disabled || searxng.checked === saved.searxng);
-    test.disabled = busy || testing || saved === undefined;
-    if (saved) {
-      const { engine, fallbackOrder } = saved;
-      const fallback = engine !== fallbackOrder ? fallbackOrder : engine === 'bing' ? 'duckduckgo' : 'bing';
-      setText(privacy, joinText([
-        message('web.browser-privacy', { engine: searchEngines[engine], fallback: searchEngines[fallback] }),
-        select.value === 'google' ? message('web.google-warning') : '',
-      ], ' '));
-    }
+    test.disabled = disabled || testing;
+  }
+  function showSources(items, selected) {
+    sources.replaceChildren(...items.map(({ source, state, until }) => {
+      const item = document.createElement('li');
+      const name = source === 'gateway' && selected ? `Gateway · ${selected}` : searchEngines[source];
+      const formatted = until && new Intl.DateTimeFormat(document.documentElement.lang, { dateStyle: 'medium', timeStyle: 'short' })
+        .format(until);
+      let label;
+      switch (state) {
+        case 'quota-exhausted': label = message('web.source-quota', { until: formatted }); break;
+        case 'failing': label = formatted ? message('web.source-retry', { until: formatted }) : message('web.source-failing'); break;
+        case 'disabled': label = message('web.source-disabled'); break;
+        case 'unavailable': label = message('web.source-unavailable'); break;
+        default: label = message('web.source-available');
+      }
+      setText(item, joinText([name, label], ' · '));
+      return item;
+    }));
   }
   async function load(data) {
     if (busy) {
@@ -530,15 +546,16 @@ export function bindBrowserSearch() {
     busy = true;
     controls();
     try {
-      const { engine, fallbackOrder, available, provider, searxng: searxngState } = await request(api, { data });
-      saved = { engine, fallbackOrder, searxng: Boolean(searxngState?.enabled) };
-      select.value = engine;
-      order.value = fallbackOrder;
+      const { sources: items, provider, exaKeyConfigured, searxng: searxngState } = await request(api, { data });
+      saved = { keyConfigured: exaKeyConfigured, exaAvailable: items.some(item => item.source === 'exa' && item.state !== 'unavailable'),
+        searxng: Boolean(searxngState?.enabled) };
+      if (data && Object.hasOwn(data, 'exaKey')) key.value = '';
+      setText(keyStatus, exaKeyConfigured ? message('web.exa-key-saved') : message('web.exa-keyless'));
       showSearxng(searxngState);
-      const label = searchEngines[engine];
-      setText(status, !available ? message('web.browser-unavailable') : data ? message('web.browser-saved') : '');
-      setText(path, !provider ? message('web.active-unavailable') : provider.kind === 'gateway'
-        ? message('web.active-gateway', { tool: provider.selected }) : message('web.active-browser', { engine: label }));
+      showSources(items, provider?.selected);
+      setText(status, data ? message('web.browser-saved') : '');
+      setText(path, joinText([message('web.source-order', { order: searchOrder.map(source => searchEngines[source]).join(' → ') }),
+        provider ? '' : message('web.active-unavailable')], ' '));
       if (data && !testing) setText(testStatus, '');
     } catch (error) { setText(status, errorText(error)); }
     finally {
@@ -558,12 +575,13 @@ export function bindBrowserSearch() {
     setText(searxngStatus, joinText([state, status?.unresponsive?.length ?
       message('web.searxng-unresponsive', { engines: status.unresponsive.join(', ') }) : '', extra ?? ''], ' '));
   }
-  select.addEventListener('change', controls);
-  order.addEventListener('change', controls);
+  key.addEventListener('input', controls);
+  clearKey.addEventListener('click', () => void load({ exaKey: null }));
   searxng.addEventListener('change', controls);
   find('browser-search-settings').addEventListener('submit', event => {
     event.preventDefault();
-    if (!save.disabled) void load({ engine: select.value, fallbackOrder: order.value, ...(!searxng.disabled && { searxng: searxng.checked }) });
+    if (!save.disabled) void load({ ...(!key.disabled && key.value.trim() && { exaKey: key.value.trim() }),
+      ...(!searxng.disabled && searxng.checked !== saved.searxng && { searxng: searxng.checked }) });
   });
   searxngTest.addEventListener('click', async () => {
     if (searxngTest.disabled) return;
@@ -586,7 +604,7 @@ export function bindBrowserSearch() {
       const outcome = issue ? () => `${searchIssueText(issue)()} (${issue})` : message('web.test-count', { count });
       setText(testStatus, joinText([outcome, searchFallback && searchFallbackText(searchFallback, !issue)], ' '));
     } catch (error) { setText(testStatus, errorText(error)); }
-    finally { testing = false; controls(); }
+    finally { testing = false; controls(); void load(); }
   });
   return () => void load();
 }

@@ -290,6 +290,7 @@ export function browserSearch(redact: (value: string) => string, fixture?: URL |
   // Each engine keeps its own five-second interval, so a fallback engine does not wait for the first one.
   const next = new Map<SearchEngine, number>();
   const ready = (engine: SearchEngine) => next.get(engine) ?? 0;
+  const latest = new Map<SearchEngine, SearchAttempt['outcome']>();
   const trouble = new Map<SearchEngine, { count: number; reason: BrowserSearchReason; until: number }>();
   const demoted = (engine: SearchEngine) => (trouble.get(engine)?.until ?? 0) > Date.now();
   // A result clears an engine's record; a proxy or DNS failure says nothing about the engine and leaves it as it is.
@@ -303,10 +304,11 @@ export function browserSearch(redact: (value: string) => string, fixture?: URL |
   // Up to two searches may wait behind the running one, as many as one turn may run at once.
   let queued = 0;
   async function searchWithFallback(requested: SearchEngine, args: SearchArgs, parent: AbortSignal, authorize: () => void,
-    alternate?: SearchEngine) {
+    alternate?: SearchEngine, fixedOrderBudget?: number) {
     parent.throwIfAborted();
+    const queuedAt = performance.now();
     // A demoted engine goes second while the fallback engine is healthy.
-    const swap = Boolean(alternate && alternate !== requested && demoted(requested) && !demoted(alternate));
+    const swap = Boolean(fixedOrderBudget === undefined && alternate && alternate !== requested && demoted(requested) && !demoted(alternate));
     const engine = swap ? alternate! : requested;
     alternate = swap ? requested : alternate;
     if (queued >= 2) throw new BrowserSearchRateLimit();
@@ -314,9 +316,11 @@ export function browserSearch(redact: (value: string) => string, fixture?: URL |
       queued++;
       const wait = AbortSignal.any([parent, AbortSignal.timeout(queueLimit)]);
       try {
-        if (active) await Promise.race([active, aborted(wait, active)]);
-        wait.throwIfAborted();
-        await delay(Math.max(0, Math.ceil(ready(engine) - performance.now())), undefined, { signal: wait });
+        while (active || performance.now() < ready(engine)) {
+          if (active) await Promise.race([active, aborted(wait, active)]);
+          else await delay(Math.ceil(ready(engine) - performance.now()), undefined, { signal: wait });
+          wait.throwIfAborted();
+        }
       } catch (error) {
         parent.throwIfAborted();
         if (wait.aborted) throw new BrowserSearchRateLimit();
@@ -330,7 +334,8 @@ export function browserSearch(redact: (value: string) => string, fixture?: URL |
     active = job.promise;
     next.set(engine, performance.now() + interval);
     const started = performance.now();
-    const remaining = () => searchBudget - (performance.now() - started);
+    const remaining = () => fixedOrderBudget === undefined ? searchBudget - (performance.now() - started) :
+      fixedOrderBudget - (performance.now() - queuedAt);
     let denied: { error: unknown } | undefined;
     const attempt = async (current: SearchEngine, budget: number, last: boolean, searchFallback?: SearchFallback) => {
       const signal = AbortSignal.any([parent, AbortSignal.timeout(Math.max(0, Math.floor(budget)))]);
@@ -339,6 +344,7 @@ export function browserSearch(redact: (value: string) => string, fixture?: URL |
       const trace: Trace = {};
       const began = performance.now();
       const report = (outcome: SearchAttempt['outcome'], results = 0) => {
+        latest.set(current, outcome);
         try {
           options.onAttempt?.({ engine: current, outcome, results, ...trace, durationMs: Math.round(performance.now() - began),
             fallback: Boolean(searchFallback), demoted: demoted(current) });
@@ -386,8 +392,12 @@ export function browserSearch(redact: (value: string) => string, fixture?: URL |
         report('ok', results.length);
         return { results, searchEngine: current, searchFallback };
       } catch (error) {
-        parent.throwIfAborted();
         if (denied) throw denied.error;
+        if (parent.aborted) {
+          report('timeout');
+          if (parent.reason?.name === 'TimeoutError') throw new BrowserSearchError('timeout', searchFallback);
+          parent.throwIfAborted();
+        }
         let reason: BrowserSearchReason = signal.aborted ? 'timeout' : error instanceof BrowserSearchError ? error.reason : 'network';
         // OEP's proxy knows why the connection failed: the system proxy, its credentials, a refusal or DNS.
         const issue = chain?.issue(host);
@@ -400,15 +410,16 @@ export function browserSearch(redact: (value: string) => string, fixture?: URL |
     try {
       // Both attempts share the query budget and hold the same queue slot.
       const second = alternate && alternate !== engine ? alternate : undefined;
+      const reserve = fixedOrderBudget === undefined ? minimumAttempt : Math.min(minimumAttempt, remaining() / 2);
       try {
-        const result = await attempt(engine, second ? firstAttemptBudget : searchBudget, !second);
+        const result = await attempt(engine, second ? Math.min(firstAttemptBudget, remaining() - reserve) : remaining(), !second);
         // The requested engine was skipped because it kept failing: say so, as for any other fallback.
         const skipped = swap && trouble.get(requested);
         return skipped ? { ...result, searchFallback: { from: requested, to: engine, reason: skipped.reason } } : result;
       }
       catch (error) {
         if (denied || !second || !(error instanceof BrowserSearchError) || systemicReasons.includes(error.reason) ||
-            remaining() < minimumAttempt) {
+            remaining() < (fixedOrderBudget === undefined ? minimumAttempt : Math.max(0, reserve - 250))) {
           if (error instanceof BrowserSearchError && error.reason === 'no-results') {
             return { results: [] as ReturnType<typeof searchResults>, searchEngine: engine, searchFallback: undefined };
           }
@@ -423,9 +434,11 @@ export function browserSearch(redact: (value: string) => string, fixture?: URL |
   }
   return {
     available: () => Boolean(edgeExecutable()),
+    status(engine: SearchEngine) {
+      const outcome = latest.get(engine);
+      return outcome && outcome !== 'ok' && outcome !== 'no-results' ? 'failing' : 'available';
+    },
     searchWithFallback,
-    /** The owner chose the engines again: forget which engines were moved behind the fallback. */
-    forgetTrouble: () => trouble.clear(),
     async search(engine: SearchEngine, args: SearchArgs, signal: AbortSignal, authorize: () => void) {
       return (await searchWithFallback(engine, args, signal, authorize)).results;
     },

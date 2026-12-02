@@ -214,7 +214,8 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
+  Partial<Pick<Runtime, 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'exaSearch' | 'webSearch' | 'browserSearch' | 'logWebSearch' |
+    'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -433,11 +434,8 @@ export class ChatService {
     const canReadWeb = !confidential && Boolean(webSettings && webSettings.webRead && this.runtime.readWebPage);
     const webRead = !task && canReadWeb;
     const webSearch = !task && !confidential && Boolean(webSettings && webSettings.webSearch &&
-      search && this.ledger.gatewaySearchDefault() === search.selected &&
-      (search.searxng ?? false) === (this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())) &&
-      (search.kind === 'gateway' || search.kind === 'searxng' ||
-        this.runtime.browserSearch?.available() && this.ledger.browserSearchEngine() === search.engine &&
-        this.ledger.browserSearchFallbackOrder() === search.fallbackOrder));
+      search && (!this.runtime.webSearch || this.ledger.gatewaySearchDefault() === search.selected) &&
+      search.searxng === (this.ledger.searxngFallback() && Boolean(this.runtime.searxng?.available())));
     // The agent-browser and web-test tools come with their enabled Skills and the assistant's web reading setting.
     const skillNames = skills.map(({ name }) => name);
     const canBrowse = canReadWeb && !task && Boolean(this.runtime.agentBrowser);
@@ -1183,7 +1181,7 @@ export class ChatService {
       if (startup) startup.phase('skills');
       const [search, upstream, preparedSkills] = await Promise.all([
         !task && projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
-          ? activeWebSearch(this.runtime, this.ledger, signal) : undefined,
+          ? activeWebSearch(this.runtime, this.ledger) : undefined,
         withReadyPeer(active => client.session.get({ sessionID }, { signal: active }), signal),
         workspaceTask('prepareTurn', [run.workspace, projected], signal),
         this.runtime.toolTickets ? awaitBrokerReady(client, run.workspace, signal) : undefined,
@@ -1499,10 +1497,10 @@ export class ChatService {
                   const results = await searxngSearch(this.runtime, args, toolSignal, before);
                   if (results.length) report = { searchEngine: 'searxng', results };
                 } catch (error) { toolSignal.throwIfAborted(); if (!search) throw error; }
-                if (!report && search && search.kind !== 'searxng') {
+                if (!report && search && (search.exa || search.browser || search.selected)) {
                   const primary = await runWebSearch(this.runtime, { ...search, searxng: false }, args, toolSignal, before);
-                  report = { ...primary, searchFallback: { from: 'searxng', to: search.kind === 'browser' ? search.engine : 'gateway',
-                    reason: 'searxng-unavailable' } };
+                  report = { ...primary, searchFallback: primary.searchEngine &&
+                    { from: 'searxng', to: primary.searchEngine, reason: 'searxng-unavailable' } };
                 }
               } else if (search) report = await runWebSearch(this.runtime, search, args, toolSignal, before);
               authorizeWeb(toolSignal, name);

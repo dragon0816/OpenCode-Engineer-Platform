@@ -308,6 +308,8 @@
                   <section class="model-gateway" aria-labelledby="model-search-title">
                     <h4 id="model-search-title" data-i18n="web.search-settings"></h4>
                     <p id="active-search-path" role="status"></p>
+                    <ul id="search-source-status" aria-live="polite"></ul>
+                    <p class="settings-help" data-i18n="web.search-privacy"></p>
                     <div class="settings-actions">
                       <button id="test-search" type="button" data-i18n="web.test-search" disabled></button>
                     </div>
@@ -322,30 +324,20 @@
                       <p id="gateway-search-status" role="status"></p>
                     </form>
                     <form id="browser-search-settings">
-                      <label for="browser-search-engine" data-i18n="web.browser-search"></label>
+                      <label for="exa-search-key" data-i18n="web.exa-key"></label>
                       <div class="settings-actions">
-                        <select id="browser-search-engine" aria-describedby="browser-search-privacy" disabled>
-                          <option value="bing">Bing</option>
-                          <option value="duckduckgo">DuckDuckGo</option>
-                          <option value="google">Google</option>
-                        </select>
-                      </div>
-                      <label for="browser-search-fallback" data-i18n="web.fallback-order"></label>
-                      <div class="settings-actions">
-                        <select id="browser-search-fallback" aria-describedby="browser-search-privacy" disabled>
-                          <option value="bing">Bing → DuckDuckGo</option>
-                          <option value="duckduckgo">DuckDuckGo → Bing</option>
-                        </select>
-                        <button id="browser-search-save" type="submit" data-i18n="ui.save" disabled></button>
+                        <input id="exa-search-key" type="password" maxlength="256" autocomplete="new-password"
+                          aria-describedby="exa-search-key-status" disabled>
+                        <button id="exa-search-clear" type="button" data-i18n="web.exa-key-remove" disabled></button>
+                        <span id="exa-search-key-status" role="status"></span>
                       </div>
                       <div class="settings-actions">
                         <label><input id="searxng-fallback" type="checkbox" aria-describedby="searxng-help" disabled> <span data-i18n="web.searxng-fallback"></span></label>
                         <button id="searxng-test" type="button" data-i18n="web.searxng-test" disabled></button>
+                        <button id="browser-search-save" type="submit" data-i18n="ui.save" disabled></button>
                       </div>
                       <p class="settings-help" id="searxng-help" data-i18n="web.searxng-help"></p>
                       <p id="searxng-status" role="status"></p>
-                      <p class="settings-help" data-i18n="web.browser-preference"></p>
-                      <p class="settings-help" id="browser-search-privacy"></p>
                       <p id="browser-search-status" role="status"></p>
                     </form>
                     <details id="web-lookup-audit">

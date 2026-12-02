@@ -133,7 +133,7 @@ export function readUserCredentials(names: string[]): Record<string, string> {
   return JSON.parse(run(script, { names }));
 }
 
-export function windowsCredentials(targets: Readonly<Record<string, string>>): CredentialEnvironment {
+export function windowsCredentials(targets: Readonly<Record<string, string>>, allowUserEnvironment = true): CredentialEnvironment {
   function target(name: string) {
     if (!Object.hasOwn(targets, name)) throw new WebMessageError('credential-name');
     return targets[name];
@@ -143,7 +143,7 @@ export function windowsCredentials(targets: Readonly<Record<string, string>>): C
       const entries = names.map(name => ({ name, target: target(name) }));
       const script = credentialManager + '$values=@{}; foreach ($entry in $inputData.entries) { ' +
         '$value=[OepMcpCredentials]::Read($entry.target); ' +
-        "if ($null -eq $value) { $value=[Environment]::GetEnvironmentVariable($entry.name,'User') }; " +
+        (allowUserEnvironment ? "if ($null -eq $value) { $value=[Environment]::GetEnvironmentVariable($entry.name,'User') }; " : '') +
         'if ($null -ne $value) { $values[$entry.name]=$value } }; $values | ConvertTo-Json -Compress';
       return JSON.parse(run(script, { entries }));
     },

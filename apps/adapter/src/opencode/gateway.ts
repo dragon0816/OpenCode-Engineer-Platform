@@ -223,7 +223,11 @@ export function gatewayPing(options: GatewayConnection, invalidModel?: (alias: s
 }
 
 export function gatewaySearch(options: GatewayConnection) {
+  let health: { name: string; state: 'available' | 'failing' } | undefined;
+  let discovered: string[] | undefined;
   return {
+    status: (name: string) => health?.name === name ? health.state :
+      discovered && !discovered.includes(name) ? 'failing' : 'available',
     async discover(parent?: AbortSignal) {
       try {
         const timeout = AbortSignal.timeout(4_000);
@@ -232,28 +236,36 @@ export function gatewaySearch(options: GatewayConnection) {
           { object?: unknown; data?: { search_tool_name?: unknown }[] } | undefined;
         if (value?.object !== 'list' || !Array.isArray(value.data)) return;
         const redact = redactFields(markers);
-        return [...new Set(value.data.map(row => row?.search_tool_name)
-          .filter(name => searchToolName(name) && redact(name) === name))].slice(0, 256);
+        discovered = [...new Set(value.data.map(row => row?.search_tool_name)
+          .filter((name): name is string => searchToolName(name) && redact(name) === name))].slice(0, 256);
+        return discovered;
       } catch { /* The caller sees a fixed discovery error. */ }
     },
-    async search(name: string, args: SearchArgs, parent: AbortSignal) {
-      const { target, markers } = gatewayEndpoint(options, 'search');
-      const signal = AbortSignal.any([parent, AbortSignal.timeout(15_000)]);
-      signal.throwIfAborted();
-      const response = await (options.fetch ?? fetch)(target, {
-        method: 'POST', redirect: 'manual', signal,
-        headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(options) },
-        body: JSON.stringify({ search_tool_name: name, query: args.query.trim(), max_results: args.max_results ?? 10,
-          ...(args.domains && { search_domain_filter: args.domains }),
-          ...(args.recency && { search_recency_filter: args.recency }) }),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error('Gateway search unavailable');
+    async search(name: string, args: SearchArgs, parent: AbortSignal, onStatus?: (status: number) => void) {
+      try {
+        const { target, markers } = gatewayEndpoint(options, 'search');
+        const signal = AbortSignal.any([parent, AbortSignal.timeout(15_000)]);
+        signal.throwIfAborted();
+        const response = await (options.fetch ?? fetch)(target, {
+          method: 'POST', redirect: 'manual', signal,
+          headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(options) },
+          body: JSON.stringify({ search_tool_name: name, query: args.query.trim(), max_results: args.max_results ?? 10,
+            ...(args.domains && { search_domain_filter: args.domains }),
+            ...(args.recency && { search_recency_filter: args.recency }) }),
+        });
+        onStatus?.(response.status);
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error('Gateway search unavailable');
+        }
+        const value = upstreamJson(await boundedUpstreamText(response)) as { results?: unknown } | null;
+        if (!Array.isArray(value?.results)) throw new Error('Gateway search unavailable');
+        health = { name, state: 'available' };
+        return searchResults(value.results, args, redactFields(markers));
+      } catch (error) {
+        health = { name, state: 'failing' };
+        throw error;
       }
-      const value = upstreamJson(await boundedUpstreamText(response)) as { results?: unknown } | null;
-      if (!Array.isArray(value?.results)) throw new Error('Gateway search unavailable');
-      return searchResults(value.results, args, redactFields(markers));
     },
   };
 }
