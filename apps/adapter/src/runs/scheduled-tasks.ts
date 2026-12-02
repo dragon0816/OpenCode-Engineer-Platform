@@ -195,7 +195,15 @@ export class ScheduledTasks {
         if (!workflow || workflowOutcome(workflow.status) === 'awaiting_input') continue;
         this.store.finish(run.id, workflowOutcome(workflow.status), workflow.finished_at ?? now, workflow.error ?? undefined);
       }
+      const archived = new Set(this.web.agents().filter(({ state }) => state === 'archived').map(({ id }) => id));
       for (const task of this.store.due(end)) {
+        const { definition } = task;
+        // An archived project or assistant pauses its schedules without changing them. Restoring resumes from the
+        // next occurrence, so no missed run fires (DECISIONS 2026-12-02 Project archive).
+        if (archived.has(definition.type === 'agent' ? definition.assistantId : definition.legacyAssistantId ?? 'main')) {
+          this.store.checked(task.id, end + scheduleMinute);
+          continue;
+        }
         const rule = task.definition.recurrence;
         const expired = occurrences(rule, task.anchor, task.nextCheck, end - retryWindow - 1).next().value;
         if (expired) this.queue(task, expired, 'expired', now, 'scheduled-missed-window');
