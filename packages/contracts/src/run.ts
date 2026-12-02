@@ -15,6 +15,34 @@ export type ModelCall = {
   output?: 'text' | 'tool' | 'empty';
   finishReason?: string;
   tokens?: { prompt: number; completion: number; total: number };
+  /** Time from sending the request upstream to its first response bytes. */
+  firstByteMs?: number;
+  /** Estimated prompt tokens of the request as sent upstream, by part (sizes only, never content). */
+  prompt?: PromptSize;
+};
+
+export type PromptSize = { system: number; tools: number; toolCount: number; history: number; turn: number; attachments: number; total: number };
+
+/** Phase timings of one chat turn (names, counts and durations only). */
+export type TurnTiming = {
+  totalMs: number;
+  /** Accepted until execution started (waiting behind the session's previous turn or the model seat). */
+  queueMs: number;
+  /** Named steps in milliseconds: preparation before the prompt is sent, the model loop, and the work after it. */
+  phases: Record<string, number>;
+  modelMs: number;
+  modelCalls: number;
+  toolMs: number;
+  toolCalls: number;
+  firstTokenMs?: number;
+  /** Total time outside model calls and OEP tool runs. */
+  overheadMs: number;
+  /** Time inside the model loop outside model calls and OEP tool runs. */
+  loopOverheadMs: number;
+  /** The first model request's estimated prompt size. */
+  prompt?: PromptSize;
+  /** OEP tool runs in order; `repeated` was an identical lookup answered from its first result. */
+  tools: { name: string; ms: number; outcome: 'ok' | 'error' | 'repeated' }[];
 };
 
 export type Receipt = {
@@ -46,6 +74,7 @@ export type RunRecord = {
   finishedAt?: number;
   modelRequestRange?: { after: number; through: number };
   modelCalls?: ModelCall[];
+  timing?: TurnTiming;
   delegationSummary?: string;
   /** Builder drafts this turn wrote before the owner stopped it or it failed; they stay available to continue. */
   partialBuilds?: { build: string; kind: string; name: string; state: string; files: number }[];

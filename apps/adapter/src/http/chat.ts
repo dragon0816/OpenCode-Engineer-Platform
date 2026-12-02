@@ -17,7 +17,7 @@ import { waitForOutcome } from '../opencode/reconcile.ts';
 import { awaitBrokerReady, createSession, latestMessages, promptID, settledSubmissionCount, submitOnce, validateSessionProfile,
   withReadyPeer } from '../opencode/sessions.ts';
 import type { Agent } from '../opencode/sessions.ts';
-import { allowedModelTool, biQueryTool, browserTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
+import { allowedModelTool, biQueryTool, browserTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, samePermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { actionCode, browserArgs, webTestArgs } from '../../../launcher/src/agent-browser.ts';
 import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance, webReadNotice } from '../opencode/web-tools.ts';
 import { WebReadError, webReadIssue, webURL } from '../opencode/web-read.ts';
@@ -73,6 +73,9 @@ import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder } from '../runs/terminal-folder.ts';
+import { TurnClock } from '../runs/turn-timing.ts';
+import { answerRepeats } from '../runs/tool-repeats.ts';
+import { toolUseGuidance } from '../opencode/tool-groups.ts';
 import { terminalGitExecutable } from '../runs/terminal-git.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
@@ -193,7 +196,7 @@ export function publicRun(run: RunRecord) {
   const issue = run.external?.issue;
   const errorDetail = issue ? externalError(new DelegationError(issue.code, issue.item)).detail : recorded ? describeTurnError(recorded) : undefined;
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
-    externalFiles: run.external?.files,
+    externalFiles: run.external?.files, ...(run.timing && { timing: run.timing }),
     ...((run.state === 'cancelled' || run.state === 'failed') && run.partialBuilds?.length && { partialBuilds: run.partialBuilds }),
     artifact: run.state === 'verified' && run.artifact
       ? { name: workbookName, mime: workbookMime, bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
@@ -206,7 +209,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
+  Partial<Pick<Runtime, 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'webSearch' | 'browserSearch' | 'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
 
 export class ChatService {
@@ -1074,6 +1077,7 @@ export class ChatService {
       boundary.abort();
     };
     const startedAt = Date.now();
+    const clock = new TurnClock(run.createdAt);
     const signal = AbortSignal.any([this.stop.signal, cancelled, boundary.signal]);
     let state: 'verified' | 'failed' | 'indeterminate' | 'cancelled' = 'failed';
     let error: string | undefined;
@@ -1096,21 +1100,36 @@ export class ChatService {
       const confidential = () => Boolean(webSettings && this.confidentialWebContext(session, owner.workspaceID, owner.agentID, delegation));
       const initiallyConfidential = confidential();
       const projectRevision = delegation?.projectRevision;
-      const search = !task && projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
-        ? await activeWebSearch(this.runtime, this.ledger, signal) : undefined;
+      // Independent preparation runs at once: the web search source, the upstream session, the workspace check with the
+      // Skill projection, the broker's MCP connection and one checked OpenCode connection for the submission.
+      const projected = projectRevision !== undefined ? [] : this.ledger.capabilityLibrary().grants(owner.agentID)
+        .filter(({ name }) => !task || task.capabilities.skills.includes(name));
+      const skillKey = (skills: readonly { name: string; instructions: string }[]) =>
+        JSON.stringify(skills.map(({ name, instructions }) => [name, instructions]));
+      if (run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
+      if (startup) startup.phase('skills');
+      const [search, upstream, preparedSkills] = await Promise.all([
+        !task && projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
+          ? activeWebSearch(this.runtime, this.ledger, signal) : undefined,
+        withReadyPeer(active => client.session.get({ sessionID }, { signal: active }), signal),
+        workspaceTask('prepareTurn', [run.workspace, projected], signal),
+        this.runtime.toolTickets ? awaitBrokerReady(client, run.workspace, signal) : undefined,
+        this.runtime.endpoint?.prewarm(signal).catch(() => { /* The submission checks its own connection. */ }),
+      ]);
+      clock.mark('prepare');
       const readScope = () => {
         if (current?.() === false) throw new HttpError(409, 'scheduled-task-access-changed');
         return this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential, projectRevision, task);
       };
-      const upstream = await withReadyPeer(active => client.session.get({ sessionID }, { signal: active }), signal);
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
       const admitted = readScope();
       const canWriteWorkbook = allowedModelTool(admitted.permissions, writeWorkbookTool);
       if (input.workbook && !canWriteWorkbook) throw new HttpError(403, 'workbook-capability-disabled');
       if (admitted.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
-      if (startup) startup.phase('skills');
-      const { changed, rejected } = await workspaceTask('projectSkills', [run.workspace, admitted.skills], signal);
+      // The Skills changed while the preparation ran: project the current ones.
+      const { changed, rejected } = skillKey(admitted.skills) === skillKey(projected) ? preparedSkills
+        : await workspaceTask('prepareTurn', [run.workspace, admitted.skills], signal);
       const rejectedNames = new Set(rejected);
       const skillTools = new Map([['agent-browser', browserTool], ['web-test', webTestTool], ['searxng-search', searxngTool]]);
       const rejectedTools = new Set(rejected.map(name => skillTools.get(name)));
@@ -1133,8 +1152,13 @@ export class ChatService {
           return scope.skills.every(({ name }) => names.has(name)) ? true : undefined;
         }, 3000);
       }
+      clock.mark('skills');
       if (startup) startup.phase('permissions');
-      await withReadyPeer(active => client.session.update({ sessionID, permissions: scope.permissions }, { signal: active }), signal);
+      // Only the turn's own session update changes these rules, so an unchanged rule set needs no new update.
+      if (!samePermissions(upstream.permissions, scope.permissions)) {
+        await withReadyPeer(active => client.session.update({ sessionID, permissions: scope.permissions }, { signal: active }), signal);
+      }
+      clock.mark('permissions');
       const liveScope = () => {
         try { return projectedScope(readScope()); }
         catch { /* Invalid live ownership or configuration revokes this turn. */ }
@@ -1153,11 +1177,7 @@ export class ChatService {
       unsubscribe = this.ledger.onExecutionChange(checkScope);
       recheck = setInterval(checkScope, 250);
       if (startup) startup.phase('workspace');
-      await workspaceTask('checkDirectory', [run.workspace], signal);
-      if (this.runtime.toolTickets) {
-        if (startup) startup.phase('broker');
-        await awaitBrokerReady(client, run.workspace, signal);
-      }
+      if (startup && this.runtime.toolTickets) startup.phase('broker');
       if (startup) startup.phase('prompt');
       if (startup && this.runtime.toolTickets) this.doctor?.event('mcp', 'broker-ready');
       const files = runFiles(run.workspace, run.id);
@@ -1594,7 +1614,9 @@ export class ChatService {
         const { data, identity } = files.read(args.name as string);
         return readFileResult(args.name as string, data, identity.sha256, true);
       };
-      const attempt = this.runtime.toolTickets?.begin({ sessionID, runID: run.id, scope }, signal, liveScope, invoke, delegation?.beforeTool);
+      // An identical repeated lookup in this turn is answered from its first result (not a limit).
+      const attempt = this.runtime.toolTickets?.begin({ sessionID, runID: run.id, scope }, signal, liveScope,
+        clock.time(answerRepeats(invoke)), delegation?.beforeTool);
       closeTickets = attempt?.close;
       const nonce = attempt?.nonce ?? randomBytes(32).toString('hex');
       const marker = turnMarker(run.id);
@@ -1606,6 +1628,8 @@ export class ChatService {
         },
         pluginEventData: task?.pluginEventData,
         webEvidence: evidence.project,
+        toolGuidance: toolUseGuidance({ knowledge: allowedModelTool(scope.permissions, knowledgeTool),
+          web: [webSearchTool, webReadTool, searxngTool].some(name => allowedModelTool(scope.permissions, name)) }),
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential),
         scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue, reject: attempt?.reject,
@@ -1613,6 +1637,7 @@ export class ChatService {
         addTools,
       });
       const text = input.text + marker + additional + nonceMarker(nonce);
+      clock.mark('prompt');
       start();
       update('running');
       sent = true;
@@ -1621,11 +1646,14 @@ export class ChatService {
         ...(task?.eventSkill && { skills: [{ id: task.eventSkill }] }) });
       signal.throwIfAborted();
       if (admission === 'indeterminate') throw new Error('Uncertain admission');
+      clock.mark('submit');
       // No deadline: the turn ends when OpenCode reports its outcome or when it is stopped.
       const outcome = await waitForOutcome(client, sessionID, update, Infinity, signal, run.submissionID);
+      clock.mark('loop');
       closeTickets?.();
       const count = await settledSubmissionCount(client, sessionID, run.submissionID!, signal);
       if (count.inbox !== 0 || count.messages !== 1) throw new Error('Unexpected durable submission count');
+      clock.mark('settle');
       signal.throwIfAborted();
       sent = false;
       const calls = this.runtime.gatewaySince(cursor);
@@ -1639,6 +1667,7 @@ export class ChatService {
       };
       const verified = outcome === 'succeeded' && calls.some((call) => call.status === 200 && call.output !== 'empty');
       const answer = verified && (delegation || (!input.workbook && !workbookWritten)) && await replied();
+      clock.mark('reply');
       if (!verified || (!input.workbook && !workbookWritten && !answer) || (delegation && !answer)) {
         if (calls.some((call) => call.error === 'local-gateway-restarting')) error = await localGatewayFailure(localGatewayRestartMessage);
         else if (calls.some((call) => call.error === 'timeout')) error = 'The model gateway timed out. Try again when the service is available';
@@ -1651,6 +1680,7 @@ export class ChatService {
           signal.throwIfAborted();
           update('background');
           result = await publishWorkbook(join(this.sessionRoot(session), 'artifacts'), files, run, signal);
+          clock.mark('workbook');
         }
         if (delegation && answer) {
           const summary = toolText(answer.trim(), this.runtime.redact).slice(0, 2000).toWellFormed();
@@ -1714,6 +1744,8 @@ export class ChatService {
       } catch { /* The stop reason is still recorded without the draft list. */ }
     }
     const modelCalls = this.runtime.gatewaySince(cursor);
+    clock.mark('finish');
+    const timing = clock.summary(modelCalls);
     if (startup) {
       startup.finish(state, gatewayAttempted || Boolean(modelCalls.length), startupFailure);
       const evidence = this.runtime.startupReadiness?.status();
@@ -1727,10 +1759,10 @@ export class ChatService {
     try {
       if (this.store.get(run.id).state !== 'cancelled') {
         this.store.change(run.id, state, { ...result, finishedAt: Date.now(), errors: error ? [error] : [],
-          modelRequestRange: { after: cursor, through: this.runtime.gatewayCursor() }, modelCalls });
+          modelRequestRange: { after: cursor, through: this.runtime.gatewayCursor() }, modelCalls, timing });
       }
       appendFileSync(this.audit, `${JSON.stringify({ runID: run.id, sessionID, submissionID: run.submissionID, alias: run.alias,
-        state, error, elapsedMs: Date.now() - run.createdAt, modelCalls, artifact: result.artifact })}\n`);
+        state, error, elapsedMs: Date.now() - run.createdAt, modelCalls, timing, artifact: result.artifact })}\n`);
     } finally {
       this.runtime.setTurnBoundary();
       this.recovering.delete(run.id);

@@ -68,7 +68,7 @@ test('paired Main chat renders all proposals as owner consent cards and Doctor e
         assert.equal(chat.status, 201);
         const sessionPath = '/api/sessions/' + chat.data.id;
         const run = await post<{ status: number }>(sessionPath + '/turns', {
-          id: randomUUID(), text: 'Prepare synthetic requests', attachments: [], workbook: false,
+          id: randomUUID(), text: 'Prepare synthetic install requests', attachments: [], workbook: false,
         });
         assert.equal(run.status, 202);
         const proposalLog = join(root, 'chat-proposals.jsonl');

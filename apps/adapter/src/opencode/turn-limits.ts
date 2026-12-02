@@ -82,6 +82,8 @@ export type TurnBoundary = {
   beforeRequest?: () => void;
   webEvidence?: (content: unknown, current: boolean) => unknown;
   webGuidance?: string;
+  /** How to keep the turn to the tool calls it needs (added to the system prompt). */
+  toolGuidance?: string;
   pluginEventData?: string;
   scope?: RelayScope;
 };
