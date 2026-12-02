@@ -11,6 +11,7 @@ import { importGatewayUpstream, startConfiguredGateway } from './import-upstream
 import type { GatewayHomes } from './detect.ts';
 import type { CommandRunner, FirewallRuleState, LanOutcome } from './lan.ts';
 import { changeFirewallRule, firewallHelperScript, firewallRuleState, powerShellPath, powerShellSwitches, removeGatewayFirewallRule, runCommand } from './lan.ts';
+import { chooseGatewayPort, validGatewayPort } from './port.ts';
 import { builtinGatewayHome, gatewayUpstreamUrl, masterKeyName } from './setup-config.ts';
 
 export const builtinGatewayStates = ['serving', 'starting', 'stopped', 'not-ours', 'absent'] as const;
@@ -38,7 +39,24 @@ export type BuiltinGatewayView = {
   installed: boolean; state: BuiltinGatewayState; ours: boolean; managed: boolean; configured: boolean; upstreamConfigured: boolean; port: number;
   tokenDays: number | null; tokenExpired: boolean; tokenPresent: boolean; refreshError: string | null;
   allowLan: boolean; firewallRule: FirewallRuleState; autostart: boolean; lastTest: { ok: boolean; at: string } | null;
+  issue: BuiltinGatewayIssue | null;
 };
+
+const gatewayIssues = ['config-invalid', 'models-invalid', 'upstream-missing', 'token-missing', 'token-expired',
+  'not-running', 'crashed', 'port-in-use'] as const;
+const crashSummaries = ['address-in-use', 'runtime-patch', 'runtime-import', 'output-encoding', 'runtime-launch',
+  'invalid-yaml', 'startup-error', 'unexpected-exit'] as const;
+type BuiltinGatewayIssue = { code: typeof gatewayIssues[number]; line?: number; column?: number; summary?: typeof crashSummaries[number] };
+
+function gatewayIssue(status: Record<string, unknown>): BuiltinGatewayIssue | null {
+  const issue = status.issue as { code?: unknown; line?: unknown; column?: unknown; summary?: unknown } | undefined;
+  const code = gatewayIssues.find(value => value === issue?.code);
+  if (!code) return null;
+  const line = integer(issue?.line);
+  const column = integer(issue?.column);
+  const summary = crashSummaries.find(value => value === issue?.summary);
+  return { code, ...(line && column && { line, column }), ...(summary && { summary }) };
+}
 
 const integer = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 const refreshErrors = new Set(['no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token',
@@ -50,7 +68,7 @@ export function gatewayView(status: Record<string, unknown> | undefined, firewal
   if (!installed || !status || status.ok !== true) {
     return { installed, state: serving ? 'not-ours' : 'absent', ours: false, managed: false, configured: false, upstreamConfigured: false, port: 4000,
       tokenDays: null, tokenExpired: false, tokenPresent: false, refreshError: null, allowLan: false, firewallRule,
-      autostart: false, lastTest: null };
+      autostart: false, lastTest: null, issue: installed ? { code: 'not-running' } : null };
   }
   const token = (status.token ?? {}) as Record<string, unknown>;
   const ours = status.ours === true;
@@ -69,6 +87,7 @@ export function gatewayView(status: Record<string, unknown> | undefined, firewal
     autostart: (status.autostart as { on?: unknown } | undefined)?.on === true,
     lastTest: test && typeof test.at === 'string' && Array.isArray(test.results)
       ? { at: test.at, ok: test.results.every(result => result?.ok === true) } : null,
+    issue: gatewayIssue(status),
   };
 }
 
@@ -82,6 +101,7 @@ export const writeClipboard: ClipboardWriter = async (value) => (await runComman
 export type BuiltinGatewayOptions = {
   home?: string; cli?: GatewayCli; firewall?: CommandRunner; clipboard?: ClipboardWriter; helper?: string;
   platform?: NodeJS.Platform; homes?: GatewayHomes;
+  portAvailable?: (port: number) => Promise<boolean>;
 };
 
 export class BuiltinGateway {
@@ -141,7 +161,8 @@ export class BuiltinGateway {
   }
 
   private async importIfNeeded(status?: Record<string, unknown>) {
-    if (!this.home || !this.cli || status?.ok !== true || status.managed === false || status.configured === true) return;
+    if (!this.home || !this.cli || status?.ok !== true || status.managed === false || status.configured === true ||
+        ['config-invalid', 'models-invalid'].includes(gatewayIssue(status)?.code ?? '')) return;
     return importGatewayUpstream(this.home, this.cli, undefined, this.options.homes).catch(() => undefined);
   }
 
@@ -154,17 +175,47 @@ export class BuiltinGateway {
     });
   }
 
-  async startOnLaunch() {
+  private async prepare({ restart = false, refreshMissing = true, onLaunch = false } = {}) {
     if (!this.installed() || !this.cli) return;
     const { json } = await this.cli(['status']);
-    const view = gatewayView(json, 'unknown', true);
-    if (view.state === 'stopped') {
-      const imported = await this.importIfNeeded(json);
-      if (imported) { await startConfiguredGateway(this.cli, imported, false); return; }
+    if (!json || json.ok !== true || json.managed === false) return;
+    const diagnosis = gatewayIssue(json);
+    const issue = diagnosis?.code;
+    if (issue === 'config-invalid' || issue === 'models-invalid') return;
+    const imported = await this.importIfNeeded(json);
+    const status = imported ?? json;
+    if (status.configured !== true) return;
+    const stale = !imported && json.config_stale === true;
+    const reload = stale || json.port_changed === true || restart;
+    const choosePort = issue === 'port-in-use' || restart && diagnosis?.summary === 'address-in-use';
+    if (choosePort) {
+      if (!restart) return;
+      const port = await chooseGatewayPort(validGatewayPort(json.port) ? json.port : undefined, this.options.portAvailable);
+      if (!port || port !== json.port && (await this.cli(['set', '--port', String(port)])).json?.ok !== true) return;
+    } else if (json.state === 'serving' && json.ours !== true) return;
+    const wait = onLaunch ? '10' : '30';
+    if (json.state !== 'stopped' && !reload) {
+      if (json.state === 'starting' && !onLaunch) await this.cli(['start', '--wait', wait]);
+      return;
     }
-    if (view.state === 'stopped' && view.managed && view.configured && view.tokenPresent && !view.tokenExpired) {
-      await this.run(['start', '--wait', '10']);
-    }
+    if (stale && issue !== 'port-in-use' && (await this.cli(['sync'])).json?.ok !== true) return;
+    const token = status.token as { present?: boolean; expired?: boolean } | undefined;
+    if (token?.expired === true) return;
+    if (token?.present !== true && (!refreshMissing || (await this.cli(['refresh-token'])).json?.ok !== true)) return;
+    const action = json.ours === true && reload ? 'restart' : 'start';
+    await this.cli([action, '--wait', wait]);
+  }
+
+  startOnLaunch(refreshMissing = true) {
+    return this.exclusive(() => this.prepare({ refreshMissing, onLaunch: true }));
+  }
+
+  prepareConnection() {
+    return this.exclusive(async () => { await this.prepare(); return this.status(); });
+  }
+
+  restart() {
+    return this.exclusive(async () => { await this.prepare({ restart: true }); return this.status(); });
   }
 
   stop() {
@@ -176,8 +227,13 @@ export class BuiltinGateway {
     });
   }
 
-  test() {
+  test(selected = false) {
     return this.exclusive(async () => {
+      if (selected) {
+        await this.prepare();
+        const status = await this.status();
+        if (status.managed && (status.state !== 'serving' || status.issue)) return { passed: false, status };
+      }
       const result = await this.run(['test']).catch((error: unknown) => {
         if (error instanceof HttpError && error.detail.code === 'llm-gateway-action-failed') return { ok: false };
         throw error;
@@ -206,7 +262,10 @@ export class BuiltinGateway {
       if (!models.length || models.length > 64 || models.some(name => !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(name))) {
         throw new HttpError(400, 'llm-gateway-models-invalid');
       }
+      const current = await this.status();
+      if (!current.managed && current.installed) throw new HttpError(409, 'llm-gateway-not-managed');
       await this.run(['set', '--upstream', url, '--models', models.join(',')]);
+      if (current.ours && current.tokenPresent && !current.tokenExpired) await this.run(['restart', '--wait', '10']);
       return this.status();
     });
   }

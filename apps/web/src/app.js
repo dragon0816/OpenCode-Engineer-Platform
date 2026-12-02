@@ -21,7 +21,7 @@ import { bindProductDocs } from './product-docs.js';
 import { bindDoctor } from './doctor.js';
 import { bindChatProposals } from './chat-proposals.js';
 import { bindSecretEntry } from './secret-entry.js';
-import { bindLlmGateway } from './llm-gateway.js';
+import { bindLlmGateway, gatewayIssueText } from './llm-gateway.js';
 import { bindGatewayDetect, bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   checkSavedGateway, reloadAfterRestart, searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
@@ -3852,7 +3852,7 @@ try {
   void voice.refresh(true);
   bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress, bootstrap.gatewayRemoteSetup,
     bootstrap.gatewayBuiltinSetup);
-  bindGatewaySettings(openFeaturePreview, closeTab);
+  bindGatewaySettings(openFeaturePreview, closeTab, gatewayIssueText, loadLlmGateway);
   if (bootstrap.gatewayBuiltinActive || bootstrap.gatewayBuiltinSetup) void loadLlmGateway();
   bindGatewayDetect('gateway-detect', 'gateway-status');
   bindGatewayDetect('llm-gateway-use', 'llm-gateway-message', { builtin: true });

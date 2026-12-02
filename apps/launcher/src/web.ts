@@ -19,6 +19,7 @@ import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-cr
 import { pickLocalReference, type ReferencePicker } from '../../adapter/src/runs/reference-picker.ts';
 import type { SecretStore } from '../../adapter/src/runs/secret-entry.ts';
 import type { StartupStage } from '../../../packages/contracts/src/startup.ts';
+import { gatewayBuiltinSetupFile, gatewayRemoteSetupFile } from '../../../packages/contracts/src/gateway-handoff.ts';
 import { StartupFailure, atStartupStage, logStartupFailure, writeStartupFailure } from './startup-failure.ts';
 
 function installedRoot() {
@@ -95,7 +96,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     const profile = join(root, 'profile');
     mkdirSync(profile, { recursive: true });
     checkDirectory(profile);
-    await builtinGateway?.startOnLaunch().catch(() => undefined);
+    let startBuiltin = Boolean(builtinGateway);
     let preferUserCredentials = Boolean(test) || desktopTest;
     while (!stopping) {
       stage = 'profile';
@@ -104,6 +105,12 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       const { customMcp, gateway } = await (async () => {
         try {
           preferUserCredentials ||= store.gatewayConnectionChanged() || Boolean(store.gatewaySetupLocale());
+          if (startBuiltin) {
+            startBuiltin = false;
+            const selected = !existsSync(join(data, gatewayRemoteSetupFile)) &&
+              (store.gatewayUsesBuiltin() || existsSync(join(data, gatewayBuiltinSetupFile)));
+            await builtinGateway?.startOnLaunch(selected).catch(() => undefined);
+          }
           const gateway = await startupGatewayConnection(data, store, credentials, preferUserCredentials, homes, test?.fetchGateway)
             .catch(() => ({ url: undefined, key: undefined })); // Keep setup available if credential access fails.
           adoptUntrustedLocalMcp(store.customMcpServers(), definition => store.saveCustomMcp(definition));

@@ -114,27 +114,67 @@ test('first launch verifies the built-in gateway without its legacy key and can 
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-test('OEP launch starts only a stopped, configured built-in gateway with a current token', async () => {
+test('launch and connection tests synchronize valid gateway settings and try missing sign-in once', async () => {
   const home = scratch();
   writeFileSync(join(home, 'gateway.json'), '{}');
   const calls: string[][] = [];
   let state = 'stopped';
   let token = { present: false, expired: false };
-  const gateway = new BuiltinGateway({ home, platform: 'linux', cli: async (args) => {
+  let stale = true;
+  let renewed = false;
+  let issue: Record<string, unknown> | null = null;
+  const gateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async (args) => {
     calls.push(args);
-    return { code: 0, json: { ok: true, state, configured: true, managed: true, token } };
+    if (args[0] === 'sync') stale = false;
+    if (args[0] === 'refresh-token') return { code: renewed ? 0 : 1, json: { ok: renewed } };
+    if (args[0] === 'start' || args[0] === 'restart') { state = 'serving'; token.present = true; }
+    return { code: 0, json: { ok: true, state, ours: state === 'serving' || state === 'starting', configured: true,
+      managed: true, token, config_stale: stale, issue } };
   } });
   try {
     await gateway.startOnLaunch();
     token = { present: true, expired: true };
     await gateway.startOnLaunch();
-    token = { present: true, expired: false };
+    assert.deepEqual(calls.splice(0), [['status']]);
+    issue = { code: 'config-invalid', line: 3, column: 1 };
+    assert.deepEqual((await gateway.prepareConnection()).issue, issue);
+    assert.deepEqual(calls.splice(0), [['status'], ['status']]);
+    issue = null;
+    renewed = true;
+    stale = true;
+    token = { present: false, expired: false };
+    assert.equal((await gateway.prepareConnection()).state, 'serving');
+    assert.deepEqual(calls.splice(0), [['status'], ['sync'], ['refresh-token'], ['start', '--wait', '30'], ['status']]);
+    stale = true;
+    assert.equal((await gateway.test(true)).passed, true);
+    assert.deepEqual(calls.splice(0), [['status'], ['sync'], ['restart', '--wait', '30'], ['status'], ['test'], ['status']]);
     await gateway.startOnLaunch();
-    state = 'starting';
-    await gateway.startOnLaunch();
-    state = 'serving';
-    await gateway.startOnLaunch();
-    assert.deepEqual(calls, [['status'], ['status'], ['status'], ['start', '--wait', '10'], ['status'], ['status']]);
+    assert.deepEqual(calls.splice(0), [['status'], ['sync'], ['refresh-token']]);
+    assert.deepEqual(calls, [['status']]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('Restart Gateway selects a free port and leaves the process occupying the old port alone', async () => {
+  const home = scratch();
+  writeFileSync(join(home, 'gateway.json'), '{}');
+  const calls: string[][] = [];
+  let port = 4000;
+  let serving = false;
+  const gateway = new BuiltinGateway({ home, platform: 'linux', portAvailable: async candidate => candidate === 4101,
+    cli: async (args) => {
+      calls.push(args);
+      if (args[0] === 'set') port = Number(args[2]);
+      if (args[0] === 'start') serving = true;
+      return { code: 0, json: { ok: true, managed: true, configured: true, port,
+        state: 'serving', ours: serving, issue: serving ? null : { code: 'port-in-use' }, token: { present: true } } };
+    } });
+  try {
+    assert.equal((await gateway.prepareConnection()).issue?.code, 'port-in-use');
+    assert.deepEqual(calls.splice(0), [['status'], ['status']]);
+    const recovered = await gateway.restart();
+    assert.equal(recovered.port, 4101);
+    assert.equal(recovered.issue, null);
+    assert.deepEqual(calls, [['status'], ['set', '--port', '4101'], ['start', '--wait', '30'], ['status']]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -588,7 +628,7 @@ test('Settings actions copy the key without returning it and keep loopback when 
     await assert.rejects(gateway.setUpstream({ url: 'https://llm.example.com', models: '' }));
     calls.length = 0;
     await gateway.setUpstream({ url: 'https://llm.example.com/api', models: 'a, b' });
-    assert.deepEqual(calls[0], ['set', '--upstream', 'https://llm.example.com/api', '--models', 'a,b']);
+    assert.deepEqual(calls.find(args => args[0] === 'set'), ['set', '--upstream', 'https://llm.example.com/api', '--models', 'a,b']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

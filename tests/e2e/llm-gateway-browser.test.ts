@@ -195,7 +195,7 @@ test('saving a Gateway connection reloads the paired browser tab', { timeout: 12
   assert.equal(values[gatewayCredentialNames[0]], next);
 });
 
-test('option 1 opens upstream settings and switches only after Windows sign-in and verified model discovery', { timeout: 120_000 }, async () => {
+test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settings and chat', { timeout: 120_000 }, async () => {
   const root = dataDirectory();
   const dataRoot = join(root, 'data');
   const home = join(root, 'gateway');
@@ -210,20 +210,29 @@ test('option 1 opens upstream settings and switches only after Windows sign-in a
   writeFileSync(join(dataRoot, gatewayHandoffStatusFile), 'not-running');
   let configured = false;
   let serving = false;
+  let tokenPresent = false;
+  let expired = false;
+  let stale = false;
+  let issue: Record<string, unknown> | null = null;
   let listed = 0;
   const calls: string[][] = [];
   const signIn = Promise.withResolvers<void>();
   const builtinGateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async (args) => {
     calls.push(args);
-    if (args[0] === 'set') configured = true;
+    if (args[0] === 'set') { configured = true; issue = null; }
+    if (args[0] === 'sync') stale = false;
     if (args[0] === 'refresh-token') {
       if (!configured) return { code: 1, json: { ok: false, code: 'no_upstream' } };
       await signIn.promise;
-      serving = true;
+      tokenPresent = true;
+      expired = false;
+      if (args.includes('--restart')) serving = true;
+      issue = null;
       return { code: 0, json: { ok: true, code: 'renewed' } };
     }
+    if (args[0] === 'start' || args[0] === 'restart') { serving = true; issue = null; }
     return { code: 0, json: { ok: true, configured, port: 4105, state: serving ? 'serving' : 'stopped', ours: serving,
-      token: { present: serving, expired: false, ...(serving && { days_left: 21 }) } } };
+      issue, config_stale: stale, token: { present: tokenPresent, expired, ...(tokenPresent && { days_left: 21 }) } } };
   } });
   const page = await chromium(join(root, 'browser'));
   const handoff = Promise.withResolvers<string>();
@@ -259,16 +268,24 @@ test('option 1 opens upstream settings and switches only after Windows sign-in a
     await page.ready(shown(chat) + ' && ' + textIs(chat + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
     assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
     assert.equal(values.size, 0);
+    await click('#open-settings');
+    await click('#settings-nav [data-section=model]');
+    await click('#open-gateway-settings');
+    await page.ready(shown('#gateway-editor-test') + ' && document.querySelector("#gateway-editor-test").disabled === false');
+    await click('#gateway-editor-test');
+    await page.ready(textIs('#gateway-editor-status', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
+    await click('#gateway-editor-cancel');
+    await click('#open-chat');
     await click(chat + ' button');
-    await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '請先輸入上游服務網址與模型名稱。'));
+    await page.ready(shown(settings) + ' && ' + textIs(settings + ' button', '設定上游'));
     await page.ready(shown('#llm-gateway-upstream'));
     await selectLocale(page, 'en');
     await page.evaluate(`document.querySelector('#llm-gateway-upstream-url').value = 'https://upstream.example.invalid';
       document.querySelector('#llm-gateway-upstream-models').value = ${JSON.stringify(gatewayAliases.join(','))};
       document.querySelector('#llm-gateway-upstream').requestSubmit()`);
-    await page.ready(shown(settings) + ' && ' + textIs(settings + ' button', 'Sign in'));
+    await page.ready(shown(settings) + ' && ' + textIs(settings + ' button', 'Sign in and start'));
     await page.ready('!' + shown('#llm-gateway-upstream'));
-    assert.equal(await page.evaluate(textIs(settings + ' p', 'LLM Gateway needs sign-in')), true);
+    assert.equal(await page.evaluate(textIs(settings + ' p', 'The built-in LLM gateway needs an upstream sign-in.')), true);
     assert.equal(await page.evaluate("Array.from(document.querySelector('#provider-gateway-detail .model-gateway .settings-actions').children, item => item.textContent.trim()).join()"), 'Edit connection');
     await click('#open-gateway-settings');
     await page.ready(shown('#gateway-editor-url'));
@@ -295,6 +312,50 @@ test('option 1 opens upstream settings and switches only after Windows sign-in a
     ]);
     assert.ok(!calls.some(args => args[0] === 'start'));
     assert.ok(await page.evaluate('!document.documentElement.outerHTML.includes(' + JSON.stringify(key) + ')'));
+
+    serving = false;
+    const expectRecovery = async (text: string, button: string) => {
+      // Opening Model Providers uses the same status as the chat banner.
+      await click('#settings-nav [data-section=runtime]');
+      await click('#settings-nav [data-section=model]');
+      await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', text));
+      assert.ok(await page.evaluate(textIs(settings + ' button', button)));
+      assert.ok(await page.evaluate(textIs(chat + ' p', text) + ' && ' + textIs(chat + ' button', button)));
+      assert.equal(await page.evaluate(shown('#model-credentials')), false);
+    };
+    issue = { code: 'config-invalid', line: 3, column: 1 };
+    await expectRecovery('gateway.json has invalid JSON at line 3, column 1.', 'Configure upstream');
+    await click('#open-gateway-settings');
+    await page.ready(shown('#gateway-editor-test') + ' && document.querySelector("#gateway-editor-test").disabled === false');
+    await click('#gateway-editor-test');
+    await page.ready(textIs('#gateway-editor-status', 'gateway.json has invalid JSON at line 3, column 1.'));
+    await click('#gateway-editor-cancel');
+
+    issue = { code: 'models-invalid' };
+    await expectRecovery('gateway.json contains invalid model entries.', 'Configure upstream');
+    await click(settings + ' button');
+    await page.ready(shown('#llm-gateway-upstream'));
+    issue = { code: 'port-in-use' };
+    await expectRecovery('Another process is using the gateway’s port 4105.', 'Restart Gateway');
+    issue = { code: 'crashed', summary: 'runtime-import', raw: key };
+    await expectRecovery('The built-in LLM gateway stopped unexpectedly. The gateway runtime could not load a required component.', 'Restart Gateway');
+    assert.ok(await page.evaluate('!document.documentElement.outerHTML.includes(' + JSON.stringify(key) + ')'));
+    issue = { code: 'not-running' };
+    await expectRecovery('The built-in LLM gateway is stopped.', 'Restart Gateway');
+    expired = true;
+    issue = { code: 'token-expired' };
+    await expectRecovery('The upstream sign-in for the built-in LLM gateway has expired.', 'Sign in and start');
+
+    issue = { code: 'token-missing' };
+    tokenPresent = expired = false;
+    stale = true;
+    await expectRecovery('The built-in LLM gateway needs an upstream sign-in.', 'Sign in and start');
+    const since = calls.length;
+    await click('#open-gateway-settings');
+    await page.ready(shown('#gateway-editor-test') + ' && document.querySelector("#gateway-editor-test").disabled === false');
+    await click('#gateway-editor-test');
+    await page.ready(textIs('#gateway-editor-status', 'Connection test passed.'));
+    assert.deepEqual(calls.slice(since).filter(([command]) => command !== 'status'), [['sync'], ['refresh-token'], ['start', '--wait', '30']]);
   } finally {
     signIn.resolve();
     if (!done) await page.evaluate(`document.querySelector('#open-settings').click();
