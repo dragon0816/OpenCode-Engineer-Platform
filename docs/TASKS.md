@@ -1175,5 +1175,13 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Reader: when the browser read fails, the static text is kept with a JavaScript notice. Pages without static text report `web-read-script-required`.
 - [x] Search resolves engine names with Windows DNS through OEP's policy proxy, which refuses loopback addresses and every name except the engine's.
 - [x] Web access follows the Windows system proxy (Internet Options, PAC/WPAD, Edge policy), with Negotiate/NTLM through SSPI. Failures are named `proxy-unreachable`, `proxy-auth`, `proxy-blocked`, `proxy-upstream` and `dns`.
-- [ ] Live check on the company PC with the next build: search returns DuckDuckGo results after Bing's empty page, and `service.log` shows the attempts.
+- [ ] Live search and browser reading check on the target network. Verify the Exa-first order below and matching attempt records in `service.log`.
+
+## 2026-12-02 OpenCode Exa search and Edge fallback
+
+- [x] Use the pinned OpenCode provider's hosted Exa tool through OEP, followed by DuckDuckGo, Bing, enabled SearXNG and the configured Gateway tool within the shared search budget.
+- [x] Persist Exa cooldown and show the order and source status in both settings locales. Save and remove the optional named key in Windows Credential Manager.
+- [x] Exercise the synthetic Exa transport, quota and failure cooldown, and Edge fallback. Check that the model cannot follow an Exa result to a loopback address.
+- [x] Run Windows gates with isolated test data. Lint checked 895 files, typecheck passed, the tree scan found zero hits across 1,750 files, and `npm test` passed 570 tests with one skip. The focused web and localization contracts passed 29 tests. Web tools and SearXNG end-to-end passed 16 and 4 tests respectively.
+- [ ] Verify keyless Exa connectivity from the target network after rollout.
 - [ ] Live check behind a real company proxy (PAC with NTLM or Kerberos), when such a network is available.
