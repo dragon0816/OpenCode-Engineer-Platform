@@ -687,6 +687,7 @@ export class WebStore extends Ledger {
           WHERE agent_id=? AND state<>'disabled'`).run(Date.now(), id);
         this.db.prepare("UPDATE agents SET state='archived',config_revision=config_revision+1,updated_at=? WHERE id=?")
           .run(Date.now(), id);
+        this.routedMessages().stopPending(id);
         prepareProject?.();
         this.auditSettings('assistant-archived:' + id);
         return;

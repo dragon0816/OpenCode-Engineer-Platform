@@ -1241,7 +1241,8 @@ export class ChatService {
           });
         return;
       } catch (error) {
-        if (this.stop.signal.aborted) return;
+        if (this.stop.signal.aborted || this.stoppingAgents.has(owner.agentID) ||
+            error instanceof HttpError && error.detail.code === 'agent-inactive') return;
         if (error instanceof HttpError && (error.detail.code === 'routed-message-changed' ||
             error.detail.code === 'turn-pending' && this.runningTurn(session))) continue;
         routed.update(record.id, { state: 'failed',
@@ -1744,16 +1745,23 @@ export class ChatService {
   async withStoppedAgentWork(agentID: string, finish: () => Promise<void>) {
     if (this.stoppingAgents.has(agentID)) throw new HttpError(409, 'agent-busy');
     this.stoppingAgents.add(agentID);
+    const routed = this.store.runStore === 'web' ? this.store.routedMessages() : undefined;
+    const pending = routed?.pendingForAgent(agentID) ?? [];
     try {
-      if (this.store.runStore === 'web') {
-        for (const { id, sessionId } of this.store.routedMessages().stopPending(agentID)) {
+      await this.stopAgentWork(agentID);
+      await finish();
+    } finally {
+      this.stoppingAgents.delete(agentID);
+      for (const { id, sessionId, targetRun } of pending) {
+        if (routed?.get(id)?.state === 'pending') {
+          const session = this.store.sessions(false, sessionId)[0];
+          if (session) this.releaseRouted(session, targetRun);
+        } else {
           this.routedPairs.delete(id);
           this.notify(sessionId);
         }
       }
-      await this.stopAgentWork(agentID);
-      await finish();
-    } finally { this.stoppingAgents.delete(agentID); }
+    }
   }
 
   async stopAgentWork(agentID: string) {

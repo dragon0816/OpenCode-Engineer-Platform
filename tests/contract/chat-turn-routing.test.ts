@@ -405,6 +405,24 @@ test('a queued message moves into the running turn with one click', async (t) =>
   assert.equal(store.turns(session.id).length, 1);
 });
 
+test('a rejected archive preserves queued messages and resumes draining', { timeout: 10_000 }, async t => {
+  const { chat, store, gate, running, turn, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const original = turn('Synthetic running chat during archive');
+  t.after(gate(original.text));
+  await chat.submit(session, original);
+  await running(session, original.text);
+  const queued = { ...turn('Synthetic queued for a project that stays active'), route: 'queue' as const };
+  await chat.submit(session, queued);
+  await assert.rejects(chat.withStoppedAgentWork('main', async () => {
+    assert.equal(store.routedMessages().get(queued.id)?.state, 'pending');
+    throw new Error('Synthetic revision changed before archive commit');
+  }), /revision changed/);
+  await until(() => store.routedMessages().get(queued.id)?.state === 'follow-up');
+  await running(session, queued.text);
+  assert.deepEqual(prompts.map(({ text }) => text), [original.text, queued.text]);
+});
+
 test('correcting a fork during session creation revokes its admission before the original turn consumes it', async t => {
   const { chat, store, turn, running, gate, gateCreation, prompts, steps } = await harness(t);
   const session = await chat.create('inspector');

@@ -118,10 +118,15 @@ export class RoutedMessages {
     return ids.filter(id => update.run(now, id).changes > 0);
   }
 
+  pendingForAgent(agentId: string) {
+    return this.db.prepare(`SELECT id, session_id AS sessionId, target_run AS targetRun FROM web_routed_messages
+      WHERE state='pending' AND session_id IN (SELECT session_id FROM session_ownership WHERE agent_id=?)`)
+      .all(agentId) as { id: string; sessionId: string; targetRun: string }[];
+  }
+
   stopPending(agentId: string, now = Date.now()) {
-    return this.db.prepare(`UPDATE web_routed_messages SET state='failed', error='agent-inactive', updated_at=MAX(updated_at+1,?)
-      WHERE state='pending' AND session_id IN (SELECT session_id FROM session_ownership WHERE agent_id=?)
-      RETURNING id, session_id AS sessionId`).all(now, agentId) as { id: string; sessionId: string }[];
+    this.db.prepare(`UPDATE web_routed_messages SET state='failed', error='agent-inactive', updated_at=MAX(updated_at+1,?)
+      WHERE state='pending' AND session_id IN (SELECT session_id FROM session_ownership WHERE agent_id=?)`).run(now, agentId);
   }
 
   /** The routed message a forked conversation started from. */
