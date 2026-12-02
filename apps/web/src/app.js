@@ -2133,10 +2133,12 @@ const agentEditor = bindAgents({ onChange: refreshAgents, openProjectChanges, op
   },
   manageChannel: (accountId, opener, onSaved) => channelSettings.manage(accountId, opener, onSaved),
   openMcp: () => plugins.open('mcp'), openSkills: () => plugins.open('skills'),
-  openDelegationBudgets: () => openAgentSettings('channels'), deleteAgent, restoreAgent });
+  openDelegationBudgets: () => openAgentSettings('channels'), deleteAgent, restoreAgent, archiveProject, unarchiveProject });
 const channelSettings = bindChannels(() => assistantEntries, refreshAgents);
 const deleteAgentDialog = find('delete-agent-dialog');
 let deletion;
+
+const projectFolderName = (entry) => entry.projectFolder.path.split(/[\\/]/).at(-1);
 
 function deleteAgent(entry, opener) {
   if (deleteAgentDialog.open) return;
@@ -2146,15 +2148,41 @@ function deleteAgent(entry, opener) {
   deleteAgentDialog.showModal();
 }
 
+// Archiving a project hides it and stops its work but deletes nothing, so it needs no confirmation
+// (DECISIONS 2026-12-02 Project archive).
+async function archiveProject(entry) {
+  const name = projectFolderName(entry);
+  try {
+    const { detailVisible } = await changeAgentState(entry, 'archive');
+    setText(projectRailStatus, message('project.archived', { name }));
+    if (detailVisible) setText(find('settings-status'), message('project.archived', { name }));
+    (detailVisible ? find('restore-agent') : find('archived-projects').querySelector('summary')).focus();
+  } catch (error) {
+    setText(projectRailStatus, errorText(error));
+    setText(find('settings-status'), errorText(error));
+  }
+}
+
+async function unarchiveProject(entry) {
+  const name = projectFolderName(entry);
+  try {
+    const { detailVisible } = await changeAgentState(entry, 'restore');
+    setText(projectRailStatus, message('project.unarchived', { name }));
+    if (detailVisible) setText(find('settings-status'), message('project.unarchived', { name }));
+    (detailVisible ? find('archive-project') : find('project-rail-list').querySelector(
+      `[data-project-agent="${CSS.escape(entry.id)}"] .project-rail-open`))?.focus();
+  } catch (error) { setText(projectRailStatus, errorText(error)); }
+}
+
 async function changeAgentState(entry, action) {
   const detail = await request('/api/agents/' + entry.id, { data: { action, revision: entry.revision } });
   const detailVisible = agentEditor.lifecycle(detail);
   await refreshAgents().catch(() => {});
-  return detailVisible;
+  return { detailVisible };
 }
 
 async function restoreAgent(entry) {
-  const detailVisible = await changeAgentState(entry, 'restore');
+  const { detailVisible } = await changeAgentState(entry, 'restore');
   const focus = detailVisible ? find('delete-agent') : find('agent-list').querySelector(`[data-agent="${CSS.escape(entry.id)}"] .agent-row-open`);
   focus?.focus();
   if (detailVisible) setText(find('settings-status'), message('agents.restored'));
@@ -2175,7 +2203,7 @@ deleteAgentDialog.querySelector('form').addEventListener('submit', async (event)
   deletion.saving = true;
   for (const button of buttons) button.disabled = true;
   try {
-    const detailVisible = await changeAgentState(entry, 'delete');
+    const { detailVisible } = await changeAgentState(entry, 'delete');
     deletion = undefined;
     deleteAgentDialog.close();
     (detailVisible ? find('restore-agent') : find('archived-agents').querySelector('summary')).focus();
@@ -2383,7 +2411,7 @@ function renderProjectRail() {
   rail.replaceChildren(...entries.map(entry => {
     const row = node('div', undefined, 'project-rail-row');
     row.dataset.projectAgent = entry.id;
-    const folder = entry.projectFolder.path.split(/[\\/]/).at(-1);
+    const folder = projectFolderName(entry);
     const open = action(undefined, () => void openProjectChat(entry.id));
     open.className = 'project-rail-open';
     open.dataset.featureFocus = 'open-project-' + entry.id;
@@ -2406,8 +2434,11 @@ function renderProjectRail() {
       } catch (error) { setText(projectRailStatus, errorText(error)); }
     });
     remove.className = 'danger-action project-rail-remove';
+    const archive = action(message('project.archive'), () => void archiveProject(entry));
+    archive.className = 'project-rail-archive';
+    archive.dataset.archiveProject = '';
     const options = node('div', undefined, 'menu-actions');
-    const actions = [openFromMenu, settings, changes, remove];
+    const actions = [openFromMenu, settings, changes, archive, remove];
     options.append(...actions);
     menu.append(trigger, options);
     bindRowMenu(menu, trigger, actions);
@@ -2415,6 +2446,20 @@ function renderProjectRail() {
     return row;
   }));
   if (!entries.length) rail.append(node('p', message('project.empty')));
+  const archived = assistantEntries.filter(({ role, state, projectFolder }) => role === 'specialist' && state === 'archived' && projectFolder);
+  find('archived-project-list').replaceChildren(...archived.map(entry => {
+    const row = node('div', undefined, 'project-rail-row archived-project-row');
+    row.dataset.archivedProject = entry.id;
+    const label = node('span', undefined, 'archived-project-name');
+    label.title = entry.projectFolder.path;
+    label.append(node('strong', projectFolderName(entry)), node('small', agentName(entry)));
+    const restore = action(message('project.unarchive'), () => void unarchiveProject(entry));
+    restore.dataset.unarchiveProject = '';
+    setAttribute(restore, 'aria-label', message('project.unarchive-named', { name: projectFolderName(entry) }));
+    row.append(label, restore);
+    return row;
+  }));
+  find('archived-projects').hidden = !archived.length;
 }
 find('close-agent').addEventListener('click', () => {
   if (panelTabs.has(agentSettingsTab)) { closeTab(agentSettingsTab); return; }
@@ -2438,7 +2483,7 @@ function renderAgents() {
   const states = { available: message('agents.status-available'), busy: message('agents.status-busy'), queued: message('agents.status-queued'),
     disabled: message('agents.status-disabled') };
   const active = assistantEntries.filter(({ state }) => state === 'active');
-  const archived = assistantEntries.filter(({ state }) => state === 'archived');
+  const archived = assistantEntries.filter(({ state, projectFolder }) => state === 'archived' && !projectFolder);
   setText(find('assistant-count'), active.length);
   const rowFor = (entry) => {
     const row = node('article', undefined, 'agent-row');
@@ -2473,7 +2518,11 @@ function renderAgents() {
     menuSettings.dataset.agentSettings = '';
     const copy = sessionButton(message('agents.copy'), () => openAgent(entry.id, true, open));
     const actions = [menuSettings, copy];
-    if (!entry.builtin && entry.state === 'active') {
+    if (!entry.builtin && entry.state === 'active' && entry.projectFolder) {
+      const archive = sessionButton(message('project.archive-project'), () => void archiveProject(entry));
+      archive.dataset.archiveProject = '';
+      actions.push(archive);
+    } else if (!entry.builtin && entry.state === 'active') {
       const remove = sessionButton(message('agents.delete'), () => deleteAgent(entry, trigger));
       remove.className = 'danger-action';
       remove.dataset.deleteAgent = '';
