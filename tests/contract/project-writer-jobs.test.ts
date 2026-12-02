@@ -527,3 +527,54 @@ test('Stop keeps a folder reserved when a wrapper this adapter started cannot be
   await admitted(locks, folder, 'next-writer');
   assert.deepEqual(journalFiles(root), []);
 });
+
+// Reviewer probe (round 6): OEP stopped after it renamed the permit away and before it removed the reservation record.
+// The next start ignored the revoked permit and restored a lock for a wrapper that can never launch.
+test('a restart honours a permit that was revoked before the reservation record was removed', { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-revoked-'));
+  const folder = 'synthetic-revoked-folder';
+  const id = randomUUID();
+  const orphan = randomUUID();
+  mkdirSync(journal(root));
+  writeFileSync(join(journal(root), id + '.json'), JSON.stringify({ id, folder, owner: 'synthetic-owner', kind: 'helper', project: 'synthetic-project' }));
+  writeFileSync(join(journal(root), id + '.permit.revoked'), '');
+  // A crash one step later: the record is gone and only the proof is left.
+  writeFileSync(join(journal(root), orphan + '.permit.revoked'), '');
+  const observed: string[] = [];
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, async job => { observed.push(job); throw new Error('Synthetic: the Job observer cannot run'); });
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  assert.equal(jobs.has(id), false, 'a revoked permit proves nothing was launched');
+  assert.equal(locks.tryAcquire(folder, 'synthetic-next-writer'), true);
+  assert.deepEqual(journalFiles(root), []);
+  assert.deepEqual(observed, []);
+});
+
+test('revoking a permit leaves its proof on disk until the reservation record is removed', { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-revoke-order-'));
+  const folder = 'synthetic-order-folder';
+  const locks = new ProjectLocks();
+  // The crash is simulated at the moment the record is removed: the registry stops there, and the files stay as they were.
+  class Crashing extends ProjectWriterJobs {
+    seen: string[] | undefined;
+    protected override removeRecord(id: string) {
+      this.seen = journalFiles(root).sort();
+      throw new Error('Synthetic: OEP stopped here ' + id);
+    }
+  }
+  const jobs = new Crashing(root, locks, observerUnavailable);
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  const signal = AbortSignal.timeout(15_000);
+  let id = '';
+  // The writer never consumes its permit, so the end of the turn revokes it.
+  await locks.run(folder, 'turn', signal, () => jobs.run(folder, 'turn', { kind: 'command', project: 'synthetic' }, signal, job => { id = job!.id; }));
+  assert.deepEqual(jobs.seen, [id + '.json', id + '.permit.revoked'], 'the proof is written before the record goes');
+  assert.deepEqual(journalFiles(root).sort(), [id + '.json', id + '.permit.revoked']);
+  jobs.close();
+  const restartedLocks = new ProjectLocks();
+  const restarted = new ProjectWriterJobs(root, restartedLocks, observerUnavailable);
+  t.after(() => restarted.close());
+  assert.equal(restarted.has(id), false);
+  assert.equal(restartedLocks.tryAcquire(folder, 'next-writer'), true);
+  assert.deepEqual(journalFiles(root), []);
+});

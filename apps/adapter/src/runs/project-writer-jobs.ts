@@ -112,6 +112,11 @@ export class ProjectWriterJobs {
       if (this.revoke(id)) this.forget(id);
       else this.reserve(record);
     }
+    // Evidence of a revocation whose reservation record is already gone has nothing left to prove.
+    for (const file of existsSync(this.root) ? readdirSync(this.root) : []) {
+      const id = file.slice(0, -revokedSuffix.length);
+      if (file.endsWith(revokedSuffix) && uuid.test(id) && !existsSync(this.file(id))) this.remove(join(this.root, file));
+    }
     this.timer = setInterval(() => {
       for (const entry of this.entries.values()) {
         if (!entry.live && !entry.checking) void this.check(entry, false).catch(() => {});
@@ -124,6 +129,8 @@ export class ProjectWriterJobs {
   private permit(id: string) { return join(this.root, id + '.permit'); }
   /** The consumed permit. The wrapper writes its PID and start time (a Windows file time) into it. */
   private launch(id: string) { return join(this.root, id + '.launch'); }
+  /** The revoked permit: durable proof that this reservation's wrapper launched nothing and never can. */
+  private revoked(id: string) { return join(this.root, id + revokedSuffix); }
   private lock(id: string) { return 'writer:' + id; }
 
   private reserve(record: Reservation, live?: AbortController) {
@@ -134,15 +141,19 @@ export class ProjectWriterJobs {
   }
 
   /**
-   * Takes the launch permit away. True when it was still there: its wrapper launched nothing and never will. False when
-   * the wrapper consumed it. Undefined when the file could not be moved (for example while antivirus holds it): the
-   * permit may still be usable.
+   * Takes the launch permit away. True when it was still there, now or in an earlier attempt: its wrapper launched
+   * nothing and never will. False when the wrapper consumed it. Undefined when the file could not be moved (for example
+   * while antivirus holds it): the permit may still be usable. The revoked permit stays on disk until the reservation
+   * record is removed (see forget), so a crash between the two leaves the proof for the next start.
    */
   private revoke(id: string) {
-    const revoked = this.permit(id) + '.revoked';
-    try { renameSync(this.permit(id), revoked); }
-    catch (error) { return (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : undefined; }
-    this.remove(revoked);
+    try { renameSync(this.permit(id), this.revoked(id)); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
+      // No permit is left. Either an earlier revocation took it and its proof is still here, or the wrapper consumed it.
+      try { return statSync(this.revoked(id)).isFile(); }
+      catch { return false; }
+    }
     return true;
   }
 
@@ -151,9 +162,13 @@ export class ProjectWriterJobs {
     catch { /* A leftover file is harmless: only a reservation record restores a reservation, and that is removed first. */ }
   }
 
+  /** Removes the reservation record. Only this record restores a reservation after a restart. */
+  protected removeRecord(id: string) { rmSync(this.file(id), { force: true }); }
+
+  /** The record goes first. Proof of a revoked permit goes after it, so a crash in between cannot restore the lock. */
   private forget(id: string) {
-    rmSync(this.file(id), { force: true });
-    for (const path of [this.permit(id), this.launch(id)]) this.remove(path);
+    this.removeRecord(id);
+    for (const path of [this.permit(id), this.launch(id), this.revoked(id)]) this.remove(path);
   }
 
   has(id: string) { return this.entries.has(id); }
