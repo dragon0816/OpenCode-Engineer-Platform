@@ -22,7 +22,8 @@ from windows_write import (
 
 MAX_CHUNK = 16 * 1024
 FULL_HASH_LIMIT = 16 * 1024 * 1024
-DOCUMENT_LIMIT = 20 * 1024 * 1024
+# Office files for the slide and page view may be as large as the project preview limit (config/project-preview.json).
+DOCUMENT_LIMIT = 50 * 1024 * 1024
 DRIVE = re.compile(r"[a-z]:\\", re.I)
 SPECIAL = re.compile(
     r"^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)"
