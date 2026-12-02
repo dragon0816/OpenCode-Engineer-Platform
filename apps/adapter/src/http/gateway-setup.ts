@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { isLoopbackGateway, localGatewayHealth, readGatewayKey } from '../llm-gateway/detect.ts';
 import type { FoundGateway } from '../llm-gateway/detect.ts';
+import type { BuiltinGatewayView } from '../llm-gateway/control.ts';
 import { discoverGatewayModels, gatewayAliases, gatewayCredentialNames, gatewayPing, localGatewayRestarting, maxSelectedModels, savedRemoteGatewayNames } from '../opencode/gateway.ts';
 import type { GatewayConnection, GatewayModelCatalog } from '../opencode/gateway.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
@@ -125,13 +126,13 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     const result = tested.get(session);
     if (result && result.expires >= Date.now() && result.hash === fingerprint(connection)) return result;
   }
-  async function test(session: string, connection: GatewayConnection, preferred?: string) {
+  async function test(session: string, connection: GatewayConnection, preferred?: string, builtin = isActiveBuiltin(connection.url)) {
     if (testing.has(session)) throw new HttpError(409, 'model-check-busy');
     tested.delete(session);
     testing.add(session);
     let catalog: GatewayModelCatalog | undefined;
     try {
-      catalog = await checkConnection(connection, fetchGateway, preferred, isActiveBuiltin(connection.url));
+      catalog = await checkConnection(connection, fetchGateway, preferred, builtin);
       return catalog;
     } finally {
       if (catalog) {
@@ -205,8 +206,17 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     },
     savedRemoteAddress() { return savedRemote()?.url; },
     savedRemoteConnection: savedRemote,
-    async testEdit(session: string, input: Record<string, unknown>, defaultAlias: string) {
-      const catalog = await test('edit:' + session, edit(input), defaultAlias);
+    async testEdit(session: string, input: Record<string, unknown>, defaultAlias: string,
+      recovery?: { prepare: () => Promise<BuiltinGatewayView>; pending: boolean }) {
+      const pending = recovery?.pending && !Object.keys(input).length && !current().url;
+      let connection = pending ? undefined : edit(input);
+      const builtin = pending || (connection && isActiveBuiltin(connection.url));
+      if (recovery && builtin) {
+        const status = await recovery.prepare();
+        if ((pending || status.managed) && (status.issue || status.state !== 'serving')) return { gatewayStatus: status };
+        if (status.managed) connection = gatewayInput({ url: `http://127.0.0.1:${status.port}/v1` });
+      }
+      const catalog = await test('edit:' + session, connection ?? edit(input), defaultAlias, builtin);
       return { models: catalog.ids, needsDefault: !catalog.ids.includes(defaultAlias) };
     },
     saveEdit(session: string, input: Record<string, unknown>, builtIns: readonly string[], defaultAlias: string,

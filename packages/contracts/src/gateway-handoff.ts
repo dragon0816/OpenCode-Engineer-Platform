@@ -15,6 +15,7 @@ export const gatewayBuiltinStages = [
   'builtin-installed', 'builtin-needs-upstream', 'builtin-sign-in-pending', 'builtin-lan-declined', 'builtin-lan-failed',
   'builtin-firewall-removal-pending',
   'builtin-config-invalid', 'builtin-unavailable', 'builtin-failed', 'builtin-port-busy',
+  'builtin-render-failed', 'builtin-start-failed', 'builtin-models-failed',
   'builtin-current', 'builtin-refreshed', 'builtin-refresh-failed', 'builtin-not-ours',
 ] as const;
 

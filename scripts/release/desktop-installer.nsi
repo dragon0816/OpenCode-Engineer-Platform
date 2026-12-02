@@ -80,6 +80,28 @@ LangString FirewallRemovalText ${LANG_TRADCHINESE} "Gateway 已設為僅供這�
 LangString FirewallRemovalText ${LANG_ENGLISH} "The gateway listens on this computer only. Its Windows Firewall rule is still open. You can retry removal in OEP Model Providers."
 LangString GatewayPortText ${LANG_TRADCHINESE} "內建 LLM Gateway 連接埠 $GatewayPort"
 LangString GatewayPortText ${LANG_ENGLISH} "Built-in LLM gateway port $GatewayPort"
+LangString GatewayReadyText ${LANG_TRADCHINESE} "LLM Gateway 已在連接埠 $GatewayPort 就緒，提供 $GatewayModelCount 個模型。"
+LangString GatewayReadyText ${LANG_ENGLISH} "LLM gateway ready on port $GatewayPort with $GatewayModelCount models."
+LangString GatewayRuntimeFailed ${LANG_TRADCHINESE} "LLM Gateway 的執行環境安裝失敗。"
+LangString GatewayRuntimeFailed ${LANG_ENGLISH} "LLM gateway setup failed while installing the runtime."
+LangString GatewayStopFailed ${LANG_TRADCHINESE} "LLM Gateway 無法停止先前啟動的程序。"
+LangString GatewayStopFailed ${LANG_ENGLISH} "LLM gateway setup could not stop the previous gateway process."
+LangString GatewayPortFailed ${LANG_TRADCHINESE} "LLM Gateway 找不到可用的連接埠。"
+LangString GatewayPortFailed ${LANG_ENGLISH} "LLM gateway setup could not find a free port."
+LangString GatewaySettingsMissing ${LANG_TRADCHINESE} "LLM Gateway 缺少上游服務或模型設定。"
+LangString GatewaySettingsMissing ${LANG_ENGLISH} "LLM gateway setup could not find upstream and model settings."
+LangString GatewaySettingsFailed ${LANG_TRADCHINESE} "LLM Gateway 無法寫入有效的 gateway.json。"
+LangString GatewaySettingsFailed ${LANG_ENGLISH} "LLM gateway setup could not write valid gateway.json settings."
+LangString GatewayRenderFailed ${LANG_TRADCHINESE} "LLM Gateway 無法產生模型服務設定。"
+LangString GatewayRenderFailed ${LANG_ENGLISH} "LLM gateway setup could not generate the model service configuration."
+LangString GatewaySignInFailed ${LANG_TRADCHINESE} "LLM Gateway 未能完成 Windows 上游登入。"
+LangString GatewaySignInFailed ${LANG_ENGLISH} "LLM gateway setup could not complete Windows sign-in to the upstream service."
+LangString GatewayStartFailed ${LANG_TRADCHINESE} "LLM Gateway 未能啟動並接受連線。"
+LangString GatewayStartFailed ${LANG_ENGLISH} "LLM gateway setup could not start the process and reach its health endpoint."
+LangString GatewayModelsFailed ${LANG_TRADCHINESE} "LLM Gateway 未能驗證已設定的模型清單。"
+LangString GatewayModelsFailed ${LANG_ENGLISH} "LLM gateway setup could not verify the configured models."
+LangString GatewayApplyFailed ${LANG_TRADCHINESE} "OEP 未能套用已驗證的 Gateway 連線。"
+LangString GatewayApplyFailed ${LANG_ENGLISH} "OEP could not apply the verified gateway connection."
 LangString AppSection ${LANG_TRADCHINESE} "OEP 桌面版"
 LangString AppSection ${LANG_ENGLISH} "OEP desktop app"
 LangString DesktopSection ${LANG_TRADCHINESE} "建立桌面捷徑（首次安裝）"
@@ -128,6 +150,7 @@ Var Repair
 Var SkipLaunch
 Var LanDeclined
 Var GatewayPort
+Var GatewayModelCount
 Var GatewayMode
 Var GatewayLocalRadio
 Var GatewayLanRadio
@@ -167,8 +190,10 @@ SectionEnd
 
 Function PrepareSetup
   InitPluginsDir
-  StrCpy $LogPath "$TEMP\OEP-setup-${VERSION}.log"
-  Delete "$LogPath"
+  ${If} $LogPath == ""
+    ${GetFileName} "$PLUGINSDIR" $0
+    StrCpy $LogPath "$TEMP\OEP-setup-${VERSION}-$0.log"
+  ${EndIf}
   SetOutPath "$PLUGINSDIR"
   SetDetailsPrint none
   File "${WINDOWS_SCRIPTS}\Install-OEPDesktop.ps1"
@@ -194,7 +219,7 @@ Function CheckInstalled
   StrCpy $0 10
   ${If} $Repair == ""
     ; A matching version needs neither extraction nor PowerShell 7.
-    nsExec::ExecToLog '${SetupPowerShell} -CheckOnly -Log "$LogPath" -InstallRoot "$INSTDIR\." -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -InstallerLanguage $LANGUAGE -ProgressWindow $ProgressWindow'
+    nsExec::ExecToLog '${SetupPowerShell} -CheckOnly -Log "$LogPath" ${SetupTarget} -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -ProgressWindow $ProgressWindow'
     Pop $0
   ${EndIf}
 FunctionEnd
@@ -510,13 +535,72 @@ Function ShowSetupResult
   ${Else}
     ${NSD_GetText} $mui.FinishPage.Text $0
   ${EndIf}
-  ${If} $GatewayPort != ""
+  Call ReadGatewaySetupResult
+  ${If} $1 != ""
+    StrCpy $0 "$0$\r$\n$\r$\n$1"
+  ${ElseIf} $GatewayPort != ""
     StrCpy $0 "$0$\r$\n$\r$\n$(GatewayPortText)"
   ${EndIf}
   ${If} ${FileExists} "$PLUGINSDIR\gateway-firewall-pending.txt"
     StrCpy $0 "$0$\r$\n$\r$\n$(FirewallRemovalText)"
   ${EndIf}
   ${NSD_SetText} $mui.FinishPage.Text $0
+FunctionEnd
+
+Function ReadGatewaySetupResult
+  StrCpy $1 ""
+  ${IfNot} ${FileExists} "$PLUGINSDIR\gateway-setup-result.txt"
+    Return
+  ${EndIf}
+  FileOpen $2 "$PLUGINSDIR\gateway-setup-result.txt" r
+  FileRead $2 $1
+  ${TrimNewLines} $1 $1
+  ${If} $1 == "ready"
+    FileRead $2 $GatewayPort
+    FileRead $2 $GatewayModelCount
+    ${TrimNewLines} $GatewayPort $GatewayPort
+    ${TrimNewLines} $GatewayModelCount $GatewayModelCount
+  ${EndIf}
+  FileClose $2
+  ${Switch} $1
+    ${Case} "ready"
+      StrCpy $1 "$(GatewayReadyText)"
+      ${Break}
+    ${Case} "runtime-missing"
+    ${Case} "runtime-failed"
+      StrCpy $1 "$(GatewayRuntimeFailed)"
+      ${Break}
+    ${Case} "stop-failed"
+      StrCpy $1 "$(GatewayStopFailed)"
+      ${Break}
+    ${Case} "port-failed"
+      StrCpy $1 "$(GatewayPortFailed)"
+      ${Break}
+    ${Case} "settings-missing"
+      StrCpy $1 "$(GatewaySettingsMissing)"
+      ${Break}
+    ${Case} "settings-failed"
+    ${Case} "settings-invalid"
+      StrCpy $1 "$(GatewaySettingsFailed)"
+      ${Break}
+    ${Case} "render-failed"
+      StrCpy $1 "$(GatewayRenderFailed)"
+      ${Break}
+    ${Case} "sign-in-failed"
+      StrCpy $1 "$(GatewaySignInFailed)"
+      ${Break}
+    ${Case} "start-failed"
+      StrCpy $1 "$(GatewayStartFailed)"
+      ${Break}
+    ${Case} "models-failed"
+      StrCpy $1 "$(GatewayModelsFailed)"
+      ${Break}
+    ${Case} "apply-failed"
+      StrCpy $1 "$(GatewayApplyFailed)"
+      ${Break}
+    ${Default}
+      StrCpy $1 ""
+  ${EndSwitch}
 FunctionEnd
 
 Function LaunchOEP

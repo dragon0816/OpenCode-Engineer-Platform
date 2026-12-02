@@ -65,6 +65,9 @@
 - [x] 桌面版安裝程式依交接契約偵測或安裝本機 Gateway，設定 Windows 認證與預設模型，並在首次設定和 Doctor 顯示交接狀態。含合成 Gateway 與 Windows 套件測試。 [安裝指南](guides/OEP_同事安裝與使用指南.md#使用本機-gateway-套件)
 - [x] 將 Gateway 三種選項移到 NSIS 安裝精靈。發行目錄移動遇到檔案鎖時重試，必要時複製並驗證新的暫存目錄。升級時顯示 OEP 已關閉，回退完成後重新開啟前一版。 [決策紀錄](DECISIONS.md#2026-12-02-make-the-gateway-choice-a-native-setup-page)
 - [x] 修正 1.0.38 安裝精靈在 Gateway 選項前無回應。以背景程序執行可取消的 Gateway 檢查，選定 Gateway 後才核對並解開安裝套件，且在紀錄檔留下各階段耗時。 [決策紀錄](DECISIONS.md#2026-12-02-keep-setup-responsive-before-the-gateway-choice)
+- [x] 修正 1.0.38 現場回報。每次安裝保留完整的預檢與安裝紀錄。選擇僅限本機時，安裝程式要求一次 Windows 核准以移除既有的區域網路防火牆規則。內建 Gateway 啟動或測試連線時會更新衍生設定，設定頁與對話顯示診斷和對應的復原動作。 [決策紀錄](DECISIONS.md#2026-12-02-recover-the-built-in-gateway-after-setup)
+- [x] 內建 Gateway 的背景啟動與登入自動啟動共用 UTF-8 輸出及紀錄檔。啟動程序提早退出時，命令會回傳錯誤、紀錄檔位置與診斷摘要。
+- [x] 有可用設定時，安裝程式完成 Windows 登入、背景啟動與模型清單驗證後才套用內建 Gateway。可重跑同版安裝來修復無效設定，完成頁顯示連接埠與模型數或失敗步驟。
 - [x] 整合進 1.0.15 main（含 SearXNG、專用 Edge、預設 Skill、browser-operate）；排程表單 RAG 版本與知識庫標題修正；「尚未連線」根因（升級測試資料的 MCP 缺 `name`）已修。見 [決策紀錄](DECISIONS.md#2026-11-28-desktop-app-integrated-into-1015-main-1016)。
 - [x] 桌面版與瀏覽器版使用 Gateway 語音聽寫，輸入設定可測試與選擇模型；瀏覽器版保留內建聽寫。 [決策紀錄](DECISIONS.md#2026-11-28-gateway-dictation-in-desktop-and-browser-mode)
 - [x] 統一對話輸入區的檔案與資料夾選取，依格式、大小與保密規則上傳或引用本機。在輸入框上方顯示可預覽與移除的附件。 [決策紀錄](DECISIONS.md#2026-11-29對話輸入區統一附件操作)

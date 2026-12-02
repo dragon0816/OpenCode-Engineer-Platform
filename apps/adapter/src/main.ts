@@ -1305,9 +1305,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return send(response, 200, {});
     }
     if (path === '/api/settings/llm-gateway' && method === 'GET') {
-      return send(response, 200, builtinGateway ? { available: true, installAvailable: builtinInstallAvailable,
-        active: store.gatewayUsesBuiltin() && !remoteSetup, pending: builtinSetupPending() && !remoteSetup,
-        ...await builtinGateway.status() } : { available: false });
+      if (!builtinGateway) return send(response, 200, { available: false });
+      const status = await builtinGateway.status();
+      const active = store.gatewayUsesBuiltin() && !remoteSetup;
+      const address = active ? gateway?.state().url : undefined;
+      const needsReconnect = active && status.state === 'serving' && status.managed &&
+        Number((address && URL.parse(address)?.port) || 0) !== status.port;
+      return send(response, 200, { available: true, installAvailable: builtinInstallAvailable, active,
+        pending: builtinSetupPending() && !remoteSetup, needsReconnect, ...status });
     }
     if (path === '/api/settings/llm-gateway/install' && method === 'POST') {
       if (Object.keys(await body(request, 1024)).length) throw new HttpError(400, 'invalid-json');
@@ -1323,15 +1328,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         return send(response, 200, { installAvailable: true, ...await builtinGateway.status() });
       } finally { builtinInstalling = false; }
     }
-    const llmGatewayAction = /^\/api\/settings\/llm-gateway\/(start|stop|test|refresh|lan|upstream|copy-key)$/.exec(path);
+    const llmGatewayAction = /^\/api\/settings\/llm-gateway\/(start|restart|stop|test|refresh|lan|upstream|copy-key)$/.exec(path);
     if (llmGatewayAction && method === 'POST') {
       if (!builtinGateway) throw new HttpError(409, 'llm-gateway-not-installed');
       const input = await body(request, 8 * 1024);
       const action = llmGatewayAction[1];
       if (action !== 'lan' && action !== 'upstream' && Object.keys(input).length) throw new HttpError(400, 'invalid-json');
       if (action === 'lan' && (Object.keys(input).join() !== 'on' || typeof input.on !== 'boolean')) throw new HttpError(400, 'invalid-json');
-      return send(response, 200, action === 'start' ? await builtinGateway.start() : action === 'stop' ? await builtinGateway.stop()
-        : action === 'test' ? await builtinGateway.test() : action === 'refresh' ? await builtinGateway.refresh()
+      return send(response, 200, action === 'start' ? await builtinGateway.start() : action === 'restart' ? await builtinGateway.restart()
+        : action === 'stop' ? await builtinGateway.stop()
+        : action === 'test' ? await builtinGateway.test(!remoteSetup && (store.gatewayUsesBuiltin() || builtinSetupPending()))
+          : action === 'refresh' ? await builtinGateway.refresh()
           : action === 'lan' ? await builtinGateway.setLan(input.on as boolean) : action === 'upstream' ? await builtinGateway.setUpstream(input)
             : await builtinGateway.copyKey());
     }
@@ -1747,7 +1754,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (setupSaved) throw new HttpError(409, 'gateway-setup-closed');
       const input = await body(request, 16 * 1024);
       const { defaultAlias } = modelSelection();
-      if (path.endsWith('/test')) return send(response, 200, await gateway.testEdit(csrf, input, defaultAlias));
+      if (path.endsWith('/test')) return send(response, 200, await gateway.testEdit(csrf, input, defaultAlias,
+        builtinGateway && !remoteSetup ? { prepare: () => builtinGateway.prepareConnection(), pending: builtinSetupPending() } : undefined));
       gateway.saveEdit(csrf, input, runtime.builtInAliases, defaultAlias,
         (save) => restartRuntime(response, () => { save(); finishRemoteSetup(); finishBuiltinSetup(); }, {}, true));
       return;

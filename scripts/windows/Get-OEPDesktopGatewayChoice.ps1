@@ -140,7 +140,7 @@ function Test-PreflightGatewayFirewall {
     if ($env:OEP_TEST_ISOLATED_INSTALL -eq '1') { return $false }
     try {
         $policy = New-Object -ComObject HNetCfg.FwPolicy2
-        $policy.Rules.Item('OEP LLM Gateway (local network)').Enabled -eq $true
+        $null -ne $policy.Rules.Item('OEP LLM Gateway (local network)')
     } catch { $false }
 }
 
@@ -173,7 +173,7 @@ function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
     $Clock.Restart()
     [IO.File]::WriteAllText($phaseFile, 'detect')
     $existing = $current -eq 'existing' -or (Find-PreflightLocalGateway $homePath $builtinPort)
-    $localDetail = if ($currentLan -or ($installed -and (Test-PreflightGatewayFirewall))) { 'firewall' } else { 'local' }
+    $localDetail = if ($currentLan -or (Test-PreflightGatewayFirewall)) { 'firewall' } else { 'local' }
     $remoteDetail = if ($existing) { 'existing' } elseif ($current -eq 'remote') { 'remote' } else { 'new' }
     [IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'gateway-choice.txt'),
         [string[]]@($defaultMode, $localDetail, $remoteDetail), [Text.Encoding]::ASCII)

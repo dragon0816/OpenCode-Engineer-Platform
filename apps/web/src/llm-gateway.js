@@ -1,7 +1,7 @@
 // Settings > LLM Provider > Built-in LLM gateway: status, sign-in expiry, LAN access and the actions the adapter exposes
 // at /api/settings/llm-gateway. The key is copied on the server to this computer's clipboard and never reaches the page.
 import { errorText, request } from './api.js';
-import { message, setText } from './i18n.js';
+import { joinText, message, setText } from './i18n.js';
 import { reloadAfterRestart } from './gateway-setup.js';
 
 const route = '/api/settings/llm-gateway';
@@ -15,6 +15,29 @@ const stateMessages = (port) => ({
   stopped: message('llmGateway.state-stopped', { port }), 'not-ours': message('llmGateway.state-not-ours', { port }),
   absent: message('llmGateway.state-absent'),
 });
+const issueMessages = {
+  'config-invalid': message('llmGateway.issue-config-invalid'), 'models-invalid': message('llmGateway.issue-models-invalid'),
+  'upstream-missing': message('llmGateway.issue-upstream-missing'), 'token-missing': message('llmGateway.issue-token-missing'),
+  'token-expired': message('llmGateway.issue-token-expired'), 'not-running': message('llmGateway.issue-not-running'),
+};
+const crashMessages = {
+  'address-in-use': message('llmGateway.crash-address-in-use'), 'runtime-patch': message('llmGateway.crash-runtime-patch'),
+  'runtime-import': message('llmGateway.crash-runtime-import'), 'invalid-yaml': message('llmGateway.crash-invalid-yaml'),
+  'output-encoding': message('llmGateway.crash-output-encoding'), 'runtime-launch': message('llmGateway.crash-runtime-launch'),
+  'startup-error': message('llmGateway.crash-startup-error'), 'unexpected-exit': message('llmGateway.crash-unexpected-exit'),
+};
+const recoveryLabels = { 'configure-upstream': message('llmGateway.configure-upstream'),
+  'sign-in': message('llmGateway.sign-in'), restart: message('llmGateway.restart') };
+
+export function gatewayIssueText(view) {
+  const { issue, port } = view;
+  if (!issue) return stateMessages(port)[view.state];
+  if (issue.code === 'config-invalid' && issue.line && issue.column) return message('llmGateway.issue-config-location', issue);
+  if (issue.code === 'crashed') return joinText([message('llmGateway.issue-crashed'),
+    crashMessages[issue.summary] ?? crashMessages['unexpected-exit']], ' ');
+  if (issue.code === 'port-in-use') return message('llmGateway.issue-port-in-use', { port });
+  return issueMessages[issue.code];
+}
 
 export function bindLlmGateway(openUpstream, recheckModels) {
   const find = (id) => document.getElementById(id);
@@ -26,11 +49,12 @@ export function bindLlmGateway(openUpstream, recheckModels) {
   const removeFirewall = find('llm-gateway-firewall-remove');
   const note = find('llm-gateway-message');
   const upstream = find('llm-gateway-upstream');
+  const credentials = find('model-credentials');
   const toggle = find('llm-gateway-lan-toggle');
   const useForOep = find('llm-gateway-use');
   const signInNotices = ['chat', 'settings'].map(location => {
     const notice = find(location + '-gateway-sign-in');
-    return { notice, text: notice.querySelector('p'), button: notice.querySelector('button') };
+    return { location, notice, text: notice.querySelector('p'), button: notice.querySelector('button') };
   });
   const buttons = {
     install: find('llm-gateway-install'), start: find('llm-gateway-start'), stop: find('llm-gateway-stop'), test: find('llm-gateway-test'),
@@ -42,15 +66,23 @@ export function bindLlmGateway(openUpstream, recheckModels) {
   let signInNote;
   let startingAfterSignIn = false;
   let applying = false;
+  let editingUpstream = false;
 
-  const needsSignIn = () => (view?.active || view?.pending) && view.managed && view.state === 'stopped' &&
-    (!view.upstreamConfigured || !view.tokenPresent || view.tokenExpired);
+  const recovery = () => {
+    if (!view?.managed) return;
+    const code = view.issue?.code ?? ((view.active || view.pending) && view.state === 'stopped' ? !view.configured ? 'upstream-missing'
+      : view.tokenExpired ? 'token-expired' : !view.tokenPresent ? 'token-missing' : 'not-running' : undefined);
+    if (!code) return;
+    const action = ['config-invalid', 'models-invalid', 'upstream-missing'].includes(code) ? 'configure-upstream'
+      : ['token-missing', 'token-expired'].includes(code) ? 'sign-in' : 'restart';
+    return { action, text: gatewayIssueText({ ...view, issue: view.issue ?? { code } }) };
+  };
 
   function update() {
     const installed = Boolean(view?.installed);
     const managed = installed && view.managed;
     buttons.install.hidden = installed || !view?.installAvailable;
-    const needed = needsSignIn();
+    const needed = recovery();
     buttons.start.hidden = !managed || !view.configured || view.state !== 'stopped' || needed;
     buttons.stop.hidden = !view?.ours;
     buttons.test.hidden = !view || view.state === 'absent';
@@ -58,14 +90,17 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     buttons.refresh.hidden = !managed || !view.upstreamConfigured || needed;
     buttons['copy-key'].hidden = !view?.allowLan;
     toggle.closest('label').hidden = !managed;
-    upstream.hidden = !managed || view.configured;
-    removeFirewall.hidden = !managed || view.allowLan || view.firewallRule !== 'present';
+    upstream.hidden = !managed || (needed ? needed.action !== 'configure-upstream' || !editingUpstream : view.configured);
+    removeFirewall.hidden = !managed || view.allowLan || !['present', 'disabled'].includes(view.firewallRule);
     for (const button of [...Object.values(buttons), toggle, removeFirewall, ...upstream.elements]) button.disabled = busy;
     token.hidden = !installed || needed;
-    for (const { notice, text, button } of signInNotices) {
-      notice.hidden = !needed && !signInNote;
-      setText(text, signInNote ?? (needed ? view.upstreamConfigured ? message('llmGateway.needs-sign-in')
-        : message('llmGateway.upstream-required') : ''));
+    credentials.hidden = Boolean(view?.active || view?.pending);
+    for (const { location, notice, text, button } of signInNotices) {
+      if (location === 'chat' && !view?.active && !view?.pending) { notice.hidden = true; continue; }
+      notice.hidden = !needed && !signInNote && !(view?.state === 'starting' && (view.active || view.pending));
+      setText(text, signInNote && needed && !busy ? joinText([needed.text, signInNote], ' ')
+        : signInNote ?? needed?.text ?? (view?.state === 'starting' ? gatewayIssueText(view) : ''));
+      if (needed) setText(button, recoveryLabels[needed.action]);
       button.hidden = !needed;
       button.disabled = busy;
     }
@@ -73,6 +108,8 @@ export function bindLlmGateway(openUpstream, recheckModels) {
 
   function render(next) {
     const wasStarting = view?.state === 'starting';
+    const hadIssue = Boolean(view?.issue);
+    if (next?.issue && view?.state === 'serving') signInNote = undefined;
     view = next;
     card.hidden = !next?.available;
     if (!next?.available) return;
@@ -96,19 +133,19 @@ export function bindLlmGateway(openUpstream, recheckModels) {
       signInNote = next.state === 'serving' ? message('llmGateway.signed-in') : next.configured
         ? message('llmGateway.sign-in-start-failed') : message('llmGateway.refresh-no-upstream');
     }
-    if (next.state === 'serving' && next.pending) void applyPending();
-    else if (next.state === 'serving' && (signInFinished || next.active && wasStarting)) void recheckModels();
-    if (next.pending || next.state === 'starting' && (next.active || !card.closest('[hidden]'))) {
-      poll = setTimeout(() => void load(), next.state === 'starting' ? 2000 : 5000);
+    if (next.state === 'serving' && !next.issue && (next.pending || next.needsReconnect)) void applyPending(next.needsReconnect);
+    else if (next.state === 'serving' && !next.issue && (signInFinished || next.active && (wasStarting || hadIssue))) void recheckModels();
+    if (next.active || next.pending || next.state === 'starting' && !card.closest('[hidden]')) {
+      poll = setTimeout(() => void load(), next.state === 'starting' ? 2000 : next.pending ? 5000 : 10000);
     }
     update();
   }
 
-  async function applyPending() {
+  async function applyPending(reconnect) {
     if (applying) return;
     applying = true;
     try {
-      const result = await request('/api/settings/model/gateway/detect', { data: { automatic: true } });
+      const result = await request('/api/settings/model/gateway/detect', { data: reconnect ? { builtin: true } : { automatic: true } });
       if (result.state === 'restarting') {
         clearTimeout(poll);
         await reloadAfterRestart(result, 'applied');
@@ -134,6 +171,7 @@ export function bindLlmGateway(openUpstream, recheckModels) {
       const result = await request(route + '/' + action, { data });
       if (done) done(result);
       render({ ...view, available: true, ...(result.status ?? result) });
+      if (['restart', 'test'].includes(action) && view.active && view.state === 'serving') queueMicrotask(() => void load());
     } catch (error) {
       setText(note, errorText(error));
     } finally {
@@ -144,12 +182,6 @@ export function bindLlmGateway(openUpstream, recheckModels) {
 
   async function signIn() {
     if (busy) return;
-    if (!view?.upstreamConfigured) {
-      signInNote = message('llmGateway.refresh-no-upstream');
-      update();
-      openUpstream();
-      return;
-    }
     busy = true;
     signInNote = message('llmGateway.signing-in');
     update();
@@ -159,7 +191,6 @@ export function bindLlmGateway(openUpstream, recheckModels) {
       else if (result.status.tokenPresent && !result.status.tokenExpired) signInNote = message('llmGateway.sign-in-start-failed');
       else signInNote = refreshMessages[result.code] ?? message('llmGateway.refresh-failed');
       render({ ...view, available: true, ...result.status });
-      if (result.code === 'no_upstream') openUpstream();
     } catch (error) { signInNote = errorText(error); }
     finally {
       busy = false;
@@ -167,13 +198,22 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     }
   }
 
-  for (const { button } of signInNotices) button.addEventListener('click', () => void signIn());
+  for (const { button } of signInNotices) button.addEventListener('click', () => {
+    const action = recovery()?.action;
+    signInNote = undefined;
+    if (action === 'configure-upstream') {
+      editingUpstream = true;
+      update();
+      openUpstream();
+    } else if (action === 'sign-in') void signIn();
+    else if (action === 'restart') void act('restart');
+  });
 
   buttons.start.addEventListener('click', () => void act('start'));
   buttons.install.addEventListener('click', () => void act('install'));
   buttons.stop.addEventListener('click', () => void act('stop'));
   buttons.test.addEventListener('click', () => void act('test', {}, (result) =>
-    setText(note, (result.passed ? message('llmGateway.test-passed') : message('llmGateway.test-failed')))));
+    setText(note, result.passed ? message('llmGateway.test-passed') : result.status?.issue ? '' : message('llmGateway.test-failed'))));
   buttons.refresh.addEventListener('click', () => void act('refresh', {}, (result) =>
     setText(note, refreshMessages[result.code] ?? message('llmGateway.refresh-failed'))));
   buttons['copy-key'].addEventListener('click', async () => {

@@ -201,7 +201,7 @@ export async function checkSavedGateway(status) {
   }
 }
 
-export function bindGatewaySettings(openPanel, closePanel) {
+export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, recheckBuiltin) {
   const find = (id) => document.getElementById(id);
   const opener = find('open-gateway-settings');
   const editor = find('gateway-editor');
@@ -303,6 +303,11 @@ export function bindGatewaySettings(openPanel, closePanel) {
       try {
         const result = await request(gatewaySettingsPath + '/test', { data: draft(), signal });
         if (signal.aborted) return;
+        if (activeBuiltin() || result.gatewayStatus) void recheckBuiltin();
+        if (result.gatewayStatus) {
+          setText(status, explainBuiltinIssue(result.gatewayStatus));
+          return;
+        }
         if (result.needsDefault) {
           alias.replaceChildren(optionText(message('gateway.pick-model'), ''), ...result.models.map((id) => optionText(id, id)));
           chooseDefault.hidden = false;

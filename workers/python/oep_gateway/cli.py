@@ -8,6 +8,7 @@ JSON object on standard output and never a token or key value.
                                 generate the LAN key if needed, write handoff.json
     set [--upstream U] [--models a,b] [--default-model M] [--allow-lan on|off]
     status                      serving / starting / stopped, token expiry
+    sync                        update generated config from valid gateway.json
     start [--wait N] | stop | restart [--wait N]
     test [--model M ...]        list models, ask each for "OK"
     refresh-token [--force] [--restart]
@@ -37,6 +38,8 @@ from oep_gateway.config import (
     init_home,
     MASTER_KEY_VARIABLE,
     load_settings,
+    repairable_settings,
+    read_launch_config,
     save_settings,
     write_handoff,
 )
@@ -55,6 +58,9 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--python", help="the gateway runtime's python.exe")
     init.add_argument("--version", default="", help="the OEP version that installed it")
     init.add_argument("--force", action="store_true", help="render the configuration again")
+    init.add_argument("--settings-only", action="store_true", help="write settings before synchronizing derived files")
+    init.add_argument("--upstream-token-file")
+    init.add_argument("--upstream-token-name")
     changed = actions.add_parser("set")
     changed.add_argument("--upstream")
     changed.add_argument("--models", help="comma-separated model names")
@@ -65,9 +71,13 @@ def parser() -> argparse.ArgumentParser:
     changed.add_argument("--upstream-token-file")
     changed.add_argument("--upstream-token-name")
     actions.add_parser("status")
+    actions.add_parser("sync")
+    actions.add_parser("verify-models")
     for name in ("start", "restart"):
         started = actions.add_parser(name)
         started.add_argument("--wait", type=float, default=0.0)
+        if name == "start":
+            started.add_argument("--refresh-if-due", action="store_true")
     actions.add_parser("stop")
     tested = actions.add_parser("test")
     tested.add_argument("--model", action="append")
@@ -89,7 +99,20 @@ def settings_from_file(path: str, previous: GatewaySettings) -> GatewaySettings:
     if not isinstance(data, dict):
         raise GatewayConfigError("the settings file must hold an object")
     merged = {**previous.to_json(), **data}
+    if "models" in data and "default_model" not in data:
+        merged.pop("default_model", None)
     return GatewaySettings.from_json(merged)
+
+
+def import_token(paths: GatewayPaths, settings: GatewaySettings, file: str | None, name: str | None) -> None:
+    if settings.secrets_file or not file or not name:
+        return
+    try:
+        token = secrets_file.read(Path(file)).get(name)
+    except (OSError, UnicodeError):
+        return
+    if token and not any(char.isspace() for char in token):
+        secrets_file.set_value(paths.secrets, TOKEN_VARIABLE, token)
 
 
 def changed_settings(args: argparse.Namespace, current: GatewaySettings) -> GatewaySettings:
@@ -110,10 +133,32 @@ def changed_settings(args: argparse.Namespace, current: GatewaySettings) -> Gate
     return replace(current, **updates)  # type: ignore[arg-type]
 
 
+def emit_start(result: control.GatewayStatus) -> int:
+    issue = result.issue and result.issue["code"]
+    failed = result.state == "stopped" or issue == "port-in-use"
+    details = {"code": issue, "log_file": "logs/gateway.log"} if failed else {}
+    if result.issue and issue == "crashed":
+        summaries = {
+            "address-in-use": "The listener could not open its port.",
+            "runtime-patch": "The LiteLLM compatibility patch failed.",
+            "runtime-import": "The gateway could not import a required component.",
+            "runtime-launch": "Python could not start the gateway process.",
+            "output-encoding": "UnicodeEncodeError while writing startup output.",
+            "invalid-yaml": "LiteLLM could not read the generated configuration.",
+            "startup-error": "The gateway logged an application startup error.",
+        }
+        details["log_summary"] = summaries.get(str(result.issue.get("summary")), "The gateway process exited before it was ready.")
+    emit({"ok": not failed, **result.to_json(), **details})
+    return 1 if failed else 0
+
+
 def run(args: argparse.Namespace) -> int:
     paths = GatewayPaths(default_home() if args.home is None else Path(args.home))
     action = args.action
     if action == "launch":
+        # Existing logon registrations point directly at the windowless executable.
+        if args.refresh_if_due and args.port is None and Path(sys.executable).name.lower() == "pythonw.exe":
+            return emit_start(control.start(paths, refresh_if_due=True))
         forwarded = ["--home", str(paths.home)]
         if args.port:
             forwarded += ["--port", str(args.port)]
@@ -121,12 +166,16 @@ def run(args: argparse.Namespace) -> int:
             forwarded.append("--refresh-if-due")
         return launcher.main(forwarded)
     if action == "init":
-        previous = load_settings(paths)
+        previous, invalid = repairable_settings(paths) if args.force else (load_settings(paths), False)
         settings = settings_from_file(args.settings_json, previous) if args.settings_json else None
         if args.python:
             settings = replace(settings or previous, python=args.python)
-        written = init_home(paths, settings, force=args.force)
+        if settings is None and invalid:
+            settings = previous
+        written = init_home(paths, settings, force=args.force, render=not args.settings_only)
         current = load_settings(paths)
+        if current.managed:
+            import_token(paths, current, args.upstream_token_file, args.upstream_token_name)
         generated = current.managed and current.allow_lan and secrets_file.ensure_master_key(current.secrets_path(paths))
         if current.managed:
             write_handoff(paths, current, args.version or "0.0.0")
@@ -134,7 +183,7 @@ def run(args: argparse.Namespace) -> int:
               "configured": current.configured})
         return 0
     if action == "set":
-        current = load_settings(paths)
+        current = load_settings(paths) if args.import_settings else repairable_settings(paths)[0]
         if args.import_settings:
             updated = settings_from_file(args.import_settings, current)
             if (not current.managed or current.configured or not updated.configured
@@ -142,13 +191,7 @@ def run(args: argparse.Namespace) -> int:
                     or (current.models and current.models != updated.models)):
                 emit({"ok": False, "code": "config"})
                 return 1
-            if not updated.secrets_file and args.upstream_token_file and args.upstream_token_name:
-                try:
-                    token = secrets_file.read(Path(args.upstream_token_file)).get(args.upstream_token_name)
-                except (OSError, UnicodeError):
-                    token = None
-                if token and not any(char.isspace() for char in token):
-                    secrets_file.set_value(paths.secrets, TOKEN_VARIABLE, token)
+            import_token(paths, updated, args.upstream_token_file, args.upstream_token_name)
         else:
             updated = changed_settings(args, current)
         if updated.managed and updated.allow_lan:
@@ -167,16 +210,26 @@ def run(args: argparse.Namespace) -> int:
     if action == "status":
         emit({"ok": True, **control.status(paths, autostart_query=_autostart_query).to_json()})
         return 0
-    if action == "start":
-        emit({"ok": True, **control.start(paths, wait_seconds=args.wait).to_json()})
+    if action == "sync":
+        settings = load_settings(paths)
+        control.refuse_unmanaged(settings, "synchronize")
+        if settings.allow_lan:
+            secrets_file.ensure_master_key(settings.secrets_path(paths))
+        read_launch_config(paths, settings)
+        emit({"ok": True})
         return 0
+    if action == "verify-models":
+        result = control.verify_models(paths)
+        emit(result)
+        return 0 if result["ok"] else 1
+    if action == "start":
+        return emit_start(control.start(paths, wait_seconds=args.wait, refresh_if_due=args.refresh_if_due))
     if action == "stop":
         emit({"ok": True, **control.stop(paths).to_json()})
         return 0
     if action == "restart":
         control.stop(paths)
-        emit({"ok": True, **control.start(paths, wait_seconds=args.wait).to_json()})
-        return 0
+        return emit_start(control.start(paths, wait_seconds=args.wait))
     if action == "test":
         results = control.test(paths, models=args.model)
         emit({"ok": all(result.ok for result in results), "results": [r.to_json() for r in results]})

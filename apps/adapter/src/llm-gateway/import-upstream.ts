@@ -64,11 +64,8 @@ async function readDetectedSettings(found: FoundGateway) {
   if (folder) return readLiteLlmSettings(folder, found.defaultModel);
 }
 
-/** Fill an unconfigured managed gateway from local files in precedence order. */
-export async function importGatewayUpstream(home: string, cli: GatewayCli, setupDir?: string, homes: GatewayHomes = gatewayHomes()) {
-  const sidecar = setupDir ? await readGatewaySetupConfig(setupDir) : 'absent';
-  let source: ImportSource | undefined = typeof sidecar === 'object' ? { config: sidecar } : undefined;
-  if (!source && homes.aep) source = await readAepSettings(homes.aep);
+export async function findLocalGatewayUpstream(home: string, homes: GatewayHomes = gatewayHomes()) {
+  let source = homes.aep ? await readAepSettings(homes.aep) : undefined;
   if (!source) {
     await findGateway(join(home, 'handoff.json'), { ...homes, oep: home }, fetch, false, async found => {
       if (await isBuiltinHandoff(found, home)) return false;
@@ -76,6 +73,13 @@ export async function importGatewayUpstream(home: string, cli: GatewayCli, setup
       return Boolean(source);
     });
   }
+  return source;
+}
+
+/** Fill an unconfigured managed gateway from local files in precedence order. */
+export async function importGatewayUpstream(home: string, cli: GatewayCli, setupDir?: string, homes?: GatewayHomes) {
+  const sidecar = setupDir ? await readGatewaySetupConfig(setupDir) : 'absent';
+  const source = typeof sidecar === 'object' ? { config: sidecar } : await findLocalGatewayUpstream(home, homes);
   if (!source) return;
   const directory = await mkdtemp(join(home, 'import-'));
   try {
@@ -94,6 +98,6 @@ export async function startConfiguredGateway(cli: GatewayCli, status: Record<str
   if (token?.present !== true || token.expired === true) {
     if (!refresh || (await cli(['refresh-token']).catch(() => undefined))?.json?.ok !== true) return false;
   }
-  await cli(['start', '--wait', '30']).catch(() => undefined);
-  return true;
+  const started = (await cli(['start', '--wait', '30']).catch(() => undefined))?.json;
+  return started?.ok === true && started.state !== 'stopped' && !started.issue;
 }

@@ -451,7 +451,12 @@ if (action === 'inspect') {
   const health = async () => new Response(null, { status: process.env.FIXTURE_OTHER === '1' ? 200 : 503 });
   console.log(JSON.stringify(await inspectGatewayChoice(setup, join(setup, 'handoff.json'),
     process.env.FIXTURE_REMOTE, {}, health)));
-} else if (action === 'install-builtin') console.log('builtin-sign-in-pending');
+} else if (action === 'install-builtin') {
+  if (process.env.FIXTURE_REMOTE) {
+    console.log('firewall-removal-declined');
+    console.log('builtin-firewall-removal-pending');
+  } else console.log('builtin-sign-in-pending');
+}
 else if (action === 'builtin-port') console.log('4100');
 else if (action === 'select-local' || action === 'apply' && process.argv.at(-1) === 'local') console.log('not-running');
 else if (action === 'apply' && process.argv.at(-1) === 'existing') console.log('configured');
@@ -492,10 +497,11 @@ else throw new Error('Unexpected Gateway write');
           writeFileSync(keyFile, 'LITELLM_MASTER_KEY=fixture');
           writeFileSync(join(dir, 'handoff.json'), JSON.stringify({ ...handoff, keyFile }));
         }
+        const firewallPending = join(dir, 'firewall-pending.txt');
         const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
           '-File', fixtureSetup, ...archiveArgs, '-SetupDirectory', dir, '-Log', log, '-InstallRoot', install,
           '-DataRoot', data, '-InstallerLanguage', scenario === 'keep-remote' ? '1028' : '1033',
-          '-ProgressWindow', '0', ...(silent ? ['-Silent'] : [])];
+          '-ProgressWindow', '0', '-GatewayFirewallPendingFile', firewallPending, ...(silent ? ['-Silent'] : [])];
         const options = {
           env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: dir, OEP_DATA_DIR: data, FIXTURE_REMOTE: remote,
             FIXTURE_OTHER: adoptOther ? '1' : '0' },
@@ -512,6 +518,10 @@ else throw new Error('Unexpected Gateway write');
         assert.match(setupLog, new RegExp('gateway choice ' + mode));
         assert.match(setupLog, hasRemote ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
         assert.ok(![setupLog, stdout, stderr].some(output => output.includes('gateway.example.invalid')));
+        if (chooseLocal) {
+          assert.match(setupLog, /gateway firewall-removal-declined\r?\ngateway install-builtin builtin-firewall-removal-pending/);
+          assert.equal(readFileSync(firewallPending, 'utf8'), 'pending');
+        } else assert.equal(existsSync(firewallPending), false);
         const freshBuiltin = scenario === 'existing-local' || scenario === 'existing-lan';
         assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), (chooseLocal ? 'inspect\ninstall-builtin\nbuiltin-port\nselect-local\n'
             : freshBuiltin ? 'inspect\ninstall-builtin\nbuiltin-port\napply\n' : adoptOther ? 'inspect\napply\n' : 'inspect\n'));

@@ -116,6 +116,57 @@ class CommandLine(HomeCase):
         self.assertFalse(result["configured"])
         self.assertIn("no_upstream", result["config_problems"])
 
+    def test_sync_accepts_hand_edited_model_names_and_rebuilds_stale_yaml(self) -> None:
+        args = ("--home", str(self.home))
+        run_cli(*args, "init")
+        edited = {"port": 14105, "upstream": "https://upstream.example.invalid/v1",
+                  "models": ["model-a", {"name": "model-b", "upstream": "different-model"}]}
+        self.paths.settings.write_text(json.dumps(edited), encoding="utf-8")
+        self.assertFalse(self.paths.config.exists())
+        self.assertTrue(run_cli(*args, "status")[1]["config_stale"])
+        self.assertEqual(run_cli(*args, "sync")[0], 0)
+        self.assertIn("hosted_vllm/model-a", self.read(self.paths.config))
+        edited["models"] = ["model-c"]
+        self.paths.settings.write_text(json.dumps(edited), encoding="utf-8")
+        self.assertTrue(run_cli(*args, "status")[1]["config_stale"])
+        self.assertEqual(run_cli(*args, "sync")[0], 0)
+        self.assertIn("hosted_vllm/model-c", self.read(self.paths.config))
+        self.assertNotIn("hosted_vllm/model-a", self.read(self.paths.config))
+        self.assertFalse(run_cli(*args, "status")[1]["config_stale"])
+        self.assertEqual(json.loads(self.read(self.paths.settings)), edited)
+
+    def test_invalid_json_reports_location_and_explicit_set_repairs_it(self) -> None:
+        args = ("--home", str(self.home))
+        self.paths.settings.write_text('{\n  "models": ["a"],\n}\n', encoding="utf-8")
+        code, result, _ = run_cli(*args, "status")
+        self.assertEqual(code, 0)
+        self.assertEqual(result["issue"], {"code": "config-invalid", "line": 3, "column": 1})
+        for command in ("refresh-token", "start", "test", "sync"):
+            code, result, _ = run_cli(*args, command)
+            self.assertEqual((code, result["code"]), (1, "config"))
+            self.assertIn("gateway.json is not valid JSON (line 3, column 1)", str(result["detail"]))
+        self.assertEqual(run_cli(*args, "set", "--upstream", "https://upstream.example.invalid/v1", "--models", "one,two")[0], 0)
+        self.assertEqual([model.name for model in load_settings(self.paths).models], ["one", "two"])
+        self.assertIn("hosted_vllm/two", self.read(self.paths.config))
+
+    def test_explicit_writes_repair_invalid_models_and_keep_valid_settings(self) -> None:
+        args = ("--home", str(self.home))
+        values = {"upstream": "https://upstream.example.invalid/v1", "models": [3], "port": 14105,
+                  "sign_in_path": "/sign-in", "default_model": "absent"}
+        replacement_file = self.home / "replacement.json"
+        replacement_file.write_text('{"models": ["fixed"]}', encoding="utf-8")
+        for command in (['set', '--models', 'fixed'], ['init', '--force', '--settings-json', str(replacement_file)]):
+            with self.subTest(command=command):
+                self.paths.settings.write_text(json.dumps(values), encoding="utf-8")
+                self.assertEqual(run_cli(*args, "status")[1]["issue"], {"code": "models-invalid"})
+                self.assertEqual(run_cli(*args, *command)[0], 0)
+                current = load_settings(self.paths)
+                self.assertEqual((current.port, current.upstream, current.sign_in_path, current.default_model),
+                                 (14105, values["upstream"], "/sign-in", "fixed"))
+        self.paths.settings.write_text('{"upstream":', encoding="utf-8")
+        self.assertEqual(run_cli(*args, "init", "--force", "--settings-json", str(replacement_file))[0], 0)
+        self.assertEqual(load_settings(self.paths).default_model, "fixed")
+
 
 if __name__ == "__main__":
     unittest.main()

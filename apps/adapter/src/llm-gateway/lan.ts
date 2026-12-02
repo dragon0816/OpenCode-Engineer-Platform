@@ -14,6 +14,7 @@ export const elevationDeclined = 1223;
 
 export type LanAction = 'add' | 'remove';
 export type LanOutcome = 'ok' | 'declined' | 'failed';
+export type FirewallRemoval = 'removed' | 'declined' | 'failed' | 'skipped' | 'not-needed';
 export const firewallRuleStates = ['present', 'disabled', 'absent', 'unknown'] as const;
 export type FirewallRuleState = typeof firewallRuleStates[number];
 export type CommandResult = { code: number | null; stdout: string };
@@ -54,13 +55,14 @@ export function firewallElevationCommand(action: LanAction, port: number, helper
     '}',
     'exit $process.ExitCode',
   ].join('\n');
-  return [powershell, ...powerShellSwitches, '-Command', script];
+  return [powershell, ...powerShellSwitches, '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
 }
 
 /** A read-only query; no elevation is needed to list firewall rules. */
 export function firewallQueryCommand(powershell = powerShellPath()) {
   return [powershell, ...powerShellSwitches, '-Command',
-    `try { $rules = Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { $_.Name -eq ${literal(firewallRuleName)} }; if ($rules | Where-Object { $_.Enabled -eq 'True' }) { 'present' } elseif ($rules) { 'disabled' } else { 'absent' } } catch { exit 1 }`];
+    `try { $rules = Get-NetFirewallRule -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { $_.Name -eq ${literal(firewallRuleName)} }; if ($rules | Where-Object { $_.Enabled -eq 'True' }) { 'present'; exit } elseif ($rules) { 'disabled'; exit } } catch {}; ` +
+    "try { $rules = (New-Object -ComObject HNetCfg.FwPolicy2 -ErrorAction Stop).Rules | Where-Object { $_.Name -eq 'OEP LLM Gateway (local network)' }; if ($rules | Where-Object Enabled) { 'present' } elseif ($rules) { 'disabled' } else { 'absent' } } catch { exit 1 }"];
 }
 
 export function lanOutcome(code: number | null): LanOutcome {
@@ -84,6 +86,16 @@ export async function firewallRuleState(run: CommandRunner = runCommand): Promis
     const { code, stdout } = await run(firewallQueryCommand());
     return (code === 0 ? firewallRuleStates.find(state => state === stdout.trim()) : undefined) ?? 'unknown';
   } catch { return 'unknown'; }
+}
+
+export async function removeGatewayFirewallRule(rule: FirewallRuleState, port: number, helper: string, silent: boolean,
+  run?: CommandRunner): Promise<FirewallRemoval> {
+  if (rule === 'absent' || rule === 'unknown') return 'not-needed';
+  if (silent) return 'skipped';
+  const outcome = await changeFirewallRule('remove', port, helper, run);
+  if (outcome !== 'ok') return outcome;
+  const after = await firewallRuleState(run);
+  return after === 'present' || after === 'disabled' ? 'failed' : 'removed';
 }
 
 /** Runs a command without a window, keeping only its standard output (never relayed to logs). */

@@ -31,6 +31,9 @@ $zh = if ($InstallerLanguage) { $InstallerLanguage -eq 1028 }
       else { [Globalization.CultureInfo]::CurrentUICulture.Name -like 'zh*' }
 $progressCulture = [Globalization.CultureInfo]::GetCultureInfo($(if ($zh) { 'zh-TW' } else { 'en-US' }))
 $interaction = if ($Silent) { 'silent' } else { 'interactive' }
+$GatewaySetupResultFile = if ($GatewayPortFile) {
+    Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($GatewayPortFile))) 'gateway-setup-result.txt'
+}
 # The pinned Unicode nsExec detects UTF-16LE on its pipe. Other callers receive UTF-8.
 [Console]::OutputEncoding = if ($InstallerLanguage) { [Text.Encoding]::Unicode } else { $utf8 }
 if ($ProgressWindow) {
@@ -175,12 +178,30 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         'builtin-installed', 'builtin-needs-upstream', 'builtin-sign-in-pending', 'builtin-lan-declined', 'builtin-lan-failed',
         'builtin-firewall-removal-pending',
         'builtin-config-invalid', 'builtin-unavailable', 'builtin-failed', 'builtin-port-busy',
+        'builtin-render-failed', 'builtin-start-failed', 'builtin-models-failed',
         'builtin-current', 'builtin-refreshed', 'builtin-refresh-failed', 'builtin-not-ours')
     $result = $Fallback
     try {
         $tool = Join-Path $Root 'scripts\windows\gateway-handoff.ts'
-        $output = @(Invoke-NodeOEP (Join-Path $Root 'OEP.exe') (@('--disable-warning=ExperimentalWarning', $tool, $Stage) + $Arguments) $Root |
-            Where-Object { $_ -is [string] -and $allowed -ccontains $_ })
+        $lines = @(Invoke-NodeOEP (Join-Path $Root 'OEP.exe') (@('--disable-warning=ExperimentalWarning', $tool, $Stage) + $Arguments) $Root)
+        $output = @($lines | Where-Object { $_ -is [string] -and $allowed -ccontains $_ })
+        foreach ($line in $lines) {
+            if ($line -is [string] -and $line -cmatch '^firewall-removal-(removed|declined|failed|skipped|not-needed)$') {
+                Write-SetupLog "gateway $line"
+            } elseif ($line -is [string] -and $line -cmatch '^gateway-step (runtime|stop|port|settings|render|autostart|sign-in|start|models) (ok|failed|missing|invalid)(?: ([0-9]{4,5}) ([0-9]{1,2}))?$') {
+                $script:gatewayProgress = $true
+                Write-SetupLog $line
+                if ($Matches[2] -cne 'ok' -and $Matches[1] -cne 'autostart') {
+                    $script:gatewaySetupFailure = "$($Matches[1])-$($Matches[2])"
+                } elseif ($Matches[1] -ceq 'models' -and $Matches[3] -and $Matches[4]) {
+                    $port = [int]$Matches[3]
+                    $count = [int]$Matches[4]
+                    if ($port -ge 1024 -and $port -le 65535 -and $count -ge 1 -and $count -le 64) {
+                        $script:gatewaySetupReady = @('ready', [string]$port, [string]$count)
+                    }
+                }
+            }
+        }
         if ($LASTEXITCODE -eq 0 -and $output.Count -eq 1) {
             $result = $output[0]
         }
@@ -236,7 +257,7 @@ try {
         if ($PrepareGatewayPage) {
             Write-SetupLog "gateway preflight installed version: $($preflightClock.ElapsedMilliseconds) ms"
         }
-        if ($alreadyInstalled) {
+        if ($alreadyInstalled -and !$SetupDirectory) {
             Write-SetupProgress 'already-installed'
             Write-SetupLog 'exit 0'
             exit 0
@@ -276,13 +297,16 @@ try {
     if ($ExtractTo) { exit 0 }
     $ReleaseVersion = $manifest.version
     $ManifestSha256 = $release.hash
-    if (Test-SetupAlreadyInstalled) {
+    $alreadyInstalled = Test-SetupAlreadyInstalled
+    if ($alreadyInstalled -and !$SetupDirectory) {
         Write-SetupProgress 'already-installed'
         Write-SetupLog 'exit 0'
         exit 0
     }
     $common = @('-Source', $payload, '-InstallRoot', $InstallRoot, '-DataRoot', $DataRoot, '-SetupProgress', '-VerifiedPayload')
-    if ([IO.File]::Exists($pointer)) {
+    if ($alreadyInstalled) {
+        Write-SetupLog 'Matching OEP release. Reusing its installation during gateway setup.'
+    } elseif ([IO.File]::Exists($pointer)) {
         $current = Read-SetupJson $pointer
         if ([version]$current.version -gt [version]$manifest.version) {
             Write-SetupLog "已安裝較新的 OEP $($current.version)。若要回到舊版，請依同事指南執行回退。"
@@ -323,6 +347,8 @@ try {
             $mode = $GatewayMode
         } elseif ($choice.presetMode -cin @('local', 'lan', 'remote')) {
             $mode = $choice.presetMode
+        } elseif ($Silent -and $choice.hasSetupConfig -and (!$choice.currentMode -or $choice.currentMode -ceq 'local')) {
+            $mode = if ($choice.currentLan) { 'lan' } else { 'local' }
         }
         Write-SetupLog "gateway choice $mode"
     }
@@ -366,7 +392,7 @@ try {
         [void](Invoke-GatewaySetup $payload 'refresh-builtin' @($payload, 'keep', 'keep') 'builtin-refresh-failed')
     }
 
-    $code = Invoke-SetupScript $shell $script $arguments
+    $code = if ($alreadyInstalled) { 0 } else { Invoke-SetupScript $shell $script $arguments }
     if ($code -eq 0 -and $SetupDirectory) {
         try {
             $current = Read-SetupJson $pointer
@@ -376,7 +402,8 @@ try {
                 $remoteSetup = Join-Path $DataRoot 'gateway-remote-setup.pending'
                 $builtinSetup = Join-Path $DataRoot 'gateway-builtin-setup.pending'
                 $stage = $null
-                if ($prepared -and ($localSelected -or $mode -ceq 'remote' -or !$target -or $target -cne $choice.currentMode)) {
+                $readyToApply = !$script:gatewayProgress -or $script:gatewaySetupReady
+                if ($readyToApply -and $prepared -and ($localSelected -or $mode -ceq 'remote' -or !$target -or $target -cne $choice.currentMode)) {
                     Write-SetupProgress 'apply'
                     # The handoff gets one attempt per data root. An explicit switch can select a verified local connection.
                     if ([IO.File]::Exists($handoffStatus)) {
@@ -392,6 +419,10 @@ try {
                     }
                 }
                 $connected = $stage -cin @('configured', 'select-model', 'existing-kept')
+                if ($script:gatewaySetupReady) {
+                    Write-SetupLog $(if ($connected) { 'gateway-step apply ok' } else { 'gateway-step apply failed' })
+                    if (!$connected) { $script:gatewaySetupFailure = 'apply-failed' }
+                }
                 if ($mode -ceq 'remote' -and !$connected -and $choice.currentMode -cne 'remote') {
                     [IO.File]::WriteAllText($remoteSetup, 'remote')
                 } elseif ($localSelected -or $mode -ceq 'remote') {
@@ -402,12 +433,19 @@ try {
                 } elseif ($localSelected -or $mode -ceq 'remote') { [IO.File]::Delete($builtinSetup) }
                 if ($builtin) { [IO.File]::WriteAllText((Join-Path $DataRoot 'gateway-builtin.status'), $builtin) }
             }
-        } catch { Write-SetupLog 'gateway apply settings-failed' }
+        } catch {
+            Write-SetupLog 'gateway apply settings-failed'
+            if ($script:gatewaySetupReady) { $script:gatewaySetupFailure = 'apply-failed' }
+        }
     }
     Clear-OEPArtifact $payload -Directory
     $payload = $null
     if ((Restart-SetupOEP) -and $code -eq 0 -and $InstallerLanguage) { $code = 11 }
     if ($code -in @(0,11)) {
+        if ($GatewaySetupResultFile -and ($script:gatewaySetupFailure -or $script:gatewaySetupReady)) {
+            $result = if ($script:gatewaySetupFailure) { @($script:gatewaySetupFailure) } else { $script:gatewaySetupReady }
+            try { [IO.File]::WriteAllLines($GatewaySetupResultFile, [string[]]$result, [Text.Encoding]::ASCII) } catch { }
+        }
         if ($builtinPort -and $builtinPort -ne 4000) {
             $line = if ($zh) { "內建 LLM Gateway 連接埠 $builtinPort" } else { "Built-in LLM gateway port $builtinPort" }
             Write-SetupLog $line
