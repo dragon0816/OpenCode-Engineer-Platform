@@ -2923,7 +2923,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       send(response, 200, {});
     } else if (method === 'POST' && resource === 'turns') {
       const input = parseTurn(await body(request));
-      const reference = input.replyTo && ((store.turn(id, input.id) && store.reply(input.id)) ??
+      const priorRoute = input.replyTo ? store.routedMessages().get(input.id) : undefined;
+      const priorReply = priorRoute?.sessionId === id ? priorRoute.reply : store.turn(id, input.id) && store.reply(input.id);
+      const reference = input.replyTo && (priorReply?.id === input.replyTo ? priorReply :
         (await chat.state(session, false, { fullTranscript: true })).messages?.find((message) => message.id === input.replyTo));
       if (input.replyTo && !reference) throw new HttpError(404, 'reply-not-found');
       if (!sessions.has(id)) throw new HttpError(404, 'session-not-found');
@@ -2943,7 +2945,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         if (input.action === 'edit' && (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 16_000)) {
           throw new HttpError(400, 'invalid-message');
         }
-        if (input.revision !== undefined && (typeof input.revision !== 'number' || !Number.isSafeInteger(input.revision))) {
+        if (typeof input.revision !== 'number' || !Number.isSafeInteger(input.revision)) {
           throw new HttpError(400, 'invalid-json');
         }
         send(response, 200, chat.reviseRouted(session, input.id, input.action === 'edit' ? input.text as string : null, input.revision));
@@ -2954,7 +2956,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       } else if (input.action === 'copy') {
         send(response, 200, chat.copyRouted(session, input.id));
       } else if (input.action === 'move' && (input.offset === -1 || input.offset === 1)) {
-        chat.moveRouted(session, input.id, input.offset);
+        if (typeof input.revision !== 'number' || !Number.isSafeInteger(input.revision)) throw new HttpError(400, 'invalid-json');
+        chat.moveRouted(session, input.id, input.offset, input.revision);
         send(response, 200, {});
       } else if (input.to === 'merge' || input.to === 'queue' || input.to === 'fork') {
         send(response, 200, await chat.reroute(session, input.id, input.to, { owner: csrf, current: () => auth.stillPaired(csrf) }));

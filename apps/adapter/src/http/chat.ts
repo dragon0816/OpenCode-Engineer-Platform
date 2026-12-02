@@ -1094,21 +1094,21 @@ export class ChatService {
       editable: record.state === 'pending' && record.decision !== 'fork' };
   }
 
-  moveRouted(session: WebSession, id: string, offset: -1 | 1) {
+  moveRouted(session: WebSession, id: string, offset: -1 | 1, revision: number) {
     if (this.rerouting.has(id) || this.draining.has(session.id)) throw new HttpError(409, 'routed-message-busy');
-    if (!this.store.moveRouted(session.id, id, offset)) throw new HttpError(409, 'routed-message-changed');
+    if (!this.store.moveRouted(session.id, id, offset, revision)) throw new HttpError(409, 'routed-message-changed');
     this.notify(session.id);
   }
 
   /** Edits (text) or removes (null) a merged or queued message that the running work has not used yet. */
-  reviseRouted(session: WebSession, id: string, text: string | null, revision?: number) {
+  reviseRouted(session: WebSession, id: string, text: string | null, revision: number) {
     const routed = this.store.routedMessages();
     const record = routed.get(id);
     if (!record || record.sessionId !== session.id) throw new HttpError(404, 'routed-message-not-found');
     if (this.rerouting.has(id)) throw new HttpError(409, 'routed-message-busy');
     if (record.error === 'routed-delivery-unconfirmed') throw new HttpError(409, 'routed-delivery-unconfirmed');
-    if (record.state === 'pending' && revision !== undefined && revision !== record.updatedAt) throw new HttpError(409, 'routed-message-changed');
-    if (!routed.revise(id, text)) throw new HttpError(409, 'routed-message-used');
+    if (record.state !== 'pending') throw new HttpError(409, 'routed-message-used');
+    if (!routed.revise(id, text, revision)) throw new HttpError(409, 'routed-message-changed');
     this.logRoute({ message: id, session: session.id, target: record.targetRun, decision: record.decision,
       reason: text === null ? 'owner-removed' : 'owner-edited', decidedBy: 'owner', modelCall: false, latencyMs: 0 });
     this.notify(session.id);

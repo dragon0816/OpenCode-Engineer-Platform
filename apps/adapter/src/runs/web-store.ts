@@ -306,8 +306,8 @@ export class WebStore extends Ledger {
   /** Messages sent while a turn of the same conversation was running (web conversations only). */
   routedMessages() { return new RoutedMessages(this.db); }
 
-  moveRouted(sessionId: string, id: string, offset: -1 | 1) {
-    return this.transaction(() => this.routedMessages().move(sessionId, id, offset));
+  moveRouted(sessionId: string, id: string, offset: -1 | 1, revision: number) {
+    return this.transaction(() => this.routedMessages().move(sessionId, id, offset, revision));
   }
   knowledgeGit() {
     return new KnowledgeGitState(this.db, (work) => this.transaction(work));

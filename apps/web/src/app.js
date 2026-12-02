@@ -684,8 +684,8 @@ function renderWaiting(context) {
     const queue = waiting.filter(other => other.targetRun === item.targetRun && other.decision === 'queue' &&
       !other.reason.endsWith('-interrupt'));
     const position = queue.indexOf(item);
-    if (position > 0) button(message('routed.move-up'), 'up', () => void moveWaiting(context, item.id, -1));
-    if (position >= 0 && position < queue.length - 1) button(message('routed.move-down'), 'down', () => void moveWaiting(context, item.id, 1));
+    if (position > 0) button(message('routed.move-up'), 'up', () => void moveWaiting(context, item.id, -1, item.revision));
+    if (position >= 0 && position < queue.length - 1) button(message('routed.move-down'), 'down', () => void moveWaiting(context, item.id, 1, item.revision));
     if (item.decision === 'queue') button(message('routed.change-to-merge'), 'merge', () => void rerouteMessage(context, item.id, 'merge'));
     else button(message('routed.change-to-queue'), 'queue', () => void rerouteMessage(context, item.id, 'queue'));
     row.append(body, actions);
@@ -697,11 +697,11 @@ function renderWaiting(context) {
   pendingList.replaceChildren(...rows);
 }
 
-async function moveWaiting(context, id, offset) {
+async function moveWaiting(context, id, offset, revision) {
   if (context.rerouting || stopped) return;
   context.rerouting = true;
   try {
-    await request(`${context.path}/routed-messages`, { data: { id, action: 'move', offset } });
+    await request(`${context.path}/routed-messages`, { data: { id, action: 'move', offset, revision } });
   } catch (error) {
     if (current === context) { context.requestError = true; showError(error); }
   } finally {
@@ -3271,7 +3271,7 @@ let savedLimits;
 const limitInputs = new Map();
 function applyLimits({ values, fields, concurrency, busyInputMode }) {
   if (busyInputMode) {
-    if (sendMode.value === defaultBusyInputMode) sendMode.value = busyInputMode;
+    if (!current?.recall?.submission && sendMode.value === defaultBusyInputMode) sendMode.value = busyInputMode;
     defaultBusyInputMode = busyInputMode;
     values = { ...values, busyInputMode };
     fields = { ...fields, busyInputMode: {} };
@@ -4191,12 +4191,22 @@ find('composer').addEventListener('submit', async (event) => {
   const reference = replies.get(context.id);
   const projectInput = find('composer-project-files');
   const projectFiles = !projectInput.closest('[hidden]') ? projectInput.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) : [];
+  const previous = context.recall?.submission ?? submitted.get(context.id);
   const data = { text: prompt.value, attachments: [...context.selected.keys()], replyTo: reference?.id,
-    ...(projectFiles.length && { projectFiles }), ...(context.draftWorkbook && { workbook: true }), ...(whileRunning && sendMode.value !== defaultBusyInputMode && { route: sendMode.value }) };
-  const previous = submitted.get(context.id);
-  const signature = JSON.stringify(data);
-  const id = previous?.signature === signature ? previous.id : crypto.randomUUID();
-  submitted.set(context.id, { id, signature });
+    ...(projectFiles.length && { projectFiles }), ...(context.draftWorkbook && { workbook: true }) };
+  const mode = sendMode.value;
+  const priorRequest = previous?.mode === mode ? JSON.parse(previous.signature) : undefined;
+  const matchingDraft = priorRequest && JSON.stringify({ ...data, route: priorRequest.route }) === previous.signature;
+  if (matchingDraft ? priorRequest.route : whileRunning) data.route = mode;
+  const submission = matchingDraft ? previous : { id: crypto.randomUUID(), signature: JSON.stringify(data), mode };
+  const { id } = submission;
+  if (context.recall) {
+    context.recall.composer = composerSnapshot(context);
+    context.recall.submission = submission;
+    try { persistRecall(context); }
+    catch { showError(message('routed.recall-storage-unavailable')); return; }
+  }
+  submitted.set(context.id, submission);
   sending = true;
   context.requestError = false;
   showError();

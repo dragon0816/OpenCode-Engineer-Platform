@@ -357,8 +357,9 @@ test('the owner chooses 插入目前工作, 排在後面 or 另開對話, and ed
 
   // Waiting messages can be edited or removed; the edited text is what the model reads.
   assert.ok('routed' in merged && merged.routed.editable);
-  assert.equal(chat.reviseRouted(session, merged.id, 'Use a table with owners').text, 'Use a table with owners');
-  assert.equal(chat.reviseRouted(session, removed.id, null).state, 'removed');
+  assert.equal(chat.reviseRouted(session, merged.id, 'Use a table with owners', merged.routed.revision!).text, 'Use a table with owners');
+  assert.ok('routed' in removed);
+  assert.equal(chat.reviseRouted(session, removed.id, null, removed.routed.revision!).state, 'removed');
   await assert.rejects(chat.reroute(session, removed.id, 'merge'), { status: 409 });
   release();
   await until(() => store.get(first.id).state === 'verified');
@@ -368,7 +369,7 @@ test('the owner chooses 插入目前工作, 排在後面 or 另開對話, and ed
   const consumed = store.routedMessages().get(merged.id)!;
   assert.equal(consumed.state, 'consumed');
   assert.ok(consumed.consumedAt);
-  assert.throws(() => chat.reviseRouted(session, merged.id, 'too late'), { status: 409 });
+  assert.throws(() => chat.reviseRouted(session, merged.id, 'too late', consumed.updatedAt), { status: 409 });
   await assert.rejects(chat.reroute(session, merged.id, 'queue'), { status: 409 });
 
   // The queued message runs as the next turn of the same conversation once the running turn ends.
@@ -598,7 +599,9 @@ test('the saved queue default and explicit reordering survive admission and pres
   const firstResult = await chat.submit(session, first);
   assert.ok('routed' in firstResult && firstResult.routed.reason === 'default-queue');
   await chat.submit(session, second);
-  chat.moveRouted(session, second.id, -1);
+  const revision = store.routedMessages().get(second.id)!.updatedAt;
+  chat.moveRouted(session, second.id, -1, revision);
+  assert.throws(() => chat.moveRouted(session, second.id, 1, revision), { status: 409 });
   assert.deepEqual(store.routedMessages().pending(original.id).map(({ id }) => id), [second.id, first.id]);
   finish();
   await running(session, first.text);
@@ -713,4 +716,21 @@ test('a queued message remains visible if its follow-up fails before submission'
   assert.equal(visible.restoreToDraft, true);
   assert.equal(chat.copyRouted(session, next.id).draft.text, next.text);
   assert.equal(prompts.length, 1, 'restoring the input does not resubmit it');
+});
+
+test('a pending edit needs a revision at the service boundary', async t => {
+  const { chat, turn, running, gate } = await harness(t);
+  const session = await chat.create('inspector');
+  const original = turn('Synthetic active turn for edit');
+  t.after(gate(original.text));
+  await chat.submit(session, original);
+  await running(session, original.text);
+  const queued = { ...turn('Synthetic queued draft'), route: 'queue' as const };
+  const response = await chat.submit(session, queued);
+  assert.ok('routed' in response);
+  const revision = response.routed.revision!;
+  chat.reviseRouted(session, queued.id, 'First tab edit', revision);
+  assert.throws(() => Reflect.apply(chat.reviseRouted, chat, [session, queued.id, 'Second edit with no revision']), { status: 409 });
+  assert.throws(() => Reflect.apply(chat.reviseRouted, chat, [session, queued.id, null]), { status: 409 });
+  assert.throws(() => chat.reviseRouted(session, queued.id, null, revision), { status: 409 });
 });

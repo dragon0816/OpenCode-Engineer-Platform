@@ -77,9 +77,9 @@ export class RoutedMessages {
   }
 
   /** Swaps adjacent queue positions while preserving timestamps and IDs. Runs inside a WebStore transaction. */
-  move(sessionId: string, id: string, offset: -1 | 1) {
+  move(sessionId: string, id: string, offset: -1 | 1, revision: number) {
     const record = this.get(id);
-    if (record?.sessionId !== sessionId || record.state !== 'pending' || record.decision !== 'queue' ||
+    if (record?.sessionId !== sessionId || record.updatedAt !== revision || record.state !== 'pending' || record.decision !== 'queue' ||
         record.reason.endsWith('-interrupt')) return false;
     const queue = this.pending(record.targetRun).filter(item => item.decision === 'queue' && !item.reason.endsWith('-interrupt'));
     const adjacent = queue[queue.findIndex(item => item.id === id) + offset];
@@ -88,6 +88,8 @@ export class RoutedMessages {
     swap.run(-record.queuePosition!, id);
     swap.run(record.queuePosition!, adjacent.id);
     swap.run(adjacent.queuePosition!, id);
+    this.db.prepare('UPDATE web_routed_messages SET updated_at=MAX(updated_at+1,?) WHERE id IN (?,?)')
+      .run(Date.now(), id, adjacent.id);
     return true;
   }
 
@@ -133,15 +135,16 @@ export class RoutedMessages {
    * Changes the text of a message that is still waiting (not yet delivered to the model), or removes it. Returns false
    * when it was used or moved meanwhile.
    */
-  revise(id: string, text: string | null, now = Date.now()) {
+  revise(id: string, text: string | null, revision: number, now = Date.now()) {
+    if (!Number.isSafeInteger(revision)) return false;
     if (text === null) {
       return this.db.prepare(`UPDATE web_routed_messages SET state='removed', updated_at=MAX(updated_at+1,?) WHERE id=? AND state='pending'
-        AND decision IN ('merge', 'queue')`).run(now, id).changes > 0;
+        AND updated_at=? AND decision IN ('merge', 'queue')`).run(now, id, revision).changes > 0;
     }
     const record = this.get(id);
     if (!record) return false;
     return this.db.prepare(`UPDATE web_routed_messages SET input=?, updated_at=MAX(updated_at+1,?) WHERE id=? AND state='pending'
-      AND decision IN ('merge', 'queue')`).run(JSON.stringify({ ...record.input, text }), now, id).changes > 0;
+      AND updated_at=? AND decision IN ('merge', 'queue')`).run(JSON.stringify({ ...record.input, text }), now, id, revision).changes > 0;
   }
 
   recall(id: string, revision: number, token: string, now = Date.now()) {

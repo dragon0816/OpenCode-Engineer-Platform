@@ -150,7 +150,7 @@ test('a relay claims the exact revision before posting and never replays an ambi
   const input = { id: 'synthetic-input', text: 'Original synthetic revision', attachments: [], workbook: false };
   routed.insert({ id: input.id, targetRun: 'active', sessionId, decision: 'merge', reason: 'default-steer', state: 'pending',
     decidedBy: 'auto', input, hash: 'synthetic', createdAt: 1, latencyMs: 0 });
-  assert.equal(routed.revise(input.id, 'Edited before the relay'), true);
+  assert.equal(routed.revise(input.id, 'Edited before the relay', 1), true);
   const sent = Promise.withResolvers<string>();
   const release = Promise.withResolvers<void>();
   let calls = 0;
@@ -177,8 +177,8 @@ test('a relay claims the exact revision before posting and never replays an ambi
     const disclosed = await sent.promise;
     assert.match(disclosed, /Edited before the relay/);
     assert.doesNotMatch(disclosed, /Original synthetic revision/);
-    assert.equal(routed.revise(input.id, 'Attempt to edit after delivery'), false);
-    assert.equal(routed.revise(input.id, null), false);
+    assert.equal(routed.revise(input.id, 'Attempt to edit after delivery', routed.get(input.id)!.updatedAt), false);
+    assert.equal(routed.revise(input.id, null, routed.get(input.id)!.updatedAt), false);
     assert.deepEqual(routed.pending('active'), []);
     release.resolve();
     assert.equal((await pending).status, 502);
@@ -270,7 +270,7 @@ test('stopping after an explicit overload refusal leaves the unread steer editab
     assert.equal(requests, 1);
     assert.equal(messages.get(input.id)?.error, undefined);
     assert.deepEqual(messages.pending('active').map(item => item.id), [input.id]);
-    assert.equal(messages.revise(input.id, 'Known undelivered revision'), true);
+    assert.equal(messages.revise(input.id, 'Known undelivered revision', messages.get(input.id)!.updatedAt), true);
   } finally {
     await relay.close();
     store.close();
@@ -308,8 +308,8 @@ test('an overload retry claims the revised steer and omits a steer removed durin
     headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
     body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'First' + marker }] }) });
   await dirty.promise;
-  const revised = routed.revise('revise', 'Revised synthetic steer');
-  const removed = routed.revise('remove', null);
+  const revised = routed.revise('revise', 'Revised synthetic steer', routed.get('revise')!.updatedAt);
+  const removed = routed.revise('remove', null, routed.get('remove')!.updatedAt);
   assert.equal((await pending).status, 200);
   assert.ok(revised && removed);
   assert.match(sent[0], /First revise.*First remove/s);
