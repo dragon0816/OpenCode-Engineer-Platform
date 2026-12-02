@@ -20,7 +20,8 @@ export type RoutedState = 'pending' | 'consumed' | 'follow-up' | 'forked' | 'fai
 export type RouteDecision = 'merge' | 'queue' | 'fork';
 export type RoutedMessage = {
   queuePosition?: number; id: string; sessionId: string; targetRun: string; decision: RouteDecision; reason: string; note?: string;
-  decidedBy: 'auto' | 'owner'; state: RoutedState; hash: string; input: Turn; reply?: { id: string; text: string };
+  decidedBy: 'auto' | 'owner'; state: RoutedState; hash: string; input: Turn & { interruptedSubmission?: string };
+  reply?: { id: string; text: string };
   forkSession?: string; runId?: string; consumedAt?: number; error?: string; latencyMs: number; createdAt: number; updatedAt: number;
 };
 type Row = Record<string, unknown>;
@@ -74,6 +75,11 @@ export class RoutedMessages {
     return (this.db.prepare(`SELECT ${columns} FROM web_routed_messages WHERE target_run=? AND decision IN ('merge', 'queue')
       AND state='pending' ORDER BY CASE WHEN reason IN ('owner-interrupt','default-interrupt') THEN 0 ELSE 1 END,
       rowid`).all(targetRun) as Row[]).map(decode);
+  }
+
+  hasInterrupt(targetRun: string, submission: string | undefined) {
+    return this.pending(targetRun).some(({ reason, input }) => (reason === 'owner-interrupt' || reason === 'default-interrupt') &&
+      (input.interruptedSubmission === undefined || input.interruptedSubmission === submission));
   }
 
   /** Swaps adjacent queue positions while preserving timestamps and IDs. Runs inside a WebStore transaction. */

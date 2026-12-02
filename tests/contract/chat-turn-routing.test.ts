@@ -423,6 +423,28 @@ test('a rejected archive preserves queued messages and resumes draining', { time
   assert.deepEqual(prompts.map(({ text }) => text), [original.text, queued.text]);
 });
 
+test('an interrupt retries a Stop request that never reached OpenCode', { timeout: 10_000 }, async t => {
+  const { chat, store, runtime, gate, running, turn, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const original = turn('Synthetic interrupted task with a dropped request');
+  t.after(gate(original.text));
+  const interrupt = runtime.client.session.interrupt;
+  let attempts = 0;
+  runtime.client.session.interrupt = async input => {
+    if (++attempts === 1) throw new Error('Synthetic Stop request dropped before receipt');
+    await interrupt(input);
+  };
+  await chat.submit(session, original);
+  await running(session, original.text);
+  const replacement = { ...turn('Synthetic replacement after dropped request'), route: 'interrupt' as const };
+  await chat.submit(session, replacement);
+  await until(() => store.get(original.id).state === 'indeterminate');
+  await until(() => store.routedMessages().get(replacement.id)?.state === 'follow-up', 4000);
+  await running(session, replacement.text);
+  assert.equal(attempts, 2);
+  assert.deepEqual(prompts.map(({ text }) => text), [original.text, replacement.text]);
+});
+
 test('correcting a fork during session creation revokes its admission before the original turn consumes it', async t => {
   const { chat, store, turn, running, gate, gateCreation, prompts, steps } = await harness(t);
   const session = await chat.create('inspector');
@@ -446,9 +468,9 @@ test('correcting a fork during session creation revokes its admission before the
   assert.equal(steps.filter(({ user }) => user.some(text => text.includes(message.text))).length, 1);
 });
 
-for (const workbook of [false, true]) {
-  test(`a recovered Gateway ${workbook ? 'workbook' : 'chat'} run with no durable submission runs its interrupt replacement once`, { timeout: 15000 }, async t => {
-    const { store, chat, turn, restart, prompts } = await harness(t);
+for (const { workbook, durable } of [{ workbook: false, durable: false }, { workbook: true, durable: false }, { workbook: true, durable: true }]) {
+  test(`a recovered Gateway ${workbook ? 'workbook' : 'chat'} run with ${durable ? 'a' : 'no'} durable submission runs its interrupt replacement once`, { timeout: 15000 }, async t => {
+    const { store, chat, turn, restart, prompts, runtime } = await harness(t);
     const session = await chat.create('inspector');
     const first = { ...turn('not sent before crash'), workbook };
     const now = Date.now();
@@ -462,12 +484,20 @@ for (const workbook of [false, true]) {
     store.change(first.id, 'running');
     const next = { ...turn('replace the lost request'), route: 'interrupt' as const };
     assert.equal((await chat.submit(session, next)).state, 'routed');
+    assert.equal(store.routedMessages().get(next.id)?.input.interruptedSubmission, 'synthetic-absent');
+    if (durable) {
+      await runtime.client.session.prompt({ sessionID: session.upstreamID, id: 'synthetic-absent', text: first.text });
+      assert.deepEqual(await runtime.client.session.active(), {});
+    }
     const reopened = await restart();
-    await until(() => reopened.store.get(first.id).state === 'failed', 4000);
+    const outcome = durable ? 'cancelled' : 'failed';
+    await until(() => reopened.store.get(first.id).state === outcome, 4000);
     await until(() => reopened.store.routedMessages().get(next.id)?.state === 'follow-up');
-    await until(() => prompts.length === 1);
-    assert.equal(reopened.store.workItems.get(work.id)?.state, 'failed');
-    assert.deepEqual(prompts.map(prompt => prompt.text), [next.text]);
+    await until(() => prompts.some(prompt => prompt.text === next.text));
+    assert.equal(reopened.store.workItems.get(work.id)?.state, outcome);
+    assert.deepEqual(prompts.map(prompt => prompt.text), durable ? [first.text, next.text] : [next.text]);
+    assert.equal((await reopened.chat.submit(session, next)).state, 'routed');
+    assert.equal(reopened.store.turns(session.id).length, 2);
   });
 }
 

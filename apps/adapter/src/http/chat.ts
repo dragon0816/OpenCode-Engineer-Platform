@@ -424,7 +424,7 @@ export class ChatService {
           void this.fork(session, record.id, this.stop.signal);
         }
         const running = this.runningTurn(session);
-        if (running && this.store.routedMessages().pending(running.id).some(item => item.reason.endsWith('-interrupt'))) {
+        if (running?.external && this.store.routedMessages().hasInterrupt(running.id, running.submissionID)) {
           this.interruptForRouted(session, running.id);
         }
         for (const run of this.store.turns(session.id).filter(run => !active.has(run.state) && run.state !== 'indeterminate')) {
@@ -1034,7 +1034,8 @@ export class ChatService {
     const decidedBy = input.route ? 'owner' : 'auto';
     routed.insert({ id: input.id, sessionId: session.id, targetRun: target.id, decision, reason,
       decidedBy, state: decision === 'fork' ? 'forked' : 'pending',
-      hash, input, ...(reply && { reply }), latencyMs: 0, createdAt: Date.now() });
+      hash, input: mode === 'interrupt' ? { ...input, interruptedSubmission: target.submissionID } : input,
+      ...(reply && { reply }), latencyMs: 0, createdAt: Date.now() });
     if (pair) this.routedPairs.set(input.id, pair);
     this.logRoute({ message: input.id, session: session.id, target: target.id, decision, reason,
       decidedBy, modelCall: false, latencyMs: 0 });
@@ -1181,7 +1182,7 @@ export class ChatService {
         return this.attachments.importVerified(created!.id, this.workspace(created!), { name: stored.name, mime: stored.mime }, original.data, projection);
       });
       const turnId = this.store.hasTurn(id) ? randomUUID() : id;
-      const { route: _route, ...input } = record.input;
+      const { route: _route, interruptedSubmission: _interruptedSubmission, ...input } = record.input;
       await this.submit(created, { ...input, id: turnId, attachments }, record.reply, undefined, undefined, active,
         this.routedPairs.get(id), run => {
           check();
@@ -1230,7 +1231,7 @@ export class ChatService {
       }
       this.rerouting.add(record.id);
       try {
-        const { route: _route, ...input } = record.input;
+        const { route: _route, interruptedSubmission: _interruptedSubmission, ...input } = record.input;
         await this.submit(session, { ...input, id: randomUUID() }, record.reply, undefined, undefined,
           AbortSignal.any([this.stop.signal, AbortSignal.timeout(30_000)]), this.routedPairs.get(record.id), run => {
             if (this.runningTurn(session)) throw new HttpError(409, 'turn-pending');
@@ -1509,17 +1510,21 @@ export class ChatService {
         const item = this.dispatcher.items.get(workId);
         if (!item || this.store.get(run.id).state !== 'indeterminate') return;
         if (item.state !== 'indeterminate' || !item.leaseId) continue;
-        if (recovery === 'interrupt') await this.cancelInboxSubmission(run.sessionID!, run.submissionID!).catch(() => {});
+        const interrupted = recovery === 'interrupt' || this.store.runStore === 'web' &&
+          this.store.routedMessages().hasInterrupt(run.id, run.submissionID);
         const evidence = await this.turnSettlement(run.sessionID!, run.submissionID!, signal).catch(() => undefined);
         const absent = recovery === 'restart' && evidence?.absent === true;
-        const idle = recovery === 'interrupt' ? Boolean(evidence) : absent;
+        const idle = interrupted ? Boolean(evidence) : absent;
         const succeeded = evidence?.succeeded && run.mode === 'web-chat';
         const settled = run.mode === 'web-chat' && (evidence?.succeeded || evidence?.settled);
-        if (recovery === 'interrupt' ? idle && previouslyIdle : settled || absent && previouslyIdle) {
-          const outcome = recovery === 'interrupt' ? 'cancelled' : succeeded ? 'succeeded' : 'failed';
+        if (interrupted ? idle && previouslyIdle : settled || absent && previouslyIdle) {
+          const outcome = absent ? 'failed' : interrupted ? 'cancelled' : succeeded ? 'succeeded' : 'failed';
           const resolved = await this.dispatcher.resolve(workId, item.leaseId, outcome,
             absent ? 'runtime-submission-absent' : 'runtime-reconciled').catch(() => false);
           if (resolved) return;
+        }
+        if (interrupted && !evidence && !signal.aborted && this.store.get(run.id).state === 'indeterminate') {
+          await this.stopSubmission(run.sessionID!, run.submissionID!).catch(() => {});
         }
         previouslyIdle = idle;
       }
@@ -1690,7 +1695,8 @@ export class ChatService {
     if (run.state !== 'indeterminate') this.store.change(run.id, 'indeterminate', {
       errors: ['OEP restarted before this turn could be verified. The message was not resent'],
     });
-    if (item.state === 'running' && item.source !== 'delegation' && evidence?.succeeded && run.mode === 'web-chat') {
+    const interrupted = this.store.runStore === 'web' && this.store.routedMessages().hasInterrupt(run.id, run.submissionID);
+    if (!interrupted && item.state === 'running' && item.source !== 'delegation' && evidence?.succeeded && run.mode === 'web-chat') {
       this.resolveTurn(item, 'succeeded');
       return { state: 'succeeded' } as const;
     }
@@ -1703,6 +1709,11 @@ export class ChatService {
     if (inbox.some(({ id, type }) => id === submissionID && type === 'user')) {
       await client.session.inbox.cancel({ sessionID, inboxID: submissionID }, call());
     }
+  }
+
+  private async stopSubmission(sessionID: string, submissionID: string) {
+    await this.cancelInboxSubmission(sessionID, submissionID);
+    await this.runtime.client.session.interrupt({ sessionID }, call());
   }
 
   async canResolveTurn(item: WorkLease, outcome: ResolvedOutcome, reason?: string) {
@@ -1811,6 +1822,9 @@ export class ChatService {
         this.notify(session.id);
         this.releaseRouted(session, id);
       }
+    } else if (run.state === 'indeterminate') {
+      const work = this.dispatcher.items.byRun(this.store.runStore, id);
+      if (work) this.reconcileWhenIdle(work.id, run, 'interrupt');
     } else if (run.state === 'accepted') {
       const work = this.dispatcher.items.byRun(this.store.runStore, id);
       if (!work || this.dispatcher.cancel(work.id)) {
@@ -2600,9 +2614,8 @@ export class ChatService {
       result = interruptedReplies.length ? { partialReply: this.safeReply(interruptedReplies.join('\n\n')) } : {};
       if (sent) {
         try {
-          await client.session.interrupt({ sessionID }, call());
-          await this.cancelInboxSubmission(sessionID, run.submissionID!);
-          await until(async (signal) => (await client.session.active({ signal }))[sessionID] ? undefined : true, 5_000);
+          await this.stopSubmission(sessionID, run.submissionID!);
+          await until(signal => this.turnSettlement(sessionID, run.submissionID!, signal), 5_000);
         } catch {
           state = 'indeterminate';
           error = stopped ? `${stopped}正在核對上游狀態。` : '暫時無法確認這次處理是否已停止，正在核對。';
