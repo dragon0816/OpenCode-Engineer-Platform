@@ -327,7 +327,8 @@ export async function startGateway(options: GatewayConnection & {
             const current = filtered.findLastIndex(message => message.role === 'user');
             // Grouped tools this turn does not need yet; the owner's own words come before the turn marker.
             const ownText = textOf(filtered[current]?.content).split(boundary.marker)[0];
-            withholding = scope ? withheldTools(filtered, ownText) : undefined;
+            withholding = scope ? withheldTools(filtered, ownText, policy?.keepGroups) : undefined;
+            if (withholding?.engaged.length) policy?.engagedGroups?.(withholding.engaged);
             body.messages = policy?.webEvidence ? filtered.map((message, index) => message.role === 'tool'
               ? { ...message, content: policy.webEvidence!(message.content, index > current) } : message) : filtered;
             if (policy?.pluginEventData !== undefined) {

@@ -47,9 +47,11 @@ function calls(message: Message) {
 
 /**
  * The names of grouped tools to leave out of this request. `ownText` is the owner's own words of the current turn
- * (without OEP's appended context, which would otherwise mention Workflows on every turn).
+ * (without OEP's appended context, which would otherwise mention Workflows on every turn). `keep` names groups this
+ * conversation already engaged in earlier turns, which stay offered after their calls left the history window.
+ * `engaged` lists the groups whose Skill was loaded or whose tools were used.
  */
-export function withheldTools(messages: readonly Message[], ownText: string) {
+export function withheldTools(messages: readonly Message[], ownText: string, keep: ReadonlySet<string> = new Set()) {
   const loaded = new Set<string>();
   const used = new Set<string>();
   for (const message of messages) {
@@ -63,10 +65,10 @@ export function withheldTools(messages: readonly Message[], ownText: string) {
     }
   }
   const offered = new Set<string>();
+  const engaged: string[] = [];
   for (const group of toolGroups) {
-    if (group.skills.some(skill => loaded.has(skill)) || group.tools.some(tool => used.has(tool)) || group.triggers.test(ownText)) {
-      offered.add(group.name);
-    }
+    if (group.skills.some(skill => loaded.has(skill)) || group.tools.some(tool => used.has(tool))) engaged.push(group.name);
+    if (engaged.includes(group.name) || keep.has(group.name) || group.triggers.test(ownText)) offered.add(group.name);
   }
   // Sandbox Python is part of building Workflows.
   if (offered.has('builder')) offered.add('python');
@@ -77,7 +79,7 @@ export function withheldTools(messages: readonly Message[], ownText: string) {
     groups.push(group);
     for (const tool of group.tools) withheld.add(tool);
   }
-  return { withheld, groups };
+  return { withheld, groups, engaged };
 }
 
 /** One line telling the model how to get the withheld tools that this turn could otherwise use. */

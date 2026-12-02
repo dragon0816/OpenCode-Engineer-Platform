@@ -249,6 +249,8 @@ export class ChatService {
     return kind ? { ...answer, edition: knowledgeEditionLabel(kind) } as T : result;
   }
   private readonly switching = new Set<string>();
+  // Tool groups each conversation engaged (see tool-groups.ts), kept offered after their calls leave the history window.
+  private readonly engagedGroups = new Map<string, Set<string>>();
   private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
   private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments };
   private secrets?: SecretDestinations;
@@ -910,6 +912,18 @@ export class ChatService {
     if (state === 'verified') return 'succeeded';
     if (state === 'cancelled' || state === 'indeterminate') return state;
     return 'failed';
+  }
+
+  /** Groups engaged earlier in this conversation, and the builder group while the conversation has open drafts. */
+  private keptGroups(session: WebSession) {
+    const kept = new Set(this.engagedGroups.get(session.id));
+    const owner = this.store.sessionOwner(session);
+    try {
+      if (owner && this.building?.builder.partialBuilds({ agent: owner.agentID, project: session.project, session: session.id }, 0).length) {
+        kept.add('builder');
+      }
+    } catch { /* Without the draft list only the groups engaged earlier stay. */ }
+    return kept;
   }
 
   private workSession(item: WorkItem) {
@@ -1628,6 +1642,12 @@ export class ChatService {
         },
         pluginEventData: task?.pluginEventData,
         webEvidence: evidence.project,
+        keepGroups: this.keptGroups(session),
+        engagedGroups: groups => {
+          const kept = this.engagedGroups.get(session.id) ?? new Set<string>();
+          for (const group of groups) kept.add(group);
+          this.engagedGroups.set(session.id, kept);
+        },
         toolGuidance: toolUseGuidance({ knowledge: allowedModelTool(scope.permissions, knowledgeTool),
           web: [webSearchTool, webReadTool, searxngTool].some(name => allowedModelTool(scope.permissions, name)) }),
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),

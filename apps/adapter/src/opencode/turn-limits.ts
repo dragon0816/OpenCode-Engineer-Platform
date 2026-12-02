@@ -84,6 +84,10 @@ export type TurnBoundary = {
   webGuidance?: string;
   /** How to keep the turn to the tool calls it needs (added to the system prompt). */
   toolGuidance?: string;
+  /** Tool groups this conversation engaged in earlier turns (see tool-groups.ts); they stay offered. */
+  keepGroups?: ReadonlySet<string>;
+  /** Receives the tool groups a request engaged (Skill loaded or a group tool used). */
+  engagedGroups?: (groups: readonly string[]) => void;
   pluginEventData?: string;
   scope?: RelayScope;
 };

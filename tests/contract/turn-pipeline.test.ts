@@ -32,6 +32,10 @@ test('tool groups wait until the Skill is loaded, a group tool was used or the o
   assert.ok(!used.withheld.has('oep_build_trial'), 'a group used earlier in the conversation stays offered');
   assert.ok(withheldTools([], '請幫我把這份 Excel 檔整理成表格').withheld.size < plain.withheld.size);
   assert.ok(!withheldTools([], '幫我安裝這個外掛').withheld.has('oep_prepare_plugin_install'));
+  assert.deepEqual(used.engaged, ['builder']);
+  assert.deepEqual(building.engaged, [], 'words alone do not engage a group');
+  const later = withheldTools([{ role: 'user', content: 'Trial the draft with my mapping.' }], 'Trial the draft with my mapping.', new Set(['builder']));
+  assert.ok(!later.withheld.has('oep_build_trial'), 'a group engaged in an earlier turn stays offered after its calls left the history');
 
   const offered = new Set([...builderToolNames, pythonTool]);
   const hint = withheldGuidance(plain.groups, offered);
