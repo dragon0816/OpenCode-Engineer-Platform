@@ -18,18 +18,29 @@ def namespaced(path):
     return UNC_PREFIX + path[2:] if path.startswith(SLASH * 2) else PREFIX + path
 
 
-def check_ancestry(path):
-    attributes = ctypes.windll.kernel32.GetFileAttributesW
-    attributes.argtypes = [ctypes.c_wchar_p]
-    attributes.restype = ctypes.c_uint32
-    parents = [path]
-    while (parent := os.path.dirname(parents[-1])) != parents[-1]:
-        parents.append(parent)
-    for parent in reversed(parents):
-        result = attributes(namespaced(parent))
-        if result == INVALID_FILE_ATTRIBUTES or result & FILE_ATTRIBUTE_REPARSE_POINT:
-            return False
-    return True
+attributes = ctypes.windll.kernel32.GetFileAttributesW
+attributes.argtypes = [ctypes.c_wchar_p]
+attributes.restype = ctypes.c_uint32
+
+
+def check_ancestry(path, checked=None):
+    if checked is None:
+        checked = {}
+    pending = []
+    current = path
+    while current not in checked:
+        pending.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    safe = checked.get(current, True)
+    for current in reversed(pending):
+        if safe:
+            result = attributes(namespaced(current))
+            safe = result != INVALID_FILE_ATTRIBUTES and not result & FILE_ATTRIBUTE_REPARSE_POINT
+        checked[current] = safe
+    return checked[path]
 
 
 def expand(path):
@@ -43,19 +54,30 @@ def expand(path):
     return SLASH * 2 + name[len(UNC_PREFIX):] if name.startswith(UNC_PREFIX) else name.removeprefix(PREFIX)
 
 
-def check_batch():
+def check_batch(project=False):
     data = sys.stdin.buffer.read(BATCH_INPUT_LIMIT + 1)
     if len(data) > BATCH_INPUT_LIMIT:
         sys.exit(1)
     paths = json.loads(data)
+    if project:
+        sys.path.insert(0, os.path.dirname(__file__))
+        from windows_project import fixed_ntfs, verify_permissions
+        request = paths
+        paths = request["paths"]
+        fixed_ntfs(request["root"])
+        verify_permissions(request["root"], request["identity"], request["grant"])
     if not isinstance(paths, list) or not all(isinstance(path, str) and os.path.isabs(path) for path in paths):
         sys.exit(1)
-    sys.stdout.write("".join("1" if check_ancestry(path) else "0" for path in paths))
+    checked = {}
+    sys.stdout.write("".join("1" if check_ancestry(path, checked) else "0" for path in paths))
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--batch"]:
-        check_batch()
+    if sys.argv[1:] in (["--batch"], ["--helper-project"]):
+        try:
+            check_batch(sys.argv[1] == "--helper-project")
+        except (OSError, ValueError):
+            sys.exit(1)
         sys.exit(0)
     path = sys.argv[1]
     if not check_ancestry(path):

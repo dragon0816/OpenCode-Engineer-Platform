@@ -1,11 +1,13 @@
 import { DelegationError } from './delegation-ledger.ts';
-import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliVersion, helperReady, unavailableHelper, type CliVersion, type HelperAuthAction,
+import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
   type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import type { LoginRelay } from './external-login.ts';
 import { UnverifiedWorkspaceCleanup, workspaceTask } from './workspace-task.ts';
 import type { WorkspaceTask } from './workspace-task-worker.ts';
 import type { OutputDirectory } from './workspace-write.ts';
+import type { ExternalTiming } from './external-timing.ts';
+import type { WorkingCopy } from './external-turn-copy.ts';
 
 type Copy = WorkspaceTask['stageCopy']['result']['staged'];
 export type CliReceipt = {
@@ -15,11 +17,16 @@ export type CliReceipt = {
 };
 // A helper CLI found on this computer. It runs directly under the owner's Windows account.
 export type HelperCli = {
+  prepare?(): Promise<void>;
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
-  run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'scratch' | 'prompt'>, signal: AbortSignal,
-    release: () => void | Promise<void>, timeoutMs?: number): Promise<CliReceipt>;
+  run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>>, signal: AbortSignal,
+    release: () => void | Promise<void>, timeoutMs?: number, streaming?: {
+      stdout?: ReturnType<typeof cliTextStream>;
+      onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
+    }): Promise<CliReceipt>;
 };
+export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void };
 export interface ExternalLauncher {
   // Find the provider's CLI. A stopped receipt requires every process the CLI started to have ended.
   connect(provider: Provider, signal: AbortSignal): Promise<{ installation: 'unknown' | 'missing'; issue?: HelperIssue } | HelperCli>;
@@ -37,6 +44,8 @@ export class ExternalExecutor {
   readonly #root: string;
   readonly #launcher?: ExternalLauncher;
   readonly #status = new Map<Provider, HelperStatus>();
+  readonly #ready = new Map<Provider, HelperCli>();
+  readonly #workingFiles = new Map<string, WorkingCopy>();
   #authenticating = false;
 
   constructor(root: string, launcher?: ExternalLauncher) { this.#root = root; this.#launcher = launcher; }
@@ -46,7 +55,7 @@ export class ExternalExecutor {
   async refresh(provider: Provider, signal: AbortSignal) {
     if (this.#authenticating) return this.status(provider);
     try { await this.#probe(provider, signal); }
-    catch { this.#status.set(provider, unavailableHelper); }
+    catch { this.#ready.delete(provider); this.#status.set(provider, unavailableHelper); }
     return this.status(provider);
   }
 
@@ -77,34 +86,114 @@ export class ExternalExecutor {
   }
 
   async #probe(provider: Provider, signal: AbortSignal, checkLogin = true) {
+    const record = (status: HelperStatus, ready?: HelperCli) => {
+      this.#status.set(provider, status);
+      if (ready) this.#ready.set(provider, ready);
+      else this.#ready.delete(provider);
+      return ready;
+    };
     const candidate = await this.#launcher?.connect(provider, signal);
     signal.throwIfAborted();
     if (!candidate || !('probe' in candidate)) {
-      this.#status.set(provider, candidate ? { ...candidate, login: 'unknown' } : unavailableHelper);
-      return;
+      return record(candidate ? { ...candidate, login: 'unknown' } : unavailableHelper);
     }
     const base: HelperStatus = { installation: 'unsupported', login: 'unknown' };
-    this.#status.set(provider, base);
     const versionReceipt = await candidate.probe(cliArgs(provider, 'version'), signal);
     stopped(versionReceipt);
     signal.throwIfAborted();
     if (versionReceipt.reason === 'external-cli-start-failed') {
-      this.#status.set(provider, { ...base, issue: 'failed' satisfies HelperIssue });
-      return;
+      return record({ ...base, issue: 'failed' satisfies HelperIssue });
     }
-    if (versionReceipt.reason || versionReceipt.exit !== 0) return;
+    if (versionReceipt.reason || versionReceipt.exit !== 0) return record(base);
     const version = cliVersion(provider, versionReceipt.stdout);
-    if (!version) return;
-    this.#status.set(provider, { ...base, installation: 'detected', version, login: 'probeFailed' });
-    if (!checkLogin) return candidate;
+    if (!version) return record(base);
+    const detected = { installation: 'detected', version, login: 'probeFailed' } as const;
+    if (!checkLogin) { record(detected); return candidate; }
     const auth = await candidate.probe(cliArgs(provider, 'login'), signal);
     stopped(auth);
     signal.throwIfAborted();
-    if (auth.reason || auth.exit === null) return;
+    if (auth.reason || auth.exit === null) return record(detected);
     let details = cliLoginDetails(provider, auth.exit, auth.stdout);
     if (details.login === 'probeFailed' && auth.stderr) details = cliLoginDetails(provider, auth.exit, auth.stderr);
-    this.#status.set(provider, { ...base, installation: 'detected', version, ...details });
-    if (details.login === 'signedIn') return candidate;
+    return record({ ...detected, ...details }, details.login === 'signedIn' ? candidate : undefined);
+  }
+
+  private unavailable(provider: Provider) {
+    return new DelegationError(!this.#launcher ? 'external-helper-unavailable' :
+      this.status(provider).installation !== 'detected' ? 'external-cli-unsupported' : 'external-cli-login-unavailable');
+  }
+
+  async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: (version: CliVersion) => void | Promise<void>,
+    validate: () => Promise<unknown>, { timing, resume, publish }: ExternalTurnExecution) {
+    const provider = snapshot.provider;
+    if (this.#authenticating) throw new DelegationError('external-auth-busy');
+    const key = provider + ':' + snapshot.sessionId;
+    const previous = this.#workingFiles.get(key);
+    const prepare = () => workspaceTask('stageHelperTurn', [this.#root, snapshot, previous], signal);
+    const connect = async () => {
+      const candidate = this.#ready.get(provider) ?? await timing.measure('preflightMs', () => this.#probe(provider, signal));
+      if (!candidate) throw this.unavailable(provider);
+      if (candidate.prepare) await timing.measure('preflightMs', () => candidate.prepare!());
+      return candidate;
+    };
+    let released = false;
+    let receipt: CliReceipt | undefined;
+    const resumable = provider === 'codex_cli' || provider === 'claude_code';
+    try {
+      // Wait for both steps to settle before returning, so a retry cannot overlap a partially reconciled copy.
+      const [copyResult, cliResult] = await Promise.allSettled([timing.measure('copyMs', prepare), connect()]);
+      if (cliResult.status === 'rejected') throw cliResult.reason;
+      if (copyResult.status === 'rejected') throw copyResult.reason;
+      const copy = copyResult.value;
+      const cli = cliResult.value;
+      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined);
+      let launchedAt: number | undefined;
+      receipt = await cli.run(args, copy, signal, async () => {
+        if (released || this.#authenticating || !helperReady(this.status(provider))) {
+          throw new DelegationError('external-cli-login-unavailable');
+        }
+        signal.throwIfAborted();
+        await start(this.status(provider).version!);
+        signal.throwIfAborted();
+        released = true;
+        launchedAt = performance.now();
+      }, undefined, {
+        stdout: cliTextStream(provider, publish),
+        onTiming: (elapsed, first) => {
+          timing.add('cliMs', elapsed);
+          if (first !== undefined) timing.add('spawnToOutputMs', first);
+        },
+      });
+      if (launchedAt !== undefined && timing.values.cliMs === undefined) timing.add('cliMs', performance.now() - launchedAt);
+      stopped(receipt);
+      signal.throwIfAborted();
+      if (receipt.reason === 'external-cli-start-failed' || receipt.exit !== 0) this.#ready.delete(provider);
+      if (receipt.reason) throw new DelegationError(receipt.reason);
+      if (!released || receipt.exit !== 0) throw new DelegationError('external-cli-failed');
+      const result = parsedCliResult(provider, receipt.stdout, provider === 'claude_code');
+      const collected = await Promise.allSettled([
+        timing.measure('collectMs', () => workspaceTask('collectHelperTurn',
+          [this.#root, { provider, id: snapshot.id }, copy], signal)),
+        validate(),
+      ]);
+      signal.throwIfAborted();
+      const [changeResult, verified] = collected;
+      if (verified.status === 'rejected') throw verified.reason;
+      if (changeResult.status === 'rejected') {
+        const error = changeResult.reason;
+        throw error instanceof DelegationError ? error : new DelegationError('external-copy-unsafe');
+      }
+      const { index, ...changes } = changeResult.value;
+      this.#workingFiles.delete(key);
+      this.#workingFiles.set(key, { work: copy.work, index });
+      if (this.#workingFiles.size > 8) this.#workingFiles.delete(this.#workingFiles.keys().next().value!);
+      return { ...result, ...changes };
+    } catch (error) {
+      this.#workingFiles.delete(key);
+      if (error instanceof ExternalExecutionUnknown || released && !receipt) throw new ExternalExecutionUnknown();
+      signal.throwIfAborted();
+      throw error;
+    }
   }
 
   // Limits are optional: chat turns and delegations pass none, so the helper decides when to give up (owner decision 2026-12-01).
@@ -116,9 +205,7 @@ export class ExternalExecutor {
     const candidate = await this.#probe(provider, signal);
     check();
     if (!candidate) {
-      const status = this.status(provider);
-      throw new DelegationError(!this.#launcher ? 'external-helper-unavailable' :
-        status.installation !== 'detected' ? 'external-cli-unsupported' : 'external-cli-login-unavailable');
+      throw this.unavailable(provider);
     }
     if (discardResult) await validate();
     const args = cliArgs(provider, 'run', limits.maxTurns);

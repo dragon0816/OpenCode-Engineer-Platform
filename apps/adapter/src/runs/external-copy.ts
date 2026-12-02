@@ -15,6 +15,42 @@ const maxTreeBytes = 40 * MiB;
 // environment variables from a .env file in the folder it runs in.
 const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
+export const externalInputsFolder = 'oep-inputs';
+
+export function externalCopyInputs(snapshot: Snapshot, check: () => void) {
+  const bytes = Buffer.from(snapshot.content.buffer, snapshot.content.byteOffset, snapshot.content.byteLength);
+  let offset = 0;
+  const read = (entry: { bytes: number; sha256: string }) => {
+    check();
+    if (!Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || entry.bytes > maxUpload || entry.bytes + offset > bytes.length) {
+      throw new DelegationError('external-changed');
+    }
+    const data = bytes.subarray(offset, offset + entry.bytes);
+    offset += entry.bytes;
+    if (sha256(data) !== entry.sha256) throw new DelegationError('external-changed');
+    return { data, sha256: entry.sha256 };
+  };
+  const task = utf8.decode(read(snapshot.manifest.task).data);
+  const references: string[] = [];
+  const files = [];
+  for (const entry of snapshot.manifest.inputs) {
+    const workspace = entry.kind === 'workspace';
+    if (workspace && /^oep-inputs(?:\/|$)/i.test(entry.name)) throw new DelegationError('external-copy-unsafe');
+    files.push({ name: entry.name, workspace, ...read(entry) });
+    if (!workspace) {
+      const location = externalInputsFolder + '/' + entry.name;
+      references.push(entry.displayName ? `${location} (${JSON.stringify(entry.displayName)})` : location);
+    }
+    if (entry.projection) {
+      const name = entry.name + '.projection.txt';
+      files.push({ name, workspace: false, ...read(entry.projection) });
+      references.push(externalInputsFolder + '/' + name);
+    }
+  }
+  if (offset !== bytes.length) throw new DelegationError('external-changed');
+  const prompt = references.length ? task + '\n\nApproved reference files:\n' + references.join('\n') : task;
+  return { files, prompt };
+}
 
 export function verifiedExternalChanges(directory: string, sha: string) {
   const file = openWorkspaceFile(directory, 'changed-files.json', maxUpload);
@@ -30,20 +66,13 @@ export function verifiedExternalOutput(directory: string, sha: string, index: nu
 function readChangedFile(directory: string, selection: Change) {
   if (!selection?.after) return;
   const work = scopedPath(directory, 'work');
-  checkedPath(work, selection.path);
+  checkedCopyPath(work, selection.path);
   const file = openWorkspaceFile(work, selection.path, maxUpload);
   if (file.identity.sha256 !== selection.after) throw new DelegationError('external-changed', selection.path);
   return { name: selection.path.split('/').at(-1)!, ...file, sha256: selection.after };
 }
 
-export function readExternalProjectChanges(directory: string, sha: string, check: () => void) {
-  return verifiedExternalChanges(directory, sha).map(({ path, before, after }) => {
-    check();
-    return { path, before, after: after === null ? null : readChangedFile(directory, { path, before, after })!.data };
-  });
-}
-
-function checkedPath(root: string, path: string) {
+export function checkedCopyPath(root: string, path: string) {
   const parts = path.split('/');
   if (parts.length > 16 || parts.some((part) => part.length > 120 || blocked.test(part) || /^staging-/i.test(part))) {
     throw new DelegationError('external-copy-unsafe');
@@ -51,7 +80,7 @@ function checkedPath(root: string, path: string) {
   return scopedPath(root, path);
 }
 
-function ensure(parent: string | OutputDirectory, name: string) {
+export function ensureCopyDirectory(parent: string | OutputDirectory, name: string) {
   const root = scopedPath(typeof parent === 'string' ? parent : parent.root, name);
   if (!lstatSync(root, { throwIfNoEntry: false })) {
     try { return createWorkspaceOutput(parent, name); }
@@ -67,9 +96,9 @@ function verifyDirectory({ root, inode }: OutputDirectory) {
 export function createExternalCopy(root: string, runId: string, provider: Snapshot['provider'], dedicatedRoot = false) {
   if (!uuid.test(runId)) throw new DelegationError('external-copy-unsafe');
   if (dedicatedRoot) return new ExternalCopy(createWorkspaceOutput(root, runId));
-  const agents = ensure(root, 'agents');
-  const target = ensure(agents, helpers[provider].id);
-  const external = ensure(target, 'external');
+  const agents = ensureCopyDirectory(root, 'agents');
+  const target = ensureCopyDirectory(agents, helpers[provider].id);
+  const external = ensureCopyDirectory(target, 'external');
   return new ExternalCopy(createWorkspaceOutput(external, runId));
 }
 
@@ -100,26 +129,14 @@ export class ExternalCopy {
   stage(snapshot: Snapshot, check: () => void) {
     verifyDirectory(this.run);
     const work = createWorkspaceOutput(this.run, 'work');
-    const inputs = createWorkspaceOutput(work, 'oep-inputs');
+    const inputs = createWorkspaceOutput(work, externalInputsFolder);
     const scratch = createWorkspaceOutput(this.run, 'scratch');
     const folders = new Map([[work.root, work], [inputs.root, inputs]]);
     const paths = new Set<string>();
     const baseline: Entry[] = [];
     const fixedInputs = new Map<string, ReturnType<typeof writeWorkspaceFile>>();
-    const bytes = Buffer.from(snapshot.content);
-    let offset = 0;
-    const read = (entry: { bytes: number; sha256: string }) => {
-      check();
-      if (!Number.isSafeInteger(entry.bytes) || entry.bytes < 0 || entry.bytes > maxUpload || entry.bytes + offset > bytes.length) {
-        throw new DelegationError('external-changed');
-      }
-      const data = bytes.subarray(offset, offset + entry.bytes);
-      offset += entry.bytes;
-      if (sha256(data) !== entry.sha256) throw new DelegationError('external-changed');
-      return data;
-    };
     const put = (folder: OutputDirectory, path: string, data: Buffer) => {
-      const target = checkedPath(folder.root, path);
+      const target = checkedCopyPath(folder.root, path);
       if (paths.has(target.toLowerCase())) throw new DelegationError('external-copy-unsafe');
       paths.add(target.toLowerCase());
       const parts = path.split('/');
@@ -132,28 +149,14 @@ export class ExternalCopy {
       }
       return writeWorkspaceFile(folder, name, data, maxUpload, 'external-copy');
     };
-    const task = utf8.decode(read(snapshot.manifest.task));
-    const references: string[] = [];
-    for (const entry of snapshot.manifest.inputs) {
-      const data = read(entry);
-      if (entry.kind === 'workspace') {
-        if (/^oep-inputs(?:\/|$)/i.test(entry.name)) throw new DelegationError('external-copy-unsafe');
-        baseline.push({ path: entry.name, sha256: put(work, entry.name, data).sha256 });
-      } else {
-        fixedInputs.set(entry.name, put(inputs, entry.name, data));
-        const location = 'oep-inputs/' + entry.name;
-        references.push(entry.displayName ? `${location} (${JSON.stringify(entry.displayName)})` : location);
-      }
-      if (entry.projection) {
-        const path = entry.name + '.projection.txt';
-        fixedInputs.set(path, put(inputs, path, read(entry.projection)));
-        references.push('oep-inputs/' + path);
-      }
+    const { files, prompt } = externalCopyInputs(snapshot, check);
+    for (const { name, workspace, data } of files) {
+      check();
+      if (workspace) baseline.push({ path: name, sha256: put(work, name, data).sha256 });
+      else fixedInputs.set(name, put(inputs, name, data));
     }
-    if (offset !== bytes.length) throw new DelegationError('external-changed');
     const record = Buffer.from(JSON.stringify(baseline));
     const baselineIdentity = writeWorkspaceFile(this.run, 'baseline.json', record, maxUpload, 'copy');
-    const prompt = references.length ? task + '\n\nApproved reference files:\n' + references.join('\n') : task;
     return { work, inputs, scratch, prompt, baseline, baselineIdentity, fixedInputs };
   }
 
@@ -175,11 +178,11 @@ export class ExternalCopy {
     const seen = new Set<string>();
     let total = 0;
     const walk = (path = '') => {
-      for (const name of readdirSync(path ? checkedPath(copy.work.root, path) : copy.work.root).sort()) {
+      for (const name of readdirSync(path ? checkedCopyPath(copy.work.root, path) : copy.work.root).sort()) {
         check();
-        if (!path && name === 'oep-inputs') continue;
+        if (!path && name === externalInputsFolder) continue;
         const relative = path ? `${path}/${name}` : name;
-        const full = checkedPath(copy.work.root, relative);
+        const full = checkedCopyPath(copy.work.root, relative);
         const key = relative.toLowerCase();
         if (seen.has(key) || seen.size >= maxFiles) throw new DelegationError('external-output-limit');
         seen.add(key);

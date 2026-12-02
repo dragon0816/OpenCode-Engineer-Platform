@@ -53,6 +53,7 @@ import { verifiedExternalOutput } from '../runs/external-copy.ts';
 import { workspaceTask } from '../runs/workspace-task.ts';
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
+import { ExternalTiming } from '../runs/external-timing.ts';
 import { externalError } from './external-helpers.ts';
 import { blockedExternalName, blockedExternalText } from '../runs/external-sources.ts';
 import { docsTool, doctorTool, proposalAction, proposalStatusTool } from '../opencode/product-tools.ts';
@@ -194,6 +195,7 @@ export function publicRun(run: RunRecord) {
   const errorDetail = issue ? externalError(new DelegationError(issue.code, issue.item)).detail : recorded ? describeTurnError(recorded) : undefined;
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
     externalFiles: run.external?.files,
+    helperTiming: run.external?.timings,
     ...((run.state === 'cancelled' || run.state === 'failed') && run.partialBuilds?.length && { partialBuilds: run.partialBuilds }),
     artifact: run.state === 'verified' && run.artifact
       ? { name: workbookName, mime: workbookMime, bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
@@ -220,6 +222,8 @@ export class ChatService {
   private readonly notify: (sessionID: string) => void;
   private readonly stop = new AbortController();
   private readonly recovering = new Set<string>();
+  private readonly externalSnapshots = new Map<string, Awaited<ReturnType<typeof externalTurnSnapshot>>>();
+  private readonly externalReplies = new Map<string, string>();
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
   private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean; product: boolean }>();
@@ -641,8 +645,10 @@ export class ChatService {
       createdAt?: number; tools?: ToolCard[]; reply?: { id: string; text: string } }[] | undefined;
     try {
       const pending = !readOnly && latest && !latest.external && (active.has(latest.state) || latest.state === 'indeterminate');
+      const externalOnly = runs.length > 0 && runs.every(run => run.external);
       const [{ data }, inbox, permissions, status] = await Promise.all([
-        fullTranscript ? this.transcriptMessages(sessionID) : client.message.list({ sessionID, order: 'desc', limit: 100 }, call()),
+        externalOnly ? { data: [] } : fullTranscript ? this.transcriptMessages(sessionID) :
+          client.message.list({ sessionID, order: 'desc', limit: 100 }, call()),
         pending ? client.session.inbox.list({ sessionID }, call()) : [],
         pending ? client.permission.list({ sessionID }, call()) : [],
         pending ? client.session.active(call()) : undefined,
@@ -704,8 +710,9 @@ export class ChatService {
         if (!item) continue;
         messages.push({ id: run.submissionID!, role: 'user', text: this.runtime.redact(item.text), runId: run.id,
           createdAt: run.createdAt, reply: this.store.reply(run.id) });
-        if (run.state === 'verified' && item.reply) messages.push({ id: run.id + '-external-reply', role: 'assistant',
-          text: item.reply, runId: run.id, createdAt: run.finishedAt });
+        const text = run.state === 'verified' ? item.reply : run.state === 'running' ? this.externalReplies.get(run.id) : undefined;
+        if (text) messages.push({ id: run.id + '-external-reply', role: 'assistant',
+          text, runId: run.id, createdAt: run.finishedAt ?? run.createdAt });
       }
       messages.sort((left, right) => (left.createdAt ?? 0) - (right.createdAt ?? 0));
     }
@@ -783,11 +790,13 @@ export class ChatService {
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
     if (source !== 'gateway') {
       try {
+        const started = performance.now();
+        const timing = new ExternalTiming();
         const worker = this.delegations?.externalWorker();
         if (!worker) this.requireGateway(owner.agentID);
         worker!.requiresReady(source);
         const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, source, input, reply, this.attachments,
-          this.workspace(session), signal, this.references);
+          this.workspace(session), signal, this.references, timing);
         signal.throwIfAborted();
         if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
         const accepted = this.store.turn(session.id, input.id);
@@ -798,8 +807,12 @@ export class ChatService {
         if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
         this.executionOwner(session, channel, Boolean(lease?.delegation));
         this.requireTurnSlot(session, lease);
-        const run =this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
-          text: input.text, includesSources: Boolean(reply || input.attachments.length || input.projectFiles?.length) });
+        timing.add('totalMs', performance.now() - started);
+        const run = this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
+          text: input.text, timings: timing.report(), includesSources: Boolean(reply || input.attachments.length || input.projectFiles?.length) });
+        this.externalSnapshots.set(run.id, snapshot);
+        // The accepted digest stays on disk. Evicted snapshots can be reconstructed and verified at dispatch.
+        if (this.externalSnapshots.size > 2) this.externalSnapshots.delete(this.externalSnapshots.keys().next().value!);
         if (lease) await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);
         return publicRun(lease ? this.store.get(run.id) : run);
       } catch (error) { throw error instanceof DelegationError ? externalError(error) : error; }
@@ -888,10 +901,10 @@ export class ChatService {
     if (run.state === 'failed' || run.state === 'cancelled' || run.state === 'indeterminate') return run.state;
     const stop = new AbortController();
     const waiting = AbortSignal.any([this.stop.signal, signal, stop.signal]);
-    const done = this.modelSeat.run(async () => {
-      if (run.external) await this.executeExternal(session, run, input, waiting, start, channel, delegation);
-      else await this.execute(session, run, input, waiting, start, channel, delegation, task, current);
-      if (!run.external && this.store.get(run.id).state === 'indeterminate') await this.inspectRuntime(workId, run);
+    const done = run.external ? Promise.resolve().then(() => this.executeExternal(session, run, input, waiting, start, channel, delegation)) :
+      this.modelSeat.run(async () => {
+      await this.execute(session, run, input, waiting, start, channel, delegation, task, current);
+      if (this.store.get(run.id).state === 'indeterminate') await this.inspectRuntime(workId, run);
     }, waiting);
     this.executing.set(run.id, { stop, done });
     try { await done; }
@@ -950,49 +963,74 @@ export class ChatService {
   private async executeExternal(session: WebSession, run: RunRecord, input: Turn, signal: AbortSignal,
     start: () => void, channel?: Destination, delegation?: DelegatedTurn) {
     const item = run.external!;
+    const started = performance.now();
+    const timing = new ExternalTiming();
+    Object.assign(timing.values, item.timings);
+    const acceptedMs = timing.values.totalMs;
+    timing.add('queueMs', Date.now() - run.createdAt);
     const check = () => signal.throwIfAborted();
-    const collect = async () => {
+    const capture = async (includeContent = false) => {
       check();
       this.executionOwner(session, channel, Boolean(delegation));
       const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, item.provider, input, this.store.reply(run.id),
-        this.attachments, this.workspace(session), signal, this.references);
+        this.attachments, this.workspace(session), signal, this.references, timing, includeContent);
       if (snapshot.digest !== item.digest) throw new DelegationError('external-changed');
       return snapshot;
     };
+    const report = () => {
+      timing.values.totalMs = acceptedMs + timing.values.queueMs + performance.now() - started;
+      const timings = timing.report();
+      try {
+        appendFileSync(this.audit, JSON.stringify({ event: 'external-turn-timing', runID: run.id, provider: item.provider, timings }) + '\n');
+      } catch { /* Persist the measurements with the run even if the audit log cannot be written. */ }
+      return timings;
+    };
     try {
-      const initial = await collect();
+      const accepted = this.externalSnapshots.get(run.id);
+      this.externalSnapshots.delete(run.id);
+      const initial = accepted ?? await capture(true);
+      const turns = this.store.turns(session.id);
+      const index = turns.findIndex(({ id }) => id === run.id);
+      const prior = index > 0 ? turns[index - 1] : undefined;
+      const project = initial.manifest.project;
+      const scope = createHash('sha256').update(JSON.stringify([initial.settingsRevision, project?.assistant, project?.revision])).digest('hex');
+      const native = prior?.state === 'verified' && prior.external?.provider === item.provider ? prior.external.helperSession : undefined;
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-helper-unavailable');
-      const result = await worker.executeTurn(initial, run.id, {}, signal, check, async () => {
-        await collect();
+      const result = await worker.executeTurn(initial, signal, async () => {
+        await capture();
         delegation?.beforeRequest();
         start();
         this.store.change(run.id, 'running');
         this.notify(session.id);
-      }, collect);
-      const { copyDirectory, changes } = result;
-      const project = initial.manifest.project;
-      const proposed = project && await workspaceTask('projectChanges', [copyDirectory, changes.manifestSha256], signal);
-      const files = proposed ?? await workspaceTask('outputManifest', [copyDirectory, changes.manifestSha256], signal);
+      }, capture, { timing, resume: native?.scope === scope ? native.id : undefined,
+        publish: text => {
+          if (signal.aborted) return;
+          this.externalReplies.set(run.id, stripTransportText(this.runtime.redact(text)).toWellFormed());
+          this.notify(session.id);
+        } });
+      const { copyDirectory, changes, manifestSha256, proposed } = result;
       const reply = stripTransportText(this.runtime.redact(result.reply)).slice(0, 24_000).toWellFormed();
-      if (project && proposed?.length) {
+      if (project && proposed.length) await timing.measure('proposalMs', async () => {
         const folders = this.ledger.assistantProjects!;
+        const files = proposed.map(({ path, before, after }) => ({ path, before, after: after && Buffer.from(after) }));
         const regeneration = { sessionId: session.id, projectFiles: input.projectFiles ?? [], task: this.runtime.redact(input.text), runId: run.id };
-        if (project.drafts) await folders.continueHelperDraft(project.assistant, project.revision, project.drafts, proposed, signal, regeneration);
-        else await folders.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local', proposed, project.revision, signal, regeneration);
-      }
+        if (project.drafts) await folders.continueHelperDraft(project.assistant, project.revision, project.drafts, files, signal, regeneration);
+        else await folders.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local', files, project.revision, signal, regeneration);
+      });
       check();
       this.store.change(run.id, 'verified', { finishedAt: Date.now(),
-        external: { ...item, reply, copyDirectory, manifestSha256: changes.manifestSha256,
-          files: files.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });
+        external: { ...item, reply, copyDirectory, manifestSha256, timings: report(),
+          ...(result.session && { helperSession: { id: result.session, scope } }),
+          files: changes.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });
     } catch (error) {
       if (this.store.get(run.id).state === 'cancelled') return;
       const state = error instanceof ExternalExecutionUnknown ? 'indeterminate' : signal.aborted ? 'cancelled' : 'failed';
       const issue = error instanceof ExternalExecutionUnknown ? { code: 'external-stop-unverified' } :
         error instanceof DelegationError ? { code: error.code, item: error.item } :
           { code: error instanceof HttpError && error.detail.code.startsWith('project-') ? error.detail.code : 'external-cli-failed' };
-      this.store.change(run.id, state, { finishedAt: Date.now(), external: { ...item, issue } });
-    }
+      this.store.change(run.id, state, { finishedAt: Date.now(), external: { ...item, issue, timings: report() } });
+    } finally { this.externalReplies.delete(run.id); }
   }
 
   async recoverTurn(item: WorkLease) {

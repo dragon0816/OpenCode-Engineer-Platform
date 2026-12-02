@@ -74,24 +74,34 @@ export function checkDirectory(path: string, mode?: 'local') {
 }
 
 // The Windows ancestry results belong to this operation. Directory and file identity checks still run at use time.
-export function batchWorkspaceChecks(paths: readonly string[]) {
+export function batchWorkspaceChecks(paths: readonly string[], project?: { root: string; identity: string; grant: object }) {
   const checked = new Set(paths.map(path => resolve(path)));
-  if (process.platform === 'win32' && checked.size) {
-    const input = JSON.stringify([...checked]);
+  if (process.platform === 'win32' && (checked.size || project)) {
+    const input = JSON.stringify(project ? { ...project, paths: [...checked] } : [...checked]);
     if (Buffer.byteLength(input) > batchInputLimit) throw unsafe();
-    let result = windowsProbe(['--batch'], windowsProbeTimeout, input);
+    const args = [project ? '--helper-project' : '--batch'];
+    let result = windowsProbe(args, windowsProbeTimeout, input);
     // Same cold-launch allowance as the single-path check: retry once, only after a timeout.
-    if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') result = windowsProbe(['--batch'], 5_000, input);
+    if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') result = windowsProbe(args, 5_000, input);
     if (result.error || result.status !== 0 || result.stdout.length !== checked.size || /[^01]/.test(result.stdout)) throw unsafe();
     let index = 0;
     for (const path of checked) if (result.stdout[index++] === '0') checked.delete(path);
   }
   const verify = (path: string) => { if (!checked.has(path)) throw unsafe(); };
   return {
+    path(path: string) { verify(resolve(path)); },
     directory(path: string) {
       const full = resolve(path);
       verify(full);
       return inspectPath(full, true);
+    },
+    metadata(path: string) {
+      const full = resolve(path);
+      verify(full);
+      // The batch already checked every ancestor. A new or changed file still goes through the pinned read.
+      const info = lstatSync(full, { bigint: true });
+      if (!info.isFile() || info.nlink !== 1n) throw unsafe();
+      return metadata(info);
     },
     file(root: string, name: string, maximum: number, kind?: Parameters<typeof scopedPath>[2]) {
       const path = resolve(scopedPath(root, name, kind));
@@ -151,3 +161,5 @@ function readWorkspaceFile(path: string, maximum: number, expected?: ExpectedIde
     return { data, identity: { ...before, sha256 } };
   } finally { closeSync(fd); }
 }
+
+export const sameFileMetadata = same;

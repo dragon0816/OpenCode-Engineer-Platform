@@ -32,6 +32,14 @@ volume = api(win, "GetVolumeInformationW", w.BOOL, w.LPCWSTR, w.LPWSTR, w.DWORD,
              c.c_void_p, w.LPWSTR, w.DWORD)
 
 
+advapi = c.WinDLL("advapi32", use_last_error=True)
+get_security = api(advapi, "GetNamedSecurityInfoW", w.DWORD, w.LPCWSTR, c.c_int, w.DWORD, c.c_void_p,
+                   c.c_void_p, c.POINTER(c.c_void_p), c.c_void_p, c.POINTER(c.c_void_p))
+get_ace = api(advapi, "GetAce", w.BOOL, c.c_void_p, w.DWORD, c.POINTER(c.c_void_p))
+sid_string = api(advapi, "ConvertSidToStringSidW", w.BOOL, c.c_void_p, c.POINTER(w.LPWSTR))
+local_free = api(win, "LocalFree", c.c_void_p, c.c_void_p)
+
+
 def fixed_ntfs(path):
     drive, _ = ntpath.splitdrive(path)
     target = c.create_unicode_buffer(4096)
@@ -169,6 +177,52 @@ def permissions(operation, path, identity, request):
     return json.loads(response.stdout)
 
 
+def verify_permissions(path, identity, grant):
+    # Masks of the explicit deny and allow rules created by project-folder-acl.ps1.
+    deny_write = 0xD0156
+    read_execute = 0x200A9
+    allow_read = read_execute | 0x100000  # Allow rules include Synchronize.
+    runtime = grant["runtime_sid"]
+    if not re.fullmatch(r"S-1-15-2-(?:[0-9]+-){6}[0-9]+", runtime):
+        raise ValueError("Invalid runtime SID")
+    required = {(runtime, 1, deny_write), (runtime, 0, allow_read)}
+    if helper := grant.get("helper_sid"):
+        access = grant.get("helper_access")
+        if access not in ("read", "deny") or not re.fullmatch(r"S-1-5-21-(?:[0-9]+-){3}[0-9]+", helper):
+            raise ValueError("Invalid helper grant")
+        required.add((helper, 1, deny_write | read_execute if access == "deny" else deny_write))
+        if access == "read":
+            required.add((helper, 0, allow_read))
+
+    dacl = c.c_void_p()
+    descriptor = c.c_void_p()
+    with pinned(path, project_inode(identity)):
+        # SE_FILE_OBJECT, DACL_SECURITY_INFORMATION. The pinned handle prevents replacement during lookup.
+        error = get_security("\\\\?\\" + path, 1, 4, None, None, c.byref(dacl), None, c.byref(descriptor))
+        if error:
+            raise c.WinError(error)
+        try:
+            count = w.WORD.from_address(dacl.value + 4).value if dacl.value else 0
+            for index in range(count):
+                entry = c.c_void_p()
+                check(get_ace(dacl, index, c.byref(entry)))
+                kind, flags = (c.c_ubyte * 2).from_address(entry.value)
+                if kind not in (0, 1) or flags != 3:
+                    continue  # Match only explicit allow/deny rules with both inheritance flags.
+                mask = w.DWORD.from_address(entry.value + 4).value
+                sid = w.LPWSTR()
+                check(sid_string(entry.value + 8, c.byref(sid)))
+                try:
+                    required.discard((sid.value, kind, mask))
+                finally:
+                    local_free(c.cast(sid, c.c_void_p))
+        finally:
+            local_free(descriptor)
+    if required:
+        raise ValueError("A project permission changed")
+    return {}
+
+
 if __name__ == "__main__":
     try:
         action, path, identity, *rest = sys.argv[1:]
@@ -176,7 +230,9 @@ if __name__ == "__main__":
         if action == "validate" and not rest:
             with pinned(path, project_inode(identity)):
                 print("{}")
-        elif action in ("plan", "change", "verify") and not rest:
+        elif action == "verify" and not rest:
+            print(json.dumps(verify_permissions(path, identity, json.load(sys.stdin)["old"])))
+        elif action in ("plan", "change") and not rest:
             print(json.dumps(permissions(action, path, identity, json.load(sys.stdin))))
         elif action == "write" and len(rest) == 1:
             replace(path, project_inode(identity), rest[0], json.load(sys.stdin))
