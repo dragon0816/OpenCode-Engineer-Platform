@@ -98,7 +98,7 @@ export function routedEntry(item, { open, reroute, readOnly, busy }) {
     if (item.state === 'pending') status.append(' ', element('span', message('routed.merged-pending'), 'routed-detail'));
     else if (item.consumedAt) status.append(' ', element('span', message('routed.merged-read', { time: formatDate(item.consumedAt) }), 'routed-detail'));
   } else if (item.decision === 'queue') {
-    setText(label, message(item.reason.endsWith('-interrupt') ? 'routed.interrupting' : 'routed.queued'));
+    setText(label, item.reason.endsWith('-interrupt') ? message('routed.interrupting') : message('routed.queued'));
     status.append(label);
   } else if (item.forkSession) {
     setText(label, message('routed.forked'));

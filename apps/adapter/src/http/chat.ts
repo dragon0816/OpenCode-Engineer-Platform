@@ -1566,7 +1566,7 @@ export class ChatService {
         }
         if (!work && session) {
           if (!this.helperStopped(run)) return;
-          this.store.change(run.id, 'cancelled', { finishedAt: Date.now() });
+          this.store.change(run.id, 'cancelled', { finishedAt: Date.now(), external: { ...run.external!, issue: undefined } });
           this.notify(session.id);
           this.releaseRouted(session, run.id);
         }
@@ -1622,8 +1622,10 @@ export class ChatService {
     if (run.state === 'indeterminate' || run.state === 'accepted' && outcome !== 'succeeded') {
       const errors = outcome === 'succeeded' ? [] : outcome === 'failed' && item.reasonCode === 'runtime-reconciled'
         ? ['OpenCode ended the turn before it produced a final answer'] : run.errors;
-      this.store.change(run.id, outcome === 'succeeded' ? 'verified' : outcome,
-        { finishedAt: Date.now(), errors });
+      this.store.change(run.id, outcome === 'succeeded' ? 'verified' : outcome, {
+        finishedAt: Date.now(), errors,
+        ...(run.external && outcome === 'cancelled' && { external: { ...run.external, issue: undefined } }),
+      });
       const session = this.store.sessions(true).find(({ upstreamID }) => upstreamID === run.sessionID);
       if (session) {
         this.notify(session.id);
@@ -1697,7 +1699,7 @@ export class ChatService {
       if (work?.state === 'running') work = await this.dispatcher.wait(work.id);
       if (work?.state === 'indeterminate' && work.leaseId) await this.dispatcher.resolve(work.id, work.leaseId, 'cancelled');
       else if ((!work || work.state === 'cancelled') && this.store.get(id).state === 'indeterminate') {
-        this.store.change(id, 'cancelled', { finishedAt: Date.now() });
+        this.store.change(id, 'cancelled', { finishedAt: Date.now(), external: { ...run.external, issue: undefined } });
         this.notify(session.id);
         this.releaseRouted(session, id);
       }

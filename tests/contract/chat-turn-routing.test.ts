@@ -526,6 +526,7 @@ test('a recovered helper job cannot be stopped while alive, frees other conversa
     if (index === 0) assert.equal((await resumed.chat.cancel(sessions[index], ids[index])).state, 'cancelled');
     else await until(() => resumed.store.get(ids[index]).state === 'cancelled');
     assert.equal(resumed.store.workItems.byRun('web', ids[index])?.state, 'cancelled');
+    assert.equal(resumed.store.get(ids[index]).external?.issue, undefined);
   }
   await until(() => runtime.modelSeat.taken === 0);
 });
