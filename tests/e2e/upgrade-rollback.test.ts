@@ -141,7 +141,9 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
     appendFileSync(v2, 'changed');
     fixture.run('Upgrade-OEP', ['-Source', v2], /ZIP 的 SHA-256/);
     writeFileSync(v2, zip);
-    for (const relative of ['workers/__pycache__/unexpected.pyc', cache + '/unexpected.txt', 'vendor/python/Lib/unexpected.pyc']) {
+    // Bytecode in a __pycache__ folder under vendor/python or workers is a cache (a manual gateway CLI run writes one
+    // into workers); anything else unlisted still blocks the upgrade.
+    for (const relative of ['workers/unexpected.pyc', cache + '/unexpected.txt', 'vendor/python/Lib/unexpected.pyc']) {
       const unexpected = putFile(oldRoot, relative);
       fixture.run('Upgrade-OEP', ['-Source', v2], /【.*\/unexpected\.(?:pyc|txt)】發現清單以外的檔案/);
       assert.equal(readFileSync(unexpected, 'utf8'), 'synthetic');
@@ -149,12 +151,15 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       unlinkSync(unexpected);
     }
     putFile(oldRoot, bytecode);
+    const workerCache = 'workers/python/oep_gateway/__pycache__';
+    putFile(oldRoot, workerCache + '/__init__.cpython-312.pyc');
     mkdirSync(join(oldRoot, emptyCache), { recursive: true });
     for (let cycle = 0; cycle < 2; cycle++) {
       let start = performance.now();
       assert.match(upgrade(), /資料比對通過/);
       assert.ok(!existsSync(join(oldRoot, cache)));
       assert.ok(!existsSync(join(oldRoot, emptyCache)));
+      if (cycle === 0) assert.ok(!existsSync(join(oldRoot, workerCache)));
       assert.match(readFileSync(join(fixture.install, 'maintenance.log'), 'utf8'), /PYTHON CACHE CLEANUP/);
       t.diagnostic('本機升級時間 ' + Math.round(performance.now() - start) + ' ms');
       assert.equal(read(pointer).version, version);

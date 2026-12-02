@@ -233,7 +233,7 @@ function Unlock-OEP($MaintenanceMutex) {
 }
 function Test-PythonCacheFileOEP($Root, $File) {
     $File.Extension -eq '.pyc' -and $File.Directory.Name -eq '__pycache__' -and
-        (Within-OEP $File.FullName (Join-Path $Root 'vendor\python'))
+        ((Within-OEP $File.FullName (Join-Path $Root 'vendor\python')) -or (Within-OEP $File.FullName (Join-Path $Root 'workers')))
 }
 function Write-MaintenanceProgress($Phase, [int]$Done = 0, [int]$Total = 0) {
     if ($SetupProgress) {

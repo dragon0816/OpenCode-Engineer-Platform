@@ -1,11 +1,13 @@
 function Clear-InstalledPythonCache($InstallRoot, $Target, $Files) {
-    $python = Root-OEP (Join-Path $Target 'vendor/python')
-    if (![IO.Directory]::Exists($python)) { return }
+    # Bytecode caches appear when the bundled Python runs from the version folder (runtime and workers, e.g. a manual
+    # gateway CLI run). They are never part of the release and must not block an upgrade.
+    $roots = @('vendor/python', 'workers') | ForEach-Object { Root-OEP (Join-Path $Target $_) } | Where-Object { [IO.Directory]::Exists($_) }
+    if (!$roots) { return }
 
     $listed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $Files) { [void]$listed.Add((Entry-OEP $Target $entry.path)) }
     # Enumerate before deleting anything so links fail closed. Directories are visited after their children.
-    $items = @(Tree-OEP $python $Target -IncludeDirectories)
+    $items = @($roots | ForEach-Object { Tree-OEP $_ $Target -IncludeDirectories })
     $removed = 0
     foreach ($item in $items) {
         if ($item.PSIsContainer) {
