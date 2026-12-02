@@ -107,8 +107,10 @@ assert sys.flags.utf8_mode == 1 and not sys.stdout.isatty()
 print('Gateway starting \\u2588\\U0001f680', flush=True)
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200 if self.path == '/health/liveliness' else 404)
+        self.send_response(200 if self.path in ('/health/liveliness', '/v1/models') else 404)
         self.end_headers()
+        if self.path == '/v1/models':
+            self.wfile.write(b'{{"data": [{{"id": "model-a"}}, {{"id": "model-b"}}]}}')
 HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()
 """, encoding="utf-8")
         children: list[subprocess.Popen] = []
@@ -121,10 +123,17 @@ HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()
 
         env = {**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"}
         try:
-            with mock_patch.object(control, "bootstrap_of", return_value=bootstrap), mock_patch.object(subprocess, "Popen", side_effect=launch):
+            # Standard urllib requests would go to this unavailable proxy even though the gateway is listening locally.
+            proxy = {"http_proxy": "http://127.0.0.1:1", "no_proxy": "192.0.2.1"}
+            with (mock_patch.object(control, "bootstrap_of", return_value=bootstrap),
+                  mock_patch.object(subprocess, "Popen", side_effect=launch), mock_patch.dict(os.environ, proxy)):
                 result = control.start(self.paths, env, wait_seconds=8)
+                self.assertTrue(control.health(port))
+                self.assertEqual(control.verify_models(self.paths), {"ok": True, "port": port, "count": 2})
             self.assertEqual((result.state, result.ours), ("serving", True))
             self.assertEqual(result.pid, children[0].pid)
+            if sys.platform == "win32":
+                self.assertFalse(control.process_alive(children[0].pid, self.home / "other.exe"))
             time.sleep(0.25)
             self.assertTrue(control.health(port))
             self.assertIn("Gateway starting \u2588\U0001f680", self.read(self.paths.log))

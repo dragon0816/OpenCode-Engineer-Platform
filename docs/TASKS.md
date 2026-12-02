@@ -10,6 +10,12 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 內建 Gateway 復原與聊天續答（2026-12-02）
+
+- [x] 修正安裝程式的內建連接埠探測、就緒判定與完成頁。防火牆移除保留可判讀的原因。OEP 選用內建 Gateway 時可自動重啟，並顯示登入、重啟與延後重試的狀態。[決策紀錄](DECISIONS.md#2026-12-02-recover-the-selected-gateway-and-finish-scoped-chat-continuations)
+- [x] 保留 OpenCode 輸出續答的原回合授權。用已儲存的答覆與送件紀錄核對結果，讓同一會話的排隊訊息在上游結束後繼續。
+- [x] Windows 合成驗證。Lint 905 個檔案、typecheck 通過、機密掃描 1,760 個檔案零命中。合約全套 589 項，其中 584 項在隔離跑次通過，4 項 Windows AppContainer 工作流程測試以原生 Windows 設定檔重跑通過，1 項缺少打包測試資料而略過。Gateway 合約 60 項通過、1 項略過，桌面安裝合約 12/12，聊天與派送 28/28，OpenCode relay 端對端 2/2，Gateway 瀏覽器與型錄 4/4。
+
 ### 公司版桌面安裝程式（2026-12-02 擁有者決定）
 
 - [x] 從儲存庫與工作樹外讀取、驗證 Gateway 設定，再嵌入公司版安裝程式。外部同名設定優先，精靈預選設定檔指定的模式。建置摘要分開列出公司版的 SHA-256 與內部發行標示。 [決策紀錄](DECISIONS.md#2026-12-02-build-a-company-edition-of-desktop-setup)

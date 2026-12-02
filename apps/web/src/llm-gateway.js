@@ -28,6 +28,10 @@ const crashMessages = {
 };
 const recoveryLabels = { 'configure-upstream': message('llmGateway.configure-upstream'),
   'sign-in': message('llmGateway.sign-in'), restart: message('llmGateway.restart') };
+const recoveryMessages = { 'sign-in': message('llmGateway.auto-sign-in-failed'), configuration: message('llmGateway.auto-config-failed'),
+  start: message('llmGateway.auto-start-failed') };
+const recoveryText = view => view?.recovery?.state === 'restarting' ? message('llmGateway.auto-restarting')
+  : view?.recovery?.state === 'backoff' ? recoveryMessages[view.recovery.reason] : undefined;
 
 export function gatewayIssueText(view) {
   const { issue, port } = view;
@@ -97,9 +101,10 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     credentials.hidden = Boolean(view?.active || view?.pending);
     for (const { location, notice, text, button } of signInNotices) {
       if (location === 'chat' && !view?.active && !view?.pending) { notice.hidden = true; continue; }
-      notice.hidden = !needed && !signInNote && !(view?.state === 'starting' && (view.active || view.pending));
+      const automatic = recoveryText(view);
+      notice.hidden = !needed && !automatic && !signInNote && !(view?.state === 'starting' && (view.active || view.pending));
       setText(text, signInNote && needed && !busy ? joinText([needed.text, signInNote], ' ')
-        : signInNote ?? needed?.text ?? (view?.state === 'starting' ? gatewayIssueText(view) : ''));
+        : signInNote ?? automatic ?? needed?.text ?? (view?.state === 'starting' ? gatewayIssueText(view) : ''));
       if (needed) setText(button, recoveryLabels[needed.action]);
       button.hidden = !needed;
       button.disabled = busy;
@@ -114,7 +119,7 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     card.hidden = !next?.available;
     if (!next?.available) return;
     const states = stateMessages(next.port);
-    setText(state, states[next.state] ?? states.absent);
+    setText(state, recoveryText(next) ?? states[next.state] ?? states.absent);
     lan.hidden = !next.installed;
     firewall.hidden = !next.installed || next.firewallRule === 'unknown';
     if (next.installed) {

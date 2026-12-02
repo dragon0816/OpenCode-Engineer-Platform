@@ -9,9 +9,10 @@ import { HttpError } from '../http/errors.ts';
 import { findBuiltinGateway, readGatewayKey } from './detect.ts';
 import { importGatewayUpstream, startConfiguredGateway } from './import-upstream.ts';
 import type { GatewayHomes } from './detect.ts';
-import type { CommandRunner, FirewallRuleState, LanOutcome } from './lan.ts';
+import type { CommandRunner, FirewallRemovalReport, FirewallRuleState, LanOutcome } from './lan.ts';
 import { changeFirewallRule, firewallHelperScript, firewallRuleState, powerShellPath, powerShellSwitches, removeGatewayFirewallRule, runCommand } from './lan.ts';
 import { chooseGatewayPort, validGatewayPort } from './port.ts';
+import { gatewaySetupInProgress } from './runtime.ts';
 import { builtinGatewayHome, gatewayUpstreamUrl, masterKeyName } from './setup-config.ts';
 
 export const builtinGatewayStates = ['serving', 'starting', 'stopped', 'not-ours', 'absent'] as const;
@@ -40,7 +41,12 @@ export type BuiltinGatewayView = {
   tokenDays: number | null; tokenExpired: boolean; tokenPresent: boolean; refreshError: string | null;
   allowLan: boolean; firewallRule: FirewallRuleState; autostart: boolean; lastTest: { ok: boolean; at: string } | null;
   issue: BuiltinGatewayIssue | null;
+  recovery?: GatewayRecovery;
 };
+
+type RecoveryFailure = 'sign-in' | 'configuration' | 'start';
+type GatewayRecovery = { state: 'restarting' } | { state: 'backoff'; reason: RecoveryFailure; retryAt: number };
+const startupGraceMs = 90_000;
 
 const gatewayIssues = ['config-invalid', 'models-invalid', 'upstream-missing', 'token-missing', 'token-expired',
   'not-running', 'crashed', 'port-in-use'] as const;
@@ -111,6 +117,14 @@ export class BuiltinGateway {
   private firewallCache?: { at: number; state: FirewallRuleState };
   private last?: BuiltinGatewayView;
   private busy = false;
+  private operation = 0;
+  private checkingRecovery = false;
+  private recovery?: GatewayRecovery;
+  private misses = 0;
+  private healthyChecks = 0;
+  private recoveryAttempts = 0;
+  private retryAt = 0;
+  private stoppedByOwner = false;
 
   constructor(options: BuiltinGatewayOptions = {}) {
     this.options = options;
@@ -129,7 +143,10 @@ export class BuiltinGateway {
   }
 
   /** The last view, for Doctor's synchronous reader. */
-  snapshot() { return this.last; }
+  snapshot() {
+    return this.last && (this.recovery ? { ...this.last, recovery: this.recovery,
+      ...(this.recovery.state === 'restarting' && { state: 'starting' as const, issue: null }) } : this.last);
+  }
 
   async status(): Promise<BuiltinGatewayView> {
     const installed = this.installed();
@@ -140,7 +157,7 @@ export class BuiltinGateway {
     }
     const [result, rule] = await Promise.all([this.cli(['status']), this.firewall()]);
     this.last = gatewayView(result.json, rule, true);
-    return this.last;
+    return this.snapshot()!;
   }
 
   private async run(args: string[]) {
@@ -157,6 +174,7 @@ export class BuiltinGateway {
   private async exclusive<T>(work: () => Promise<T>) {
     if (this.busy) throw new HttpError(409, 'llm-gateway-busy');
     this.busy = true;
+    this.operation++;
     try { return await work(); } finally { this.busy = false; }
   }
 
@@ -168,6 +186,7 @@ export class BuiltinGateway {
 
   start() {
     return this.exclusive(async () => {
+      this.resetRecovery();
       const imported = await this.importIfNeeded(await this.run(['status']));
       if (imported) await startConfiguredGateway(this.cli!, imported);
       else await this.run(['start']);
@@ -175,14 +194,16 @@ export class BuiltinGateway {
     });
   }
 
-  private async prepare({ restart = false, refreshMissing = true, onLaunch = false } = {}) {
+  private async prepare({ restart = false, refreshMissing = true, onLaunch = false,
+    recovery, observed }: { restart?: boolean; refreshMissing?: boolean; onLaunch?: boolean;
+    recovery?: () => boolean; observed?: Record<string, unknown> } = {}): Promise<RecoveryFailure | undefined> {
     if (!this.installed() || !this.cli) return;
-    const { json } = await this.cli(['status']);
+    const json = observed ?? (await this.cli(['status'])).json;
     if (!json || json.ok !== true || json.managed === false) return;
     const diagnosis = gatewayIssue(json);
     const issue = diagnosis?.code;
     if (issue === 'config-invalid' || issue === 'models-invalid') return;
-    const imported = await this.importIfNeeded(json);
+    const imported = recovery ? undefined : await this.importIfNeeded(json);
     const status = imported ?? json;
     if (status.configured !== true) return;
     const stale = !imported && json.config_stale === true;
@@ -193,17 +214,72 @@ export class BuiltinGateway {
       const port = await chooseGatewayPort(validGatewayPort(json.port) ? json.port : undefined, this.options.portAvailable);
       if (!port || port !== json.port && (await this.cli(['set', '--port', String(port)])).json?.ok !== true) return;
     } else if (json.state === 'serving' && json.ours !== true) return;
-    const wait = onLaunch ? '10' : '30';
+    const wait = recovery ? '90' : onLaunch ? '10' : '30';
     if (json.state !== 'stopped' && !reload) {
       if (json.state === 'starting' && !onLaunch) await this.cli(['start', '--wait', wait]);
       return;
     }
-    if (stale && issue !== 'port-in-use' && (await this.cli(['sync'])).json?.ok !== true) return;
+    if (recovery && !recovery()) return;
+    if (stale && issue !== 'port-in-use' && (await this.cli(['sync'])).json?.ok !== true) return 'configuration';
     const token = status.token as { present?: boolean; expired?: boolean } | undefined;
-    if (token?.expired === true) return;
-    if (token?.present !== true && (!refreshMissing || (await this.cli(['refresh-token'])).json?.ok !== true)) return;
+    if (!recovery && token?.expired === true) return;
+    if (recovery && !recovery()) return;
+    if (token?.expired === true || token?.present !== true) {
+      if (!refreshMissing || (await this.cli(['refresh-token', ...(token?.expired === true ? ['--force'] : [])])).json?.ok !== true) return 'sign-in';
+    }
+    if (recovery && !recovery()) return;
     const action = json.ours === true && reload ? 'restart' : 'start';
-    await this.cli([action, '--wait', wait]);
+    const started = (await this.cli([action, '--wait', wait])).json;
+    if (recovery && (started?.ok !== true || started.state !== 'serving' || started.ours !== true || started.port !== json.port)) return 'start';
+  }
+
+  private resetRecovery() {
+    this.stoppedByOwner = false;
+    this.recovery = undefined;
+    this.misses = this.healthyChecks = this.recoveryAttempts = this.retryAt = 0;
+  }
+
+  async checkRecovery(selected: () => boolean, clock = Date.now) {
+    if (this.busy || this.checkingRecovery) return;
+    if (!selected()) { this.resetRecovery(); return; }
+    const home = this.home;
+    if (this.stoppedByOwner || !home || !this.installed() || !this.cli) return;
+    const recover = () => selected() && !gatewaySetupInProgress(home);
+    if (!recover()) { this.misses = 0; return; }
+    this.checkingRecovery = true;
+    const operation = this.operation;
+    try {
+      const observed = (await this.cli(['status', '--quick']).catch(() => undefined))?.json;
+      if (!recover() || operation !== this.operation) return;
+      const issue = observed && gatewayIssue(observed)?.code;
+      if (observed?.state === 'serving' && observed.ours === true && issue !== 'port-in-use') {
+        this.recovery = undefined;
+        this.misses = 0;
+        if (++this.healthyChecks >= 2) this.resetRecovery();
+        return;
+      }
+      this.healthyChecks = 0;
+      if (observed?.ok !== true || observed.managed === false || observed.configured !== true ||
+          observed.state === 'serving' || issue === 'port-in-use' || issue === 'config-invalid' || issue === 'models-invalid') {
+        this.misses = 0;
+        this.recovery = undefined;
+        return;
+      }
+      if (++this.misses < 2) return;
+      const now = clock();
+      if (now < this.retryAt) {
+        this.recovery ??= { state: 'backoff', reason: 'start', retryAt: this.retryAt };
+        return;
+      }
+      const startedAt = typeof observed.started_at === 'string' ? Date.parse(observed.started_at) : NaN;
+      if (observed.state === 'starting' && now - startedAt < startupGraceMs) return;
+      await this.exclusive(async () => {
+        this.recovery = { state: 'restarting' };
+        const failure = await this.prepare({ restart: observed.ours === true, recovery: recover, observed }).catch(() => 'start' as const);
+        this.retryAt = clock() + Math.min(300_000, 10_000 * 2 ** this.recoveryAttempts++);
+        this.recovery = failure ? { state: 'backoff', reason: failure, retryAt: this.retryAt } : undefined;
+      });
+    } finally { this.checkingRecovery = false; }
   }
 
   startOnLaunch(refreshMissing = true) {
@@ -211,11 +287,11 @@ export class BuiltinGateway {
   }
 
   prepareConnection() {
-    return this.exclusive(async () => { await this.prepare(); return this.status(); });
+    return this.exclusive(async () => { this.resetRecovery(); await this.prepare(); return this.status(); });
   }
 
   restart() {
-    return this.exclusive(async () => { await this.prepare({ restart: true }); return this.status(); });
+    return this.exclusive(async () => { this.resetRecovery(); await this.prepare({ restart: true }); return this.status(); });
   }
 
   stop() {
@@ -223,6 +299,8 @@ export class BuiltinGateway {
       const current = await this.status();
       if (!current.ours) throw new HttpError(409, 'llm-gateway-not-ours');
       await this.run(['stop']);
+      this.resetRecovery();
+      this.stoppedByOwner = true;
       return this.status();
     });
   }
@@ -230,6 +308,7 @@ export class BuiltinGateway {
   test(selected = false) {
     return this.exclusive(async () => {
       if (selected) {
+        this.resetRecovery();
         await this.prepare();
         const status = await this.status();
         if (status.managed && (status.state !== 'serving' || status.issue)) return { passed: false, status };
@@ -244,6 +323,7 @@ export class BuiltinGateway {
 
   refresh() {
     return this.exclusive(async () => {
+      this.resetRecovery();
       if (this.installed() && this.cli) await this.importIfNeeded((await this.cli(['status'])).json);
       const result = this.installed() && this.cli ? await this.cli(['refresh-token', '--force', '--restart']) : undefined;
       if (!result) throw new HttpError(409, 'llm-gateway-not-installed');
@@ -271,7 +351,7 @@ export class BuiltinGateway {
   }
 
   /** Open the rule before listening on LAN. Return to loopback before requesting the rule's removal. */
-  setLan(on: boolean, elevate = true) {
+  setLan(on: boolean, elevate = true, onFirewallRemoval?: FirewallRemovalReport) {
     return this.exclusive(async () => {
       const current = await this.status();
       if (!current.installed || !this.home) throw new HttpError(409, 'llm-gateway-not-installed');
@@ -288,8 +368,8 @@ export class BuiltinGateway {
         await this.run(['set', '--allow-lan', on ? 'on' : 'off']);
         if (current.ours && current.state !== 'stopped') await this.run(['restart']);
       }
-      const previousRule = current.allowLan && current.firewallRule === 'unknown' ? 'present' : current.firewallRule;
-      const removal = on ? undefined : await removeGatewayFirewallRule(previousRule, current.port, helper, !elevate, this.options.firewall);
+      const removal = on ? undefined : await removeGatewayFirewallRule(current.firewallRule, current.port, helper, !elevate,
+        this.options.firewall, onFirewallRemoval);
       if (removal === 'declined' || removal === 'failed') outcome = removal;
       this.firewallCache = undefined;
       return { outcome, ...(removal && { removal }), status: await this.status() };

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -52,6 +53,8 @@ TEST_PROMPT = "Reply with exactly: OK"
 #: The bootstrap beside the package that puts the runtime's site-packages on
 #: the path (the embeddable Python ignores PYTHONPATH).
 BOOTSTRAP = "oep_gateway_run.py"
+# These requests target the local listener, even when Windows or the environment supplies a proxy.
+_loopback_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class GatewayControlError(Exception):
@@ -67,7 +70,7 @@ def health(port: int, timeout: float = 2.0) -> bool:
     """Whether LiteLLM's liveness probe answers (no key needed)."""
     url = f"http://{LOOPBACK}:{port}/health/liveliness"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 - loopback
+        with _loopback_http.open(url, timeout=timeout) as response:  # noqa: S310 - loopback
             return bool(response.status == 200)
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -81,11 +84,12 @@ def port_in_use(port: int) -> bool:
         return False
 
 
-def process_alive(pid: int) -> bool:
+def process_alive(pid: int, python: Path | None = None) -> bool:
     if pid <= 0:
         return False
     if sys.platform == "win32":
         import ctypes
+        from ctypes import wintypes
 
         kernel32 = ctypes.windll.kernel32
         handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
@@ -95,7 +99,21 @@ def process_alive(pid: int) -> bool:
             code = ctypes.c_ulong()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return False
-            return code.value == 259  # STILL_ACTIVE
+            if code.value != 259:  # STILL_ACTIVE
+                return False
+            if python is None:
+                return True
+            # A recycled PID can belong to a different application. Never stop it to recover the gateway.
+            image = ctypes.create_unicode_buffer(32_768)
+            length = wintypes.DWORD(len(image))
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(length)):
+                return False
+            if not python.is_absolute():
+                python = Path(shutil.which(str(python)) or python)
+            actual = os.path.normcase(os.path.realpath(image.value))
+            expected = os.path.normcase(os.path.realpath(python))
+            console = os.path.normcase(os.path.realpath(python.with_name("python.exe"))) if python.name.lower() == "pythonw.exe" else expected
+            return actual in (expected, console)
         finally:
             kernel32.CloseHandle(handle)
     try:
@@ -220,7 +238,7 @@ def status(
     environ: Mapping[str, str] | None = None,
     *,
     probe: Callable[[int], bool] = health,
-    alive: Callable[[int], bool] = process_alive,
+    alive: Callable[[int], bool] | None = None,
     occupied: Callable[[int], bool] = port_in_use,
     autostart_query: Callable[[], dict[str, object]] | None = None,
 ) -> GatewayStatus:
@@ -250,7 +268,8 @@ def status(
     facts = state.read(paths.state)
     raw_pid = facts.get("pid")
     pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) else None
-    running = pid is not None and alive(pid)
+    python = gateway_python(paths, settings, env)
+    running = pid is not None and (alive(pid) if alive else process_alive(pid, python))
     same_port = facts.get("port", settings.port) == settings.port
     serving = (issue is None or running) and probe(settings.port)
     current = "serving" if serving else "starting" if running else "stopped"
@@ -281,7 +300,7 @@ def status(
         last_refresh_at=refreshed if isinstance(refreshed, str) else None,
         last_refresh_error=refresh_error if isinstance(refresh_error, str) else None,
         last_test=facts.get("last_test"),
-        litellm_version=installed_litellm(gateway_python(paths, settings, env)),
+        litellm_version=installed_litellm(python),
         managed=settings.managed,
         configured=settings.configured,
         upstream_configured=bool(settings.upstream),
@@ -366,7 +385,7 @@ def start(
     wait_seconds: float = 0.0,
     refresh_if_due: bool = False,
     probe: Callable[[int], bool] = health,
-    alive: Callable[[int], bool] = process_alive,
+    alive: Callable[[int], bool] | None = None,
     occupied: Callable[[int], bool] = port_in_use,
     spawner: Spawner = spawn_detached,
     sleep: Callable[[float], None] = time.sleep,
@@ -395,8 +414,9 @@ def start(
         state.update(paths.state, pid=pid, started_at=state.now_text(), port=settings.port, start_failed=None)
     deadline = time.monotonic() + wait_seconds
     while wait_seconds > 0 and time.monotonic() < deadline:
-        if not alive(pid) or probe(settings.port):
-            break
+        current = status(paths, env, probe=probe, alive=alive, occupied=occupied)
+        if current.state != "starting" or (current.issue and current.issue["code"] == "port-in-use"):
+            return current
         sleep(max(0.0, min(0.5, deadline - time.monotonic())))
     return status(paths, env, probe=probe, alive=alive, occupied=occupied)
 
@@ -405,11 +425,11 @@ def stop(
     paths: GatewayPaths,
     *,
     probe: Callable[[int], bool] = health,
-    alive: Callable[[int], bool] = process_alive,
+    alive: Callable[[int], bool] | None = None,
     killer: Callable[[int], None] | None = None,
 ) -> GatewayStatus:
     """Stop the gateway OEP started. One it did not start is left alone."""
-    current = status(paths, {}, probe=probe, alive=alive)
+    current = status(paths, probe=probe, alive=alive)
     if not current.managed:
         refuse_unmanaged(load_settings(paths), "stop")
     if current.pid is None:
@@ -422,7 +442,7 @@ def stop(
         return current
     (killer or kill_tree)(current.pid)
     state.update(paths.state, pid=None)
-    return status(paths, {}, probe=probe, alive=alive)
+    return status(paths, probe=probe, alive=alive)
 
 
 def kill_tree(pid: int) -> None:
@@ -478,7 +498,7 @@ def _request(
         method="GET" if body is None else "POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+        with _loopback_http.open(request, timeout=timeout) as response:  # noqa: S310 - loopback
             return int(response.status), json.loads(response.read().decode("utf-8") or "null")
     except urllib.error.HTTPError as error:
         text = error.read().decode("utf-8", "replace")[:2000]
