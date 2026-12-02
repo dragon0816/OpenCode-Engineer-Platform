@@ -296,6 +296,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   let testingSearch = false;
   try {
     store.assistantProjects!.recover();
+    // Folder permissions left by a project removed before a restart or a failed release are released again.
+    store.assistantProjects!.releaseLater();
     store.capabilityLibrary().seed();
   }
   catch (error) { store.close(); throw error; }
@@ -537,7 +539,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     return [[vault, runtime.redact(name)] as const];
   }));
   const management = agentManagement(root, store, runtime, telegram, external, { dataRoot: pluginRoot, git: projectGit, secrets: projectSecrets,
-    gitRemoteNames, localEdition, importedEdition: (vault, revision) => editionKind(vault, revision) === 'imported' });
+    gitRemoteNames, localEdition, importedEdition: (vault, revision) => editionKind(vault, revision) === 'imported',
+    stopAgentWork: async (id) => { await chat.stopAgentWork(id); await telegram.stopAgentWork(id); },
+    closeProjectTerminals: (id) => terminals.closeProject(id) });
   const terminals = new ProjectTerminals();
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;

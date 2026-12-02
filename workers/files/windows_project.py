@@ -166,6 +166,14 @@ def explore(root, expected_inode, request):
         return {"kind": "directory", "entries": entries, "truncated": truncated}
 
 
+def acl_timeout():
+    # Removing inherited rules rewrites every entry below the folder, so a release may take minutes on a large tree.
+    try:
+        return min(max(int(os.environ.get("OEP_ACL_TIMEOUT_SECONDS", "8")), 1), 3600)
+    except ValueError:
+        return 8
+
+
 def permissions(operation, path, identity, request):
     helper = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "project-folder-acl.ps1"
     powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -173,7 +181,7 @@ def permissions(operation, path, identity, request):
                "-File", str(helper), "-Operation", operation, "-ProjectPath", path, "-Identity", identity]
     with pinned(path, project_inode(identity)):
         response = subprocess.run(command, input=json.dumps(request).encode("ascii"), stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, check=True, timeout=8)
+                                  stderr=subprocess.DEVNULL, check=True, timeout=acl_timeout())
     return json.loads(response.stdout)
 
 

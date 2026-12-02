@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -151,7 +152,7 @@ test('local API restricts routing, pairing, mutations, file intake and session o
       skip: process.platform !== 'win32',
     }, async (projectTest) => {
       const fixtures = guardedFixtureDirectory('oep-project-files-api-');
-      projectTest.after(() => rmSync(fixtures, { recursive: true, force: true }));
+      projectTest.after(() => rm(fixtures, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 }));
       const folder = join(fixtures, 'project');
       const sibling = join(fixtures, 'external');
       for (const path of [folder, sibling, join(folder, 'nested'), join(folder, '.git')]) mkdirSync(path);
@@ -282,7 +283,9 @@ test('local API restricts routing, pairing, mutations, file intake and session o
         sessions.push({ path: third, id: (await replacement.json()).id });
       } finally {
         for (const { path, id } of sessions) await post(path + id + '/close', {});
-        t.after(() => rmSync(fixtures, { recursive: true, force: true }));
+        // A detached project's folder rules are released in the background, which briefly holds the folder open.
+        // The asynchronous retry keeps the adapter in this process running meanwhile.
+        t.after(() => rm(fixtures, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 }));
       }
     });
     const bootstrap = await (await fetch(`${origin}/api/bootstrap`, { headers: { cookie } })).json();
