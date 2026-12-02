@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
-import { brokerMcpName, readFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { brokerMcpName, readFileTool, writeFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { ChatService } from '../../apps/adapter/src/http/chat.ts';
 import { injectMerged } from '../../apps/adapter/src/opencode/merged-messages.ts';
@@ -421,6 +421,53 @@ test('a rejected archive preserves queued messages and resumes draining', { time
   await until(() => store.routedMessages().get(queued.id)?.state === 'follow-up');
   await running(session, queued.text);
   assert.deepEqual(prompts.map(({ text }) => text), [original.text, queued.text]);
+});
+
+test('a Gateway tool waiting for a project surrenders its seat without holding the folder during reacquisition', { timeout: 10_000 }, async t => {
+  const { chat, store, gate, running, runtime, turn, prompts } = await harness(t);
+  const folder = 'synthetic-project-folder';
+  const projects = store.assistantProjects!;
+  Object.assign(projects, { get: () => ({ identity: folder, revision: 1 }), requireBinding: () => {} });
+  type Tool = (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
+  const tools = new Map<string, Tool>();
+  Object.assign(runtime, { toolTickets: {
+    begin: ({ runID }: { runID: string }, _signal: AbortSignal, _live: unknown, invoke: Tool) => {
+      tools.set(runID, invoke);
+      return { close: () => {} };
+    },
+  } });
+  runtime.modelSeat.setCapacity(1);
+  const original = turn('Synthetic Gateway project turn');
+  const unrelated = turn('Synthetic independent turn with its own seat');
+  const finishOriginal = gate(original.text);
+  const finishUnrelated = gate(unrelated.text);
+  const clock = AbortSignal.timeout(8_000);
+  const first = await chat.create('inspector');
+  const second = await chat.create('inspector');
+  await projects.writers.acquire(folder, 'first-writer', clock);
+  try {
+    await chat.submit(first, original);
+    await running(first, original.text);
+    const tool = tools.get(original.id)!(writeFileTool, { name: 'synthetic.txt', content: 'Synthetic output' }, clock);
+    void tool.catch(() => {});
+    await until(async () => (await chat.state(first)).runs.find(run => run.id === original.id)?.queued === 'project');
+    await chat.submit(second, unrelated);
+    await until(() => prompts.some(({ text }) => text === unrelated.text), 1500);
+    projects.writers.release('first-writer');
+    await until(async () => (await chat.state(first)).runs.find(run => run.id === original.id)?.queued === 'pool');
+    assert.equal(projects.writers.holder(folder), undefined);
+    await projects.writers.run(folder, 'another-writer', clock, () => {
+      assert.equal(runtime.modelSeat.taken, 1, 'the unrelated turn still owns the only seat');
+    });
+    finishUnrelated();
+    await tool;
+    finishOriginal();
+    await until(() => store.get(original.id).state === 'verified');
+  } finally {
+    projects.writers.release('first-writer');
+    finishOriginal();
+    finishUnrelated();
+  }
 });
 
 test('an interrupt retries a Stop request that never reached OpenCode', { timeout: 10_000 }, async t => {

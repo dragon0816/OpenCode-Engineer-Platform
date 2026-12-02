@@ -501,13 +501,15 @@ export class ProjectFolders {
   }
 
   async withWriter<T>(agent: string, owner: string, signal: AbortSignal, operation: () => T | Promise<T>,
-    queued?: (waiting: boolean) => void) {
+    queued?: (waiting: boolean) => void, admission?: Parameters<ProjectLocks['runWithSeat']>[5]) {
     const binding = this.get(agent);
     if (!binding) return operation();
-    return this.writers.run(binding.identity, owner, signal, () => {
+    const write = () => {
       this.requireBinding(agent, binding);
       return operation();
-    }, queued);
+    };
+    return admission ? this.writers.runWithSeat(binding.identity, owner, signal, write, queued, admission) :
+      this.writers.run(binding.identity, owner, signal, write, queued);
   }
 
   terminalDirectory(agent: string, revision: number) {

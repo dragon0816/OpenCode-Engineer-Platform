@@ -29,7 +29,7 @@ import { knowledgeFirst } from '../opencode/knowledge-first.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
-import { defaultTurnConcurrency, ModelSeat } from '../opencode/model-seat.ts';
+import { defaultTurnConcurrency, ModelSeat, type ModelSeatLease } from '../opencode/model-seat.ts';
 import { nonceMarker, objectRecord, safeModelText, stripTransportText, transportField } from '../opencode/tool-transport.ts';
 import { isAttachmentImage, AttachmentService, proposalPackageType, publicAttachment, uuid } from '../runs/attachments.ts';
 import { LocalReferences, referenceReadArgs } from '../runs/local-references.ts';
@@ -1425,8 +1425,8 @@ export class ChatService {
     const poolStatus = (queued: boolean) => this.markQueued(session, run.id, 'pool', queued);
     const done = (async () => {
       if (run.external) await this.executeExternal(session, run, input, waiting, start, poolStatus, channel, delegation);
-      else reconciling = await this.modelSeat.run(() =>
-        this.execute(session, run, input, waiting, start, channel, delegation, task, current), waiting, poolStatus);
+      else reconciling = await this.modelSeat.run(seat =>
+        this.execute(session, run, input, waiting, start, seat, channel, delegation, task, current), waiting, poolStatus);
       const latest = this.store.get(run.id);
       if (latest.state === 'indeterminate') {
         if (!latest.external || latest.external.helperJob && !this.helperStopped(latest)) this.modelSeat.hold(workId);
@@ -1842,7 +1842,8 @@ export class ChatService {
    * tool budget of its delegation.
    */
   private async execute(session: WebSession, run: RunRecord, input: Turn, cancelled: AbortSignal,
-    start: () => void, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy, current?: () => boolean) {
+    start: () => void, seat: ModelSeatLease, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy,
+    current?: () => boolean) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
     const cursor = this.runtime.gatewayCursor();
@@ -2009,13 +2010,19 @@ export class ChatService {
         workflowContext, docsGuidance, proposalGuidance, secretGuidance]
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
+      let writerQueue = Promise.resolve();
       const withWriter = <T>(active: AbortSignal, operation: (writer: string) => T | Promise<T>) => {
         const writer = 'job:' + run.id + ':' + randomUUID();
         const folders = this.ledger.assistantProjects;
-        return folders ? folders.withWriter(scope.agentID, writer, active, () => {
+        if (!folders) return operation(writer);
+        // Parallel tool calls share this turn's seat. Serialize their writer admission and suspension.
+        const result = writerQueue.then(() => folders.withWriter(scope.agentID, writer, active, () => {
           if (!liveScope()) throw new HttpError(409, 'project-folder-conflict');
           return operation(writer);
-        }, waiting => this.markProjectWait(session, run.id, folders.get(scope.agentID)?.identity, waiting)) : operation(writer);
+        }, waiting => this.markProjectWait(session, run.id, folders.get(scope.agentID)?.identity, waiting),
+        { seat, signal, waiting: queued => this.markQueued(session, run.id, 'pool', queued) }));
+        writerQueue = result.then(() => {}, () => {});
+        return result;
       };
       const write = (name: string, content: string, active = signal) => withWriter(active, () => {
         if (input.workbook || name === workbookInput || (delegation && canWriteWorkbook && name === workbookName)) {

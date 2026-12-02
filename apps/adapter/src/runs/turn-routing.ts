@@ -1,3 +1,5 @@
+import type { ModelSeatLease } from '../opencode/model-seat.ts';
+
 export const busyInputModes = ['merge', 'queue', 'fork', 'interrupt'] as const;
 export type BusyInputMode = (typeof busyInputModes)[number];
 export const defaultBusyInputMode: BusyInputMode = 'merge';
@@ -6,6 +8,8 @@ export const isBusyInputMode = (value: unknown): value is BusyInputMode => busyI
 export type RouteReason = 'default-steer' | 'default-queue' | 'default-fork' | 'default-interrupt' | 'input-needs-follow-up' | 'helper-needs-follow-up' |
   'turn-ended' | 'owner-copied' | 'previous-unverified' | 'owner-merge' | 'owner-queue' | 'owner-fork' |
   'owner-interrupt' | 'owner-edited' | 'owner-removed' | 'owner-recalled';
+
+export type WriterSeat = { seat: ModelSeatLease; signal: AbortSignal; waiting: (queued: boolean) => void };
 
 /**
  * One writer per project folder: turns that may change an assistant's project files take its lock and others wait
@@ -55,6 +59,28 @@ export class ProjectLocks {
       return await operation();
     } finally {
       if (!alreadyHeld) this.release(owner);
+    }
+  }
+
+  /** Admit a Gateway tool with both resources without waiting while it holds either resource. */
+  async runWithSeat<T>(key: string, owner: string, signal: AbortSignal, operation: () => T | Promise<T>,
+    queued: ((waiting: boolean) => void) | undefined, admission: WriterSeat) {
+    const { seat } = admission;
+    const resume = () => seat.resume(admission.signal, admission.waiting);
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        const holder = this.holder(key);
+        if (holder && holder !== owner) seat.suspend();
+        await this.acquire(key, owner, signal, queued);
+        try {
+          signal.throwIfAborted();
+          if (seat.tryResume()) return await operation();
+        } finally { this.release(owner); }
+        await resume();
+      }
+    } finally {
+      if (!admission.signal.aborted) await resume();
     }
   }
 
