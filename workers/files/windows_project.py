@@ -3,7 +3,7 @@
 import base64
 import ctypes as c
 from ctypes import wintypes as w
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import ntpath
@@ -19,6 +19,7 @@ from windows_write import REPARSE, api, check, child, flush, inode, pinned, publ
 
 
 FILE_LIMIT = 512 * 1024
+PREVIEW_LIMITS = Path(__file__).resolve().parents[2] / "config" / "project-preview.json"
 DIRECTORY_LIMIT = 2000
 UNSAFE_PREVIEW_NAME = re.compile(
     r'^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$) *(?:\.|$)'
@@ -113,31 +114,58 @@ def file_parts(relative):
     return parts
 
 
-def explore(root, expected_inode, request):
-    reading = request["action"] == "read"
-    relative = request["path"]
-    parts = file_parts(relative) if relative or reading else []
+@contextmanager
+def project_parent(root, expected_inode, parts):
     with ExitStack() as stack:
         parent = stack.enter_context(pinned(root, expected_inode))
         directory = root
-        for part in parts[:-1] if reading else parts:
+        for part in parts:
             parent = stack.enter_context(child(parent, part, True))
             directory = ntpath.join(directory, part)
             verify(parent, directory, True)
-        if reading:
-            path = ntpath.join(directory, parts[-1])
-            with child(parent, parts[-1], False, read=True) as handle:
-                info = verify(handle, path, False)
-                size = info.size_hi << 32 | info.size_lo
-                if size > FILE_LIMIT:
-                    return {"kind": "large"}
-                data = c.create_string_buffer(max(size, 1))
-                count = w.DWORD()
-                if size:
-                    check(read_file(handle, data, size, c.byref(count), None))
-                if count.value != size:
-                    raise ValueError("Incomplete read")
-                return {"kind": "bytes", "base64": base64.b64encode(data.raw[:size]).decode("ascii")}
+        yield parent, directory
+
+
+def read_chunk(handle, data, length):
+    count = w.DWORD()
+    if length:
+        check(read_file(handle, data, length, c.byref(count), None))
+    if count.value != length:
+        raise ValueError("Incomplete read")
+    return data.raw[:length]
+
+
+def preview(root, expected_inode, relative):
+    max_bytes = json.loads(PREVIEW_LIMITS.read_text("utf-8"))["maxBytes"]
+    parts = file_parts(relative)
+    with project_parent(root, expected_inode, parts[:-1]) as (parent, directory):
+        path = ntpath.join(directory, parts[-1])
+        with child(parent, parts[-1], False, read=True) as handle:
+            info = verify(handle, path, False)
+            size = info.size_hi << 32 | info.size_lo
+            identity = ":".join(map(str, (info.volume, inode(info), size, info.created.dwHighDateTime,
+                                          info.created.dwLowDateTime, info.modified.dwHighDateTime, info.modified.dwLowDateTime)))
+            header = read_chunk(handle, c.create_string_buffer(32), min(size, 32)) if size <= max_bytes else b""
+            print(json.dumps({"bytes": size, "identity": identity, "header": header.hex()}), flush=True)
+            # Wait for adapter authorization and the requested byte interval without releasing the verified handles.
+            request = json.load(sys.stdin)
+            if request == "open":
+                os.startfile(path, "open")
+                return
+            start, length = request
+            if not 0 <= start <= size or not 0 <= length <= size - start or size > max_bytes:
+                raise ValueError("Invalid preview interval")
+            check(seek(handle, start, None, 0))
+            buffer = c.create_string_buffer(min(length, 64 * 1024))
+            while length:
+                count = min(length, len(buffer))
+                sys.stdout.buffer.write(read_chunk(handle, buffer, count))
+                length -= count
+
+
+def explore(root, expected_inode, request):
+    relative = request["path"]
+    with project_parent(root, expected_inode, file_parts(relative) if relative else []) as (_, directory):
 
         entries = []
         truncated = False
@@ -239,6 +267,8 @@ if __name__ == "__main__":
             print("{}")
         elif action == "explore" and not rest:
             print(json.dumps(explore(path, project_inode(identity), json.load(sys.stdin))))
+        elif action == "preview" and len(rest) == 1:
+            preview(path, project_inode(identity), rest[0])
         else:
             sys.exit(1)
     except (OSError, ValueError, subprocess.SubprocessError):

@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { DelegationError, type Classification } from './delegation-ledger.ts';
-import { isAttachmentImage, uploadType, validateAttachment } from './attachments.ts';
+import { previewFile, withProjectPreview, type ProjectPreview } from './project-preview.ts';
 import { batchWorkspaceChecks, checkDirectory, inspectWorkspaceDirectory, openWorkspaceFile, sameFileMetadata, scopedPath } from './workspace.ts';
 import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { localHostId, projectHost } from './project-host.ts';
@@ -356,38 +356,24 @@ export function readProjectGit(binding: Binding, dataRoot: string, grant: Grant,
   return terminalGitSnapshot(checkedProject(binding, dataRoot, grant, check), workingTree, check);
 }
 
-type ExplorerInput = { action: 'list'; path: string; hideNoise: boolean } | { action: 'read'; path: string };
+type ExplorerList = { path: string; hideNoise: boolean };
 type ExplorerEntry = { name: string; path: string; kind: 'directory' | 'file'; marker?: 'new' | 'modified'; pending?: boolean };
 
-function previewFile(path: string, data: Buffer) {
-  try {
-    const mime = uploadType(path, 'application/octet-stream');
-    if (isAttachmentImage(mime)) {
-      validateAttachment(data, mime);
-      return { kind: 'image', mime, base64: data.toString('base64') } as const;
-    }
-  } catch { /* Unknown extensions can still contain plain UTF-8. */ }
-  try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(data);
-    if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return { kind: 'text', text } as const;
-  } catch { /* Unsupported encodings are presented as binary. */ }
-  return { kind: 'binary' } as const;
-}
-
-type PreviewWorkerResult = { kind: 'directory'; truncated: boolean; entries: Pick<ExplorerEntry, 'name' | 'kind'>[] } |
-  { kind: 'bytes'; base64: string } | { kind: 'large' };
-
-export function exploreProjectFolder(binding: Binding, dataRoot: string, grant: Grant, input: ExplorerInput, check: () => void) {
-  if (input.path) {
-    try { scopedPath(binding.path, input.path, 'project-preview'); }
+export function checkProjectPreview(binding: Binding, dataRoot: string, grant: Grant, path: string, check: () => void) {
+  if (path) {
+    try { scopedPath(binding.path, path, 'project-preview'); }
     catch { throw new HttpError(400, 'project-view-path'); }
   }
-  const root = checkedProject(binding, dataRoot, grant, check);
-  let result: PreviewWorkerResult;
-  try { result = JSON.parse(worker(['explore', root, binding.identity], JSON.stringify(input))) as PreviewWorkerResult; }
+  return checkedProject(binding, dataRoot, grant, check);
+}
+
+export function exploreProjectFolder(binding: Binding, dataRoot: string, grant: Grant, input: ExplorerList, check: () => void) {
+  const root = checkProjectPreview(binding, dataRoot, grant, input.path, check);
+  let result: { kind: 'directory'; truncated: boolean; entries: Pick<ExplorerEntry, 'name' | 'kind'>[] };
+  try { result = JSON.parse(worker(['explore', root, binding.identity], JSON.stringify(input))); }
   catch { throw new HttpError(404, 'file-unreadable'); }
   check();
-  return result.kind === 'bytes' ? previewFile(input.path, Buffer.from(result.base64, 'base64')) : result;
+  return result;
 }
 
 export function verifyProjectProposal(binding: Binding, dataRoot: string, grant: Grant, proposed: readonly ChangeFile[], check: () => void) {
@@ -760,14 +746,32 @@ export class ProjectFolders {
     return new Map(files.map(([name, data]) => [name, Buffer.from(data)]));
   }
 
-  async explore(agent: string, revision: number, input: ExplorerInput, signal: AbortSignal) {
+  async preview<T>(agent: string, revision: number, path: string, signal: AbortSignal,
+    read: (file: ProjectPreview) => Promise<T>, action: 'read' | 'open' = 'read') {
+    const binding = this.get(agent);
+    if (!binding || binding.revision !== revision) throw conflict();
+    const root = await workspaceTask('checkProjectPreview', [binding, this.root, this.requireGrant(binding), path], signal);
+    return withProjectPreview(root, binding.identity, path, env(), signal, async file => {
+      this.requireBinding(agent, binding);
+      const result = await read(file);
+      signal.throwIfAborted();
+      this.requireBinding(agent, binding);
+      this.audit('project-folder-view-' + action + ':' + agent);
+      return result;
+    });
+  }
+
+  readPreview(agent: string, revision: number, path: string, signal: AbortSignal) {
+    return this.preview(agent, revision, path, signal, file => previewFile(path, file));
+  }
+
+  async explore(agent: string, revision: number, input: ExplorerList, signal: AbortSignal) {
     const binding = this.get(agent);
     if (!binding || binding.revision !== revision) throw conflict();
     const result = await workspaceTask('exploreProjectFolder', [binding, this.root, this.requireGrant(binding), input], signal);
     signal.throwIfAborted();
     this.requireBinding(agent, binding);
-    this.audit('project-folder-view-' + input.action + ':' + agent);
-    if (result.kind !== 'directory' || input.action !== 'list') return result;
+    this.audit('project-folder-view-list:' + agent);
     const entries = new Map<string, ExplorerEntry>();
     for (const entry of result.entries) {
       if (input.hideNoise && noise.has(entry.name.toLowerCase())) continue;

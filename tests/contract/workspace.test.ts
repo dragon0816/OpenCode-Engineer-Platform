@@ -116,11 +116,13 @@ test('Windows workspace and project previews read the main stream of a tagged wo
     assert.throws(() => openWorkspaceFile(root, name + ':sec.endpointdlp', 64), /unsafe/);
     const { dev, ino, birthtimeNs } = checkDirectory(root);
     const project = spawnSync(process.env.OEP_PYTHON || 'python', ['-I', '-B', 'workers/files/windows_project.py',
-      'explore', root, [dev, ino, birthtimeNs].join(':')], {
-      input: JSON.stringify({ path: name, action: 'read' }), encoding: 'utf8', windowsHide: true, timeout: 8000,
+      'preview', root, [dev, ino, birthtimeNs].join(':'), name], {
+      input: JSON.stringify([0, main.length]), windowsHide: true, timeout: 8000,
     });
-    assert.equal(project.status, 0, project.stderr);
-    assert.deepEqual(JSON.parse(project.stdout), { kind: 'bytes', base64: main.toString('base64') });
+    assert.equal(project.status, 0, project.stderr.toString());
+    const delimiter = project.stdout.indexOf(10);
+    assert.equal(JSON.parse(project.stdout.subarray(0, delimiter).toString()).bytes, main.length);
+    assert.deepEqual(project.stdout.subarray(delimiter + 1), main);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

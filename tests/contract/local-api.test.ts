@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, rmdirSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -158,7 +158,9 @@ test('local API restricts routing, pairing, mutations, file intake and session o
       const note = 'nested/合成 text.md';
       writeFileSync(join(folder, note), '# Synthetic project notes\n');
       writeFileSync(join(sibling, 'outside.txt'), 'synthetic outside project');
-      writeFileSync(join(folder, 'big.txt'), Buffer.alloc(512 * 1024 + 1, 65));
+      const limit = 50 * 1024 * 1024;
+      writeFileSync(join(folder, 'big.txt'), 'Synthetic oversized file');
+      truncateSync(join(folder, 'big.txt'), limit + 1);
       writeFileSync(join(folder, 'binary.dat'), Buffer.from([0, 255]));
       symlinkSync(sibling, join(folder, 'junction'), 'junction');
       linkSync(join(sibling, 'outside.txt'), join(folder, 'linked.txt'));
@@ -187,8 +189,8 @@ test('local API restricts routing, pairing, mutations, file intake and session o
       assert.equal(hidden.status, 200);
       assert.equal((await hidden.json()).entries[0].name, '.git');
       assert.deepEqual(await (await read(note)).json(), { kind: 'text', text: '# Synthetic project notes\n' });
-      assert.deepEqual(await (await read('big.txt')).json(), { kind: 'large' });
-      assert.deepEqual(await (await read('binary.dat')).json(), { kind: 'binary' });
+      assert.deepEqual(await (await read('big.txt')).json(), { kind: 'large', bytes: limit + 1, limit });
+      assert.deepEqual(await (await read('binary.dat')).json(), { kind: 'binary', bytes: 2, mime: 'application/octet-stream' });
       for (const path of ['../external/outside.txt', 'nested/../../external/outside.txt', join(sibling, 'outside.txt'), 'binary.dat:stream']) {
         const rejected = await read(path);
         assert.equal(rejected.status, 400);

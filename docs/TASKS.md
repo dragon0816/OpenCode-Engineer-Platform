@@ -15,6 +15,11 @@
 - [x] 從儲存庫與工作樹外讀取、驗證 Gateway 設定，再嵌入公司版安裝程式。外部同名設定優先，精靈預選設定檔指定的模式。建置摘要分開列出公司版的 SHA-256 與內部發行標示。 [決策紀錄](DECISIONS.md#2026-12-02-build-a-company-edition-of-desktop-setup)
 - [x] 手動執行 Gateway CLI 時停用預設的 Python 位元碼寫入，受管理的 Gateway 將快取寫入資料目錄。記錄 tar 退出碼及錯誤，修復 NSIS 目錄中的 CRC 編譯，並以合成 ZIP 量測 .NET 解壓縮時間。 [決策紀錄](DECISIONS.md#2026-12-02-diagnose-windows-zip-extraction-and-keep-gateway-bytecode-in-data)
 
+### 專案檔案串流預覽（2026-12-02）
+
+- [x] 專案檔案預覽上限提高至 50 MiB。PDF 與圖片使用串流；文字最多顯示前 2 MiB，並提示截斷；二進位檔顯示檔名、大小及類型。可從面板開啟原檔。合成 20 MiB PDF 驗證完整串流、Range 與繁中／英文 390／1440 px 版面。路徑跳脫、重新解析點及超過上限的檔案有測試涵蓋。 [決策紀錄](DECISIONS.md#2026-12-02-stream-project-file-previews)
+- [x] 驗證結果為 lint 905 個檔案、typecheck 通過、機密掃描 1,760 個檔案零命中、專案瀏覽器測試 1/1。`npm test` 預設並行度下有 1 項 Skill 投影程序數測試失敗。相同測試清單以 8 個程序重跑，581 項通過、1 項預期略過。
+
 ### 1.0.21 B1-A
 
 - [x] 主機權限登記與本機工作台設定。支援資料夾唯讀、讀寫與 Outlook 草稿權限、到期及撤銷。Workflow 安裝逐項核准。

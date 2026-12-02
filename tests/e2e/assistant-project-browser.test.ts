@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -602,6 +602,16 @@ async function verifyExplorer(db: WebStore) {
   writeFileSync(join(explorerFolder, 'other.html'), '<h2>Preferred view</h2>');
   writeFileSync(join(explorerFolder, 'sample.png'), Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=', 'base64'));
+  const pdfName = '合成 sample.pdf';
+  const pdf = largePreviewPDF();
+  writeFileSync(join(explorerFolder, pdfName), pdf);
+  const oversized = join(explorerFolder, 'oversized.pdf');
+  writeFileSync(oversized, '%PDF-1.4\n');
+  truncateSync(oversized, 50 * 1024 * 1024 + 1);
+  const textPrefix = 'a'.repeat(1024 - 1) + '\n';
+  const cappedText = textPrefix.repeat(2047) + 'a'.repeat(1023);
+  writeFileSync(join(explorerFolder, 'capped.txt'), cappedText + '語後續文字');
+  writeFileSync(join(explorerFolder, 'sample.docx'), Buffer.from('504b0304000100020003', 'hex'));
   await click('#new-project');
   await page.ready("document.querySelector('#project-dialog').open && !document.querySelector('#project-create-fields').disabled");
   assert.ok(await page.evaluate("![...document.querySelector('#project-create-assistant').options].some(option => option.value === 'main')"));
@@ -629,6 +639,7 @@ async function verifyExplorer(db: WebStore) {
   const entry = db.agents().find(agent => agent.name === basename(explorerFolder) + ' Coding Assistant')!;
   assert.ok(entry, 'a blank name is derived from the folder name');
   const binding = db.assistantProjects!.view(entry.id)!;
+  await verifyProjectPreviewHTTP(entry.id, binding.revision, pdfName, pdf, cappedText);
   assert.equal(binding.path.toLowerCase(), explorerFolder.toLowerCase());
   assert.equal(Object.hasOwn(binding, 'testCommand'), false);
   assert.equal(binding.defaultBranch, branch);
@@ -683,7 +694,7 @@ async function verifyExplorer(db: WebStore) {
   };
   await fillsPanel('.project-markdown');
   const sourceMode = active + ' .project-preview-controls button:first-child';
-  const previewMode = active + ' .project-preview-controls button:last-child';
+  const previewMode = active + ' .project-preview-controls button:nth-child(2)';
   await click(sourceMode);
   await wait(active + ' .project-code');
   assert.match(await page.evaluate<string>("document.querySelector('.project-code').textContent"), /1\n2\n3/);
@@ -738,6 +749,41 @@ async function verifyExplorer(db: WebStore) {
     await fillsPanel('.project-code');
   }
 
+  const original = active + ' .project-open-original';
+  await openProjectFile('capped.txt');
+  await wait(active + ' .project-code');
+  assert.equal(await page.evaluate<number>(`document.querySelector('${active} .project-source').textContent.length`), cappedText.length);
+  assert.match(await page.evaluate<string>(`document.querySelector('${active}').textContent`), /Showing the first 2 MiB/);
+  await wait(original);
+  await openProjectFile('sample.docx');
+  await wait(original);
+  assert.match(await page.evaluate<string>(`document.querySelector('${active}').textContent`),
+    /sample\.docx · 10 bytes · application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/);
+  await openProjectFile(pdfName);
+  const pdfFrame = active + ' iframe.project-pdf';
+  await wait(pdfFrame);
+  const streamURL = await page.evaluate<string>(`document.querySelector('${pdfFrame}').src`);
+  assert.match(streamURL, /\/project-files\/content\//);
+  const frameLoaded = async () => {
+    const { frameTree } = await page.command<{ frameTree: { childFrames?: { frame: { url: string; mimeType: string } }[] } }>('Page.getFrameTree');
+    return frameTree.childFrames?.some(({ frame }) => frame.url === streamURL && frame.mimeType === 'application/pdf') || undefined;
+  };
+  await until(frameLoaded);
+  for (const [language, label] of [['zh-TW', '開啟原檔'], ['en', 'Open original']]) {
+    await page.evaluate(`import('/i18n.js').then(({ setLocale }) => setLocale('${language}'))`);
+    for (const width of [390, 1440]) {
+      await viewport(width);
+      assert.equal(await page.evaluate(`document.querySelector('${original}').textContent`), label);
+      await fillsPanel('.project-pdf');
+    }
+  }
+  await openProjectFile('oversized.pdf');
+  await wait(original);
+  assert.match(await page.evaluate<string>(`document.querySelector('${active}').textContent`), /52,428,801 bytes.*50 MiB/);
+  await page.evaluate("import('/i18n.js').then(({ setLocale }) => setLocale('zh-TW'))");
+  assert.match(await page.evaluate<string>(`document.querySelector('${active}').textContent`), /52,428,801 位元組.*50 MiB.*開啟原檔/);
+  await page.evaluate("import('/i18n.js').then(({ setLocale }) => setLocale('en'))");
+
   await openProjectFile('docs/View page.html');
   await wait(active + ' .project-code');
   await wait(active + ' .project-source .hljs-tag');
@@ -791,19 +837,13 @@ async function verifyExplorer(db: WebStore) {
   assert.equal(readFileSync(join(explorerFolder, 'new.txt'), 'utf8'), 'Synthetic new');
   await click(item('sample.png') + ' .project-tree-line');
   await page.ready("document.querySelector('.project-preview-image')?.naturalWidth === 1");
+  assert.match(await page.evaluate<string>("document.querySelector('.project-preview-image').src"), /\/project-files\/content\//);
   assert.equal(await page.evaluate(`(() => {
     const image = document.querySelector('${active} .project-preview-image').getBoundingClientRect();
     const body = document.querySelector('${active}').getBoundingClientRect();
     return image.width > 0 && image.height > 0 && image.right <= body.right && image.bottom <= body.bottom;
   })()`), true);
   assert.equal(await page.evaluate("document.querySelector('#panel-tabs [aria-selected=true]').textContent"), 'sample.png');
-  const api = await webAPI(server.pairURL());
-  const escape = await api.post('/api/agents/' + entry.id + '/project-files', {
-    action: 'read', path: '../outside.txt', revision: binding.revision,
-  });
-  assert.equal(escape.status, 400);
-  assert.equal((await escape.json()).errorDetail.code, 'project-view-path');
-
   // The narrow layout uses the shared full-width panel and retains its keyboard focus trap.
   await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 840, deviceScaleFactor: 1, mobile: false });
   await page.ready("document.querySelector('#chat-files').getAttribute('aria-modal') === 'true'");
@@ -819,7 +859,95 @@ async function verifyExplorer(db: WebStore) {
   await page.ready(`!document.querySelector(${JSON.stringify(projectRow)})`);
   assert.equal(await page.evaluate("document.querySelector('#toggle-project-files').hidden"), true);
   assert.equal(db.assistantProjects!.view(entry.id), null);
-  console.log('Project dialog, folder picker, keyboard tree, noise filter, text and image tabs, proposal markers, path rejection, narrow panel, and unbinding passed in Chromium.');
+  console.log('Project explorer and PDF iframe passed in Chromium (zh-TW/en at 390/1440 px). Text truncation, Office metadata, oversize message, URL images, and existing explorer flows passed.');
+}
+
+function largePreviewPDF() {
+  const size = 20 * 1024 * 1024;
+  const body = 'BT /F1 16 Tf 20 140 Td (Synthetic project PDF) Tj ET\n';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 180] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${body.length} >>\nstream\n${body}endstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  const build = (padding: number) => {
+    let start = '%PDF-1.4\n';
+    const offsets = ['0000000000 65535 f \n'];
+    for (const [index, object] of objects.entries()) {
+      offsets.push(String(start.length).padStart(10, '0') + ' 00000 n \n');
+      start += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    }
+    offsets.push(String(start.length).padStart(10, '0') + ' 00000 n \n');
+    start += `6 0 obj\n<< /Length ${padding} >>\nstream\n`;
+    const endStream = '\nendstream\nendobj\n';
+    const end = `${endStream}xref\n0 7\n${offsets.join('')}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${start.length + padding + endStream.length}\n%%EOF\n`;
+    return Buffer.concat([Buffer.from(start), Buffer.alloc(padding, 0x20), Buffer.from(end)]);
+  };
+  const pdf = build(2 * size - build(size).length);
+  assert.equal(pdf.length, size);
+  return pdf;
+}
+
+async function verifyProjectPreviewHTTP(agent: string, revision: number, pdfName: string, pdf: Buffer, cappedText: string) {
+  const api = await webAPI(server.pairURL());
+  const endpoint = '/api/agents/' + agent + '/project-files';
+  const post = (path: string, action = 'read') => api.post(endpoint, { action, path, revision });
+  const read = async (path: string) => {
+    const response = await post(path);
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result).slice(0, 300));
+    return result;
+  };
+  const media = await read(pdfName);
+  assert.deepEqual(Object.keys(media).sort(), ['bytes', 'kind', 'mime', 'url']);
+  assert.deepEqual([media.kind, media.bytes, media.mime], ['pdf', pdf.length, 'application/pdf']);
+  const get = (url: string, range?: string) => fetch(api.origin + url, {
+    headers: { cookie: api.cookie, ...(range && { range }) },
+  });
+  const full = await get(media.url);
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get('Content-Type'), 'application/pdf');
+  assert.equal(full.headers.get('Content-Length'), String(pdf.length));
+  assert.equal(full.headers.get('Accept-Ranges'), 'bytes');
+  assert.equal(full.headers.get('X-Content-Type-Options'), 'nosniff');
+  assert.equal(full.headers.get('Content-Disposition'), "inline; filename*=UTF-8''" + encodeURIComponent(pdfName));
+  assert.match(full.headers.get('Content-Security-Policy') ?? '', /script-src 'none'; frame-ancestors 'self'/);
+  assert.deepEqual(Buffer.from(await full.arrayBuffer()), pdf);
+  for (const [range, first, last] of [['bytes=0-31', 0, 31], ['bytes=-256', pdf.length - 256, pdf.length - 1]] as const) {
+    const partial = await get(media.url, range);
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get('Content-Range'), `bytes ${first}-${last}/${pdf.length}`);
+    assert.deepEqual(Buffer.from(await partial.arrayBuffer()), pdf.subarray(first, last + 1));
+  }
+  const outsideRange = await get(media.url, `bytes=${pdf.length}-`);
+  assert.equal(outsideRange.status, 416);
+  assert.equal(outsideRange.headers.get('Content-Range'), `bytes */${pdf.length}`);
+  assert.equal((await fetch(api.origin + media.url)).status, 401);
+  assert.equal((await (await webAPI(server.pairURL())).get(media.url)).status, 403);
+  const tampered = media.url.slice(0, -1) + (media.url.endsWith('0') ? '1' : '0');
+  assert.equal((await get(tampered, 'bytes=0-31')).status, 403);
+  assert.deepEqual(await read('capped.txt'), { kind: 'text', text: cappedText, truncated: true });
+  assert.deepEqual(await read('oversized.pdf'), { kind: 'large', bytes: 50 * 1024 * 1024 + 1, limit: 50 * 1024 * 1024 });
+  for (const action of ['read', 'open']) {
+    const escape = await post('../outside.txt', action);
+    assert.equal(escape.status, 400);
+    assert.equal((await escape.json()).errorDetail.code, 'project-view-path');
+  }
+  const scope = join(explorerFolder, 'stream-scope');
+  const outside = join(fixture, 'outside-stream');
+  mkdirSync(scope);
+  writeFileSync(join(scope, 'sample.pdf'), pdf);
+  const scopedMedia = await read('stream-scope/sample.pdf');
+  renameSync(scope, outside);
+  symlinkSync(outside, scope, 'junction');
+  try {
+    assert.equal((await post('stream-scope/sample.pdf')).status, 404);
+    assert.equal((await post('stream-scope/sample.pdf', 'open')).status, 404);
+    assert.equal((await get(scopedMedia.url, 'bytes=0-31')).status, 404);
+  } finally { rmdirSync(scope); }
+  console.log('20 MiB PDF bytes, Range responses, pairing, text cap, oversize, traversal, and reparse rejection passed.');
 }
 
 async function verifyDevelopment() {

@@ -1,5 +1,11 @@
 # OEP 決策紀錄
 
+## 2026-12-02 Stream project file previews
+
+- The project viewer streams PDFs and browser-supported images up to 50 MiB. PDFs use the browser's built-in viewer in the right panel. A UTF-8 text preview shows up to 2 MiB and marks truncation. Other binaries show the filename, byte count, and media type. Oversized files show their actual byte count and the limit. 「開啟原檔」 hands the verified original to its Windows file association.
+- The adapter and Windows worker read the same preview limits from `config/project-preview.json`. The existing 512 KiB project edit and helper input limits remain in effect.
+- The preview URL is issued after the paired, CSRF-checked read. It is tied to the pairing, assistant, binding revision, relative path, and file identity. Every GET, including a Range request, checks the binding and ACL and opens the root and each component through the explorer's pinned Windows handles. The worker streams from those handles while they are open. Responses are inline, uncached, and use the verified media type, `nosniff`, and a document CSP that blocks scripts. The existing sandboxed HTML preview still inlines only bounded raster images.
+
 ## 2026-12-02 Diagnose Windows ZIP extraction and keep gateway bytecode in data
 
 - Windows PowerShell 5.1 turns a redirected native stderr line into a terminating error when `$ErrorActionPreference` is `Stop`. Setup now captures tar's exit code and last three stderr lines through a native process. Tar starts in the extraction directory and uses a relative argument for the adjacent release ZIP. This restored native extraction for a test NSIS directory with characters outside Windows-1252. Tar also reads ZIP header names as UTF-8 and skips timestamp restoration.
@@ -895,7 +901,7 @@ Slice 4B 留下的整合問題：Web 啟動器共用單一 OpenCode 執行環境
 
 - Projects appear below Assistants. The Add dialog uses the Windows folder picker and saves a new specialist or an existing unbound specialist with the selected grants, classification, test command, and default branch in one transaction. New bindings use review mode. Selecting a project opens its most recent chat or creates its first chat. Removing a binding uses the existing ACL reconciliation and preserves the assistant and its chats.
 - The Add dialog saves Excel output as a specialist capability. Legacy original-folder read grants continue to block external helper launches until the owner restricts access in settings or confirms a handover that reconciles the grant. Helpers receive selected staged copies.
-- The chat header opens the explorer for an active bound specialist. The explorer loads one directory at a time and hides cache, dependency, and Git entries by default. The read-only file tabs show UTF-8 source with line numbers, Markdown preview, and PNG, JPEG, GIF, and WebP previews. The directory and file limits are 2,000 entries and 512 KiB.
+- The chat header opens the explorer for an active bound specialist. The explorer loads up to 2,000 entries in one directory at a time and hides cache, dependency, and Git entries by default. The initial read-only file tabs showed UTF-8 source with line numbers, Markdown, and PNG, JPEG, GIF, and WebP files up to 512 KiB. The [December 2 preview decision](#2026-12-02-stream-project-file-previews) raises the file limit.
 - Paired owner requests require CSRF and a current binding revision. The adapter checks the existing ACL, then reopens the folder and each requested component with pinned, read-only Windows handles. Successful listings and reads log the action and assistant ID without paths or contents. File previews create no attachments or model inputs. Confidential projects keep their existing restrictions on model access.
 - Change markers use the current binding’s recent pending and applied proposals. New files appear with U, and modified files use a dot. A pending addition becomes readable after it is written to the folder. Apply and revert continue through proposal review.
 
