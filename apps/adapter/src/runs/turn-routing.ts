@@ -1,4 +1,4 @@
-import type { ModelSeatLease } from '../opencode/model-seat.ts';
+import type { ModelSeat, ModelSeatLease } from '../opencode/model-seat.ts';
 
 export const busyInputModes = ['merge', 'queue', 'fork', 'interrupt'] as const;
 export type BusyInputMode = (typeof busyInputModes)[number];
@@ -29,6 +29,14 @@ export class ProjectLocks {
       entry.owners.add(owner);
       for (const waiter of entry.waiting) waiter.notify();
     } else this.held.set(key, { owners: new Set([owner]), waiting: [] });
+  }
+
+  /** Takes the lock of `key` only if nobody else holds it right now. Re-entrant for the same owner. */
+  tryAcquire(key: string, owner: string) {
+    const entry = this.held.get(key);
+    if (entry && !entry.owners.has(owner)) return false;
+    if (!entry) this.recover(key, owner);
+    return true;
   }
 
   /** Resolves once `owner` holds the lock of `key`; `queued` is told while it waits. Re-entrant for the same owner. */
@@ -62,6 +70,28 @@ export class ProjectLocks {
     } finally {
       if (!alreadyHeld) this.release(owner);
     }
+  }
+
+  /**
+   * Admits a helper turn, which needs a seat and the folder for its whole run. It waits for its seat in pool order and
+   * holds nothing meanwhile. When its turn comes it keeps the seat and takes the folder only if the folder is free right
+   * now. If the folder is busy it gives the seat up, waits for the folder, and then returns to the front of the pool, so
+   * turns that arrived later cannot push it back. It never waits for one resource while it holds the other. The folder
+   * stays with `owner` when this returns; the caller releases it.
+   */
+  runInSeat<T>(pool: ModelSeat, key: string, owner: string, signal: AbortSignal, operation: () => T | Promise<T>,
+    waiting: { pool?: (queued: boolean) => void; project?: (queued: boolean) => void } = {}) {
+    return pool.run(async seat => {
+      for (;;) {
+        if (this.tryAcquire(key, owner)) return operation();
+        seat.suspend();
+        await this.acquire(key, owner, signal, waiting.project);
+        signal.throwIfAborted();
+        if (seat.tryResume()) return operation();
+        this.release(owner);
+        await seat.resume(signal, waiting.pool);
+      }
+    }, signal, waiting.pool);
   }
 
   /** Admit a Gateway tool with both resources without waiting while it holds either resource. */

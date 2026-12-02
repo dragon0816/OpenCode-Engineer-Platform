@@ -1,7 +1,8 @@
 /** Turns that may run at the same time across conversations unless the owner sets another number (owner decision 2026-12-02). */
 export const defaultTurnConcurrency = 0;
 
-type Waiter = { start: () => void; abort: () => void };
+/** `returning` marks work that already had a seat and gave it up; it waits ahead of work that never had one. */
+type Waiter = { start: () => void; abort: () => void; returning: boolean };
 export type ModelSeatLease = {
   suspend(): void;
   tryResume(): boolean;
@@ -10,7 +11,8 @@ export type ModelSeatLease = {
 
 /**
  * A FIFO pool of model seats. Work runs at once while fewer than `capacity` seats are taken and waits in order otherwise.
- * A capacity of zero admits every turn. Indeterminate work is tracked separately from active work.
+ * A capacity of zero admits every turn. Indeterminate work is tracked separately from active work. Work that suspends its
+ * seat (to wait for a project folder) and resumes waits at the front, so later arrivals cannot push it back.
  */
 export class ModelSeat {
   private capacity: number;
@@ -66,7 +68,7 @@ export class ModelSeat {
       signal?.throwIfAborted();
       if (resuming) return resuming;
       if (tryResume()) return;
-      resuming = this.wait(signal, queued).then(() => {
+      resuming = this.wait(signal, queued, true).then(() => {
         owned = true;
         if (closed || signal?.aborted) {
           suspend();
@@ -94,9 +96,10 @@ export class ModelSeat {
     }));
   }
 
-  private wait(signal?: AbortSignal, queued?: (waiting: boolean) => void): Promise<void> {
+  private wait(signal?: AbortSignal, queued?: (waiting: boolean) => void, returning = false): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const waiter: Waiter = {
+        returning,
         start: () => {
           signal?.removeEventListener('abort', waiter.abort);
           queued?.(false);
@@ -109,7 +112,9 @@ export class ModelSeat {
           reject(signal?.reason);
         },
       };
-      this.queue.push(waiter);
+      // Returning work keeps its place: it goes behind other returning work and ahead of everything that arrived later.
+      const behind = returning ? this.queue.findIndex(entry => !entry.returning) : -1;
+      this.queue.splice(behind < 0 ? this.queue.length : behind, 0, waiter);
       signal?.addEventListener('abort', waiter.abort, { once: true });
       queued?.(true);
       if (signal?.aborted && this.queue.includes(waiter)) waiter.abort();

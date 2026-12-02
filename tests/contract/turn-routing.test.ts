@@ -634,3 +634,91 @@ test('cooldown rejects a completion with an invalid text payload', { timeout: 10
     await relay.close(); assert.deepEqual(statuses, Array(count).fill(502));
   }
 });
+
+test('under a cap of one, a helper turn keeps its place ahead of Gateway turns that arrived later', { timeout: 10_000 }, async () => {
+  const seats = new ModelSeat(1);
+  const locks = new ProjectLocks();
+  const never = new AbortController().signal;
+  const order: string[] = [];
+  const gateway = (name: string) => seats.run(async () => {
+    order.push(name);
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }, never);
+  const first = gateway('gateway-1');
+  const helper = locks.runInSeat(seats, 'folder', 'helper', never, async () => {
+    assert.equal(locks.holder('folder'), 'helper');
+    assert.equal(seats.taken, 1);
+    order.push('helper');
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }).finally(() => locks.release('helper'));
+  const later = ['gateway-2', 'gateway-3', 'gateway-4'].map(gateway);
+  await Promise.all([first, helper, ...later]);
+  assert.deepEqual(order, ['gateway-1', 'helper', 'gateway-2', 'gateway-3', 'gateway-4']);
+});
+
+test('a helper whose folder is busy gives its seat up, holds nothing while it waits, and returns to the front of the pool', { timeout: 10_000 }, async () => {
+  const seats = new ModelSeat(1);
+  const locks = new ProjectLocks();
+  const never = new AbortController().signal;
+  const order: string[] = [];
+  const gates = new Map<string, PromiseWithResolvers<void>>();
+  const started = new Map<string, PromiseWithResolvers<void>>();
+  for (const name of ['gateway-1', 'gateway-2', 'gateway-3', 'helper']) {
+    gates.set(name, Promise.withResolvers<void>());
+    started.set(name, Promise.withResolvers<void>());
+  }
+  const work = (name: string) => async () => {
+    order.push(name);
+    started.get(name)!.resolve();
+    await gates.get(name)!.promise;
+  };
+  const waits: string[] = [];
+  const waitingFor = (kind: string) => new Promise<void>(resolve => {
+    const check = () => waits.at(-1) === kind ? resolve() : setTimeout(check, 5);
+    check();
+  });
+  // A terminal holds the project folder.
+  await locks.acquire('folder', 'terminal', never);
+  const first = seats.run(work('gateway-1'), never);
+  const helper = locks.runInSeat(seats, 'folder', 'helper', never, work('helper'), {
+    pool: queued => { if (queued) waits.push('pool'); }, project: queued => { if (queued) waits.push('project'); },
+  }).finally(() => locks.release('helper'));
+  const second = seats.run(work('gateway-2'), never);
+  const third = seats.run(work('gateway-3'), never);
+  await started.get('gateway-1')!.promise;
+  gates.get('gateway-1')!.resolve();
+  // The helper's turn in the pool comes, but the folder is busy: the next Gateway turn gets the seat.
+  await started.get('gateway-2')!.promise;
+  await waitingFor('project');
+  assert.deepEqual(order, ['gateway-1', 'gateway-2']);
+  assert.equal(seats.taken, 1);
+  // The folder frees up while no seat is free. The helper does not sit on the folder: a Gateway tool can use it.
+  locks.release('terminal');
+  await waitingFor('pool');
+  assert.equal(locks.holder('folder'), undefined);
+  await locks.run('folder', 'gateway-2-tool', never, () => {});
+  // The next free seat goes to the helper, ahead of the Gateway turn that never had one.
+  gates.get('gateway-2')!.resolve();
+  await started.get('helper')!.promise;
+  assert.deepEqual(order, ['gateway-1', 'gateway-2', 'helper']);
+  assert.equal(locks.holder('folder'), 'helper');
+  gates.get('helper')!.resolve();
+  gates.get('gateway-3')!.resolve();
+  await Promise.all([first, helper, second, third]);
+  assert.deepEqual(order, ['gateway-1', 'gateway-2', 'helper', 'gateway-3']);
+});
+
+test('a helper stopped while it waits for its folder leaves the pool and the folder untouched', { timeout: 10_000 }, async () => {
+  const seats = new ModelSeat(1);
+  const locks = new ProjectLocks();
+  const stop = new AbortController();
+  await locks.acquire('folder', 'terminal', new AbortController().signal);
+  const waiting = Promise.withResolvers<void>();
+  const helper = locks.runInSeat(seats, 'folder', 'helper', stop.signal, () => assert.fail('a stopped helper must not run'),
+    { project: queued => { if (queued) waiting.resolve(); } });
+  await waiting.promise;
+  assert.equal(seats.taken, 0, 'a helper waiting for its folder occupies no seat');
+  stop.abort();
+  await assert.rejects(helper);
+  assert.deepEqual([seats.taken, seats.waiting, locks.holder('folder')], [0, 0, 'terminal']);
+});

@@ -1624,18 +1624,10 @@ export class ChatService {
       };
       const execute = () => projectIdentity ? folders!.writerJobs.run(projectIdentity, run.id,
         { kind: 'helper', project: project!.assistant, session: session.id }, signal, launch) : launch(undefined, signal);
-      let admitted = projectIdentity ? undefined : this.modelSeat.run(execute, signal, poolStatus);
-      while (!admitted) {
-        const writers = folders!.writers;
-        await writers.acquire(projectIdentity!, run.id, signal, waiting => this.markProjectWait(session, run.id, projectIdentity, waiting));
-        check();
-        admitted = this.modelSeat.tryRun(execute);
-        if (admitted) break;
-        // A Gateway turn already in the pool can need this folder for a tool. Let it proceed before retrying admission.
-        writers.release(run.id);
-        await this.modelSeat.run(async () => {}, signal, poolStatus);
-      }
-      const result = await admitted;
+      // A helper waits for its seat in pool order, then takes the folder only if it is free (see runInSeat).
+      const result = await (projectIdentity ? folders!.writers.runInSeat(this.modelSeat, projectIdentity, run.id, signal, execute,
+        { pool: poolStatus, project: waiting => this.markProjectWait(session, run.id, projectIdentity, waiting) })
+        : this.modelSeat.run(execute, signal, poolStatus));
       const { copyDirectory, changes, manifestSha256, proposed } = result;
       const reply = this.safeReply(result.reply.slice(0, 24_000), result.reply.length > 24_000);
       if (project && proposed.length) await timing.measure('proposalMs', async () => {

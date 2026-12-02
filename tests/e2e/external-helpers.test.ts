@@ -213,6 +213,37 @@ test('a helper waiting for the terminal leaves the model seat available to anoth
   } finally { writers.release(terminal); await helper.close(); }
 });
 
+test('under an owner cap of one, a helper turn runs in its place ahead of Gateway turns queued behind it', { timeout: 60_000 }, async () => {
+  const helper = await helperChat('codex_cli');
+  try {
+    helper.modelSeat.setCapacity(1);
+    const starts: Record<string, number> = {};
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const first = helper.modelSeat.run(async () => {
+      starts['gateway-1'] = Date.now();
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    const waiting = await helper.submit('0');
+    await until(async () => (await helper.chat.state(helper.session)).runs.some(run =>
+      run.id === waiting.id && run.queued === 'pool') || undefined, 10_000);
+    // Three Gateway turns arrive after the helper and wait behind it.
+    const later = ['gateway-2', 'gateway-3', 'gateway-4'].map(name => helper.modelSeat.run(async () => {
+      starts[name] = Date.now();
+      await delay(100);
+    }));
+    assert.equal(helper.modelSeat.waiting, 4);
+    release.resolve();
+    const done = await waiting.complete;
+    await Promise.all([first, ...later]);
+    assert.equal(done.state, 'verified', 'the helper turn is not starved');
+    assert.ok(done.finishedAt! <= starts['gateway-2'], 'the helper ran when its turn came, before the Gateway turns behind it');
+    assert.ok(starts['gateway-2'] <= starts['gateway-3'] && starts['gateway-3'] <= starts['gateway-4']);
+  } finally { await helper.close(); }
+});
+
 test('the adapter answers health requests during external project work', { timeout: 120_000 }, async (t) => {
   const root = dataDirectory();
   const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-responsive-project-'));
