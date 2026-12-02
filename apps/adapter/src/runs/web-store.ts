@@ -14,8 +14,6 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { historyLimitDefaults, savedHistoryLimits } from '../opencode/turn-limits.ts';
 import type { HistoryLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { defaultSearchEngine, searchEngine, searchFallbackOrder,
-  type SearchEngine, type SearchFallbackOrder } from '../opencode/search-engines.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
@@ -526,18 +524,6 @@ export class WebStore extends Ledger {
     return this.db.prepare('SELECT tool FROM gateway_search_settings WHERE id=1').get()?.tool as string | undefined;
   }
 
-  browserSearchEngine() {
-    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'browser-search:%' ORDER BY id DESC LIMIT 1").get();
-    const engine = String(row?.section ?? '').slice('browser-search:'.length);
-    return searchEngine(engine) ? engine : defaultSearchEngine;
-  }
-
-  browserSearchFallbackOrder(): SearchFallbackOrder {
-    const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'browser-search-fallback:%' ORDER BY id DESC LIMIT 1").get();
-    const order = String(row?.section ?? '').slice('browser-search-fallback:'.length);
-    return searchFallbackOrder(order) ? order : 'bing';
-  }
-
   /** The bundled SearXNG may serve as the fallback search source. On unless the owner turned it off. */
   searxngFallback() {
     const row = this.db.prepare("SELECT section FROM web_settings_audit WHERE section LIKE 'searxng-fallback:%' ORDER BY id DESC LIMIT 1").get();
@@ -547,13 +533,6 @@ export class WebStore extends Ledger {
   saveSearxngFallback(enabled: boolean) {
     this.transaction(() => {
       if (enabled !== this.searxngFallback()) this.auditSettings('searxng-fallback:' + (enabled ? 'on' : 'off'));
-    });
-  }
-
-  saveBrowserSearchEngine(engine: SearchEngine, order?: SearchFallbackOrder) {
-    this.transaction(() => {
-      if (engine !== this.browserSearchEngine()) this.auditSettings('browser-search:' + engine);
-      if (order && order !== this.browserSearchFallbackOrder()) this.auditSettings('browser-search-fallback:' + order);
     });
   }
 

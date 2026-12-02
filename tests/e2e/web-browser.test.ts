@@ -117,7 +117,7 @@ const settingsRows: Record<string, Record<string, string[]>> = {
     'model-providers': ['#provider-gateway', '#provider-codex_cli', '#provider-claude_code', '#provider-cursor_agent', '#provider-gemini_cli',
       '#recheck-providers', '#providers-checked', '#provider-codex_cli-recheck', '#provider-claude_code-login',
       '#provider-cursor_agent-login', '#provider-gemini_cli-login'],
-    'model-search': ['#gateway-search-default', '#browser-search-engine', '#test-search', '#web-lookup-audit'],
+    'model-search': ['#gateway-search-default', '#exa-search-key', '#search-source-status', '#test-search', '#web-lookup-audit'],
   },
   limits: { limits: ['#limit-recentMessages', '#limit-historyBytes', '#limit-fields small', '#save-limits', '#limits-status'] },
   projects: { projects: ['#folder-project option', '#project-working-root', '#project-folder-list'] },

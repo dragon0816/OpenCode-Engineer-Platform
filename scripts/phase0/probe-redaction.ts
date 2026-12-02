@@ -38,7 +38,7 @@ export function upstreamJson(text: string): unknown {
 }
 
 /** Reads the whole upstream body within the byte limit. `received` runs for each chunk (relay progress). */
-export async function boundedUpstreamText(response: Response, received?: () => void) {
+export async function boundedUpstreamText(response: Response, received?: () => void, byteLimit = upstreamByteLimit) {
   if (!response.body) throw new UpstreamFormatError('empty upstream body');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -60,7 +60,7 @@ export async function boundedUpstreamText(response: Response, received?: () => v
       cancel = true;
       received?.();
       bytes += next.value.byteLength;
-      if (bytes > upstreamByteLimit) throw new UpstreamFormatError('upstream body limit');
+      if (bytes > byteLimit) throw new UpstreamFormatError('upstream body limit');
       value += decode(next.value, true);
     }
   } finally {

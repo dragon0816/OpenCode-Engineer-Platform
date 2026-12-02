@@ -3,118 +3,171 @@ import { BrowserSearchError, BrowserSearchEdgeMissing, BrowserSearchRateLimit,
 import { searxngLanguage } from '../../../launcher/src/searxng.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import type { WebStore } from '../runs/web-store.ts';
-import { fallbackEngine, searchEngine, type SearchEngine, type SearchFallbackOrder } from './search-engines.ts';
+import { searchEngine, type SearchEngine } from './search-engines.ts';
+import { ExaSearchError } from './exa-search.ts';
 import { objectRecord } from './tool-transport.ts';
 import { searchResults, type SearchArgs } from './web-tools.ts';
 
-type SearchRuntime = Partial<Pick<Runtime, 'webSearch' | 'browserSearch' | 'searxng' | 'redact'>>;
-/** searxng is true when the bundled SearXNG may serve as the fallback source. */
-export type SearchProvider = ({ kind: 'gateway'; selected: string } |
-  { kind: 'browser'; selected?: string; engine: SearchEngine; fallbackOrder: SearchFallbackOrder } |
-  { kind: 'searxng'; selected?: string }) & { searxng?: boolean };
-export type SearchSource = SearchEngine | 'searxng' | 'gateway';
-export type SearchFallbackReason = BrowserSearchReason | 'no-results' | 'gateway-unavailable' | 'searxng-unavailable';
+type SearchRuntime = Partial<Pick<Runtime, 'exaSearch' | 'webSearch' | 'browserSearch' | 'searxng' | 'redact' | 'logWebSearch'>>;
+type SearchSettings = Pick<WebStore, 'gatewaySearchDefault' | 'searxngFallback'>;
+export type SearchProvider = { exa: boolean; browser: boolean; searxng: boolean; selected?: string };
+export type SearchSource = SearchEngine | 'exa' | 'searxng' | 'gateway';
+export type SearchFallbackReason = BrowserSearchReason | 'exa-quota' | 'exa-unavailable' | 'gateway-unavailable' |
+  'searxng-unavailable' | 'rate-limit' | 'edge-missing';
 export type SearchFallback = { from: SearchSource; to: SearchSource; reason: SearchFallbackReason };
 export type SearchReport = { searchEngine?: SearchSource; searchFallback?: SearchFallback; searchIssue?: WebSearchIssue };
-const sources = ['bing', 'duckduckgo', 'google', 'searxng', 'gateway'];
-const fallbackReasons: readonly string[] = [...browserSearchReasons, 'no-results', 'gateway-unavailable', 'searxng-unavailable'];
-const searchSource = (value: unknown): value is SearchSource => sources.includes(value as string);
+type SearchResult = SearchReport & { results: ReturnType<typeof searchResults> };
+const fallbackReasons: readonly string[] = [...browserSearchReasons, 'exa-quota', 'exa-unavailable', 'gateway-unavailable',
+  'searxng-unavailable', 'rate-limit', 'edge-missing'];
+const searchSource = (value: unknown): value is SearchSource =>
+  searchEngine(value) || value === 'exa' || value === 'searxng' || value === 'gateway';
+const searchBudget = 10_000;
 
-export async function activeWebSearch(runtime: SearchRuntime, store: WebStore, signal?: AbortSignal):
-  Promise<SearchProvider | undefined> {
-  const selected = store.gatewaySearchDefault();
-  const tools = selected ? await runtime.webSearch?.discover(signal) : undefined;
-  signal?.throwIfAborted();
-  // Settings may change while discovery is in flight.
-  if (store.gatewaySearchDefault() !== selected) return;
+export function activeWebSearch(runtime: SearchRuntime, store: SearchSettings): SearchProvider | undefined {
+  const exa = Boolean(runtime.exaSearch);
+  const browser = Boolean(runtime.browserSearch?.available());
   const searxng = store.searxngFallback() && Boolean(runtime.searxng?.available());
-  if (selected && tools?.includes(selected)) return { kind: 'gateway', selected, searxng };
-  if (runtime.browserSearch?.available()) return { kind: 'browser', selected, engine: store.browserSearchEngine(),
-    fallbackOrder: store.browserSearchFallbackOrder(), searxng };
-  // Without Edge or a Gateway search tool, the local SearXNG is the only source.
-  if (searxng) return { kind: 'searxng', selected, searxng };
+  const selected = runtime.webSearch && store.gatewaySearchDefault();
+  if (exa || browser || searxng || selected) return { exa, browser, searxng, selected };
 }
 
 export function publicSearchProvider(provider: SearchProvider | undefined) {
-  if (!provider) return null;
-  return provider.kind === 'browser' ? { kind: provider.kind, engine: provider.engine, searxng: Boolean(provider.searxng) } :
-    provider.kind === 'gateway' ? { kind: provider.kind, selected: provider.selected, searxng: Boolean(provider.searxng) } :
-      { kind: provider.kind, searxng: true };
+  return provider ? { order: [
+    ...provider.exa ? ['exa'] : [],
+    ...provider.browser ? ['duckduckgo', 'bing'] : [],
+    ...provider.searxng ? ['searxng'] : [],
+    ...provider.selected ? ['gateway'] : [],
+  ], ...(provider.selected && { selected: provider.selected }) } : null;
+}
+
+type SourceFailure = 'searxng-unavailable' | 'gateway-unavailable';
+export class SearchSourceError extends Error {
+  readonly reason: SourceFailure;
+  constructor(reason: SourceFailure) {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+/** Records fixed metadata for one fallback request and preserves the caller's authorization failure. */
+async function serviceSearch(runtime: SearchRuntime, engine: 'searxng' | 'gateway', signal: AbortSignal,
+  beforeRequest: () => void, request: (onStatus: (status: number) => void) => Promise<SearchResult['results']>) {
+  signal.throwIfAborted();
+  const started = performance.now();
+  beforeRequest();
+  let status: number | undefined;
+  const report = (outcome: string, results = 0) => {
+    try { runtime.logWebSearch?.({ engine, outcome, status, results, durationMs: Math.round(performance.now() - started) }); }
+    catch { /* Logging must not interrupt a search. */ }
+  };
+  try {
+    const results = await request(value => { status = value; });
+    report(results.length ? 'ok' : 'no-results', results.length);
+    return results;
+  } catch {
+    report(signal.aborted ? 'timeout' : 'unavailable');
+    signal.throwIfAborted();
+    throw new SearchSourceError(engine === 'searxng' ? 'searxng-unavailable' : 'gateway-unavailable');
+  }
 }
 
 /** Searches the bundled SearXNG and filters its rows like every other source. */
 export async function searxngSearch(runtime: SearchRuntime, args: SearchArgs, signal: AbortSignal, beforeRequest: () => void) {
   if (!runtime.searxng?.available()) throw new SearchSourceError('searxng-unavailable');
-  beforeRequest();
   const query = args.domains?.length ? `${args.query} ${args.domains.map(domain => 'site:' + domain).join(' OR ')}` : args.query;
-  try {
-    const { rows } = await runtime.searxng.search(query, searxngLanguage(args.query), signal);
+  return serviceSearch(runtime, 'searxng', signal, beforeRequest, async onStatus => {
+    const { rows } = await runtime.searxng!.search(query, searxngLanguage(args.query), signal, onStatus);
     return searchResults(rows, args, runtime.redact ?? (value => value), Date.now(), true);
-  } catch (error) {
-    signal.throwIfAborted();
-    throw new SearchSourceError('searxng-unavailable', error);
-  }
+  });
 }
 
-export class SearchSourceError extends Error {
-  readonly reason: 'searxng-unavailable';
-  constructor(reason: 'searxng-unavailable', cause?: unknown) {
-    super(reason, { cause });
-    this.reason = reason;
-  }
-}
+export async function runWebSearch(runtime: SearchRuntime, provider: SearchProvider, args: SearchArgs, parent: AbortSignal,
+  beforeRequest: () => void): Promise<SearchResult> {
+  parent.throwIfAborted();
+  const deadline = performance.now() + searchBudget;
+  const remaining = () => Math.max(0, Math.floor(deadline - performance.now()));
+  const limited = (budget: number) => AbortSignal.any([parent, AbortSignal.timeout(Math.max(0, budget))]);
+  let denied: { error: unknown } | undefined;
+  const authorize = () => {
+    try { beforeRequest(); }
+    catch (error) { denied = { error }; throw error; }
+  };
+  let last: { from: SearchSource; reason: SearchFallbackReason } | undefined;
+  let failure: unknown;
+  let empty: SearchResult | undefined;
+  const accept = (result: SearchResult, source: SearchSource) => {
+    const searchEngine = result.searchEngine ?? source;
+    const searchFallback = result.searchFallback ?? (last && { ...last, to: searchEngine });
+    return { ...result, searchEngine, searchFallback };
+  };
 
-async function primarySearch(runtime: SearchRuntime, provider: SearchProvider, args: SearchArgs, signal: AbortSignal,
-  beforeRequest: () => void): Promise<SearchReport & { results: ReturnType<typeof searchResults> }> {
-  if (provider.kind === 'browser') {
-    return runtime.browserSearch!.searchWithFallback(provider.engine, args, signal, beforeRequest,
-      fallbackEngine(provider.engine, provider.fallbackOrder));
-  }
-  if (provider.kind === 'searxng') return { searchEngine: 'searxng', results: await searxngSearch(runtime, args, signal, beforeRequest) };
-  beforeRequest();
-  return { results: await runtime.webSearch!.search(provider.selected, args, signal) };
-}
-
-/**
- * Runs the primary search. When it fails or finds nothing and SearXNG is allowed, the bundled SearXNG is tried once
- * and the report says so in searchFallback.
- */
-export async function runWebSearch(runtime: SearchRuntime, provider: SearchProvider, args: SearchArgs, signal: AbortSignal,
-  beforeRequest: () => void): Promise<SearchReport & { results: ReturnType<typeof searchResults> }> {
-  signal.throwIfAborted();
-  const from: SearchSource = provider.kind === 'browser' ? provider.engine : provider.kind;
-  const canFallBack = provider.kind !== 'searxng' && provider.searxng === true && Boolean(runtime.searxng?.available());
-  let primary: SearchReport & { results: ReturnType<typeof searchResults> };
-  try {
-    primary = await primarySearch(runtime, provider, args, signal, beforeRequest);
-  } catch (error) {
-    signal.throwIfAborted();
-    // SearXNG connects directly with the same DNS, so a proxy or DNS failure would only repeat after its own timeout.
-    if (!canFallBack || error instanceof BrowserSearchError && networkSearchReason(error.reason)) throw error;
-    const reason: SearchFallbackReason = error instanceof BrowserSearchError ? error.reason :
-      provider.kind === 'gateway' ? 'gateway-unavailable' : 'network';
-    // A browser fallback that already ran (Bing to DuckDuckGo) reports its last engine as the source that failed.
-    const failed = error instanceof BrowserSearchError && error.fallback ? error.fallback.to : from;
+  if (provider.exa && runtime.exaSearch) {
     try {
-      const results = await searxngSearch(runtime, args, signal, beforeRequest);
-      if (!results.length) throw error;
-      return { searchEngine: 'searxng', searchFallback: { from: failed, to: 'searxng', reason }, results };
-    } catch (fallback) {
-      signal.throwIfAborted();
-      throw fallback instanceof SearchSourceError ? error : fallback;
+      // A successful Exa response is authoritative for the search, even when it found zero usable results.
+      return { searchEngine: 'exa', results: await runtime.exaSearch.search(args, parent, authorize) };
+    } catch (error) {
+      parent.throwIfAborted();
+      if (denied) throw denied.error;
+      if (!(error instanceof ExaSearchError)) throw error;
+      last = { from: 'exa', reason: error.reason };
+      failure = error;
     }
   }
-  if (primary.results.length || !canFallBack) return primary;
-  try {
-    const results = await searxngSearch(runtime, args, signal, beforeRequest);
-    if (results.length) {
-      return { searchEngine: 'searxng', searchFallback: { from: primary.searchEngine ?? from, to: 'searxng', reason: 'no-results' }, results };
+
+  if (provider.browser && runtime.browserSearch && remaining()) {
+    // Reserve a small window for each configured fallback after Edge.
+    const reserve = (provider.searxng ? 1_250 : 0) + (provider.selected ? 1_250 : 0);
+    const budget = Math.max(1, remaining() - reserve);
+    const signal = limited(budget);
+    try {
+      const result = await runtime.browserSearch.searchWithFallback('duckduckgo', args, signal, authorize, 'bing', budget);
+      const report = accept(result, 'duckduckgo');
+      if (result.results.length) return report;
+      empty = report;
+      last = { from: report.searchEngine, reason: 'no-results' };
+    } catch (error) {
+      parent.throwIfAborted();
+      if (denied) throw denied.error;
+      const reason = error instanceof BrowserSearchError ? error.reason : error instanceof BrowserSearchRateLimit ? 'rate-limit' :
+        error instanceof BrowserSearchEdgeMissing ? 'edge-missing' : signal.aborted ? 'timeout' : 'network';
+      failure = error instanceof BrowserSearchRateLimit || error instanceof BrowserSearchEdgeMissing ? error :
+        error instanceof BrowserSearchError ? error : new BrowserSearchError(reason as BrowserSearchReason);
+      last = { from: error instanceof BrowserSearchError ? error.fallback?.to ?? 'duckduckgo' : 'duckduckgo', reason };
     }
-  } catch (error) {
-    signal.throwIfAborted();
-    if (!(error instanceof SearchSourceError)) throw error;
   }
-  return primary;
+
+  if (provider.searxng && remaining() && !networkSearchReason(last?.reason ?? '')) {
+    const signal = limited(remaining() - (provider.selected ? 1_250 : 0));
+    try {
+      const report = accept({ results: await searxngSearch(runtime, args, signal, authorize) }, 'searxng');
+      if (report.results.length) return report;
+      empty ??= report;
+      last = { from: 'searxng', reason: 'no-results' };
+    } catch (error) {
+      parent.throwIfAborted();
+      if (denied) throw denied.error;
+      last = { from: 'searxng', reason: 'searxng-unavailable' };
+      if (!failure || failure instanceof ExaSearchError) failure = new SearchSourceError('searxng-unavailable');
+    }
+  }
+
+  if (provider.selected && runtime.webSearch && remaining()) {
+    const selected = provider.selected;
+    const signal = limited(remaining());
+    try {
+      const report = accept({ results: await serviceSearch(runtime, 'gateway', signal, authorize,
+        onStatus => runtime.webSearch!.search(selected, args, signal, onStatus)) }, 'gateway');
+      if (report.results.length) return report;
+      empty ??= report;
+    } catch {
+      parent.throwIfAborted();
+      if (denied) throw denied.error;
+      if (!failure || failure instanceof ExaSearchError) failure = new SearchSourceError('gateway-unavailable');
+    }
+  }
+
+  if (empty) return empty;
+  throw failure ?? new BrowserSearchError('timeout');
 }
 
 const searchIssues = {
@@ -133,6 +186,8 @@ const searchIssues = {
   'proxy-upstream': 'The network proxy could not reach the search engine.',
   dns: 'The search engine’s name could not be resolved on this network (DNS).',
   'rate-limit': 'The local search queue is full or timed out. Try again shortly.',
+  'exa-quota': 'Exa has reached its search quota or rate limit. Check Settings → Model → Search.',
+  'exa-unavailable': 'Exa web search did not respond. Check Settings → Model → Search.',
   'gateway-unavailable': 'The configured Gateway search tool did not respond. Check Settings → Model → Search.',
   'browser-unavailable': 'Local search could not reach the selected search engine. Check Settings → Model → Search.',
   'searxng-unavailable': 'The local SearXNG search source did not respond. Check Settings → Model → Search.',
@@ -143,9 +198,9 @@ export type WebSearchIssue = keyof typeof searchIssues;
 export function webSearchFailure(provider: SearchProvider | undefined, error: unknown): WebSearchIssue {
   if (error instanceof BrowserSearchRateLimit) return 'rate-limit';
   if (error instanceof BrowserSearchError) return error.reason;
-  if (error instanceof SearchSourceError) return error.reason;
+  if (error instanceof SearchSourceError || error instanceof ExaSearchError) return error.reason;
   if (!provider || error instanceof BrowserSearchEdgeMissing) return 'edge-missing';
-  return provider.kind === 'gateway' ? 'gateway-unavailable' : provider.kind === 'searxng' ? 'searxng-unavailable' : 'browser-unavailable';
+  return 'browser-unavailable';
 }
 
 /** Told to the model after a failed search, so it answers at once instead of waiting for another failure. */
@@ -170,7 +225,7 @@ export function reportedSearch(text: string): SearchReport | undefined {
     return {
       ...(typeof searchIssue === 'string' && Object.hasOwn(searchIssues, searchIssue) &&
         { searchIssue: searchIssue as WebSearchIssue }),
-      ...((searchEngine(engine) || engine === 'searxng') && { searchEngine: engine as SearchSource }),
+      ...(searchSource(engine) && { searchEngine: engine }),
       ...(searchSource(from) && searchSource(to) && fallbackReasons.includes(reason as string) &&
         { searchFallback: { from, to, reason: reason as SearchFallbackReason } }),
     };

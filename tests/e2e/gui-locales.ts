@@ -93,8 +93,8 @@ export function assertLanguage(text: string, locale: Locale, scope: string) {
     scope === '#settings-input option' && settings === 'Gateway 語音模型' ? '語音模型' : settings;
   const model =
     / p#gateway-search-status$/.test(scope) ? provider.replace(/\b(?:Gateway|LiteLLM|search tool)\b/g, '') :
-    /#settings-model\s+(?:p#browser-search-(?:status|privacy)|select#browser-search-engine|option)$/.test(scope) ?
-      provider.replace(/\b(?:Microsoft Edge|Bing|DuckDuckGo|Google)\b/g, '') : provider;
+    /#settings-model\s+(?:p#active-search-path|p#browser-search-status|option|label\[for="gateway-search-default"\])$/.test(scope) ?
+      provider.replace(/\b(?:Microsoft Edge|Bing|DuckDuckGo|Exa|OpenCode|SearxNG|Gateway)\b/gi, '') : provider;
   const word = model.match(/\b[A-Za-z]{2,}\b/);
   assert.ok(!word, scope + ' contains English UI text: ' + word?.[0]);
 }

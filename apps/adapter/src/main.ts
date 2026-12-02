@@ -22,8 +22,7 @@ import { call } from './opencode/client.ts';
 import { knowledgeMcpName, knowledgeToolName } from './opencode/knowledge-mcp.ts';
 import { brokerMcpName } from './opencode/permissions.ts';
 import { searchToolName } from './opencode/web-tools.ts';
-import { activeWebSearch, failedSearchFallback, publicSearchProvider, runWebSearch, webSearchFailure } from './opencode/web-search.ts';
-import { searchEngine, searchFallbackOrder } from './opencode/search-engines.ts';
+import { activeWebSearch, failedSearchFallback, publicSearchProvider, runWebSearch, searxngSearch, webSearchFailure } from './opencode/web-search.ts';
 import { McpOAuth } from './opencode/mcp-oauth.ts';
 import { probeOAuthMcp, remoteMcpProbeError } from './opencode/remote-mcp-broker.ts';
 import { historyLimitFields, parseHistoryLimits } from './opencode/turn-limits.ts';
@@ -632,8 +631,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   });
   doctor.readFrom('search', () => {
     const searxng = runtime.searxng?.status();
-    return { values: { source: store.gatewaySearchDefault() ? 'gateway' : store.browserSearchEngine(),
-      fallback: store.browserSearchFallbackOrder(), searxngAvailable: searxng?.available ?? false,
+    const { order = [] } = publicSearchProvider(activeWebSearch(runtime, store)) ?? {};
+    return { values: { source: order[0], fallback: order[1], searxngAvailable: searxng?.available ?? false,
       searxngState: searxng?.state ?? 'unavailable', searxngEnabled: store.searxngFallback() } };
   });
   doctor.readFrom('web-reading', () => {
@@ -1632,20 +1631,34 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (path === '/api/settings/model/search') {
       if (method === 'POST') {
-        const { engine, fallbackOrder, searxng, ...extra } = await body(request, 4096);
-        if (Object.keys(extra).length || !searchEngine(engine) || fallbackOrder !== undefined && !searchFallbackOrder(fallbackOrder) ||
-            searxng !== undefined && typeof searxng !== 'boolean') {
-          throw new HttpError(400, 'browser-search-engine');
+        const { exaKey, searxng, ...extra } = await body(request, 4096);
+        if (Object.keys(extra).length || searxng !== undefined && typeof searxng !== 'boolean' ||
+            exaKey !== undefined && exaKey !== null && (typeof exaKey !== 'string' || !/^[\x21-\x7e]{8,256}$/.test(exaKey))) {
+          throw new HttpError(400, 'search-settings-invalid');
         }
-        store.saveBrowserSearchEngine(engine, fallbackOrder);
+        if (exaKey !== undefined) {
+          if (!runtime.exaSearch) throw new HttpError(503, 'exa-key-save-failed');
+          try { runtime.exaSearch.saveKey(exaKey); }
+          catch { throw new HttpError(503, 'exa-key-save-failed'); }
+        }
         if (searxng !== undefined) store.saveSearxngFallback(searxng);
-        // The owner's explicit choice replaces what OEP remembered about engines that kept failing on this computer.
-        runtime.browserSearch?.forgetTrouble?.();
       }
-      const provider = await activeWebSearch(runtime, store);
-      return send(response, 200, { engine: store.browserSearchEngine(), fallbackOrder: store.browserSearchFallbackOrder(),
-        available: runtime.browserSearch?.available() ?? false,
-        provider: publicSearchProvider(provider), searxng: searxngSettings() });
+      return send(response, 200, searchSettings());
+    }
+    function searchSettings() {
+      const provider = activeWebSearch(runtime, store);
+      const searxng = searxngSettings();
+      const exa = runtime.exaSearch?.status();
+      const browser = (engine: 'duckduckgo' | 'bing') => provider?.browser ? runtime.browserSearch!.status(engine) : 'unavailable';
+      return { provider: publicSearchProvider(provider), searxng, exaKeyConfigured: exa?.keyConfigured ?? false,
+        sources: [
+          { source: 'exa', state: exa?.state ?? 'unavailable', until: exa?.until },
+          { source: 'duckduckgo', state: browser('duckduckgo') },
+          { source: 'bing', state: browser('bing') },
+          { source: 'searxng', state: !searxng.enabled ? 'disabled' : !searxng.available ? 'unavailable' :
+            searxng.state === 'failed' || ('searchFailed' in searxng && searxng.searchFailed) ? 'failing' : 'available' },
+          { source: 'gateway', state: provider?.selected ? runtime.webSearch!.status(provider.selected) : 'disabled' },
+        ] };
     }
     if (path === '/api/settings/model/search/searxng-test' && method === 'POST') {
       // Starts the bundled SearXNG if needed and runs the built-in test query, so the owner sees its health.
@@ -1657,8 +1670,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       testingSearch = true;
       try {
         const query = 'Open source software definition';
-        store.recordWebLookup('settings:search-test', 'search', query);
-        const { rows } = await runtime.searxng.search(query, 'en', AbortSignal.any([caller.signal, AbortSignal.timeout(30_000)]));
+        const rows = await searxngSearch(runtime, { query }, AbortSignal.any([caller.signal, AbortSignal.timeout(10_000)]),
+          () => store.recordWebLookup('settings:search-test', 'search', query));
         doctor.observe('search', { status: rows.length ? 'ok' : 'degraded', reason: rows.length ? undefined : 'no-results',
           values: { resultCount: rows.length } });
         return send(response, 200, { count: rows.length, ...(rows.length === 0 && { issue: 'no-results' }), searxng: searxngSettings() });
@@ -1688,7 +1701,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const query = 'Open source software definition';
       testingSearch = true;
       try {
-        const provider = await activeWebSearch(runtime, store, signal);
+        const provider = activeWebSearch(runtime, store);
         if (!provider) {
           doctor.observe('search', { status: 'unavailable', reason: 'edge-missing' });
           return send(response, 200, { provider: null, issue: 'edge-missing' });
@@ -1696,9 +1709,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         try {
           const { results, ...report } = await runWebSearch(runtime, provider, { query }, signal, () => {
             signal.throwIfAborted();
-            if (store.gatewaySearchDefault() !== provider.selected ||
-                provider.kind === 'browser' && (store.browserSearchEngine() !== provider.engine ||
-                  store.browserSearchFallbackOrder() !== provider.fallbackOrder)) {
+            if ((runtime.webSearch && store.gatewaySearchDefault()) !== provider.selected ||
+                provider.searxng !== (store.searxngFallback() && Boolean(runtime.searxng?.available()))) {
               throw new Error('Search settings changed before the request');
             }
             store.recordWebLookup('settings:search-test', 'search', query);

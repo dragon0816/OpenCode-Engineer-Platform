@@ -17,7 +17,8 @@ import type { InitialMcpConnection, RemoteMcpBroker, RemoteMcpTransport } from '
 import { ToolTickets } from '../../adapter/src/opencode/tool-tickets.ts';
 import { brokerMcpName } from '../../adapter/src/opencode/permissions.ts';
 import { McpOAuth } from '../../adapter/src/opencode/mcp-oauth.ts';
-import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
+import { windowsCredentials, type CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
+import { exaCredentialName, exaSearch } from '../../adapter/src/opencode/exa-search.ts';
 import { openBrowser } from './browser.ts';
 import { monitorMcpTrust, readMcpFingerprint, type ReadMcpFingerprint } from '../../adapter/src/runs/mcp-trust.ts';
 import { startCustomMcpBridge } from './custom-mcp-bridge.ts';
@@ -42,6 +43,7 @@ type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web'
   mcpCredentials?: CredentialEnvironment; openMcpBrowser?: (url: string) => Promise<void>; mcpFingerprint?: ReadMcpFingerprint;
   readWebPage?: ReturnType<typeof webReader>;
   browserSearch?: ReturnType<typeof browserSearch>;
+  exaSearch?: ReturnType<typeof exaSearch>;
   webEdge?: WebEdge;
   searxng?: LocalSearxng;
 };
@@ -282,16 +284,21 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       await checkAliases();
       nextCheck = 0;
     }
+    const logWebSearch = (attempt: { engine: string; outcome: string; durationMs: number; status?: number; results: number }) =>
+      console.log(JSON.stringify({ event: 'web-search-attempt', ...attempt, status: attempt.status ?? null }));
     let localSearch: ReturnType<typeof browserSearch> | undefined;
     if (profile) {
       if (synthetic?.isolatedJob) localSearch = synthetic.browserSearch;
       else if (!synthetic && !web?.isolatedJob && !process.env.NODE_TEST_CONTEXT) {
         // One service-log line per engine attempt (engine, outcome, HTTP status, Edge error, duration), never the query.
-        localSearch = browserSearch(relay.redact, undefined, { network: systemNetwork,
-          onAttempt: attempt => console.log(JSON.stringify({ event: 'web-search-attempt', ...attempt })) });
+        localSearch = browserSearch(relay.redact, undefined, { network: systemNetwork, onAttempt: logWebSearch });
       }
     }
     const readPage = webReader(undefined, undefined, webEdge && renderedReader({ edge: webEdge }), undefined, systemNetwork);
+    const hostedSearch = synthetic?.exaSearch ?? (profile && !synthetic && !web?.isolatedJob && !process.env.NODE_TEST_CONTEXT ?
+      exaSearch(join(dirname(profile), 'exa-search-cooldown.json'),
+        windowsCredentials({ [exaCredentialName]: 'OEP/Search/Exa' }, false), relay.redact,
+        { onAttempt: logWebSearch, onKey: relay.addMarker }) : undefined);
     return { ...initial, root, credentialsConfigured, get alias() { return alias; }, aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels,
       /** Whether this run uses the gateway's own model list (read and not reported out of date), not the built-in stand-in. */
       get modelsCurrent() { return Boolean(modelCatalog) && !catalogStale; },
@@ -306,6 +313,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
       voice: credentialsConfigured ? gatewayVoice(settings, () => modelCatalog) : undefined,
       browserSearch: localSearch,
+      exaSearch: hostedSearch,
+      logWebSearch: synthetic || web?.isolatedJob ? undefined : logWebSearch,
       // Pages that refuse plain HTTP clients or render their text with scripts are read in OEP's dedicated Edge.
       webEdge, agentBrowser, searxng,
       readWebPage: profile ? synthetic?.isolatedJob && synthetic.readWebPage || readPage : undefined,

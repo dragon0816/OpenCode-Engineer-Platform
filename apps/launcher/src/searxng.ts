@@ -14,7 +14,8 @@ import { acceptLanguage } from '../../adapter/src/opencode/web-identity.ts';
 // - SearXNG exits with OEP through its parent-PID watchdog, is stopped hard when OEP stops, and stops when idle.
 
 export type SearxngState = 'unavailable' | 'stopped' | 'starting' | 'running' | 'failed';
-export type SearxngStatus = { available: boolean; state: SearxngState; error?: string; unresponsive?: string[]; startedAt?: number };
+export type SearxngStatus = { available: boolean; state: SearxngState; error?: string; unresponsive?: string[]; startedAt?: number;
+  searchFailed?: boolean };
 export type SearxngRow = { title: string; url: string; snippet: string; date: string | null; engines: string[] };
 export type SearxngOptions = {
   /** OEP's data folder for SearXNG: settings, secret, caches. */
@@ -64,6 +65,7 @@ export class LocalSearxng {
   private state: SearxngState = 'stopped';
   private error?: string;
   private unresponsive: string[] = [];
+  private searchFailed = false;
   private startedAt?: number;
   private failedAt = 0;
   private idle?: NodeJS.Timeout;
@@ -80,7 +82,8 @@ export class LocalSearxng {
   status(): SearxngStatus {
     const available = this.available();
     return { available, state: available ? this.state : 'unavailable', ...(this.error && { error: this.error }),
-      ...(this.unresponsive.length && { unresponsive: this.unresponsive }), ...(this.startedAt && { startedAt: this.startedAt }) };
+      ...(this.unresponsive.length && { unresponsive: this.unresponsive }), ...(this.startedAt && { startedAt: this.startedAt }),
+      ...(this.searchFailed && { searchFailed: true }) };
   }
 
   /** The running process, for tests and diagnostics. */
@@ -99,13 +102,25 @@ export class LocalSearxng {
   }
 
   /** Runs one query through SearXNG's JSON API. */
-  async search(query: string, language: string, signal: AbortSignal) {
+  async search(query: string, language: string, signal: AbortSignal, onStatus?: (status: number) => void) {
+    try {
+      const result = await this.requestSearch(query, language, signal, onStatus);
+      this.searchFailed = false;
+      return result;
+    } catch (error) {
+      this.searchFailed = true;
+      throw error;
+    }
+  }
+
+  private async requestSearch(query: string, language: string, signal: AbortSignal, onStatus?: (status: number) => void) {
     const port = await this.ensure(signal);
     this.touch();
     const url = new URL(`http://${loopback}:${port}/search`);
     url.search = new URLSearchParams({ q: query, format: 'json', language, categories: 'general', pageno: '1' }).toString();
     const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(searchMs)]),
       headers: { accept: 'application/json', 'accept-language': language } });
+    onStatus?.(response.status);
     if (!response.ok) throw new SearxngError('searxng-http-' + response.status);
     const body = await response.json() as { results?: unknown[]; unresponsive_engines?: unknown[] };
     this.unresponsive = (body.unresponsive_engines ?? []).flatMap(entry =>

@@ -3847,7 +3847,7 @@ const showDoctorTarget = bindDoctor(area => {
   showSettings();
   if (settingsView.hidden) return;
   if (section === 'model') selectProvider(area === 'helpers' && showExternalProviders ? 'codex_cli' : 'gateway');
-  const target = find({ search: 'browser-search-engine', helpers: 'external-helper-settings',
+  const target = find({ search: 'test-search', helpers: 'external-helper-settings',
     maintenance: 'open-doctor', backups: 'open-doctor', versions: 'about-details' }[area] ?? 'settings-' + section + '-title');
   if (target) { target.tabIndex = -1; target.focus(); }
 }, () => showProductDocs('#oep-doc=1.0.18/operations/upgrade'), externalSettings.install);
