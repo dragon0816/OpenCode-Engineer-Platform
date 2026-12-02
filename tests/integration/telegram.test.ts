@@ -127,7 +127,7 @@ test('paired channel settings verify a third bot, route specialist sessions and 
   const runtime = {
     root, alias, aliases: [alias, 'synthetic-specialist'], modelSeat: new ModelSeat(),
     gatewayCursor: () => 0, gatewaySince: () => [{ status: 200, output: 'text' }], setTurnBoundary: () => {},
-    redact: (value: string) => value, endpoint: { request: async (_url: string, signal: AbortSignal) => new Response(
+    redact: (value: string) => value, endpoint: { prewarm: async () => {}, request: async (_url: string, signal: AbortSignal) => new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
           events = controller;

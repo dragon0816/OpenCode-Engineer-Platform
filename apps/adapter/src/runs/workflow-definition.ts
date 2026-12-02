@@ -19,6 +19,7 @@ import { parseWebOrigin, parseWebOrigins } from './workflow-web-origins.ts';
 import { isOfficeTarget, officeCall, officeChanges, officeGrantNeeds, officeTargets, type OfficeTarget } from './office-input.ts';
 import type { HostGrantNeed } from './host-grants.ts';
 import { salesWorkbookGrant, salesWorkbookInputs, salesWorkbookTarget } from './workflow-sales-workbook.ts';
+import { workflowNoteArgs, workflowPhotoRefs } from './workflow-note.ts';
 
 export type Workflow = ReturnType<typeof readWorkflow>;
 const symbol = /^[a-z][a-z\d_-]{0,63}$/;
@@ -54,6 +55,8 @@ export const targets = {
   checkpoint: 'oep/request-input@1.0.0',
   ocr: 'oep/ocr@1.0.0',
   fields: 'oep/extract-fields@1.0.0',
+  vision: 'oep/vision-complete@1.0.0',
+  knowledgeCard: 'oep/knowledge-card-upsert@1.0.0',
   web: 'oep/browser-operate@1.1.0',
 } as const;
 type Target = typeof targets[keyof typeof targets] | typeof cardTargets[keyof typeof cardTargets] | typeof nccPrepare | typeof nccRender |
@@ -86,6 +89,10 @@ const capabilities: Record<string, Capability> = {
     validates: (args: Record<string, unknown>) => typeof args.name === 'string' && symbol.test(args.name) },
   [targets.model]: { effect: 'model', required: ['prompt'], optional: ['input'],
     validates: (args: Record<string, unknown>) => text(args.prompt, 4000) && boundedWorkflowValue(args.input ?? null, 48 * 1024) },
+  [targets.vision]: { effect: 'model', required: ['prompt', 'photos'], optional: ['input'],
+    validates: args => text(args.prompt, 4000) && workflowPhotoRefs(args.photos) && boundedWorkflowValue(args.input ?? null, 16 * 1024) },
+  [targets.knowledgeCard]: { effect: 'write', required: ['destination', 'photos', 'result', 'fields'], optional: ['caption', 'title_field'],
+    validates: args => workflowNoteArgs(args) && (args.title_field === undefined || (args.fields as unknown[]).includes(args.title_field)) },
   [targets.python]: { effect: 'write', required: ['request'], optional: ['arguments'],
     validates: (args: Record<string, unknown>) => {
       const request = objectRecord(args.request);
@@ -377,6 +384,9 @@ export function checkWorkflow(workflow: Workflow) {
     const when = step?.when === undefined ? undefined : binding(step.when, index, parameters, at, `${name} when`);
     if (when?.source === 'fixed' && typeof when.value !== 'boolean') throw failure(at, `${name}: a fixed when is true or false.`);
     if (target === targets.fields && inputs.fields.source !== 'fixed') throw failure(at, `${name}: fields must be a fixed value.`);
+    if (target === targets.knowledgeCard && (inputs.destination.source !== 'fixed' || inputs.fields.source !== 'fixed')) {
+      throw failure(at, `${name}: destination and fields must be fixed values.`);
+    }
     if (target === targets.web) {
       // Browser actions are fixed so the owner reviews them; a step that can send data is a write.
       if (inputs.actions.source !== 'fixed' || !accepts(() => parseBrowserActions(inputs.actions.source === 'fixed' ? inputs.actions.value : undefined))) {

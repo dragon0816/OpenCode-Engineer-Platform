@@ -68,5 +68,17 @@ export function ocrVision(relay: Relay, seat: ModelSeat, approved: readonly stri
     }, signal);
   }
 
-  return { select, probeSupport, recognize };
+  async function complete(prompt: string, input: unknown, photos: { bytes: Buffer; mime: string }[], signal: AbortSignal,
+    preferred: string, inTurn: boolean, beforeRequest: () => void) {
+    const alias = select(preferred);
+    if (!alias) return;
+    const request = () => knowledgeCompletion(relay, alias, prompt, JSON.stringify(input), signal, beforeRequest, 8192,
+      photos.map(({ bytes, mime }) => ({ url: `data:${mime};base64,${bytes.toString('base64')}`, detail: 'high' })));
+    // Chat Workflows already hold the seat for their parent turn.
+    const reply = await (inTurn ? request() : seat.run(request, signal));
+    signal.throwIfAborted();
+    if ('content' in reply) return reply.content;
+  }
+
+  return { select, probeSupport, recognize, complete };
 }

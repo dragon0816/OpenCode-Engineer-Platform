@@ -132,6 +132,8 @@ const messages = {
   'sales-orders-reconcile': "月結表的合計與明細不一致，已停止且沒有寫出報表。",
   'workflow-run-failed': "工作流程執行失敗。",
   'workflow-model-failed': "模型閘道無法完成工作流程步驟。",
+  'workflow-vision-unavailable': "Gateway 影像模型無法讀取筆記照片。",
+  'workflow-note-invalid': "照片格式或筆記分析結果無法使用。",
   'workflow-check-failed': "工作流程的輸出未通過檢查。",
   'workflow-output-invalid': "無法取得工作流程的輸出。",
   'workflow-isolation-unavailable': "無法驗證工作流程工作程序的隔離。",

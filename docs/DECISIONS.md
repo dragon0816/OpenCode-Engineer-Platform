@@ -1,5 +1,13 @@
 # OEP 決策紀錄
 
+## 2026-12-02 Save Telegram meeting photos in Sales Notes
+
+- 在「能力 → 工作流程 → 新增」匯入「Sales 筆記」，用合成照片預覽後核准安裝，並為目標 Telegram 對話 bot 所綁定的 Gateway 智能體啟用 `sales/meeting-notes@1.0.0`。業務從私人對話傳單張照片或同一相簿，傳送即執行。沿用 Telegram 傳送者 allowlist、通道綁定、訊息開關與 Workflow 授權。已開啟的 `/run` 表單優先收件。
+- Gateway 依照片順序重建原意，Windows OCR 辨識結果可用時僅作提示。保留可辨識的名稱、數字和限定語句，並用 `〔?〕` 標記不確定處。Application、Budget、Competitor、Decision、Time、客戶／公司、聯絡人和會議日期均須有重建筆記或說明中的引文及欄位信心分數。缺少根據的欄位留空。
+- 每份筆記直接寫入 `sales-notes` 知識庫「Sales 筆記」的本機版本。卡片的「來源筆記」可下載 ZIP，內含 Telegram 提供的照片原檔、逐張 OCR 結果、重建文字、傳送者 ID、傳送／收件時間及說明。知識庫用同一交易保存來源與新卡。同一更新重播使用既有結果。相簿依 Telegram 群組 ID 與收件靜默時間合併。相簿已保存才收到的照片會提示一起重送各頁。
+- Telegram 回覆原訊息，顯示重建文字和五個業務欄位。直接回覆該摘要、原照或已確認的修正訊息，例如 `Budget 改成 50 萬`。修正只套用到該 bot、綁定和話題的卡片，用業務的訊息當依據並保留原始資料。也支援 `Budget: 500,000` 和繁中欄位名稱。
+- **English:** Import and install **Sales meeting notes**, then enable it for the Gateway assistant bound to the chosen Telegram bot. An allowlisted sender starts it by sending a photo or album. The two reusable Workflow steps send the images and optional OCR hints to Gateway vision, then save a local knowledge card and its original source in one transaction. Replies to the saved note update that card with the sender's stated value. Raw photos and OCR remain available through the card's local source download.
+
 ## 2026-12-02 Stream project file previews
 
 - The project viewer streams PDFs and browser-supported images up to 50 MiB. PDFs use the browser's built-in viewer in the right panel. A UTF-8 text preview shows up to 2 MiB and marks truncation. Other binaries show the filename, byte count, and media type. Oversized files show their actual byte count and the limit. 「開啟原檔」 hands the verified original to its Windows file association.

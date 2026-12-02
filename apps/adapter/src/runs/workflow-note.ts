@@ -1,0 +1,79 @@
+import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
+import { workflowCardVault, type WorkflowCardWrite } from '../../../../packages/knowledge/src/workflow-cards.ts';
+import { HttpError } from '../http/errors.ts';
+import { objectRecord } from '../opencode/tool-transport.ts';
+import { uuid } from './attachments.ts';
+import { documentKind } from './document-recognition.ts';
+import type { WorkflowUploads } from './workflow-uploads.ts';
+
+export const workflowPhotoCount = 10;
+export const workflowPhotoBytes = 30 * 1024 * 1024;
+export const workflowNoteInvalid = () => new HttpError(422, 'workflow-note-invalid');
+const fieldName = /^[\p{L}\p{N}][\p{L}\p{N} _/-]{0,63}$/u;
+const typeName = /^[a-z][a-z0-9-]{0,63}$/;
+const clean = (value: unknown, max: number): value is string => typeof value === 'string' && value.isWellFormed() &&
+  value.length <= max && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(value);
+
+export function workflowPhotoRefs(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= workflowPhotoCount &&
+    new Set(value).size === value.length && value.every(id => typeof id === 'string' && uuid.test(id));
+}
+
+export function workflowNoteDestination(value: unknown) {
+  const destination = objectRecord(value);
+  if (!destination || Object.keys(destination).length !== 3) return;
+  const { id, title, type } = destination;
+  if (typeof id === 'string' && workflowCardVault.test(id) && clean(title, 120) && title.trim() &&
+      typeof type === 'string' && typeName.test(type)) return { id, title, type };
+}
+
+export function workflowNoteArgs(args: Record<string, unknown>) {
+  return Boolean(workflowNoteDestination(args.destination)) && workflowPhotoRefs(args.photos) && clean(args.result, 16_000) &&
+    Array.isArray(args.fields) && args.fields.length > 0 && args.fields.length <= 16 &&
+    new Set(args.fields).size === args.fields.length && args.fields.every(name => typeof name === 'string' &&
+      fieldName.test(name) && name !== 'Source note') && clean(args.caption ?? '', 4096);
+}
+
+export function workflowPhotos(ids: string[], uploads: WorkflowUploads, channel?: string) {
+  let total = 0;
+  return ids.map(id => {
+    const { bytes } = uploads.get(id, channel);
+    total += bytes.length;
+    const kind = documentKind(bytes);
+    if (kind?.kind !== 'image' || total > workflowPhotoBytes) throw workflowNoteInvalid();
+    return { id, bytes, mime: kind.mime };
+  });
+}
+
+export function workflowNoteResult(result: string, names: string[], caption: string, source: string) {
+  let answer: ReturnType<typeof objectRecord>;
+  try { answer = objectRecord(JSON.parse(result.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'))); }
+  catch { throw workflowNoteInvalid(); }
+  const transcript = answer?.text;
+  if (!clean(transcript, 10_000) || !transcript.trim()) throw workflowNoteInvalid();
+  const supplied = objectRecord(answer?.fields);
+  const fields: WorkflowCardWrite['fields'] = {};
+  const confidence: WorkflowCardWrite['confidence'] = {};
+  const provenance: WorkflowCardWrite['provenance'] = {};
+  const normalize = (value: string) => value.trim().replace(/\s+/gu, ' ').normalize('NFC');
+  for (const name of names) {
+    fields[name] = confidence[name] = null;
+    const candidate = supplied && Object.hasOwn(supplied, name) ? objectRecord(supplied[name]) : undefined;
+    const value = candidate?.value;
+    const evidence = candidate?.evidence;
+    const score = candidate?.confidence;
+    if (!clean(value, 1000) || !value.trim() || !clean(evidence, 1500) || !evidence.trim() ||
+        /〔\?〕|�/.test(evidence) || typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 1 ||
+        !normalize(evidence).includes(normalize(value))) continue;
+    const basis = normalize(caption).includes(normalize(evidence)) ? 'caption' :
+      normalize(transcript).includes(normalize(evidence)) ? 'transcript' : undefined;
+    if (!basis) continue;
+    fields[name] = value.trim();
+    confidence[name] = score;
+    provenance[name] = { source, basis, evidence };
+  }
+  return { text: transcript, fields, confidence, provenance };
+}
+
+export type WorkflowNoteOrigin = { operation: string; metadata: Record<string, unknown>; captions: (string | undefined)[] };
+export const workflowNoteId = (operation: string) => sha256(operation);

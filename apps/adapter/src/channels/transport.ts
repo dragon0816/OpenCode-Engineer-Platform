@@ -11,8 +11,8 @@ export type InboundEnvelope = {
 } & ({ payload: object; reasonCode?: never } | { reasonCode: string; payload?: never });
 
 export type InlineButton = { text: string; callbackData: string };
-export type ChannelReply = string | { text: string; buttons: InlineButton[][] };
-export type OutboundMessage = Destination & { effectKey: string; locale: ChannelLocale; text: string; buttons?: InlineButton[][] };
+export type ChannelReply = string | { text: string; buttons?: InlineButton[][]; replyTo?: number };
+export type OutboundMessage = Destination & { effectKey: string; locale: ChannelLocale; text: string; buttons?: InlineButton[][]; replyTo?: number };
 export type Delivery =
   | { state: 'sent'; receipt?: string }
   | { state: 'pending'; retryAt: number }

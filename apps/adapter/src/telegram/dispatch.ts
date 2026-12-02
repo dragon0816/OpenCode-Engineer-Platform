@@ -30,7 +30,7 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
   const finish = (item: WorkItem, reply: ChannelReply, failed = false, result?: ProgressResult, progress?: TurnProgress) => {
     // The durable reply can be reconstructed before the account has reverified.
     const safe = (text: string) => redact(connection(item)?.redact(text) ?? text).replace(/\b\d+:[A-Za-z0-9_-]{20,}\b/g, '[已遮蔽]');
-    const output = typeof reply === 'string' ? safe(reply) : { text: safe(reply.text), buttons: reply.buttons.map(row =>
+    const output = typeof reply === 'string' ? safe(reply) : { ...reply, text: safe(reply.text), buttons: reply.buttons?.map(row =>
       row.map(button => ({ ...button, text: safe(button.text) }))) };
     inbox.complete(rowFor(item), output, failed, locale(item.agentId), item.id, result, result && progress?.finish(result));
   };
@@ -71,7 +71,8 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
       let result: ProgressResult = 'completed';
       try {
         reply = await router.handle(rowFor(item, String(saved.payload)), signal, {
-          id: item.id, start, signal, progress, pluginIntake: item.payload.pluginIntake === true, result: state => { result = state; },
+          id: item.id, start, signal, progress, pluginIntake: item.payload.pluginIntake === true,
+          salesNote: item.payload.salesNote === true, result: state => { result = state; },
         });
       } catch (error) {
         if (!budget?.aborted || !item.runId || !await chat.recoverTurn(item)) throw error;
@@ -79,6 +80,12 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
         return { state: 'timed_out', reason: 'channel-deadline' };
       }
       if (budget?.aborted && reply !== undefined) {
+        const savedReply = item.payload.salesNote === true
+          ? router.salesNotes?.recover(destination, id, JSON.parse(String(saved.payload)) as Message) : undefined;
+        if (savedReply !== undefined) {
+          finish(item, savedReply, false, 'completed', progress);
+          return { state: 'succeeded' };
+        }
         deadline(item);
         return { state: 'timed_out', reason: 'channel-deadline' };
       }
@@ -105,6 +112,13 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
             finish(item, reply, false, outcome.state === 'succeeded' ? 'completed' : outcome.state === 'cancelled' ? 'cancelled' : 'failed');
             return outcome;
           }
+        }
+      } else if (item.state === 'running' && saved && item.payload.salesNote === true) {
+        const { destination, id } = envelope(item);
+        const reply = router.salesNotes?.recover(destination, id, JSON.parse(String(saved.payload)) as Message);
+        if (reply !== undefined) {
+          finish(item, reply, false, 'completed');
+          return { state: 'succeeded' };
         }
       } else if (item.state === 'running' && saved && item.payload.pluginIntake === true) {
         const { id, destination } = envelope(item);
@@ -144,15 +158,18 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
     const status = bot === 'bi' && /^\/status(?:\s|$)/.test(text.trim());
     const supplement = bot === 'bi' && /^\/supplement(?:\s|$)/.test(text.trim());
     const sourceId = bot === 'bi' && !status ? supplement ? Number(text.trim().match(/^\/supplement\s+(\d+)\s+/)?.[1]) : id : undefined;
-    const pluginIntake = bot === 'main' && !router.workflows?.wants(destination, text) && router.wantsIntake(destination, message);
-    const run = bot === 'main' && !ask && !pluginIntake && text.trim() && !router.workflows?.wants(destination, text)
+    const workflowForm = bot === 'main' && router.workflows?.wants(destination, text);
+    const salesNote = bot === 'main' && !workflowForm && router.salesNotes?.wants(destination, message) === true;
+    const pluginIntake = bot === 'main' && !workflowForm && !salesNote && router.wantsIntake(destination, message);
+    const run = bot === 'main' && !ask && !salesNote && !pluginIntake && text.trim() && !workflowForm
       ? { store: 'channel' as const, id: turnId(destination.accountId, id) } : undefined;
     const item = dispatcher.enqueue({
       agentId: destination.agentId, source: 'direct', sourceKey: JSON.stringify(['telegram', destination.accountId, id]),
       effectClass: ask || status ? 'verified_read' : 'write',
       // For a chat turn this only bounds the wait before it starts.
       expiresAt, run,
-      payload: { kind, intake: { bot, id, topic, destination }, pluginIntake, sourceId: Number.isSafeInteger(sourceId) ? sourceId : undefined,
+      payload: { kind, intake: { bot, id, topic, destination }, pluginIntake, ...(salesNote && { salesNote }),
+        sourceId: Number.isSafeInteger(sourceId) ? sourceId : undefined,
         serialKey: JSON.stringify(['telegram', destination.accountId, destination.conversationKey, destination.bindingRevision]) },
     });
     inbox.handOff(row, item.id, now);
