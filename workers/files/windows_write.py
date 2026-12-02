@@ -273,7 +273,8 @@ def sync_copy(root, expected_inode):
                         check(set_info(output, 4, c.byref(w.BOOL(True)), c.sizeof(w.BOOL)))
                 elif operation == "write" and 0 <= size <= MAX_COPY_BYTES:
                     total += size
-                    if total > 40 * 1024 * 1024:
+                    # A full output tree and its change manifest can be published together.
+                    if total > 41 * 1024 * 1024:
                         raise ValueError("Copy too large")
                     content = stream.read(size)
                     if len(content) != size:

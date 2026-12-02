@@ -1140,3 +1140,12 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Retry initial local MCP connections with backoff and refresh the card after a manual test. Exercise a cold launch and a successful test following a broker failure in the existing MCP suite.
 - [x] Lint checked 866 files, typecheck passed, scan found zero hits in 1,716 files, desktop contracts passed 46/46, and the focused installer and Gateway contracts passed 40/40.
 - [ ] `npm test` passed 525/530 in the short isolated profile. The two other failing cases passed individually. The three Workflow failures also reproduced on unchanged main.
+
+## 2026-12-02 Reduce external helper chat overhead
+
+- [x] Reuse Codex and Claude Code sessions, sync working files and pending edits incrementally, and stream CLI replies.
+- [x] Show a timing breakdown in 「進階」 and log durations without conversation or project content.
+- [x] Exercise native session IDs, project additions, edits and deletions, pending draft continuation, historical downloads, streaming, and timing with fake CLIs.
+- [x] Compare the fake CLI under native launch and OEP chat on a synthetic project. [Benchmark](reviews/EXTERNAL_HELPER_TURN_BENCHMARK.md)
+- [x] Lint checked 887 files, typecheck passed, and scan found zero matches in 1,741 files. The execution segment of `test:e2e:external-helpers` passed 18/18. The installer segment passed seven cases on the first run and the Codex archive case passed when rerun with the Windows PowerShell module path.
+- [ ] Measure native and OEP cold and resumed turns with the owner's real CLIs on the reported computer.
