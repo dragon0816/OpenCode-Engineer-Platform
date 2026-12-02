@@ -54,9 +54,22 @@ export function settledSubmissionCount(client: OpenCodeClient, sessionID: string
 }
 
 /** The newest assistant messages after a turn, read with the same peer re-verification as {@link settledSubmissionCount}. */
-export async function latestMessages(client: OpenCodeClient, sessionID: string) {
-  const { signal } = call();
-  return (await withReadyPeer(active => client.message.list({ sessionID, order: 'desc', limit: 40 }, { signal: active }), signal)).data;
+export async function latestMessages(client: OpenCodeClient, sessionID: string, submissionID?: string, stop?: AbortSignal) {
+  const signal = stop ? AbortSignal.any([stop, call().signal]) : call().signal;
+  const read = (cursor?: string) => withReadyPeer(active => client.message.list({ sessionID, order: 'desc', limit: 40, cursor },
+    { signal: active }), signal);
+  const page = await read();
+  const data = page.data;
+  let cursor = page.cursor?.next;
+  const seen = new Set<string>();
+  while (submissionID && cursor && !data.some(message => message.type === 'user' && message.id === submissionID)) {
+    if (seen.has(cursor)) throw new Error('Repeated turn message cursor');
+    seen.add(cursor);
+    const next = await read(cursor);
+    data.push(...next.data);
+    cursor = next.cursor?.next;
+  }
+  return data;
 }
 
 export async function awaitBrokerReady(client: Pick<OpenCodeClient, 'mcp'>, directory: string, signal: AbortSignal) {

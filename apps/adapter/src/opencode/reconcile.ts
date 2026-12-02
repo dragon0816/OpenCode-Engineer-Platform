@@ -10,7 +10,7 @@ export async function submissionCount(client: OpenCodeClient, sessionID: string,
   signal.throwIfAborted();
   const [inbox, messages] = await Promise.all([
     client.session.inbox.list({ sessionID }, { signal }),
-    client.message.list({ sessionID, type: 'user' }, { signal }),
+    client.message.list({ sessionID, type: 'user', order: 'desc' }, { signal }),
   ]);
   return {
     inbox: inbox.filter((entry) => entry.id === id && entry.type === 'user').length,
@@ -36,9 +36,8 @@ export async function waitForOutcome(client: OpenCodeClient, sessionID: string,
         if (inbox || messages !== 1) return;
         delivered = true;
       }
-      const found = await client.session.get({ sessionID }, { signal });
-      if (!found.outcome || (await client.session.active({ signal }))[sessionID]) return;
-      return found.outcome;
+      if ((await client.session.active({ signal }))[sessionID]) return;
+      return (await client.session.get({ sessionID }, { signal })).outcome;
     } catch (error) {
       // The guard released no request on this socket. Observe again (within the deadline, when there is one).
       if (!(transportCause(error) instanceof PeerOwnershipTimeout)) throw error;

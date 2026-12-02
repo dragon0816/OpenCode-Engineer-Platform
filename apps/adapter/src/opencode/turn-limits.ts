@@ -36,15 +36,23 @@ export function parseHistoryLimits(input: Record<string, unknown>) {
 export const turnMarker = (id: string) => `\n\n[OEP attachment and output instructions for ${id}]\n`;
 type Message = { role?: string; content?: unknown };
 
+// OpenCode 2.3.2 projects its output-limit continuation as a user-role message after the original turn.
+const outputContinuation = 'Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces.';
+
+export function latestTurnUser(messages: Message[]) {
+  return messages.findLastIndex(({ role, content }) => role === 'user' && content !== outputContinuation &&
+    !(Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && content[0].text === outputContinuation));
+}
+
 function hasMarker(message: Message, marker: string): boolean {
   if (typeof message.content === 'string') return message.content.includes(marker.trim());
   return Array.isArray(message.content) && message.content.some((part) =>
     typeof part?.text === 'string' && part.text.includes(marker.trim()));
 }
 
-export function limitHistory(messages: Message[], marker: string, limits: HistoryLimits) {
-  const current = messages.findLastIndex((message) => message.role === 'user' && hasMarker(message, marker));
-  if (current < 0) return;
+export function limitHistory(messages: Message[], marker: string, limits: HistoryLimits,
+  current = messages.findLastIndex((message) => message.role === 'user' && hasMarker(message, marker))) {
+  if (current < 0 || !hasMarker(messages[current], marker)) return;
   let start = current;
   let bytes = 0;
   while (start > 0) {

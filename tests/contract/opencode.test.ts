@@ -52,6 +52,18 @@ test('Reconcile a lost admission response without submitting a second time', asy
   assert.equal(posts, 2);
 });
 
+test('reply verification reads across transcript pages until it finds the submitted user message', async () => {
+  const cursors: (string | undefined)[] = [];
+  const client = { message: { list: async ({ cursor }: { cursor?: string }) => {
+    cursors.push(cursor);
+    return cursor ? { data: [{ id: 'msg_test', type: 'user' }], cursor: { next: 'older' } }
+      : { data: [{ id: 'msg_answer', type: 'assistant', finish: 'stop' }], cursor: { next: 'next' } };
+  } } } as unknown as OpenCodeClient;
+  const messages = await latestMessages(client, 'ses_test', 'msg_test');
+  assert.deepEqual(messages.map(({ id }) => id), ['msg_answer', 'msg_test']);
+  assert.deepEqual(cursors, [undefined, 'next']);
+});
+
 test('cold MCP startup reconnects a socket that failed verification before sending prompt bytes', async () => {
   const directory = process.cwd();
   let listings = 0;

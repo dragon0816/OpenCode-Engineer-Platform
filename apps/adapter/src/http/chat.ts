@@ -4,7 +4,8 @@ import { officeToolNames, officeToolTarget } from '../opencode/office-tools.ts';
 import type { OfficeCapabilities } from '../runs/office-capabilities.ts';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { RunRecord, RunState } from '../../../../packages/contracts/src/run.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { ModelCall, RunRecord, RunState } from '../../../../packages/contracts/src/run.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import type { AskRequest } from '../../../../packages/knowledge/src/ask.ts';
 import { parseBiQuery } from '../../../../packages/knowledge/src/bi/query.ts';
@@ -111,6 +112,29 @@ type DelegatedTurn = {
 type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegation?: DelegatedTurn };
 export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
 const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 'background']);
+
+function turnReply(data: Awaited<ReturnType<typeof latestMessages>>, submissionID: string) {
+  const index = data.findIndex(({ id, type }) => id === submissionID && type === 'user');
+  if (index < 0) return;
+  let answer: string | undefined;
+  let final: string | undefined;
+  for (let i = index - 1; i >= 0 && data[i].type !== 'user'; i--) {
+    const message = data[i];
+    if (message.type !== 'assistant') continue;
+    const text = message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('');
+    if (!text.trim()) continue;
+    answer = text;
+    if (message.finish === 'stop') final = text;
+  }
+  return { answer, final };
+}
+
+async function modelTurnFailure(calls: readonly ModelCall[]) {
+  if (calls.some(call => call.error === 'local-gateway-restarting')) return localGatewayFailure(localGatewayRestartMessage);
+  if (calls.some(call => call.error === 'timeout')) return 'The model gateway timed out. Try again when the service is available';
+  if (calls.length && calls.every(call => call.output === 'empty')) return 'The model returned an empty response. Try again';
+  return 'The model request failed. Try again when the service is available';
+}
 // Fits a static read plus a browser read of the top search results within the tool's own budget.
 const autoReadBudget = 14_000;
 /** Searches that may run at the same time within one turn. */
@@ -229,6 +253,7 @@ export class ChatService {
   private readonly notify: (sessionID: string) => void;
   private readonly stop = new AbortController();
   private readonly recovering = new Set<string>();
+  private readonly reconciling = new Map<string, Promise<void>>();
   private readonly externalSnapshots = new Map<string, Awaited<ReturnType<typeof externalTurnSnapshot>>>();
   private readonly externalReplies = new Map<string, string>();
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
@@ -335,20 +360,21 @@ export class ChatService {
       },
       recover: (item) => this.recoverTurn(item),
       canResolve: (item, outcome) => this.canResolveTurn(item, outcome),
+      resolve: (item, outcome, reason) => this.dispatcher.items.resolve(item.id, item.leaseId, outcome, reason),
       resolved: (item, outcome) => this.resolveTurn(item, outcome),
     });
     for (const session of this.store.sessions(true)) {
       try { this.attachments.clean(session.id, this.workspace(session)); }
       catch { /* An unsafe or unavailable workspace is rejected when used. */ }
-      const latest = this.store.turns(session.id).at(-1);
-      if (!latest) continue;
-      const work = this.dispatcher.items.byRun(this.store.runStore, latest.id);
-      if (work?.reasonCode === 'owner-resolved' && work.state !== 'queued' && work.state !== 'running' &&
-          work.state !== 'indeterminate' && work.state !== 'timed_out') this.resolveTurn(work, work.state);
-      else if (work?.state === 'cancelled' && latest.state === 'accepted') this.resolveTurn(work, 'cancelled');
-      else if (!work && active.has(latest.state)) {
-        this.store.change(latest.id, latest.state === 'accepted' ? 'failed' : 'indeterminate',
-          { errors: ['OEP restarted before this turn could be verified. The message was not resent'] });
+      for (const run of this.store.turns(session.id).filter(run => active.has(run.state) || run.state === 'indeterminate')) {
+        const work = this.dispatcher.items.byRun(this.store.runStore, run.id);
+        if ((work?.reasonCode === 'owner-resolved' || work?.reasonCode === 'runtime-reconciled') && work.state !== 'queued' && work.state !== 'running' &&
+            work.state !== 'indeterminate' && work.state !== 'timed_out') this.resolveTurn(work, work.state);
+        else if (work?.state === 'cancelled' && run.state === 'accepted') this.resolveTurn(work, 'cancelled');
+        else if (!work && active.has(run.state)) {
+          this.store.change(run.id, run.state === 'accepted' ? 'failed' : 'indeterminate',
+            { errors: ['OEP restarted before this turn could be verified. The message was not resent'] });
+        }
       }
     }
   }
@@ -668,7 +694,8 @@ export class ChatService {
     let messages: { id: string; role: 'user' | 'assistant'; text: string; runId?: string;
       createdAt?: number; tools?: ToolCard[]; reply?: { id: string; text: string } }[] | undefined;
     try {
-      const pending = !readOnly && latest && !latest.external && (active.has(latest.state) || latest.state === 'indeterminate');
+      const unverified = !readOnly && runs.findLast(run => run.state === 'indeterminate' && !run.external);
+      const pending = unverified || !readOnly && latest && !latest.external && active.has(latest.state);
       const externalOnly = runs.length > 0 && runs.every(run => run.external);
       const [{ data }, inbox, permissions, status] = await Promise.all([
         externalOnly ? { data: [] } : fullTranscript ? this.transcriptMessages(sessionID) :
@@ -716,12 +743,11 @@ export class ChatService {
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
           text: stripTransportText(this.runtime.redact(text)), createdAt: message.time?.created, tools }] : [];
       });
-      if (!readOnly && latest?.state === 'indeterminate' && !latest.external && !status?.[sessionID] && !inbox.length && !permissions.length &&
-          !this.recovering.has(latest.id)) {
-        const work = this.dispatcher.items.byRun(this.store.runStore, latest.id);
+      if (unverified && !status?.[sessionID] && !inbox.length && !permissions.length && !this.recovering.has(unverified.id)) {
+        const work = this.dispatcher.items.byRun(this.store.runStore, unverified.id);
         if (work) this.modelSeat.release(work.id);
-        else if (this.store.get(latest.id).state === 'indeterminate') {
-          this.store.change(latest.id, 'failed', { finishedAt: Date.now() });
+        else if (this.store.get(unverified.id).state === 'indeterminate') {
+          this.store.change(unverified.id, 'failed', { finishedAt: Date.now() });
         }
       }
     } catch {
@@ -927,8 +953,11 @@ export class ChatService {
     const waiting = AbortSignal.any([this.stop.signal, signal, stop.signal]);
     const done = run.external ? Promise.resolve().then(() => this.executeExternal(session, run, input, waiting, start, channel, delegation)) :
       this.modelSeat.run(async () => {
-      await this.execute(session, run, input, waiting, start, channel, delegation, task, current);
-      if (this.store.get(run.id).state === 'indeterminate') await this.inspectRuntime(workId, run);
+      const reconcile = await this.execute(session, run, input, waiting, start, channel, delegation, task, current);
+      if (this.store.get(run.id).state === 'indeterminate') {
+        await this.inspectRuntime(workId, run);
+        if (reconcile) this.reconcileWhenIdle(workId, run);
+      }
     }, waiting);
     this.executing.set(run.id, { stop, done });
     try { await done; }
@@ -966,23 +995,42 @@ export class ChatService {
 
   private async inspectRuntime(workId: string, run: RunRecord) {
     this.modelSeat.hold(workId);
-    try {
-      const { client } = this.runtime;
-      const sessionID = run.sessionID!;
-      const [session, active, inbox, permissions, { data }] = await Promise.all([
-        client.session.get({ sessionID }, call()), client.session.active(call()),
-        client.session.inbox.list({ sessionID }, call()), client.permission.list({ sessionID }, call()),
-        client.message.list({ sessionID, order: 'desc', limit: 40 }, call()),
-      ]);
-      if (session.id !== sessionID || active[sessionID] || inbox.length || permissions.length) return;
-      this.modelSeat.release(workId);
-      const index = data.findIndex(({ id, type }) => id === run.submissionID && type === 'user');
-      const reply = index < 0 ? [] : data.slice(0, index).reverse();
-      const next = reply.findIndex(({ type }) => type === 'user');
-      const answer = (next < 0 ? reply : reply.slice(0, next)).some((message) => message.type === 'assistant' &&
-        message.content.some((part) => part.type === 'text' && part.text.trim()));
-      return { succeeded: session.outcome === 'succeeded' && answer };
-    } catch { /* Keep the model seat held until the upstream runtime can be checked. */ }
+    const evidence = await this.turnSettlement(run.sessionID!, run.submissionID!).catch(() => undefined);
+    if (evidence) this.modelSeat.release(workId);
+    return evidence;
+  }
+
+  private async turnSettlement(sessionID: string, submissionID: string, stop?: AbortSignal) {
+    const { client } = this.runtime;
+    const options = () => ({ signal: stop ? AbortSignal.any([call().signal, stop]) : call().signal });
+    const [active, inbox, permissions, session, data] = await Promise.all([
+      client.session.active(options()), client.session.inbox.list({ sessionID }, options()), client.permission.list({ sessionID }, options()),
+      client.session.get({ sessionID }, options()), latestMessages(client, sessionID, submissionID, stop),
+    ]);
+    if (session.id !== sessionID || active[sessionID] || inbox.length || permissions.length || (await client.session.active(options()))[sessionID]) return;
+    const reply = turnReply(data, submissionID);
+    return { succeeded: Boolean(reply?.final || session.outcome === 'succeeded' && reply?.answer),
+      settled: Boolean(reply && session.outcome) };
+  }
+
+  private reconcileWhenIdle(workId: string, run: RunRecord) {
+    if (this.reconciling.has(workId) || this.stop.signal.aborted) return;
+    const signal = this.stop.signal;
+    const watch = async () => {
+      while (!signal.aborted) {
+        await delay(1_000, undefined, { signal });
+        const item = this.dispatcher.items.get(workId);
+        if (!item || this.store.get(run.id).state !== 'indeterminate') return;
+        if (item.state !== 'indeterminate' || !item.leaseId) continue;
+        const evidence = await this.turnSettlement(run.sessionID!, run.submissionID!, signal).catch(() => undefined);
+        if (evidence?.succeeded || evidence?.settled) {
+          const resolved = await this.dispatcher.resolve(workId, item.leaseId, evidence.succeeded ? 'succeeded' : 'failed', 'runtime-reconciled')
+            .catch(() => false);
+          if (resolved) return;
+        }
+      }
+    };
+    this.reconciling.set(workId, watch().catch(() => {}).finally(() => { this.reconciling.delete(workId); }));
   }
 
   workRunState(item: WorkItem) {
@@ -1088,6 +1136,7 @@ export class ChatService {
       this.resolveTurn(item, 'succeeded');
       return { state: 'succeeded' } as const;
     }
+    if (item.source === 'direct' && run.mode === 'web-chat' && this.store.runStore === 'web') this.reconcileWhenIdle(item.id, run);
   }
 
   async canResolveTurn(item: WorkLease, outcome: ResolvedOutcome) {
@@ -1103,7 +1152,8 @@ export class ChatService {
     if (!item.runId || !this.store.hasTurn(item.runId)) return;
     const run = this.store.get(item.runId);
     if (run.state === 'indeterminate' || run.state === 'accepted' && outcome !== 'succeeded') {
-      this.store.change(run.id, outcome === 'succeeded' ? 'verified' : outcome, { finishedAt: Date.now() });
+      this.store.change(run.id, outcome === 'succeeded' ? 'verified' : outcome,
+        { finishedAt: Date.now(), ...(outcome === 'succeeded' && { errors: [] }) });
       const session = this.store.sessions(true).find(({ upstreamID }) => upstreamID === run.sessionID);
       if (session) this.notify(session.id);
     }
@@ -1782,24 +1832,17 @@ export class ChatService {
       if (count.inbox !== 0 || count.messages !== 1) throw new Error('Unexpected durable submission count');
       clock.mark('settle');
       signal.throwIfAborted();
-      sent = false;
       const calls = this.runtime.gatewaySince(cursor);
-      const replied = async () => {
-        const data = await latestMessages(client, sessionID);
-        const index = data.findIndex((message) => message.id === run.submissionID);
-        if (index < 0) return;
-        return data.slice(0, index).filter((message) => message.type === 'assistant')
-          .flatMap((message) => message.content.flatMap((part) => part.type === 'text' ? [part.text] : []))
-          .find((text) => text.trim());
-      };
-      const verified = outcome === 'succeeded' && calls.some((call) => call.status === 200 && call.output !== 'empty');
-      const answer = verified && (delegation || (!input.workbook && !workbookWritten)) && await replied();
+      const completion = (delegation || !input.workbook && !workbookWritten)
+        ? turnReply(await latestMessages(client, sessionID, run.submissionID!, signal), run.submissionID!) : undefined;
+      sent = false;
+      const completed = outcome === 'succeeded' && calls.some((call) => call.status === 200 && call.output !== 'empty');
+      const final = !delegation && !task && !input.workbook && !workbookWritten && completion?.final;
+      const verified = completed || Boolean(final);
+      const answer = final || (completed && completion?.answer);
       clock.mark('reply');
       if (!verified || (!input.workbook && !workbookWritten && !answer) || (delegation && !answer)) {
-        if (calls.some((call) => call.error === 'local-gateway-restarting')) error = await localGatewayFailure(localGatewayRestartMessage);
-        else if (calls.some((call) => call.error === 'timeout')) error = 'The model gateway timed out. Try again when the service is available';
-        else if (calls.length && calls.every((call) => call.output === 'empty')) error = 'The model returned an empty response. Try again';
-        else error = 'The model request failed. Try again when the service is available';
+        error = await modelTurnFailure(calls);
       } else {
         signal.throwIfAborted();
         if (input.workbook || workbookWritten) {
@@ -1837,6 +1880,19 @@ export class ChatService {
             'The turn could not be confirmed. OEP requested cancellation and will check the session';
         try { await client.session.interrupt({ sessionID }, call()); }
         catch { /* The durable inbox and active status remain authoritative. */ }
+        if (!delegation && !task && !input.workbook && !workbookWritten && !signal.aborted) {
+          const evidence = await until(async deadline => {
+            const checking = AbortSignal.any([signal, deadline]);
+            checking.throwIfAborted();
+            const observed = await this.turnSettlement(sessionID, run.submissionID!, checking).catch(() => undefined);
+            return observed?.settled || observed?.succeeded ? observed : undefined;
+          }, 8_000).catch(() => undefined);
+          if (evidence) {
+            sent = false;
+            state = evidence.succeeded ? 'verified' : 'failed';
+            error = evidence.succeeded ? undefined : calls.length ? await modelTurnFailure(calls) : 'The turn could not be completed';
+          }
+        }
       } else if (reason instanceof HttpError) error = reason.message;
       else if (this.stop.signal.aborted) error = 'OEP stopped before this turn could finish';
       else error = input.workbook || workbookWritten ? 'Workbook data could not be verified. The model must write valid workbook data' : 'The turn could not be completed';
@@ -1895,6 +1951,8 @@ export class ChatService {
       this.recovering.delete(run.id);
       this.notify(session.id);
     }
+    return state === 'indeterminate' && !cancelled.aborted && !stopped && !task && !delegation &&
+      !input.workbook && !workbookWritten && this.store.runStore === 'web';
   }
 
   download(session: WebSession, id: string) {
@@ -1922,5 +1980,6 @@ export class ChatService {
       standaloneDispatchers.delete(this.ledger);
     }
     await Promise.allSettled([...this.executing.values()].map(({ done }) => done));
+    await Promise.allSettled(this.reconciling.values());
   }
 }

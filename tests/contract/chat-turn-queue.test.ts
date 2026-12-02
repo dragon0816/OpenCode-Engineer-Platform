@@ -7,21 +7,24 @@ import { test } from 'node:test';
 import { ChatService } from '../../apps/adapter/src/http/chat.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
-import { waitForExit } from '../../scripts/phase0/probe-http.ts';
+import { until, waitForExit } from '../../scripts/phase0/probe-http.ts';
 
-type Message = { id: string; type: 'user' | 'assistant'; text?: string; content?: { type: 'text'; text: string }[] };
+type Message = { id: string; type: 'user' | 'assistant'; text?: string; finish?: 'stop'; content?: { type: 'text'; text: string }[] };
 
 // A synthetic OpenCode session whose first turn stays active until the test releases it, like a turn that is still
 // finishing its post-reply bookkeeping when the owner sends the next message.
-function syntheticRuntime(alias: string) {
+function syntheticRuntime(alias: string, first = 'normal') {
   const messages: Message[] = [];
   const prompts: string[] = [];
   const release = Promise.withResolvers<void>();
   let busy = false;
+  let missedOutcome = false;
   let profile: Record<string, unknown> = {};
   const runtime = {
     alias, aliases: [alias], setTurnBoundary: () => undefined,
-    gatewayCursor: () => 0, gatewaySince: () => [{ status: 200, output: 'text' }], redact: (text: string) => text,
+    gatewayCursor: () => 0, gatewaySince: () => prompts.length === 1 && first !== 'normal'
+      ? [{ status: 409 }, ...(first === 'final-before-error' ? [{ status: 200, output: 'text' }] : [])]
+      : [{ status: 200, output: 'text' }], redact: (text: string) => text,
     client: {
       session: {
         create: async (input: object) => (profile = { ...input, id: 'synthetic-session' }),
@@ -30,12 +33,21 @@ function syntheticRuntime(alias: string) {
           messages.push({ id: input.id, type: 'user', text: input.text });
           busy = true;
           void (prompts.length === 1 ? release.promise : Promise.resolve()).then(() => {
-            messages.push({ id: 'reply-' + input.id, type: 'assistant', content: [{ type: 'text', text: 'Synthetic reply' }] });
+            if (prompts.length !== 1 || first !== 'outcome-read-failed') {
+              messages.push({ id: 'reply-' + input.id, type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'Synthetic reply' }] });
+            }
             busy = false;
           });
           return { id: input.id, sessionID: input.sessionID };
         },
-        get: async () => ({ ...profile, model: { id: alias, providerID: 'oep-relay' }, ...(!busy && { outcome: 'succeeded' }) }),
+        get: async () => {
+          if (!busy && prompts.length === 1 && first === 'outcome-read-failed' && !missedOutcome) {
+            missedOutcome = true;
+            throw new Error('Synthetic outcome read failed');
+          }
+          return { ...profile, model: { id: alias, providerID: 'oep-relay' },
+            ...(!busy && { outcome: prompts.length === 1 && first !== 'normal' ? 'failed' : 'succeeded' }) };
+        },
         update: async () => {}, active: async () => busy ? { 'synthetic-session': true } : {}, inbox: { list: async () => [] },
         interrupt: async () => {},
       },
@@ -87,3 +99,26 @@ test('a message sent while the previous turn finishes waits behind it instead of
     assert.deepEqual([store.get(first.id).state, store.get(second.id).state], ['verified', 'verified']);
   } finally { await chat.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
 });
+
+for (const [behavior, expected] of [['outcome-read-failed', 'failed'], ['final-before-error', 'verified']] as const) {
+  test(`a queued message advances after ${behavior}`, { timeout: 30_000 }, async () => {
+    const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-turn-reconcile-'));
+    for (const folder of ['sessions', 'model-work']) mkdirSync(join(root, folder));
+    const store = new WebStore(join(root, 'web.sqlite'));
+    const { runtime, prompts, release } = syntheticRuntime('synthetic-model-a', behavior);
+    const chat = new ChatService(store, runtime as unknown as Runtime, root, join(root, 'audit.jsonl'), () => {});
+    try {
+      const session = await chat.create('inspector');
+      const first = { id: randomUUID(), text: 'First question', attachments: [], workbook: false };
+      const next = { id: randomUUID(), text: 'Next question', attachments: [], workbook: false };
+      await chat.submit(session, first);
+      await until(async () => prompts.length || undefined, 10_000);
+      assert.equal((await chat.submit(session, next)).state, 'accepted');
+      release();
+      await until(async () => store.get(next.id).state === 'verified' || undefined, 12_000);
+      assert.deepEqual(prompts, [first.text, next.text]);
+      assert.equal(store.get(first.id).state, expected);
+      assert.equal(store.get(first.id).errors.length, expected === 'verified' ? 0 : 1);
+    } finally { release(); await chat.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
+  });
+}
