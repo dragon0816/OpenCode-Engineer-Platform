@@ -231,6 +231,7 @@ test('static reader hands refused, challenged and script-rendered pages to the b
     if (path === '/shell') return response.writeHead(200, { 'content-type': 'text/html' }).end(shell);
     if (path === '/image-only') return response.writeHead(200, { 'content-type': 'text/html' }).end('<main><img src="/a.png" alt="SVG"></main>');
     if (path === '/redirect-shell') return response.writeHead(302, { location: '/shell' }).end();
+    if (path === '/script-only') return response.writeHead(200, { 'content-type': 'text/html' }).end('<div id="app"></div><script src="/app.js"></script>');
     response.writeHead(200, { 'content-type': 'text/html' }).end(article);
   });
   server.listen(0, '127.0.0.1');
@@ -278,6 +279,11 @@ test('static reader hands refused, challenged and script-rendered pages to the b
       const shellText = await get('/shell');
       assert.equal(shellText.rendered, undefined);
       assert.match(shellText.text, /Loading/);
+      // The static text may be incomplete, and the result says why.
+      assert.match(shellText.notice ?? '', /builds its content with JavaScript/);
+      // A page with no static text needs a browser: that is not reported as a network failure.
+      await assert.rejects(get('/script-only'), /web-read-script-required/);
+      assert.equal(webReadIssue(new WebReadError('web-read-script-required')), 'script');
       await assert.rejects(get('/refused'), /web-read-unavailable/);
       renderer = async url => ({ title: 'Rendered', text: 'x', truncated: false, url: url.href });
       assert.match((await get('/shell')).text, /Loading/);
