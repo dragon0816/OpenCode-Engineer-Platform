@@ -80,6 +80,12 @@ export function dispatchTelegram(dispatcher: Dispatcher, inbox: TelegramInbox, c
         return { state: 'timed_out', reason: 'channel-deadline' };
       }
       if (budget?.aborted && reply !== undefined) {
+        const savedReply = item.payload.salesNote === true
+          ? router.salesNotes?.recover(destination, id, JSON.parse(String(saved.payload)) as Message) : undefined;
+        if (savedReply !== undefined) {
+          finish(item, savedReply, false, 'completed', progress);
+          return { state: 'succeeded' };
+        }
         deadline(item);
         return { state: 'timed_out', reason: 'channel-deadline' };
       }

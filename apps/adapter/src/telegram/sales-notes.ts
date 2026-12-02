@@ -2,7 +2,6 @@ import { setTimeout } from 'node:timers/promises';
 import type { Card } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import type { ChannelLocale, ChannelReply, Destination } from '../channels/transport.ts';
-import { objectRecord } from '../opencode/tool-transport.ts';
 import { checkpointHash } from '../runs/workflow-checkpoint.ts';
 import { salesFields, salesNoteFields, salesNotesVault, salesNotesWorkflowId, salesSource } from '../runs/sales-notes-workflow.ts';
 import { workflowNoteId, workflowPhotoBytes, workflowPhotoCount } from '../runs/workflow-note.ts';
@@ -162,12 +161,11 @@ export class TelegramSalesNotes {
         assistant: owner.agentId, model: this.ledger.agents().find(agent => agent.id === owner.agentId)?.defaultModel ?? this.model(), gateway: true,
         channel, signal, current, note: { operation: key, metadata, captions },
       }, 'owner');
-      const run = await done;
+      await done;
+      const saved = this.recover(owner, id, message);
+      if (saved !== undefined) return saved;
       signal.throwIfAborted();
-      const output = objectRecord(run.outputs);
-      const fields = objectRecord(output?.fields);
-      if (run.status !== 'succeeded' || typeof output?.text !== 'string' || !fields) throw new Error('Sales note did not complete');
-      return this.summary(locale, message, output.text, fields);
+      throw new Error('Sales note did not complete');
     } catch {
       signal.throwIfAborted();
       failed();

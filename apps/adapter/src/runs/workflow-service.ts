@@ -755,6 +755,11 @@ export class WorkflowService {
               const photos = workflowPhotos(inputs.photos as string[], this.uploads, context.channel);
               const title = analysis.fields[String(inputs.title_field)]?.slice(0, 512).toWellFormed() ||
                 analysis.text.trim().split(/\r?\n/)[0].slice(0, 120).toWellFormed();
+              result = { id: key, text: analysis.text, fields: analysis.fields };
+              if (bytes + Buffer.byteLength(JSON.stringify(result)) > limits.bytes) {
+                failure = 'workflow-budget-data';
+                throw new Error(failure);
+              }
               state = mode === 'preview' ? 'planned' : 'succeeded';
               if (mode === 'run') {
                 assertCurrent();
@@ -764,7 +769,6 @@ export class WorkflowService {
                     photos: photos.map(({ id, bytes, mime }, index) => ({ bytes, mime, ocr: photoOcr.get(id) ?? null,
                       caption: context.note?.captions[index] })) } });
               }
-              result = { id: key, text: analysis.text, fields: analysis.fields };
               break;
             }
             case targets.coding: {
@@ -1164,7 +1168,8 @@ export class WorkflowService {
 
 const stepCodes = new Set(['ocr-input-invalid', 'ocr-no-text', 'extract-fields-invalid', 'extract-fields-too-uncertain',
   'extract-fields-review-required', 'workflow-web-unavailable', 'workflow-web-blocked', 'workflow-web-handoff',
-  'sales-orders-report', 'sales-orders-reconcile', 'workflow-upload-invalid', 'host-grant-required']);
+  'sales-orders-report', 'sales-orders-reconcile', 'workflow-upload-invalid', 'host-grant-required',
+  'workflow-gateway-required', 'workflow-vision-unavailable', 'workflow-note-invalid']);
 
 function originCompletion(knowledge: Runtime['knowledge'], context: Context) {
   return context.inTurn ? knowledge?.workflowInTurn : knowledge?.propose;
