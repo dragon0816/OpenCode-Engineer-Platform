@@ -239,6 +239,9 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           release.resolve();
           await page.ready(`document.querySelector('#messages [data-routed-entered="${copiedId}"]')`, 90_000);
           assert.ok(delivered.some(part => part.includes('SYNTHETIC SEPARATE QUESTION ' + locale)));
+          // OpenCode records a tool call under the ID the model gave it. A delivery receipt relies on that to find a
+          // completion in the transcript (see deliveryEvidence).
+          await page.ready(`[...document.querySelectorAll('#messages .tool-card')].some(card => /^status-\\d+$/.test(card.dataset.tool))`, 60_000);
           await page.ready(`[...document.querySelectorAll('#messages .message.user')].some(entry => entry.textContent.includes('SYNTHETIC QUEUED EDITED ${locale}')) &&
             !${routedEntry(queuedId)} && document.querySelector('#pending-messages').hidden && !document.querySelector('#send').disabled`, 90_000);
           assert.ok(await page.evaluate<number>("[...document.querySelectorAll('#messages .message.assistant')].filter(entry => entry.textContent.includes('SYNTHETIC_REPLY')).length") >= 2);
