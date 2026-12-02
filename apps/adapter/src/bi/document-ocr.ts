@@ -25,7 +25,7 @@ export function ocrLocator(locator: string, ocr?: OcrProvenance) {
   return ocr ? `${locator} [OCR: ${ocr.engine}]` : locator;
 }
 
-type Vision = NonNullable<Runtime['knowledge']>['ocrVision'];
+type Vision = Pick<NonNullable<Runtime['knowledge']>['ocrVision'], 'select' | 'probeSupport' | 'recognize'>;
 type OcrPage = { status: 'local' | 'model' | 'failed'; warning?: string; ocr?: OcrProvenance;
   text?: string; table?: string; lines?: OcrLine[]; width?: number; height?: number };
 export type DocumentOcr = (input: Record<string, unknown>, signal: AbortSignal) => Promise<OcrPage>;

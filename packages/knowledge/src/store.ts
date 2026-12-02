@@ -17,6 +17,8 @@ import { biTemplate, type BiSchemaTemplate } from './bi/schema-template.ts';
 import { editionDomains, packageClassification, PortableError, readPortable, writePortable } from './portable.ts';
 import { knowledgeIntroduction, type KnowledgeIntroduction } from './introduction.ts';
 import { windowEligible, windowPolicy, windowSnapshot, type WindowPolicy } from './git/edition.ts';
+import { workflowCardEdition, workflowCardPublisher, workflowCardRevision, workflowSourceRef, type WorkflowCardWrite } from './workflow-cards.ts';
+import { workflowSourceArchive } from './workflow-source.ts';
 
 type RepositoryReview = { vault: Snapshot['vault']; repositorySnapshot: Snapshot; allowModel: boolean; parent: string | null };
 type DomainOverrides = Record<string, DomainAssignment>;
@@ -344,6 +346,50 @@ export class KnowledgeStore {
   snapshot(vault: string, revision?: string) {
     const publication = this.publication(vault, revision);
     return publication && this.readSnapshot(publication);
+  }
+
+  workflowCardReceipt(vault: string, operation: string) {
+    const revision = workflowCardRevision(operation);
+    const snapshot = this.snapshot(vault, revision);
+    if (snapshot?.publication.publisher === workflowCardPublisher) return snapshot.cards.find(card => card.version === revision);
+  }
+
+  upsertWorkflowCard(input: WorkflowCardWrite, markLocal: (vault: string, revision: string) => void) {
+    return this.transaction(() => {
+      const receipt = this.workflowCardReceipt(input.vault.id, input.operation);
+      if (receipt) {
+        if (receipt.id !== input.id) throw new Error('Workflow knowledge operation is already used');
+        return receipt;
+      }
+      const current = this.publication(input.vault.id);
+      if (this.managedVault(input.vault.id)) throw new Error('This vault requires a reviewed publication');
+      const { snapshot, revision, card, rawData } = workflowCardEdition(input, current && this.readSnapshot(current),
+        current?.published_at ?? 0, Date.now());
+      if (rawData) {
+        this.putBlob(rawData.hash, rawData.manifest);
+        for (const { bytes, sha256 } of rawData.attachments) this.putBlob(sha256, bytes);
+      }
+      markLocal(input.vault.id, revision);
+      this.writeSnapshot(snapshot, Buffer.from(canonical(snapshot)), false);
+      return card;
+    });
+  }
+
+  private workflowSource(vault: string, id: string) {
+    const snapshot = this.snapshot(vault);
+    if (snapshot?.publication.publisher !== workflowCardPublisher) return;
+    const source = snapshot.sources.find(source => source.id === id);
+    if (source?.sha256 && source.ref === workflowSourceRef(vault, id)) return this.blob(source.sha256);
+  }
+
+  workflowCardSource(vault: string, id: string) {
+    const manifest = this.workflowSource(vault, id);
+    if (manifest) return workflowSourceArchive(manifest, hash => this.blob(hash));
+  }
+
+  workflowCardSourceDetails(vault: string, id: string): { text: string; metadata: Record<string, unknown> } | undefined {
+    const manifest = this.workflowSource(vault, id);
+    if (manifest) return JSON.parse(manifest.toString('utf8'));
   }
 
   private readSnapshot(publication: Publication) {

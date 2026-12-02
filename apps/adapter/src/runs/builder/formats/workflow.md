@@ -41,6 +41,16 @@ Rules:
 - `oep/extract-fields@1.0.0`: `ocr` from the OCR step, fixed `fields` (`{name, type, example, label?, labels?, options?,
   required?}`; types text, number, integer, date, email, phone, select), optional `threshold` and `use_model`. Fields below
   the threshold pause at a confirmation form (owner runs only; put it before any write). Bind `["csv"]` or `["json"]` to a file write.
+- `oep/vision-complete@1.0.0`: `photos` is a multiple upload parameter for up to 10 PNG/JPEG images, `prompt` is the task,
+  and optional `input` is supporting data such as a caption. Returns `text`. The Gateway image model sees the photos in order
+  and receives Windows OCR hints when available.
+- `oep/knowledge-card-upsert@1.0.0`: bind `photos` to the same upload list and `result` to the vision step's `text`.
+  Use a fixed `destination` (`{id, title, type}`) and a fixed `fields` array of field names. An optional `caption` supports
+  field evidence and `title_field` selects a field for the card title. The vision response must be JSON with `text` and
+  `fields`; supported values need `{value, evidence, confidence}` where the quote contains the literal value and occurs in
+  the text or the caption, and confidence is 0–1. Omitted or unsupported fields remain empty. The step returns `id`, `text`,
+  and `fields`. Owner runs write originals, available OCR and a card to a local Workflow-owned Knowledge edition. A preview
+  only plans the save. Keep the two steps together so the saved note includes the OCR from the vision step.
 - `oep/browser-operate@1.1.0`: fixed `actions` that may open any http or https site, intranet sites included. An optional
   top-level `"web": {"origins": ["https://host:port"]}` lists the sites for the owner's review. A step with `fill` or a click on
   anything but a labelled link sends data: a preview only plans it, a run performs it. An optional `consent` binding skips it
