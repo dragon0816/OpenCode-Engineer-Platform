@@ -2522,6 +2522,12 @@ Branch `t3/fix-workflow-builder-reliability`. Live A4 on the company test PC (1.
 - The install worker unpacks the embedded ZIP, reports bytes read as a SHA-256 verification percentage and extracts the verified release after the gateway choice. The setup log records elapsed times for the installed-version check, configuration read, local detection, the wizard's overall preflight, archive verification and ZIP extraction.
 - On the Windows host, a synthetic setup with a 360 MiB ZIP showed a responsive progress bar after 37 ms and the gateway choices after 932 ms. The log recorded 72 ms for the version check, 38 ms for configuration and 438 ms for local detection. Back and Cancel worked in the wizard, including Cancel during the check. The pinned NSIS 3.11 build and /EXTRACT smoke reproduced both fixture files and matched their manifest.
 
+## 2026-12-02 Build a company edition of desktop setup
+
+- `npm run build:desktop -- <version> --company-config <absolute file>` also builds `dist/OEP-<version>-windows-x64-desktop-company-setup.exe`. `OEP_COMPANY_GATEWAY_CONFIG` supplies the path when the flag is omitted. Supply a full `oep-gateway.json` outside the repository and its worktrees. The build applies the existing strict sidecar parser before packaging and reports only whether the company config passed validation.
+- Company setup extracts its preset into its temporary directory. An `oep-gateway.json` beside the executable takes precedence. The company wizard preselects the chosen file's optional `mode`, and the existing gateway setup applies its upstream and models. The installer still honors the user's selection and existing gateway settings.
+- The public setup and ZIP use the same inputs with or without a company build. The company preset lives in the internal installer, outside the ZIP and release manifest. The build prints that installer's SHA-256 separately with `internal distribution only`. Publish the public installer, ZIP and their existing checksums.
+
 ## 2026-12-01 Use a knowledge base in this OEP or as an offline file without publishing (owner request)
 
 Owner request: a private knowledge base must be usable by this OEP's assistants, and movable to another OEP, without Git or the marketplace. The builder's Publish step and the review page now offer three ways out of an approved review: 「在這台 OEP 使用」, 「匯出離線檔」 and 「發布」 (unchanged).
