@@ -13,6 +13,7 @@
 ### 公司版桌面安裝程式（2026-12-02 擁有者決定）
 
 - [x] 從儲存庫與工作樹外讀取、驗證 Gateway 設定，再嵌入公司版安裝程式。外部同名設定優先，精靈預選設定檔指定的模式。建置摘要分開列出公司版的 SHA-256 與內部發行標示。 [決策紀錄](DECISIONS.md#2026-12-02-build-a-company-edition-of-desktop-setup)
+- [x] 手動執行 Gateway CLI 時停用預設的 Python 位元碼寫入，受管理的 Gateway 將快取寫入資料目錄。記錄 tar 退出碼及錯誤，修復 NSIS 目錄中的 CRC 編譯，並以合成 ZIP 量測 .NET 解壓縮時間。 [決策紀錄](DECISIONS.md#2026-12-02-diagnose-windows-zip-extraction-and-keep-gateway-bytecode-in-data)
 
 ### 1.0.21 B1-A
 

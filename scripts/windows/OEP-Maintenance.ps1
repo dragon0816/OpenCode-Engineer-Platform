@@ -688,27 +688,31 @@ function Expand-VerifiedRelease($Archive, $Destination) {
     } else { Write-ExtractionNoteOEP 'tar: executable unavailable' }
 
     Write-ExtractionNoteOEP 'extract: using .NET ZIP extraction'
+    # Windows PowerShell's .NET Framework can hit MAX_PATH when tar left deep files behind.
+    $zipDestination = if ($PSVersionTable.PSEdition -ne 'Desktop') { $Destination }
+        elseif ($Destination.StartsWith('\\')) { '\\?\UNC\' + $Destination.Substring(2) }
+        else { '\\?\' + $Destination }
     # Antivirus can hold files that tar just wrote; retry the cleanup briefly.
-    for ($attempt = 1; [IO.Directory]::Exists($Destination); $attempt++) {
-        try { [IO.Directory]::Delete($Destination, $true) }
+    for ($attempt = 1; [IO.Directory]::Exists($zipDestination); $attempt++) {
+        try { [IO.Directory]::Delete($zipDestination, $true) }
         catch {
             if ($attempt -ge 10) { Write-ExtractionNoteOEP ('extract: cleanup failed: ' + $_.Exception.Message); throw }
             Start-Sleep -Milliseconds 500
         }
     }
-    [void][IO.Directory]::CreateDirectory($Destination)
+    [void][IO.Directory]::CreateDirectory($zipDestination)
     try { Initialize-ZipExtractorOEP }
     catch { Write-ExtractionNoteOEP ('extract: CRC helper unavailable, relying on the verified archive SHA-256: ' + $_.Exception.Message) }
     try {
         if ('OEP.ZipExtractor' -as [type]) {
-            [OEP.ZipExtractor]::Extract($Archive, $Destination, $entries.Count)
+            [OEP.ZipExtractor]::Extract($Archive, $zipDestination, $entries.Count)
         } else {
             # Compilation can be blocked by policy. The verified archive and file sizes still protect this path.
             $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
             try {
                 $directories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
                 foreach ($entry in $zip.Entries) {
-                    $path = [IO.Path]::Combine($Destination, $entry.FullName.Replace('/', '\'))
+                    $path = [IO.Path]::Combine($zipDestination, $entry.FullName.Replace('/', '\'))
                     $parent = [IO.Path]::GetDirectoryName($path)
                     if ($directories.Add($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
                     $source = $entry.Open()

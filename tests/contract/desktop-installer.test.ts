@@ -323,10 +323,12 @@ test('setup checks the ZIP SHA-256 before extraction and the extractor rejects a
   const fixture = setupFixture();
   try {
     const contents = Buffer.from('synthetic ZIP CRC test contents');
-    const filename = '資料/é/data.txt';
+    const filename = 'data.txt';
+    const unicodeFilename = '資料/é/model.txt';
+    const files = [filename, unicodeFilename].map(path => ({ path, size: contents.length, sha256: sha256(contents) }));
     const manifest = { format: 1, platform: 'windows-x64', variant: 'desktop', version: '7.8.9',
-      files: [{ path: filename, size: contents.length, sha256: sha256(contents) }] };
-    const zip = Buffer.from(zipSync({ [filename]: contents,
+      files };
+    const zip = Buffer.from(zipSync({ [filename]: contents, [unicodeFilename]: contents,
       'config/release.manifest.json': Buffer.from(JSON.stringify(manifest)) }, { level: 0 }));
     const corrupt = Buffer.from(zip);
     const dataOffset = corrupt.indexOf(contents);
@@ -351,8 +353,41 @@ test('setup checks the ZIP SHA-256 before extraction and the extractor rejects a
     writeFileSync(source, zip);
     fixture.run([...args, sha256(zip)], 0, setup, pluginDir);
     assert.deepEqual(readFileSync(join(output, filename)), contents);
-    const success = readFileSync(fixture.log, 'utf8').slice(failure.length);
-    assert.doesNotMatch(success, /\.NET ZIP extraction/);
+    assert.deepEqual(readFileSync(join(output, unicodeFilename)), contents);
+  } finally { fixture.cleanup(); }
+});
+
+test('ZIP fallback replaces partial tar output with files beyond the legacy Windows path limit', { skip: !windows }, () => {
+  const fixture = setupFixture();
+  try {
+    const source = join(fixture.root, 'fallback.zip');
+    const output = join(fixture.root, 'fallback');
+    const deep = Array.from({ length: 5 }, (_, index) => `${index}-${'p'.repeat(54)}`).join('/');
+    const files = Object.fromEntries(Array.from({ length: 130 }, (_, index) => [`${deep}/資料-${index}.txt`, Buffer.from(`${index}`)]));
+    const zip = zipSync(files);
+    writeFileSync(source, zip);
+    const script = join(fixture.root, 'force-fallback.ps1');
+    writeFileSync(script, String.raw`
+param($Maintenance, $Archive, $Destination, $Hash, $Deep)
+. $Maintenance
+function Invoke-ReleaseTarOEP($Tar, $Archive, $Destination) {
+    $leftover = '\\?\' + [IO.Path]::Combine($Destination, $Deep.Replace('/', '\'))
+    [void][IO.Directory]::CreateDirectory($leftover)
+    [IO.File]::WriteAllText([IO.Path]::Combine($leftover, 'stale.txt'), 'partial tar output')
+    return $false
+}
+Expand-Release $Archive $Destination $Hash
+`);
+    const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+      resolve('scripts/windows/OEP-Maintenance.ps1'), source, output, sha256(zip), deep], {
+      encoding: 'utf8', env: fixture.env, timeout: 30_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /using \.NET ZIP extraction/);
+    assert.doesNotMatch(result.stdout, /CRC helper unavailable/);
+    assert.ok(!existsSync(join(output, deep, 'stale.txt')));
+    for (const [name, contents] of Object.entries(files)) assert.deepEqual(readFileSync(join(output, name)), contents);
   } finally { fixture.cleanup(); }
 });
 
