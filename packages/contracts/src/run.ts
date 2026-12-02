@@ -3,6 +3,21 @@ export type RunState = 'accepted' | 'running' | 'awaiting_permission' | 'backgro
 export type FileIdentity = { device: string; inode: string; created: string; modified: string; changed: string; bytes: number; sha256: string };
 export type FileDigest = { path: string; sha256: string; bytes: number; identity?: FileIdentity };
 
+export type HelperTurnTiming = {
+  totalMs: number;
+  queueMs: number;
+  projectMs: number;
+  pendingMs: number;
+  attachmentsMs: number;
+  copyMs: number;
+  preflightMs: number;
+  webSearchMs: number;
+  spawnToOutputMs?: number;
+  cliMs?: number;
+  collectMs: number;
+  proposalMs: number;
+};
+
 export type ModelCall = {
   request: number;
   status: number;
@@ -52,6 +67,8 @@ export type RunRecord = {
   external?: {
     provider: 'codex_cli' | 'claude_code' | 'cursor_agent' | 'gemini_cli'; text: string; digest: string; includesSources: boolean;
     reply?: string; copyDirectory?: string; manifestSha256?: string; files?: { index: number; name: string; deleted: boolean }[];
+    timings?: HelperTurnTiming;
+    helperSession?: { id: string; scope: string };
     issue?: { code: string; item?: string };
   };
   retries: number;

@@ -1,3 +1,5 @@
+import { StringDecoder } from 'node:string_decoder';
+import { uuid } from './attachments.ts';
 import { DelegationError } from './delegation-ledger.ts';
 import type { Provider } from './external-ledger.ts';
 
@@ -20,6 +22,7 @@ export type HelperStatus = {
 };
 
 export const unavailableHelper: HelperStatus = { installation: 'unknown', login: 'unknown' };
+export const helperOutputLimit = 200_000;
 export const helperReady = (status: HelperStatus) => status.installation === 'detected' && status.login === 'signedIn';
 // Doctor reports whether the CLI was found, whether it is signed in, and its version.
 export const helperDoctorReason = (status: HelperStatus) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
@@ -69,7 +72,8 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
 }
 
 // Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
-export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number) {
+export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }) {
+  const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;
   if (operation === 'version') return ['--version'];
   if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun];
   if (provider === 'cursor_agent') {
@@ -79,11 +83,14 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   if (provider === 'codex_cli') {
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];
     return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]),
-      'exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--sandbox', 'workspace-write', '--skip-git-repo-check', '-'];
+      'exec', '--json', ...(!chat ? ['--ephemeral'] : []), '--ignore-user-config', '--ignore-rules',
+      '--sandbox', 'workspace-write', '--skip-git-repo-check', ...(resume ? ['resume', resume] : []), '-'];
   }
   if (operation === 'login') return ['auth', 'status'];
   if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) throw new DelegationError('external-budget-unavailable');
-  return ['--print', '--input-format', 'text', '--output-format', 'json', '--no-session-persistence', '--safe-mode',
+  return ['--print', '--input-format', 'text', '--output-format', chat ? 'stream-json' : 'json',
+    ...(chat ? ['--verbose', '--include-partial-messages'] : ['--no-session-persistence']),
+    ...(resume ? ['--resume', resume] : []), '--safe-mode',
     '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools, '--allowedTools', claudeTools,
     '--disallowedTools', 'mcp__*', 'Bash', 'PowerShell', 'WebSearch', 'WebFetch', 'Agent(web-fetch)',
     ...(turns === undefined ? [] : ['--max-turns', String(turns)])];
@@ -174,14 +181,20 @@ export function cliLoginDetails(provider: Provider, exit: number, output: string
 export const cliLogin = (provider: Provider, exit: number, output: string) => cliLoginDetails(provider, exit, output).login;
 
 export function checkCliResult(provider: Provider, output: string) {
+  return parsedCliResult(provider, output).reply;
+}
+
+const sessionId = (value: unknown) => typeof value === 'string' && uuid.test(value) ? value : undefined;
+
+export function parsedCliResult(provider: Provider, output: string, streamingClaude = false): { reply: string; session?: string } {
   try {
     if (provider === 'gemini_cli') {
       const { response, error } = object(output);
-      if (error === undefined && typeof response === 'string') return response;
+      if (error === undefined && typeof response === 'string') return { reply: response };
     } else if (provider !== 'codex_cli') {
-      const result = object(output);
+      const result = streamingClaude ? output.trim().split(/\r?\n/).map(object).at(-1)! : object(output);
       if (result.type === 'result' && result.subtype === 'success' && result.is_error === false && typeof result.result === 'string') {
-        return result.result;
+        return { reply: result.result, ...(provider === 'claude_code' && { session: sessionId(result.session_id) }) };
       }
     } else {
       const events = output.trimEnd().split(/\r?\n/).map(object);
@@ -189,13 +202,83 @@ export function checkCliResult(provider: Provider, output: string) {
           events.filter(({ type }) => type === 'turn.started').length === 1 &&
           events.filter(({ type }) => type === 'turn.completed').length === 1 &&
           events.every(({ type }) => typeof type === 'string' && type !== 'error' && type !== 'turn.failed')) {
-        return events.flatMap(({ type, item }) => {
+        const reply = events.flatMap(({ type, item }) => {
           if (type !== 'item.completed' || !item || typeof item !== 'object') return [];
           const message = item as Record<string, unknown>;
           return message.type === 'agent_message' && typeof message.text === 'string' ? [message.text] : [];
         }).join('\n');
+        return { reply, session: sessionId(events[0].thread_id) };
       }
     }
   } catch { /* Discard raw CLI output on protocol errors. */ }
   throw new DelegationError('external-cli-invalid-output');
+}
+
+// Stream only assistant text. Tool arguments, diagnostics and other protocol frames stay out of the transcript.
+export function cliTextStream(provider: Provider, publish: (text: string) => void) {
+  const decoder = new StringDecoder('utf8');
+  const messages = new Map<string, string>();
+  let pending = '';
+  let claudeMessage = '';
+  let last = '';
+  let dropping = false;
+  let sawResult = false;
+  const frame = (line: string) => {
+    try {
+      const item = object(line);
+      if (provider === 'codex_cli' && (item.type === 'item.updated' || item.type === 'item.completed')) {
+        const message = item.item as Record<string, unknown> | undefined;
+        if (message?.type === 'agent_message' && typeof message.id === 'string' && typeof message.text === 'string') {
+          messages.set(message.id, message.text.slice(0, 24_000));
+        }
+      } else if (provider === 'claude_code' && item.type === 'stream_event' && !item.parent_tool_use_id) {
+        const event = item.event as { type?: string; delta?: { type?: string; text?: string } } | undefined;
+        if (event?.type === 'message_start') claudeMessage = '';
+        if (event?.type === 'content_block_delta' && event.delta?.type === 'text_delta' && typeof event.delta.text === 'string') {
+          claudeMessage = (claudeMessage + event.delta.text).slice(0, 24_000);
+          messages.set('claude', claudeMessage);
+        }
+      } else if (item.type === 'result' && item.is_error === false && typeof item.result === 'string') {
+        messages.set('result', item.result.slice(0, 24_000));
+        messages.delete('claude');
+      } else if (provider === 'gemini_cli' && typeof item.response === 'string' && item.error === undefined) {
+        messages.set('result', item.response.slice(0, 24_000));
+      }
+      sawResult ||= item.type === 'result';
+      return sawResult;
+    } catch { return true; }
+  };
+  const claude = provider === 'claude_code';
+  const append = (chunk: string) => {
+    const lines = chunk.split('\n');
+    const remainder = lines.pop()!;
+    const retained: string[] = [];
+    for (const line of lines) {
+      if (!dropping && frame(pending + line) && claude) retained.push(pending + line + '\n');
+      pending = '';
+      dropping = false;
+    }
+    if (!dropping) pending += remainder;
+    // Claude's verbose mode includes tool transcripts. Apply the old stdout budget to its result, not those events.
+    if (claude && pending.length > helperOutputLimit) {
+      if (!sawResult && /^\s*\{\s*"type"\s*:\s*"(?:assistant|user|system|stream_event)"/.test(pending)) dropping = true;
+      else retained.push(pending);
+      pending = '';
+    }
+    const text = [...messages.values()].join('\n').slice(0, 24_000);
+    if (text !== last) { last = text; publish(text); }
+    return Buffer.from(retained.join(''));
+  };
+  return {
+    write(chunk: Buffer) {
+      const retained = append(decoder.write(chunk));
+      return claude ? retained : chunk;
+    },
+    finish() {
+      const tail = decoder.end();
+      if (!pending && !tail) return;
+      const retained = append(tail + '\n');
+      return claude ? retained : undefined;
+    },
+  };
 }

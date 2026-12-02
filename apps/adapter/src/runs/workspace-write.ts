@@ -4,6 +4,8 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath, WorkspacePathError } from './workspace.ts';
 
 export type OutputDirectory = { root: string; inode: string };
+export type CopyOperation = { kind: 'mkdir' | 'rmdir' | 'unlink'; path: string } |
+  { kind: 'write'; path: string; data: Buffer };
 const filesWorker = () => atRepo('workers/files/windows_write.py');
 const unavailable = () => new WorkspacePathError('Workspace output is unavailable');
 const outputName = /^[a-z\d][a-z\d._-]{0,119}$/;
@@ -40,4 +42,18 @@ export function writeWorkspaceFile(folder: OutputDirectory, name: string, data: 
   if (String(checkDirectory(folder.root).ino) !== folder.inode || identity.inode !== result.inode ||
       identity.sha256 !== result.sha256 || identity.sha256 !== hash) throw unavailable();
   return identity;
+}
+
+export function syncWorkspaceCopy(folder: OutputDirectory, operations: readonly CopyOperation[]) {
+  if (!operations.length) return;
+  if (process.platform !== 'win32') throw unavailable();
+  const entries = operations.map(action => [action.kind, action.path, action.kind === 'write' ? action.data.length : 0]);
+  const bytes = operations.flatMap(action => action.kind === 'write' ? [action.data] : []);
+  const result = spawnSync(process.env.OEP_PYTHON || 'python',
+    ['-I', '-B', filesWorker(), 'external-sync', folder.root, '-', folder.inode], {
+      input: Buffer.concat([Buffer.from(JSON.stringify(entries) + '\n'), ...bytes]),
+      windowsHide: true, timeout: 30_000, stdio: ['pipe', 'ignore', 'ignore'],
+      env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
+    });
+  if (result.status !== 0) throw unavailable();
 }

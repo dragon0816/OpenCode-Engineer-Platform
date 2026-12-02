@@ -6,10 +6,11 @@ import { helpers, type Provider, type Snapshot, type SnapshotFile } from './exte
 import { blockedExternalName, blockedExternalText, collectExternalReferences, externalExtension, maxExternalInput } from './external-sources.ts';
 import type { LocalReferences } from './local-references.ts';
 import type { WebSession, WebStore } from './web-store.ts';
+import type { ExternalTiming } from './external-timing.ts';
 
 export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, session: WebSession, provider: Provider,
   input: Turn, reply: { id: string; text: string } | undefined, attachments: AttachmentService, directory: string,
-  signal: AbortSignal, references?: LocalReferences): Promise<Snapshot> {
+  signal: AbortSignal, references?: LocalReferences, timing?: ExternalTiming, includeContent = true): Promise<Snapshot> {
   const original = store.sessionOwner(session);
   if (!original || ledger.agentModelSource(original.agentID) !== provider) throw new DelegationError('external-settings-changed');
   if (!ledger.external.settings(provider).enabled) throw new DelegationError('external-disabled');
@@ -21,12 +22,7 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   if (paths.some(path => path.split('/').some(part => blockedExternalName.test(part)))) {
     throw new DelegationError('external-secret', 'project file');
   }
-  const projectInput = binding && await folders!.helperInput(original.agentID, session.id, paths, maxExternalInput / 2, signal,
-    id => store.turn(session.id, id)?.run.external?.provider === provider);
-  signal.throwIfAborted();
-  const owner = store.sessionOwner(session);
-  if (!owner || owner.agentID !== original.agentID || owner.workspaceID !== original.workspaceID ||
-      ledger.agentModelSource(owner.agentID) !== provider) throw new DelegationError('external-settings-changed');
+  const owner = original;
   const settings = ledger.external.settings(provider);
   const policy = ledger.external.policy();
   if (!settings.enabled) throw new DelegationError('external-disabled');
@@ -52,41 +48,58 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   const labels: string[] = [];
   const referenceIds: string[] = [];
   let total = prompt.length;
-  for (const id of input.attachments) {
-    const attachment = store.attachment(session.id, id);
-    if (!attachment) {
-      referenceIds.push(id);
-      continue;
+  const readProject = async () => {
+    if (!binding) return;
+    const started = performance.now();
+    const project = await folders!.helperInput(owner.agentID, session.id, paths, maxExternalInput / 2, signal,
+      id => store.turn(session.id, id)?.run.external?.provider === provider);
+    timing?.add('pendingMs', project.pendingMs);
+    timing?.add('projectMs', performance.now() - started - project.pendingMs);
+    return project;
+  };
+  const readAttachments = async () => {
+    for (const id of input.attachments) {
+      const attachment = store.attachment(session.id, id);
+      if (!attachment) {
+        referenceIds.push(id);
+        continue;
+      }
+      if (blockedExternalName.test(attachment.name)) throw new DelegationError('external-secret', attachment.name);
+      const label = ledger.delegations.attachmentClassification(owner.workspaceID, id, attachment.original.sha256);
+      let selected: ReturnType<ReturnType<AttachmentService['verifiedSelection']>['next']>['value'];
+      try { selected = attachments.verifiedSelection(session.id, directory, [id]).next().value; }
+      catch { throw new DelegationError('external-changed', attachment.name); }
+      if (!selected) throw new DelegationError('external-changed', attachment.name);
+      const { data, projection } = selected;
+      qualify(attachment.name, ...[data, projection].filter((item): item is Buffer => Boolean(item)));
+      total += data.length + (projection?.length ?? 0);
+      if (total > maxExternalInput) throw new DelegationError('external-input-limit');
+      files.push({ sourceId: id, name: id + externalExtension(attachment.name), kind: 'attachment', sha256: sha256(data), bytes: data.length,
+        provenance: attachment.original, parents: [], ...(projection && { projection: { bytes: projection.length, sha256: sha256(projection) } }) });
+      labels.push(label);
+      buffers.push(data);
+      if (projection) buffers.push(projection);
     }
-    if (blockedExternalName.test(attachment.name)) throw new DelegationError('external-secret', attachment.name);
-    const label = ledger.delegations.attachmentClassification(owner.workspaceID, id, attachment.original.sha256);
-    let selected: ReturnType<ReturnType<AttachmentService['verifiedSelection']>['next']>['value'];
-    try { selected = attachments.verifiedSelection(session.id, directory, [id]).next().value; }
-    catch { throw new DelegationError('external-changed', attachment.name); }
-    if (!selected) throw new DelegationError('external-changed', attachment.name);
-    const { data, projection } = selected;
-    qualify(attachment.name, ...[data, projection].filter((item): item is Buffer => Boolean(item)));
-    total += data.length + (projection?.length ?? 0);
-    if (total > maxExternalInput) throw new DelegationError('external-input-limit');
-    files.push({ sourceId: id, name: id + externalExtension(attachment.name), kind: 'attachment', sha256: sha256(data), bytes: data.length,
-      provenance: attachment.original, parents: [], ...(projection && { projection: { bytes: projection.length, sha256: sha256(projection) } }) });
-    labels.push(label);
-    buffers.push(data);
-    if (projection) buffers.push(projection);
-  }
-  const selected = collectExternalReferences(references, session.id, referenceIds, workspaceLabel, maxExternalInput - total,
-    (path) => ledger.assistantProjects?.classificationForPath(path));
-  for (const { file, data } of selected.entries) { files.push(file); buffers.push(data); total += data.length; }
-  labels.push(...selected.revisions);
+    const selected = collectExternalReferences(references, session.id, referenceIds, workspaceLabel, maxExternalInput - total,
+      (path) => ledger.assistantProjects?.classificationForPath(path));
+    for (const { file, data } of selected.entries) { files.push(file); buffers.push(data); total += data.length; }
+    labels.push(...selected.revisions);
+  };
+  const [projectInput] = await Promise.all([readProject(),
+    timing ? timing.measure('attachmentsMs', readAttachments) : readAttachments()]);
+  signal.throwIfAborted();
+  const currentOwner = store.sessionOwner(session);
+  if (!currentOwner || currentOwner.agentID !== owner.agentID || currentOwner.workspaceID !== owner.workspaceID ||
+      ledger.agentModelSource(owner.agentID) !== provider || ledger.external.settings(provider).revision !== settings.revision ||
+      ledger.external.policy().revision !== policy.revision) throw new DelegationError('external-settings-changed');
   let project;
   if (binding && projectInput) {
     const current = ledger.assistantProjects?.get(owner.agentID);
     if (current?.revision !== binding.revision || current.identity !== binding.identity) throw new DelegationError('external-changed');
-    for (const [name, data] of projectInput.files) {
-      qualify(name, data);
+    for (const [name, { data, sha256 }] of projectInput.files) {
       total += data.length;
       if (total > maxExternalInput) throw new DelegationError('external-input-limit');
-      files.push({ sourceId: name, name, kind: 'workspace', sha256: sha256(data), bytes: data.length, provenance: {}, parents: [] });
+      files.push({ sourceId: name, name, kind: 'workspace', sha256, bytes: data.length, provenance: {}, parents: [] });
       buffers.push(data);
     }
     project = { assistant: owner.agentID, revision: binding.revision, ...(projectInput.drafts.length && { drafts: projectInput.drafts }) };
@@ -97,5 +110,5 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
     session: session.id, workspace: owner.workspaceID, workspaceLabel, labels, target, targetRevision: ledger.external.workspaceRevision(target),
     workspaceRevision: ledger.external.workspaceRevision(owner.workspaceID) }));
   return { id: input.id, sessionId: session.id, parentRunId: input.id, provider, settingsRevision: settings.revision, digest, manifest,
-    content: Buffer.concat(buffers) };
+    content: includeContent ? Buffer.concat(buffers) : Buffer.alloc(0) };
 }

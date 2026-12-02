@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { HttpError } from '../http/errors.ts';
 import { exploreProjectFolder, readHelperProject, readProjectGit, readProjectInputs, verifyProjectProposal, prepareProjectEdit, writeProjectEdit } from './assistant-project-folders.ts';
 import { DelegationError } from './delegation-ledger.ts';
-import { createExternalCopy, ExternalCopy, readExternalProjectChanges, verifiedExternalChanges } from './external-copy.ts';
+import { createExternalCopy, ExternalCopy } from './external-copy.ts';
+import { collectHelperTurn, stageHelperTurn } from './external-turn-copy.ts';
 import type { Snapshot } from './external-ledger.ts';
 import type { OutputDirectory } from './workspace-write.ts';
 import { UnverifiedWorkspaceCleanup } from './workspace-task.ts';
@@ -13,7 +14,7 @@ import { checkDirectory, scopedPath } from './workspace.ts';
 
 type Staged = ReturnType<ExternalCopy['stage']>;
 type WithoutCheck<T extends unknown[]> = T extends [...infer Args, unknown] ? Args : never;
-const { cancellation, operation, args } = workerData;
+let cancellation: Int32Array;
 const check = () => {
   if (Atomics.load(cancellation, 0)) throw new Error('Workspace operation cancelled');
 };
@@ -46,6 +47,8 @@ const tasks = {
   projectInputs: (...args: WithoutCheck<Parameters<typeof readProjectInputs>>) => readProjectInputs(...args, check),
   projectGit: (...args: WithoutCheck<Parameters<typeof readProjectGit>>) => readProjectGit(...args, check),
   helperProject: (...args: WithoutCheck<Parameters<typeof readHelperProject>>) => readHelperProject(...args, check),
+  stageHelperTurn: (...args: WithoutCheck<Parameters<typeof stageHelperTurn>>) => stageHelperTurn(...args, check),
+  collectHelperTurn: (...args: WithoutCheck<Parameters<typeof collectHelperTurn>>) => collectHelperTurn(...args, check),
   exploreProjectFolder: (...args: WithoutCheck<Parameters<typeof exploreProjectFolder>>) => exploreProjectFolder(...args, check),
   projectProposal: (...args: WithoutCheck<Parameters<typeof verifyProjectProposal>>) => verifyProjectProposal(...args, check),
   prepareProjectEdit: (...args: WithoutCheck<Parameters<typeof prepareProjectEdit>>) => prepareProjectEdit(...args, check),
@@ -65,15 +68,16 @@ const tasks = {
     return copy.collect(staged, check);
   },
   discardCopy(run: OutputDirectory) { new ExternalCopy(run).discard(check); },
-  outputManifest: verifiedExternalChanges,
-  projectChanges: (directory: string, sha: string) => readExternalProjectChanges(directory, sha, check),
 };
 export type WorkspaceTask = { [K in keyof typeof tasks]: { args: Parameters<(typeof tasks)[K]>; result: ReturnType<(typeof tasks)[K]> } };
+export type WorkspaceRequest = { operation: keyof WorkspaceTask; args: unknown[]; cancellation: Int32Array };
 export type WorkspaceTaskReply = { result: unknown } | { status: number; code: HttpError['detail']['code']; params: HttpError['detail']['params'] } |
   { code: DelegationError['code']; item: DelegationError['item'] } | { failed: true } | { unverifiedCleanup: true };
 
-function execute(): WorkspaceTaskReply {
+function execute(request: WorkspaceRequest): WorkspaceTaskReply {
   try {
+    const { operation, args } = request;
+    cancellation = request.cancellation;
     check();
     const task = tasks[operation as keyof WorkspaceTask] as (...values: typeof args) => unknown;
     return { result: task(...args) };
@@ -85,4 +89,5 @@ function execute(): WorkspaceTaskReply {
   }
 }
 
-parentPort!.postMessage(execute());
+if (workerData) parentPort!.postMessage(execute(workerData));
+else parentPort!.on('message', (request: WorkspaceRequest) => parentPort!.postMessage(execute(request)));

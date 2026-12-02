@@ -46,8 +46,8 @@ export function directCliFixture(root: string) {
     async connect(provider, signal) {
       const cli = await direct.connect(provider, signal);
       if (!('probe' in cli)) return cli;
-      return { ...cli, run: async (args, copy, stop, release, timeoutMs) => {
-        const receipt = await cli.run(args, copy, stop, async () => { await release(); launches++; }, timeoutMs);
+      return { ...cli, run: async (args, copy, stop, release, timeoutMs, streaming) => {
+        const receipt = await cli.run(args, copy, stop, async () => { await release(); launches++; }, timeoutMs, streaming);
         receipts.push(receipt);
         return receipt;
       } };

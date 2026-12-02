@@ -3,6 +3,25 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
+public static class HelperProcessJob
+{
+    public static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length != 3) return 251;
+            string commandLine = Encoding.UTF8.GetString(Convert.FromBase64String(args[1]));
+            using (var job = new PhaseZeroJob())
+            {
+                uint code = job.RunInherited(args[0], commandLine, args[2]);
+                var state = job.TerminateAndWait(10000);
+                return state.Item2 == 0 ? (int)Math.Min(code, 249) : 250;
+            }
+        }
+        catch { return 251; }
+    }
+}
+
 public sealed partial class PhaseZeroJob
 {
     // Starts an external helper CLI inside this Job with the caller's own token, environment and standard handles, and

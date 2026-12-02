@@ -215,25 +215,76 @@ def publish(root, name, content, expected_inode, before_rename=None, maximum=MAX
     if not valid_name(name.lower() if external else name) or len(content) > maximum:
         raise ValueError("Invalid output")
     with pinned(root, expected_inode) as handle:
-        temporary = "staging-" + uuid.uuid4().hex + ".tmp"
-        with child(handle, temporary, False, create=True) as file:
-            published = False
-            try:
-                verify(file, ntpath.join(root, temporary), False, exact=True)
-                count = w.DWORD()
-                check(write_file(file, content, len(content), c.byref(count), None))
-                if count.value != len(content):
-                    raise ValueError("Incomplete write")
-                check(flush(file))
-                if before_rename:
-                    before_rename()
-                rename(file, handle, name)
-                info = verify(file, ntpath.join(root, name), False, exact=True)
-                published = True
-                return {"inode": str(inode(info)), "sha256": hashlib.sha256(content).hexdigest()}
-            finally:
-                if not published:
-                    set_info(file, 4, c.byref(w.BOOL(True)), c.sizeof(w.BOOL))
+        return publish_relative(handle, root, name, content, before_rename)
+
+
+def publish_relative(handle, root, name, content, before_rename=None):
+    temporary = "staging-" + uuid.uuid4().hex + ".tmp"
+    with child(handle, temporary, False, create=True) as file:
+        published = False
+        try:
+            verify(file, ntpath.join(root, temporary), False, exact=True)
+            count = w.DWORD()
+            check(write_file(file, content, len(content), c.byref(count), None))
+            if count.value != len(content):
+                raise ValueError("Incomplete write")
+            check(flush(file))
+            if before_rename:
+                before_rename()
+            rename(file, handle, name)
+            info = verify(file, ntpath.join(root, name), False, exact=True)
+            published = True
+            return {"inode": str(inode(info)), "sha256": hashlib.sha256(content).hexdigest()}
+        finally:
+            if not published:
+                set_info(file, 4, c.byref(w.BOOL(True)), c.sizeof(w.BOOL))
+
+
+def sync_copy(root, expected_inode):
+    stream = sys.stdin.buffer
+    header = stream.readline(1024 * 1024 + 1)
+    if len(header) > 1024 * 1024 or not header.endswith(b"\n"):
+        raise ValueError("Invalid copy manifest")
+    operations = json.loads(header)
+    if not isinstance(operations, list) or len(operations) > 15000:
+        raise ValueError("Too many copy operations")
+    with pinned(root, expected_inode) as base:
+        total = 0
+        for operation, path, size in operations:
+            parts = path.split("/")
+            if len(parts) > 17 or not all(valid_name(part.lower()) for part in parts):
+                raise ValueError("Invalid copy path")
+            *parents, name = parts
+            with ExitStack() as stack:
+                handle = base
+                directory = root
+                for part in parents:
+                    directory = ntpath.join(directory, part)
+                    handle = stack.enter_context(child(handle, part, True))
+                    verify(handle, directory, True)
+                target = ntpath.join(directory, name)
+                if operation == "mkdir" and size == 0:
+                    with child(handle, name, True, create=True) as output:
+                        verify(output, target, True, exact=True)
+                elif operation in ("unlink", "rmdir") and size == 0:
+                    is_directory = operation == "rmdir"
+                    with child(handle, name, is_directory, modify=True) as output:
+                        verify(output, target, is_directory, exact=True)
+                        check(set_info(output, 4, c.byref(w.BOOL(True)), c.sizeof(w.BOOL)))
+                elif operation == "write" and 0 <= size <= MAX_COPY_BYTES:
+                    total += size
+                    # A full output tree and its change manifest can be published together.
+                    if total > 41 * 1024 * 1024:
+                        raise ValueError("Copy too large")
+                    content = stream.read(size)
+                    if len(content) != size:
+                        raise ValueError("Incomplete copy")
+                    publish_relative(handle, directory, name, content)
+                else:
+                    raise ValueError("Invalid copy operation")
+        if stream.read(1):
+            raise ValueError("Trailing copy input")
+    return {}
 
 
 if __name__ == "__main__":
@@ -247,6 +298,8 @@ if __name__ == "__main__":
                              external=operation == "external-copy")
         elif operation in ("mkdir", "external-mkdir"):
             result = prepare(location, filename, int(expected), external=operation == "external-mkdir")
+        elif operation == "external-sync" and filename == "-":
+            result = sync_copy(location, int(expected))
         elif operation == "office-replace":
             expected_file, expected_hash = details
             result = replace_office(location, filename, sys.stdin.buffer.read(MAX_COPY_BYTES + 1), int(expected),

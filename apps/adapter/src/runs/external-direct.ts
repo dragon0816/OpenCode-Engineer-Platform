@@ -1,10 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
-import { cliVersion, helperEnvironment, type HelperAuthAction } from './external-cli.ts';
+import { cliVersion, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
 import type { CliReceipt, ExternalLauncher, HelperCli } from './external-executor.ts';
 import type { Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
@@ -25,10 +25,11 @@ const commandNames: Record<Provider, string[]> = {
 };
 const runnable = /\.(?:exe|cmd|bat|com|ps1)$/i;
 const extensions = ['.com', '.exe', '.bat', '.cmd', '.ps1'];
-const maximumOutput = 200_000;
 const probeDeadline = 20_000;
 const loginDeadline = 170_000;
 const jobScript = fileURLToPath(new URL('../../../../scripts/windows/helper-process-job.ps1', import.meta.url));
+const jobSource = fileURLToPath(new URL('../../../../scripts/windows/helper-process-job.cs', import.meta.url));
+const jobLibrary = fileURLToPath(new URL('../../../../scripts/phase0/windows-job.cs', import.meta.url));
 
 // Windows environment names are case-insensitive.
 export function environmentValue(environment: NodeJS.ProcessEnv, name: string) {
@@ -180,23 +181,51 @@ export function helperCommand(file: string, args: string[], environment: NodeJS.
 
 type Launch = {
   file: string; args: string[]; cwd: string; environment: Record<string, string>; signal: AbortSignal; timeoutMs?: number;
-  input?: string; job?: boolean; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
+  input?: string; job?: boolean; jobRunner?: string; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
   onOutput?: () => void;
+  stdout?: NonNullable<Parameters<HelperCli['run']>[5]>['stdout'];
+  onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
 };
 
 // The Job wrapper exits 250 when processes the CLI started could not be ended, and 251 when it could not start the CLI.
 const jobLeftovers = 250;
 const jobFailure = 251;
 
-function startProcess({ file, args, cwd, environment, job }: Launch): ChildProcessWithoutNullStreams {
+function startProcess({ file, args, cwd, environment, job, jobRunner }: Launch): ChildProcessWithoutNullStreams {
   const command = helperCommand(file, args, environment);
   if (job && process.platform === 'win32') {
+    const encoded = Buffer.from(command.line, 'utf8').toString('base64');
+    if (jobRunner) return spawn(jobRunner, [command.file, encoded, cwd], { cwd, env: environment, stdio: 'pipe', windowsHide: true });
     return spawn(windowsPowerShell(environment), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', jobScript,
-      '-Executable', command.file, '-CommandLine', Buffer.from(command.line, 'utf8').toString('base64'), '-Directory', cwd],
+      '-Executable', command.file, '-CommandLine', encoded, '-Directory', cwd],
     { cwd, env: environment, stdio: 'pipe', windowsHide: true });
   }
   return spawn(command.file, command.args, { cwd, env: environment, stdio: 'pipe', windowsHide: true,
     windowsVerbatimArguments: command.verbatim });
+}
+
+async function compileHelperJob(owner: NodeJS.ProcessEnv) {
+  const windows = environmentValue(owner, 'SystemRoot') ?? process.env.SystemRoot ?? 'C:\\Windows';
+  const compiler = join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  if (!isFile(compiler)) return;
+  const folder = mkdtempSync(join(tmpdir(), 'oep-helper-job-'));
+  const executable = join(folder, 'helper-job.exe');
+  const clean = () => { try { rmSync(folder, { recursive: true, force: true }); } catch { /* Windows may still hold a process handle. */ } };
+  try {
+    const child = spawn(compiler, ['/nologo', '/target:exe', '/main:HelperProcessJob', '/out:' + executable, jobLibrary, jobSource], {
+      cwd: folder, env: { SystemRoot: windows, TEMP: folder, TMP: folder }, stdio: 'ignore', windowsHide: true,
+      signal: AbortSignal.timeout(10_000),
+    });
+    const exit = await new Promise<number | null>(resolve => {
+      child.once('error', () => resolve(null));
+      child.once('close', resolve);
+    });
+    if (exit === 0 && isFile(executable)) {
+      process.once('exit', clean);
+      return executable;
+    }
+  } catch { /* The existing PowerShell Job wrapper remains available. */ }
+  clean();
 }
 
 // Ends the process and everything it started. A Job wrapper takes its Job with it; otherwise the tree is ended by parent.
@@ -210,9 +239,10 @@ function endTree(child: ChildProcessWithoutNullStreams, job: boolean) {
 }
 
 export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
-  const { signal, timeoutMs, input, relay, onOutput } = launch;
+  const { signal, timeoutMs, input, relay, onOutput, stdout: protocol, onTiming } = launch;
   signal.throwIfAborted();
   const job = Boolean(launch.job && process.platform === 'win32');
+  const started = performance.now();
   const child = startProcess(launch);
   const output = relay && loginOutput(relay.provider, (prompt) => relay.relay?.publish(prompt));
   relay?.relay?.bind((code) => {
@@ -222,6 +252,7 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
   return new Promise((resolve) => {
     const streams = [[] as Buffer[], [] as Buffer[]];
     let size = 0;
+    let firstOutput: number | undefined;
     let stopped = false;
     let startFailed = false;
     let reason: CliReceipt['reason'];
@@ -233,16 +264,20 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
     };
     const deadline = timeoutMs === undefined ? undefined : setTimeout(stop, timeoutMs);
     signal.addEventListener('abort', stop, { once: true });
-    const collect = (stream: 0 | 1) => (chunk: Buffer) => {
-      output?.(stream, chunk);
+    const keep = (stream: 0 | 1, chunk: Buffer) => {
       size += chunk.length;
-      if (size > maximumOutput) {
+      if (size > helperOutputLimit) {
         reason ??= 'external-cli-output-limit';
         stop();
-        return;
+        return false;
       }
-      streams[stream].push(chunk);
-      onOutput?.();
+      if (chunk.length) streams[stream].push(chunk);
+      return true;
+    };
+    const collect = (stream: 0 | 1) => (chunk: Buffer) => {
+      firstOutput ??= performance.now() - started;
+      output?.(stream, chunk);
+      if (!stopped && keep(stream, stream === 0 && protocol ? protocol.write(chunk) : chunk)) onOutput?.();
     };
     child.stdout.on('data', collect(0));
     child.stderr.on('data', collect(1));
@@ -255,6 +290,9 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
       clearTimeout(deadline);
       clearTimeout(settle);
       signal.removeEventListener('abort', stop);
+      onTiming?.(performance.now() - started, firstOutput);
+      const tail = protocol?.finish();
+      if (tail) keep(0, tail);
       const [stdout, stderr] = streams.map((parts) => Buffer.concat(parts).toString('utf8'));
       const leftovers = job && exit === jobLeftovers;
       if (startFailed || job && exit === jobFailure) {
@@ -320,6 +358,8 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
   const owner = options.environment ?? process.env;
   const search = options.search ?? true;
   const job = options.job ?? true;
+  let runner: Promise<string | undefined> | undefined;
+  const prepareJob = () => job && process.platform === 'win32' ? runner ??= compileHelperJob(owner) : undefined;
   const loginTimeoutMs = options.loginTimeoutMs ?? loginDeadline;
   return {
     async connect(provider, signal) {
@@ -338,6 +378,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
         runHelperProcess({ file, args, cwd: ownerHome(owner), environment: environment(operation), signal: stop,
           timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
       const cli: HelperCli = {
+        prepare: async () => { await prepareJob(); },
         probe: async (args, stop) => {
           if (provider === 'gemini_cli' && !args.length) return geminiStatus(owner);
           return launch(args, stop, 'probe');
@@ -357,22 +398,25 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           } else {
             if (action.action === 'device' && provider !== 'codex_cli') throw new DelegationError('external-auth-unavailable');
             // Gemini asks before its browser sign-in. The owner already chose to sign in.
-            receipt = await launch(args, stop, 'login', { job, relay: { provider, relay, ...(provider === 'gemini_cli' && { answer: 'Y\n' }) } });
+            receipt = await launch(args, stop, 'login',
+              { job, jobRunner: await prepareJob(), relay: { provider, relay, ...(provider === 'gemini_cli' && { answer: 'Y\n' }) } });
           }
           stop.throwIfAborted();
           if (receipt.reason === 'external-cli-start-failed') throw new DelegationError('external-auth-failed');
           if (receipt.exit === null && !receipt.reason && receipt.orphans === 0) throw new DelegationError('external-auth-timeout');
           if (receipt.exit !== 0 || receipt.reason || receipt.orphans !== 0) throw new DelegationError('external-auth-failed');
         },
-        run: async (args, copy, stop, release, timeoutMs) => {
+        run: async (args, copy, stop, release, timeoutMs, streaming) => {
           if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > helperRunMaxMs)) {
             throw new DelegationError('external-cli-failed');
           }
           stop.throwIfAborted();
+          const jobRunner = await prepareJob();
+          stop.throwIfAborted();
           await release();
           stop.throwIfAborted();
           return runHelperProcess({ file, args, cwd: copy.work.root, environment: environment('run'), signal: stop,
-            timeoutMs, input: copy.prompt, job });
+            timeoutMs, input: copy.prompt, job, jobRunner, ...streaming });
         },
       };
       return cli;

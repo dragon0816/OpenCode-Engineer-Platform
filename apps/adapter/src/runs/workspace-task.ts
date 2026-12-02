@@ -1,9 +1,11 @@
 import { Worker } from 'node:worker_threads';
 import { HttpError } from '../http/errors.ts';
 import { DelegationError } from './delegation-ledger.ts';
-import type { WorkspaceTask, WorkspaceTaskReply } from './workspace-task-worker.ts';
+import type { WorkspaceRequest, WorkspaceTask, WorkspaceTaskReply } from './workspace-task-worker.ts';
 
 let active = 0;
+const idle: Worker[] = [];
+const reuse = new Set<keyof WorkspaceTask>(['helperProject', 'stageHelperTurn', 'collectHelperTurn']);
 export class UnverifiedWorkspaceCleanup extends Error {}
 
 export async function workspaceTask<K extends keyof WorkspaceTask>(operation: K,
@@ -13,17 +15,39 @@ export async function workspaceTask<K extends keyof WorkspaceTask>(operation: K,
   // Let the worker finish the current bounded Windows call and verify cleanup or rollback before returning.
   const cancellation = new Int32Array(new SharedArrayBuffer(4));
   const cancel = () => Atomics.store(cancellation, 0, 1);
-  const worker = new Worker(new URL('./workspace-task-worker.ts', import.meta.url), {
-    workerData: { operation, args, cancellation }, execArgv: [],
-  });
+  const request: WorkspaceRequest = { operation, args, cancellation };
+  const reusable = reuse.has(operation);
+  let worker = reusable ? idle.pop() : undefined;
+  if (!worker) {
+    const created = new Worker(new URL('./workspace-task-worker.ts', import.meta.url), {
+      workerData: reusable ? undefined : request, execArgv: [],
+    });
+    if (reusable) {
+      const remove = () => {
+        const index = idle.indexOf(created);
+        if (index !== -1) idle.splice(index, 1);
+      };
+      created.once('error', remove).once('exit', remove);
+    }
+    worker = created;
+  }
+  const activeWorker = worker;
   active++;
   signal.addEventListener('abort', cancel, { once: true });
+  let received = false;
   try {
+    activeWorker.ref();
     const reply = await new Promise<WorkspaceTaskReply>((resolve, reject) => {
-      worker.once('message', resolve);
-      worker.once('error', reject);
-      worker.once('exit', () => reject(new Error('Workspace worker exited without a result')));
+      const cleanup = () => {
+        activeWorker.off('message', message).off('error', failed).off('exit', exited);
+      };
+      const message = (reply: WorkspaceTaskReply) => { cleanup(); resolve(reply); };
+      const failed = (error: Error) => { cleanup(); reject(error); };
+      const exited = () => failed(new Error('Workspace worker exited without a result'));
+      activeWorker.once('message', message).once('error', failed).once('exit', exited);
+      if (reusable) activeWorker.postMessage(request);
     });
+    received = true;
     if ('result' in reply) return reply.result as WorkspaceTask[K]['result'];
     if ('unverifiedCleanup' in reply) throw new UnverifiedWorkspaceCleanup();
     signal.throwIfAborted();
@@ -32,7 +56,12 @@ export async function workspaceTask<K extends keyof WorkspaceTask>(operation: K,
     throw new Error('Workspace operation failed');
   } finally {
     signal.removeEventListener('abort', cancel);
-    try { await worker.terminate(); }
+    try {
+      if (received && reusable && idle.length < 2) {
+        idle.push(activeWorker);
+        activeWorker.unref();
+      } else await activeWorker.terminate();
+    }
     finally { active--; }
   }
 }
