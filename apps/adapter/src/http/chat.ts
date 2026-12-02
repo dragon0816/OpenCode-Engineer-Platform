@@ -123,7 +123,7 @@ type ToolCard = SearchReport & {
   buildResult?: BuildResultCard;
 };
 type BuildPlanCard = { build: string; revision: number; current: boolean; assembled: boolean; title: string; template?: string; buildDirectly: boolean;
-  steps: { text: string; capability: string }[]; questions: string[]; operations: number; folder?: string;
+  steps: { text: string; capability: string; templateStep?: number }[]; workflowSteps?: string[]; questions: string[]; operations: number; folder?: string;
   parameters: { name: string; label?: string; value?: string | number | boolean; source?: string; missing: boolean }[] };
 type BuildResultCard = { build: string; stage: string; result: 'pass' | 'fail' | 'skipped'; needs?: string[]; findings?: string[];
   failure?: { step?: number; target?: string; reason?: string; action?: number; do?: string; actionTarget?: string; page?: string };
@@ -587,8 +587,12 @@ export class ChatService {
         steps: plan.steps.slice(0, 20).flatMap(item => {
           const step = objectRecord(item);
           return step && typeof step.text === 'string' && typeof step.capability === 'string'
-            ? [{ text: redact(shortText(step.text, 300))!, capability: shortText(step.capability, 80)! }] : [];
+            ? [{ text: redact(shortText(step.text, 300))!, capability: shortText(step.capability, 80)!,
+              ...(Number.isSafeInteger(step.templateStep) && Number(step.templateStep) >= 0 && { templateStep: Number(step.templateStep) }) }] : [];
         }),
+        // The Workflow steps of the template (as in the run log); plan steps are grouped under the one they belong to.
+        ...(Array.isArray(plan.workflowSteps) && { workflowSteps: plan.workflowSteps.slice(0, 64).flatMap(item =>
+          typeof item === 'string' ? [shortText(item, 80)!] : []) }),
         parameters: (Array.isArray(plan.parameters) ? plan.parameters : []).slice(0, 20).flatMap(item => {
           const parameter = objectRecord(item);
           if (!parameter || typeof parameter.name !== 'string') return [];
@@ -1470,6 +1474,8 @@ export class ChatService {
           const ocr = () => sandboxOcr(ocrOptions('auto', 'auto', this.ledger.agentModelSource(scope.agentID) === 'gateway'),
             this.runtime.knowledge, scope.model);
           return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal, ocr,
+            // The owner's own message of this turn decides whether a plan made now may be built now (field report on 1.0.38).
+            turn: { id: input.id, text: input.text }, locale: scope.replyLocale ?? 'zh-TW',
             attachments: () => this.store.attachments(session.id).map(({ id, name: file }) => ({ id, name: file })),
             pairing: pairing && { owner: pairing.owner, current: pairing.current },
             current: () => { if (!liveScope()) throw new Error('Tool authorization changed'); toolSignal.throwIfAborted(); },

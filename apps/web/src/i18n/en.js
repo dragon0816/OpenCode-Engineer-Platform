@@ -3475,4 +3475,9 @@ export default {
   'buildPlan.trial-page': "page {page}",
   'buildPlan.trial-failed': "Trial failed at {where}: {reason}",
   'buildPlan.assemble-failed': "Could not build the draft: {reason}",
+  'buildPlan.workflow-step': "Step {step}",
+  'buildPlan.workflow-steps-note': "The Workflow runs {count} steps, numbered as in the run log; each part of the plan is listed under the step that does it.",
+  'buildPlan.sales-orders-step-1': "Confirm before the CRM search",
+  'buildPlan.sales-orders-step-2': "Search the CRM sales orders and read every page",
+  'buildPlan.sales-orders-step-3': "Map owners to departments and write the EUR workbook",
 };

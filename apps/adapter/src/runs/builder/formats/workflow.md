@@ -56,9 +56,11 @@ An optional `consent` binding (for example from an `oep/request-input@1.0.0` ans
 Older Workflows may still name a fixed `grant` permission ID with a path relative to its folder.
 
 For an SOP or written procedure, plan first with `oep_build_plan` (steps with capability and template step, values known or
-missing, open questions; OEP shows it to the owner as a plan card), then build it with `oep_build_assemble` (template, values,
-the plan's `operations`, check and a trial with the conversation's attachments, in one call). When the owner said to build
-directly, set `build_directly: true` and assemble without waiting.
+missing, open questions; OEP shows it to the owner as a plan card and groups the steps under the template's Workflow steps),
+wait for the owner to confirm, then build it with `oep_build_assemble` (template, values, the plan's `operations`, check and a
+trial with the conversation's attachments, in one call). Only when the owner's own message says to build directly (直接建,
+"build directly"), set `build_directly: true` and assemble in the same turn; otherwise `oep_build_assemble` answers
+`result: "waiting"` in the turn that made the plan.
 
 For a Sales OI SOP without a plan, create the draft with `oep_build_from_template` (`kind: "sales-orders"`), then adapt it with
 `oep_build_patch`. `oep_capability_format` with `kind: "sales-orders"` shows the same template.

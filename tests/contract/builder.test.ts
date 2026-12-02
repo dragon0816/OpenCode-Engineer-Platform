@@ -8,7 +8,8 @@ import { builderToolNames, pythonTool, sessionPermissions } from '../../apps/ada
 import { Builder, staticPython, workflowFile } from '../../apps/adapter/src/runs/builder/builder.ts';
 import { builderTools, invokeBuilderTool, pythonToolDefinition } from '../../apps/adapter/src/runs/builder/build-tools.ts';
 import { BuildStore } from '../../apps/adapter/src/runs/builder/build-store.ts';
-import { installedSalesScript } from '../../apps/adapter/src/runs/builder/sales-template.ts';
+import { installedSalesScript, salesOrdersTemplate, salesTemplateText } from '../../apps/adapter/src/runs/builder/sales-template.ts';
+import { buildPhrases, ownerIntent } from '../../apps/adapter/src/runs/builder/build-phrases.ts';
 import { trialFailure } from '../../apps/adapter/src/runs/builder/plan.ts';
 import { salesSopMapping } from '../fixtures/workflows/sales-sop.ts';
 import { ChatProposals, type StagedDraft } from '../../apps/adapter/src/runs/chat-proposals.ts';
@@ -630,4 +631,105 @@ test('a plan the owner asked to build directly tells the model to assemble at on
     step: 2, target: targets.web, reason: 'browser-target-missing', action: 3,
     detail: { do: 'click', target: 'Search (button)', page: 'https://crm.synthetic.example/orders', timeoutSeconds: 60 }, status: 'failed',
     text: `Step 2 (${targets.web}) failed at browser action 3 (click Search (button)) on https://crm.synthetic.example/orders: browser-target-missing` });
+});
+
+// Field report on 1.0.38: with a plain request the model planned AND built in the same turn, writing that the owner had asked
+// to build directly. Only the owner's own message decides: a plan made in a turn waits unless that message says to build
+// directly, or confirms a plan an earlier message showed.
+test('a plan made in this turn waits for the owner unless the owner\'s own message says to build directly', async (t) => {
+  const { builder, builds, context, root } = fixture(t);
+  const turn = (id: string, text: string) => ({ ...context, turn: { id, text }, locale: 'zh-TW' as const });
+  const steps = [
+    { text: '搜尋前先確認', capability: targets.checkpoint, template_step: 0 },
+    { text: '開啟 CRM 訂單清單', capability: targets.web },
+    { text: '依會計年度篩選', capability: targets.web, template_step: 1 },
+    { text: '讀取每一頁', capability: targets.web, template_step: 1 },
+    { text: '產生 Owner × 月份活頁簿', capability: salesWorkbookTarget },
+  ];
+  const plainRequest = turn('turn-1', 'Build the Sales OI Workflow from this SOP, fiscal year 2026, output folder C:/Reports');
+  const planned = builder.plan(plainRequest, { name: 'sales-oi-wait', title: 'Sales OI', template: 'sales-orders', steps,
+    build_directly: true, folder: 'C:/Reports', parameters: [{ name: 'date_from', value: '2026-07-01' }] }, []);
+  assert.equal(planned.plan.buildDirectly, false, 'the model\'s build_directly does not count');
+  assert.match(planned.next, /end your turn and wait for the owner: do not call oep_build_assemble in this turn \(the owner's message did not ask/);
+  // Five plan parts map to the three Workflow steps of the run log.
+  assert.deepEqual(planned.plan.steps.map(step => step.templateStep), [0, 1, 1, 1, 2]);
+  assert.deepEqual(planned.plan.workflowSteps, [targets.checkpoint, targets.web, salesWorkbookTarget]);
+  assert.equal('turn' in planned.plan || 'firstTurn' in planned.plan, false, 'turn IDs stay on the server');
+  // Template labels follow the conversation's language.
+  assert.equal(planned.plan.parameters.find(item => item.name === 'date_to')?.label, '會計年度結束日');
+
+  const build = planned.build;
+  const waiting = await builder.assemble(plainRequest, { build }, []) as Record<string, unknown>;
+  assert.deepEqual([waiting.stage, waiting.result, waiting.isError], ['plan', 'waiting', undefined]);
+  assert.match(String(waiting.next), /Never write that the owner asked to build directly unless they did/);
+  for (const [name, args] of [['oep_build_from_template', { kind: 'sales-orders', build }], ['oep_build_trial', { build, case: 'x' }],
+    ['oep_build_write', { build, path: workflowFile, content: '{}' }]] as const) {
+    const result = await invokeBuilderTool(name, args, { ...plainRequest, readAttachment: () => assert.fail('no trial') }, builder) as
+      Record<string, unknown>;
+    assert.equal(result.result, 'waiting', `${name} waits as well`);
+  }
+  assert.equal(builds.files(build).size, 0, 'nothing is built while the plan waits');
+  assert.deepEqual(builder.planState(context.owner, build), { revision: 1, assembled: false });
+
+  // A revision in the next turn after the owner's changes still waits; 「照這個計畫建置」 then builds it.
+  const changes = turn('turn-2', '會計年度改成 2025-07-01 到 2026-06-30');
+  builder.plan(changes, { build, title: 'Sales OI', template: 'sales-orders', steps, parameters: [{ name: 'date_from', value: '2025-07-01' }] }, []);
+  assert.equal((await builder.assemble(changes, { build }, []) as Record<string, unknown>).result, 'waiting');
+  const confirm = turn('turn-3', '照這個計畫建置');
+  const revised = builder.plan(confirm, { build, title: 'Sales OI', template: 'sales-orders', steps,
+    parameters: [{ name: 'date_from', value: '2025-07-01' }, { name: 'date_to', value: '2026-06-30' }] }, []);
+  assert.match(revised.next, /^The owner confirmed the plan in this message: call oep_build_assemble/);
+  const built = await builder.assemble(confirm, { build }, []) as Record<string, unknown>;
+  assert.deepEqual([built.stage, built.result, built.check], ['trial', 'skipped', 'pass'], JSON.stringify(built));
+  const draft = JSON.parse(readFileSync(join(builds.folder(build), workflowFile), 'utf8')) as { metadata: { title: string }; description: string;
+    parameters: { name: string; label: string }[]; steps: { inputs: { prompt?: { value: string }; fields?: { value: { label: string }[] } } }[] };
+  assert.equal(draft.steps[0].inputs.prompt!.value, '要搜尋所選期間的 CRM 銷售訂單，並寫出新的 Excel 活頁簿嗎？');
+  assert.equal(draft.steps[0].inputs.fields!.value[0].label, '搜尋 CRM 並寫出活頁簿');
+  assert.equal(draft.parameters.find(item => item.name === 'mapping')?.label, '負責人與部門對照表（.xlsx）');
+  // A plan from an earlier turn was shown already: a later turn may build it (the model judges the owner's reply).
+  assert.equal(builder.planWaiting(turn('turn-4', '好'), build), undefined);
+
+  // The owner's own "build directly" lets the model build in the same turn; a negated phrase does not.
+  const direct = builder.plan(turn('turn-5', '直接建，不用確認計畫'), { name: 'sales-oi-direct', title: 'Sales OI', template: 'sales-orders',
+    steps }, []);
+  assert.equal(direct.plan.buildDirectly, true);
+  assert.equal(builder.planWaiting(turn('turn-5', '直接建，不用確認計畫'), direct.build), undefined);
+  const negated = builder.plan(turn('turn-6', 'Please do not build directly; show me the plan'), { name: 'sales-oi-negated',
+    title: 'Sales OI', template: 'sales-orders', steps, build_directly: true }, []);
+  assert.equal(negated.plan.buildDirectly, false);
+  // Pressing the button text in the very turn that made the first plan does not skip the plan either.
+  const sameTurn = turn('turn-7', '照這個計畫建置');
+  const early = builder.plan(sameTurn, { name: 'sales-oi-early', title: 'Sales OI', template: 'sales-orders', steps }, []);
+  assert.equal((await builder.assemble(sameTurn, { build: early.build }, []) as Record<string, unknown>).result, 'waiting');
+
+  // A template plan step whose Workflow step cannot be told from its capability is named with the steps to choose from.
+  assert.throws(() => builder.plan(turn('turn-8', 'x'), { name: 'sales-oi-unmapped', title: 'Sales OI', template: 'sales-orders',
+    steps: [{ text: 'Summarize', capability: targets.model }] }, []), (error: Error & { detail?: string }) =>
+    /Step 0: give template_step, the Workflow step this part belongs to \(0 .*, 1 .*, 2 .*\)\. The Workflow runs 3 steps/
+      .test(String(error.detail)));
+
+  // The phrase lists ship with OEP and a data-folder file replaces a list.
+  const shipped = buildPhrases();
+  assert.equal(ownerIntent('Build it directly, no need to confirm', shipped), 'direct');
+  assert.equal(ownerIntent('請依 SOP 建立 Sales OI Workflow，會計年度 2026', shipped), undefined);
+  assert.equal(ownerIntent('Build from this plan', shipped), 'confirm');
+  assert.equal(ownerIntent('先不要直接建', shipped), undefined);
+  writeFileSync(join(root, 'build-phrases.json'), JSON.stringify({ direct: ['馬上做'] }));
+  const custom = buildPhrases(root);
+  assert.equal(ownerIntent('馬上做', custom), 'direct');
+  assert.equal(ownerIntent('直接建', custom), undefined, 'the custom list replaces the shipped one');
+  assert.deepEqual(custom.confirm, shipped.confirm, 'a list the file leaves out stays');
+});
+
+test('the sales-orders template speaks the conversation language and keeps its steps and bindings', () => {
+  const english = salesOrdersTemplate();
+  const chinese = salesOrdersTemplate(undefined, undefined, undefined, {}, undefined, 'zh-TW');
+  assert.equal(english.steps[0].inputs.prompt!.value, 'Search the CRM sales orders for the selected period and write a new Excel workbook?');
+  assert.equal(chinese.metadata.title, salesTemplateText['zh-TW'].title);
+  assert.deepEqual(chinese.parameters.map(item => item.label), ['會計年度開始日', '會計年度結束日', 'CRM 篩選欄位輸入的開始日期（DD.MM.YYYY）',
+    'CRM 篩選欄位輸入的結束日期（DD.MM.YYYY）', 'USD 兌 EUR 匯率', 'TWD 兌 EUR 匯率', '負責人與部門對照表（.xlsx）']);
+  const shape = (template: typeof english) => JSON.stringify({ ...template, metadata: undefined, description: undefined,
+    parameters: template.parameters.map(({ label: _label, ...rest }) => rest),
+    steps: template.steps.map((step, index) => index ? step : { capability: step.capability }) });
+  assert.equal(shape(chinese), shape(english), 'only the words differ, never the steps, bindings or workbook settings');
 });

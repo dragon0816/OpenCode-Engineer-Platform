@@ -92,6 +92,7 @@ import { capabilityManagement } from './http/capabilities.ts';
 import { pythonEnvironmentRoutes } from './http/python-envs.ts';
 import { Builder } from './runs/builder/builder.ts';
 import { installedSalesScript } from './runs/builder/sales-template.ts';
+import { buildPhrases } from './runs/builder/build-phrases.ts';
 import { BuildStore } from './runs/builder/build-store.ts';
 import { PythonEnvironments } from './runs/python-env.ts';
 import { PythonSandbox } from './runs/python-sandbox.ts';
@@ -432,7 +433,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     workflowStore: () => store.workflowStore(), workflows, sandbox: pythonSandbox, proposals, plugins,
     environment: owner => pythonEnvironments.ensure(owner.agent, owner.project).id,
     workflowsEnabled: () => enabledPreviews().includes('workflows'), redact: runtime.redact,
-    salesScript: () => installedSalesScript(pluginRoot) });
+    salesScript: () => installedSalesScript(pluginRoot), phrases: () => buildPhrases(pluginRoot) });
   chat.useBuilder({ builder, sandbox: pythonSandbox, environments: pythonEnvironments });
   chat.useOffice(office);
   // Secure secret entry: project secrets live in Windows Credential Manager (tests inject a fake store). Every value that

@@ -234,6 +234,15 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': 'fe44444966c13000574073221dd16fbc7b7ceb5c2396fefd8531ff3dd3bd26df',
   },
+}, {
+  // The release after 1.0.38 makes the builder wait after a plan unless the owner's own message says to build directly, and
+  // map every plan step to its Workflow step (field report on 1.0.38). Only the untouched copy shipped by 1.0.37 and 1.0.38
+  // is refreshed.
+  marker: 'oep-workflow-builder-plan-wait-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': '64c46391e39f588113d0a2f1372e6acce0edeb5941f10f1242b21789e305e035',
+  },
 }];
 
 function terminalSkillRefreshes(): BundledRefresh[] {
