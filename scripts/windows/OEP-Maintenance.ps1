@@ -550,7 +550,12 @@ function Write-ExtractionNoteOEP([string]$Message) {
 }
 function Invoke-ReleaseTarOEP($Tar, $Archive, $Destination) {
     # Use a Windows working directory and pass ZIP names through libarchive as UTF-8.
-    $info = [Diagnostics.ProcessStartInfo]::new($Tar, ('--options zip:hdrcharset=UTF-8 -xmf ' + (Quote-ArgumentOEP $Archive)))
+    # NSIS puts release.zip beside the extraction directory. Keep the user profile out of tar's argv on that path.
+    $archiveArgument = if ([string]::Equals([IO.Path]::GetDirectoryName($Archive), [IO.Path]::GetDirectoryName($Destination),
+            [StringComparison]::Ordinal)) {
+        '..\' + [IO.Path]::GetFileName($Archive)
+    } else { $Archive }
+    $info = [Diagnostics.ProcessStartInfo]::new($Tar, ('--options zip:hdrcharset=UTF-8 -xmf ' + (Quote-ArgumentOEP $archiveArgument)))
     $info.WorkingDirectory = $Destination
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
@@ -711,6 +716,7 @@ function Expand-VerifiedRelease($Archive, $Destination) {
             $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
             try {
                 $directories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                $buffer = [byte[]]::new(256KB)
                 foreach ($entry in $zip.Entries) {
                     $path = [IO.Path]::Combine($zipDestination, $entry.FullName.Replace('/', '\'))
                     $parent = [IO.Path]::GetDirectoryName($path)
@@ -719,7 +725,7 @@ function Expand-VerifiedRelease($Archive, $Destination) {
                     try {
                         $target = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
                         try {
-                            $source.CopyTo($target, 256KB)
+                            while (($read = $source.Read($buffer, 0, $buffer.Length)) -gt 0) { $target.Write($buffer, 0, $read) }
                             if ($target.Position -ne $entry.Length) { throw 'size mismatch' }
                         } finally { $target.Dispose() }
                     } finally { $source.Dispose() }
