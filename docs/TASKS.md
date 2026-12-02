@@ -1297,3 +1297,17 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Resolve an ordinary composer send against the saved server default and keep Tab and deliberate menu choices explicit. Preserve the queue and resume draining if project archival is rejected.
 - [x] Pass lint (936 files), typecheck and the source scan (1,793 files, zero hits). The full suite passed 666 tests. The routing, relay and Gateway contracts passed 147. Both skipped the opt-in bundled desktop sign-in case.
 - [x] Pass Chromium routing, plan, archive and terminal (12), external helpers and helper installers (22 + 8), release build and installation (1), builder (15), and upgrade and rollback (7), with isolated test data.
+
+## 2026-12-02 Close the fifth round of concurrent-message routing findings (branch `t3/repair-turn-routing-5`)
+
+[Decision record](DECISIONS.md#2026-12-02-confirm-steer-delivery-at-the-forward-free-unobservable-project-writers-and-keep-stop-a-way-out)
+
+- [x] Keep the last characters of complete answers: withhold a trailing key prefix only in cut-off text, and never for the gateway URL or host.
+- [x] Return a steered message to its queue when its request fails, is stopped or is cut by a restart, and confirm it only when the completion is forwarded. Edits and removals still fail once delivery is confirmed.
+- [x] Free a project folder when the Job observer cannot run: consumed launch permits, a wrapper-based fallback for Stop, restart recovery, and a last-resort end of the wrapper process.
+- [x] Keep a helper turn's place in the pool under an owner-set cap, and return a turn that gave up its seat to the front.
+- [x] Let the owner stop an unverified helper turn that has no Job, record the helper's start time with its PID, and drain the queue behind it.
+- [x] Reproduce the findings before fixing them: 41 regression cases across the five findings failed on `32fb02cc` and pass now. The reviewer's three probes are ported into `tests/contract/assistant-text-redaction.test.ts`, `turn-routing.test.ts`, `chat-turn-routing.test.ts`, `project-writer-jobs.test.ts`, `process-identity.test.ts` and `tests/e2e/external-helpers.test.ts`.
+- [x] Pass lint (939 files), typecheck, build and the source scan (1,796 files, zero hits).
+- [x] Pass Chromium routing, plan and archive (1 + 1 + 5), the project-terminal e2e (5), external helpers and helper installers (24 + 8), release build and installation (1), builder (15), and upgrade and rollback (7).
+- [ ] Full suite with test data outside the worktree. With the data folder inside the worktree, as this round required, the full suite passed 696 of 699 with the opt-in bundled desktop sign-in case skipped, and the routing, relay and Gateway contracts passed 188 of 190 with the same skip. The two failures need a data folder outside the repository and fail the same way on `main` (`57f939a`): the desktop build's company config path check, and the gateway repair CLI's bytecode cache check. Neither test was changed.
