@@ -31,6 +31,19 @@ public sealed partial class PhaseZeroJob
         }
     }
 
+    // The adapter revokes a permit by renaming it, and this wrapper consumes it the same way, so whichever rename comes
+    // first decides whether anything may start. A consumed permit names this wrapper (PID and start time), which lets
+    // the adapter find it on a machine where it cannot inspect the Job.
+    private static bool ConsumeLaunchPermit(string permit)
+    {
+        string launch = Path.ChangeExtension(permit, ".launch");
+        try { File.Move(permit, launch); }
+        catch (IOException) { return false; }
+        using (var self = Process.GetCurrentProcess())
+            File.WriteAllText(launch, self.Id + " " + self.StartTime.ToFileTimeUtc());
+        return true;
+    }
+
     public static uint WriterMembers(string writer, bool stop)
     {
         return WithWriterGate(writer, () =>
@@ -129,7 +142,7 @@ public sealed partial class PhaseZeroJob
         {
             ownerExit.SafeWaitHandle = new SafeWaitHandle(owner.Handle, false);
             var worker = WithWriterGate(writer, () => owner.HasExited || File.Exists(stopFile) ||
-                !String.IsNullOrEmpty(writer) && !File.Exists(permit)
+                !String.IsNullOrEmpty(writer) && !ConsumeLaunchPermit(permit)
                 ? new ProcessInfo() : job.StartTerminalProcess(executable, commandLine, folder));
             if (worker.Process == IntPtr.Zero) return 1;
             workerExit.SafeWaitHandle = new SafeWaitHandle(worker.Process, true);

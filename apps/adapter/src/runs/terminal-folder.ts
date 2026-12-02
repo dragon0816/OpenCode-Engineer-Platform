@@ -65,6 +65,7 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
       '-File', atRepo('scripts/windows/project-terminal.ps1'), '-Executable', program, '-CommandLine', Buffer.from(line).toString('base64'),
       '-OwnerProcess', String(process.pid), ...(stopFile ? ['-StopFile', stopFile] : []), ...writerJobArgs(writerJob)], options)
     : spawn(program, argv, options);
+  writerJob?.wrapper(child);
   child.stdin.on('error', () => {});
   child.stdin.end();
   let stdout = '';
@@ -79,7 +80,9 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   }));
   const stopTree = () => {
     if (child.pid === undefined || child.exitCode !== null) return;
-    if (writerJob) void writerJob.stop().catch(() => {});
+    // The Job is ended first. The wrapper is ended as a last resort, so one that hangs before it creates its Job
+    // cannot keep the command and its turn waiting.
+    if (writerJob) void writerJob.stop().catch(() => false).finally(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
     else if (stopFile) writeFileSync(stopFile, '');
     else child.kill('SIGKILL');
   };

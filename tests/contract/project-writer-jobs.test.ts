@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { windowsArgument, windowsPowerShell } from '../../apps/adapter/src/runs/external-direct.ts';
-import { ProjectWriterJobs, writerJobArgs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
+import { parseTerminalCommand } from '../../apps/adapter/src/opencode/terminal-tools.ts';
+import { runHelperProcess, windowsArgument, windowsPowerShell } from '../../apps/adapter/src/runs/external-direct.ts';
+import { ProjectWriterJobs, windowsWrapperGone, writerJobArgs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
+import { runTerminalFolder, terminalFolderEnvironment } from '../../apps/adapter/src/runs/terminal-folder.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 
 for (const kind of ['helper', 'terminal', 'command'] as const) test(`${kind} writer retains its folder until its recovered Job has no members`, async t => {
@@ -30,8 +33,9 @@ for (const kind of ['helper', 'terminal', 'command'] as const) test(`${kind} wri
     original.run(folder, 'wrapper', { project: 'synthetic', kind }, signal, job => {
       jobId = job!.id;
       assert.equal(existsSync(job!.permit), true);
+      // The wrapper consumed its permit and started the worker. Its receipt arrived; its children have not exited.
+      consumePermit(job!.permit);
       active.set(jobId, 2);
-      // A wrapper receipt arrived. Its children have not exited.
     }));
   assert.equal(original.has(jobId), true);
   assert.equal(originalLock.holder(folder), 'writer:' + jobId);
@@ -136,4 +140,293 @@ try {
   assert.equal(await recovered.stop(id, project), true);
   await next;
   assert.equal(entered, true);
+});
+
+// The Job observer compiles native code with Add-Type. On a machine where that is blocked it cannot run at all.
+const observerUnavailable = async () => { throw new Error('Synthetic: the Job observer cannot run'); };
+const journal = (root: string) => join(root, 'project-writer-jobs');
+const journalFiles = (root: string) => existsSync(journal(root)) ? readdirSync(journal(root)) : [];
+const sleeper = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+/** What the wrapper does under the launch gate before it starts anything: it consumes the permit and names itself. */
+const consumePermit = (permit: string, identity = '') => {
+  const launch = permit.replace(/\.permit$/, '.launch');
+  renameSync(permit, launch);
+  writeFileSync(launch, identity);
+};
+async function admitted(locks: ProjectLocks, folder: string, owner: string) {
+  await locks.acquire(folder, owner, AbortSignal.timeout(5_000));
+  locks.release(owner);
+}
+
+test('a wrapper that launched nothing frees its folder when the Job observer cannot run', { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-unobserved-'));
+  const folder = 'synthetic-unobserved-folder';
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, observerUnavailable);
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  const signal = AbortSignal.timeout(15_000);
+  let id = '';
+  await locks.run(folder, 'turn', signal, () => jobs.run(folder, 'turn', { kind: 'command', project: 'synthetic' }, signal, job => {
+    id = job!.id;
+    // The wrapper exits 1 before it consumes its permit: Add-Type failed, so it never started the command.
+  }));
+  assert.equal(locks.holder(folder), undefined, 'the command ended and launched nothing');
+  assert.equal(jobs.has(id), false);
+  assert.equal(await jobs.stop(id, 'synthetic'), true);
+  assert.deepEqual(journalFiles(root), []);
+  await admitted(locks, folder, 'next-writer');
+  jobs.close();
+  const restartedLocks = new ProjectLocks();
+  const restarted = new ProjectWriterJobs(root, restartedLocks, observerUnavailable);
+  t.after(() => restarted.close());
+  assert.equal(restartedLocks.holder(folder), undefined, 'the folder stays free after a restart');
+});
+
+test('Stop frees a folder whose wrapper hangs before it creates its Job, and ends that wrapper', { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-hung-'));
+  const folder = 'synthetic-hung-folder';
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, observerUnavailable);
+  const wrapper = sleeper();
+  t.after(() => { wrapper.kill(); jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  const signal = AbortSignal.timeout(15_000);
+  const started = Promise.withResolvers<string>();
+  const turn = locks.run(folder, 'turn', signal, () => jobs.run(folder, 'turn', { kind: 'helper', project: 'synthetic' }, signal, async job => {
+    job!.wrapper(wrapper);
+    started.resolve(job!.id);
+    // The turn waits for its wrapper, which is stuck loading and never reaches the launch gate.
+    await once(wrapper, 'exit');
+  }));
+  const id = await started.promise;
+  assert.equal(await jobs.stop(id, 'synthetic'), true);
+  await turn;
+  assert.notEqual(wrapper.exitCode ?? wrapper.signalCode, null, 'the hung wrapper was ended');
+  assert.equal(locks.holder(folder), undefined);
+  assert.deepEqual(journalFiles(root), []);
+});
+
+test('Stop ends a running wrapper it cannot observe, frees the folder, and the folder stays free after a restart', { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-fallback-'));
+  const folder = 'synthetic-fallback-folder';
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, observerUnavailable);
+  const wrapper = sleeper();
+  t.after(() => { wrapper.kill(); jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  const signal = AbortSignal.timeout(15_000);
+  const started = Promise.withResolvers<string>();
+  const turn = locks.run(folder, 'turn', signal, () => jobs.run(folder, 'turn', { kind: 'command', project: 'synthetic' }, signal, async job => {
+    job!.wrapper(wrapper);
+    consumePermit(job!.permit, wrapper.pid + ' 1');
+    started.resolve(job!.id);
+    await once(wrapper, 'exit');
+  }));
+  const id = await started.promise;
+  let next = false;
+  const waiting = locks.acquire(folder, 'next-writer', signal).then(() => { next = true; });
+  // Without Stop the live wrapper keeps the folder: its Job may hold running processes.
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  assert.equal(next, false);
+  assert.equal(locks.holder(folder), 'turn');
+  assert.equal(await jobs.stop(id, 'synthetic'), true, 'Stop is a way out even when Windows cannot be asked about the Job');
+  await turn;
+  await waiting;
+  assert.notEqual(wrapper.exitCode ?? wrapper.signalCode, null);
+  assert.equal(jobs.has(id), false);
+  assert.deepEqual(journalFiles(root), []);
+  locks.release('next-writer');
+  jobs.close();
+  const restartedLocks = new ProjectLocks();
+  const restarted = new ProjectWriterJobs(root, restartedLocks, observerUnavailable);
+  t.after(() => restarted.close());
+  assert.equal(restartedLocks.holder(folder), undefined);
+});
+
+test('a command that ended frees its folder when the Job observer stops working', { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-ended-'));
+  const folder = 'synthetic-ended-folder';
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, observerUnavailable);
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  const signal = AbortSignal.timeout(15_000);
+  const wrapper = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true });
+  await locks.run(folder, 'turn', signal, () => jobs.run(folder, 'turn', { kind: 'command', project: 'synthetic' }, signal, async job => {
+    job!.wrapper(wrapper);
+    consumePermit(job!.permit, wrapper.pid + ' 1');
+    await once(wrapper, 'exit');
+  }));
+  // The wrapper held the only handle of its kill-on-close Job; with the wrapper gone, nothing it started is left.
+  assert.equal(locks.holder(folder), undefined);
+  assert.deepEqual(journalFiles(root), []);
+});
+
+for (const [name, identity, alive] of [
+  ['whose wrapper is still running', '4242 133800000000000000', true],
+  ['whose wrapper is gone', '4242 133800000000000000', false],
+  ['that names no wrapper', undefined, true],
+] as const) test(`after a restart, Stop frees a reservation ${name} when the Job observer cannot run`, { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-restored-'));
+  const folder = 'synthetic-restored-folder';
+  const id = randomUUID();
+  // OEP stopped while this writer ran: its reservation is journaled and its permit was consumed.
+  mkdirSync(journal(root));
+  writeFileSync(join(journal(root), id + '.json'), JSON.stringify({ id, folder, owner: 'turn', kind: 'helper', project: 'synthetic' }));
+  if (identity) writeFileSync(join(journal(root), id + '.launch'), identity);
+  const asked: [number, string, boolean][] = [];
+  let running = alive;
+  const wrapperGone = async (pid: number, started: string, stop: boolean) => {
+    asked.push([pid, started, stop]);
+    if (stop) running = false;
+    return !running;
+  };
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, observerUnavailable, wrapperGone);
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  const signal = AbortSignal.timeout(15_000);
+  if (identity && !alive) {
+    // The wrapper named by the consumed permit no longer exists: the reservation ends without the owner.
+    await admitted(locks, folder, 'next-writer');
+    assert.deepEqual(asked.at(-1), [4242, '133800000000000000', false]);
+  } else {
+    assert.equal(locks.holder(folder), 'writer:' + id, 'restored before any writer is admitted');
+    let next = false;
+    const waiting = locks.acquire(folder, 'next-writer', signal).then(() => { next = true; });
+    await new Promise(resolve => setTimeout(resolve, 2200));
+    assert.equal(next, false, 'a reservation that cannot be verified is not released on a timer');
+    assert.equal(await jobs.stop(id, 'other-project'), false);
+    assert.equal(await jobs.stop(id, 'synthetic'), true, 'the owner can always stop it');
+    await waiting;
+    if (identity) assert.deepEqual(asked.at(-1), [4242, '133800000000000000', true]);
+    else assert.deepEqual(asked, []);
+    locks.release('next-writer');
+  }
+  assert.deepEqual(journalFiles(root), []);
+  jobs.close();
+  const restartedLocks = new ProjectLocks();
+  const restarted = new ProjectWriterJobs(root, restartedLocks, observerUnavailable, wrapperGone);
+  t.after(() => restarted.close());
+  assert.equal(restartedLocks.holder(folder), undefined, 'the folder stays free after another restart');
+});
+
+test('a restart drops a reservation whose launch permit was never consumed', async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-unconsumed-'));
+  const id = randomUUID();
+  mkdirSync(journal(root));
+  writeFileSync(join(journal(root), id + '.json'), JSON.stringify({ id, folder: 'synthetic', owner: 'turn', kind: 'terminal', project: 'synthetic' }));
+  writeFileSync(join(journal(root), id + '.permit'), '');
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, async () => { throw new Error('not needed'); });
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  assert.equal(locks.holder('synthetic'), undefined);
+  assert.equal(jobs.has(id), false);
+  assert.deepEqual(journalFiles(root), []);
+});
+
+test('a Windows wrapper consumes its permit and names itself, and a revoked permit launches nothing', {
+  skip: process.platform !== 'win32', timeout: 60_000,
+}, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-permit-'));
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks);
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  const signal = AbortSignal.timeout(50_000);
+  const marker = join(root, 'ran.txt');
+  const launch = (job: Parameters<typeof writerJobArgs>[0]) => {
+    const command = [process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`].map(windowsArgument).join(' ');
+    return spawn(windowsPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', 'scripts/windows/project-terminal.ps1', '-Executable', process.execPath,
+      '-CommandLine', Buffer.from(command).toString('base64'), '-OwnerProcess', String(process.pid), ...writerJobArgs(job)],
+    { windowsHide: true, env: process.env, stdio: 'ignore' });
+  };
+  await locks.run('consumed', 'turn', signal, () => jobs.run('consumed', 'turn', { kind: 'command', project: 'synthetic' }, signal, async job => {
+    const wrapper = launch(job);
+    job!.wrapper(wrapper);
+    const [exit] = await once(wrapper, 'exit');
+    assert.equal(exit, 0);
+    assert.equal(existsSync(job!.permit), false, 'the permit was consumed');
+    const identity = /^(\d+) (\d+)$/.exec(readFileSync(job!.permit.replace(/\.permit$/, '.launch'), 'utf8'));
+    assert.equal(Number(identity?.[1]), wrapper.pid, 'the consumed permit names the wrapper process');
+    assert.equal(await windowsWrapperGone(wrapper.pid!, identity![2], false), true);
+  }));
+  assert.equal(readFileSync(marker, 'utf8'), 'ran');
+  assert.equal(locks.holder('consumed'), undefined);
+  rmSync(marker);
+  await locks.run('revoked', 'turn', signal, () => jobs.run('revoked', 'turn', { kind: 'command', project: 'synthetic' }, signal, async job => {
+    // Stop arrives before the wrapper reaches its launch gate.
+    assert.equal(await jobs.stop(job!.id, 'synthetic'), true);
+    const wrapper = launch(job);
+    const [exit] = await once(wrapper, 'exit');
+    assert.equal(exit, 1);
+  }));
+  assert.equal(existsSync(marker), false, 'a wrapper without a permit starts nothing');
+  assert.deepEqual(journalFiles(root), []);
+});
+
+test('the wrapper fallback ends only the process with the recorded start time', { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
+  const child = sleeper();
+  t.after(() => { child.kill(); });
+  await once(child, 'spawn');
+  const query = spawn(windowsPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+    `(Get-Process -Id ${child.pid}).StartTime.ToFileTimeUtc()`], { windowsHide: true, env: process.env });
+  let text = '';
+  query.stdout.setEncoding('utf8').on('data', chunk => { text += chunk; });
+  await once(query, 'close');
+  const started = text.trim();
+  assert.match(started, /^\d+$/);
+  // Another process that later received the same PID has another start time: it is not the wrapper and is left alone.
+  assert.equal(await windowsWrapperGone(child.pid!, String(BigInt(started) + 10_000_000n), true), true);
+  assert.equal(child.exitCode, null);
+  assert.equal(await windowsWrapperGone(child.pid!, started, false), false);
+  const exited = once(child, 'exit');
+  assert.equal(await windowsWrapperGone(child.pid!, started, true), true);
+  await exited;
+  await assert.rejects(windowsWrapperGone(child.pid!, '1; Stop-Process -Id 4', true));
+});
+
+/** A writer Job whose Stop cannot end anything, as on a machine where the Job observer cannot run. */
+function unstoppableJob(root: string) {
+  const id = randomUUID();
+  const permit = join(root, id + '.permit');
+  writeFileSync(permit, '');
+  return { id, permit, stop: async () => false, wrapper: () => {} };
+}
+const gone = (pid: number) => {
+  try { process.kill(pid, 0); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+};
+async function eventually(check: () => boolean, message: string, timeout = 15_000) {
+  for (const deadline = Date.now() + timeout; !check();) {
+    if (Date.now() > deadline) throw new Error(message);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+const workerScript = `require('node:fs').writeFileSync('ready.txt', String(process.pid)); setInterval(() => {}, 1000)`;
+
+test('a stopped folder command ends with its wrapper when its Job cannot be stopped', { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-command-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const stop = new AbortController();
+  const command = parseTerminalCommand({ program: 'node', cwd: 'folder', args: ['-e', workerScript] })!;
+  const env = { ...terminalFolderEnvironment(), PATH: dirname(process.execPath) };
+  const done = runTerminalFolder(root, command, stop.signal, text => text, env, unstoppableJob(root));
+  const ready = join(root, 'ready.txt');
+  await eventually(() => existsSync(ready) && readFileSync(ready, 'utf8').length > 0, 'the command did not start');
+  const worker = Number(readFileSync(ready, 'utf8'));
+  stop.abort();
+  await assert.rejects(done);
+  await eventually(() => gone(worker), 'the command outlived its wrapper');
+});
+
+test('a stopped helper ends with its wrapper when its Job cannot be stopped', { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-helper-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const stop = new AbortController();
+  const environment = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const done = runHelperProcess({ file: process.execPath, args: ['-e', workerScript], cwd: root, environment, signal: stop.signal,
+    writerJob: unstoppableJob(root) });
+  const ready = join(root, 'ready.txt');
+  await eventually(() => existsSync(ready) && readFileSync(ready, 'utf8').length > 0, 'the helper did not start');
+  const worker = Number(readFileSync(ready, 'utf8'));
+  stop.abort();
+  assert.equal((await done).exit, null);
+  await eventually(() => gone(worker), 'the helper outlived its wrapper');
 });

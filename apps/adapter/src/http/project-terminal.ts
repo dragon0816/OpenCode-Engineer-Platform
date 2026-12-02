@@ -158,6 +158,7 @@ export class ProjectTerminals {
       OEP_TERMINAL_COLS: String(cols), OEP_TERMINAL_ROWS: String(rows), ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } });
     session.child = child;
     session.job = job;
+    job?.wrapper(child);
     session.waiting = false;
     session.blocker = undefined;
     if (session.stream && !session.closing) sendFrame(session.stream, { waiting: false });

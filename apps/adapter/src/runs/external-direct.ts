@@ -251,6 +251,7 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
   const job = Boolean((launch.job || launch.writerJob) && process.platform === 'win32');
   const started = performance.now();
   const child = startProcess(launch);
+  launch.writerJob?.wrapper(child);
   const output = relay && loginOutput(relay.provider, (prompt) => relay.relay?.publish(prompt));
   relay?.relay?.bind((code) => {
     signal.throwIfAborted();
@@ -267,7 +268,9 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
     const stop = () => {
       if (stopped) return;
       stopped = true;
-      if (launch.writerJob) void launch.writerJob.stop().catch(() => {});
+      // The Job is ended first so that nothing it started survives. The wrapper itself is ended as a last resort: one
+      // that hangs before it creates its Job must not hold the turn.
+      if (launch.writerJob) void launch.writerJob.stop().catch(() => false).finally(() => endTree(child, job));
       else endTree(child, job);
     };
     const deadline = timeoutMs === undefined ? undefined : setTimeout(stop, timeoutMs);
