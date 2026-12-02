@@ -80,8 +80,11 @@ export const writerJobArgs = (job?: WriterJob) => job ? ['-WriterJob', job.id, '
  * 2. Windows reports that the named Job has no processes (the observer).
  * 3. The observer cannot run (Add-Type or csc blocked, TEMP unwritable, antivirus). The wrapper holds the only handle of
  *    a kill-on-close Job, so the Job ends with the wrapper: a wrapper this adapter started is known by its process handle,
- *    a wrapper from before a restart by the PID and start time it wrote when it consumed the permit.
- * An explicit Stop always ends with the folder free unless Windows itself reports live processes in the Job.
+ *    a wrapper from before a restart by the PID and creation time it wrote when it consumed the permit.
+ * A folder is never released while its writer is known to be alive: when Windows reports live processes in the Job, or
+ * when the identified wrapper survives being ended, Stop answers false, the reservation stays, and the owner sees which
+ * writer blocks the folder and can stop it again. Only a writer nobody can identify at all is released by an explicit
+ * Stop, because the folder would otherwise have no way out.
  */
 export class ProjectWriterJobs {
   private readonly entries = new Map<string, Entry>();
@@ -235,21 +238,25 @@ export class ProjectWriterJobs {
     return members === 0;
   }
 
-  /** Windows cannot be asked about the Job: go by its wrapper, whose exit closes the Job and ends what it started. */
+  /**
+   * Windows cannot be asked about the Job: go by its wrapper, whose exit closes the Job and ends what it started. A
+   * wrapper that is identified and still alive keeps the folder, also after a Stop that could not end it.
+   */
   private async freeWithoutObserver(entry: Entry, stop: boolean) {
-    if (entry.owned) {
-      const child = entry.wrapper;
-      if (child && running(child)) {
-        if (!stop) return false;
-        await endProcess(child);
-      }
-      // Without a wrapper process nothing holds the Job. A wrapper that would not end is the owner's to override.
-      return true;
+    const child = entry.wrapper;
+    if (child) {
+      // Known by its process handle.
+      if (stop) await endProcess(child);
+      return !running(child);
     }
+    // This adapter started the writer but no wrapper process was ever named: nothing holds the Job.
+    if (entry.owned) return true;
     const identity = /^(\d{1,10}) (\d{1,20})$/.exec(this.launchIdentity(entry.record.id));
-    try {
-      if (identity) return await this.wrapperGone(Number(identity[1]), identity[2], stop) || stop;
-    } catch { /* Not verifiable either; only the owner's Stop frees the folder then. */ }
+    if (identity) {
+      try { return await this.wrapperGone(Number(identity[1]), identity[2], stop); }
+      catch { /* Not verifiable either. */ }
+    }
+    // Nobody can say whether this writer exists. Only the owner's Stop frees the folder then.
     return stop;
   }
 

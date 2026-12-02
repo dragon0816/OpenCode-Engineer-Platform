@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -453,4 +453,77 @@ test('a launch permit that cannot be taken away keeps the folder until the owner
   assert.equal(await jobs.stop(id, 'synthetic'), true);
   assert.deepEqual(stops, [true]);
   await admitted(locks, folder, 'next-writer');
+});
+
+// Reviewer probe (round 6): the Job observer fails and the wrapper named by the consumed permit is verifiably still
+// alive after Stop tried to end it. The folder used to be released; it now stays with the writer.
+test('Stop keeps a folder reserved when the Job observer fails and the identified wrapper survives', { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-surviving-'));
+  const folder = 'synthetic-live-folder';
+  const id = randomUUID();
+  mkdirSync(journal(root));
+  writeFileSync(join(journal(root), id + '.json'),
+    JSON.stringify({ id, folder, owner: 'synthetic-owner', kind: 'helper', project: 'synthetic-project', session: 'synthetic-session' }));
+  writeFileSync(join(journal(root), id + '.launch'), '1234 133800000000000000');
+  const asked: boolean[] = [];
+  let survives = true;
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, observerUnavailable, async (_pid, _created, stop) => {
+    asked.push(stop);
+    return !survives;
+  });
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  assert.equal(await jobs.stop(id, 'synthetic-project'), false, 'Stop reports that the writer is still there');
+  assert.equal(asked.at(-1), true, 'Stop tried to end the wrapper');
+  assert.equal(jobs.has(id), true);
+  assert.equal(locks.tryAcquire(folder, 'synthetic-next-writer'), false, 'a second writer cannot take the folder');
+  // The waiting writer is told which writer blocks the folder, so the owner can stop it again.
+  assert.deepEqual(jobs.blocker(locks.holder(folder)!),
+    { kind: 'helper', project: 'synthetic-project', jobId: id, session: 'synthetic-session' });
+  assert.deepEqual(journalFiles(root).sort(), [id + '.json', id + '.launch'], 'the reservation survives another restart');
+  jobs.close();
+  const restartedLocks = new ProjectLocks();
+  const restarted = new ProjectWriterJobs(root, restartedLocks, observerUnavailable, async () => !survives);
+  t.after(() => restarted.close());
+  assert.equal(restartedLocks.tryAcquire(folder, 'synthetic-next-writer'), false);
+  assert.equal(await restarted.stop(id, 'synthetic-project'), false);
+  // Once the wrapper is really gone the next Stop frees the folder.
+  survives = false;
+  assert.equal(await restarted.stop(id, 'synthetic-project'), true);
+  assert.equal(restartedLocks.tryAcquire(folder, 'synthetic-next-writer'), true);
+  assert.deepEqual(journalFiles(root), []);
+});
+
+test('Stop keeps a folder reserved when a wrapper this adapter started cannot be ended', { timeout: 40_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-unkillable-'));
+  const folder = 'synthetic-unkillable-folder';
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(root, locks, observerUnavailable);
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
+  // A wrapper process that ignores termination, as its process handle would report it.
+  const wrapper = Object.assign(new EventEmitter(), { exitCode: null as number | null, signalCode: null, pid: 4242, kills: 0,
+    kill() { this.kills++; return true; } });
+  const signal = AbortSignal.timeout(35_000);
+  const started = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  const turn = locks.run(folder, 'turn', signal, () => jobs.run(folder, 'turn', { kind: 'command', project: 'synthetic' }, signal, async job => {
+    job!.wrapper(wrapper as unknown as ChildProcess);
+    consumePermit(job!.permit, wrapper.pid + ' 1');
+    started.resolve(job!.id);
+    await release.promise;
+  }));
+  const id = await started.promise;
+  assert.equal(await jobs.stop(id, 'synthetic'), false, 'the wrapper is still alive, so the folder is not free');
+  assert.ok(wrapper.kills > 0, 'Stop tried to end the wrapper');
+  release.resolve();
+  await turn;
+  // The turn is over and gave up its own hold, but the writer's reservation still blocks the folder.
+  assert.equal(locks.holder(folder), 'writer:' + id);
+  assert.equal(locks.tryAcquire(folder, 'next-writer'), false);
+  assert.deepEqual(jobs.blocker(locks.holder(folder)!), { kind: 'command', project: 'synthetic', jobId: id, session: undefined });
+  // The wrapper finally exits: the next check releases the folder without the owner.
+  wrapper.exitCode = 1;
+  wrapper.emit('exit', 1, null);
+  await admitted(locks, folder, 'next-writer');
+  assert.deepEqual(journalFiles(root), []);
 });

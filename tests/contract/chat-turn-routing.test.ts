@@ -16,6 +16,7 @@ import type { WebSession } from '../../apps/adapter/src/runs/web-store.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { processCreated } from '../../apps/adapter/src/runs/process-identity.ts';
+import { ProjectWriterJobs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
 
@@ -174,7 +175,7 @@ async function harness(t: { after: (cleanup: () => Promise<void> | void) => void
     synthetic.prompts.some(prompt => prompt.session === session.upstreamID && prompt.text === text));
   const routes = () => readFileSync(audit, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
     .filter(entry => entry.event === 'turn-route');
-  return { ...synthetic, store, chat, created, turn, running, routes, restart };
+  return { ...synthetic, store, chat, created, turn, running, routes, restart, root };
 }
 
 test('default steer sends even an unrelated message at the next model step without a classifier', async (t) => {
@@ -963,4 +964,56 @@ test('a claim no request is carrying can be copied to the draft and is not lost 
     await running(session, steer.text);
     assert.deepEqual(prompts.map(({ text }) => text), [first.text, steer.text]);
   } finally { finish(); }
+});
+
+// Round 6, finding 2: Stop closes the turn; a writer that is still alive keeps the folder, named with a stop action.
+test('Stop closes a helper turn whose Job survives, and the folder stays with that Job until it is gone', { timeout: 30_000 }, async t => {
+  const { chat, store, restart, turn, running, prompts, root } = await harness(t);
+  const session = await chat.create('inspector');
+  const jobId = randomUUID();
+  const folder = 'synthetic-job-folder';
+  const input = turn('Synthetic helper whose Job survives Stop');
+  store.saveTurn(session.id, { id: input.id, mode: 'external-chat', state: 'accepted', workspace: '', createdAt: Date.now(),
+    sessionID: session.upstreamID, retries: 0, errors: [], external: { provider: 'codex_cli', text: input.text,
+      digest: 'synthetic', includesSources: false, helperJob: { id: jobId, projectIdentity: folder } } }, input.id, undefined,
+  { agentId: 'main', source: 'direct', sourceKey: 'web:' + input.id, effectClass: 'verified_read',
+    run: { store: 'web', id: input.id }, payload: { kind: 'web-turn', sessionId: session.id, serialKey: 'web:' + session.id, input } });
+  assert.ok(store.workItems.markStarted(store.workItems.claim(item => item.runId === input.id)!));
+  store.change(input.id, 'running');
+  const queued = turn('Synthetic message queued behind the surviving helper');
+  store.routedMessages().insert({ id: queued.id, sessionId: session.id, targetRun: input.id, decision: 'queue', reason: 'owner-queue',
+    decidedBy: 'owner', state: 'pending', hash: 'synthetic', input: queued, createdAt: Date.now(), latencyMs: 0 });
+  // The helper's writer Job was journaled and its wrapper consumed the launch permit before OEP stopped.
+  const journal = join(root, 'project-writer-jobs');
+  mkdirSync(journal, { recursive: true });
+  writeFileSync(join(journal, jobId + '.json'),
+    JSON.stringify({ id: jobId, folder, owner: input.id, kind: 'helper', project: 'synthetic-project', session: session.id }));
+  writeFileSync(join(journal, jobId + '.launch'), '4242 133800000000000000');
+  const resumed = await restart();
+  const folders = resumed.store.assistantProjects!;
+  // Windows keeps reporting live processes in the Job, also after Stop asked it to end them.
+  folders.writerJobs.close();
+  let members = 2;
+  const stops: boolean[] = [];
+  const jobs = new ProjectWriterJobs(root, folders.writers, async (_id, stop) => { stops.push(stop); return members; });
+  Object.assign(folders, { writerJobs: jobs });
+  t.after(() => jobs.close());
+  await until(() => resumed.store.workItems.byRun('web', input.id)?.state === 'indeterminate');
+  assert.equal(folders.writers.holder(folder), 'writer:' + jobId);
+
+  assert.equal((await resumed.chat.cancel(session, input.id)).state, 'cancelled', 'Stop closes the turn');
+  assert.ok(stops.includes(true), 'Stop asked Windows to end the Job');
+  assert.equal(resumed.store.workItems.byRun('web', input.id)?.state, 'cancelled');
+  assert.equal(resumed.store.get(input.id).external?.issue, undefined);
+  await running(session, queued.text);
+  assert.ok(prompts.some(prompt => prompt.session === session.upstreamID && prompt.text === queued.text), 'the queued message runs');
+  // The writer is alive: its folder is not released, and a waiting writer is told who holds it.
+  assert.equal(jobs.has(jobId), true);
+  assert.equal(folders.writers.tryAcquire(folder, 'synthetic-next-writer'), false);
+  assert.deepEqual(jobs.blocker(folders.writers.holder(folder)!),
+    { kind: 'helper', project: 'synthetic-project', jobId, session: session.id });
+  assert.equal(await jobs.stop(jobId, 'synthetic-project'), false, 'stopping it again is refused while it lives');
+  members = 0;
+  assert.equal(await jobs.stop(jobId, 'synthetic-project'), true);
+  assert.equal(folders.writers.tryAcquire(folder, 'synthetic-next-writer'), true);
 });

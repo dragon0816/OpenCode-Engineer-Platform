@@ -119,6 +119,9 @@ type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegatio
 export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
 const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 'background']);
 
+/** The folder reservation of a stopped helper whose process is verifiably still running (see keepHelperFolder). */
+const helperProcessHolder = 'helper-process:';
+
 function turnReply(data: Awaited<ReturnType<typeof latestMessages>>, submissionID: string) {
   const index = data.findIndex(({ id, type }) => id === submissionID && type === 'user');
   if (index < 0) return;
@@ -1364,7 +1367,8 @@ export class ChatService {
       const [, project, id] = holder.split(':');
       return { kind: 'terminal' as const, project, id };
     }
-    const job = holder.startsWith('job:') ? holder.split(':')[1] : holder;
+    const job = holder.startsWith('job:') ? holder.split(':')[1] :
+      holder.startsWith(helperProcessHolder) ? holder.slice(helperProcessHolder.length) : holder;
     if (this.store.hasTurn(job)) {
       const upstream = this.store.get(job).sessionID;
       return { kind: 'job' as const, session: this.store.sessions().find(session => session.upstreamID === upstream)?.id };
@@ -1680,6 +1684,28 @@ export class ChatService {
     return false;
   }
 
+  /**
+   * A helper without a Job was stopped but its process is verifiably still running. The turn is closed, and the folder
+   * stays reserved under the process's own name until the system reports that process gone.
+   */
+  private keepHelperFolder(session: WebSession, runId: string, recorded: { pid: number; created?: string }, projectIdentity?: string) {
+    const folders = this.ledger.assistantProjects;
+    const owner = this.store.sessionOwner(session);
+    const identity = projectIdentity ?? (owner && folders?.get(owner.agentID)?.identity);
+    if (!folders || !identity) return;
+    const holder = helperProcessHolder + runId;
+    folders.writers.recover(identity, holder);
+    const timer = setInterval(() => {
+      void recordedProcess(recorded).then(state => {
+        if (state === 'running') return;
+        clearInterval(timer);
+        folders.writers.release(holder);
+      });
+    }, 2_000);
+    timer.unref();
+    this.stop.signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+  }
+
   private recheckHelper(workId: string, run: RunRecord, session?: WebSession) {
     if (!run.external?.helperJob || this.helperRechecks.has(workId) || this.stop.signal.aborted) return;
     const { pid, created } = run.external.helperJob;
@@ -1853,18 +1879,19 @@ export class ChatService {
       } else await execution.done;
     } else if (run.state === 'indeterminate' && run.external) {
       const job = run.external.helperJob;
+      // The owner's Stop always closes the turn, so the messages waiting behind it run. Whether the folder is free is a
+      // separate matter and never follows from closing the turn.
       if (job?.id) {
-        // Refused only while Windows itself reports live processes in the helper's Job: the folder still has a writer.
-        if (!await this.ledger.assistantProjects?.writerJobs.stop(job.id).catch(() => false)) {
-          throw new HttpError(409, 'external-stop-unverified');
-        }
-      } else {
-        // No Job to ask: a helper outside a project folder, a host without Jobs, or a record without a process. The
-        // owner's Stop is the way out. The recorded process is ended when it is verifiably the helper, and the turn
-        // closes either way so that the messages waiting behind it run.
-        if (job?.pid !== undefined) await endRecordedProcess({ pid: job.pid, created: job.created }).catch(() => undefined);
-        this.endedHelpers.add(id);
+        // The helper's Job holds its own reservation of the folder. If Windows still reports live processes in the Job,
+        // or its wrapper survives, that reservation stays and the next writer's status names it with a stop action.
+        await this.ledger.assistantProjects?.writerJobs.stop(job.id).catch(() => false);
+      } else if (job?.pid !== undefined) {
+        // No Job to ask: a helper outside a project folder, a host without Jobs. The recorded process is ended only
+        // when it is verifiably the helper. One that is verifiably still running keeps its folder until it is gone.
+        const state = await endRecordedProcess({ pid: job.pid, created: job.created }).catch(() => 'unknown' as const);
+        if (state === 'running') this.keepHelperFolder(session, id, { pid: job.pid, created: job.created }, job.projectIdentity);
       }
+      this.endedHelpers.add(id);
       let work = this.dispatcher.items.byRun(this.store.runStore, id);
       if (work?.state === 'running') work = await this.dispatcher.wait(work.id);
       if (work?.state === 'indeterminate' && work.leaseId) await this.dispatcher.resolve(work.id, work.leaseId, 'cancelled');
