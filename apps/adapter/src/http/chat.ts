@@ -825,7 +825,7 @@ export class ChatService {
       messages ??= [];
       for (const run of runs) {
         const item = run.external;
-        if (!item) continue;
+        if (!item || run.unsubmitted && routed.some(record => record.state === 'follow-up' && record.runId === run.id)) continue;
         messages.push({ id: run.submissionID!, role: 'user', text: this.runtime.redact(item.text), runId: run.id,
           createdAt: run.createdAt, reply: this.store.reply(run.id) });
         const text = run.state === 'verified' || run.state === 'cancelled' || run.state === 'indeterminate' ? item.reply : run.state === 'running' ? this.externalReplies.get(run.id) : undefined;
@@ -1075,9 +1075,12 @@ export class ChatService {
   private publicRouted(record: RoutedMessage) {
     const fork = record.forkSession ? this.store.sessions(true, record.forkSession)[0] : undefined;
     const run = record.runId && this.store.hasTurn(record.runId) ? this.store.get(record.runId) : undefined;
-    const copyOnly = Boolean(record.consumedAt || run && run.state !== 'accepted');
+    const failedFollowUp = record.state === 'follow-up' && run?.state === 'failed' && run.unsubmitted;
+    const restoreToDraft = Boolean(failedFollowUp || record.state === 'failed' && record.decision !== 'fork' &&
+      record.error !== 'agent-inactive' && record.error !== 'routed-delivery-unconfirmed');
+    const copyOnly = Boolean(restoreToDraft || record.consumedAt || run && run.state !== 'accepted');
     return { id: record.id, decision: record.decision, reason: record.reason, ...(record.note && record.reason !== 'owner-recalled' && { note: record.note }),
-      decidedBy: record.decidedBy, state: record.state, text: stripTransportText(this.runtime.redact(record.input.text)),
+      decidedBy: record.decidedBy, state: failedFollowUp ? 'failed' as const : record.state, text: stripTransportText(this.runtime.redact(record.input.text)),
       attachments: record.input.attachments.length, createdAt: record.createdAt, targetRun: record.targetRun,
       ...(record.reply && { reply: { id: record.reply.id, text: this.runtime.redact(record.reply.text) } }),
       ...(fork && { forkSession: fork.id, ...(fork.title && { forkTitle: this.runtime.redact(fork.title) }) }),
@@ -1087,7 +1090,7 @@ export class ChatService {
       ...(record.consumedAt && { consumedAt: record.consumedAt }),
       ...(record.state === 'pending' && { revision: record.updatedAt, queuePosition: record.queuePosition, draft: { attachments: record.input.attachments, projectFiles: record.input.projectFiles,
         workbook: record.input.workbook, route: record.input.route, text: stripTransportText(this.runtime.redact(record.input.text)) } }),
-      ...(copyOnly && { copyOnly }),
+      ...(copyOnly && { copyOnly }), ...(restoreToDraft && { restoreToDraft }),
       editable: record.state === 'pending' && record.decision !== 'fork' };
   }
 
@@ -1415,7 +1418,7 @@ export class ChatService {
     }
     const stop = new AbortController();
     const waiting = AbortSignal.any([this.stop.signal, signal, stop.signal]);
-    let reconciling = false;
+    let reconciling: 'interrupt' | 'outcome' | undefined;
     const poolStatus = (queued: boolean) => this.markQueued(session, run.id, 'pool', queued);
     const done = (async () => {
       if (run.external) await this.executeExternal(session, run, input, waiting, start, poolStatus, channel, delegation);
@@ -1425,7 +1428,7 @@ export class ChatService {
       if (latest.state === 'indeterminate') {
         if (!latest.external || latest.external.helperJob && !this.helperStopped(latest)) this.modelSeat.hold(workId);
         if (latest.external) this.recheckHelper(workId, latest, session);
-        if (reconciling) this.reconcileWhenIdle(workId, run);
+        if (reconciling) this.reconcileWhenIdle(workId, run, reconciling);
       }
     })();
     this.executing.set(run.id, { stop, done });
@@ -1486,29 +1489,37 @@ export class ChatService {
     // A submission may have left the inbox while the first transcript read was in flight.
     const reply = turnReply(data, submissionID) ??
       turnReply(await latestMessages(client, sessionID, submissionID, stop), submissionID);
-    if ((await client.session.active(options()))[sessionID]) return;
+    const [activeAfter, inboxAfter, permissionsAfter] = await Promise.all([
+      client.session.active(options()), client.session.inbox.list({ sessionID }, options()), client.permission.list({ sessionID }, options()),
+    ]);
+    if (activeAfter[sessionID] || inboxAfter.length || permissionsAfter.length) return;
     return { succeeded: Boolean(reply?.final || session.outcome === 'succeeded' && reply?.answer),
       settled: Boolean(reply && session.outcome), absent: !reply };
   }
 
-  private reconcileWhenIdle(workId: string, run: RunRecord, afterRestart = false) {
+  private reconcileWhenIdle(workId: string, run: RunRecord, recovery: 'interrupt' | 'outcome' | 'restart') {
     if (this.reconciling.has(workId) || this.stop.signal.aborted) return;
     const signal = this.stop.signal;
     const watch = async () => {
-      let previouslyAbsent = false;
+      let previouslyIdle = false;
       while (!signal.aborted) {
         await delay(1_000, undefined, { signal });
         const item = this.dispatcher.items.get(workId);
         if (!item || this.store.get(run.id).state !== 'indeterminate') return;
         if (item.state !== 'indeterminate' || !item.leaseId) continue;
+        if (recovery === 'interrupt') await this.cancelInboxSubmission(run.sessionID!, run.submissionID!).catch(() => {});
         const evidence = await this.turnSettlement(run.sessionID!, run.submissionID!, signal).catch(() => undefined);
-        const absent = afterRestart && evidence?.absent === true;
-        if (evidence?.succeeded || evidence?.settled || absent && previouslyAbsent) {
-          const resolved = await this.dispatcher.resolve(workId, item.leaseId, evidence?.succeeded ? 'succeeded' : 'failed',
+        const absent = recovery === 'restart' && evidence?.absent === true;
+        const idle = recovery === 'interrupt' ? Boolean(evidence) : absent;
+        const succeeded = evidence?.succeeded && run.mode === 'web-chat';
+        const settled = run.mode === 'web-chat' && (evidence?.succeeded || evidence?.settled);
+        if (recovery === 'interrupt' ? idle && previouslyIdle : settled || absent && previouslyIdle) {
+          const outcome = recovery === 'interrupt' ? 'cancelled' : succeeded ? 'succeeded' : 'failed';
+          const resolved = await this.dispatcher.resolve(workId, item.leaseId, outcome,
             absent ? 'runtime-submission-absent' : 'runtime-reconciled').catch(() => false);
           if (resolved) return;
         }
-        previouslyAbsent = absent;
+        previouslyIdle = idle;
       }
     };
     this.reconciling.set(workId, watch().catch(() => {}).finally(() => { this.reconciling.delete(workId); }));
@@ -1613,7 +1624,9 @@ export class ChatService {
         error instanceof DelegationError ? { code: error.code, item: error.item } :
           { code: error instanceof HttpError && error.detail.code.startsWith('project-') ? error.detail.code : 'external-cli-failed' };
       const partial = this.externalReplies.get(run.id);
-      this.store.change(run.id, state, { finishedAt: Date.now(), external: { ...this.store.get(run.id).external!, issue, timings: report(),
+      const prior = this.store.get(run.id);
+      this.store.change(run.id, state, { finishedAt: Date.now(), ...(state === 'failed' && prior.state === 'accepted' && { unsubmitted: true }),
+        external: { ...prior.external!, issue, timings: report(),
         ...(partial && { reply: partial.slice(0, 24_000).toWellFormed() }) } });
     } finally { this.externalReplies.delete(run.id); }
   }
@@ -1679,7 +1692,15 @@ export class ChatService {
       this.resolveTurn(item, 'succeeded');
       return { state: 'succeeded' } as const;
     }
-    if (item.source === 'direct' && run.mode === 'web-chat' && this.store.runStore === 'web') this.reconcileWhenIdle(item.id, run, true);
+    if (item.source === 'direct' && this.store.runStore === 'web') this.reconcileWhenIdle(item.id, run, 'restart');
+  }
+
+  private async cancelInboxSubmission(sessionID: string, submissionID: string) {
+    const { client } = this.runtime;
+    const inbox = await client.session.inbox.list({ sessionID }, call());
+    if (inbox.some(({ id, type }) => id === submissionID && type === 'user')) {
+      await client.session.inbox.cancel({ sessionID, inboxID: submissionID }, call());
+    }
   }
 
   async canResolveTurn(item: WorkLease, outcome: ResolvedOutcome, reason?: string) {
@@ -1699,6 +1720,7 @@ export class ChatService {
         ? ['OpenCode ended the turn before it produced a final answer'] : run.errors;
       this.store.change(run.id, outcome === 'succeeded' ? 'verified' : outcome, {
         finishedAt: Date.now(), errors,
+        ...(item.reasonCode === 'runtime-submission-absent' && { unsubmitted: true }),
         ...(run.external && outcome === 'cancelled' && { external: { ...run.external, issue: undefined } }),
       });
       const session = this.store.sessions(true).find(({ upstreamID }) => upstreamID === run.sessionID);
@@ -1814,6 +1836,7 @@ export class ChatService {
     let state: 'verified' | 'failed' | 'indeterminate' | 'cancelled' = 'failed';
     let error: string | undefined;
     let sent = false;
+    let submitted = false;
     let result: Partial<RunRecord> = {};
     let recheck: NodeJS.Timeout | undefined;
     let unsubscribe: (() => void) | undefined;
@@ -2473,6 +2496,7 @@ export class ChatService {
       start();
       update('running');
       sent = true;
+      submitted = true;
       this.recovering.add(run.id);
       const admission = await submitOnce(client, { sessionID, id: run.submissionID!, text, files: parts.files,
         ...(task?.eventSkill && { skills: [{ id: task.eventSkill }] }) });
@@ -2568,9 +2592,7 @@ export class ChatService {
       if (sent) {
         try {
           await client.session.interrupt({ sessionID }, call());
-          const inbox = await client.session.inbox.list({ sessionID }, call());
-          const queued = inbox.find(({ id, type }) => id === run.submissionID && type === 'user');
-          if (queued) await client.session.inbox.cancel({ sessionID, inboxID: queued.id }, call());
+          await this.cancelInboxSubmission(sessionID, run.submissionID!);
           await until(async (signal) => (await client.session.active({ signal }))[sessionID] ? undefined : true, 5_000);
         } catch {
           state = 'indeterminate';
@@ -2603,7 +2625,8 @@ export class ChatService {
     }
     try {
       if (this.store.get(run.id).state !== 'cancelled') {
-        this.store.change(run.id, state, { ...result, finishedAt: Date.now(), errors: error ? [error] : [],
+        this.store.change(run.id, state, { ...result, ...(state === 'failed' && !submitted && { unsubmitted: true }),
+          finishedAt: Date.now(), errors: error ? [error] : [],
           modelRequestRange: { after: cursor, through: this.runtime.gatewayCursor() }, modelCalls, timing });
       }
       appendFileSync(this.audit, `${JSON.stringify({ runID: run.id, sessionID, submissionID: run.submissionID, alias: run.alias,
@@ -2615,8 +2638,9 @@ export class ChatService {
       this.recovering.delete(run.id);
       this.notify(session.id);
     }
-    return state === 'indeterminate' && !cancelled.aborted && !stopped && !task && !delegation &&
-      !input.workbook && !workbookWritten && this.store.runStore === 'web';
+    if (state !== 'indeterminate' || task || delegation || this.stop.signal.aborted || this.store.runStore !== 'web') return;
+    if (cancelled.aborted || stopped) return 'interrupt';
+    if (!input.workbook && !workbookWritten) return 'outcome';
   }
 
   download(session: WebSession, id: string) {

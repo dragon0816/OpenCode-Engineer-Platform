@@ -427,28 +427,30 @@ test('correcting a fork during session creation revokes its admission before the
   assert.equal(steps.filter(({ user }) => user.some(text => text.includes(message.text))).length, 1);
 });
 
-test('a recovered gateway run with no durable submission closes the missing turn and runs its interrupt replacement once', { timeout: 15000 }, async t => {
-  const { store, chat, turn, restart, prompts } = await harness(t);
-  const session = await chat.create('inspector');
-  const first = turn('not sent before crash');
-  const now = Date.now();
-  store.saveTurn(session.id, { id: first.id, mode: 'web-chat', state: 'accepted', createdAt: now, workspace: chat.workspace(session),
-    alias: session.alias, sessionID: session.upstreamID, submissionID: 'synthetic-absent', retries: 0, errors: [] }, 'hash', undefined, {
-    agentId: 'main', source: 'direct', sourceKey: 'web:' + first.id, effectClass: 'verified_read', run: { store: 'web', id: first.id },
-    payload: { kind: 'web-turn', serialKey: 'web:' + session.id, sessionId: session.id, input: first },
+for (const workbook of [false, true]) {
+  test(`a recovered Gateway ${workbook ? 'workbook' : 'chat'} run with no durable submission runs its interrupt replacement once`, { timeout: 15000 }, async t => {
+    const { store, chat, turn, restart, prompts } = await harness(t);
+    const session = await chat.create('inspector');
+    const first = { ...turn('not sent before crash'), workbook };
+    const now = Date.now();
+    store.saveTurn(session.id, { id: first.id, mode: workbook ? 'web-workbook' : 'web-chat', state: 'accepted', createdAt: now, workspace: chat.workspace(session),
+      alias: session.alias, sessionID: session.upstreamID, submissionID: 'synthetic-absent', retries: 0, errors: [] }, 'hash', undefined, {
+      agentId: 'main', source: 'direct', sourceKey: 'web:' + first.id, effectClass: 'verified_read', run: { store: 'web', id: first.id },
+      payload: { kind: 'web-turn', serialKey: 'web:' + session.id, sessionId: session.id, input: first },
+    });
+    const work = store.workItems.claim(() => true)!;
+    assert.ok(store.workItems.markStarted(work));
+    store.change(first.id, 'running');
+    const next = { ...turn('replace the lost request'), route: 'interrupt' as const };
+    assert.equal((await chat.submit(session, next)).state, 'routed');
+    const reopened = await restart();
+    await until(() => reopened.store.get(first.id).state === 'failed', 4000);
+    await until(() => reopened.store.routedMessages().get(next.id)?.state === 'follow-up');
+    await until(() => prompts.length === 1);
+    assert.equal(reopened.store.workItems.get(work.id)?.state, 'failed');
+    assert.deepEqual(prompts.map(prompt => prompt.text), [next.text]);
   });
-  const work = store.workItems.claim(() => true)!;
-  assert.ok(store.workItems.markStarted(work));
-  store.change(first.id, 'running');
-  const next = { ...turn('replace the lost request'), route: 'interrupt' as const };
-  assert.equal((await chat.submit(session, next)).state, 'routed');
-  const reopened = await restart();
-  await until(() => reopened.store.get(first.id).state === 'failed', 4000);
-  await until(() => reopened.store.routedMessages().get(next.id)?.state === 'follow-up');
-  await until(() => prompts.length === 1);
-  assert.equal(reopened.store.workItems.get(work.id)?.state, 'failed');
-  assert.deepEqual(prompts.map(prompt => prompt.text), [next.text]);
-});
+}
 
 test('startup drains terminal-run pending messages and recovers a pre-admission follow-up and fork', async t => {
   const { chat, store, restart, turn, running, prompts } = await harness(t);
@@ -662,4 +664,53 @@ test('an explicitly selected local reference is read in its follow-up, outside t
     finishOriginal();
     finishFollowUp();
   }
+});
+
+test('an interrupt receipt lost after OpenCode stopped settles without owner action', { timeout: 10_000 }, async t => {
+  const { store, chat, turn, runtime, gate, running, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const original = turn('Synthetic task stopped before receipt');
+  t.after(gate(original.text));
+  const nativeInterrupt = runtime.client.session.interrupt;
+  runtime.client.session.interrupt = async input => {
+    await nativeInterrupt(input);
+    throw new Error('Synthetic lost interrupt receipt');
+  };
+  await chat.submit(session, original);
+  await running(session, original.text);
+  const replacement = { ...turn('Synthetic replacement after lost receipt'), route: 'interrupt' as const };
+  await chat.submit(session, replacement);
+  await until(() => store.get(original.id).state === 'indeterminate');
+  assert.deepEqual(await runtime.client.session.active(), {});
+  await until(() => prompts.length === 2, 4000);
+  assert.deepEqual({ original: store.get(original.id).state, replacement: store.routedMessages().get(replacement.id)?.state,
+    submissions: prompts.length }, { original: 'cancelled', replacement: 'follow-up', submissions: 2 });
+});
+
+test('a queued message remains visible if its follow-up fails before submission', { timeout: 10_000 }, async t => {
+  const { store, chat, turn, runtime, gate, running, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const original = turn('Synthetic first turn');
+  const finish = gate(original.text);
+  t.after(finish);
+  await chat.submit(session, original);
+  await running(session, original.text);
+  const next = { ...turn('Synthetic queued text should stay visible'), route: 'queue' as const };
+  await chat.submit(session, next);
+  const get = runtime.client.session.get;
+  runtime.client.session.get = async (...args) => {
+    if (store.get(original.id).state === 'verified') throw new Error('Synthetic preparation failure before prompt');
+    return get(...args);
+  };
+  finish();
+  const followUp = await until(() => store.routedMessages().get(next.id)?.runId);
+  await until(() => store.get(followUp).state === 'failed');
+  const view = await chat.state(session);
+  assert.equal(prompts.length, 1);
+  assert.equal(view.messages?.some(message => message.runId === followUp && message.role === 'user'), false);
+  const visible = view.routed.find(item => item.id === next.id)!;
+  assert.equal(visible.state, 'failed');
+  assert.equal(visible.restoreToDraft, true);
+  assert.equal(chat.copyRouted(session, next.id).draft.text, next.text);
+  assert.equal(prompts.length, 1, 'restoring the input does not resubmit it');
 });

@@ -40,9 +40,11 @@ function element(tag, text, className) {
   return node;
 }
 
-/** The routed messages a conversation shows: a merged message that became the next turn shows as that turn instead. */
-export function visibleRouted(routed) {
-  return (routed ?? []).filter((item) => item.state !== 'follow-up' && item.state !== 'removed');
+/** Keep the routed row until the transcript shows the same follow-up input. */
+export function visibleRouted(routed, messages) {
+  const delivered = new Set(messages?.filter(item => item.role === 'user').map(item => item.runId));
+  return (routed ?? []).filter(item => item.state !== 'removed' &&
+    !(item.state === 'follow-up' && item.runId && delivered.has(item.runId)));
 }
 
 /** Messages still waiting (not yet used by the running work): shown above the composer, where they can be changed. */
@@ -125,7 +127,7 @@ export function routedEntry(item, { open, reroute, copy, readOnly, busy }) {
       control.addEventListener('click', () => to === 'copy' ? copy(item.id) : reroute(item.id, to));
       actions.append(control);
     };
-    if (item.copyOnly) button('copy', message('routed.copy-to-draft'));
+    if (item.copyOnly) button('copy', item.restoreToDraft ? message('routed.restore-to-draft') : message('routed.copy-to-draft'));
     else {
       if (item.decision !== 'merge') button('merge', message('routed.change-to-merge'));
       if (item.decision !== 'queue') button('queue', message('routed.change-to-queue'));

@@ -80,3 +80,13 @@ test('a queue edit submits its original revision and keeps the editor open on co
   assert.equal(context.editingRouted, 'queued');
   assert.deepEqual(errors, [conflict]);
 });
+
+test('a follow-up row stays visible until its own user message is in the transcript', () => {
+  const module = readFileSync(new URL('../../apps/web/src/routed-messages.js', import.meta.url), 'utf8');
+  const declaration = module.slice(module.indexOf('export function visibleRouted'), module.indexOf('/** Messages still waiting'));
+  const visible = runInNewContext(declaration.replace('export ', '') + 'visibleRouted');
+  const routed = [{ id: 'queued', runId: 'follow-up', state: 'follow-up' }];
+  assert.equal(visible(routed, [{ role: 'assistant', runId: 'follow-up' }]).length, 1);
+  assert.equal(visible(routed, [{ role: 'user', runId: 'unrelated' }]).length, 1);
+  assert.equal(visible(routed, [{ role: 'user', runId: 'follow-up' }]).length, 0);
+});

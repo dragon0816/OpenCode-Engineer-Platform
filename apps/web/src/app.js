@@ -470,7 +470,9 @@ function render(context) {
     if (state.session.title !== listed?.title) renderSessions();
     updateSessionAlias();
   }
-  if (state.messages) {
+  if (state.messages) context.transcript = state.messages;
+  const transcript = context.transcript ?? [];
+  if (context.transcript || state.routed?.length) {
     const follow = !context.renderedMessages || (!transcriptNavigation.isJumping() && atTranscriptEnd(messages));
     const readOnly = sessionAgent(id)?.state === 'archived';
     const offset = messages.scrollTop;
@@ -499,7 +501,7 @@ function render(context) {
     const entries = new Map();
     const assistant = sessionAgent(id);
     const terminal = projectTerminal.commands(assistant, () => current === context && !stopped);
-    const routed = visibleRouted(state.routed).sort((left, right) => left.createdAt - right.createdAt);
+    const routed = visibleRouted(state.routed, transcript).sort((left, right) => left.createdAt - right.createdAt);
     let routedIndex = 0;
     const appendRouted = (through) => {
       while (routedIndex < routed.length && routed[routedIndex].createdAt <= through) {
@@ -520,7 +522,7 @@ function render(context) {
       const list = entered.get(runId);
       while (list?.length && list[0].consumedAt <= through) target.append(enteredMarker(list.shift()));
     };
-    for (const item of state.messages) {
+    for (const item of transcript) {
       appendRouted(item.createdAt ?? 0);
       appendEvents(item.createdAt ?? 0);
       if (item.role === 'assistant' && item.runId) placeEntered(item.runId, item.createdAt ?? 0, fragment);
@@ -598,11 +600,11 @@ function render(context) {
       const entry = focused.matches('article.message') ? entries.get(focused.dataset.id) : undefined;
       (visibleOpener(focused) || fallback || replacement || entry)?.focus({ preventScroll: true });
     }
-    if (!state.messages.length) messages.append(node('p', message('chat.attach-files-or-enter-a-message-to'), 'empty'));
+    if (!transcript.length && !routed.length) messages.append(node('p', message('chat.attach-files-or-enter-a-message-to'), 'empty'));
     if (follow) messages.scrollTop = messages.scrollHeight;
     else if (messages.scrollTop !== offset) messages.scrollTop = offset;
     jump.hidden = atTranscriptEnd(messages);
-    transcriptNavigation.setMessages(state.messages, entries);
+    transcriptNavigation.setMessages(transcript, entries);
     context.renderedMessages = true;
   }
   const latest = state.runs.at(-1);
