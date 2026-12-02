@@ -1271,3 +1271,17 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Preserve validated assistant text on interrupt and validate tool calls before forwarding them.
 - [x] Recover queued-message drafts after reload, preserve typing during recall, and guard queue edits and IME shortcuts.
 - [x] Verify on isolated Windows fixtures. Lint checked 934 files and typecheck passed. The source scan found zero hits in 1,791 files. The full suite passed 643 tests and the focused routing, relay and Gateway suite passed 121, each with the same opt-in bundled desktop sign-in case skipped. Chromium passed 12 tests across routing, plan, archive and the interactive terminal. External helpers and their installers passed 29, release installation passed 1, builder passed 15, and upgrade and rollback passed 7.
+
+## 2026-12-02 Close the third round of concurrent-message routing findings
+
+[Decision record](DECISIONS.md#2026-12-02-keep-interrupted-turns-project-writers-and-recalled-input-recoverable)
+
+- [x] Redact trailing credential prefixes on interrupt and hold cooldown slots through body validation.
+- [x] Wait for assistant terminal Jobs to empty and retain recovered live helper writers on their physical folders.
+- [x] Reconcile unsent workbook turns and lost Stop receipts, then drain the interrupt replacement once.
+- [x] Keep waiting helpers out of the model pool and identify the blocking Job or terminal in chat.
+- [x] Reuse recalled-draft submission IDs after reload and preserve a failed follow-up for manual restoration.
+- [x] Check revisions for queue mutations and send the explicit composer route for Tab and menu actions.
+- [x] Reproduce all 12 targeted failures on `6b8ed843` and verify the regressions with isolated Windows data.
+- [x] Pass lint (934 files), typecheck and the source scan (1,791 files, zero hits). The full suite passed 653 tests and the focused routing, relay and Gateway suites passed 124. Each skipped the opt-in bundled desktop sign-in case.
+- [x] Pass Chromium routing, plan, archive and terminal (12), external helpers and installers (22 + 8), release install (1), builder (15), and upgrade and rollback (7).
