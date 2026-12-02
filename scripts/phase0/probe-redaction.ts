@@ -94,7 +94,7 @@ export async function boundedUpstreamText(response: Response, received?: () => v
 }
 
 type JsonObject = Record<string, unknown>;
-type Piece = { object: JsonObject; field: string; text: string; assistantText: boolean };
+type Piece = { object: JsonObject; field: string; text: string; assistantText: boolean; choice: unknown };
 
 // Bounds of one streamed completion. A long tool-call argument (a Workflow file) arrives as thousands of frames of a few
 // hundred bytes each, most of it frame overhead: about 1.1 MB for a 12 KB Workflow, so the earlier 2 MB cap on the raw
@@ -173,7 +173,28 @@ function completionMessage(value: unknown) {
   return message;
 }
 
-export function validateCompletion(value: unknown, redactText: Redact) {
+/**
+ * Finish reasons after which a choice holds everything the model meant to send. Any other reason (`length`,
+ * `content_filter`, a value this relay does not know) and a choice that ends without one mean the output was cut off:
+ * its last characters can be the start of something whose rest was cut away.
+ */
+const completeFinish = new Set(['stop', 'tool_calls', 'function_call']);
+export const cutOff = (finishReason: unknown) => typeof finishReason !== 'string' || !completeFinish.has(finishReason);
+
+/**
+ * Redaction for a choice that was cut off: `text` for the assistant's text fields, `other` for tool-call arguments.
+ * Both also withhold a trailing credential prefix (see redactFields).
+ */
+export type CutRedaction = { text: Redact; other: Redact };
+
+/** The argument strings of a message's tool calls, each with the object that holds it. */
+function argumentHolders(message: JsonObject) {
+  const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  return [...calls.map(call => objectOf(objectOf(call)?.function)), objectOf(message.function_call)]
+    .filter((holder): holder is JsonObject => typeof holder?.arguments === 'string');
+}
+
+export function validateCompletion(value: unknown, redactText: Redact, cut?: CutRedaction) {
   const completion = objectOf(value);
   if (!completion || present(completion.error) || !Array.isArray(completion.choices) ||
       !completion.choices.length) throw new CompletionFormatError('invalid-frame');
@@ -182,10 +203,13 @@ export function validateCompletion(value: unknown, redactText: Redact) {
     if (!choice || present(choice.index) && !Number.isSafeInteger(choice.index) ||
         present(choice.finish_reason) && typeof choice.finish_reason !== 'string') throw new CompletionFormatError('invalid-frame');
     const message = completionMessage(choice.message);
+    const partial = cut && cutOff(choice.finish_reason) ? cut : undefined;
     for (const field of completionTextFields) {
       const text = message[field];
-      if (typeof text === 'string') message[field] = redactText(text);
+      if (typeof text === 'string') message[field] = (partial?.text ?? redactText)(text);
     }
+    // Arguments that were cut are not valid JSON any more, so they are cleaned as the text they are.
+    if (partial) for (const holder of argumentHolders(message)) holder.arguments = partial.other(holder.arguments as string);
   }
   return completion;
 }
@@ -256,12 +280,15 @@ function merge(previous: JsonObject | undefined, next: JsonObject) {
 /**
  * Reads a streamed chat completion into frames and redacts secrets across frame boundaries. Consecutive text and
  * tool-argument pieces are merged, so a long tool call takes few frames. Tool-call arguments that are not valid JSON stay
- * text (redacted as text): the scoped relay answers such a call with an error the model can act on.
+ * text (redacted as text): the scoped relay answers such a call with an error the model can act on. With `cut`, the text
+ * and arguments of a choice that was cut off (see cutOff) are cleaned as cut-off text.
  */
 export async function bufferedCompletion(response: Response, redact: Redact, received?: () => void, textDelta?: (text: string) => void,
-  redactText = redact) {
+  redactText = redact, cut?: CutRedaction) {
   const frames: JsonObject[] = [];
   const states = new Map<unknown, CallState>();
+  /** The last finish reason of each choice the stream carried; undefined while it has none. */
+  const finish = new Map<unknown, unknown>();
   let done = false;
   let finished = false;
   let text = 0;
@@ -283,9 +310,11 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
       if (!present(choice.index) && frame.choices.length === 1) choice.index = 0;
       if (!Number.isSafeInteger(choice.index)) throw new CompletionFormatError('invalid-frame');
       if (choice.message === null) delete choice.message;
+      if (!finish.has(choice.index)) finish.set(choice.index, undefined);
       if (present(choice.finish_reason)) {
         if (typeof choice.finish_reason !== 'string') throw new CompletionFormatError('invalid-frame');
         finished = true;
+        finish.set(choice.index, choice.finish_reason);
       }
       if (present(choice.message)) completionMessage(choice.message);
       if (present(choice.delta)) {
@@ -310,23 +339,23 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
   // Some gateways end the stream without [DONE]; a finish reason still marks a complete answer.
   if (!frames.length || !done && !finished) throw new CompletionFormatError('incomplete');
   const groups = new Map<string, Piece[]>();
-  const group = (value: unknown, path: string, field: string, parent: JsonObject, assistantText = false) => {
+  const group = (value: unknown, path: string, field: string, parent: JsonObject, choice: unknown, assistantText = false) => {
     if (typeof value === 'string') {
       const key = JSON.stringify([path, field]);
       const pieces = groups.get(key) ?? [];
-      pieces.push({ object: parent, field, text: value, assistantText });
+      pieces.push({ object: parent, field, text: value, assistantText, choice });
       groups.set(key, pieces);
     } else if (Array.isArray(value)) {
       for (const [index, item] of value.entries()) {
         const semanticIndex = item && typeof item === 'object' && Number.isSafeInteger((item as JsonObject).index)
           ? (item as JsonObject).index : index;
-        if (typeof item === 'string') group(item, `${path}/${field}`, String(index), value as unknown as JsonObject);
+        if (typeof item === 'string') group(item, `${path}/${field}`, String(index), value as unknown as JsonObject, choice);
         else if (item && typeof item === 'object') for (const [key, child] of Object.entries(item)) {
-          group(child, `${path}/${field}/${semanticIndex}`, key, item as JsonObject);
+          group(child, `${path}/${field}/${semanticIndex}`, key, item as JsonObject, choice);
         }
       }
     } else if (value && typeof value === 'object') {
-      for (const [key, child] of Object.entries(value)) group(child, `${path}/${field}`, key, value as JsonObject);
+      for (const [key, child] of Object.entries(value)) group(child, `${path}/${field}`, key, value as JsonObject, choice);
     }
   };
   for (const frame of frames) {
@@ -335,7 +364,7 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
         const message = objectOf(choice[kind]);
         if (!message) continue;
         for (const [field, value] of Object.entries(message)) {
-          group(value, `choice/${choice.index}/${kind}`, field, message, completionTextFields.includes(field));
+          group(value, `choice/${choice.index}/${kind}`, field, message, choice.index, completionTextFields.includes(field));
         }
       }
     }
@@ -343,7 +372,9 @@ export async function bufferedCompletion(response: Response, redact: Redact, rec
   for (const pieces of groups.values()) {
     const joined = pieces.map((piece) => piece.text).join('');
     const first = pieces[0];
-    let clean = (first.assistantText ? redactText : redact)(joined);
+    // The cut-off rule applies to what the model wrote (its text and its tool-call arguments), not to identifiers.
+    const partial = cut && cutOff(finish.get(first.choice)) && (first.assistantText || first.field === 'arguments') ? cut : undefined;
+    let clean = (first.assistantText ? partial?.text ?? redactText : partial?.other ?? redact)(joined);
     if (first.field === 'arguments' && joined) {
       let parsed: unknown;
       let readable = true;

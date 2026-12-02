@@ -385,6 +385,7 @@ export async function startGateway(options: GatewayConnection & {
   const redact = (value: string) => safeModelText(value, redactSecrets);
   /** Text that was cut off (an interrupted stream, a truncated slice): also withholds a trailing credential prefix. */
   const redactPartialText = (value: string) => safeModelText(value, redactSecrets.partial);
+  const cutRedaction = { text: redactPartialText, other: (value: string) => redactSecrets.partial(value) };
   const addMarker = (value: string) => {
     // Very short values would mask unrelated text, so only values of 8 characters or more become markers.
     if (typeof value !== 'string' || value.length < 8 || added.has(value)) return;
@@ -594,8 +595,9 @@ export async function startGateway(options: GatewayConnection & {
             policy?.signal.addEventListener('abort', interrupted, { once: true });
             let frames: Awaited<ReturnType<typeof bufferedCompletion>>;
             try {
+              // A choice the provider cut off (finish reason `length`, `content_filter`, none) is cut-off text too.
               frames = await bufferedCompletion(upstream, redactSecrets, received,
-                policy?.interruptedText ? text => partial.push(text) : undefined, redact);
+                policy?.interruptedText ? text => partial.push(text) : undefined, redact, cutRedaction);
             } finally { policy?.signal.removeEventListener('abort', interrupted); }
             policy?.addTools?.(countModelTools(frames));
             signal.throwIfAborted();
@@ -621,7 +623,7 @@ export async function startGateway(options: GatewayConnection & {
             response.end(`${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`);
             return;
           } else {
-            const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)), redact);
+            const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)), redact, cutRedaction);
             policy?.addTools?.(countModelTools([value]));
             signal.throwIfAborted();
             completion = observeCompletion([value]);

@@ -114,3 +114,76 @@ test('prefix withholding applies only to cut-off text and only to the values nam
   assert.equal(redact.partial('token sk-test-00000000'), '[redacted]');
   assert.equal(redact('Open http://127.0.0.1:4100/v1'), '[redacted]');
 });
+
+// Reviewer probe (round 6): a completion the provider cut at its output limit is cut-off text, but it was forwarded as
+// complete text, so the start of a key at the cut reached OpenCode. Streamed and whole completions both did this.
+const cutAnswer = (content: string, finish: string | null, stream: boolean, toolArguments?: string) => {
+  const calls = toolArguments === undefined ? undefined
+    : [{ index: 0, id: 'call-synthetic', type: 'function', function: { name: 'synthetic_tool', arguments: toolArguments } }];
+  if (!stream) return Response.json({ choices: [{ index: 0, ...(finish && { finish_reason: finish }),
+    message: { role: 'assistant', content, ...(calls && { tool_calls: calls }) } }] });
+  return new Response(
+    frame({ choices: [{ index: 0, delta: { role: 'assistant', content, ...(calls && { tool_calls: calls }) } }] }) +
+    (finish ? frame({ choices: [{ index: 0, delta: {}, finish_reason: finish }] }) : '') + 'data: [DONE]\n\n',
+    { status: 200, headers: { 'content-type': 'text/event-stream' } });
+};
+
+test('a completion cut off by the provider withholds a trailing key prefix, streamed or whole', { timeout: 30_000 }, async t => {
+  let answer: () => Response = () => whole('');
+  const relay = await startGateway({ url: gatewayUrl, key: gatewayKey, alias: 'synthetic', web: true, trace: () => {}, fetch: async () => answer() });
+  t.after(() => relay.close());
+  const marker = turnMarker('cut');
+  relay.setTurnBoundary({ id: 'cut', marker, limits: historyLimitDefaults, signal: new AbortController().signal });
+  const ask = async (stream: boolean) => {
+    const response = await fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+      headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'synthetic', stream, messages: [{ role: 'user', content: 'Question' + marker }] }) });
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  const read = (body: string, stream: boolean) => stream
+    ? [...body.matchAll(/^data: (\{.*\})$/gm)].map(match => JSON.parse(match[1]).choices?.[0]?.delta?.content ?? '').join('')
+    : JSON.parse(body).choices[0].message.content;
+  const prefix = gatewayKey.slice(0, -2);
+  const url = 'See https://another.example/?api_key=';
+  for (const stream of [true, false]) {
+    // Every reason that is not a completed message, and a choice that ends without any reason.
+    for (const finish of ['length', 'content_filter', 'max_tokens', 'error', null]) {
+      answer = () => cutAnswer(url + prefix, finish, stream);
+      const body = await ask(stream);
+      assert.equal(body.includes(prefix), false, `${finish} ${stream ? 'streamed' : 'whole'} forwards no key prefix`);
+      assert.equal(read(body, stream), url);
+    }
+    // The key's own escaping in a URL is cut as well: a split percent escape and an escaped prefix are withheld.
+    const escapedKey = 'sk-synthetic/' + gatewayKey.slice(13);
+    relay.addMarker(escapedKey);
+    for (const tail of [encodeURIComponent(escapedKey).slice(0, 15), encodeURIComponent(escapedKey).slice(0, 14), gatewayKey.slice(0, 1)]) {
+      answer = () => cutAnswer(url + tail, 'length', stream);
+      assert.equal(read(await ask(stream), stream), url, 'cut at ' + tail);
+    }
+    // Arguments cut in the middle of a key are not valid JSON any more; they are cleaned as the text they are.
+    answer = () => cutAnswer('', 'length', stream, '{"url":"https://another.example/?api_key=' + prefix);
+    const cutCall = await ask(stream);
+    assert.equal(cutCall.includes(prefix), false, 'cut tool arguments forward no key prefix');
+    assert.ok(cutCall.includes('another.example'));
+    // A whole key inside a URL is replaced whatever the finish reason, plain or percent-encoded, in text and arguments.
+    for (const finish of ['stop', 'length']) {
+      for (const leaked of [url + gatewayKey + '&page=2', 'https://another.example/' + gatewayKey + '/files',
+        'https://user:' + gatewayKey + '@another.example/', url + encodeURIComponent(escapedKey) + '&page=2']) {
+        answer = () => cutAnswer(leaked, finish, stream);
+        const body = await ask(stream);
+        assert.equal(body.includes(gatewayKey) || body.includes(encodeURIComponent(escapedKey)), false, 'whole key in ' + finish);
+        assert.equal(read(body, stream), '[redacted]');
+        answer = () => cutAnswer('', finish === 'stop' ? 'tool_calls' : finish, stream, JSON.stringify({ url: leaked }));
+        const call = await ask(stream);
+        assert.equal(call.includes(gatewayKey) || call.includes(encodeURIComponent(escapedKey)), false, 'whole key in arguments');
+      }
+    }
+    // Complete messages keep their last characters: `stop`, and text that ends where the model turned to a tool.
+    for (const finish of ['stop', 'tool_calls', 'function_call']) {
+      const complete = 'The variable name starts with sk-';
+      answer = () => cutAnswer(complete, finish, stream, finish === 'tool_calls' ? '{"path":"notes"}' : undefined);
+      assert.equal(read(await ask(stream), stream), complete, finish);
+    }
+  }
+});
