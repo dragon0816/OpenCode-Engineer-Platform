@@ -377,14 +377,19 @@ export async function startGateway(options: GatewayConnection & {
   const key = randomBytes(32).toString('hex');
   // Secrets the owner enters in OEP during this run (secure secret entry) join the fixed markers at once.
   const added = new Set<string>();
-  let redactSecrets = redactFields([...markers, key]);
+  // Only credentials count for prefix withholding in cut-off text. The gateway URL and host are replaced when they
+  // appear whole, but their prefixes ("h", "http", "1", "127.") are ordinary text and reveal nothing.
+  const credentials = () => [options.key, key, ...added];
+  let redactSecrets = redactFields([...markers, key], credentials());
+  /** Complete text: transport markers are stripped, then whole secrets are replaced. */
   const redact = (value: string) => safeModelText(value, redactSecrets);
-  const redactModelText = (value: string) => safeModelText(value, redactSecrets.interrupted);
+  /** Text that was cut off (an interrupted stream, a truncated slice): also withholds a trailing credential prefix. */
+  const redactPartialText = (value: string) => safeModelText(value, redactSecrets.partial);
   const addMarker = (value: string) => {
     // Very short values would mask unrelated text, so only values of 8 characters or more become markers.
     if (typeof value !== 'string' || value.length < 8 || added.has(value)) return;
     added.add(value);
-    redactSecrets = redactFields([...markers, key, ...added]);
+    redactSecrets = redactFields([...markers, key, ...added], credentials());
   };
   const credential = Buffer.from(`Bearer ${key}`);
   const allowed = options.aliases ?? [options.alias];
@@ -576,7 +581,7 @@ export async function startGateway(options: GatewayConnection & {
             const partial: string[] = [];
             const interrupted = () => {
               if (partial.length) {
-                const text = redactModelText(partial.join(''));
+                const text = redactPartialText(partial.join(''));
                 if (text) policy?.interruptedText?.(text);
               }
             };
@@ -584,7 +589,7 @@ export async function startGateway(options: GatewayConnection & {
             let frames: Awaited<ReturnType<typeof bufferedCompletion>>;
             try {
               frames = await bufferedCompletion(upstream, redactSecrets, received,
-                policy?.interruptedText ? text => partial.push(text) : undefined, redactModelText);
+                policy?.interruptedText ? text => partial.push(text) : undefined, redact);
             } finally { policy?.signal.removeEventListener('abort', interrupted); }
             policy?.addTools?.(countModelTools(frames));
             signal.throwIfAborted();
@@ -609,7 +614,7 @@ export async function startGateway(options: GatewayConnection & {
             response.end(`${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`);
             return;
           } else {
-            const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)), redactModelText);
+            const value = validateCompletion(upstreamJson(await boundedUpstreamText(upstream, received)), redact);
             policy?.addTools?.(countModelTools([value]));
             signal.throwIfAborted();
             completion = observeCompletion([value]);
@@ -643,7 +648,7 @@ export async function startGateway(options: GatewayConnection & {
     server.listen(0, '127.0.0.1', () => { server.removeListener('error', reject); resolve(); });
   });
   return {
-    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key, redact, redactModelText, addMarker, ping,
+    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key, redact, redactPartialText, addMarker, ping,
     requestCursor: () => requests,
     /** Adds a running turn and returns the function that ends it; without a turn, ends every turn. */
     setTurnBoundary: (value?: TurnBoundary) => {

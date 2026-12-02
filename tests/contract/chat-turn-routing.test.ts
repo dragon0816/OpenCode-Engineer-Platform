@@ -16,6 +16,7 @@ import type { WebSession } from '../../apps/adapter/src/runs/web-store.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
 
 type Message = { id: string; type: 'user' | 'assistant'; text?: string; time: { created: number };
   content?: { type: 'text'; text: string }[] };
@@ -830,4 +831,27 @@ test('a pending edit needs a revision at the service boundary', async t => {
   assert.throws(() => Reflect.apply(chat.reviseRouted, chat, [session, queued.id, 'Second edit with no revision']), { status: 409 });
   assert.throws(() => Reflect.apply(chat.reviseRouted, chat, [session, queued.id, null]), { status: 409 });
   assert.throws(() => chat.reviseRouted(session, queued.id, null, revision), { status: 409 });
+});
+
+test('a complete reply and a saved partial reply are shown whole when their last letter starts a key', async t => {
+  const { chat, store, gate, turn, running, runtime } = await harness(t);
+  // "Synthetic reply" ends in "y" and "Synthetic partial output" in "t"; both letters start a synthetic key.
+  const redact = redactFields(['yttrium-synthetic-key', 'tantalum-synthetic-key']);
+  Object.assign(runtime, { redact, redactPartialText: redact.partial });
+  const session = await chat.create('inspector');
+  const first = turn('Synthetic task with a complete reply');
+  await chat.submit(session, first);
+  await until(() => store.get(first.id).state === 'verified');
+  assert.ok((await chat.state(session)).messages?.some(item => item.role === 'assistant' && item.text === 'Synthetic reply'));
+  const second = turn('Synthetic task to stop');
+  const finish = gate(second.text);
+  try {
+    await chat.submit(session, second);
+    await running(session, second.text);
+    // The relay withholds a key prefix when it saves the cut-off text; showing it must not clip it a second time.
+    runtime.interruptStream(second.id, 'Synthetic partial output');
+    assert.equal((await chat.cancel(session, second.id)).state, 'cancelled');
+    assert.equal(store.get(second.id).partialReply, 'Synthetic partial output');
+    assert.ok((await chat.state(session)).messages?.some(item => item.text === 'Synthetic partial output'));
+  } finally { finish(); }
 });

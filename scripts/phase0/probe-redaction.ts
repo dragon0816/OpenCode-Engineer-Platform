@@ -1,19 +1,25 @@
-export function redactFields(secrets: string[]) {
-  const markers = [...new Set(secrets.filter(Boolean))];
-  const lower = markers.map(secret => secret.toLowerCase());
-  const maxLength = lower.reduce((length, secret) => Math.max(length, secret.length), 0);
-  const redact = (value: string, interrupted = false) => {
+/**
+ * `secrets` are replaced when a value contains one of them whole. `.partial` is for text that was cut off (an interrupted
+ * stream, a truncated slice): it also withholds a trailing prefix of a credential in `keys`, because the rest of that
+ * credential may have been cut away. Complete text must use the plain form: a trailing "h" or "1" is not a leak.
+ */
+export function redactFields(secrets: string[], keys: string[] = secrets) {
+  const fold = (values: string[]) => [...new Set(values.filter(Boolean))].map(value => value.toLowerCase());
+  const lower = fold(secrets);
+  const prefixes = fold(keys);
+  const maxLength = prefixes.reduce((length, secret) => Math.max(length, secret.length), 0);
+  const redact = (value: string, partial = false) => {
     let decoded = value;
     let safe = value;
     for (let layer = 0; layer < 8; layer++) {
       const folded = decoded.toLowerCase();
       if (lower.some(secret => folded.includes(secret))) return '[redacted]';
-      if (interrupted && lower.length) {
-        // An interruption can split a credential or an escape sequence at the very end.
+      if (partial && prefixes.length) {
+        // The cut can split a credential or an escape sequence at the very end.
         const end = decoded.replace(/(?:%[a-f\d]?|\\(?:u[a-f\d]{0,3})?)$/i, '');
         for (let length = Math.min(end.length, maxLength); length > 0; length--) {
           const tail = end.slice(-length).toLowerCase();
-          if (lower.some(secret => secret.startsWith(tail))) {
+          if (prefixes.some(secret => secret.startsWith(tail))) {
             safe = end.slice(0, -length);
             break;
           }
@@ -31,7 +37,7 @@ export function redactFields(secrets: string[]) {
     }
     return '[redacted]';
   };
-  return Object.assign((value: string) => redact(value), { interrupted: (value: string) => redact(value, true) });
+  return Object.assign((value: string) => redact(value), { partial: (value: string) => redact(value, true) });
 }
 
 type Redact = (value: string) => string;

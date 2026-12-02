@@ -8,11 +8,11 @@ import { nonceMarker, safeModelText } from '../../apps/adapter/src/opencode/tool
 
 test('interrupted redaction withholds a case-insensitive or escaped credential prefix', () => {
   const redact = redactFields(['sample-value-complete']);
-  assert.equal(redact.interrupted('Output: SAMPLE-VAL'), 'Output: ');
-  assert.equal(redact.interrupted('Output: %73%61%6'), 'Output: ');
-  assert.equal(redact.interrupted(String.raw`Output: \u0073ample-valu`), 'Output: ');
-  assert.equal(redact.interrupted('Output: sample-value-complete'), '[redacted]');
-  assert.equal(redact.interrupted('Output: safe answer.'), 'Output: safe answer.');
+  assert.equal(redact.partial('Output: SAMPLE-VAL'), 'Output: ');
+  assert.equal(redact.partial('Output: %73%61%6'), 'Output: ');
+  assert.equal(redact.partial(String.raw`Output: \u0073ample-valu`), 'Output: ');
+  assert.equal(redact.partial('Output: sample-value-complete'), '[redacted]');
+  assert.equal(redact.partial('Output: safe answer.'), 'Output: safe answer.');
   assert.equal(redact('Output: SAMPLE-VAL'), 'Output: SAMPLE-VAL');
 });
 
@@ -209,7 +209,7 @@ test('Gateway stream variations are accepted: no choices, no index, no [DONE], r
 });
 test('the model-text sanitizer handles transport markers, full values, and withheld suffixes in order', () => {
   const marker = nonceMarker('b'.repeat(64));
-  const redact = redactFields(['SAMPLE-VALUE-XYZ']).interrupted;
+  const redact = redactFields(['SAMPLE-VALUE-XYZ']).partial;
   const safe = (value: string) => safeModelText(value, redact);
   for (const [value, expected] of [
     ['Synthetic output: SAMPLE-VAL' + marker, 'Synthetic output: '],
