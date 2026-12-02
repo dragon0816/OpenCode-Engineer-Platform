@@ -359,6 +359,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
   const search = options.search ?? true;
   const job = options.job ?? true;
   let runner: Promise<string | undefined> | undefined;
+  const prepareJob = () => job && process.platform === 'win32' ? runner ??= compileHelperJob(owner) : undefined;
   const loginTimeoutMs = options.loginTimeoutMs ?? loginDeadline;
   return {
     async connect(provider, signal) {
@@ -377,9 +378,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
         runHelperProcess({ file, args, cwd: ownerHome(owner), environment: environment(operation), signal: stop,
           timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
       const cli: HelperCli = {
-        prepare: async () => {
-          if (job && process.platform === 'win32') await (runner ??= compileHelperJob(owner));
-        },
+        prepare: async () => { await prepareJob(); },
         probe: async (args, stop) => {
           if (provider === 'gemini_cli' && !args.length) return geminiStatus(owner);
           return launch(args, stop, 'probe');
@@ -399,7 +398,8 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           } else {
             if (action.action === 'device' && provider !== 'codex_cli') throw new DelegationError('external-auth-unavailable');
             // Gemini asks before its browser sign-in. The owner already chose to sign in.
-            receipt = await launch(args, stop, 'login', { job, relay: { provider, relay, ...(provider === 'gemini_cli' && { answer: 'Y\n' }) } });
+            receipt = await launch(args, stop, 'login',
+              { job, jobRunner: await prepareJob(), relay: { provider, relay, ...(provider === 'gemini_cli' && { answer: 'Y\n' }) } });
           }
           stop.throwIfAborted();
           if (receipt.reason === 'external-cli-start-failed') throw new DelegationError('external-auth-failed');
@@ -411,9 +411,10 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             throw new DelegationError('external-cli-failed');
           }
           stop.throwIfAborted();
+          const jobRunner = await prepareJob();
+          stop.throwIfAborted();
           await release();
           stop.throwIfAborted();
-          const jobRunner = streaming && await runner;
           return runHelperProcess({ file, args, cwd: copy.work.root, environment: environment('run'), signal: stop,
             timeoutMs, input: copy.prompt, job, jobRunner, ...streaming });
         },
