@@ -40,7 +40,8 @@ try {
         }
         return
     }
-    if (![IO.Directory]::Exists($DataRoot)) { Fail-OEP '找不到 OEP 資料目錄。' }
+    # A missing data folder (first run never finished, or removed by hand) is created empty: the upgrade then starts fresh data.
+    if (![IO.Directory]::Exists($DataRoot)) { Check-OEP '建立 OEP 資料目錄失敗。' $DataRoot; [void][IO.Directory]::CreateDirectory($DataRoot) }
     $sourcePath = Root-OEP $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Source)
     Separate-OEP $sourcePath $InstallRoot
     Separate-OEP $sourcePath $DataRoot

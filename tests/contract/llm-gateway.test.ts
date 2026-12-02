@@ -408,6 +408,14 @@ test('setup imports a detected LiteLLM configuration and only its referenced ups
     assert.ok(!JSON.stringify(calls).includes(token), 'The upstream credential is not on the command line');
     assert.ok(!JSON.stringify(settings).includes(token), 'The upstream credential is not in gateway settings');
     assert.deepEqual(calls.map(args => args[0]), ['init', 'autostart', 'sync', 'refresh-token', 'start', 'verify-models']);
+    // A gateway started by hand from the runtime keeps its files open: setup stops those runtime processes and retries.
+    let attempts = 0;
+    const stoppedFolders: string[] = [];
+    assert.equal(await installBuiltinGateway({ source, setupDir, home, version: '1.0.0', allowLan: false, cli: setupCli(home, []),
+      installRuntime: async () => { if (attempts++ === 0) throw new Error('EBUSY'); return 'installed'; },
+      stopRuntimeProcesses: async folder => { stoppedFolders.push(folder); return 1; },
+      portAvailable: async port => port === 4100, homes: { oep: home } }), 'builtin-installed');
+    assert.deepEqual([attempts, stoppedFolders], [2, [join(home, 'runtime')]]);
     assert.equal(readFileSync(join(home, 'handoff.json'), 'utf8'), handoff);
 
     const marker = join(root, gatewayBuiltinSetupFile);

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { GatewayBuiltinStage } from '../../../../packages/contracts/src/gateway-handoff.ts';
@@ -16,6 +17,7 @@ export type BuiltinInstallOptions = {
   cli?: GatewayCli; firewall?: CommandRunner; installRuntime?: typeof installGatewayRuntime;
   portAvailable?: (port: number) => Promise<boolean>; homes?: GatewayHomes;
   existing?: boolean; onProgress?: (progress: BuiltinSetupProgress) => void;
+  stopRuntimeProcesses?: (runtime: string) => Promise<number>;
   onFirewallRemoval?: (removal: FirewallRemoval) => void;
 };
 
@@ -38,11 +40,20 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
     if ((await run(['stop']))?.ok !== true) { report('stop', 'failed'); return 'builtin-start-failed'; }
     report('stop', 'ok');
   }
-  try { await (options.installRuntime ?? installGatewayRuntime)(source, home); }
+  // A gateway started by hand from the runtime (or a stale one) keeps its files open, so the runtime cannot be
+  // replaced. Those processes are OEP's own gateway runtime: stop them and retry once.
+  const install = () => (options.installRuntime ?? installGatewayRuntime)(source, home);
+  let restartAfter = wasRunning;
+  try { await install(); }
   catch {
-    if (wasRunning) await run(['start']);
-    report('runtime', 'failed');
-    return 'builtin-failed';
+    const stopped = await (options.stopRuntimeProcesses ?? stopProcessesUnder)(runtime).catch(() => 0);
+    if (stopped) restartAfter = true;
+    try { await install(); }
+    catch {
+      if (restartAfter) await run(['start']);
+      report('runtime', 'failed');
+      return 'builtin-failed';
+    }
   }
   report('runtime', 'ok');
   const priorIssue = (previous?.issue as { code?: unknown } | null)?.code;
@@ -101,4 +112,16 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
   }
   report('models', 'ok', { port, count });
   return lan ?? 'builtin-installed';
+}
+
+/** Stop processes whose executable lives in the gateway runtime folder (Windows only). Returns how many were stopped. */
+export function stopProcessesUnder(folder: string): Promise<number> {
+  if (process.platform !== 'win32') return Promise.resolve(0);
+  const prefix = folder.replace(/[\\/]+$/, '') + '\\';
+  const script = "$p = $env:OEP_RUNTIME_PREFIX; $n = 0; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and " +
+    "$_.ExecutablePath.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { " +
+    "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $n++ }; Start-Sleep -Milliseconds 800; $n";
+  return new Promise(resolve => execFile(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, OEP_RUNTIME_PREFIX: prefix }, windowsHide: true, timeout: 30_000 },
+    (error, stdout) => resolve(error ? 0 : Number.parseInt(String(stdout).trim(), 10) || 0)));
 }
