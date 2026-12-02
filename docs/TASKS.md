@@ -20,6 +20,13 @@
 - [x] 專案檔案預覽上限提高至 50 MiB。PDF 與圖片使用串流；文字最多顯示前 2 MiB，並提示截斷；二進位檔顯示檔名、大小及類型。可從面板開啟原檔。合成 20 MiB PDF 驗證完整串流、Range 與繁中／英文 390／1440 px 版面。路徑跳脫、重新解析點及超過上限的檔案有測試涵蓋。 [決策紀錄](DECISIONS.md#2026-12-02-stream-project-file-previews)
 - [x] 驗證結果為 lint 905 個檔案、typecheck 通過、機密掃描 1,760 個檔案零命中、專案瀏覽器測試 1/1。`npm test` 預設並行度下有 1 項 Skill 投影程序數測試失敗。相同測試清單以 8 個程序重跑，581 項通過、1 項預期略過。
 
+### 右側面板顯示 PowerPoint、Word、Excel、CSV 與 Google 連結（2026-12-02 擁有者要求）
+
+- [x] 專案檢視器與對話面板（上傳附件、附加的本機檔案、對話產出的活頁簿）可顯示 .pptx／.ppt（投影片 n／N 換頁）、.docx／.doc、.xlsx／.xlsm／.xls／.csv（工作表分頁、欄字母與列號、顯示值、合併儲存格、凍結列、超過 10,000 列分批顯示並提示）。有 PowerPoint／Word 時用 COM 轉成 PDF；沒有 PowerPoint 時用 OEP 內建的簡化投影片版面；都不行時顯示文字大綱與原因。轉換結果依檔案 SHA-256 快取在資料夾 `office-previews`。 [決策紀錄](DECISIONS.md#2026-12-02-show-powerpoint-word-excel-csv-and-google-links-in-the-right-panel-owner-request)
+- [x] 對話答案、知識來源與 BI 來源中的 Google 簡報／文件／試算表／雲端硬碟檔案連結，在面板以 Google 官方嵌入頁顯示，附「在瀏覽器開啟」；未公開分享時清楚說明 Google 會拒絕顯示。分享狀態檢查只連公開位址，維持迴路與私有位址封鎖。
+- [ ] 在裝有 Office 與可上網的電腦（已安裝的 OEP GUI）實測：PowerPoint／Word COM 轉 PDF、Excel 將 .xls 存成 .xlsx、真實 Google 公開與未公開簡報的嵌入。本開發機沒有安裝 Office，Google 在測試中以替身取代。
+- [ ] 外部助手產出檔（external-files）尚未接上投影片／工作表檢視；上傳附件仍維持 20 MiB 上傳上限。
+
 ### 1.0.21 B1-A
 
 - [x] 主機權限登記與本機工作台設定。支援資料夾唯讀、讀寫與 Outlook 草稿權限、到期及撤銷。Workflow 安裝逐項核准。
