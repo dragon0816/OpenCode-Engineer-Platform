@@ -40,6 +40,7 @@ const python = process.env.OEP_PYTHON || 'python';
 const keyPrefix = ['LITELLM_MASTER_KEY', ''].join('=');
 const keyLine = (home: string) => readFileSync(join(home, 'gateway.env'), 'utf8').split(/\r?\n/)
   .find(line => line.startsWith(keyPrefix))!.slice(keyPrefix.length);
+const firewallScript = (args: string[]) => Buffer.from(args.at(-1)!, 'base64').toString('utf16le');
 
 test('first launch verifies the built-in gateway without its legacy key and can recover a saved keyless remote', async () => {
   const root = scratch();
@@ -205,13 +206,13 @@ test('gateway detection follows handoff, AEP home, OEP home, then health', async
 test('LAN firewall commands elevate one interactive helper step for Domain and Private profiles only', async () => {
   const helper = 'C:\\Program Files\\OEP\\scripts\\windows\\Set-OEPGatewayFirewall.ps1';
   const add = firewallElevationCommand('add', 4000, helper, 'powershell.exe');
-  assert.deepEqual(add.slice(0, 6), ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command']);
-  assert.match(add[6], /Start-Process -FilePath 'powershell\.exe' -Verb RunAs -Wait -PassThru/);
-  assert.match(add[6], /-File "C:\\Program Files\\OEP\\scripts\\windows\\Set-OEPGatewayFirewall\.ps1" -Action Add -Port 4000'/);
-  assert.match(add[6], /NativeErrorCode -eq 1223\) \{ exit 1223 \}/);
-  assert.match(firewallElevationCommand('remove', 4100, helper, 'powershell.exe')[6], /-Action Remove -Port 4100/);
+  assert.deepEqual(add.slice(0, 6), ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand']);
+  assert.match(firewallScript(add), /Start-Process -FilePath 'powershell\.exe' -Verb RunAs -Wait -PassThru/);
+  assert.match(firewallScript(add), /-File "C:\\Program Files\\OEP\\scripts\\windows\\Set-OEPGatewayFirewall\.ps1" -Action Add -Port 4000'/);
+  assert.match(firewallScript(add), /NativeErrorCode -eq 1223\) \{ exit 1223 \}/);
+  assert.match(firewallScript(firewallElevationCommand('remove', 4100, helper, 'powershell.exe')), /-Action Remove -Port 4100/);
   assert.equal(firewallHelperArguments('add', 4000, "C:\\it's\\x.ps1").includes("it's"), true);
-  assert.match(firewallElevationCommand('add', 4000, "C:\\it's\\x.ps1", 'powershell.exe')[6], /it''s/);
+  assert.match(firewallScript(firewallElevationCommand('add', 4000, "C:\\it's\\x.ps1", 'powershell.exe')), /it''s/);
   assert.throws(() => firewallElevationCommand('add', 80, helper));
   assert.throws(() => firewallElevationCommand('add', 4000, 'C:\\a"b.ps1'));
   assert.match(firewallQueryCommand('powershell.exe')[6], /Get-NetFirewallRule -PolicyStore ActiveStore.*\.Name -eq 'OEP-LLM-Gateway-LAN'.*\.Enabled -eq 'True'/);
@@ -490,8 +491,8 @@ test('a declined UAC prompt keeps the built-in gateway on loopback', async () =>
       installRuntime: async () => 'installed', portAvailable: async () => true, firewall: declined });
     assert.equal(stage, 'builtin-lan-declined');
     assert.equal(elevations.length, 1);
-    assert.match(elevations[0].at(-1)!, /-Verb RunAs/);
-    assert.match(elevations[0].at(-1)!, /Set-OEPGatewayFirewall\.ps1" -Action Add -Port 4000/);
+    assert.match(firewallScript(elevations[0]), /-Verb RunAs/);
+    assert.match(firewallScript(elevations[0]), /Set-OEPGatewayFirewall\.ps1" -Action Add -Port 4000/);
     assert.ok(!calls.some(args => args[0] === 'set'));
     assert.equal(JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8')).allow_lan, false);
 
@@ -806,8 +807,8 @@ test('setup can change LAN exposure for an existing built-in gateway', async () 
       return { code: 0, json: { ok: true, state: 'serving', ours: true, managed: true, port: 4000, allow_lan: lan } };
     };
     const firewall: CommandRunner = async argv => {
-      const command = argv.at(-1)!;
-      if (command.includes('-Verb RunAs')) {
+      if (argv.includes('-EncodedCommand')) {
+        const command = firewallScript(argv);
         if (command.includes('-Action Remove')) {
           actions.push('remove firewall rule');
           if (!allowRemoval) return { code: 1223, stdout: '' };
@@ -827,7 +828,12 @@ test('setup can change LAN exposure for an existing built-in gateway', async () 
     }
     assert.deepEqual(actions, []);
     if (process.platform === 'win32') {
-      assert.equal(await refreshBuiltinGateway({ source, home, cli, firewall, allowLan: false }), 'builtin-firewall-removal-pending');
+      const outcomes: string[] = [];
+      const options = { source, home, cli, firewall, allowLan: false, onFirewallRemoval: (outcome: string) => outcomes.push(outcome) };
+      assert.equal(await refreshBuiltinGateway(options), 'builtin-firewall-removal-pending');
+      assert.deepEqual(outcomes, ['declined']);
+      assert.equal(await refreshBuiltinGateway({ ...options, silent: true }), 'builtin-firewall-removal-pending');
+      assert.deepEqual(outcomes, ['declined', 'skipped']);
     } else assert.equal((await gateway.setLan(false)).outcome, 'declined');
     assert.deepEqual(actions, ['set --allow-lan off', 'restart', 'remove firewall rule']);
     const local = await gateway.status();

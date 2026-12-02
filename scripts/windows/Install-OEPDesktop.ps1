@@ -178,8 +178,13 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
     $result = $Fallback
     try {
         $tool = Join-Path $Root 'scripts\windows\gateway-handoff.ts'
-        $output = @(Invoke-NodeOEP (Join-Path $Root 'OEP.exe') (@('--disable-warning=ExperimentalWarning', $tool, $Stage) + $Arguments) $Root |
-            Where-Object { $_ -is [string] -and $allowed -ccontains $_ })
+        $lines = @(Invoke-NodeOEP (Join-Path $Root 'OEP.exe') (@('--disable-warning=ExperimentalWarning', $tool, $Stage) + $Arguments) $Root)
+        $output = @($lines | Where-Object { $_ -is [string] -and $allowed -ccontains $_ })
+        foreach ($line in $lines) {
+            if ($line -is [string] -and $line -cmatch '^firewall-removal-(removed|declined|failed|skipped|not-needed)$') {
+                Write-SetupLog "gateway $line"
+            }
+        }
         if ($LASTEXITCODE -eq 0 -and $output.Count -eq 1) {
             $result = $output[0]
         }

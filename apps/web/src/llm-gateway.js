@@ -59,7 +59,7 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     buttons['copy-key'].hidden = !view?.allowLan;
     toggle.closest('label').hidden = !managed;
     upstream.hidden = !managed || view.configured;
-    removeFirewall.hidden = !managed || view.allowLan || view.firewallRule !== 'present';
+    removeFirewall.hidden = !managed || view.allowLan || !['present', 'disabled'].includes(view.firewallRule);
     for (const button of [...Object.values(buttons), toggle, removeFirewall, ...upstream.elements]) button.disabled = busy;
     token.hidden = !installed || needed;
     for (const { notice, text, button } of signInNotices) {

@@ -5,8 +5,8 @@ import { pythonGatewayCli } from './control.ts';
 import type { GatewayCli } from './control.ts';
 import type { GatewayHomes } from './detect.ts';
 import { importGatewayUpstream, startConfiguredGateway } from './import-upstream.ts';
-import { changeFirewallRule, firewallHelperScript } from './lan.ts';
-import type { CommandRunner } from './lan.ts';
+import { changeFirewallRule, firewallHelperScript, firewallRuleState, removeGatewayFirewallRule } from './lan.ts';
+import type { CommandRunner, FirewallRemoval } from './lan.ts';
 import { builtinGatewayPort, chooseGatewayPort } from './port.ts';
 import { installGatewayRuntime, runtimeAvailable } from './runtime.ts';
 import { gatewaySettingsJson, readGatewaySetupConfig } from './setup-config.ts';
@@ -15,6 +15,7 @@ export type BuiltinInstallOptions = {
   source: string; setupDir?: string; home: string; version: string; allowLan: boolean; silent?: boolean;
   cli?: GatewayCli; firewall?: CommandRunner; installRuntime?: typeof installGatewayRuntime;
   portAvailable?: (port: number) => Promise<boolean>; homes?: GatewayHomes;
+  onFirewallRemoval?: (removal: FirewallRemoval) => void;
 };
 
 /** Install the runtime and initialize the home before starting the gateway or registering it at logon. */
@@ -51,6 +52,11 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
       const result = await cli(['set', '--allow-lan', 'on']).catch(() => undefined);
       if (result?.json?.ok !== true) lan = 'builtin-lan-failed';
     } else lan = outcome === 'declined' ? 'builtin-lan-declined' : 'builtin-lan-failed';
+  } else if (options.onFirewallRemoval) {
+    const rule = await firewallRuleState(options.firewall);
+    const removal = await removeGatewayFirewallRule(rule, port, join(source, firewallHelperScript), options.silent === true, options.firewall);
+    options.onFirewallRemoval(removal);
+    if (removal === 'declined' || removal === 'failed' || removal === 'skipped') lan = 'builtin-firewall-removal-pending';
   }
   await cli(['autostart', '--on']).catch(() => undefined);
   const configured = upstream.configured === true;

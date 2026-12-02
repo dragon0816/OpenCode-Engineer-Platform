@@ -46,8 +46,8 @@ test('the built-in LLM gateway card shows status, copies the key without showing
     let allowAdd = false;
     const builtinGateway = new BuiltinGateway({ home, cli, platform: 'win32', helper: 'helper.ps1',
       firewall: async (argv) => {
-        const command = argv.at(-1)!;
-        if (!command.includes('-Verb RunAs')) return { code: 0, stdout: firewallOpen ? 'present' : 'absent' };
+        if (!argv.includes('-EncodedCommand')) return { code: 0, stdout: firewallOpen ? 'present' : 'absent' };
+        const command = Buffer.from(argv.at(-1)!, 'base64').toString('utf16le');
         if (allowRemoval && command.includes('-Action Remove')) {
           firewallOpen = false;
           return { code: 0, stdout: '' };

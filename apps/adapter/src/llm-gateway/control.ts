@@ -10,7 +10,7 @@ import { findBuiltinGateway, readGatewayKey } from './detect.ts';
 import { importGatewayUpstream, startConfiguredGateway } from './import-upstream.ts';
 import type { GatewayHomes } from './detect.ts';
 import type { CommandRunner, FirewallRuleState, LanOutcome } from './lan.ts';
-import { changeFirewallRule, firewallHelperScript, firewallRuleState, powerShellPath, powerShellSwitches, runCommand } from './lan.ts';
+import { changeFirewallRule, firewallHelperScript, firewallRuleState, powerShellPath, powerShellSwitches, removeGatewayFirewallRule, runCommand } from './lan.ts';
 import { builtinGatewayHome, gatewayUpstreamUrl, masterKeyName } from './setup-config.ts';
 
 export const builtinGatewayStates = ['serving', 'starting', 'stopped', 'not-ours', 'absent'] as const;
@@ -229,12 +229,11 @@ export class BuiltinGateway {
         await this.run(['set', '--allow-lan', on ? 'on' : 'off']);
         if (current.ours && current.state !== 'stopped') await this.run(['restart']);
       }
-      const removeRule = current.firewallRule === 'present' || current.allowLan && current.firewallRule !== 'absent';
-      if (!on && removeRule) {
-        outcome = await changeFirewallRule('remove', current.port, helper, this.options.firewall, elevate);
-      }
+      const previousRule = current.allowLan && current.firewallRule === 'unknown' ? 'present' : current.firewallRule;
+      const removal = on ? undefined : await removeGatewayFirewallRule(previousRule, current.port, helper, !elevate, this.options.firewall);
+      if (removal === 'declined' || removal === 'failed') outcome = removal;
       this.firewallCache = undefined;
-      return { outcome, status: await this.status() };
+      return { outcome, ...(removal && { removal }), status: await this.status() };
     });
   }
 

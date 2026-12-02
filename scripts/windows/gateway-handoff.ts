@@ -12,7 +12,7 @@ import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts'
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { importGatewayUpstream, startConfiguredGateway } from '../../apps/adapter/src/llm-gateway/import-upstream.ts';
 import { firewallHelperScript, firewallRuleState } from '../../apps/adapter/src/llm-gateway/lan.ts';
-import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import type { CommandRunner, FirewallRemoval } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, runtimeAvailable, runtimeChanged } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from '../../apps/adapter/src/llm-gateway/port.ts';
@@ -163,7 +163,8 @@ export async function prepareGateway(setupDir: string, handoffPath: string, fetc
  */
 export async function refreshBuiltinGateway(options: { source: string; home: string; cli?: GatewayCli;
   installRuntime?: typeof installGatewayRuntime; allowLan?: boolean; start?: boolean; firewall?: CommandRunner;
-  silent?: boolean; portAvailable?: (port: number) => Promise<boolean>; setupDir?: string; homes?: GatewayHomes }): Promise<GatewayBuiltinStage> {
+  silent?: boolean; portAvailable?: (port: number) => Promise<boolean>; setupDir?: string; homes?: GatewayHomes;
+  onFirewallRemoval?: (removal: FirewallRemoval) => void }): Promise<GatewayBuiltinStage> {
   const { source, home } = options;
   const runtime = join(home, 'runtime');
   if (!runtimeAvailable(source) || !(await stat(join(runtime, 'runtime.json')).catch(() => undefined))?.isFile()) return 'builtin-not-ours';
@@ -186,10 +187,11 @@ export async function refreshBuiltinGateway(options: { source: string; home: str
     let removalPending = false;
     if (options.allowLan !== undefined) {
       const control = new BuiltinGateway({ home, cli, helper: join(source, firewallHelperScript), firewall: options.firewall });
-      const { outcome, status: updated } = await control.setLan(options.allowLan, !options.silent);
+      const { outcome, removal } = await control.setLan(options.allowLan, !options.silent);
       lanDeclined = options.allowLan && outcome === 'declined';
       if (options.allowLan && outcome === 'failed') return 'builtin-lan-failed';
-      removalPending = !options.allowLan && outcome !== 'ok' && (updated.firewallRule === 'present' || updated.firewallRule === 'unknown');
+      if (removal) options.onFirewallRemoval?.(removal);
+      removalPending = removal === 'failed' || removal === 'declined' || removal === 'skipped';
     }
     if (running && !changed) {
       const updated = await cli(['status']).catch(() => undefined);
@@ -257,6 +259,7 @@ async function configureLocalGateway(dataRoot: string, path: string, prepared: G
 if (import.meta.main) {
   const [action, location, prior, ...rest] = process.argv.slice(2);
   try {
+    const onFirewallRemoval = (removal: FirewallRemoval) => console.log('firewall-removal-' + removal);
     const home = builtinGatewayHome();
     const path = home ? join(home, 'handoff.json') : '';
     if (action === 'inspect') {
@@ -268,11 +271,11 @@ if (import.meta.main) {
     } else if (action === 'refresh-builtin') {
       // refresh-builtin <release folder> <yes|no|keep for LAN access> <start|keep> <silent|interactive> [setup folder]
       console.log(home ? await refreshBuiltinGateway({ source: location, home, start: rest[0] === 'start', silent: rest[1] === 'silent',
-        setupDir: rest[2], allowLan: prior === 'yes' ? true : prior === 'no' ? false : undefined }) : 'builtin-not-ours');
+        setupDir: rest[2], allowLan: prior === 'yes' ? true : prior === 'no' ? false : undefined, onFirewallRemoval }) : 'builtin-not-ours');
     } else if (action === 'install-builtin') {
       // install-builtin <release folder> <setup folder> <yes|no for LAN access> <OEP version> <silent|interactive>
       console.log(home ? await installBuiltinGateway({ source: location, setupDir: prior, home, allowLan: rest[0] === 'yes',
-        version: rest[1] ?? '0.0.0', silent: rest[2] === 'silent' }) : 'builtin-failed');
+        version: rest[1] ?? '0.0.0', silent: rest[2] === 'silent', ...(rest[0] === 'no' && { onFirewallRemoval }) }) : 'builtin-failed');
     } else if (action === 'builtin-port') {
       if (home) console.log(await builtinGatewayPort(home) ?? '');
     } else if (action === 'select-local') {
