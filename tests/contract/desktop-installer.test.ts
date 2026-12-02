@@ -120,7 +120,8 @@ test('company preflight selects the embedded mode and a real sidecar overrides i
     copyFileSync(setup, script);
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(privateDir, 'OEP-Maintenance.ps1'));
     copyFileSync(resolve('scripts/windows/Get-OEPDesktopGatewayChoice.ps1'), join(privateDir, 'Get-OEPDesktopGatewayChoice.ps1'));
-    Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: 'https://existing-gateway.example.invalid/v1' });
+    const currentAddress = 'https://existing-gateway.example.invalid/v1';
+    Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: currentAddress });
     writeFileSync(join(privateDir, 'oep-gateway.json'), JSON.stringify(companyConfig));
     const files = {
       'OEP.exe': readFileSync(process.execPath),

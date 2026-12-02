@@ -127,7 +127,9 @@ test('the installer payload check rejects missing, extra and changed files', () 
 
 test('NSIS streams setup progress to the installer details and passes the selected language', () => {
   const installer = readFileSync(new URL('./desktop-installer.nsi', import.meta.url), 'utf8');
-  assert.match(installer, /nsExec::ExecToLog[^\r\n]+Install-OEPDesktop\.ps1[^\r\n]+-InstallerLanguage \$LANGUAGE/);
+  assert.match(installer, /!define SetupPowerShell[^\r\n]+Install-OEPDesktop\.ps1/);
+  assert.match(installer, /!define SetupTarget[^\r\n]+-InstallerLanguage \$LANGUAGE/);
+  assert.match(installer, /nsExec::ExecToLog[^\r\n]+\$\{SetupPowerShell\}[^\r\n]+\$\{SetupTarget\}[^\r\n]+-ProgressWindow \$ProgressWindow/);
   assert.match(installer, /GetDlgItem \$ProgressWindow[^\r\n]+InstallProgressControl/);
   assert.match(installer, /SetDetailsPrint both[\s\S]+nsExec::ExecToLog/);
 });
