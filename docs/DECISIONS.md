@@ -2515,6 +2515,13 @@ Branch `t3/fix-workflow-builder-reliability`. Live A4 on the company test PC (1.
 - Release publishing retries a directory rename after delays of 1, 2, 4, 8, 15 and 30 seconds and records the Windows exception. If the staging folder remains locked and readable, setup copies the release into a fresh staging folder, verifies the file list and sizes, then publishes that folder by rename. Setup attempts to delete the old stage and logs any cleanup failure. The version pointer only changes after publication.
 - The setup details show when OEP has closed for an upgrade. Explorer reopens the version selected by the final pointer after a successful upgrade or rollback. After an error, setup offers to open the log and closes when the user answers.
 
+## 2026-12-02 Keep setup responsive before the gateway choice
+
+- On 1.0.38, the gateway page callback decompressed the embedded release and synchronously waited for verification, extraction and gateway discovery. Windows marked the wizard unresponsive while it was still showing the components page.
+- The wizard now shows a bilingual progress page while a separate PowerShell process checks the installed version, reads the saved gateway configuration and probes known loopback endpoints. NSIS polls without waiting, and confirming Cancel stops the preflight process. After six seconds, the wizard offers the choices with the existing-gateway option selected. The quick check uses known OEP and AEP locations, the handoff file and the default local port. The install phase still runs the full discovery, including Windows process and scheduled-task checks.
+- The install worker unpacks the embedded ZIP, reports bytes read as a SHA-256 verification percentage and extracts the verified release after the gateway choice. The setup log records elapsed times for the installed-version check, configuration read, local detection, the wizard's overall preflight, archive verification and ZIP extraction.
+- On the Windows host, a synthetic setup with a 360 MiB ZIP showed a responsive progress bar after 37 ms and the gateway choices after 932 ms. The log recorded 72 ms for the version check, 38 ms for configuration and 438 ms for local detection. Back and Cancel worked in the wizard, including Cancel during the check. The pinned NSIS 3.11 build and /EXTRACT smoke reproduced both fixture files and matched their manifest.
+
 ## 2026-12-01 Use a knowledge base in this OEP or as an offline file without publishing (owner request)
 
 Owner request: a private knowledge base must be usable by this OEP's assistants, and movable to another OEP, without Git or the marketplace. The builder's Publish step and the review page now offer three ways out of an approved review: 「在這台 OEP 使用」, 「匯出離線檔」 and 「發布」 (unchanged).

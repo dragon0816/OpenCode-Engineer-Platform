@@ -502,32 +502,18 @@ else throw new Error('Unexpected Gateway write');
           encoding: 'utf16le' as const, windowsHide: true, cwd: root, timeout: 30_000,
         };
         const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || scenario === 'existing-local' ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
-        const pageState = join(root, 'gateway-choice.txt');
-        if (!silent) {
-          const preflight = [...args, '-PrepareGatewayPage'];
-          if (scenario === 'fresh-remote') {
-            await exec(powerShell, ['-NoProfile', '-NonInteractive', '-Command',
-              'exit (Start-Process -FilePath $env:OEP_TEST_SHELL -ArgumentList $env:OEP_TEST_SHELL_ARGS -WindowStyle Hidden -Wait -PassThru).ExitCode'],
-            { ...options, env: { ...options.env, OEP_TEST_SHELL: powerShell,
-              OEP_TEST_SHELL_ARGS: preflight.map(arg => '"' + arg + '"').join(' ') } });
-          } else await exec(powerShell, preflight, options);
-          assert.deepEqual(readFileSync(pageState, 'utf8').trim().split(/\r?\n/),
-            [hasRemote ? 'remote' : 'local', 'local', adoptOther ? 'existing' : hasRemote ? 'remote' : 'new']);
-          assert.ok(!existsSync(join(install, '1.0.0')));
-          assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), 'inspect\n');
-          args.push('-UsePreparedPayload', '-GatewayMode', mode);
-        }
+        if (!silent) args.push('-GatewayMode', mode);
         const { stdout, stderr } = await exec(powerShell, args, options);
         const setupLog = readFileSync(log, 'utf8');
-        assert.equal(existsSync(pageState), false);
         assert.equal(existsSync(join(root, 'payload')), false);
-        assert.equal((setupLog.match(/release archive SHA-256|發行壓縮檔的 SHA-256/g) ?? []).length, 1);
+        assert.equal((setupLog.match(/package verify: \d+ ms/g) ?? []).length, 1);
+        assert.match(setupLog, /(?:Verifying the installation package SHA-256…|正在核對安裝套件的 SHA-256…) 100%/);
+        assert.match(setupLog, /package extract: \d+ ms/);
         assert.match(setupLog, new RegExp('gateway choice ' + mode));
         assert.match(setupLog, hasRemote ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
         assert.ok(![setupLog, stdout, stderr].some(output => output.includes('gateway.example.invalid')));
         const freshBuiltin = scenario === 'existing-local' || scenario === 'existing-lan';
-        assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), (silent ? '' : 'inspect\n') +
-          (chooseLocal ? 'inspect\ninstall-builtin\nbuiltin-port\nselect-local\n'
+        assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), (chooseLocal ? 'inspect\ninstall-builtin\nbuiltin-port\nselect-local\n'
             : freshBuiltin ? 'inspect\ninstall-builtin\nbuiltin-port\napply\n' : adoptOther ? 'inspect\napply\n' : 'inspect\n'));
         if (chooseLocal || freshBuiltin) {
           assert.equal(readFileSync(join(data, gatewayBuiltinSetupFile), 'utf8'), 'local');

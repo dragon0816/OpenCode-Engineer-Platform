@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import { zipSync } from 'fflate';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
@@ -61,15 +63,93 @@ test('matching setup exits before opening the archive unless repairing or recove
 test('interactive setup collects the gateway mode in a native NSIS page before installing', () => {
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
   const script = readFileSync(setup, 'utf8');
-  assert.match(nsis, /Page custom ShowGatewayPage SaveGatewayChoice\s+!insertmacro MUI_PAGE_INSTFILES/);
-  assert.match(nsis, /Function ShowGatewayPage[\s\S]+?nsExec::ExecToLog .+ -PrepareGatewayPage[\s\S]+?nsDialogs::Show/);
+  assert.match(nsis, /Page custom ShowGatewayPreflight\s+Page custom ShowGatewayPage SaveGatewayChoice\s+!insertmacro MUI_PAGE_INSTFILES/);
   assert.equal([...nsis.matchAll(/NSD_CreateRadioButton/g)].length, 3);
   for (const mode of ['local', 'lan', 'remote']) assert.ok(nsis.includes(`StrCpy $GatewayMode "${mode}"`));
-  assert.match(nsis, /\$1 -UsePreparedPayload -GatewayMode \$GatewayMode/);
+  assert.match(nsis, /\$1 -GatewayMode \$GatewayMode/);
   assert.doesNotMatch(script, /Windows\.Forms|ShowDialog/);
   assert.match(nsis, /\$\(FirewallRemovalText\)/);
   assert.match(nsis, /Function FailSetup\s+MessageBox [\s\S]+?SetErrorLevel 1\s+Quit\s+FunctionEnd/);
 });
+
+test('gateway progress polls a cancellable worker and defers all archive work to the install section', () => {
+  const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+  const functionBody = (name: string) => nsis.match(new RegExp('^Function ' + name + '\\r?\\n([\\s\\S]*?)^FunctionEnd$', 'm'))![1];
+  const progressPage = functionBody('ShowGatewayPreflight');
+  assert.match(progressPage, /NSD_CreateProgressBar[\s\S]+?NSD_CreateTimer\} PollGatewayPreflight 100[\s\S]+?nsDialogs::Show/);
+  const start = functionBody('StartGatewayPreflight');
+  assert.match(start, /-PrepareGatewayPage \$Repair/);
+  assert.match(start, /CreateProcessW/);
+  assert.match(functionBody('PollGatewayPreflight'), /WaitForSingleObject\(p \$PreflightProcess, i 0\)/);
+  assert.match(nsis, /!define MUI_CUSTOMFUNCTION_ABORT CancelGatewayPreflight/);
+  assert.match(functionBody('CancelGatewayPreflight'), /TerminateProcess\(p \$PreflightProcess/);
+  assert.doesNotMatch([progressPage, start, ...['PollGatewayPreflight', 'PrepareSetup', 'ShowGatewayPage'].map(functionBody)].join('\n'),
+    /-Source|SetupRelease|release\.zip|ExtractSetupArchive|CheckInstalled|nsExec::|ExecWait/);
+  assert.match(nsis, /Section "-Install"[\s\S]+?Call ExtractSetupArchive[\s\S]+?nsExec::ExecToLog .+SetupRelease/);
+  assert.equal([...nsis.matchAll(/Call ExtractSetupArchive/g)].length, 1);
+});
+
+test('gateway preflight reads only local configuration and logs its phases without opening the package',
+  { skip: !windows, timeout: 30_000 }, async () => {
+    const fixture = setupFixture();
+    const script = join(fixture.root, 'Install-OEPDesktop.ps1');
+    const state = join(fixture.root, 'gateway-choice.txt');
+    const home = join(fixture.root, 'oep-gateway');
+    const contents = () => readFileSync(state, 'utf8').trim().split(/\r?\n/);
+    const healthServer = createServer((request, response) =>
+      response.writeHead(request.url === '/health/liveliness' ? 200 : 404).end());
+    try {
+      for (const name of ['Install-OEPDesktop.ps1', 'OEP-Maintenance.ps1', 'Get-OEPDesktopGatewayChoice.ps1']) {
+        copyFileSync(resolve('scripts/windows', name), join(fixture.root, name));
+      }
+      writeFileSync(join(fixture.root, 'release.zip'), 'invalid synthetic package');
+      const digest = sha256(Buffer.from('synthetic gateway preflight manifest'));
+      const runPreflight = async (address = '', flags: string[] = []) => {
+        await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-File', script, '-PrepareGatewayPage',
+          '-Log', fixture.log, '-InstallRoot', fixture.install, '-DataRoot', fixture.data, '-ReleaseVersion', '7.8.9',
+          '-ManifestSha256', digest, ...flags], { env: { ...fixture.env, OEP_LITELLM_BASE_URL: address }, timeout: 8_000 });
+      };
+      await runPreflight();
+      assert.deepEqual(contents(), ['local', 'local', 'new']);
+      const remote = 'https://preflight-fixture.example.invalid/v1';
+      await runPreflight(remote);
+      assert.deepEqual(contents(), ['remote', 'local', 'remote']);
+      mkdirSync(join(home, 'runtime'), { recursive: true });
+      writeFileSync(join(home, 'runtime', 'runtime.json'), '{}');
+      writeFileSync(join(home, 'gateway.json'), JSON.stringify({ port: 4100, allow_lan: true }));
+      await runPreflight('http://127.0.0.1:4100/v1');
+      assert.deepEqual(contents(), ['lan', 'firewall', 'new']);
+      await runPreflight('http://127.0.0.1:4101/v1');
+      assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
+
+      await new Promise<void>(resolve => healthServer.listen(0, '127.0.0.1', resolve));
+      const listener = healthServer.address();
+      assert.ok(listener && typeof listener !== 'string');
+      const aep = join(fixture.root, 'AgenticEngineeringPlatform', 'gateway');
+      mkdirSync(aep, { recursive: true });
+      writeFileSync(join(aep, 'gateway.json'), JSON.stringify({ port: listener.port }));
+      writeFileSync(join(aep, 'gateway.env'), '');
+      await runPreflight();
+      assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
+      const log = readFileSync(fixture.log, 'utf8');
+      for (const phase of ['installed version', 'configuration', 'local detection']) {
+        assert.equal([...log.matchAll(new RegExp('gateway preflight ' + phase + ': \\d+ ms', 'g'))].length, 5);
+      }
+      assert.ok(!log.includes(remote));
+      assert.doesNotMatch(log, /package (verify|extract):/);
+      assert.ok(!existsSync(join(fixture.root, 'payload')));
+
+      rmSync(state);
+      writeFileSync(join(fixture.install, 'current.json'), JSON.stringify({ version: '7.8.9', manifestSha256: digest }));
+      await runPreflight();
+      assert.ok(!existsSync(state));
+      await runPreflight('', ['-Repair']);
+      assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
+    } finally {
+      healthServer.close();
+      fixture.cleanup();
+    }
+  });
 
 for (const persistent of [false, true]) {
   test(persistent ? 'release publish copies and verifies a fresh stage when the original stays locked'

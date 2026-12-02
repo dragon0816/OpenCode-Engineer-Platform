@@ -10,7 +10,6 @@ param(
     [switch]$LaunchInstalled,
     [string]$SetupDirectory,
     [switch]$PrepareGatewayPage,
-    [switch]$UsePreparedPayload,
     [switch]$DesktopShortcut,
     [switch]$Silent,
     [switch]$Repair,
@@ -45,7 +44,7 @@ public static extern bool PostMessage(IntPtr window, uint message, UIntPtr posit
 # Fixed messages and integer counts are the only maintenance output shown in NSIS.
 # Positions reserve the first 25% for extraction. Optional steps can be skipped.
 $progressPhases = @{
-    'verify'        = @(1, 25, 25, 'Verify the release archive SHA-256', '核對發行壓縮檔的 SHA-256')
+    'verify'        = @(1, 25, 30, 'Verifying the installation package SHA-256…', '正在核對安裝套件的 SHA-256…')
     'extract'       = @(2, 30, 30, 'Extract the verified release archive', '解開已核對的發行壓縮檔')
     'prepare'       = @(3, 50, 50, 'Check for an existing gateway', '檢查是否已有 Gateway')
     'gateway'       = @(3, 53, 53, 'Install or update the built-in LLM gateway', '安裝或更新內建 LLM Gateway')
@@ -81,7 +80,8 @@ function Write-SetupProgress([string]$Phase, [int]$Done = 0, [int]$Total = 0) {
     if ($Total -gt 0) {
         $percent = if ($Done -eq $Total) { 100 } else { [Math]::Min(99, [Math]::Round(100.0 * $Done / $Total)) }
         $format = if ($zh) { ' {0:N0} / {1:N0}（{2}%）' } else { ' {0:N0} / {1:N0} ({2}%)' }
-        $line += [string]::Format($progressCulture, $format, $Done, $Total, $percent)
+        if ($Phase -eq 'verify') { $line += " $percent%" }
+        else { $line += [string]::Format($progressCulture, $format, $Done, $Total, $percent) }
     }
     Write-SetupLog $line
     [Console]::WriteLine($line)
@@ -213,9 +213,15 @@ function Read-BuiltinGatewayPort {
 }
 
 $payload = $null
-$keepPayload = $false
 $writeSummary = !$LaunchInstalled
+$preflightClock = if ($PrepareGatewayPage) { [Diagnostics.Stopwatch]::StartNew() }
 try {
+    if ($PrepareGatewayPage) {
+        if ($Source -or $ExtractTo -or $Silent -or $CheckOnly -or $LaunchInstalled) {
+            throw 'Invalid gateway preflight arguments'
+        }
+        Write-SetupLog "OEP desktop setup preflight $([DateTime]::Now.ToString('s'))"
+    }
     . "$PSScriptRoot/OEP-Maintenance.ps1"
     if (!$ExtractTo) {
         $InstallRoot = Root-OEP $InstallRoot
@@ -225,36 +231,36 @@ try {
         Separate-OEP $InstallRoot $DataRoot
         $pointer = Join-Path $InstallRoot 'current.json'
         if ($LaunchInstalled) { Start-InstalledOEP; exit 0 }
-        if (Test-SetupAlreadyInstalled) {
+        $alreadyInstalled = Test-SetupAlreadyInstalled
+        if ($PrepareGatewayPage) {
+            Write-SetupLog "gateway preflight installed version: $($preflightClock.ElapsedMilliseconds) ms"
+        }
+        if ($alreadyInstalled) {
             Write-SetupProgress 'already-installed'
             Write-SetupLog 'exit 0'
             exit 0
         }
     }
+    if ($PrepareGatewayPage) {
+        $preflightClock.Restart()
+        . "$PSScriptRoot/Get-OEPDesktopGatewayChoice.ps1"
+        Write-PreflightGatewayChoice $preflightClock
+        $writeSummary = $false
+        exit 0
+    }
     if ($CheckOnly) { $writeSummary = $false; exit 10 }
     Write-SetupLog "OEP desktop setup $([DateTime]::Now.ToString('s'))"
     $archive = Root-OEP $Source
-    $privatePayload = $PrepareGatewayPage -or $UsePreparedPayload
-    if ($privatePayload -and ($ExtractTo -or $Silent -or !$SetupDirectory -or !$ManifestSha256 -or !$PackageSha256 -or
-        ($PrepareGatewayPage -and $UsePreparedPayload) -or
-        $archive -ne (Join-Path $PSScriptRoot 'release.zip'))) {
-        Fail-OEP '安裝程式的暫存來源目錄不符。'
-    }
-    $payload = if ($ExtractTo) { Root-OEP $ExtractTo }
-        elseif ($privatePayload) { Root-OEP (Join-Path $PSScriptRoot 'payload') }
+    $destination = if ($ExtractTo) { Root-OEP $ExtractTo }
+        elseif ($archive -eq (Join-Path $PSScriptRoot 'release.zip')) { Root-OEP (Join-Path $PSScriptRoot 'payload') }
         else { Root-OEP (Join-Path ([IO.Path]::GetTempPath()) ('OEP-setup-' + [guid]::NewGuid().ToString('N'))) }
-    Guard-OEP $payload
-    Separate-OEP $archive $payload
+    Guard-OEP $destination
+    Separate-OEP $archive $destination
+    if ([IO.Directory]::Exists($destination)) { Fail-OEP '解壓縮目的地已存在。' $destination }
+    $payload = $destination
     $SetupProgress = !$ExtractTo
     $MaintenanceProgressHandler = ${function:Write-SetupProgress}
-    $pageState = Join-Path $PSScriptRoot 'gateway-choice.txt'
-    if ($UsePreparedPayload) {
-        if (![IO.File]::Exists($pageState) -or !$GatewayMode) { Fail-OEP '找不到已驗證的安裝套件或 Gateway 選項。' }
-        [IO.File]::Delete($pageState)
-    } else {
-        if ([IO.Directory]::Exists($payload)) { Fail-OEP '解壓縮目的地已存在。' $payload }
-        Expand-Release $archive $payload $PackageSha256 -SetupPhase 'verify'
-    }
+    Expand-Release $archive $payload $PackageSha256 -SetupPhase 'verify'
     $release = Read-ReleaseManifestOEP $payload
     $manifest = $release.manifest
     if ($manifest.variant -cne 'desktop' -or ($ReleaseVersion -and $ReleaseVersion -cne $manifest.version) -or
@@ -268,18 +274,6 @@ try {
     if (Test-SetupAlreadyInstalled) {
         Write-SetupProgress 'already-installed'
         Write-SetupLog 'exit 0'
-        exit 0
-    }
-    if ($PrepareGatewayPage) {
-        Write-SetupProgress 'prepare'
-        $choice = Read-GatewayChoice
-        $defaultMode = if ($choice) { $choice.defaultMode } else { 'local' }
-        $localDetail = if ($choice.currentLan -or $choice.firewallOpen) { 'firewall' } else { 'local' }
-        $remoteDetail = if ($choice.existingLocal) { 'existing' }
-            elseif ($choice.currentMode -ceq 'remote') { 'remote' } else { 'new' }
-        [IO.File]::WriteAllLines($pageState, [string[]]@($defaultMode, $localDetail, $remoteDetail), [Text.Encoding]::ASCII)
-        $keepPayload = $true
-        $writeSummary = $false
         exit 0
     }
     $common = @('-Source', $payload, '-InstallRoot', $InstallRoot, '-DataRoot', $DataRoot, '-SetupProgress', '-VerifiedPayload')
@@ -433,7 +427,7 @@ try {
     Write-SetupLog "安裝程式無法完成：$($_.Exception.GetType().Name)"
     exit 1
 } finally {
-    if (!$ExtractTo -and !$keepPayload -and $payload) { Clear-OEPArtifact $payload -Directory }
+    if (!$ExtractTo -and $payload) { Clear-OEPArtifact $payload -Directory }
     [void](Restart-SetupOEP)
     if ($writeSummary) {
         $line = if ($zh) { "安裝紀錄：$Log" } else { "Setup log: $Log" }
