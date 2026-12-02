@@ -7,9 +7,9 @@ import type { GatewayCli } from './control.ts';
 import type { GatewayHomes } from './detect.ts';
 import { findLocalGatewayUpstream } from './import-upstream.ts';
 import { changeFirewallRule, firewallHelperScript, firewallRuleState, removeGatewayFirewallRule } from './lan.ts';
-import type { CommandRunner, FirewallRemoval } from './lan.ts';
+import type { CommandRunner, FirewallRemovalReport } from './lan.ts';
 import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from './port.ts';
-import { installGatewayRuntime, runtimeAvailable } from './runtime.ts';
+import { installGatewayRuntime, runtimeAvailable, withGatewaySetup } from './runtime.ts';
 import { gatewaySettingsJson, readGatewaySetupConfig } from './setup-config.ts';
 
 export type BuiltinInstallOptions = {
@@ -18,17 +18,28 @@ export type BuiltinInstallOptions = {
   portAvailable?: (port: number) => Promise<boolean>; homes?: GatewayHomes;
   existing?: boolean; onProgress?: (progress: BuiltinSetupProgress) => void;
   stopRuntimeProcesses?: (runtime: string) => Promise<number>;
-  onFirewallRemoval?: (removal: FirewallRemoval) => void;
+  onFirewallRemoval?: FirewallRemovalReport;
 };
 
 type BuiltinSetupStep = 'runtime' | 'stop' | 'port' | 'settings' | 'render' | 'autostart' | 'sign-in' | 'start' | 'models';
-export type BuiltinSetupProgress = { step: BuiltinSetupStep; result: 'ok' | 'failed' | 'missing' | 'invalid'; port?: number; count?: number };
+export type BuiltinSetupProgress = {
+  step: BuiltinSetupStep; result: 'ok' | 'failed' | 'missing' | 'invalid'; port?: number; count?: number;
+  reason?: 'readiness-timeout' | 'port-in-use' | 'wrong-port' | 'not-owned' | 'process-stopped' | 'status-unavailable';
+};
 
 /** Install the runtime and initialize the home before starting the gateway or registering it at logon. */
 export async function installBuiltinGateway(options: BuiltinInstallOptions): Promise<GatewayBuiltinStage> {
+  if (!runtimeAvailable(options.source)) {
+    options.onProgress?.({ step: 'runtime', result: 'missing' });
+    return 'builtin-unavailable';
+  }
+  return withGatewaySetup(options.home, () => prepareBuiltinGateway(options));
+}
+
+async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<GatewayBuiltinStage> {
   const { source, setupDir, home, version } = options;
-  const report = (step: BuiltinSetupStep, result: BuiltinSetupProgress['result'], numbers = {}) => options.onProgress?.({ step, result, ...numbers });
-  if (!runtimeAvailable(source)) { report('runtime', 'missing'); return 'builtin-unavailable'; }
+  const report = (step: BuiltinSetupStep, result: BuiltinSetupProgress['result'], fields?: Partial<BuiltinSetupProgress>) =>
+    options.onProgress?.({ step, result, ...fields });
   const config = setupDir ? await readGatewaySetupConfig(setupDir) : 'absent';
   const runtime = join(home, 'runtime');
   const cli = options.cli ?? pythonGatewayCli(join(runtime, 'python.exe'), join(runtime, 'oep_gateway_run.py'), home);
@@ -88,8 +99,8 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
     } else lan = outcome === 'declined' ? 'builtin-lan-declined' : 'builtin-lan-failed';
   } else if (options.onFirewallRemoval) {
     const rule = await firewallRuleState(options.firewall);
-    const removal = await removeGatewayFirewallRule(rule, port, join(source, firewallHelperScript), options.silent === true, options.firewall);
-    options.onFirewallRemoval(removal);
+    const removal = await removeGatewayFirewallRule(rule, port, join(source, firewallHelperScript), options.silent === true,
+      options.firewall, options.onFirewallRemoval);
     if (removal === 'declined' || removal === 'failed' || removal === 'skipped') lan = 'builtin-firewall-removal-pending';
   }
   if (!options.existing) report('autostart', (await run(['autostart', '--on']))?.ok === true ? 'ok' : 'failed');
@@ -98,9 +109,16 @@ export async function installBuiltinGateway(options: BuiltinInstallOptions): Pro
   report('render', 'ok');
   if ((await run(['refresh-token', '--force']))?.ok !== true) { report('sign-in', 'failed'); return lan ?? 'builtin-sign-in-pending'; }
   report('sign-in', 'ok');
-  const started = await run(['start', '--wait', '65']);
-  if (started?.ok !== true || started.state !== 'serving' || started.ours !== true) {
-    report('start', 'failed');
+  const ready = (status: Record<string, unknown> | undefined) =>
+    status?.ok === true && status.state === 'serving' && status.ours === true && status.port === port;
+  let started = await run(['start', '--wait', '90']);
+  if (!ready(started)) started = await run(['status']) ?? started;
+  if (!ready(started)) {
+    const issue = (started?.issue as { code?: unknown } | undefined)?.code;
+    const reason = !started ? 'status-unavailable' : started.port !== undefined && started.port !== port ? 'wrong-port'
+      : issue === 'port-in-use' ? 'port-in-use' : started.state === 'serving' ? 'not-owned'
+      : started.state === 'starting' ? 'readiness-timeout' : started.state === 'stopped' ? 'process-stopped' : 'status-unavailable';
+    report('start', 'failed', { reason });
     return lan ?? 'builtin-start-failed';
   }
   report('start', 'ok');

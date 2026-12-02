@@ -40,6 +40,8 @@ export class TurnClock {
     };
   }
 
+  hasToolFailure() { return this.tools.some(tool => tool.outcome === 'error'); }
+
   summary(calls: readonly ModelCall[]): TurnTiming {
     const totalMs = Math.round(this.queueMs + performance.now() - this.started);
     const modelMs = calls.reduce((sum, call) => sum + call.elapsedMs, 0);

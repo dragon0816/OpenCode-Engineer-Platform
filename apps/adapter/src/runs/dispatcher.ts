@@ -13,7 +13,7 @@ type Handler = {
   expired?: (item: WorkItem) => void;
   expireInTransaction?: (item: WorkItem) => void;
   finish?: (item: WorkLease, result: Result) => boolean;
-  resolve?: (item: WorkLease, outcome: ResolvedOutcome) => boolean;
+  resolve?: (item: WorkLease, outcome: ResolvedOutcome, reason?: 'owner-resolved' | 'runtime-reconciled') => boolean;
 };
 const pending = (item: WorkItem) => item.state === 'queued' || item.state === 'running';
 
@@ -92,13 +92,13 @@ export class Dispatcher {
     return cancelled;
   }
 
-  async resolve(id: string, leaseId: string, outcome: ResolvedOutcome) {
+  async resolve(id: string, leaseId: string, outcome: ResolvedOutcome, reason: 'owner-resolved' | 'runtime-reconciled' = 'owner-resolved') {
     const item = this.items.get(id);
     if (item?.state !== 'indeterminate' || item.leaseId !== leaseId) return false;
     const handler = this.handlers.get(item.payload.kind);
     if (handler?.canResolve && !await handler.canResolve({ ...item, leaseId }, outcome)) return false;
-    if (!(handler?.resolve?.({ ...item, leaseId }, outcome) ?? this.items.resolve(id, leaseId, outcome))) return false;
-    handler?.resolved?.({ ...item, leaseId }, outcome);
+    if (!(handler?.resolve?.({ ...item, leaseId }, outcome, reason) ?? this.items.resolve(id, leaseId, outcome, reason))) return false;
+    handler?.resolved?.({ ...item, leaseId, reasonCode: reason }, outcome);
     this.notify(id);
     this.kick();
     return true;
@@ -178,7 +178,7 @@ export class Dispatcher {
       catch { /* Inaccessible state cannot prove that the work is safe to replay. */ }
       if (item.state === 'indeterminate') {
         if (result && result !== 'never-started' && (result.state === 'succeeded' || result.state === 'failed' || result.state === 'cancelled')) {
-          if (handler?.resolve?.(item, result.state)) handler.resolved?.(item, result.state);
+          if (handler?.resolve?.(item, result.state, 'runtime-reconciled')) handler.resolved?.(item, result.state);
         }
         continue;
       }

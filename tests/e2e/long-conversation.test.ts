@@ -8,9 +8,10 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
-import type { WireRequest } from './synthetic-completion.ts';
+import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
 import { waitForFixtureBroker, webAPI } from './web-api.ts';
 
@@ -72,4 +73,52 @@ test('a conversation near the context limit keeps answering without an unscoped 
       assert.deepEqual(prompts, ['1', '2'], 'the model only saw the two OEP turns, never a summary request');
     } finally { await app.close(); }
   } finally { await runtime.stop(); }
+});
+
+test('a multi-tool turn keeps its relay scope across OpenCode output continuation', {
+  timeout: 180_000, skip: process.platform !== 'win32',
+}, async () => {
+  const root = join(dataDirectory(), 'relay-tool-loop');
+  mkdirSync(root, { recursive: true });
+  const alias = 'synthetic-relay-loop';
+  const requests: WireRequest[] = [];
+  const synthetic: typeof fetch = async (target, init) => {
+    if (String(target).endsWith('/models')) return Response.json({ data: [{ id: alias }] });
+    const text = String(init?.body);
+    if (text.includes('Reply with exactly OEP-READY.')) return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
+    const body = JSON.parse(text) as WireRequest;
+    requests.push(body);
+    if (requests.length <= 4) return completion(body.model, toolCall(0, `call_loop_${requests.length}`, statusTool, {}), 'tool_calls');
+    if (requests.length === 5) return completion(body.model, [{ role: 'assistant', content: 'Synthetic opening.' }], 'length');
+    return completion(body.model, [{ role: 'assistant', content: 'Synthetic final answer.' }], 'stop');
+  };
+  const runtime = await startRuntime(root, { url: 'http://example.invalid/v1', alias, key: randomUUID(), fetch: synthetic, isolatedJob: true },
+    join(root, 'profile'));
+  try {
+    const app = await startAdapter(root, runtime, () => {});
+    try {
+      const api = await webAPI(app.pairURL());
+      const created = await api.post('/api/sessions', { agent: 'inspector' });
+      assert.equal(created.status, 201);
+      const { id } = await created.json() as { id: string };
+      await waitForFixtureBroker(runtime.client, join(root, 'model-work', id));
+      const route = '/api/sessions/' + id;
+      const turn = randomUUID();
+      const cursor = runtime.gatewayCursor();
+      assert.equal((await api.post(route + '/turns', { id: turn, text: 'Synthetic tool-loop question', attachments: [], workbook: false })).status, 202);
+      const result = await until(async () => {
+        const snapshot = await (await api.get(route + '/state')).json() as {
+          runs: { id: string; state: string }[]; messages: { text: string; runId?: string }[];
+        };
+        const run = snapshot.runs.find(run => run.id === turn);
+        if (run && ['verified', 'failed', 'indeterminate', 'cancelled'].includes(run.state)) return { run, messages: snapshot.messages };
+      }, 65_000);
+      const trace = runtime.gatewaySince(cursor);
+      assert.deepEqual(trace.map(call => call.status), [200, 200, 200, 200, 200, 200]);
+      assert.equal(result.run.state, 'verified');
+      assert.match(JSON.stringify(requests[5].messages.at(-1)?.content), /last response hit the output token limit/);
+      assert.doesNotMatch(JSON.stringify(requests), /OEP policy_nonce/);
+      assert.ok(result.messages.some(message => message.runId === turn && message.text === 'Synthetic final answer.'));
+    } finally { await app.close(); }
+  } finally { assert.equal((await runtime.stop()).orphans, 0); }
 });

@@ -5,7 +5,7 @@ import type { ModelCall } from '../../../../packages/contracts/src/run.ts';
 import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
 import { boundedUpstreamText, bufferedCompletion, CompletionFormatError, redactFields, redactJson, upstreamJson } from '../../../../scripts/phase0/probe-redaction.ts';
 
-import { countModelTools, limitHistory } from './turn-limits.ts';
+import { countModelTools, latestTurnUser, limitHistory } from './turn-limits.ts';
 import type { TurnBoundary } from './turn-limits.ts';
 import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce, withoutToolCalls } from './scoped-completion.ts';
 import { objectRecord, stripTransport, stripTransportText } from './tool-transport.ts';
@@ -328,14 +328,18 @@ export async function startGateway(options: GatewayConnection & {
             (!Array.isArray(body.tools) || body.tools.length > 0)) status = 400;
         else if (body?.model && allowed.includes(body.model) && Array.isArray(body.messages)) {
           const boundary = turn;
-          const filtered = boundary && limitHistory(body.messages, boundary.marker, boundary.limits);
+          const user = latestTurnUser(body.messages);
+          const filtered = boundary && limitHistory(body.messages, boundary.marker, boundary.limits, options.scoped ? user : undefined);
           const policy = filtered ? boundary : undefined;
           const scope = policy?.scope;
-          const lastUser = body.messages.findLast((message) => message.role === 'user');
-          if (options.scoped && (!scope || body.stream !== true || scope.model !== body.model ||
-              !matchesNonce(lastUser?.content, scope.nonce) || !scope.live())) {
-            status = 409;
-            return send(response, status, { error: { message: 'OEP relay status 409' } });
+          if (options.scoped) {
+            issue = !boundary?.scope ? 'scope-missing' : !scope || !matchesNonce(body.messages[user]?.content, scope.nonce)
+              ? 'scope-nonce' : body.stream !== true || scope.model !== body.model ? 'scope-request'
+                : !scope.live() ? 'scope-changed' : undefined;
+            if (issue) {
+              status = 409;
+              return send(response, status, { error: { message: 'OEP relay status 409' } });
+            }
           }
           // A model request may stream for a long time (a large Workflow file in a tool call). Only a connection that
           // sends no bytes for relayIdleMs is treated as dead.
@@ -352,7 +356,7 @@ export async function startGateway(options: GatewayConnection & {
           signal.throwIfAborted();
           let withholding: ReturnType<typeof withheldTools> | undefined;
           if (filtered) {
-            const current = filtered.findLastIndex(message => message.role === 'user');
+            const current = latestTurnUser(filtered);
             // Grouped tools this turn does not need yet; the owner's own words come before the turn marker.
             const ownText = textOf(filtered[current]?.content).split(boundary.marker)[0];
             withholding = scope ? withheldTools(filtered, ownText, policy?.keepGroups) : undefined;

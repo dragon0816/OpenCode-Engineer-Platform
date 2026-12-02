@@ -14,6 +14,26 @@ export const gatewayVendor = join('vendor', 'llm-gateway');
 export const gatewayWheelList = 'wheels.json';
 export const gatewayPackageFiles = ['__init__.py', 'cli.py', 'config.py', 'control.py', 'launcher.py', 'patch.py',
   'secrets_file.py', 'state.py', 'token_refresh.py'];
+
+/** Setup intentionally stops the gateway while replacing its runtime. Suppress recovery during that window. */
+export async function withGatewaySetup<T>(home: string, prepare: () => Promise<T>) {
+  await mkdir(home, { recursive: true });
+  const marker = join(home, `setup-active-${process.pid}.marker`);
+  await writeFile(marker, '');
+  try { return await prepare(); }
+  finally { await rm(marker, { force: true }).catch(() => {}); }
+}
+
+export function gatewaySetupInProgress(home: string) {
+  try {
+    return readdirSync(home).some(name => {
+      const pid = /^setup-active-([1-9][0-9]{0,9})\.marker$/.exec(name)?.[1];
+      if (!pid) return false;
+      try { process.kill(Number(pid), 0); return true; }
+      catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
+    });
+  } catch { return false; }
+}
 /** Windows MAX_PATH without long-path support: the pinned wheels' deepest file is 128 characters below site-packages. */
 const maxPath = 259;
 

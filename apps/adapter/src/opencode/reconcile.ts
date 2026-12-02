@@ -1,8 +1,19 @@
 import type { OpenCodeClient } from '@opencode/client';
-import { sse, transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
+import { ProbeTransportError, sse, transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
 import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { call } from './client.ts';
 import type { Endpoint } from './client.ts';
+
+export class TurnObservationUnavailable extends Error {}
+
+function transientObservation(error: unknown) {
+  const cause = transportCause(error);
+  if (cause instanceof PeerOwnershipTimeout || cause instanceof ProbeTransportError && cause.message === 'Probe HTTP transport failed' ||
+      cause instanceof DOMException && cause.name === 'TimeoutError') return true;
+  const status = error instanceof Error && error.name === 'ClientError' && 'reason' in error && error.reason === 'UnexpectedStatus'
+    ? (error.cause as { status?: number } | undefined)?.status : undefined;
+  return status === 408 || status === 429 || status !== undefined && status >= 500;
+}
 
 export async function submissionCount(client: OpenCodeClient, sessionID: string, id: string, stop?: AbortSignal) {
   const timeout = call().signal;
@@ -10,7 +21,7 @@ export async function submissionCount(client: OpenCodeClient, sessionID: string,
   signal.throwIfAborted();
   const [inbox, messages] = await Promise.all([
     client.session.inbox.list({ sessionID }, { signal }),
-    client.message.list({ sessionID, type: 'user' }, { signal }),
+    client.message.list({ sessionID, type: 'user', order: 'desc' }, { signal }),
   ]);
   return {
     inbox: inbox.filter((entry) => entry.id === id && entry.type === 'user').length,
@@ -22,27 +33,35 @@ export async function waitForOutcome(client: OpenCodeClient, sessionID: string,
   onActivity?: (state: 'running' | 'awaiting_permission') => void, timeout = 105_000, stop?: AbortSignal,
   submissionID?: string) {
   let delivered = !submissionID;
-  return until(async (deadline) => {
-    const signal = stop ? AbortSignal.any([deadline, stop]) : deadline;
+  let unavailableSince: number | undefined;
+  const observe = async (signal: AbortSignal) => {
+    const permission = await client.permission.list({ sessionID }, { signal });
+    if (permission.length) {
+      onActivity?.('awaiting_permission');
+      for (const request of permission) await client.permission.reply({ sessionID, requestID: request.id, decision: 'reject' }, { signal });
+      onActivity?.('running');
+    }
+    if (!delivered && submissionID) {
+      const { inbox, messages } = await submissionCount(client, sessionID, submissionID, signal);
+      if (inbox || messages !== 1) return;
+      delivered = true;
+    }
+    if ((await client.session.active({ signal }))[sessionID]) return;
+    return (await client.session.get({ sessionID }, { signal })).outcome;
+  };
+  return until(async deadline => {
+    const parent = stop ? AbortSignal.any([deadline, stop]) : deadline;
+    const signal = AbortSignal.any([parent, AbortSignal.timeout(4_000)]);
     try {
-      const permission = await client.permission.list({ sessionID }, { signal });
-      if (permission.length) {
-        onActivity?.('awaiting_permission');
-        for (const request of permission) await client.permission.reply({ sessionID, requestID: request.id, decision: 'reject' }, { signal });
-        onActivity?.('running');
-      }
-      if (!delivered && submissionID) {
-        const { inbox, messages } = await submissionCount(client, sessionID, submissionID, signal);
-        if (inbox || messages !== 1) return;
-        delivered = true;
-      }
-      const found = await client.session.get({ sessionID }, { signal });
-      if (!found.outcome || (await client.session.active({ signal }))[sessionID]) return;
-      return found.outcome;
+      const result = await observe(signal);
+      unavailableSince = undefined;
+      return result;
     } catch (error) {
-      // The guard released no request on this socket. Observe again (within the deadline, when there is one).
-      if (!(transportCause(error) instanceof PeerOwnershipTimeout)) throw error;
-      signal.throwIfAborted();
+      parent.throwIfAborted();
+      if (!transientObservation(error) && !signal.aborted) throw error;
+      // This polls for the existing submission. A temporary read failure must not interrupt an active tool.
+      unavailableSince ??= performance.now();
+      if (performance.now() - unavailableSince >= 8_000) throw new TurnObservationUnavailable('OpenCode session observation unavailable', { cause: error });
     }
   }, timeout);
 }

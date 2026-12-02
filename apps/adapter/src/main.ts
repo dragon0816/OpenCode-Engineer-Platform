@@ -2907,6 +2907,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     void runtime.refreshModels(store).catch(() => false).finally(() => { catalogRefreshing = false; });
   }, pluginOptions?.catalogRefreshMs ?? 15_000);
   catalogTimer.unref();
+  const gatewayWatch = new AbortController();
+  const gatewayWatchTimer = builtinGateway && setInterval(() => {
+    void builtinGateway.checkRecovery(() => !gatewayWatch.signal.aborted && !remoteSetup && !builtinInstalling && store.gatewayUsesBuiltin())
+      .catch(() => undefined);
+  }, 5_000);
+  gatewayWatchTimer?.unref();
   return {
     pairURL: () => auth.pairURL(),
     workbenchURL: () => auth.workbenchURL(),
@@ -2918,6 +2924,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       stopEditionEvents?.();
       clearInterval(trustTimer);
       clearInterval(catalogTimer);
+      gatewayWatch.abort();
+      if (gatewayWatchTimer) clearInterval(gatewayWatchTimer);
       scheduled.close();
       mcpOAuth.close();
       listener.handle = undefined;

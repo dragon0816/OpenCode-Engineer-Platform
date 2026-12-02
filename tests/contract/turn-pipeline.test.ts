@@ -8,6 +8,7 @@ import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts
 import { estimateTokens, promptParts } from '../../apps/adapter/src/opencode/prompt-size.ts';
 import { compactSkillCatalog, toolUseGuidance, withheldGuidance, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
 import { historyLimitDefaults, turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
+import { nonceMarker } from '../../apps/adapter/src/opencode/tool-transport.ts';
 import { answerRepeats, repeatNote } from '../../apps/adapter/src/runs/tool-repeats.ts';
 import { TurnClock } from '../../apps/adapter/src/runs/turn-timing.ts';
 
@@ -169,5 +170,26 @@ test('the relay sends only the needed tool groups and records prompt size and fi
     assert.ok(traces[0].prompt!.system > 0 && traces[0].prompt!.turn > 0);
     assert.ok(traces[0].prompt!.tools < traces[1].prompt!.tools, 'the first request is smaller');
     assert.equal(typeof traces[0].firstByteMs, 'number');
+  } finally { await relay.close(); }
+});
+
+test('a genuine user message after the scoped prompt still requires its own turn boundary', async () => {
+  const trace: GatewayTrace[] = [];
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: 'synthetic-relay', alias: 'synthetic-model', scoped: true,
+    trace: call => trace.push(call), fetch: async () => assert.fail('unscoped prompt reached the model') });
+  try {
+    const marker = turnMarker('first');
+    const nonce = 'synthetic-nonce';
+    relay.setTurnBoundary({ marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+      scope: { nonce, model: 'synthetic-model', permissions: [], live: () => true } });
+    const result = await fetch(relay.baseURL + '/chat/completions', {
+      method: 'POST', headers: { authorization: 'Bearer ' + relay.key },
+      body: JSON.stringify({ model: 'synthetic-model', stream: true, messages: [
+        { role: 'user', content: 'First prompt' + marker + nonceMarker(nonce) },
+        { role: 'user', content: 'A separate prompt' },
+      ] }),
+    });
+    assert.equal(result.status, 409);
+    assert.equal(trace[0].issue, 'scope-nonce');
   } finally { await relay.close(); }
 });

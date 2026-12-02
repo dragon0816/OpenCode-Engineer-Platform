@@ -12,8 +12,8 @@ import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts'
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { findLocalGatewayUpstream, importGatewayUpstream, startConfiguredGateway } from '../../apps/adapter/src/llm-gateway/import-upstream.ts';
 import { firewallHelperScript, firewallRuleState } from '../../apps/adapter/src/llm-gateway/lan.ts';
-import type { CommandRunner, FirewallRemoval } from '../../apps/adapter/src/llm-gateway/lan.ts';
-import { installGatewayRuntime, runtimeAvailable, runtimeChanged } from '../../apps/adapter/src/llm-gateway/runtime.ts';
+import type { CommandRunner, FirewallRemovalReport } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import { installGatewayRuntime, runtimeAvailable, runtimeChanged, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from '../../apps/adapter/src/llm-gateway/port.ts';
 import { installBuiltinGateway } from '../../apps/adapter/src/llm-gateway/install.ts';
@@ -26,8 +26,8 @@ import { gatewayHandoffStage } from '../../packages/contracts/src/gateway-handof
 const defaultHealth = 'http://127.0.0.1:4000/health/liveliness';
 export { installBuiltinGateway };
 
-export function formatGatewaySetupProgress({ step, result, port, count }: BuiltinSetupProgress) {
-  return `gateway-step ${step} ${result}` + (port && count ? ` ${port} ${count}` : '');
+export function formatGatewaySetupProgress({ step, result, port, count, reason }: BuiltinSetupProgress) {
+  return `gateway-step ${step} ${result}` + (port && count ? ` ${port} ${count}` : reason ? ` ${reason}` : '');
 }
 export { findGateway, gatewayHomes, parseGatewayHandoff, readGatewayKey } from '../../apps/adapter/src/llm-gateway/detect.ts';
 export type { FoundGateway, GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
@@ -166,18 +166,24 @@ export async function prepareGateway(setupDir: string, handoffPath: string, fetc
  * the pinned wheels changed, stop the gateway OEP started, rebuild the runtime and start it again. Restart an older
  * owned process once to apply the new authentication mode, even when the wheels stayed the same.
  */
-export async function refreshBuiltinGateway(options: { source: string; home: string; cli?: GatewayCli;
+type BuiltinRefreshOptions = { source: string; home: string; cli?: GatewayCli;
   installRuntime?: typeof installGatewayRuntime; allowLan?: boolean; start?: boolean; firewall?: CommandRunner;
   silent?: boolean; portAvailable?: (port: number) => Promise<boolean>; setupDir?: string; homes?: GatewayHomes;
   onProgress?: (progress: BuiltinSetupProgress) => void;
-  onFirewallRemoval?: (removal: FirewallRemoval) => void }): Promise<GatewayBuiltinStage> {
+  onFirewallRemoval?: FirewallRemovalReport };
+
+export async function refreshBuiltinGateway(options: BuiltinRefreshOptions): Promise<GatewayBuiltinStage> {
   const manifest = options.start && fields(await readJson(join(options.source, 'config', 'release.manifest.json')).catch(() => undefined));
   const version = manifest && typeof manifest.version === 'string' ? manifest.version : undefined;
   if (version) return installBuiltinGateway({ ...options, version,
     allowLan: options.allowLan === true, existing: true });
+  const runtime = join(options.home, 'runtime');
+  if (!runtimeAvailable(options.source) || !(await stat(join(runtime, 'runtime.json')).catch(() => undefined))?.isFile()) return 'builtin-not-ours';
+  return withGatewaySetup(options.home, () => refreshInstalledGateway(options, runtime));
+}
+
+async function refreshInstalledGateway(options: BuiltinRefreshOptions, runtime: string): Promise<GatewayBuiltinStage> {
   const { source, home } = options;
-  const runtime = join(home, 'runtime');
-  if (!runtimeAvailable(source) || !(await stat(join(runtime, 'runtime.json')).catch(() => undefined))?.isFile()) return 'builtin-not-ours';
   const cli = options.cli ?? pythonGatewayCli(join(runtime, 'python.exe'), join(runtime, 'oep_gateway_run.py'), home);
   const install = options.installRuntime ?? installGatewayRuntime;
   try {
@@ -197,10 +203,9 @@ export async function refreshBuiltinGateway(options: { source: string; home: str
     let removalPending = false;
     if (options.allowLan !== undefined) {
       const control = new BuiltinGateway({ home, cli, helper: join(source, firewallHelperScript), firewall: options.firewall });
-      const { outcome, removal } = await control.setLan(options.allowLan, !options.silent);
+      const { outcome, removal } = await control.setLan(options.allowLan, !options.silent, options.onFirewallRemoval);
       lanDeclined = options.allowLan && outcome === 'declined';
       if (options.allowLan && outcome === 'failed') return 'builtin-lan-failed';
-      if (removal) options.onFirewallRemoval?.(removal);
       removalPending = removal === 'failed' || removal === 'declined' || removal === 'skipped';
     }
     if (running && !changed) {
@@ -269,7 +274,8 @@ async function configureLocalGateway(dataRoot: string, path: string, prepared: G
 if (import.meta.main) {
   const [action, location, prior, ...rest] = process.argv.slice(2);
   try {
-    const onFirewallRemoval = (removal: FirewallRemoval) => console.log('firewall-removal-' + removal);
+    const onFirewallRemoval: FirewallRemovalReport = (removal, reason) =>
+      console.log('firewall-removal-' + removal + (reason ? ' ' + reason : ''));
     const onProgress = (progress: BuiltinSetupProgress) => console.log(formatGatewaySetupProgress(progress));
     const home = builtinGatewayHome();
     const path = home ? join(home, 'handoff.json') : '';

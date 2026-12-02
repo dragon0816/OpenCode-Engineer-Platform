@@ -69,6 +69,9 @@ test('interactive setup collects the gateway mode in a native NSIS page before i
   assert.match(nsis, /\$1 -GatewayMode \$GatewayMode/);
   assert.doesNotMatch(script, /Windows\.Forms|ShowDialog/);
   assert.match(nsis, /\$\(FirewallRemovalText\)/);
+  const finish = /Function ShowSetupResult\r?\n([\s\S]*?)FunctionEnd/.exec(nsis)![1];
+  assert.match(finish, /Call ReadGatewaySetupResult[\s\S]*StrCpy \$0 "\$\(InstalledText\)"/);
+  assert.doesNotMatch(finish, /\$\\r\$\\n\$\\r\$\\n/);
   assert.match(nsis, /Function FailSetup\s+MessageBox [\s\S]+?SetErrorLevel 1\s+Quit\s+FunctionEnd/);
   assert.match(nsis, /!ifdef COMPANY_GATEWAY_CONFIG\s+\$\{If\} \$ExtractTo == ""\s+File \/oname=oep-gateway\.json "\$\{COMPANY_GATEWAY_CONFIG\}"/);
   assert.match(nsis, /\$\{SetupTarget\} \$\{SetupGateway\} -Log .+ -PrepareGatewayPage/);

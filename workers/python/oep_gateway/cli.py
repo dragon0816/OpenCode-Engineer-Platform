@@ -70,7 +70,7 @@ def parser() -> argparse.ArgumentParser:
     changed.add_argument("--import-settings")
     changed.add_argument("--upstream-token-file")
     changed.add_argument("--upstream-token-name")
-    actions.add_parser("status")
+    actions.add_parser("status").add_argument("--quick", action="store_true")
     actions.add_parser("sync")
     actions.add_parser("verify-models")
     for name in ("start", "restart"):
@@ -208,7 +208,7 @@ def run(args: argparse.Namespace) -> int:
         emit({"ok": True, "configured": updated.configured, "allow_lan": updated.allow_lan, "token": token_info.to_json()})
         return 0
     if action == "status":
-        emit({"ok": True, **control.status(paths, autostart_query=_autostart_query).to_json()})
+        emit({"ok": True, **control.status(paths, autostart_query=None if args.quick else _autostart_query).to_json()})
         return 0
     if action == "sync":
         settings = load_settings(paths)

@@ -277,7 +277,7 @@ export async function discoverRemoteMcp(definitions: readonly CustomMcp[], gatew
           !grant.appliesToProjects.includes(project) || !definition.appliesToProjects.includes(project)) return [];
         if (definition.transport === 'stdio') {
           if (grant.transport !== 'stdio' || !grant.trust || !definition.trust || !sameMcpFingerprint(grant.trust, definition.trust) ||
-              !sameStdioCommand(grant, definition) || !bridge?.current()) return [];
+              !sameStdioCommand(grant, definition) || !bridge?.trustedExecutable()) return [];
         } else if (grant.transport !== 'remote' || grant.url !== definition.url || oauthBinding(grant) !== oauthBinding(definition) ||
           JSON.stringify(grant.plainHeaders) !== JSON.stringify(definition.plainHeaders) ||
           JSON.stringify(grant.environment) !== JSON.stringify(definition.environment)) return [];

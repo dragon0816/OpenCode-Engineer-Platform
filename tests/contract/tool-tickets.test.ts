@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { delegationTools } from '../../apps/adapter/src/opencode/delegation-tools.ts';
-import { delegateTool, sessionPermissions, statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
-import { rejectedToolResult } from '../../apps/adapter/src/opencode/broker-mcp.ts';
+import { brokerMcpName, delegateTool, knowledgeTool, sessionPermissions, statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { rejectedToolResult, startBrokerMcp } from '../../apps/adapter/src/opencode/broker-mcp.ts';
+import { discoverRemoteMcp } from '../../apps/adapter/src/opencode/remote-mcp-broker.ts';
 import { allowedToolDefinitions, authorizeToolCalls, refusedToolNote, withoutToolCalls } from '../../apps/adapter/src/opencode/scoped-completion.ts';
 import { builderTools } from '../../apps/adapter/src/runs/builder/build-tools.ts';
 import { ToolTickets } from '../../apps/adapter/src/opencode/tool-tickets.ts';
@@ -12,6 +13,35 @@ const initial = { agentID: 'agent-a', workspaceID: 'workspace-a', origin: 'web',
   model: 'synthetic-model', name: 'Synthetic agent', workspaceName: 'Synthetic workspace',
   permissions: sessionPermissions({ agentID: 'agent-a', origin: 'web', status: true }) };
 const identity = { sessionID: 'session-a', runID: 'run-a', scope: initial };
+
+test('the broker returns a normal tool error for a throwing or unresponsive tool', { timeout: 5_000 }, async () => {
+  const tickets = new ToolTickets();
+  const remote = await discoverRemoteMcp([], text => text);
+  const broker = await startBrokerMcp(tickets, { ...remote, timeout: 300 });
+  const scope = { ...initial, permissions: sessionPermissions({ agentID: 'agent-a', origin: 'web', knowledge: true }) };
+  const signal = new AbortController().signal;
+  let stopped = false;
+  const attempt = tickets.begin({ ...identity, scope }, signal, () => scope, async (_name, args, active) => {
+    if (args.question === 'Throw') throw new Error('Synthetic exception details must stay local');
+    active.addEventListener('abort', () => { stopped = true; });
+    return new Promise(() => {});
+  });
+  try {
+    for (const [question, code] of [['Throw', 'tool-execution-failed'], ['Wait', 'tool-execution-timeout']]) {
+      const args = { question, vault: 'synthetic-vault' };
+      const token = attempt.issue(knowledgeTool, 'call-' + question, args);
+      const response = await fetch(broker.config.url, { method: 'POST', signal: AbortSignal.timeout(2_000),
+        headers: { ...broker.config.headers, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1,
+          method: 'tools/call', params: { name: knowledgeTool.slice(brokerMcpName.length + 1), arguments: { ...args, [transportField]: token } } }) });
+      const body = await response.json();
+      assert.equal(response.status, 200);
+      assert.equal(body.result.isError, true);
+      assert.equal(JSON.parse(body.result.content[0].text).error, code);
+      assert.doesNotMatch(JSON.stringify(body), /Synthetic exception details|oep-ticket/);
+    }
+    assert.equal(stopped, true);
+  } finally { attempt.close(); tickets.close(); await broker.close(); }
+});
 
 test('status tickets bind the launch, session, run, tool, call and arguments, and are consumed once', () => {
   const tickets = new ToolTickets();

@@ -15,9 +15,10 @@ import { BuiltinGateway, clipboardCommand, gatewayView, localGatewayFailure, loc
 import { describeTurnError } from '../../apps/adapter/src/http/messages.ts';
 import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
-import { changeFirewallRule, firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import { changeFirewallRule, firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome,
+  removeGatewayFirewallRule } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
-import { installGatewayRuntime, parseWheelList, wheelMemberPath } from '../../apps/adapter/src/llm-gateway/runtime.ts';
+import { installGatewayRuntime, parseWheelList, wheelMemberPath, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { builtinGatewayConnection } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { classify, complianceArtifacts } from '../../scripts/release/compliance.mjs';
@@ -274,7 +275,8 @@ test('LAN firewall commands elevate one interactive helper step for Domain and P
   assert.match(rule, /-Direction Inbound -Action Allow -Protocol TCP -LocalPort \$Port/);
   assert.match(rule, /-Profile Domain, Private -RemoteAddress LocalSubnet/);
   assert.doesNotMatch(rule, /Public|Any\b/);
-  assert.match(script, /Get-NetFirewallRule -Name \$name -ErrorAction SilentlyContinue \| Remove-NetFirewallRule/);
+  assert.match(script, /Get-NetFirewallRule -PolicyStore PersistentStore \|\s+Where-Object \{ \$_\.Name -eq \$name \}/);
+  assert.match(script, /if \(\$rules\) \{ \$rules \| Remove-NetFirewallRule \}/);
   assert.match(script, /if \(\$Action -eq 'Add'\)/);
   assert.match(script, /\[ValidateRange\(1024, 65535\)\]/);
   assert.doesNotMatch(script, /netsh/i);
@@ -346,7 +348,8 @@ function setupCli(home: string, calls: string[][]): GatewayCli {
   return async (args) => {
     calls.push(args);
     if (['init', 'set', 'sync'].includes(args[0])) return real(args);
-    if (args[0] === 'start') return { code: 0, json: { ok: true, state: 'serving', ours: true } };
+    if (args[0] === 'start') return { code: 0, json: { ok: true, state: 'serving', ours: true,
+      port: JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8')).port } };
     if (args[0] === 'verify-models') {
       const { port, models } = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
       return { code: 0, json: { ok: true, port, count: models.length } };
@@ -354,6 +357,122 @@ function setupCli(home: string, calls: string[][]): GatewayCli {
     return { code: 0, json: { ok: true } };
   };
 }
+
+test('setup rechecks a late owned gateway on its saved port before applying its models', async () => {
+  const root = scratch();
+  try {
+    const home = join(root, 'home');
+    mkdirSync(home);
+    writeFileSync(join(home, 'gateway.json'), JSON.stringify({ port: 4100 }));
+    writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
+    for (const folder of ['vendor/python', 'vendor/llm-gateway', 'workers/python']) mkdirSync(join(root, folder), { recursive: true });
+    for (const file of ['vendor/python/python.exe', 'vendor/llm-gateway/wheels.json', 'workers/python/oep_gateway_run.py']) {
+      writeFileSync(join(root, file), 'fixture');
+    }
+    const available: number[] = [];
+    const progress: unknown[] = [];
+    const firewall: unknown[] = [];
+    const run = setupCli(home, []);
+    let launched = false;
+    const cli: GatewayCli = async args => {
+      if (args[0] === 'status') return { code: 0, json: { ok: true, port: 4100, ours: true,
+        state: launched ? 'serving' : 'starting' } };
+      if (args[0] === 'start') { launched = true; return { code: 0, json: { ok: true, port: 4100, ours: true, state: 'starting' } }; }
+      return run(args);
+    };
+    assert.equal(await installBuiltinGateway({ source: root, setupDir: root, home, cli, version: '1.0.40', existing: true,
+      allowLan: false, installRuntime: async () => 'installed', portAvailable: async port => { available.push(port); return port === 4100; },
+      firewall: async () => ({ code: 0, stdout: 'absent' }), onFirewallRemoval: (...args) => firewall.push(args),
+      onProgress: step => progress.push(step) }), 'builtin-installed');
+    assert.deepEqual(available, [4100]);
+    assert.deepEqual(firewall, [['not-needed', 'rule-absent']]);
+    assert.deepEqual(progress.slice(-2), [{ step: 'start', result: 'ok' }, { step: 'models', result: 'ok', port: 4100, count: 2 }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('firewall removal reports absence, UAC cancellation, command errors and failed verification separately', async () => {
+  const cases = [
+    ['absent', null, '', 'not-needed', 'rule-absent'],
+    ['unknown', null, '', 'failed', 'rule-query-unavailable'],
+    ['present', 1223, '', 'declined', 'uac-cancelled'],
+    ['present', 3, '', 'failed', 'helper-remove-failed'],
+    ['present', 5, '', 'failed', 'elevation-launch-failed'],
+    ['present', 10005, '', 'failed', 'elevation-error-5'],
+    ['present', 0, 'present', 'failed', 'rule-still-present'],
+    ['disabled', 0, 'absent', 'removed', undefined],
+  ] as const;
+  for (const [rule, code, after, result, reason] of cases) {
+    let calls = 0;
+    const reports: unknown[] = [];
+    assert.equal(await removeGatewayFirewallRule(rule, 4100, 'synthetic.ps1', false,
+      async () => ++calls === 1 ? { code, stdout: '' } : { code: 0, stdout: after }, (...args) => reports.push(args)), result);
+    assert.deepEqual(reports, [[result, reason]]);
+    assert.equal(calls, rule === 'absent' || rule === 'unknown' ? 0 : code === 0 ? 2 : 1);
+  }
+});
+
+test('the selected built-in gateway restarts after two misses, refreshes sign-in and backs off on failed attempts', { timeout: 5_000 }, async () => {
+  const home = scratch();
+  try {
+    writeFileSync(join(home, 'gateway.json'), '{}');
+    let now = 1_000_000;
+    let selected = false;
+    let state = 'stopped';
+    let expired = true;
+    let refreshWorks = false;
+    const calls: string[][] = [];
+    const start = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const status = () => ({ ok: true, managed: true, configured: true, port: 4100, state, ours: state !== 'stopped',
+      token: { present: true, expired } });
+    const gateway = new BuiltinGateway({ home, platform: 'linux', cli: async args => {
+      calls.push(args);
+      if (args[0] === 'refresh-token') {
+        if (refreshWorks) expired = false;
+        return { code: refreshWorks ? 0 : 1, json: { ok: refreshWorks } };
+      }
+      if (args[0] === 'start') {
+        start.resolve();
+        await release.promise;
+        state = 'serving';
+      }
+      if (args[0] === 'stop') state = 'stopped';
+      return { code: 0, json: status() };
+    } });
+    const check = () => gateway.checkRecovery(() => selected, () => now);
+    await check();
+    assert.deepEqual(calls, []);
+    selected = true;
+    await withGatewaySetup(home, check);
+    assert.deepEqual(calls, []);
+    await check();
+    assert.deepEqual(calls, [['status', '--quick']]);
+    await check();
+    assert.deepEqual(calls.at(-1), ['refresh-token', '--force']);
+    assert.deepEqual((await gateway.status()).recovery, { state: 'backoff', reason: 'sign-in', retryAt: now + 10_000 });
+    now += 10_000;
+    await check();
+    assert.deepEqual((await gateway.status()).recovery, { state: 'backoff', reason: 'sign-in', retryAt: now + 20_000 });
+    now += 5_000;
+    await check();
+    assert.deepEqual(calls.at(-1), ['status', '--quick']);
+    now += 15_000;
+    refreshWorks = true;
+    const running = check();
+    await start.promise;
+    try {
+      const view = await gateway.status();
+      assert.equal(view.state, 'starting');
+      assert.deepEqual(view.recovery, { state: 'restarting' });
+    } finally { release.resolve(); }
+    await running;
+    assert.equal((await gateway.status()).state, 'serving');
+    assert.equal((await gateway.status()).recovery, undefined);
+    await gateway.stop();
+    await check();
+    assert.deepEqual(calls.at(-1), ['status']);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test('setup imports a detected LiteLLM configuration and only its referenced upstream credential', { skip: process.platform !== 'win32' }, async () => {
   const root = scratch();

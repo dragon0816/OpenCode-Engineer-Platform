@@ -74,10 +74,12 @@ LangString WelcomeText ${LANG_TRADCHINESE} "這會在你的帳號安裝或升級
 LangString WelcomeText ${LANG_ENGLISH} "This installs or upgrades the OEP ${VERSION} desktop app for your account. No administrator rights are needed.$\r$\n$\r$\nExisting OEP data and settings (%LOCALAPPDATA%\OEP) are kept. Upgrades back up first and roll back automatically on failure.$\r$\n$\r$\nIf OEP is running during an upgrade or repair, setup reopens it when finished."
 LangString RunText ${LANG_TRADCHINESE} "開啟 OEP"
 LangString RunText ${LANG_ENGLISH} "Open OEP"
+LangString InstalledText ${LANG_TRADCHINESE} "OEP 已安裝。"
+LangString InstalledText ${LANG_ENGLISH} "OEP is installed."
 LangString LanDeclinedText ${LANG_TRADCHINESE} "OEP 已安裝。未取得 Windows 系統管理員核准，LLM Gateway 已設為僅供這台電腦使用。"
 LangString LanDeclinedText ${LANG_ENGLISH} "OEP is installed. Windows administrator approval was declined, so the LLM gateway was set up for this computer only."
-LangString FirewallRemovalText ${LANG_TRADCHINESE} "Gateway 已設為僅供這台電腦使用。Windows 防火牆規則仍然開啟，可在 OEP 的模型提供者設定中重試移除。"
-LangString FirewallRemovalText ${LANG_ENGLISH} "The gateway listens on this computer only. Its Windows Firewall rule is still open. You can retry removal in OEP Model Providers."
+LangString FirewallRemovalText ${LANG_TRADCHINESE} "可在模型提供者設定中重試移除 Gateway 的防火牆規則。"
+LangString FirewallRemovalText ${LANG_ENGLISH} "Retry firewall rule removal in Model Providers."
 LangString GatewayPortText ${LANG_TRADCHINESE} "內建 LLM Gateway 連接埠 $GatewayPort"
 LangString GatewayPortText ${LANG_ENGLISH} "Built-in LLM gateway port $GatewayPort"
 LangString GatewayReadyText ${LANG_TRADCHINESE} "LLM Gateway 已在連接埠 $GatewayPort 就緒，提供 $GatewayModelCount 個模型。"
@@ -97,7 +99,7 @@ LangString GatewayRenderFailed ${LANG_ENGLISH} "LLM gateway setup could not gene
 LangString GatewaySignInFailed ${LANG_TRADCHINESE} "LLM Gateway 未能完成 Windows 上游登入。"
 LangString GatewaySignInFailed ${LANG_ENGLISH} "LLM gateway setup could not complete Windows sign-in to the upstream service."
 LangString GatewayStartFailed ${LANG_TRADCHINESE} "LLM Gateway 未能啟動並接受連線。"
-LangString GatewayStartFailed ${LANG_ENGLISH} "LLM gateway setup could not start the process and reach its health endpoint."
+LangString GatewayStartFailed ${LANG_ENGLISH} "The LLM gateway did not become ready."
 LangString GatewayModelsFailed ${LANG_TRADCHINESE} "LLM Gateway 未能驗證已設定的模型清單。"
 LangString GatewayModelsFailed ${LANG_ENGLISH} "LLM gateway setup could not verify the configured models."
 LangString GatewayApplyFailed ${LANG_TRADCHINESE} "OEP 未能套用已驗證的 Gateway 連線。"
@@ -530,19 +532,23 @@ Section "-Install"
 SectionEnd
 
 Function ShowSetupResult
+  Call ReadGatewaySetupResult
   ${If} $LanDeclined == 1
     StrCpy $0 "$(LanDeclinedText)"
+  ${ElseIf} $1 != ""
+  ${OrIf} $GatewayPort != ""
+  ${OrIf} ${FileExists} "$PLUGINSDIR\gateway-firewall-pending.txt"
+    StrCpy $0 "$(InstalledText)"
   ${Else}
     ${NSD_GetText} $mui.FinishPage.Text $0
   ${EndIf}
-  Call ReadGatewaySetupResult
   ${If} $1 != ""
-    StrCpy $0 "$0$\r$\n$\r$\n$1"
+    StrCpy $0 "$0$\r$\n$1"
   ${ElseIf} $GatewayPort != ""
-    StrCpy $0 "$0$\r$\n$\r$\n$(GatewayPortText)"
+    StrCpy $0 "$0$\r$\n$(GatewayPortText)"
   ${EndIf}
   ${If} ${FileExists} "$PLUGINSDIR\gateway-firewall-pending.txt"
-    StrCpy $0 "$0$\r$\n$\r$\n$(FirewallRemovalText)"
+    StrCpy $0 "$0$\r$\n$(FirewallRemovalText)"
   ${EndIf}
   ${NSD_SetText} $mui.FinishPage.Text $0
 FunctionEnd
