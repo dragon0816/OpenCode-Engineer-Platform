@@ -1,5 +1,5 @@
 import { BrowserSearchError, BrowserSearchEdgeMissing, BrowserSearchRateLimit,
-  browserSearchReasons, type BrowserSearchReason } from '../../../launcher/src/browser-search.ts';
+  browserSearchReasons, networkSearchReason, type BrowserSearchReason } from '../../../launcher/src/browser-search.ts';
 import { searxngLanguage } from '../../../launcher/src/searxng.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
 import type { WebStore } from '../runs/web-store.ts';
@@ -89,7 +89,8 @@ export async function runWebSearch(runtime: SearchRuntime, provider: SearchProvi
     primary = await primarySearch(runtime, provider, args, signal, beforeRequest);
   } catch (error) {
     signal.throwIfAborted();
-    if (!canFallBack) throw error;
+    // SearXNG connects directly with the same DNS, so a proxy or DNS failure would only repeat after its own timeout.
+    if (!canFallBack || error instanceof BrowserSearchError && networkSearchReason(error.reason)) throw error;
     const reason: SearchFallbackReason = error instanceof BrowserSearchError ? error.reason :
       provider.kind === 'gateway' ? 'gateway-unavailable' : 'network';
     // A browser fallback that already ran (Bing to DuckDuckGo) reports its last engine as the source that failed.
@@ -124,7 +125,13 @@ const searchIssues = {
   'redirect-blocked': 'The search engine redirected away from its permitted results page.',
   layout: 'The results page did not contain readable search sources.',
   timeout: 'Local browser search timed out.',
-  network: 'Microsoft Edge could not reach the search engine or the engine returned an HTTP error.',
+  network: 'Microsoft Edge could not connect to the search engine.',
+  'engine-http': 'The search engine answered with an HTTP error.',
+  'proxy-unreachable': 'This network sends web traffic through a proxy (Windows Internet Options), but OEP could not connect to that proxy. Check the network or VPN connection.',
+  'proxy-auth': 'The network proxy asked for sign-in. OEP could not sign in with the current Windows account, or the proxy refused it.',
+  'proxy-blocked': 'The network proxy refused the connection to the search engine: the site is blocked on this network.',
+  'proxy-upstream': 'The network proxy could not reach the search engine.',
+  dns: 'The search engine’s name could not be resolved on this network (DNS).',
   'rate-limit': 'The local search queue is full or timed out. Try again shortly.',
   'gateway-unavailable': 'The configured Gateway search tool did not respond. Check Settings → Model → Search.',
   'browser-unavailable': 'Local search could not reach the selected search engine. Check Settings → Model → Search.',
@@ -141,9 +148,13 @@ export function webSearchFailure(provider: SearchProvider | undefined, error: un
   return provider.kind === 'gateway' ? 'gateway-unavailable' : provider.kind === 'searxng' ? 'searxng-unavailable' : 'browser-unavailable';
 }
 
+/** Told to the model after a failed search, so it answers at once instead of waiting for another failure. */
+export const searchUnavailableAdvice = 'Web search is unavailable for the rest of this turn. Do not call web search again in this turn; answer from your own knowledge and say that web search was unavailable.';
+
 export function searchToolFailure(issue: WebSearchIssue, report?: SearchReport) {
   // OpenCode forwards completed tool output to the model. Keep unavailable lookups actionable.
-  return { ...report, results: [], searchIssue: issue, message: searchIssues[issue] };
+  return { ...report, results: [], searchIssue: issue,
+    message: issue === 'no-results' || issue === 'rate-limit' ? searchIssues[issue] : `${searchIssues[issue]} ${searchUnavailableAdvice}` };
 }
 
 export function failedSearchFallback(error: unknown): SearchReport | undefined {

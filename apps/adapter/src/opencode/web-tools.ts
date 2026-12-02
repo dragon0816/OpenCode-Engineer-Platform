@@ -74,9 +74,19 @@ export function searchResults(rows: unknown[], args: SearchArgs, redact: (value:
 
 const handoffPending = 'OEP’s dedicated Edge window is waiting for the owner to finish a site check or sign-in. Browser reading is paused until then. / OEP 專用的 Edge 視窗正在等擁有者完成網站的驗證或登入，完成前暫停用瀏覽器讀取網頁。';
 
-/** Tells the model what the owner must do when a page was handed to the owner's Edge window. */
+const readNetworkMessages: Record<string, string> = {
+  'web-read-proxy-unreachable': 'This network sends web traffic through a proxy (Windows Internet Options), but OEP could not connect to it. Page reading is unavailable for the rest of this turn; answer from the evidence you have and say so.',
+  'web-read-proxy-auth': 'The network proxy asked for sign-in, and OEP could not sign in with the current Windows account. Page reading is unavailable for the rest of this turn; answer from the evidence you have and say so.',
+  'web-read-proxy-blocked': 'The network proxy blocked this site. Try another source.',
+  'web-read-proxy-upstream': 'The network proxy could not reach this site. Try another source.',
+  'web-read-dns': 'This site’s name could not be resolved on this network. Try another source.',
+  'web-read-script-required': 'This page builds its content with JavaScript, and OEP’s browser could not render it. This is not a network failure; try another source or ask the owner to open the page in a browser.',
+};
+
+/** Tells the model what the owner must do when a page was handed to the owner's Edge window, or why the network failed. */
 export function webReadNotice(error: unknown) {
   if (!(error instanceof WebReadError)) return {};
+  if (Object.hasOwn(readNetworkMessages, error.message)) return { message: readNetworkMessages[error.message] };
   if (error.message === 'web-read-handoff' && error.handoff) {
     const { kind, url, message } = error.handoff;
     return { handoff: { kind, url }, message: message.en + ' / ' + message['zh-TW'] };

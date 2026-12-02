@@ -455,6 +455,12 @@ export function searchIssueText(issue) {
     case 'layout': return message('web.search-layout');
     case 'timeout': return message('web.search-timeout');
     case 'network': return message('web.search-network');
+    case 'engine-http': return message('web.search-engine-http');
+    case 'proxy-unreachable': return message('web.network-proxy-unreachable');
+    case 'proxy-auth': return message('web.network-proxy-auth');
+    case 'proxy-blocked': return message('web.network-proxy-blocked');
+    case 'proxy-upstream': return message('web.network-proxy-upstream');
+    case 'dns': return message('web.network-dns');
     case 'rate-limit': return message('web.rate-limit');
     case 'gateway-unavailable': return message('web.gateway-unavailable');
     case 'no-results': return message('web.no-results');

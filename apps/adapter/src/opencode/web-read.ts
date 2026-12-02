@@ -5,6 +5,7 @@ import { BlockList, isIP } from 'node:net';
 import { promisify } from 'node:util';
 import { brotliDecompress, gunzip, inflate, inflateRaw, type ZlibOptions } from 'node:zlib';
 import { documentWorker, DocumentWorkerError } from '../bi/document-worker.ts';
+import { directRoute, NetworkError, requestThroughProxy, type SystemNetwork } from './system-proxy.ts';
 import { acceptLanguage, edgeUserAgent } from './web-identity.ts';
 
 export const webReadMaxBytes = 2 * 1024 * 1024;
@@ -113,8 +114,14 @@ export class WebReadError extends Error {
 }
 
 /** A short reason a page could not be read, so the model can try another source. */
-export type WebReadIssue = 'blocked' | 'timeout' | 'empty' | 'unsupported' | 'unavailable' | 'handoff';
+export type WebReadIssue = 'blocked' | 'timeout' | 'empty' | 'unsupported' | 'unavailable' | 'handoff' | 'script' |
+  'proxy-unreachable' | 'proxy-auth' | 'proxy-blocked' | 'proxy-upstream' | 'dns';
+/** Network issues that a browser read would meet in the same way, so it is not tried. */
+export const networkReadErrors = ['web-read-proxy-unreachable', 'web-read-proxy-auth', 'web-read-proxy-blocked',
+  'web-read-proxy-upstream', 'web-read-dns'];
 const issues: Record<string, WebReadIssue> = {
+  'web-read-proxy-unreachable': 'proxy-unreachable', 'web-read-proxy-auth': 'proxy-auth', 'web-read-proxy-blocked': 'proxy-blocked',
+  'web-read-proxy-upstream': 'proxy-upstream', 'web-read-dns': 'dns', 'web-read-script-required': 'script',
   'web-read-timeout': 'timeout', 'web-read-empty': 'empty', 'web-read-unavailable': 'blocked',
   'web-read-public-url-required': 'blocked', 'web-read-redirect-limit': 'blocked', 'web-read-content-type': 'unsupported',
   'web-read-size-limit': 'unsupported', 'web-read-encoding': 'unsupported',
@@ -166,18 +173,20 @@ export async function resolvePublic(host: string, signal: AbortSignal) {
   }
 }
 
+/** Many sites refuse clients without a browser identity. Present the same regular Edge identity as browser search. */
+export const readHeaders = () => ({
+  accept: 'text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8,application/pdf;q=0.8,application/json;q=0.7,text/*;q=0.6,*/*;q=0.1',
+  'accept-encoding': 'gzip, deflate, br', 'accept-language': acceptLanguage(true), 'user-agent': edgeUserAgent(),
+});
+
 export const requestPinned: Request = async (url, address, signal) => new Promise((resolve, reject) => {
   const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
   // Keep the original Host and TLS identity, but connect only to the checked DNS answer.
   // A fresh socket also prevents connection reuse and ignores environment HTTP proxies.
-  // Many sites refuse clients without a browser identity. Present the same regular Edge identity as browser search.
   const outgoing = request(url, {
     agent: false, family: isIP(address), rejectUnauthorized: true, signal, maxHeaderSize: 16 * 1024,
     lookup: (_host, _options, callback) => callback(null, address, isIP(address)),
-    headers: {
-      accept: 'text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8,application/pdf;q=0.8,application/json;q=0.7,text/*;q=0.6,*/*;q=0.1',
-      'accept-encoding': 'gzip, deflate, br', 'accept-language': acceptLanguage(true), 'user-agent': edgeUserAgent(),
-    },
+    headers: readHeaders(),
   }, resolve);
   outgoing.once('error', reject);
   outgoing.end();
@@ -224,9 +233,16 @@ export async function resolveSystem(host: string, signal: AbortSignal) {
   } finally { signal.removeEventListener('abort', cancel); }
 }
 
+const scriptNotice = 'This page builds its content with JavaScript, and OEP’s browser could not render it, so only its static text is shown.';
+/** How long a read waits for the local DNS when a proxy will resolve the name anyway. */
+const proxiedLookupBudget = 2_000;
+export const dnsFailure = (error: unknown) =>
+  ['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NONAME', 'ENODATA'].includes((error as NodeJS.ErrnoException | undefined)?.code ?? '');
+
 // Model reads resolve names with the operating system too, so intranet names and the hosts file work.
+// With a system proxy (network), a read goes through the proxy that Windows chooses for its URL.
 export function webReader(lookup = resolveSystem as Lookup, request = requestPinned, render?: RenderedRead,
-  ownerLookup = resolveSystem as Lookup) {
+  ownerLookup = resolveSystem as Lookup, network?: SystemNetwork) {
   return async (value: string, parent: AbortSignal, authorize: () => void, options: ReadOptions = {}): Promise<WebPage> => {
     const started = performance.now();
     const owner = options.ownerInitiated === true;
@@ -248,7 +264,7 @@ export function webReader(lookup = resolveSystem as Lookup, request = requestPin
       // Some sites stall or reset clients that do not look like a browser. A browser read may still succeed.
       // An intranet page the owner opened may use a company certificate that only Edge trusts.
       const ownerRetry = owner && !(error instanceof WebReadError && ['web-read-content-type', 'web-read-size-limit',
-        'web-read-encoding'].includes(error.message));
+        'web-read-encoding', ...networkReadErrors].includes(error.message));
       if (!render || !target || !(ownerRetry || (error instanceof WebReadError ? error.render : timedOut || dropped(error)))) {
         throw timedOut ? new WebReadError('web-read-timeout') : error;
       }
@@ -276,7 +292,10 @@ export function webReader(lookup = resolveSystem as Lookup, request = requestPin
       if (denied) throw denied.error;
       // The owner must finish a check before this page can be read; the static shell would only show the check.
       if (webReadIssue(error) === 'handoff') throw error;
-      if (fallback) return fallback;
+      // A script-built page whose browser read failed: keep the static text, and say why it may be incomplete.
+      if (fallback) return { ...fallback, notice: [scriptNotice, fallback.notice].filter(Boolean).join(' ') };
+      // An HTML page without static text needs a browser. This is not a network failure.
+      if (failure!.message === 'web-read-empty' && failure!.render) throw new WebReadError('web-read-script-required');
       if ((error as Error)?.name === 'TimeoutError') throw new WebReadError('web-read-timeout');
       throw error instanceof WebReadError && error.message !== 'web-read-unavailable' ? error : failure!;
     }
@@ -286,13 +305,36 @@ export function webReader(lookup = resolveSystem as Lookup, request = requestPin
         if (!target) throw new WebReadError('web-read-public-url-required');
         authorize();
         const host = target.hostname.replace(/^\[|\]$/g, '');
-        const addresses = isIP(host) ? [host] : await (owner ? ownerLookup : lookup)(host, signal);
-        if (!addresses.length) throw new WebReadError(owner ? 'web-read-unavailable' : 'web-read-public-url-required');
+        const route = network ? await network.resolve(target, signal).catch(() => { signal.throwIfAborted(); return directRoute; }) :
+          directRoute;
+        const resolve = owner ? ownerLookup : lookup;
+        let addresses: string[];
+        if (isIP(host)) addresses = [host];
+        else if (route.kind === 'proxy') {
+          // The proxy resolves the name. A local answer, when there is one, must still pass the address check.
+          addresses = await resolve(host, AbortSignal.any([signal, AbortSignal.timeout(proxiedLookupBudget)])).catch(() => []);
+          signal.throwIfAborted();
+        } else {
+          addresses = await resolve(host, signal).catch(error => {
+            signal.throwIfAborted();
+            throw dnsFailure(error) ? new WebReadError('web-read-dns') : error;
+          });
+          if (!addresses.length) throw new WebReadError(owner ? 'web-read-unavailable' : 'web-read-public-url-required');
+        }
         if (!owner && addresses.some(address => !reachableAddress(address))) throw new WebReadError('web-read-public-url-required');
         signal.throwIfAborted();
         authorize();
-        // Avoid a second DNS lookup in the HTTP client (DNS rebinding).
-        const response = await request(target, addresses[0], signal);
+        let response: import('node:http').IncomingMessage;
+        if (route.kind === 'proxy') {
+          // A proxy on this computer could reach its own loopback through a name; give it the checked address instead.
+          const local = route.servers.some(server => (isIP(server.host) ? !reachableAddress(server.host) : /^localhost$/i.test(server.host)));
+          const connectHost = local && addresses.length ? addresses[0] : host;
+          response = await requestThroughProxy(target, route.servers, connectHost, readHeaders(), network!.auth, signal)
+            .catch(error => { throw error instanceof NetworkError ? new WebReadError('web-read-' + error.issue) : error; });
+        } else {
+          // Avoid a second DNS lookup in the HTTP client (DNS rebinding).
+          response = await request(target, addresses[0], signal);
+        }
         try {
           const status = response.statusCode ?? 0;
           if (redirects.has(status)) {

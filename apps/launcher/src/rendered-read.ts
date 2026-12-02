@@ -18,7 +18,7 @@ import { edgeViewport, handoffProbe, WebEdge, WebEdgeError, type EdgeBlock, type
 // - Page text is untrusted tool data and keeps the static reader's text limit.
 
 export type RenderedBlock = EdgeBlock;
-type Options = Pick<WebEdgeOptions, 'lookup' | 'dial' | 'ownerDial' | 'visibleHandoff' | 'onHandoff'> & {
+type Options = Pick<WebEdgeOptions, 'lookup' | 'dial' | 'ownerDial' | 'visibleHandoff' | 'onHandoff' | 'network'> & {
   /** The shared persistent browser. A reader without one owns a browser on the given profile. */
   edge?: WebEdge;
   profile?: string;
@@ -64,7 +64,8 @@ export function renderedReader(options: Options = {}): RenderedRead & { availabl
   const owned = !options.edge;
   if (owned && !options.profile) throw new Error('A browser profile is required');
   const edge = options.edge ?? new WebEdge({ profile: options.profile!, visibleHandoff: options.visibleHandoff,
-    lookup: options.lookup, dial: options.dial, ownerDial: options.ownerDial, blocked: options.blocked, onHandoff: options.onHandoff });
+    lookup: options.lookup, dial: options.dial, ownerDial: options.ownerDial, blocked: options.blocked, onHandoff: options.onHandoff,
+    network: options.network });
   const blocked = options.blocked ?? ((kind: RenderedBlock, url: string) => edge.report(kind, url));
   const read = async (url: URL, parent: AbortSignal, authorize: () => void, limit?: number, readOptions: RenderedReadOptions = {}) => {
     if (!edge.available()) throw new WebReadError('web-read-unavailable');
@@ -83,6 +84,12 @@ export function renderedReader(options: Options = {}): RenderedRead & { availabl
     }
   };
   return Object.assign(read, { available: () => edge.available(), edge, close: () => owned ? edge.close() : Promise.resolve() });
+}
+
+/** A proxy, DNS or connection failure the browser's proxy saw for this host, as a read error the model can act on. */
+function networkFailure(lease: EdgeLease, url: URL) {
+  const issue = lease.networkIssue(url.hostname);
+  return issue && issue !== 'unreachable' ? new WebReadError('web-read-' + issue) : undefined;
 }
 
 type TabState = { mode: 'read' | 'handoff' };
@@ -188,7 +195,8 @@ async function renderPage(lease: EdgeLease, url: URL, signal: AbortSignal, deadl
     const navigation = await Promise.race([send<{ errorText?: string; loaderId?: string }>('Page.navigate', { url: url.href }),
       failed.promise]);
     if (navigation.errorText || !navigation.loaderId) {
-      throw new WebReadError(navigation.errorText === 'net::ERR_TIMED_OUT' ? 'web-read-timeout' : 'web-read-unavailable');
+      throw networkFailure(lease, url) ??
+        new WebReadError(navigation.errorText === 'net::ERR_TIMED_OUT' ? 'web-read-timeout' : 'web-read-unavailable');
     }
     loader ||= navigation.loaderId;
     // Script-rendered pages fill in their data after the document has loaded, and analytics can keep the load event
@@ -225,7 +233,7 @@ async function renderPage(lease: EdgeLease, url: URL, signal: AbortSignal, deadl
       throw new WebReadError('web-read-handoff', undefined, { kind: handoff.kind, url: handoff.url, message: handoff.message });
     }
     const status = guard.counters.status;
-    if (status === undefined || status >= 400) throw new WebReadError('web-read-unavailable');
+    if (status === undefined || status >= 400) throw networkFailure(lease, url) ?? new WebReadError('web-read-unavailable');
     const text = page.text.replace(/[ \t\u00a0]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     let extracted = { title: page.title.trim().slice(0, 300), text: text.slice(0, maxText).toWellFormed(),
       truncated: text.length > maxText };

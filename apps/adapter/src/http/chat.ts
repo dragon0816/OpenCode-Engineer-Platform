@@ -19,7 +19,7 @@ import { awaitBrokerReady, createSession, latestMessages, promptID, settledSubmi
 import type { Agent } from '../opencode/sessions.ts';
 import { allowedModelTool, biQueryTool, browserTool, delegateTool, knowledgeTool, readFileTool, retainsPermissions, searxngTool, sessionPermissions, webReadTool, webSearchTool, webTestTool, workflowTool, writeFileTool, writeWorkbookTool } from '../opencode/permissions.ts';
 import { actionCode, browserArgs, webTestArgs } from '../../../launcher/src/agent-browser.ts';
-import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance, webReadNotice } from '../opencode/web-tools.ts';
+import { hideWebEvidence, readArgs, searchArgs, webConfidential, webEvidence, webGuidance, webReadNotice, type SearchArgs } from '../opencode/web-tools.ts';
 import { WebReadError, webReadIssue, webURL } from '../opencode/web-read.ts';
 import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, searchToolFailure, searxngSearch, webSearchFailure,
   type SearchProvider, type SearchReport } from '../opencode/web-search.ts';
@@ -110,6 +110,8 @@ export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
 const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 'background']);
 // Fits a static read plus a browser read of the top search results within the tool's own budget.
 const autoReadBudget = 14_000;
+/** Searches that may run at the same time within one turn. */
+const turnSearchLimit = 2;
 
 type ToolCard = SearchReport & {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
@@ -1287,8 +1289,47 @@ export class ChatService {
       const checkWebTarget = (target: string) => {
         if (this.runtime.redact(target) !== target || blockedExternalText.test(target)) throw new WebReadError('web-credentials');
       };
+      // A failed search is not repeated in the same turn: later calls answer at once, so the model answers from its own
+      // knowledge instead of waiting for the same failure again. A proxy failure stops page reads in the same way.
+      let searchDown: ReturnType<typeof searchToolFailure> | undefined;
+      let readDown: WebReadError | undefined;
+      const searchFailed = (failure: ReturnType<typeof searchToolFailure>) => {
+        if (failure.searchIssue !== 'no-results' && failure.searchIssue !== 'rate-limit') searchDown = failure;
+        return failure;
+      };
+      // At most two searches run at once in a turn, and an identical query is searched only once per turn.
+      const searchesInTurn = new Map<string, Promise<unknown>>();
+      let searchSlots = turnSearchLimit;
+      const slotWaiters: (() => void)[] = [];
+      const inTurn = <T>(tool: string, args: SearchArgs, signal: AbortSignal, work: () => Promise<T>): Promise<T> => {
+        const key = JSON.stringify([tool, args.query.trim().replace(/\s+/g, ' ').toLowerCase(), args.domains ?? [], args.recency ?? '',
+          args.max_results ?? 0]);
+        const earlier = searchesInTurn.get(key);
+        if (earlier) return earlier as Promise<T>;
+        const run = (async () => {
+          if (searchSlots > 0) searchSlots--;
+          else {
+            await new Promise<void>((resolve, reject) => {
+              const ready = () => { signal.removeEventListener('abort', abort); resolve(); };
+              const abort = () => {
+                const index = slotWaiters.indexOf(ready);
+                if (index >= 0) slotWaiters.splice(index, 1);
+                reject(signal.reason);
+              };
+              slotWaiters.push(ready);
+              signal.addEventListener('abort', abort, { once: true });
+            });
+          }
+          // The slot passes straight to the next waiting search.
+          try { return await work(); }
+          finally { const next = slotWaiters.shift(); if (next) next(); else searchSlots++; }
+        })();
+        searchesInTurn.set(key, run);
+        return run;
+      };
       const readPage = async (value: string, toolSignal: AbortSignal, authorize: () => void, budget?: number) => {
         authorize();
+        if (readDown) throw readDown;
         checkWebTarget(value);
         const url = webURL(value);
         if (!url) throw new WebReadError('web-read-public-url-required');
@@ -1298,6 +1339,7 @@ export class ChatService {
           { budget, rendering: target => this.ledger.recordWebLookup(scope.agentID, 'read', target) }).catch(error => {
           this.doctor?.observe('web-reading', { status: 'degraded', reason: webReadIssue(error) });
           if (webReadIssue(error) === 'handoff') this.notify(session.id);
+          if (['proxy-unreachable', 'proxy-auth'].includes(webReadIssue(error))) readDown = error;
           throw error;
         });
         this.doctor?.observe('web-reading', { status: 'ok' });
@@ -1371,35 +1413,38 @@ export class ChatService {
             }
             if (!reading && searchArgs(args) && search) {
               checkWebTarget(args.query);
-              const { results, ...report } = await runWebSearch(this.runtime, search, args, toolSignal, () => {
+              if (searchDown) return searchDown;
+              return await inTurn(name, args, toolSignal, async () => {
+                const { results, ...report } = await runWebSearch(this.runtime, search, args, toolSignal, () => {
+                  authorizeWeb(toolSignal, name);
+                  this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
+                });
                 authorizeWeb(toolSignal, name);
-                this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
+                if (!results.length) return searchToolFailure('no-results', report);
+                if (!this.runtime.readWebPage || !allowedModelTool(scope.permissions, webReadTool)) {
+                  return { ...report, results: evidence.hold(results) };
+                }
+                // Read the top results in parallel. The budget leaves room for a browser read after a refused static read.
+                const readSignal = AbortSignal.any([toolSignal, AbortSignal.timeout(autoReadBudget)]);
+                const pages = await Promise.allSettled(results.slice(0, 2).map(async ({ url }) => {
+                  const page = await readPage(url, readSignal, () => authorizeWeb(readSignal, name, webReadTool), autoReadBudget);
+                  return { ...page, text: page.text.slice(0, 4_000).toWellFormed(), truncated: page.truncated || page.text.length > 4_000 };
+                }));
+                authorizeWeb(toolSignal, name, webReadTool);
+                return { ...report, results: evidence.hold(results.map((result, index) => {
+                  const page = pages[index];
+                  if (!page) return result;
+                  // A short reason lets the model read another result instead of giving up.
+                  return page.status === 'fulfilled' ? { ...result, page: page.value } :
+                    { ...result, readIssue: webReadIssue(page.reason), ...webReadNotice(page.reason) };
+                })) };
               });
-              authorizeWeb(toolSignal, name);
-              if (!results.length) return searchToolFailure('no-results', report);
-              if (!this.runtime.readWebPage || !allowedModelTool(scope.permissions, webReadTool)) {
-                return { ...report, results: evidence.hold(results) };
-              }
-              // Read the top results in parallel. The budget leaves room for a browser read after a refused static read.
-              const readSignal = AbortSignal.any([toolSignal, AbortSignal.timeout(autoReadBudget)]);
-              const pages = await Promise.allSettled(results.slice(0, 2).map(async ({ url }) => {
-                const page = await readPage(url, readSignal, () => authorizeWeb(readSignal, name, webReadTool), autoReadBudget);
-                return { ...page, text: page.text.slice(0, 4_000).toWellFormed(), truncated: page.truncated || page.text.length > 4_000 };
-              }));
-              authorizeWeb(toolSignal, name, webReadTool);
-              return { ...report, results: evidence.hold(results.map((result, index) => {
-                const page = pages[index];
-                if (!page) return result;
-                // A short reason lets the model read another result instead of giving up.
-                return page.status === 'fulfilled' ? { ...result, page: page.value } :
-                  { ...result, readIssue: webReadIssue(page.reason), ...webReadNotice(page.reason) };
-              })) };
             }
           } catch (error) {
             if (error instanceof WebReadError) return { isError: true, error: error.message,
               ...(error.message === 'web-confidential' && { message: webConfidential }), ...webReadNotice(error) };
             return reading ? { isError: true, error: 'web-read-unavailable' } :
-              searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error));
+              searchFailed(searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error)));
           }
           return { isError: true, error: 'web-unavailable' };
         }
@@ -1408,30 +1453,33 @@ export class ChatService {
             authorizeWeb(toolSignal, name);
             if (!searchArgs(args)) return { isError: true, error: 'web-unavailable' };
             checkWebTarget(args.query);
-            const before = () => {
+            if (searchDown) return searchDown;
+            return await inTurn(name, args, toolSignal, async () => {
+              const before = () => {
+                authorizeWeb(toolSignal, name);
+                this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
+              };
+              let report: Awaited<ReturnType<typeof runWebSearch>> | undefined;
+              if (this.ledger.searxngFallback() && this.runtime.searxng?.available()) {
+                try {
+                  const results = await searxngSearch(this.runtime, args, toolSignal, before);
+                  if (results.length) report = { searchEngine: 'searxng', results };
+                } catch (error) { toolSignal.throwIfAborted(); if (!search) throw error; }
+                if (!report && search && search.kind !== 'searxng') {
+                  const primary = await runWebSearch(this.runtime, { ...search, searxng: false }, args, toolSignal, before);
+                  report = { ...primary, searchFallback: { from: 'searxng', to: search.kind === 'browser' ? search.engine : 'gateway',
+                    reason: 'searxng-unavailable' } };
+                }
+              } else if (search) report = await runWebSearch(this.runtime, search, args, toolSignal, before);
               authorizeWeb(toolSignal, name);
-              this.ledger.recordWebLookup(scope.agentID, 'search', args.query.trim());
-            };
-            let report: Awaited<ReturnType<typeof runWebSearch>> | undefined;
-            if (this.ledger.searxngFallback() && this.runtime.searxng?.available()) {
-              try {
-                const results = await searxngSearch(this.runtime, args, toolSignal, before);
-                if (results.length) report = { searchEngine: 'searxng', results };
-              } catch (error) { toolSignal.throwIfAborted(); if (!search) throw error; }
-              if (!report && search && search.kind !== 'searxng') {
-                const primary = await runWebSearch(this.runtime, { ...search, searxng: false }, args, toolSignal, before);
-                report = { ...primary, searchFallback: { from: 'searxng', to: search.kind === 'browser' ? search.engine : 'gateway',
-                  reason: 'searxng-unavailable' } };
-              }
-            } else if (search) report = await runWebSearch(this.runtime, search, args, toolSignal, before);
-            authorizeWeb(toolSignal, name);
-            const { results = [], ...rest } = report ?? {};
-            if (!results.length) return searchToolFailure('no-results', rest);
-            return { ...rest, results: evidence.hold(results) };
+              const { results = [], ...rest } = report ?? {};
+              if (!results.length) return searchToolFailure('no-results', rest);
+              return { ...rest, results: evidence.hold(results) };
+            });
           } catch (error) {
             if (error instanceof WebReadError) return { isError: true, error: error.message,
               ...(error.message === 'web-confidential' && { message: webConfidential }) };
-            return searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error));
+            return searchFailed(searchToolFailure(webSearchFailure(search, error), failedSearchFallback(error)));
           }
         }
         if (name === browserTool || name === webTestTool) {

@@ -194,6 +194,9 @@ export function openReader(openPanel, value, opener) {
     blocked: message('preview.readerBlocked'), timeout: message('preview.readerTimeout'),
     unsupported: message('preview.readerUnsupported'), empty: message('preview.readerEmpty'),
     unavailable: message('preview.readerUnavailable'),
+    'proxy-unreachable': message('web.network-proxy-unreachable'), 'proxy-auth': message('web.network-proxy-auth'),
+    'proxy-blocked': message('web.network-proxy-blocked'), 'proxy-upstream': message('web.network-proxy-upstream'),
+    dns: message('web.network-dns'), script: message('web.read-script'),
   };
   void load().catch(() => {
     if (!signal.aborted) setText(status, message('preview.readerFailed'));

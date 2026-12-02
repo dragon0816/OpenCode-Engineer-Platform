@@ -1164,3 +1164,15 @@ Owner request: open the current session assistant's settings from the composer.
 - [x] Lint checked 887 files, typecheck passed, and scan found zero matches in 1,741 files. The execution segment of `test:e2e:external-helpers` passed 18/18. The installer segment passed 8/8 with the Windows PowerShell module path set.
 - [ ] The default-concurrency `npm test` run passed 552 cases, skipped one, and failed the Skill projection process-count assertion after a Windows probe retried. The isolated rerun passed all 12 cases covering Skill projection, helper sign-in, maintenance and localization.
 - [ ] Measure native and OEP cold and resumed turns with the owner's real CLIs on the reported computer.
+## 2026-12-02 Web search and reading on company networks (branch `t3/windows-system-proxy-support`)
+
+[Decision record](DECISIONS.md#2026-12-02-web-search-and-reading-on-company-networks-engine-fallback-attributable-failures-and-the-system-proxy)
+
+- [x] Search falls back on empty pages, timeouts and HTTP errors within 10 s, with an interval per engine. An engine that keeps failing goes behind the fallback engine for 6 hours, and the result says so.
+- [x] The service log has one `web-search-attempt` line per engine attempt: engine, outcome, status, Edge error and duration, without the query.
+- [x] Per turn: at most two searches at once, each identical query searched once, and no repeat after a failed search. The model is told to answer from its own knowledge.
+- [x] Reader: when the browser read fails, the static text is kept with a JavaScript notice. Pages without static text report `web-read-script-required`.
+- [x] Search resolves engine names with Windows DNS through OEP's policy proxy, which refuses loopback addresses and every name except the engine's.
+- [x] Web access follows the Windows system proxy (Internet Options, PAC/WPAD, Edge policy), with Negotiate/NTLM through SSPI. Failures are named `proxy-unreachable`, `proxy-auth`, `proxy-blocked`, `proxy-upstream` and `dns`.
+- [ ] Live check on the company PC with the next build: search returns DuckDuckGo results after Bing's empty page, and `service.log` shows the attempts.
+- [ ] Live check behind a real company proxy (PAC with NTLM or Kerberos), when such a network is available.
