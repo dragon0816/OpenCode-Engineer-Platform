@@ -272,14 +272,12 @@ export class ChatService {
   private readonly externalReplies = new Map<string, string>();
   /** Helper turns whose process is over although its PID may answer: the owner stopped the turn, or the PID was reused. */
   private readonly endedHelpers = new Set<string>();
-  /** Forwarded claims whose completion left nothing to look for in OpenCode's transcript; they are not checked again. */
   /** Unconfirmed deliveries this process already looked up in OpenCode's transcript without finding proof. */
   private readonly unprovenDeliveries = new Set<string>();
   /**
-   * Sanitizes assistant text before it is shown or saved. Complete text only has whole secrets replaced. `cut` marks text
-   * that was cut off (a reply still streaming, a truncated slice), where a trailing credential prefix is withheld too.
+   * Sanitizes assistant and helper text before it is shown or saved. Complete and cut-off text follow the same rule:
+   * whole secrets are replaced and an end that is a meaningful prefix of a key is withheld (see redactFields).
    */
-  /** Assistant and helper text, complete or cut off: one rule (see redactFields). */
   private safeReply = (text: string) => safeModelText(text, this.runtime.redact);
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
