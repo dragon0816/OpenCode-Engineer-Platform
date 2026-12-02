@@ -68,14 +68,28 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   const credentialsConfigured = !web || Boolean(web.gateway);
   const builtInAliases = synthetic ? synthetic.aliases ?? [synthetic.alias] : gatewayAliases;
   let alias = synthetic?.alias ?? process.env.OEP_MODEL_ALIAS ?? gatewayAliases[0];
-  let aliases = builtInAliases;
+  let aliases: string[] = [...builtInAliases];
   let modelCatalog: GatewayModelCatalog | undefined;
+  // True after the gateway said it does not serve a model this run uses: the model list is read again.
+  let catalogStale = false;
   async function refreshModels(store: WebStore) {
     if (!credentialsConfigured) return false;
     const catalog = await discoverGatewayModels(settings);
     if (!catalog) return false;
     modelCatalog = catalog;
+    catalogStale = false;
     store.saveModelCatalog(catalog, builtInAliases, alias);
+    // This run follows the gateway's list at once: health checks, the default and model calls never use a built-in alias
+    // the gateway does not serve (colleague report: claude-haiku-4-5 → 400 "Invalid model name"). Models the gateway adds
+    // reach OpenCode's model list after a restart, which Settings offers.
+    const served = aliases.filter(name => catalog.ids.includes(name));
+    if (served.length && served.length !== aliases.length) {
+      aliases.splice(0, aliases.length, ...served);
+      if (!served.includes(alias)) {
+        const { defaultAlias } = store.modelSelection(builtInAliases, alias);
+        alias = served.includes(defaultAlias) ? defaultAlias : served[0];
+      }
+    }
     return true;
   }
   if (profile) {
@@ -98,6 +112,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       requests.push(value);
       audit('gateway.jsonl', value);
     },
+    // A model the gateway does not serve means the list is out of date: read /v1/models again instead of retrying it.
+    invalidModel: () => { catalogStale = true; },
   });
   const gatewaySince = (cursor: number) => requests.filter((request) => request.request > cursor);
   const modelSeat = new ModelSeat();
@@ -226,7 +242,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     let gatewayCheckedAt: number | undefined;
     let gatewayDuration: number | undefined;
     const aliasHealth = () => aliases.map((name) => ({ alias: name, healthy: health.get(name) ?? false }));
-    const testModel = gatewayPing(settings);
+    const testModel = gatewayPing(settings, () => { catalogStale = true; });
     let testing = false;
     async function checkModel(name: string) {
       if (checking || testing) return;
@@ -266,6 +282,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     }
     const readPage = webReader(undefined, undefined, webEdge && renderedReader({ edge: webEdge }));
     return { ...initial, root, credentialsConfigured, get alias() { return alias; }, aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels,
+      /** Whether this run uses the gateway's own model list (read and not reported out of date), not the built-in stand-in. */
+      get modelsCurrent() { return Boolean(modelCatalog) && !catalogStale; },
       setDefaultAlias(name: string) {
         if (!aliases.includes(name)) throw new Error('Model alias is not approved');
         alias = name;

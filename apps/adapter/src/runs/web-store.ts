@@ -1119,8 +1119,12 @@ export class WebStore extends Ledger {
     if (row) return { ids: JSON.parse(String(row.ids)) as string[], discoveredAt: Number(row.discovered_at) };
   }
 
+  /**
+   * The models the owner can choose: the ones the gateway serves (its /v1/models list). The built-in list stands in only
+   * while OEP has never read that list (colleague report: a built-in alias the gateway does not serve failed with 400).
+   */
   modelChoices(builtIns: readonly string[]) {
-    return [...new Set([...(this.modelCatalog()?.ids ?? []), ...builtIns])];
+    return [...new Set(this.modelCatalog()?.ids ?? builtIns)];
   }
 
   modelNotes(aliases: readonly string[]) {
@@ -1133,9 +1137,17 @@ export class WebStore extends Ledger {
 
   modelSelection(builtIns: readonly string[], fallback = builtIns[0]) {
     const row = this.db.prepare('SELECT ids FROM web_model_selection WHERE id = 1').get();
-    const ids = row ? JSON.parse(String(row.ids)) as string[] : [...builtIns];
+    const ids = row ? JSON.parse(String(row.ids)) as string[] : this.discoveredDefaults(builtIns, fallback);
     const saved = this.defaultAlias();
     return { ids, defaultAlias: saved && ids.includes(saved) ? saved : ids.includes(fallback) ? fallback : ids[0] };
+  }
+
+  /** Without a saved selection: the built-in models the gateway serves, or its first model; the built-ins before discovery. */
+  private discoveredDefaults(builtIns: readonly string[], fallback?: string) {
+    const catalog = this.modelCatalog()?.ids;
+    if (!catalog) return [...builtIns];
+    const served = builtIns.filter(id => catalog.includes(id));
+    return served.length ? served : [fallback && catalog.includes(fallback) ? fallback : catalog[0]];
   }
 
   saveModelSelection(ids: unknown, alias: unknown, builtIns: readonly string[], notes: Record<string, string> = {}) {
@@ -1266,12 +1278,13 @@ export class WebStore extends Ledger {
   }
 
   private writeModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[]) {
-    this.writeCatalog(catalog);
     const selection = this.modelSelection(builtIns);
-    const choices = new Set([...catalog.ids, ...builtIns]);
+    this.writeCatalog(catalog);
+    // Once the gateway's list is known only its models stay selected; built-ins it does not serve are dropped.
+    const choices = new Set(catalog.ids);
     const remaining = selection.ids.filter((id) => choices.has(id));
     if (remaining.length === selection.ids.length) return;
-    if (!remaining.length) remaining.push(builtIns[0]);
+    if (!remaining.length) remaining.push(...this.discoveredDefaults(builtIns, selection.defaultAlias));
     const alias = remaining.includes(selection.defaultAlias) ? selection.defaultAlias : remaining[0];
     this.writeModelSelection(remaining, alias);
   }

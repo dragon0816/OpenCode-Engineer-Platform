@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ChatService } from '../../apps/adapter/src/http/chat.ts';
-import { discoverGatewayModels, gatewayAliases, maxDiscoveredModels, maxSelectedModels } from '../../apps/adapter/src/opencode/gateway.ts';
+import { discoverGatewayModels, gatewayAliases, gatewayPing, invalidModelResponse, maxDiscoveredModels, maxSelectedModels,
+  startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { waitForExit } from '../../scripts/phase0/probe-http.ts';
@@ -151,7 +152,9 @@ test('model storage preserves legacy defaults and the last good catalog, and val
     assert.deepEqual(store.modelSelection(gatewayAliases), { ids: gatewayAliases, defaultAlias: gatewayAliases[1] });
     const catalog = { ids: [a, b, ...Array.from({ length: maxSelectedModels }, (_, i) => `synthetic-extra-${i}`)], discoveredAt: 100 };
     store.saveModelCatalog(catalog, gatewayAliases);
-    assert.deepEqual(store.modelSelection(gatewayAliases).ids, gatewayAliases);
+    // Once the gateway's list is known, built-ins it does not serve leave the selection (colleague report: 400 for one).
+    assert.deepEqual(store.modelSelection(gatewayAliases), { ids: [a], defaultAlias: a });
+    assert.deepEqual(store.modelChoices(gatewayAliases), catalog.ids, 'only discovered models can be chosen');
     for (const [selected, alias] of [[[], a], [[a, a], a], [[a, b], 'unknown'], [[a, 'unknown'], a], [catalog.ids, a]]) {
       assert.equal(store.saveModelSelection(selected, alias, gatewayAliases), false);
     }
@@ -165,8 +168,8 @@ test('model storage preserves legacy defaults and the last good catalog, and val
     store.saveModelCatalog({ ids: [a], discoveredAt: 200 }, gatewayAliases);
     assert.deepEqual(store.modelSelection(gatewayAliases), { ids: [a], defaultAlias: a });
     store.saveModelCatalog({ ids: [b], discoveredAt: 300 }, gatewayAliases);
-    assert.deepEqual(store.modelSelection(gatewayAliases), { ids: [gatewayAliases[0]], defaultAlias: gatewayAliases[0] });
-    assert.deepEqual(store.modelChoices(gatewayAliases), [b, ...gatewayAliases]);
+    assert.deepEqual(store.modelSelection(gatewayAliases), { ids: [b], defaultAlias: b }, 'a served model, never a built-in stand-in');
+    assert.deepEqual(store.modelChoices(gatewayAliases), [b]);
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -179,7 +182,7 @@ test('owner notes survive refreshing, model removal and reopening the store', ()
     store.saveModelCatalog({ ids: [a, b], discoveredAt: 100, mappedModels: { [a]: 'gpt-5.5', [b]: 'gpt-5.4' } }, gatewayAliases);
     assert.deepEqual(store.modelNotes([a, b]), { [a]: { mappedModel: 'gpt-5.5', note: null }, [b]: { mappedModel: 'gpt-5.4', note: null } });
     assert.throws(() => store.saveModelSelection([a, b], b, gatewayAliases, { unknown: 'Unknown model' }), { status: 400 });
-    assert.deepEqual(store.modelSelection(gatewayAliases).ids, gatewayAliases);
+    assert.deepEqual(store.modelSelection(gatewayAliases).ids, [a], 'built-ins the gateway does not serve are not selected');
     assert.equal(store.saveModelSelection([a, b], b, gatewayAliases, { [a]: 'Owner note', [b]: '' }), true);
     store.saveModelCatalog({ ids: [a], discoveredAt: 200 }, gatewayAliases);
     store.close();
@@ -254,4 +257,48 @@ test('a session with a removed model switches once before admitting its next tur
     await chat.submit(session, input);
     assert.deepEqual(calls, ['switch', 'prompt']);
   } finally { await chat.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+// Colleague report: the built-in gateway served gpt-5.4-mini, gpt-5.5 and gpt-5.4, but OEP pinged the built-in stand-in
+// claude-haiku-4-5-20251001 and got 400 "Invalid model name". Such an answer now marks the model list as out of date.
+test('a gateway answer that a model is not served is reported, from health pings and from relayed model requests', async () => {
+  const invalid = () => new Response(JSON.stringify({ error: { message: 'Invalid model name passed in model=claude-haiku-4-5-20251001' } }),
+    { status: 400, headers: { 'content-type': 'application/json' } });
+  const reported: string[] = [];
+  const ping = gatewayPing({ url: 'https://synthetic-gateway.invalid', key: randomUUID(), fetch: async (_input, init) =>
+    JSON.parse(String(init?.body)).model === 'synthetic-busy' ? new Response('{"error":{"message":"rate limited"}}', { status: 429 }) : invalid() },
+  alias => reported.push(alias));
+  assert.equal(await ping('claude-haiku-4-5-20251001'), false);
+  assert.equal(await ping('synthetic-busy'), false);
+  assert.deepEqual(reported, ['claude-haiku-4-5-20251001'], 'only an unserved model is reported, not other failures');
+  assert.equal(await invalidModelResponse(new Response('{"error":{"message":"The model `x` does not exist"}}', { status: 404 })), true);
+  assert.equal(await invalidModelResponse(new Response('{"error":{"message":"Bad request"}}', { status: 400 })), false);
+
+  const traces: { issue?: string }[] = [];
+  const relayed: string[] = [];
+  const relay = await startGateway({ url: 'https://synthetic-gateway.invalid', key: randomUUID(), alias: 'claude-haiku-4-5-20251001',
+    trace: value => traces.push(value), fetch: async () => invalid(), invalidModel: model => relayed.push(model) });
+  try {
+    const response = await fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+      headers: { authorization: `Bearer ${relay.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'claude-haiku-4-5-20251001', messages: [{ role: 'user', content: 'hi' }], stream: false }) });
+    assert.equal(response.status, 400);
+    await response.body?.cancel();
+    assert.deepEqual(relayed, ['claude-haiku-4-5-20251001']);
+    assert.equal(traces.at(-1)?.issue, 'invalid-model');
+  } finally { await relay.close(); }
+});
+
+test('before the gateway list is read the built-ins stand in; afterwards only the served models are offered', () => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'oep-model-served-'));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    assert.deepEqual(store.modelSelection(gatewayAliases).ids, [...gatewayAliases], 'no list yet: the built-ins');
+    const served = ['gpt-5.4-mini', 'gpt-5.5', 'gpt-5.4'];
+    store.saveModelCatalog({ ids: served, discoveredAt: 1 }, gatewayAliases);
+    assert.deepEqual(store.modelSelection(gatewayAliases), { ids: ['gpt-5.4-mini'], defaultAlias: 'gpt-5.4-mini' });
+    assert.deepEqual(store.modelChoices(gatewayAliases), served);
+    assert.equal(store.saveModelSelection(['gpt-5.4-mini', 'claude-haiku-4-5-20251001'], 'gpt-5.4-mini', gatewayAliases), false,
+      'a built-in the gateway does not serve cannot be selected');
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });

@@ -38,7 +38,7 @@
     "test:e2e:secret-entry": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/secret-entry.test.ts",
     "test:e2e:long-conversation": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/long-conversation.test.ts",
     "test:e2e:doctor": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/doctor-self-service.test.ts",
-    "test:e2e:llm-gateway": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/llm-gateway-browser.test.ts",
+    "test:e2e:llm-gateway": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/llm-gateway-browser.test.ts tests/e2e/gateway-catalog-refresh.test.ts",
     "test:llm-gateway": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/contract/llm-gateway.test.ts tests/contract/llm-gateway-python.test.ts tests/contract/gateway-handoff.test.ts",
     "test:e2e:web-tools": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/web-tools.test.ts",
     "test:e2e:searxng": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/searxng.test.ts",

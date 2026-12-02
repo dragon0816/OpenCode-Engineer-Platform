@@ -184,7 +184,18 @@ export async function discoverGatewayModels(options: GatewayConnection, signal =
   } catch { /* Return a fixed failure without upstream details or credentials. */ }
 }
 
-export function gatewayPing(options: GatewayConnection) {
+// A gateway that does not serve a model answers 400 (LiteLLM: "Invalid model name passed in model=…") or 404.
+const invalidModelText = /invalid model|unknown model|no such model|model[^.\n]{0,80}(?:not found|does not exist|not supported|is not available)/i;
+
+/** Whether an upstream error says the requested model is not served (so the model list is out of date). */
+export async function invalidModelResponse(response: Response) {
+  if (response.status !== 400 && response.status !== 404) { await response.body?.cancel().catch(() => undefined); return false; }
+  try { return invalidModelText.test((await boundedUpstreamText(response)).slice(0, 4_000)); }
+  catch { return false; }
+}
+
+/** `invalidModel` hears of a model the gateway says it does not serve, so OEP refreshes its model list instead of retrying. */
+export function gatewayPing(options: GatewayConnection, invalidModel?: (alias: string) => void) {
   const { target } = gatewayEndpoint(options, 'chat/completions');
   return async (alias: string) => {
     try {
@@ -195,7 +206,10 @@ export function gatewayPing(options: GatewayConnection) {
         body: JSON.stringify({ model: alias, messages: [{ role: 'user', content: 'Reply with exactly OEP-READY.' }],
           stream: false, max_tokens: 512 }),
       });
-      if (!response.ok) { await response.body?.cancel(); return false; }
+      if (!response.ok) {
+        if (await invalidModelResponse(response)) invalidModel?.(alias);
+        return false;
+      }
       const value = upstreamJson(await boundedUpstreamText(response)) as { choices?: unknown[] } | null;
       return Boolean(value?.choices?.length && observeCompletion([value]).output === 'text');
     } catch { return false; }
@@ -246,6 +260,8 @@ export async function startGateway(options: GatewayConnection & {
   alias: string; trace: (value: GatewayTrace) => void; web?: boolean; aliases?: readonly string[]; managed?: boolean; scoped?: boolean;
   /** Tests only: a shorter idle limit. */
   relayLimits?: { idleMs: number };
+  /** Called when the gateway answers that it does not serve a model (health ping or model request). */
+  invalidModel?: (model: string) => void;
 }) {
   const { idleMs } = options.relayLimits ?? { idleMs: relayIdleMs };
   const { target, markers } = gatewayEndpoint(options, 'chat/completions');
@@ -262,7 +278,7 @@ export async function startGateway(options: GatewayConnection & {
   };
   const credential = Buffer.from(`Bearer ${key}`);
   const allowed = options.aliases ?? [options.alias];
-  const testModel = gatewayPing(options);
+  const testModel = gatewayPing(options, options.invalidModel);
   const ping = async (alias: string) => allowed.includes(alias) && testModel(alias);
   let turn: TurnBoundary | undefined;
   let requests = 0;
@@ -344,7 +360,10 @@ export async function startGateway(options: GatewayConnection & {
           upstreamStatus = upstream.status;
           if (!upstream.ok) {
             status = upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502;
-            await upstream.body?.cancel().catch(() => undefined);
+            if (await invalidModelResponse(upstream)) {
+              issue = 'invalid-model';
+              options.invalidModel?.(body.model);
+            }
           } else if (body.stream === true) {
             if (upstream.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
               await upstream.body?.cancel().catch(() => undefined);
