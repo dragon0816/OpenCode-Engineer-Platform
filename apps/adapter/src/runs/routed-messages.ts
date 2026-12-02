@@ -110,18 +110,30 @@ export class RoutedMessages {
       ORDER BY created_at, rowid`).all(sessionId) as Row[]).map(decode);
   }
 
-  /** Once a request can leave the relay, the disclosed revision cannot be edited or replayed as a new turn. */
+  /**
+   * A model request is about to carry these revisions. While it is in flight they cannot be edited, removed or started
+   * as a new turn. The request then either confirms them (`consume`) or returns them (`unclaim`).
+   */
   claim(ids: readonly string[], now = Date.now()) {
     const update = this.db.prepare(`UPDATE web_routed_messages SET state='consumed', error='routed-delivery-unconfirmed',
       updated_at=MAX(updated_at+1,?) WHERE id=? AND decision='merge' AND state='pending'`);
     return ids.filter(id => update.run(now, id).changes > 0);
   }
 
-  /** A gateway refusal proves these revisions were not delivered. */
-  refuse(ids: readonly string[], now = Date.now()) {
+  /**
+   * Returns claimed revisions to their queue. The relay forwards a completion only after it confirmed its claims, so an
+   * unconfirmed claim means no model output of that request reached OpenCode and sending the message again repeats nothing.
+   */
+  unclaim(ids: readonly string[], now = Date.now()) {
     const update = this.db.prepare(`UPDATE web_routed_messages SET state='pending', error=NULL, updated_at=MAX(updated_at+1,?)
       WHERE id=? AND state='consumed' AND error='routed-delivery-unconfirmed'`);
     return ids.filter(id => update.run(now, id).changes > 0);
+  }
+
+  /** Claims no request confirmed, for one run or (after a restart, when no request is in flight) for all of them. */
+  unconfirmed(targetRun?: string) {
+    return (this.db.prepare(`SELECT id FROM web_routed_messages WHERE state='consumed' AND error='routed-delivery-unconfirmed'
+      AND (?1 IS NULL OR target_run=?1)`).all(targetRun ?? null) as { id: string }[]).map(({ id }) => id);
   }
 
   pendingForAgent(agentId: string) {

@@ -111,9 +111,12 @@ export type TurnBoundary = {
   scope?: RelayScope;
   /** Messages merged into this running turn (see merged-messages.ts), in the order the owner sent them. */
   merges?: () => readonly MergedMessage[];
-  /** Told which merged messages a model request delivered for the first time. */
-  mergeAttemptEnded?: (ids: readonly string[]) => void;
-  refusedMerges?: (ids: readonly string[]) => void;
+  /** Claims the merged messages a model request is about to carry; returns the IDs it may send. */
   claimMerges?: (ids: readonly string[]) => readonly string[];
+  /** The request forwarded a completion to OpenCode: these messages were delivered for the first time. */
   consumed?: (ids: readonly string[]) => void;
+  /** The request ended before any model output was forwarded: these claims go back to their queue. */
+  returnMerges?: (ids: readonly string[]) => void;
+  /** The request that claimed these messages is over, whatever its outcome. */
+  mergeAttemptEnded?: (ids: readonly string[]) => void;
 };

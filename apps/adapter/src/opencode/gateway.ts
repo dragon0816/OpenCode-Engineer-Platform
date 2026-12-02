@@ -416,7 +416,8 @@ export async function startGateway(options: GatewayConnection & {
     let turnID: string | null = null;
     let attempt: Awaited<ReturnType<GatewayBackoff['attempt']>> | undefined;
     let finishMerges: (() => void) | undefined;
-    let refuseMerges: (() => void) | undefined;
+    // Returns the merged messages this request claimed to their queue. Cleared once their delivery is confirmed.
+    let returnMerges: (() => void) | undefined;
     const abort = new AbortController();
     response.once('close', () => abort.abort());
     outages.add(abort);
@@ -483,7 +484,7 @@ export async function startGateway(options: GatewayConnection & {
               const claimedMerges = policy.claimMerges?.(fresh) ?? fresh;
               if (claimedMerges.length) {
                 finishMerges = () => policy.mergeAttemptEnded?.(claimedMerges);
-                refuseMerges = () => policy.refusedMerges?.(claimedMerges);
+                returnMerges = () => policy.returnMerges?.(claimedMerges);
               }
               const claimed = new Set(claimedMerges);
               const merges = candidates.filter(({ id }) => anchors?.has(id) || claimed.has(id));
@@ -538,8 +539,7 @@ export async function startGateway(options: GatewayConnection & {
           let prepared: ReturnType<typeof prepare>;
           for (;;) {
             authorize();
-            try { prepared = prepare(); }
-            catch (error) { refuseMerges?.(); throw error; }
+            prepared = prepare();
             sentAt = Date.now();
             idleTimer = setTimeout(silence, idleMs);
             upstreamStatus = null;
@@ -551,9 +551,9 @@ export async function startGateway(options: GatewayConnection & {
             upstreamStatus = upstream.status;
             if (!policy || ![429, 503, 529].includes(upstream.status)) break;
             clearTimeout(idleTimer);
-            refuseMerges?.();
+            returnMerges?.();
             finishMerges?.();
-            refuseMerges = undefined;
+            returnMerges = undefined;
             finishMerges = undefined;
             backoff.overloaded(model, upstream.headers.get('retry-after'), attempt?.generation);
             attempt?.finish();
@@ -562,8 +562,14 @@ export async function startGateway(options: GatewayConnection & {
             attempt = await backoff.attempt(model, signal, policy.modelBusy);
           }
           const { definitions, confirmMerges } = prepared;
-          if (upstream.ok) confirmMerges?.();
-          else if (upstream.status >= 400 && upstream.status < 500 && upstream.status !== 408) refuseMerges?.();
+          // A claimed message counts as delivered only when its completion is forwarded. Until then nothing the model
+          // produced has reached OpenCode, so every other outcome (an upstream error, a dropped connection, an unusable
+          // stream, Stop) returns the claim in `finally`, and the retry or the follow-up turn carries the message.
+          const confirmDelivery = () => {
+            if (!confirmMerges) return;
+            confirmMerges();
+            returnMerges = undefined;
+          };
           signal.throwIfAborted();
           if (!upstream.ok) {
             status = upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502;
@@ -610,6 +616,7 @@ export async function startGateway(options: GatewayConnection & {
             }
             completion = observeCompletion(frames);
             status = 200;
+            confirmDelivery();
             response.writeHead(status, { 'content-type': 'text/event-stream' });
             response.end(`${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')}data: [DONE]\n\n`);
             return;
@@ -619,6 +626,7 @@ export async function startGateway(options: GatewayConnection & {
             signal.throwIfAborted();
             completion = observeCompletion([value]);
             status = 200;
+            confirmDelivery();
             send(response, status, redactJson(value, redact));
             return;
           }
@@ -633,6 +641,7 @@ export async function startGateway(options: GatewayConnection & {
         upstreamStatus === null ? 'transport' : 'invalid-completion';
     } finally {
       attempt?.finish(status === 200);
+      returnMerges?.();
       finishMerges?.();
       clearTimeout(idleTimer);
       outages.delete(abort);

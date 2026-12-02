@@ -117,7 +117,8 @@ export function routedEntry(item, { open, reroute, copy, readOnly, busy }) {
   const reason = element('small', message('routed.reason', { reason: routedReasonText(item.reason) }), 'routed-reason');
   if (item.note) setAttribute(reason, 'title', item.note);
   entry.append(reason);
-  if (!readOnly && item.error !== 'routed-delivery-unconfirmed') {
+  // A message whose delivery is unconfirmed cannot be moved, but its text can always be copied back to the composer.
+  if (!readOnly && (item.error !== 'routed-delivery-unconfirmed' || item.copyOnly)) {
     const actions = element('div', '', 'routed-actions');
     const button = (to, text) => {
       const control = element('button', text);

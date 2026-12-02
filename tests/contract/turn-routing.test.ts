@@ -180,7 +180,7 @@ test('the relay keeps concurrent turns apart, records each call with its turn an
   } finally { await relay.close(); }
 });
 
-test('a relay claims the exact revision before posting and never replays an ambiguous disclosure', async () => {
+test('a relay claims the exact revision before posting, and a dropped request returns it for the retry', async () => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'routing-disclosure-'));
   const store = new WebStore(join(root, 'web.sqlite'));
   const sessionId = 'synthetic-disclosure';
@@ -192,15 +192,15 @@ test('a relay claims the exact revision before posting and never replays an ambi
   assert.equal(routed.revise(input.id, 'Edited before the relay', 1), true);
   const sent = Promise.withResolvers<string>();
   const release = Promise.withResolvers<void>();
-  let calls = 0;
+  const bodies: string[] = [];
   const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic', web: true,
     trace: () => {}, fetch: async (_target, init) => {
-      if (++calls === 1) {
-        sent.resolve(String(init?.body));
+      bodies.push(String(init?.body));
+      if (bodies.length === 1) {
+        sent.resolve(bodies[0]);
         await release.promise;
         throw new Error('Synthetic disconnect after upload');
       }
-      assert.doesNotMatch(String(init?.body), /Edited before the relay/);
       return completion('synthetic', [{ role: 'assistant', content: 'Synthetic follow-up' }], 'stop');
     },
   });
@@ -208,7 +208,7 @@ test('a relay claims the exact revision before posting and never replays an ambi
     const marker = turnMarker('active');
     relay.setTurnBoundary({ id: 'active', marker, limits: historyLimitDefaults, signal: new AbortController().signal,
       merges: () => routed.merges('active').map(({ id, input }) => ({ id, text: input.text })),
-      claimMerges: ids => routed.claim(ids), consumed: ids => { routed.consume(ids); } });
+      claimMerges: ids => routed.claim(ids), returnMerges: ids => { routed.unclaim(ids); }, consumed: ids => { routed.consume(ids); } });
     const post = () => fetch(relay.baseURL + '/chat/completions', { method: 'POST',
       headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'Current work' + marker }] }) });
@@ -216,20 +216,127 @@ test('a relay claims the exact revision before posting and never replays an ambi
     const disclosed = await sent.promise;
     assert.match(disclosed, /Edited before the relay/);
     assert.doesNotMatch(disclosed, /Original synthetic revision/);
+    // While the request is in flight the revision it carries cannot change.
     assert.equal(routed.revise(input.id, 'Attempt to edit after delivery', routed.get(input.id)!.updatedAt), false);
     assert.equal(routed.revise(input.id, null, routed.get(input.id)!.updatedAt), false);
     assert.deepEqual(routed.pending('active'), []);
     release.resolve();
     assert.equal((await pending).status, 502);
-    assert.equal(routed.get(input.id)?.error, 'routed-delivery-unconfirmed');
+    // No model output was forwarded, so the message is waiting again and the owner can still change it.
+    assert.deepEqual([routed.get(input.id)?.state, routed.get(input.id)?.error], ['pending', undefined]);
+    assert.deepEqual(routed.pending('active').map(({ id }) => id), [input.id]);
+    assert.equal(routed.revise(input.id, 'Edited after the dropped request', routed.get(input.id)!.updatedAt), true);
     assert.equal((await post()).status, 200);
-    assert.equal(calls, 2);
+    assert.equal(bodies.length, 2);
+    assert.match(bodies[1], /Edited after the dropped request/);
+    assert.doesNotMatch(bodies[1], /Edited before the relay/);
+    const delivered = routed.get(input.id)!;
+    assert.deepEqual([delivered.state, delivered.error, typeof delivered.consumedAt], ['consumed', undefined, 'number']);
+    // Once delivery is confirmed, edits and removals fail and no follow-up repeats the message.
+    assert.equal(routed.revise(input.id, 'Edit after confirmed delivery', delivered.updatedAt), false);
+    assert.equal(routed.revise(input.id, null, delivered.updatedAt), false);
+    assert.deepEqual(routed.unclaim([input.id]), []);
+    assert.deepEqual(routed.pending('active'), []);
+    // A later step of the same turn repeats it in place and claims nothing new.
+    assert.equal((await post()).status, 200);
+    assert.match(bodies[2], /Edited after the dropped request/);
   } finally {
     release.resolve();
     await relay.close();
     store.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+const sseHeaders = { 'content-type': 'text/event-stream' };
+const transientFailures: [string, () => Response | Promise<Response>][] = [
+  ['a 502', () => new Response('bad gateway', { status: 502 })],
+  ['a 500', () => new Response('synthetic failure', { status: 500 })],
+  ['a 504', () => new Response(null, { status: 504 })],
+  ['a 408', () => new Response(null, { status: 408 })],
+  ['a dropped connection', () => { throw new TypeError('fetch failed'); }],
+  ['a stream that ends before its finish reason',
+    () => new Response('data: {"choices":[{"index":0,"delta":{"content":"cut"}}]}\n\n', { headers: sseHeaders })],
+  ['an answer that is not a stream', () => Response.json({ choices: [] })],
+];
+for (const [name, failure] of transientFailures) test(
+  `a steer carried by a request that fails with ${name} is carried again by the retry`, { timeout: 10_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'routing-transient-'));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  store.createSession({ id: 'transient', upstreamID: 'transient', agent: 'inspector', alias: 'synthetic', createdAt: 1 });
+  const routed = store.routedMessages();
+  const input = { id: 'steer', text: 'STEER-TEXT', attachments: [], workbook: false };
+  routed.insert({ id: input.id, targetRun: 'active', sessionId: 'transient', decision: 'merge', reason: 'default-steer', state: 'pending',
+    decidedBy: 'auto', input, hash: 'synthetic', createdAt: 1, latencyMs: 0 });
+  const bodies: string[] = [];
+  const ended: string[][] = [];
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic', web: true,
+    trace: () => {}, fetch: async (_target, init) => {
+      bodies.push(String(init?.body));
+      return bodies.length === 1 ? failure() : completion('synthetic', [{ role: 'assistant', content: 'Done.' }], 'stop');
+    } });
+  t.after(async () => { await relay.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
+  const marker = turnMarker('active');
+  relay.setTurnBoundary({ id: 'active', marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+    merges: () => routed.merges('active').map(({ id, input }) => ({ id, text: input.text })),
+    claimMerges: ids => routed.claim(ids), returnMerges: ids => { routed.unclaim(ids); }, consumed: ids => { routed.consume(ids); },
+    mergeAttemptEnded: ids => ended.push([...ids]) });
+  const post = () => fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'Current work' + marker }] }) });
+  const first = await post();
+  await first.body?.cancel();
+  assert.notEqual(first.status, 200);
+  assert.match(bodies[0], /STEER-TEXT/);
+  // Nothing the model produced was forwarded: the message waits again, for this turn's retry or for the follow-up turn.
+  assert.deepEqual([routed.get('steer')?.state, routed.get('steer')?.error, routed.get('steer')?.consumedAt], ['pending', undefined, undefined]);
+  assert.deepEqual(routed.pending('active').map(({ id }) => id), ['steer']);
+  assert.deepEqual(routed.merges('active').map(({ id }) => id), ['steer']);
+  assert.deepEqual(ended, [['steer']]);
+  const second = await post();
+  await second.body?.cancel();
+  assert.equal(second.status, 200);
+  assert.match(bodies[1], /STEER-TEXT/);
+  assert.deepEqual([routed.get('steer')?.state, routed.get('steer')?.error], ['consumed', undefined]);
+  assert.equal(typeof routed.get('steer')?.consumedAt, 'number');
+  assert.deepEqual(routed.pending('active'), []);
+});
+
+test('a steer whose request is stopped mid-stream goes back to the queue for the follow-up', { timeout: 10_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'routing-stopped-'));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  store.createSession({ id: 'stopped', upstreamID: 'stopped', agent: 'inspector', alias: 'synthetic', createdAt: 1 });
+  const routed = store.routedMessages();
+  const input = { id: 'steer', text: 'STEER-TEXT', attachments: [], workbook: false };
+  routed.insert({ id: input.id, targetRun: 'active', sessionId: 'stopped', decision: 'merge', reason: 'default-steer', state: 'pending',
+    decidedBy: 'auto', input, hash: 'synthetic', createdAt: 1, latencyMs: 0 });
+  const reading = Promise.withResolvers<void>();
+  const stop = new AbortController();
+  const relay = await startGateway({ url: 'http://example.invalid/v1', key: randomBytes(24).toString('hex'), alias: 'synthetic', web: true,
+    trace: () => {}, fetch: async (_target, init) => {
+      const signal = init?.signal;
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"Partial"}}]}\n\n'));
+          signal?.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+        },
+        pull() { reading.resolve(); },
+      }), { headers: sseHeaders });
+    } });
+  t.after(async () => { await relay.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
+  const marker = turnMarker('active');
+  relay.setTurnBoundary({ id: 'active', marker, limits: historyLimitDefaults, signal: stop.signal,
+    merges: () => routed.merges('active').map(({ id, input }) => ({ id, text: input.text })),
+    claimMerges: ids => routed.claim(ids), returnMerges: ids => { routed.unclaim(ids); }, consumed: ids => { routed.consume(ids); } });
+  const pending = fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+    headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'synthetic', stream: true, messages: [{ role: 'user', content: 'Current work' + marker }] }) });
+  await reading.promise;
+  assert.equal(routed.get('steer')?.error, 'routed-delivery-unconfirmed');
+  stop.abort();
+  await (await pending).body?.cancel();
+  assert.deepEqual([routed.get('steer')?.state, routed.get('steer')?.error], ['pending', undefined]);
+  assert.deepEqual(routed.pending('active').map(({ id }) => id), ['steer']);
 });
 
 test('429 retries the same request after Retry-After, a 503 backs off, and another alias keeps running', async () => {
@@ -298,7 +405,7 @@ test('stopping after an explicit overload refusal leaves the unread steer editab
     relay.setTurnBoundary({ id: 'active', marker, limits: historyLimitDefaults, signal: stop.signal,
       merges: () => messages.merges('active').map(({ id, input }) => ({ id, text: input.text })),
       claimMerges: ids => messages.claim(ids), consumed: ids => { messages.consume(ids); },
-      refusedMerges: ids => { messages.refuse(ids); },
+      returnMerges: ids => { messages.unclaim(ids); },
       modelBusy: waiting => { if (waiting) busy.resolve(); } });
     const pending = fetch(relay.baseURL + '/chat/completions', { method: 'POST',
       headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },
@@ -341,7 +448,7 @@ test('an overload retry claims the revised steer and omits a steer removed durin
   const marker = turnMarker('retry');
   relay.setTurnBoundary({ id: 'retry', marker, limits: historyLimitDefaults, signal: new AbortController().signal,
     merges: () => routed.merges('retry').map(({ id, input }) => ({ id, text: input.text })),
-    claimMerges: ids => routed.claim(ids), refusedMerges: ids => { routed.refuse(ids); },
+    claimMerges: ids => routed.claim(ids), returnMerges: ids => { routed.unclaim(ids); },
     consumed: ids => { routed.consume(ids); }, modelBusy: waiting => { if (waiting) dirty.resolve(); } });
   const pending = fetch(relay.baseURL + '/chat/completions', { method: 'POST',
     headers: { authorization: 'Bearer ' + relay.key, 'content-type': 'application/json' },

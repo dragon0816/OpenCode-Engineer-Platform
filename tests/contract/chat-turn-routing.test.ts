@@ -68,6 +68,8 @@ function syntheticRuntime(alias: string) {
       const boundary = [...boundaries].find(entry => entry.id === turnId)!;
       boundary.signal.addEventListener('abort', () => boundary.interruptedText?.(text), { once: true });
     },
+    /** The relay's view of a running turn, for tests that play a model request by hand. */
+    boundary: (turnId: string) => [...boundaries].find(entry => entry.id === turnId)!,
     gatewayCursor: () => 0, gatewaySince: () => [{ status: 200, output: 'text' }],
     client: {
       mcp: { list: async ({ location }: { location: { directory: string } }) =>
@@ -853,5 +855,69 @@ test('a complete reply and a saved partial reply are shown whole when their last
     assert.equal((await chat.cancel(session, second.id)).state, 'cancelled');
     assert.equal(store.get(second.id).partialReply, 'Synthetic partial output');
     assert.ok((await chat.state(session)).messages?.some(item => item.text === 'Synthetic partial output'));
+  } finally { finish(); }
+});
+
+test('a steer returned by a request that outlives its stopped turn still runs as the follow-up', async t => {
+  const { chat, store, gate, turn, running, prompts, runtime } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('Synthetic task whose request is stopped');
+  const finish = gate(first.text);
+  try {
+    await chat.submit(session, first);
+    await running(session, first.text);
+    const steer = turn('Synthetic steer carried by the stopped request');
+    await chat.submit(session, steer);
+    // The relay's model request claims the steer, then the owner stops the turn before any completion is forwarded.
+    const boundary = runtime.boundary(first.id);
+    assert.deepEqual(boundary.claimMerges?.([steer.id]), [steer.id]);
+    assert.equal((await chat.state(session)).routed.find(item => item.id === steer.id)?.inDelivery, true);
+    assert.equal((await chat.cancel(session, first.id)).state, 'cancelled');
+    assert.equal(prompts.length, 1, 'a claim still in flight is not started as a second copy');
+    // The request ends after the turn: it returns its claim, and the message must not stay behind.
+    boundary.returnMerges?.([steer.id]);
+    boundary.mergeAttemptEnded?.([steer.id]);
+    await running(session, steer.text);
+    assert.deepEqual(prompts.map(({ text }) => text), [first.text, steer.text]);
+    assert.equal(store.routedMessages().get(steer.id)?.state, 'follow-up');
+  } finally { finish(); }
+});
+
+test('a claim left unconfirmed by a restart returns to the queue and runs once', async t => {
+  const { chat, store, turn, prompts, restart } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('Synthetic task before the restart');
+  await chat.submit(session, first);
+  await until(() => store.get(first.id).state === 'verified');
+  // OEP stopped while a model request carried this steer: claimed, and never confirmed.
+  const input = turn('Synthetic steer in flight at the restart');
+  store.routedMessages().insert({ id: input.id, sessionId: session.id, targetRun: first.id, decision: 'merge', reason: 'default-steer',
+    decidedBy: 'auto', state: 'consumed', error: 'routed-delivery-unconfirmed', hash: 'synthetic', input, createdAt: Date.now(), latencyMs: 0 });
+  const resumed = await restart();
+  await until(() => prompts.some(({ text }) => text === input.text));
+  assert.deepEqual(prompts.map(({ text }) => text), [first.text, input.text]);
+  const record = resumed.store.routedMessages().get(input.id)!;
+  assert.deepEqual([record.state, record.error], ['follow-up', undefined]);
+});
+
+test('a claim no request is carrying can be copied to the draft and is not lost when the turn ends', async t => {
+  const { chat, store, gate, turn, running, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('Synthetic task with a stranded claim');
+  const finish = gate(first.text);
+  try {
+    await chat.submit(session, first);
+    await running(session, first.text);
+    const steer = turn('Synthetic stranded steer');
+    await chat.submit(session, steer);
+    // Should not happen: a claim with no request behind it. The owner must still have a way to get the text back.
+    assert.deepEqual(store.routedMessages().claim([steer.id]), [steer.id]);
+    const view = (await chat.state(session)).routed.find(item => item.id === steer.id)!;
+    assert.deepEqual([view.error, view.copyOnly, view.editable], ['routed-delivery-unconfirmed', true, false]);
+    assert.equal(chat.copyRouted(session, steer.id).draft.text, steer.text);
+    assert.throws(() => chat.reviseRouted(session, steer.id, null, view.revision ?? 0), { status: 409 });
+    finish();
+    await running(session, steer.text);
+    assert.deepEqual(prompts.map(({ text }) => text), [first.text, steer.text]);
   } finally { finish(); }
 });

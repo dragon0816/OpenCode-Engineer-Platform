@@ -424,6 +424,8 @@ export class ChatService {
       if (this.stop.signal.aborted) return;
       const activeAgents = new Set(this.store.agents().filter(agent => agent.state === 'active').map(agent => agent.id));
       this.store.routedMessages().recoverFollowUps();
+      // No model request survives a restart, and a completion is forwarded only after its claims were confirmed.
+      this.store.routedMessages().unclaim(this.store.routedMessages().unconfirmed());
       for (const session of this.store.sessions()) {
         const owner = this.store.sessionOwner(session);
         if (!owner || !activeAgents.has(owner.agentID)) continue;
@@ -1087,7 +1089,10 @@ export class ChatService {
     const failedFollowUp = record.state === 'follow-up' && run?.state === 'failed' && run.unsubmitted;
     const restoreToDraft = Boolean(failedFollowUp || record.state === 'failed' && record.decision !== 'fork' &&
       record.error !== 'agent-inactive' && record.error !== 'routed-delivery-unconfirmed');
-    const copyOnly = Boolean(restoreToDraft || record.consumedAt || run && run.state !== 'accepted');
+    // A claim that no request is carrying should not exist (it returns to the queue). If one does, the owner can still
+    // copy the text back to the composer.
+    const unconfirmed = record.error === 'routed-delivery-unconfirmed' && !this.disclosing.has(record.id);
+    const copyOnly = Boolean(restoreToDraft || record.consumedAt || unconfirmed || run && run.state !== 'accepted');
     return { id: record.id, decision: record.decision, reason: record.reason, ...(record.note && record.reason !== 'owner-recalled' && { note: record.note }),
       decidedBy: record.decidedBy, state: failedFollowUp ? 'failed' as const : record.state, text: stripTransportText(this.runtime.redact(record.input.text)),
       attachments: record.input.attachments.length, createdAt: record.createdAt, targetRun: record.targetRun,
@@ -1213,6 +1218,8 @@ export class ChatService {
     const running = this.draining.get(session.id);
     if (running) return running.then(() => this.flushMerges(session, runId));
     const routed = this.store.routedMessages();
+    // The turn is over. A claim no request is carrying any more was never delivered, so its message runs next.
+    routed.unclaim(routed.unconfirmed(runId).filter(id => !this.disclosing.has(id)));
     if (!routed.pending(runId).length) return Promise.resolve();
     const drain = this.drainRouted(session, runId).finally(() => {
       this.draining.delete(session.id);
@@ -1271,7 +1278,7 @@ export class ChatService {
     const record = this.store.routedMessages().get(id);
     if (!record || record.sessionId !== session.id) throw new HttpError(404, 'routed-message-not-found');
     const item = this.publicRouted(record);
-    if (!item.copyOnly || item.error === 'routed-delivery-unconfirmed') throw new HttpError(409, 'routed-message-changed');
+    if (!item.copyOnly) throw new HttpError(409, 'routed-message-changed');
     return { draft: { text: item.text, attachments: record.input.attachments, projectFiles: record.input.projectFiles,
       workbook: record.input.workbook }, reply: item.reply };
   }
@@ -2514,7 +2521,7 @@ export class ChatService {
           }
           return claimed;
         },
-        refusedMerges: ids => { routedMessages?.refuse(ids); },
+        returnMerges: ids => { routedMessages?.unclaim(ids); },
         consumed: ids => {
           for (const id of ids) this.routedPairs.delete(id);
           if (routedMessages?.consume(ids).length) this.notify(session.id);
@@ -2525,6 +2532,9 @@ export class ChatService {
             if (routedMessages?.get(id)?.state !== 'pending') this.routedPairs.delete(id);
           }
           this.notify(session.id);
+          // A request that ends after its turn (Stop) can return a message when the turn's queue was already drained.
+          const latest = this.store.get(run.id).state;
+          if (!active.has(latest) && latest !== 'indeterminate') this.releaseRouted(session, run.id);
         },
         beforeRequest: () => {
           if (startup && !gatewayAttempted) startup.phase('model');
