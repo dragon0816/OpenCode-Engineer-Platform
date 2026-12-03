@@ -3050,3 +3050,9 @@ Branch `t3/fix-1041-field-routing-2`, on top of `t3/fix-1041-field-routing`. An 
 - Even a brief wildcard listen by `OEP.exe` can trigger Windows Firewall's network-access dialog during setup. This dialog can cover the company approval-code window. Windows can allow a loopback bind over a wildcard listener. The adapter checks the Windows TCP table for occupied ports before making a loopback TCP connection check and bind. Where the table is unavailable, the adapter checks this computer's IPv4 addresses with outgoing TCP connections. The gateway still tries ports 4100–4199 when the preferred port is occupied.
 - OEP's Electron and Node processes listen only on loopback for network services. The Windows named pipe used by the launcher is local IPC. The built-in gateway runs in a separate `python.exe` process. Option 1 uses loopback. Option 2 enables a LAN listener in that Python process after setup adds the gateway firewall rule. In 1.0.42, Option 1 reads the rule state and defers any removal to **LLM Provider** settings without requesting elevation during setup.
 - If Windows asks to allow **OEP** through the firewall, clicking **Cancel** is safe. The desktop app and the local-only gateway work without granting network access to OEP.
+
+## 2026-12-03 Refresh project files and show Git changes
+
+- 「專案檔案」移除「重新整理」，保留隱藏快取與相依套件的選項。配對及資料夾授權驗證後，Windows 遞迴檔案監看透過既有 SSE 輸出變更通知。短時間的變更合併通知，保留已展開的資料夾。跳過快取和相依套件的事件，Git 的索引、HEAD、分支參照和忽略設定仍可觸發更新。關閉檔案樹或切換專案會釋放監看。
+- 使用 PATH 中的 Git 比較工作目錄與 HEAD，保留 Git 的忽略規則。A 和 U 用綠色，M 用琥珀色，D 用紅色和刪除線。刪除的項目和必要的上層資料夾保留到提交為止。重新命名顯示為原路徑刪除及新路徑新增。Git 讀取不取得選用鎖，停用外部差異程式、檔案監控程式及自訂內容轉換。每個專案合併並快取掃描，兩個專案可同時掃描。
+- 檔案分頁的「差異」顯示路徑、複製路徑、行號、增減行數、字詞標記和可展開的未變更行。「變更對照」的文字提案沿用相同呈現。原始版本只取自目前 HEAD 在專案內路徑的 Git blob，目前版本透過既有的安全預覽讀取。無 Git、非 Git 資料夾、Git 中繼資料在專案外或掃描超出上限時，檔案瀏覽照常。非 UTF-8、二進位檔案、任一版本超過 512 KiB 或行數超過 8,000，以及超過演算法運算上限的差異，顯示簡短提示。

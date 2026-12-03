@@ -14,6 +14,7 @@ import { agentAvatar, agentIntroduction, agentName, bindAgents, codingChangeWork
 import { refreshAssistantsNotes } from './bi-publication.js';
 import { bindProjectDialog } from './project-dialog.js';
 import { openProjectExplorer } from './project-explorer.js';
+import { renderProjectDiff } from './project-diff.js';
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
@@ -1718,7 +1719,8 @@ function closeTab(key) {
   if (key === agentSettingsTab && !agentEditor.leave() || panelTabs.get(key).preview?.canClose?.() === false) return;
   const { opener } = panelTabs.get(key);
   removeTab(key);
-  const parent = opener && [...panelTabs].find(([, tab]) => tab.panel.contains(opener));
+  const parent = [...panelTabs].find(([id, tab]) => opener && tab.panel.contains(opener) ||
+    id === 'project-explorer' && key.startsWith('project-file:'));
   showTab(activeTab === key ? parent?.[0] ?? keys[index + 1] ?? keys[index - 1] : activeTab);
   if (parent?.[0] === activeTab) visibleOpener(opener)?.focus({ preventScroll: true });
 }
@@ -1743,6 +1745,7 @@ function closePanel(restoreFocus = true) {
 }
 
 let explorerScope;
+const projectFileTabs = new Map();
 function closeProjectFiles(restoreFocus) {
   const keys = [...panelTabs.keys()].filter(key => key === 'project-explorer' || key.startsWith('project-file:'));
   if (!keys.length) return;
@@ -1777,7 +1780,7 @@ projectFilesToggle.addEventListener('click', () => {
   if (!explorerScope) return;
   const entry = sessionAgent(current?.id);
   const preview = openFeaturePreview('project-explorer', message('project.files'), projectFilesToggle);
-  preview.refresh = openProjectExplorer(preview, entry, openFeaturePreview);
+  preview.refresh = openProjectExplorer(preview, entry, openFeaturePreview, projectFileTabs);
 });
 
 for (const [key, id] of [['files', 'toggle-files'], ['work', 'open-work'], ['diff', 'open-diff'], ['notes', 'open-notes']]) {
@@ -1918,6 +1921,9 @@ function select(id) {
     if (current !== context || stopped) return;
     const detail = JSON.parse(event.data);
     if (detail.kind === 'delegation') delegationResults.updateOpen(context);
+    if (detail.kind === 'tool-completed' && ['write', 'edit'].includes(detail.tool)) {
+      panelTabs.get('project-explorer')?.preview.refresh();
+    }
     if (eventLabels[detail.kind]) {
       if (activityList.firstElementChild?.classList.contains('empty')) activityList.replaceChildren();
       activityList.prepend(node('li', joinText([eventLabels[detail.kind], detail.tool])));
@@ -2569,6 +2575,10 @@ function openProjectChanges(agentId, opener, changeId) {
     content.replaceChildren(back);
     if (change.origin === 'remote') content.append(node('p', message('project.remote-review')));
     for (const { path, before, after } of change.files) {
+      if ([before, after].every(value => typeof value === 'string' || value === null)) {
+        content.append(renderProjectDiff(path, { kind: 'diff', before: before ?? '', after: after ?? '' }));
+        continue;
+      }
       const summary = node('h3', path);
       summary.setAttribute('data-ui-content', '');
       const diff = node('div', undefined, 'project-file-diff');

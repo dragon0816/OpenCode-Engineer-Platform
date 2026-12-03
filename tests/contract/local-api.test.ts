@@ -176,11 +176,17 @@ test('local API restricts routing, pairing, mutations, file intake and session o
       const endpoint = route + '/project-files';
       const revision = agent.projectFolder.revision;
       const list = { action: 'list', path: '', hideNoise: true, revision };
+      const diff = { action: 'diff', path: note, revision };
+      const watch = { action: 'watch', path: '', revision };
       const read = (path: string) => post(endpoint, { action: 'read', path, revision });
       assert.equal((await post(endpoint, list, { cookie: '' })).status, 401);
       assert.equal((await post(endpoint, list, { 'x-oep-csrf': '' })).status, 403);
       assert.equal((await post('/api/agents/main/project-files', list)).status, 404);
       assert.equal((await post(endpoint, { ...list, revision: revision + 1 })).status, 409);
+      assert.equal((await post(endpoint, watch, { 'x-oep-csrf': '' })).status, 403);
+      assert.equal((await post(endpoint, { ...watch, revision: revision + 1 })).status, 409);
+      assert.equal((await post(endpoint, { ...diff, path: '../external/outside.txt' })).status, 400);
+      assert.deepEqual(await (await post(endpoint, diff)).json(), { kind: 'unavailable' });
       const directory = await post(endpoint, list);
       assert.equal(directory.status, 200);
       assert.equal(directory.headers.get('cache-control'), 'no-store');
@@ -199,6 +205,15 @@ test('local API restricts routing, pairing, mutations, file intake and session o
       }
       for (const path of ['junction/outside.txt', 'linked.txt']) assert.equal((await read(path)).status, 404);
       assert.equal((await post(endpoint, { ...list, path: 'junction' })).status, 404);
+      const stream = await fetch(origin + endpoint, { method: 'POST', headers, body: JSON.stringify(watch),
+        signal: AbortSignal.timeout(15_000) });
+      assert.match(stream.headers.get('content-type') ?? '', /^text\/event-stream/);
+      const reader = stream.body!.getReader();
+      try {
+        assert.match(Buffer.from((await reader.read()).value ?? []).toString(), /^data: /);
+        writeFileSync(join(folder, 'watch-created.txt'), 'Synthetic update in a non-repository folder');
+        assert.match(Buffer.from((await reader.read()).value ?? []).toString(), /^data: /);
+      } finally { await reader.cancel(); }
       using db = new DatabaseSync(join(root, 'web.sqlite'));
       const audit = db.prepare('SELECT section FROM web_settings_audit WHERE section LIKE ? ORDER BY id')
         .all('project-folder-view-%');

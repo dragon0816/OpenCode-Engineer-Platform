@@ -1,0 +1,233 @@
+import { execFile } from 'node:child_process';
+import { accessSync, constants, lstatSync, realpathSync } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import { scopedPath } from './workspace.ts';
+import { ModelSeat } from '../opencode/model-seat.ts';
+
+export type GitMark = 'A' | 'M' | 'D' | 'U';
+export const projectNoise = new Set(['__pycache__', '.pytest_cache', 'node_modules', '.git']);
+export const projectDiffBytes = 512 * 1024;
+export const projectPathKey = (path: string) => path.normalize('NFC').toLowerCase();
+const gitInterval = 750;
+const maxGitOutput = 2 * 1024 * 1024;
+const maxChangedPaths = 12_000;
+const gitScans = new ModelSeat(2);
+const run = promisify(execFile);
+const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+
+export function parseProjectPorcelain(output: string) {
+  const files = new Map<string, GitMark>();
+  const records = output.split('\0');
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    if (record.startsWith('? ')) files.set(record.slice(2), 'U');
+    else {
+      const entry = /^(1|2|u) ([.MADRCUT]{2}) (?:\S+ ){6}([\s\S]+)$/.exec(record);
+      if (!entry) continue;
+      const [, kind, xy, tail] = entry;
+      if (kind === 'u') {
+        const path = tail.replace(/^(?:\S+ ){2}/, '');
+        if (path !== tail) files.set(path, 'M');
+      } else if (kind === '2') {
+        const original = records[++i];
+        const path = tail.slice(tail.indexOf(' ') + 1);
+        if (original && xy.includes('R')) files.set(original, 'D');
+        if (path !== tail) files.set(path, xy[1] === 'D' ? 'D' : 'A');
+      } else if (xy[0] === 'A') {
+        if (xy[1] !== 'D') files.set(tail, 'A');
+      } else files.set(tail, xy.includes('D') ? 'D' : 'M');
+    }
+  }
+  return files;
+}
+
+type GitEntry = { path: string; kind: 'file' | 'directory'; gitMark: GitMark | 'folder'; removed?: true; visibleChange?: true };
+type GitSnapshot = {
+  head?: string;
+  files: Map<string, GitMark>;
+  directories: Map<string, Map<string, GitEntry>>;
+};
+
+export function rollUpGitChanges(files: Map<string, GitMark>) {
+  const directories: GitSnapshot['directories'] = new Map();
+  function add(parent: string, entry: GitEntry) {
+    const key = projectPathKey(parent);
+    const children = directories.get(key) ?? new Map();
+    directories.set(key, children);
+    const path = projectPathKey(entry.path);
+    const old = children.get(path);
+    if (entry.kind === 'directory' && old?.kind === 'directory') {
+      if (!entry.removed) delete old.removed;
+      if (entry.visibleChange) old.visibleChange = true;
+    } else children.set(path, entry);
+  }
+  for (const [path, gitMark] of files) {
+    const parts = path.split('/');
+    const visibleChange = !parts.some(part => projectNoise.has(part.toLowerCase()));
+    for (let i = 0; i < parts.length; i++) {
+      const file = i === parts.length - 1;
+      add(parts.slice(0, i).join('/'), { path: parts.slice(0, i + 1).join('/'),
+        kind: file ? 'file' : 'directory', gitMark: file ? gitMark : 'folder',
+        ...(gitMark === 'D' && { removed: true }), ...(visibleChange && { visibleChange: true }) });
+    }
+  }
+  return directories;
+}
+
+function gitMetadata(root: string) {
+  const path = join(root, '.git');
+  try {
+    if (!lstatSync(path).isDirectory() || projectPathKey(realpathSync.native(path)) !== projectPathKey(path)) return;
+    // Git can use these to redirect object lookups outside the bound folder.
+    if (['commondir', 'objects/info/alternates', 'objects/info/http-alternates'].some(name =>
+      lstatSync(join(path, name), { throwIfNoEntry: false }))) return;
+    for (const name of ['objects', 'refs', 'HEAD', 'config', 'index']) {
+      const child = join(path, name);
+      if (lstatSync(child, { throwIfNoEntry: false }) &&
+          projectPathKey(realpathSync.native(child)) !== projectPathKey(child)) return;
+    }
+    return path;
+  } catch { return undefined; }
+}
+
+function gitOnPath(program: string) {
+  const executable = process.platform === 'win32' ? program + '.exe' : program;
+  for (const entry of (process.env.PATH ?? '').split(delimiter)) {
+    const folder = entry.replace(/^"(.*)"$/, '$1');
+    if (!isAbsolute(folder)) continue;
+    try {
+      const path = realpathSync.native(join(folder, executable));
+      if (!lstatSync(path).isFile()) continue;
+      accessSync(path, constants.X_OK);
+      return path;
+    } catch { /* Continue through PATH. */ }
+  }
+}
+
+function gitCommand(root: string, metadata: string, executable: string, signal: AbortSignal) {
+  const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+    'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'XDG_CONFIG_HOME', 'TEMP', 'TMP'].map(key => [key, process.env[key]]));
+  return (args: string[], maxBuffer = maxGitOutput, config: string[] = []) =>
+    run(executable, ['--no-pager', '--no-optional-locks', '--no-replace-objects', '--literal-pathspecs',
+      '--git-dir=' + metadata, '--work-tree=' + root, '-c', 'core.fsmonitor=false',
+      '-c', 'core.untrackedCache=false', ...config, ...args], {
+      env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
+      windowsHide: true, encoding: 'buffer', timeout: 3500, maxBuffer, signal,
+    }).then(({ stdout }) => stdout);
+}
+
+export async function projectGitStatus(root: string, signal: AbortSignal, executable = 'git'): Promise<GitSnapshot | undefined> {
+  const metadata = gitMetadata(root);
+  const command = metadata && gitOnPath(executable);
+  if (!metadata || !command) return;
+  const git = gitCommand(root, metadata, command, signal);
+  try {
+    // Status can normalize a working file via a custom clean or process filter. Suppress those commands.
+    const configured = await git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process|required)$'])
+      .catch(error => { if (error.code !== 1) throw error; return Buffer.alloc(0); });
+    const filters = [...new Set(configured.toString().split('\0').filter(Boolean))].flatMap(key =>
+      ['-c', key + (key.endsWith('.required') ? '=false' : '=')]);
+    const [status, candidate] = await Promise.all([
+      git(['status', '--porcelain=v2', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=all'], maxGitOutput, filters),
+      git(['rev-parse', '--verify', '-q', 'HEAD'], 1024).catch(error => {
+        if (error.code !== 1) throw error;
+        return Buffer.alloc(0);
+      }),
+    ]);
+    const files = parseProjectPorcelain(status.toString('utf8'));
+    const head = candidate.toString('ascii').trim();
+    if (head && !oid.test(head)) return;
+    if (head) {
+      // Porcelain compares HEAD to the index and the index to disk. A staged edit reverted on disk
+      // is only clean when the direct comparison to HEAD says so.
+      const names = await git(['diff', '--name-status', '-z', '--no-renames', '--no-ext-diff', '--no-textconv',
+        '--ignore-submodules=all', head, '--'], maxGitOutput, filters);
+      const previous = new Map(files);
+      files.clear();
+      const fields = names.toString('utf8').split('\0');
+      for (let i = 0; i + 1 < fields.length; i += 2) {
+        const [status, path] = fields.slice(i, i + 2);
+        if (path) files.set(path, status === 'D' && previous.get(path) === 'U' ? 'M' :
+          status === 'A' || status === 'D' ? status : 'M');
+      }
+      for (const [path, mark] of previous) if (mark === 'U' && !files.has(path)) files.set(path, mark);
+    }
+    if (files.size > maxChangedPaths) return;
+    for (const path of files.keys()) {
+      try {
+        if (path.includes('\ufffd') || path.split('/').some(part => part.toLowerCase() === '.git')) throw new Error();
+        scopedPath(root, path, 'project-preview');
+      } catch { files.delete(path); }
+    }
+    return { head: head || undefined, files, directories: rollUpGitChanges(files) };
+  } catch { return undefined; }
+}
+
+export type DiffSide = { kind: 'text'; text: string } | { kind: 'binary' | 'large' | 'unavailable' };
+export function diffSide(bytes: Buffer): DiffSide {
+  if (bytes.length > projectDiffBytes) return { kind: 'large' };
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return { kind: 'text', text };
+  } catch { /* Non-UTF-8 files are binary for this preview. */ }
+  return { kind: 'binary' };
+}
+
+export async function projectGitBase(root: string, head: string | undefined, path: string, signal: AbortSignal): Promise<DiffSide> {
+  if (!head) return { kind: 'text', text: '' };
+  const metadata = gitMetadata(root);
+  const command = metadata && gitOnPath('git');
+  if (!metadata || !command) return { kind: 'unavailable' };
+  const git = gitCommand(root, metadata, command, signal);
+  try {
+    const entries = await git(['ls-tree', '--full-tree', '-z', head, '--', path], 4096);
+    if (!entries.length) return { kind: 'text', text: '' };
+    const entry = /^(100644|100755) blob ([a-f0-9]+)\t([^\0]+)\0$/.exec(entries.toString('utf8'));
+    if (!entry || !oid.test(entry[2]) || entry[3] !== path) return { kind: 'binary' };
+    return diffSide(await git(['cat-file', 'blob', entry[2]], projectDiffBytes));
+  } catch (error) {
+    return { kind: (error as NodeJS.ErrnoException).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'large' : 'unavailable' };
+  }
+}
+
+export class ProjectGitCache {
+  private dirty = true;
+  private expires = 0;
+  private result?: GitSnapshot;
+  private pending?: Promise<GitSnapshot | undefined>;
+  private readonly closed = new AbortController();
+  private readonly scan: (signal: AbortSignal) => Promise<GitSnapshot | undefined>;
+  private readonly interval: number;
+
+  constructor(scan: (signal: AbortSignal) => Promise<GitSnapshot | undefined>, interval = gitInterval) {
+    this.scan = scan;
+    this.interval = interval;
+  }
+
+  invalidate() { this.dirty = true; }
+
+  async get(retry = true): Promise<GitSnapshot | undefined> {
+    if (!this.pending && !this.dirty && Date.now() < this.expires) return this.result;
+    this.pending ??= this.update();
+    const result = await this.pending;
+    return this.dirty && retry && !this.closed.signal.aborted ? this.get(false) : result;
+  }
+
+  private async update() {
+    try {
+      const signal = this.closed.signal;
+      await delay(Math.max(0, this.expires - Date.now()), undefined, { signal });
+      this.dirty = false;
+      this.result = await gitScans.run(() => this.scan(signal), signal);
+      return this.result;
+    } catch { return undefined; }
+    finally {
+      this.expires = Date.now() + this.interval;
+      this.pending = undefined;
+    }
+  }
+
+  close() { this.closed.abort(); }
+}
