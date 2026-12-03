@@ -2860,6 +2860,10 @@ function renderAgents() {
 
 async function refreshAgents() {
   const { agents: entries, externalModels: choices } = await request('/api/agents');
+  updateAgents(entries, choices);
+}
+
+function updateAgents(entries, choices) {
   // Notes like 「可以選用的助理：…」 follow every grant change, also one made in 管理存取 or the assistant settings.
   refreshAssistantsNotes(entries);
   const currentAgent = sessionAgent(current?.id);
@@ -4698,11 +4702,13 @@ try {
   }).catch(() => { setText(appearanceStatus, message('chat.could-not-load-appearance-settings-refresh-the')); });
   const savedProject = localStorage.getItem('oep.activeProject');
   if (projects.some(({ id }) => id === savedProject)) project = savedProject;
-  await refreshAgents();
-  await Promise.all(assistantEntries.flatMap((assistant) => assistant.workspaces.map(async (workspace) => {
+  const { agents: startingAgents, externalModels: startingModels } = await request('/api/agents');
+  await Promise.all(startingAgents.flatMap((assistant) => assistant.workspaces.map(async (workspace) => {
     const entries = await request(sessionsPath(assistant.id, workspace.id));
     for (const session of entries) addSession(session, assistant.id, workspace.id);
   })));
+  // Publish assistant actions in the same render as the restored conversation and project controls.
+  updateAgents(startingAgents, startingModels);
   const saved = localStorage.getItem('oep.activeSession') ?? localStorage.getItem(`oep.activeSession.${project}`);
   const recent = assistantSessions('main').at(-1);
   renderSessions();

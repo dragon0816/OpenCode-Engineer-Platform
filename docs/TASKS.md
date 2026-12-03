@@ -22,6 +22,7 @@
 - [x] 修正 1.0.43 審查回報，包括到期前續期、保留啟動中的 Gateway、安裝狀態超時、監看退避、精靈預設順序、失去上游設定的權杖、啟動時重新載入設定，以及 Telegram 與排隊回合的模型選擇。 [決策紀錄](DECISIONS.md#2026-12-03-preserve-gateway-selection-and-renew-credentials-after-the-1043-review)
 - [x] 審查後隔離驗證通過 68 項桌面合約、73 項 Gateway 合約、6 項 Gateway 端對端及 3 項 Chromium 測試。隨附 Gateway 測試驗證首次登入、修復沿用權杖及遺失上游設定後重新登入。完整 `npm test` 為 811 項通過、4 項失敗及 1 項略過，失敗項目均為在 1.0.43 基準重現的工作流程隔離問題。
 - [x] 以新建的合成 1.0.44 發行 ZIP 通過 Windows 安裝測試（1/1）及升級與回退測試（7/7）。以同一版本的安裝程式驗證原生精靈，預檢畫面在 98 毫秒內顯示，Gateway 選項在 490 毫秒內可用。
+- [x] 修正工作台啟動時助理清單先出現、建立專案按鈕仍無法使用的問題。Chromium 測試延遲對話清單回應以驗證啟用順序；Gateway 合約驗證遠端連線啟動時不會等待未選用的內建 Gateway。 [決策紀錄](DECISIONS.md#2026-12-04-publish-workbench-actions-after-restoring-conversations)
 
 ### Windows 防火牆視窗擋住安裝核准視窗（2026-12-03）
 

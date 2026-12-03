@@ -152,8 +152,9 @@ const details = () => wait('#chat-files #agent-view #save-assistant');
 
 try {
   await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 940, deviceScaleFactor: 1, mobile: false });
-  await page.command('Page.navigate', { url: server.pairURL() });
+  await verifyStartupControls();
   await wait(assistant('main') + ' .agent-row-settings');
+  assert.equal(await page.evaluate("document.querySelector('#new-project').disabled"), false);
   await verifyDefaultProjects();
   await verifyHelperDefaults();
   await verifyChoiceGeometry();
@@ -443,6 +444,29 @@ async function verifyChoiceGeometry() {
   } finally {
     database.removeCustomMcp(mcpId);
     database.close();
+  }
+}
+
+async function verifyStartupControls() {
+  const handle = server.listener.handle!;
+  const releaseSessions = Promise.withResolvers<void>();
+  let loadingSessions = false;
+  server.listener.handle = (request, response) => {
+    if (request.method === 'GET' && request.url?.endsWith('/sessions')) {
+      loadingSessions = true;
+      void releaseSessions.promise.then(() => handle(request, response));
+    } else handle(request, response);
+  };
+  try {
+    await page.command('Page.navigate', { url: server.pairURL() });
+    await until(async () => loadingSessions || undefined);
+    assert.deepEqual(await page.evaluate(`({
+      assistantReady: Boolean(document.querySelector('[data-agent=main] .agent-row-settings')),
+      projectReady: !document.querySelector('#new-project').disabled,
+    })`), { assistantReady: false, projectReady: false });
+  } finally {
+    server.listener.handle = handle;
+    releaseSessions.resolve();
   }
 }
 
