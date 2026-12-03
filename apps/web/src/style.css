@@ -91,6 +91,13 @@ label:has(> input:is([type="checkbox"], [type="radio"]):disabled) { cursor: defa
 .top-model { min-width: 0; overflow-wrap: anywhere; }
 .top-model span, #progress, #connection { color: var(--top-muted); font-size: var(--text-xs); }
 .top-model span { margin-inline-start: var(--space-1); }
+/* The top bar is dark in both themes, so a button in it never takes the page's light control surface. */
+.top .link-button {
+  margin-block-start: var(--space-1); padding: var(--space-1) var(--space-2);
+  border-color: var(--top-border); background: transparent; color: var(--top-text); font-size: var(--text-sm);
+}
+.top .link-button:hover { background: #1d4a5f; }
+.top .link-button:focus-visible { outline-color: var(--top-border); }
 .top-actions { display: flex; align-items: center; gap: var(--space-2); }
 .top-identity { display: grid; text-align: end; white-space: nowrap; font-size: var(--text-xs); }
 .top-version { color: var(--top-muted); font-variant-numeric: tabular-nums; }
