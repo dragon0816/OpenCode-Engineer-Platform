@@ -1362,3 +1362,22 @@ Found by the owner while accepting 1.0.41 on a company PC. The installer and Sal
 - [ ] Owner's check on the company PC with 1.0.42: repeat P4 (Enter right after 「新對話」), P5 (stop OpenCode's network path or wait for a failed submission, then Stop), P6 (open a terminal, run `ping`, let the assistant write a file after it ended) and look at the 「進階」 line and the header button in the light theme.
 - [x] Gates on Windows with synthetic data (data folder `C:\oep-td-fable1`): lint 941 files, typecheck, build, source scan 1,798 files with zero hits. `npm test` 737 passed, 0 failed, and the opt-in bundled desktop sign-in case skipped. The routing, relay and Gateway contracts 237 passed with the same skip. Chromium routing, plan and archive (1 + 1 + 5), the project-terminal e2e (5), external helpers and helper installers (24 + 8), release build and installation (1), and upgrade and rollback (7) against a fresh `dist/OEP-0.0.0-windows-x64-desktop.zip`.
 - [x] Builder (15) passes with its data folder inside the worktree (`.phase0/td`). With the data folder at the root of `C:` 11 of its 15 cases fail with 「這台電腦目前無法建立隔離環境」: the Python sandbox cannot be set up there. This is the data location, not the product; the same commit passes all 15 from `.phase0/td`.
+
+## 2026-12-03 Fix the review findings on the 1.0.41 field fixes (branch `t3/fix-1041-field-routing-2`)
+
+[Decision record](DECISIONS.md#2026-12-03-review-of-the-1041-field-fixes-the-shell-before-the-baseline-no-text-lost-on-a-switch-or-a-stop-and-one-restore)
+
+An independent review of the branch above found ten problems. F1 blocked the release.
+
+- [x] F1: pass terminal input on only once the shell is in a report of its Job. The worker names the shell, input waits in order, and the baseline is fixed afterwards. A line typed before the prompt no longer leaves the folder taken.
+- [x] F2: opening another conversation while a new one is being created keeps every draft. The page stays where the owner went, and the text typed for the new conversation waits there as its draft, with a note.
+- [x] F3: the owner's Stop of an unconfirmed turn keeps the message. It is marked 「未送出」 with 「還原到草稿」 at once when OpenCode answers idle without it, or in the background after three readings without it, also after a restart.
+- [x] F4: a terminal that ends leaves the release of its folder to its Job.
+- [x] F5: a terminal gives its folder back after 2.5 s of quiet instead of 1 s.
+- [x] F6: the waiting status names the programs that hold the folder, by file name, and 「停止這些程式」 ends only those processes of OEP's own Job.
+- [x] F7: a message is restored to the draft once, and not when it arrived after all (`turn-already-sent`, `turn-already-restored`).
+- [x] F8: a late Stop's interrupt cannot hit a turn that started meanwhile.
+- [x] F9: the comment on `modelRequestRange` says what the field is.
+- [x] F10: a slash command typed while a conversation is being created waits and runs in the new conversation.
+- [x] Regression tests: `tests/contract/project-terminal.test.ts` (real Windows processes: input before the prompt, a program that starts two seconds after Enter, a background program named and ended alone, a process outside the Job left alone, a terminal that ends while its Job reports processes), `chat-turn-routing.test.ts` (Stop during an outage and after it, a message that did arrive, one restore, a late arrival, a slow late interrupt), `composer-routing.test.ts` (a switch during a creation with and without a held message, a failed creation, held and immediate slash commands), and in Chromium `turn-routing-browser.test.ts` (the switch, a held command, the restored row) and `project-terminal.test.ts` (a waiting terminal names the program and stops only that).
+- [ ] Owner's check on the company PC with the next build: send a command from the chat into a new terminal and let the assistant write a file after it ended; start a build that leaves a daemon and use 「停止這些程式」; click another conversation right after 「新對話」; Stop a turn during an outage and restore its message.
