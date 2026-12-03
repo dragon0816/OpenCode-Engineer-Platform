@@ -203,8 +203,12 @@ test('the paired Chromium project terminal preserves output and copies selection
             assert.equal(await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length"), 2);
             // A loop that prints keeps the folder with no program of its own in the Job (field report on 1.0.43: the
             // waiting status offered no fitting action). The waiting terminal offers to stop the shell's own command.
+            // The second terminal took the folder with the `x` that just reached its shell and keeps it for the quiet time.
+            // Typing into the first one before that is over would make it wait, and a waiting terminal takes no keys.
+            await new Promise(resolve => setTimeout(resolve, 3_500));
             await click('#terminal-tabs > button:first-child');
             await browser.ready(`${screen}.some(line => line.startsWith('PS '))`);
+            assert.equal(await browser.evaluate(get('#terminal-status') + '.textContent.includes("Waiting")'), false);
             await type("while ($true) { [Console]::WriteLine('LOOP-' + 'TICK'); Start-Sleep -Milliseconds 300 }");
             await enter();
             await browser.ready(`${screen}.some(line => line.includes('LOOP-TICK'))`, 30_000);
