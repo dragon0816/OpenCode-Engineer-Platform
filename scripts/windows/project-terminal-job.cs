@@ -239,7 +239,7 @@ public sealed partial class PhaseZeroJob
         }
     }
 
-    // Reports the Job's processes on the wrapper's error stream when they change, and once a second otherwise so the
+    // Reports the Job's processes on the wrapper's error stream when they change, and twice a second otherwise so the
     // adapter can tell a current report from a stale one. "?" stands for a report that could not be made.
     private sealed class MemberReport
     {
@@ -255,7 +255,7 @@ public sealed partial class PhaseZeroJob
             string members;
             try { members = job.MemberIdentities(); }
             catch (Win32Exception) { members = "?"; }
-            if (members == last && age.ElapsedMilliseconds < 1000) return;
+            if (members == last && age.ElapsedMilliseconds < 500) return;
             byte[] line = Encoding.UTF8.GetBytes(MembersLine + " " + members + "\n");
             uint written;
             WriteFile(stream, line, (uint)line.Length, out written, IntPtr.Zero);

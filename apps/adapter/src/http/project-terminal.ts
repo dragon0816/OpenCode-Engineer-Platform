@@ -10,15 +10,21 @@ import { writerJobArgs, type FolderHold, type ProjectWriterBlocker, type WriterJ
 
 /** The line the wrapper writes to its error stream to name the processes in the terminal's Job (project-terminal-job.cs). */
 const membersLine = 'OEP-TERMINAL-MEMBERS ';
+/** The line the worker writes to the same stream once it has started the shell, with the shell's PID (project-terminal-worker.mjs). */
+const shellLine = 'OEP-TERMINAL-SHELL ';
 /**
  * The folder is given back this long after the last input and output, once the Job runs nothing but the idle shell.
  * A program that starts later than this after Enter without printing anything (a first module load, a slow antivirus
  * scan, `Start-Sleep 2; tool`) finds the folder given back and takes it again as a start of its own.
  */
 const quietMs = 2_500;
-/** A report counts for a release only if it was made this long after the last input: the shell had time to start a program. */
+/**
+ * How long a process is given to start what it starts at once. A report counts for a release only if it was made this
+ * long after the last input, and the shell counts as started only in a report made this long after the worker named it
+ * (Git Bash is a launcher that starts the real shell as its child).
+ */
 const settleMs = 300;
-/** The wrapper reports at least once a second. An older report says nothing about the Job as it is now. */
+/** The wrapper reports at least twice a second. An older report says nothing about the Job as it is now. */
 const staleMs = 3_000;
 /**
  * What the terminal emulator answers by itself when the shell asks: cursor position, device attributes, status, focus
@@ -65,6 +71,11 @@ type Terminal = {
   names: Map<string, string>;
   /** The last report could not be made: what the Job runs is not known. */
   unknown: boolean;
+  /** The PID of the shell, once the worker has started it, and when the worker said so. */
+  shellPid?: number;
+  shellAt: number;
+  /** A report made after the shell started lists the shell. Input is passed on from then. */
+  ready: boolean;
   /** Every process reported before the first input: the terminal's own start (worker, console host, shell, profile). */
   startup: Set<string>;
   /** The processes that are not programs the owner ran. Fixed when the first input is passed on. */
@@ -144,9 +155,14 @@ function inputFrame(text: string, paste: boolean) {
  *
  * A terminal is the folder's writer only while it runs something (owner decision after the 1.0.41 field report: an open
  * terminal used to hold the folder for its whole session, so an assistant's file write waited for minutes behind an idle
- * prompt). The wrapper reports the processes in the terminal's Job. Those present before the first input are the
- * terminal itself: the worker, the console host, the shell and whatever its profile left running. Any other process is
- * a program the owner ran, including one left in the background.
+ * prompt). The wrapper reports the processes in the terminal's Job. Those present before the first input is passed on
+ * are the terminal itself: the worker, the console host, the shell and whatever its profile left running. Any other
+ * process is a program the owner ran, including one left in the background.
+ * - Input is passed on only once the shell exists. The worker names the shell when it has started it, and the first
+ *   input waits for a report of the Job, made a moment later, that lists it. Input can arrive earlier: a command sent
+ *   from the chat into a new terminal, or the owner typing ahead. Passed on at once, it fixed the terminal's own
+ *   processes before the shell was among them, the shell then counted as a program for good, and the folder was never
+ *   given back.
  * - Input takes the folder before it reaches the shell, so whatever it starts is covered from its first moment. While
  *   another writer holds the folder, the input waits in order and the terminal shows that it is waiting, with the
  *   action that stops the other writer.
@@ -189,7 +205,7 @@ export class ProjectTerminals {
     const id = randomUUID();
     const session: Terminal = { id, project, revision, owner, shell: shell as Shell,
       stop: new AbortController(), stopFile: join(this.root, '.terminal-stop-' + id), waiting: false,
-      hold: 'idle', conflict: false, pending: [], names: new Map(), unknown: false,
+      hold: 'idle', conflict: false, pending: [], names: new Map(), unknown: false, shellAt: 0, ready: false,
       startup: new Set(), reportedAt: 0, inputAt: 0, outputAt: 0,
       finished: Promise.resolve(), closing: false, ended: false, frames: [], bytes: 0, cursor: 0 };
     this.sessions.set(id, session);
@@ -267,11 +283,19 @@ export class ProjectTerminals {
     return !session.ended && !session.unknown && !this.programs(session).length && Date.now() - session.reportedAt < staleMs;
   }
 
-  /** This terminal now is the folder's writer. The first time, what its Job holds so far becomes the baseline. */
+  /**
+   * This terminal now is the folder's writer. The first time, what its Job holds so far becomes the baseline. Where the
+   * Job cannot be asked, nothing is known to be the terminal's own, so everything reported later counts as a program.
+   */
   private held(session: Terminal) {
     session.hold = 'held';
-    session.baseline ??= new Set(session.startup);
+    session.baseline ??= new Set(session.ready ? session.startup : []);
     this.setWaiting(session, false);
+  }
+
+  /** Whether input can be passed on: the shell is in a report, or the Job cannot be asked at all. */
+  private usable(session: Terminal) {
+    return session.ready || session.unknown;
   }
 
   private flush(session: Terminal) {
@@ -303,15 +327,15 @@ export class ProjectTerminals {
   private typed(session: Terminal, frame: Buffer) {
     const { folder } = session;
     if (!folder) return this.forward(session, frame);
-    // Before the first report the Job cannot be told from its programs, so input waits for it.
-    if (session.hold === 'idle' && session.members && !session.pending.length && folder.tryTake()) this.held(session);
+    // Until a report lists the shell, the terminal's own processes cannot be told from its programs, so input waits.
+    if (session.hold === 'idle' && this.usable(session) && !session.pending.length && folder.tryTake()) this.held(session);
     if (session.hold === 'held' && !session.pending.length) {
       session.inputAt = Date.now();
       return this.forward(session, frame);
     }
     if (session.pending.reduce((sum, entry) => sum + entry.length, frame.length) > 64 * 1024) throw new HttpError(429, 'terminal-input-busy');
     session.pending.push(frame);
-    if (session.hold === 'idle' && session.members) void this.take(session);
+    if (session.hold === 'idle' && this.usable(session)) void this.take(session);
   }
 
   /** Takes or gives back the folder as the Job's programs and the terminal's activity change. */
@@ -321,7 +345,7 @@ export class ProjectTerminals {
     // While this terminal waits, the status names what the other writer runs now.
     const other = session.waiting ? folder.other() : undefined;
     if (other) this.setWaiting(session, true, other.blocker);
-    if (!session.members) return;
+    if (!this.usable(session)) return;
     const programs = this.busy(session);
     if (session.hold === 'idle') {
       if (session.pending.length) void this.take(session);
@@ -347,6 +371,16 @@ export class ProjectTerminals {
   }
 
   private report(session: Terminal, line: string) {
+    const now = Date.now();
+    const shell = line.indexOf(shellLine);
+    if (shell >= 0) {
+      const pid = Number(line.slice(shell + shellLine.length).trim());
+      if (Number.isSafeInteger(pid) && pid > 0 && session.shellPid === undefined) {
+        session.shellPid = pid;
+        session.shellAt = now;
+      }
+      return;
+    }
     const at = line.indexOf(membersLine);
     if (at < 0) return;
     // Each entry is "PID:creation time:file name". "?" stands for a report that could not be made.
@@ -355,9 +389,12 @@ export class ProjectTerminals {
     session.unknown = !entries.length || entries.includes(null);
     session.members = entries.flatMap(entry => entry ? [entry[1]] : []);
     session.names = new Map(entries.flatMap(entry => entry?.[2] ? [[entry[1], entry[2]]] : []));
-    session.reportedAt = Date.now();
+    session.reportedAt = now;
     // A process whose creation time is unknown (time 0) is never part of the baseline: it counts as a program.
     if (!session.baseline) for (const member of session.members) if (/^\d+:[1-9]\d*$/.test(member)) session.startup.add(member);
+    const { shellPid } = session;
+    session.ready ||= shellPid !== undefined && now - session.shellAt >= settleMs &&
+      session.members.some(member => member.startsWith(shellPid + ':'));
     this.settle(session);
   }
 

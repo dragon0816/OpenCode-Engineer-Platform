@@ -11,6 +11,10 @@ const launch = args[executable];
 const env = { ...process.env };
 for (const name of ['OEP_TERMINAL_SHELL', 'OEP_TERMINAL_COLS', 'OEP_TERMINAL_ROWS', 'ELECTRON_RUN_AS_NODE']) delete env[name];
 const terminal = spawn(shell, launch, { cwd: process.cwd(), cols, rows, env, useConpty: true });
+// With ConPTY the shell process exists when spawn returns. The adapter holds input back until it has this line and a
+// report of the Job that lists the shell, so the shell is never taken for a program the owner ran (see ProjectTerminals).
+// The line goes to the error stream, which this worker shares with the wrapper's reports.
+process.stderr.write('OEP-TERMINAL-SHELL ' + terminal.pid + '\n');
 // node-pty 1.1.0 does not surface the Windows input pipe's backpressure in its public API.
 const inputPipe = terminal._agent.inSocket;
 const ready = Promise.withResolvers();
