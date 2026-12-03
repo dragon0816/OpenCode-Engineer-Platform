@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { parseTerminalCommand } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { runHelperProcess, windowsArgument, windowsPowerShell } from '../../apps/adapter/src/runs/external-direct.ts';
 import { processCreated, windowsProcess } from '../../apps/adapter/src/runs/process-identity.ts';
-import { endRequestLimit, ProjectWriterJobs, windowsWrapperGone, writerJobArgs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
+import { askJob, endRequestLimit, ProjectWriterJobs, windowsWrapperGone, writerJobArgs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
 import { runTerminalFolder, terminalFolderEnvironment } from '../../apps/adapter/src/runs/terminal-folder.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 
@@ -796,4 +796,34 @@ test('programs are ended through the wrapper’s request file, and the other way
       assert.deepEqual(ended[1], ['4243:133800000000000002']);
       assert.equal(existsSync(request), false, 'a request that was not taken is withdrawn');
     });
+});
+
+// Review of the 1.0.43 terminal fixes: a helper program that antivirus ended after its start left with an exit code, and
+// every exit code was taken for the program's own "cannot tell". The folder then stayed reserved and nothing fell back.
+test('a Job question the helper program did not answer is asked through PowerShell, and its own "cannot tell" is kept', async () => {
+  const calls: string[] = [];
+  let failed = 0;
+  const fail = () => { failed++; };
+  const ask = (outcome: () => Promise<{ stdout: string }>) => askJob('helper.exe', ['members', 'job'], ['-JobId', 'job'],
+    async file => { calls.push(file.toLowerCase().endsWith('powershell.exe') ? 'powershell' : 'helper'); return calls.at(-1) === 'helper' ? outcome() : { stdout: '3' }; }, fail);
+  const exit = (code: unknown, killed = false) => () => Promise.reject(Object.assign(new Error('synthetic'), { code, killed }));
+
+  // The program's answers.
+  assert.equal(await ask(async () => ({ stdout: '0' })), '0');
+  await assert.rejects(ask(exit(1)), 'exit code 1 is "cannot tell"');
+  await assert.rejects(ask(exit(null, true)), 'a question that ran into its time limit has no answer');
+  assert.deepEqual([calls, failed], [['helper', 'helper', 'helper'], 0]);
+
+  // Not the program's answers: ended by Windows or antivirus (NTSTATUS, unsigned and as a negative number), a code the
+  // program never returns, and a program that could not be started.
+  for (const code of [0xC0000005, 0xC000013A, -1073741819, 2, 251, 'ENOENT', 'EACCES']) {
+    calls.length = 0;
+    failed = 0;
+    assert.equal(await ask(exit(code)), '3', String(code));
+    assert.deepEqual([calls, failed], [['helper', 'powershell'], 1], String(code));
+  }
+  // Without the program, and when PowerShell cannot answer either, nothing is made up.
+  calls.length = 0;
+  assert.equal(await askJob(undefined, [], [], async () => { calls.push('powershell'); return { stdout: '0' }; }, fail), '0');
+  await assert.rejects(askJob('helper.exe', [], [], () => Promise.reject(Object.assign(new Error('synthetic'), { code: 0xC0000005 })), () => {}));
 });

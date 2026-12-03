@@ -95,25 +95,36 @@ type Entry = {
 const powershell = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const powershellEnv = () => ({ SystemRoot: process.env.SystemRoot || 'C:\\Windows', TEMP: process.env.TEMP, TMP: process.env.TMP });
 
+/** Starts a program and returns what it printed; rejects as `execFile` does. */
+type StartProgram = (file: string, args: string[], options: object) => Promise<{ stdout: string }>;
+
 /**
  * Asks the native code about a named Job: through the Job helper program, which starts in a fraction of a second, or
  * through Windows PowerShell where that program is not available (it compiles the same code first, which takes seconds).
- * A program that cannot be started is given up for this process and the question is asked again the other way.
+ *
+ * The program has two answers: exit code 0 with its output, and exit code 1 for "cannot tell". Exit code 1 and a
+ * question that ran into its time limit stay unanswered, so the folder stays reserved. Everything else is not an answer
+ * of the program at all: it could not be started, Windows or antivirus ended it after its start (an NTSTATUS code such
+ * as 0xC0000005, which arrives as a number above 0xC0000000 or as a negative one), or it left with a code it never
+ * returns. The program is then given up for this process and the same question is asked through PowerShell. Both
+ * questions are safe to ask twice, and when PowerShell cannot answer either, the question stays unanswered.
  */
-async function observe(helperArgs: string[], scriptArgs: string[]) {
+export async function askJob(helper: string | undefined, helperArgs: string[], scriptArgs: string[],
+  start: StartProgram = run, failed: () => void = jobHelperFailed) {
   const options = { windowsHide: true, timeout: 20_000, maxBuffer: 4096, env: powershellEnv() } as const;
-  const helper = await jobHelper();
   if (helper) {
-    try { return (await run(helper, helperArgs, options)).stdout; }
+    try { return (await start(helper, helperArgs, options)).stdout; }
     catch (error) {
-      // An exit code is the native code's own answer ("cannot tell"). Anything else means the program did not start.
-      if (typeof (error as { code?: unknown }).code === 'number' || (error as { killed?: boolean }).killed) throw error;
-      jobHelperFailed();
+      const { code, killed } = error as { code?: unknown; killed?: boolean };
+      if (code === 1 || killed) throw error;
+      failed();
     }
   }
-  return (await run(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+  return (await start(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
     '-File', terminalScript, ...scriptArgs], options)).stdout;
 }
+
+const observe = async (helperArgs: string[], scriptArgs: string[]) => askJob(await jobHelper(), helperArgs, scriptArgs);
 
 export async function windowsMembers(id: string, stop: boolean) {
   const stdout = await observe(['members', id, ...(stop ? ['terminate'] : [])], ['-JobId', id, ...(stop ? ['-Terminate'] : [])]);
