@@ -1220,6 +1220,11 @@ test('a submission lost while OpenCode was unreachable ends as not sent once Ope
   assert.equal(chat.unsentDraft(session, lost.id).draft.text, lost.text);
   const sent = store.turns(session.id).find(entry => entry.id !== lost.id)!;
   assert.throws(() => chat.unsentDraft(session, sent.id), /turn-already-sent|已送出/);
+  // While OpenCode cannot be read the state has no transcript, and the page keeps the one it shows. The not-sent
+  // message alone must not be offered as the transcript.
+  outage.down = true;
+  assert.equal((await chat.state(session)).messages, undefined);
+  outage.down = false;
 });
 
 test('the owner’s Stop closes a turn that is being checked while OpenCode cannot be reached, and frees its seat', { timeout: 60_000 }, async t => {
