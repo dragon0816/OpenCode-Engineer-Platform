@@ -12,6 +12,10 @@ import { jobHelper, jobHelperKey, prepareJobHelper, verifiedJobHelper } from '..
 const run = promisify(execFile);
 const windows = { skip: process.platform !== 'win32', timeout: 180_000 };
 const scratch = (name: string) => mkdtempSync(join(resolve('.phase0/tmp'), name));
+// Windows' own tools by their full paths: under Git Bash the bare names find GNU tools of the same name.
+const system32 = (...parts: string[]) => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...parts);
+const whoami = system32('whoami.exe');
+const windowsPowerShell = system32('WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 /** Runs one command through a wrapper and returns what it printed, its exit code and how long the whole run took. */
 async function wrapped(helper: string | undefined, cwd: string, script: string) {
@@ -47,9 +51,9 @@ test('the Job helper is built once, kept in a folder only the owner can write, a
 
   // Only the owner, SYSTEM and Administrators hold rights on the folder and on what is in it, and none is inherited
   // from the data folder above: no other user can replace the program.
-  const owner = /"(S-1-[\d-]+)"\s*$/.exec((await run('whoami.exe', ['/user', '/fo', 'csv', '/nh'])).stdout.trim())![1];
+  const owner = /"(S-1-[\d-]+)"\s*$/.exec((await run(whoami, ['/user', '/fo', 'csv', '/nh'])).stdout.trim())![1];
   for (const path of [join(data, 'job-helper'), folder, first.path]) {
-    const { stdout } = await run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+    const { stdout } = await run(windowsPowerShell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
       '(Get-Acl -LiteralPath $env:OEP_TEST_PATH).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value + " " + [int]$_.FileSystemRights }; ' +
       '"protected " + (Get-Acl -LiteralPath $env:OEP_TEST_PATH).AreAccessRulesProtected'],
     { env: { SystemRoot: process.env.SystemRoot, OEP_TEST_PATH: path }, windowsHide: true });
