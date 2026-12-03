@@ -130,14 +130,14 @@ LangString PreflightGateway ${LANG_TRADCHINESE} "正在檢查是否已有 LLM Ga
 LangString PreflightGateway ${LANG_ENGLISH} "Checking for an existing LLM gateway…"
 LangString GatewayInstall ${LANG_TRADCHINESE} "安裝"
 LangString GatewayInstall ${LANG_ENGLISH} "Install"
+LangString GatewayInstallHint ${LANG_TRADCHINESE} "按一下「安裝」，或選取按鈕後按空白鍵。"
+LangString GatewayInstallHint ${LANG_ENGLISH} "Click Install, or focus it and press Space."
 LangString GatewaySubtitle ${LANG_TRADCHINESE} "選擇 OEP 使用的 Gateway。"
 LangString GatewaySubtitle ${LANG_ENGLISH} "Choose the gateway OEP will use."
 LangString GatewayLocal ${LANG_TRADCHINESE} "安裝內建 Gateway，僅供這台電腦使用"
 LangString GatewayLocal ${LANG_ENGLISH} "Install the built-in gateway for this computer only"
 LangString GatewayLocalDetail ${LANG_TRADCHINESE} "無須系統管理員權限，也不會變更防火牆。"
 LangString GatewayLocalDetail ${LANG_ENGLISH} "No firewall changes or administrator approval needed."
-LangString GatewayLocalFirewall ${LANG_TRADCHINESE} "如有防火牆規則，可在「模型提供者」中移除。"
-LangString GatewayLocalFirewall ${LANG_ENGLISH} "You can remove any existing firewall rule in LLM Provider."
 LangString GatewayLan ${LANG_TRADCHINESE} "安裝內建 Gateway，並透過區域網路分享"
 LangString GatewayLan ${LANG_ENGLISH} "Install the built-in gateway and share it on the local network"
 LangString GatewayLanDetail ${LANG_TRADCHINESE} "Windows 會要求系統管理員核准，開放同一子網路的存取。其他電腦需要 Gateway 金鑰。若未核准，Gateway 僅供本機使用。"
@@ -374,7 +374,7 @@ Function PollGatewayPreflight
         FileClose $0
         ${If} $1 == "lan"
           StrCpy $GatewayMode $1
-          StrCpy $GatewayLocalInfo "firewall"
+          StrCpy $GatewayLocalInfo "deferred"
         ${ElseIf} $1 == "remote"
           StrCpy $GatewayMode $1
           StrCpy $GatewayRemoteInfo "remote"
@@ -428,12 +428,7 @@ Function ShowGatewayChoices
   ShowWindow $PreflightBar ${SW_HIDE}
   ${NSD_CreateRadioButton} 0 0 100% 12u "$(GatewayLocal)"
   Pop $GatewayLocalRadio
-  ${If} $GatewayLocalInfo != "local"
-    StrCpy $0 "$(GatewayLocalFirewall)"
-  ${Else}
-    StrCpy $0 "$(GatewayLocalDetail)"
-  ${EndIf}
-  ${NSD_CreateLabel} 12u 14u 92% 23u "$0"
+  ${NSD_CreateLabel} 12u 14u 92% 23u "$(GatewayLocalDetail)"
   Pop $0
   ${NSD_CreateRadioButton} 0 38u 100% 12u "$(GatewayLan)"
   Pop $GatewayLanRadio
@@ -457,6 +452,8 @@ Function ShowGatewayChoices
   ${Else}
     ${NSD_Check} $GatewayLocalRadio
   ${EndIf}
+  ${NSD_CreateLabel} 0 125u 70% 14u "$(GatewayInstallHint)"
+  Pop $0
   ${NSD_CreateButton} 72% 124u 28% 15u "$(GatewayInstall)"
   Pop $0
   ${NSD_OnClick} $0 ClickGatewayInstall

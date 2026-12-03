@@ -72,9 +72,8 @@ test('interactive setup collects the gateway mode in a native NSIS page before i
   for (const [language, file] of [['ENGLISH', 'en'], ['TRADCHINESE', 'zh-TW']]) {
     const locale = readFileSync(`apps/web/src/i18n/${file}.js`, 'utf8');
     const title = /'providers.title': "([^"]+)"/.exec(locale)![1];
-    for (const key of ['GatewayLocalFirewall', 'FirewallRemovalText']) {
-      assert.ok(nsis.split(/\r?\n/).find(line => line.startsWith(`LangString ${key} \${LANG_${language}}`))?.includes(title));
-    }
+    assert.ok(nsis.split(/\r?\n/).find(line => line.startsWith(`LangString FirewallRemovalText \${LANG_${language}}`))?.includes(title));
+    assert.match(nsis, new RegExp(`LangString GatewayInstallHint \\$\\{LANG_${language}\\} "[^"\\n]+"`));
   }
   assert.doesNotMatch(nsis, /模型供應商|Model Providers/);
   const finish = /Function ShowSetupResult\r?\n([\s\S]*?)FunctionEnd/.exec(nsis)![1];
@@ -276,6 +275,9 @@ test('gateway preflight shows the choices without advancing and the Install acti
     /-Source|SetupRelease|release\.zip|ExtractSetupArchive|CheckInstalled|nsExec::|ExecWait/);
   assert.match(progressPage, /GetDlgItem \$0 \$HWNDPARENT 1\s+EnableWindow \$0 0/);
   assert.match(functionBody('ShowGatewayChoices'), /NSD_OnClick\} \$0 ClickGatewayInstall/);
+  assert.match(functionBody('ShowGatewayChoices'), /NSD_CreateLabel\} [^\n]+"\$\(GatewayInstallHint\)"/);
+  assert.match(functionBody('ShowGatewayChoices'), /NSD_CreateLabel\} [^\n]+"\$\(GatewayLocalDetail\)"/);
+  assert.doesNotMatch(functionBody('ShowGatewayChoices'), /GatewayLocalInfo|FirewallRemovalText/);
   assert.match(functionBody('ClickGatewayInstall'), /GetKeyState\(i 0x0D\)[\s\S]+?\$0 == 0[\s\S]+?InstallConfirmed 1[\s\S]+?NotifyOuterNext/);
   assert.match(functionBody('ConfirmGatewayInstall'), /\$InstallConfirmed != 1\s+Abort/);
   assert.match(nsis, /Section "-Install"\s+\$\{IfNot\} \$\{Silent\}\s+\$\{AndIf\} \$InstallConfirmed != 1\s+Call FailSetup/);
@@ -283,6 +285,25 @@ test('gateway preflight shows the choices without advancing and the Install acti
   assert.equal([...nsis.matchAll(/Call ExtractSetupArchive/g)].length, 1);
   assert.match(functionBody('PrepareSetup'), /\$\{If\} \$LogPath == ""[\s\S]+?OEP-setup-\$\{VERSION\}-\$0\.log/);
   assert.doesNotMatch(nsis, /Delete "\$LogPath"/);
+});
+
+test('the installer progress range for staging advances from inventory through copying and verification', () => {
+  const script = readFileSync(setup, 'utf8');
+  const phases = new Map([...script.matchAll(/^\s*'([a-z-]+)'\s*=\s*@\(\d+, (\d+), (\d+),/gm)]
+    .map(([, name, start, end]) => [name, [Number(start), Number(end)]] as const));
+  for (const steps of [
+    ['inventory', 'prepare-copy', 'stage', 'copy', 'staged', 'publish'],
+    ['inventory', 'stage', 'copy', 'staged', 'app-stopped', 'installed', 'backup', 'publish'],
+    ['inventory', 'app-stopped', 'repair-check', 'repair-copy', 'backup', 'repair-apply'],
+  ]) {
+    let previous = 0;
+    for (const name of steps) {
+      const [start, end] = phases.get(name)!;
+      assert.ok(start >= previous && end >= start, name);
+      previous = end;
+    }
+  }
+  assert.ok(phases.get('copy')![0] > phases.get('inventory')![1]);
 });
 
 test('gateway preflight reads only local configuration and logs its phases without opening the package',
@@ -314,9 +335,9 @@ test('gateway preflight reads only local configuration and logs its phases witho
       writeFileSync(join(home, 'runtime', 'runtime.json'), '{}');
       writeFileSync(join(home, 'gateway.json'), JSON.stringify({ port: 4100, allow_lan: true }));
       await runPreflight('http://127.0.0.1:4100/v1');
-      assert.deepEqual(contents(), ['lan', 'firewall', 'new']);
+      assert.deepEqual(contents(), ['lan', 'local', 'new']);
       await runPreflight('http://127.0.0.1:4101/v1');
-      assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
+      assert.deepEqual(contents(), ['lan', 'local', 'existing']);
 
       await new Promise<void>(resolve => healthServer.listen(0, '127.0.0.1', resolve));
       const listener = healthServer.address();
@@ -326,7 +347,7 @@ test('gateway preflight reads only local configuration and logs its phases witho
       writeFileSync(join(aep, 'gateway.json'), JSON.stringify({ port: listener.port }));
       writeFileSync(join(aep, 'gateway.env'), '');
       await runPreflight();
-      assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
+      assert.deepEqual(contents(), ['lan', 'local', 'existing']);
       const log = readFileSync(fixture.log, 'utf8');
       for (const phase of ['installed version', 'company config', 'saved address', 'built-in settings', 'loopback health']) {
         assert.equal([...log.matchAll(new RegExp('gateway preflight ' + phase + ': \\d+ ms', 'g'))].length, 5);
@@ -348,7 +369,7 @@ test('gateway preflight reads only local configuration and logs its phases witho
       await runPreflight();
       assert.ok(!existsSync(state));
       await runPreflight('', ['-Repair']);
-      assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
+      assert.deepEqual(contents(), ['lan', 'local', 'existing']);
     } finally {
       healthServer.close();
       fixture.cleanup();
