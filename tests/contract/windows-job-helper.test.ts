@@ -105,9 +105,14 @@ test('a command through the Job helper costs well under a second, and Windows Po
   const median = times.toSorted((a, b) => a - b)[2];
   assert.ok(median < budget, 'a command in a Job took ' + Math.round(median) + ' ms with the helper; PowerShell took ' + Math.round(fallback.ms));
   // Asking Windows about a Job (the check after every command, and every second while a folder is reserved).
-  const asked = performance.now();
-  assert.equal(await windowsMembers(randomUUID(), false), 0);
-  assert.ok(performance.now() - asked < budget, 'the Job check took ' + Math.round(performance.now() - asked) + ' ms');
+  const checks: number[] = [];
+  for (let round = 0; round < 5; round++) {
+    const asked = performance.now();
+    assert.equal(await windowsMembers(randomUUID(), false), 0);
+    checks.push(performance.now() - asked);
+  }
+  const check = checks.toSorted((a, b) => a - b)[2];
+  assert.ok(check < budget, 'the Job check took ' + Math.round(check) + ' ms; PowerShell took ' + Math.round(fallback.ms) + ' for a command');
 });
 
 // Review of the 1.0.43 terminal fixes: while a first build hung, every Job operation waited the full twenty seconds for
