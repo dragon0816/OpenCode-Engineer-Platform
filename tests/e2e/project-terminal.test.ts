@@ -191,14 +191,16 @@ test('the paired Chromium project terminal preserves output and copies selection
             await browser.ready(`document.querySelectorAll('#terminal-tabs > button').length === 2 && ${screen}.some(line => line.startsWith('PS '))`);
             // Input in the second terminal waits for that program, and the terminal offers to stop it.
             await type('x');
-            await browser.ready("document.querySelector('#terminal-status').textContent.includes('Waiting for the program in the terminal to finish')");
-            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.textContent'), 'Stop');
+            // The status names the program that holds the folder, by file name, and the action ends only that program.
+            await browser.ready("/Waiting for programs in the terminal to finish: .*ping\\.exe/i.test(document.querySelector('#terminal-status').textContent)");
+            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.textContent'), 'Stop these programs');
             assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.hidden'), false);
             assert.equal(await browser.evaluate(`${screen}.some(line => /^PS .*> ?x$/.test(line))`), false);
             await click('#terminal-stop-writer');
-            await browser.ready("document.querySelector('#terminal-stop-writer').hidden");
-            // The held input reaches the shell once the other writer is gone.
-            await browser.ready(`${screen}.some(line => /^PS .*> ?x$/.test(line))`);
+            await browser.ready("document.querySelector('#terminal-stop-writer').hidden", 30_000);
+            // The held input reaches the shell once the program is gone, and the first terminal is still open.
+            await browser.ready(`${screen}.some(line => /^PS .*> ?x$/.test(line))`, 30_000);
+            assert.equal(await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length"), 2);
             await click('#terminal-close');
             await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 1");
             await click('#terminal-close');

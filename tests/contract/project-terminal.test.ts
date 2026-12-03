@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ProjectWriterJobs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
+import { endJobProcesses, ProjectWriterJobs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 import { discoverTerminalShells, emulatorReplies, ProjectTerminals } from '../../apps/adapter/src/http/project-terminal.ts';
 import { allowedModelTool, brokerToolNames, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
@@ -250,4 +253,130 @@ test('an open terminal holds its project folder only while it runs a program', {
   assert.equal(jobs.has(writer.slice('writer:'.length)), false);
   assert.equal(free(), true);
   await until(() => restartedLocks.holder(folder) === undefined, 30_000, 'the restarted adapter to free the folder');
+});
+
+/** Opens a real PowerShell terminal in a writer Job and collects what its page would receive. */
+function openedTerminal(t: { after(run: () => unknown): void }, prefix: string, observe?: (id: string, stop: boolean) => Promise<number>) {
+  const directory = mkdtempSync(join(process.env.OEP_DATA_DIR!, prefix));
+  const folder = 'physical-folder';
+  const project = 'synthetic-project';
+  const locks = new ProjectLocks();
+  const jobs = observe ? new ProjectWriterJobs(directory, locks, observe) : new ProjectWriterJobs(directory, locks);
+  const terminals = new ProjectTerminals(directory);
+  t.after(async () => {
+    await terminals.close();
+    jobs.close();
+    // A terminal whose wrapper was ended has processes that take a moment to leave their folder.
+    for (let attempt = 0; ; attempt++) {
+      try { rmSync(directory, { recursive: true, force: true }); break; }
+      catch (error) {
+        if (attempt >= 50) throw error;
+        await delay(200);
+      }
+    }
+  });
+  const terminal = terminals.open(project, 1, 'owner', { shell: 'powershell', cols: 200, rows: 50 },
+    (id, signal, launch) => jobs.standby(folder, 'terminal:' + project + ':' + id, { kind: 'terminal', project }, signal,
+      (job, hold) => launch(directory, {}, job, hold)));
+  let text = '';
+  const response = { writableLength: 0, destroyed: false, on: () => response, writeHead: () => response, flushHeaders: () => {},
+    write: (chunk: string) => {
+      for (const part of chunk.split('\n\n')) if (part.startsWith('data: ')) text += JSON.parse(part.slice(6)).data ?? '';
+      return true;
+    }, end: () => {}, destroy: () => {} };
+  terminals.stream(project, 'owner', terminal.id, { after: 0 }, response as unknown as ServerResponse);
+  const until = async (check: () => boolean, ms: number, what: string) => {
+    const started = Date.now();
+    while (!check()) {
+      if (Date.now() - started > ms) throw new Error('Timed out: ' + what + '\n' + text.slice(-600));
+      await delay(50);
+    }
+    return Date.now() - started;
+  };
+  return { locks, jobs, terminals, terminal, folder, project, until,
+    type: (input: string) => terminals.input(project, 'owner', terminal.id, { text: input }),
+    // A marker the shell prints but that never appears in the echo of the typed command.
+    mark: (name: string) => ({ command: "[Console]::WriteLine('" + name + "-' + 'DONE')", printed: () => text.includes(name + '-DONE') }),
+    free: () => locks.holder(folder) === undefined, prompt: () => /PS [^\r\n]*>/.test(text) };
+}
+
+// Review of the 1.0.41 field fixes (F1): the worker's first report of the Job arrives before the shell exists. Input sent
+// at that moment (a command from the chat into a new terminal, or the owner typing ahead) fixed the terminal's own
+// processes without the shell, so the shell counted as a program for good and the folder was never given back.
+test('input sent before the shell exists runs, and the folder is given back when its command ends', {
+  skip: process.platform !== 'win32', timeout: 240_000,
+}, async t => {
+  const { jobs, locks, terminals, terminal, folder, project, type, mark, until, free, prompt } = openedTerminal(t, 'te-');
+  // Typed as soon as the terminal is open: no prompt yet, and no report of the Job either.
+  const early = mark('EARLY');
+  type('ping -n 2 127.0.0.1 > $null; ' + early.command + '\r');
+  assert.equal(prompt(), false, 'the input was sent before the prompt');
+  await until(early.printed, 90_000, 'the early command to run');
+  const released = await until(free, 8_000, 'the folder after the early command ended');
+  assert.ok(released >= 1_000, 'the folder stays taken for the quiet time: ' + released + ' ms');
+  assert.equal(terminals.list(project, 'owner').sessions[0].ended, false);
+  await delay(3_000);
+  assert.equal(free(), true, 'the idle shell is not taken for a program');
+
+  // F5: a program that starts two seconds after Enter and prints nothing finds the folder still taken.
+  const late = mark('LATE');
+  type('Start-Sleep -Seconds 2; ping -n 3 127.0.0.1 > $null; ' + late.command + '\r');
+  let gap = false;
+  await until(() => { gap ||= free(); return late.printed(); }, 60_000, 'the late program to end');
+  assert.equal(gap, false, 'the folder was given back before the late program started');
+  await until(free, 8_000, 'the folder after the late program');
+
+  // F6: a program left behind keeps the folder. A waiting writer is told its name, and can end just that program.
+  const daemon = mark('DAEMON');
+  type("Start-Process ping -ArgumentList '-n','600','127.0.0.1' -WindowStyle Hidden; " + daemon.command + '\r');
+  await until(daemon.printed, 30_000, 'the prompt after starting the background program');
+  const writer = locks.holder(folder)!;
+  assert.match(writer, /^writer:/);
+  await until(() => Boolean(jobs.blocker(writer)?.programs?.length), 5_000, 'the names of the programs');
+  const blocker = jobs.blocker(writer)!;
+  assert.equal(blocker.kind, 'terminal');
+  assert.deepEqual(blocker.programs!.map(name => name.toLowerCase()), ['ping.exe'], 'programs are named by file name only');
+  await delay(3_500);
+  assert.equal(free(), false, 'the background program still holds the folder');
+  assert.equal(await jobs.stopPrograms(writer.slice('writer:'.length), project), true);
+  await until(free, 8_000, 'the folder after its program was ended');
+  assert.equal(jobs.blocker(writer)?.programs, undefined);
+  // The terminal itself was not stopped: its shell still answers.
+  assert.equal(terminals.list(project, 'owner').sessions[0].ended, false);
+  const after = mark('AFTER');
+  type(after.command + '\r');
+  await until(after.printed, 15_000, 'the shell after its program was ended');
+  await until(free, 8_000, 'the folder after the last command');
+  // A process that is not in this terminal's Job is never ended, whatever is asked for.
+  const outsider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => { outsider.kill(); });
+  await once(outsider, 'spawn');
+  const created = (await promisify(execFile)(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', '(Get-Process -Id ' + outsider.pid + ').StartTime.ToFileTimeUtc()'], { windowsHide: true })).stdout.trim();
+  assert.match(created, /^\d+$/);
+  await endJobProcesses(writer.slice('writer:'.length), [outsider.pid + ':' + created]);
+  await delay(500);
+  assert.equal(outsider.exitCode, null, 'a process outside the Job was ended');
+  await terminals.closeSession(project, 'owner', terminal.id);
+});
+
+// F4: when a terminal ended, its own clean-up released the reservation its Job had just taken back, so a Job that still
+// reported processes lost its folder.
+test('a terminal that ends while its Job still reports processes leaves the folder with that Job', {
+  skip: process.platform !== 'win32', timeout: 180_000,
+}, async t => {
+  // An observer that always reports a live process, as for a Job whose program outlives the terminal's wrapper.
+  const { jobs, locks, terminals, terminal, folder, project, type, mark, until, prompt } = openedTerminal(t, 'tk-', async () => 1);
+  await until(prompt, 90_000, 'the first prompt');
+  const ran = mark('RAN');
+  type(ran.command + '\r');
+  // The prompt can be drawn a moment before a report lists the shell; the input takes the folder when it is passed on.
+  await until(() => locks.holder(folder) !== undefined, 5_000, 'the input to take the folder');
+  const writer = locks.holder(folder)!;
+  assert.match(writer, /^writer:/);
+  await until(ran.printed, 15_000, 'the command');
+  await terminals.closeSession(project, 'owner', terminal.id);
+  assert.equal(jobs.has(writer.slice('writer:'.length)), true, 'the Job is still recorded');
+  assert.equal(locks.holder(folder), writer, 'the Job keeps its folder');
+  assert.equal(locks.tryAcquire(folder, 'assistant'), false);
 });
