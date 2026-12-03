@@ -73,6 +73,21 @@ test('terminal runs normal programs in the project folder without a code, but ne
     ['python', ['-m', 'pytest', '-q']], ['node', ['-e', 'console.log("index")']]] as const) {
     assert.equal(refusedTerminalCommand(program, args), false, program + ' ' + args.join(' '));
   }
+  // Review of the 1.0.43 terminal fixes: the same refusals hold one level down, for the programs a `cmd /c` line starts.
+  for (const args of [['/c', 'runas', '/user:Administrator', 'cmd'], ['/c', 'runas /user:Administrator cmd'],
+    ['/d', '/s', '/c', 'echo hi & sudo whoami'], ['/C', '"C:\\Tools\\gsudo.exe" npm i'], ['/c', 'dir && PsExec64.exe -s cmd'],
+    ['/k', 'powershell -enc SQBFAFgA'], ['/c', 'powershell', '-EncodedCommand', 'SQBFAFgA'], ['/c', 'pwsh.exe -NoProfile -e SQBFAFgA'],
+    ['/c', 'start', '/b', 'psexec', '-s', 'cmd'], ['/c', 'start "title" /wait runas /user:x y'], ['/c', '@call sudo npm i'],
+    ['/c', 'cmd /c runas /user:x y'], ['/c', 'cmd.exe /d /c "powershell -enc SQBFAFgA"'], ['/c', '(echo a) & (gsudo b)']] as const) {
+    assert.equal(refusedTerminalCommand('cmd', args), true, 'cmd ' + args.join(' '));
+    assert.equal(refusedTerminalCommand('CMD.EXE', args), true, 'CMD.EXE ' + args.join(' '));
+  }
+  // A word among a command's arguments is not a program, and the ordinary uses of cmd.exe stay as they were.
+  for (const args of [['/c', 'echo', 'sudo'], ['/c', 'echo runas is a word'], ['/c', 'dir', '/s'], ['/c', 'type runas.txt & echo done'],
+    ['/c', 'powershell', '-NoProfile', '-Command', 'Get-Date'], ['/c', 'npm run build && node -e "1"'], ['/c', 'start /b node server.js'],
+    ['/c', 'git commit -m "sudo is mentioned" -e'], ['/q']] as const) {
+    assert.equal(refusedTerminalCommand('cmd', args), false, 'cmd ' + args.join(' '));
+  }
 });
 
 test('the folder terminal runs in the project folder with a clean environment and masks secrets', { skip: process.platform !== 'win32' },

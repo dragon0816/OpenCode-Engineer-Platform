@@ -37,11 +37,47 @@ const powershell = /^(?:powershell|pwsh)(?:\.exe)?$/i;
  */
 export function refusedTerminalCommand(program: string, args: readonly string[]) {
   const text = args.join(' ');
+  const shell = cmdShell.test(program) ? args.findIndex(arg => /^\/[ck]$/i.test(arg)) : -1;
   return elevation.has(program.toLowerCase().replace(/\.exe$/, '')) ||
     /(?:^|\s)-Verb(?::|\s+)['"]?RunAs\b/i.test(text) ||
     /\b(?:iex|Invoke-Expression)\b/i.test(text) ||
-    powershell.test(program) && args.some(arg => /^[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i.test(arg)) ||
+    powershell.test(program) && args.some(arg => encodedCommand.test(arg)) ||
+    shell >= 0 && refusedShellText(args.slice(shell + 1).join(' ')) ||
     /\|\s*(?:sh|bash|zsh|cmd|powershell|pwsh|python|py|node)(?:\.exe)?\b/i.test(text);
+}
+
+const cmdShell = /^cmd(?:\.exe)?$/i;
+/** PowerShell's -EncodedCommand in every abbreviation it accepts (-e, -ec, -en, -enc, ...). */
+const encodedCommand = /^[-/]e(?:c|n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
+
+/**
+ * The same two refusals for a command line that cmd.exe runs (`cmd /c ...`, `cmd /k ...`). The checks above look at
+ * the program the assistant names, so `cmd /c runas ...` and `cmd /c powershell -enc ...` passed although `runas ...`
+ * and `powershell -enc ...` are refused. This looks at the program each command of the line starts: the first word
+ * after an operator, after `@`, `call` and `start` with its switches and title. It is the existing rule applied one
+ * level down, not another one: a word such as "sudo" among a command's arguments is not a program and is left alone.
+ */
+function refusedShellText(text: string, depth = 0): boolean {
+  for (const command of text.split(/&&?|\|\|?|[()\r\n]/)) {
+    const words = command.match(/"[^"]*"?|[^\s"]+/g) ?? [];
+    const name = (word: string) => word.replace(/"/g, '').replace(/^@+/, '').replace(/^.*[\\/]/, '').toLowerCase().replace(/\.exe$/, '');
+    for (let first = words[0]; first !== undefined && ['', 'call', 'start'].includes(name(first)); first = words[0]) {
+      words.shift();
+      const starter = name(first) === 'start';
+      // `start "title" /b program`: the title is the first quoted word, and switches begin with a slash.
+      if (starter && words[0]?.startsWith('"')) words.shift();
+      while (starter && words[0]?.startsWith('/')) words.shift();
+    }
+    const [program, ...others] = words;
+    if (program === undefined) continue;
+    const started = name(program);
+    const rest = others.map(word => word.replace(/"/g, ''));
+    if (elevation.has(started)) return true;
+    if (powershell.test(started) && rest.some(word => encodedCommand.test(word))) return true;
+    const nested = cmdShell.test(started) ? rest.findIndex(word => /^\/[ck]$/i.test(word)) : -1;
+    if (nested >= 0 && depth < 4 && refusedShellText(rest.slice(nested + 1).join(' '), depth + 1)) return true;
+  }
+  return false;
 }
 
 export function terminalPath(value: unknown): value is string {
