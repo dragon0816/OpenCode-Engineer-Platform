@@ -279,7 +279,7 @@ export class ChatService {
   /** What the closed record of a turn the owner stopped says: nothing, or that OpenCode has not confirmed the stop. */
   private readonly ownerStops = new Map<string, { errors: string[]; unsubmitted?: true }>();
   /** Late Stops on their way to OpenCode, by OpenCode session. A new turn of that session waits for them (see stopLate). */
-  private readonly lateInterrupts = new Map<string, Promise<void>>();
+  private readonly lateInterrupts = new Map<string, Set<Promise<void>>>();
   /** Background requests that keep asking OpenCode to stop a turn the owner closed without its confirmation. */
   private readonly lateStops = new Set<Promise<void>>();
   private readonly externalSnapshots = new Map<string, Awaited<ReturnType<typeof externalTurnSnapshot>>>();
@@ -2110,6 +2110,19 @@ export class ChatService {
    * reconcileWhenIdle): the closed turn then says so and offers the message back for the composer. Finding the message
    * in the transcript ends the question the other way. An unreadable OpenCode decides nothing.
    */
+  /** Waits until no late Stop of this OpenCode session is on its way, or the turn itself is stopped. */
+  private async lateInterruptsOver(sessionID: string, signal: AbortSignal) {
+    // Each request is awaited once; one registered while waiting is awaited in the next round.
+    const awaited = new Set<Promise<void>>();
+    const aborted = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    for (;;) {
+      const pending = [...this.lateInterrupts.get(sessionID) ?? []].filter(request => !awaited.has(request));
+      if (!pending.length || signal.aborted) return;
+      for (const request of pending) awaited.add(request);
+      await Promise.race([Promise.all(pending), aborted]);
+    }
+  }
+
   private stopLate(session: WebSession, run: RunRecord) {
     const signal = this.stop.signal;
     const sessionID = run.sessionID!, submissionID = run.submissionID!;
@@ -2119,9 +2132,12 @@ export class ChatService {
       // No await between the check and the registration of the request.
       if (otherTurn()) return false;
       const request = this.runtime.client.session.interrupt({ sessionID }, call()).then(() => {}, () => {});
-      this.lateInterrupts.set(sessionID, request);
+      const pending = this.lateInterrupts.get(sessionID) ?? new Set<Promise<void>>();
+      pending.add(request);
+      this.lateInterrupts.set(sessionID, pending);
       await request;
-      if (this.lateInterrupts.get(sessionID) === request) this.lateInterrupts.delete(sessionID);
+      pending.delete(request);
+      if (!pending.size && this.lateInterrupts.get(sessionID) === pending) this.lateInterrupts.delete(sessionID);
       return true;
     };
     const task = (async () => {
@@ -2910,7 +2926,8 @@ export class ChatService {
       const text = input.text + marker + additional + nonceMarker(nonce);
       // A late Stop of an earlier turn of this conversation may be on its way to OpenCode. It stops whatever the session
       // is doing, so this turn's message is submitted only once that request is over (see stopLate).
-      await this.lateInterrupts.get(sessionID);
+      await this.lateInterruptsOver(sessionID, signal);
+      signal.throwIfAborted();
       clock.mark('prompt');
       start();
       update('running');

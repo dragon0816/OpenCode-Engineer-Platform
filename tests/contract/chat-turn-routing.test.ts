@@ -1426,3 +1426,28 @@ test('the late Stop of a closed turn never interrupts a turn that started meanwh
   await until(() => store.get(next.id).state === 'verified', 15_000);
   assert.deepEqual(order, ['interrupt sent', 'interrupt arrived']);
 });
+
+// Review of the F8 fix: several stopped turns of one conversation can each have a late Stop on its way. A new turn
+// waits for all of them, and the owner's Stop of that new turn is not held up by them.
+test('a new turn waits for every late Stop of its conversation, and its own Stop ends the wait', { timeout: 30_000 }, async t => {
+  const { chat } = await harness(t);
+  const late = (chat as unknown as { lateInterrupts: Map<string, Set<Promise<void>>> }).lateInterrupts;
+  const over = (sessionID: string, signal: AbortSignal) =>
+    (chat as unknown as { lateInterruptsOver(id: string, signal: AbortSignal): Promise<void> }).lateInterruptsOver(sessionID, signal);
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  late.set('ses-synthetic', new Set([first.promise, second.promise]));
+  let done = false;
+  const waiting = over('ses-synthetic', new AbortController().signal).then(() => { done = true; });
+  second.resolve();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(done, false, 'one late Stop is still on its way');
+  first.resolve();
+  await waiting;
+  const stuck = Promise.withResolvers<void>();
+  late.set('ses-synthetic', new Set([stuck.promise]));
+  const stop = new AbortController();
+  const stopped = over('ses-synthetic', stop.signal);
+  stop.abort();
+  await stopped;
+  stuck.resolve();
+});
