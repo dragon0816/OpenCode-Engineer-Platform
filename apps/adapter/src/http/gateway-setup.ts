@@ -192,8 +192,8 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
         const catalog = await checkConnection(connection, fetchGateway, undefined, input.builtin);
         const alias = input.defaultModel && catalog.ids.includes(input.defaultModel) ? input.defaultModel
           : input.defaultToFirst ? catalog.ids[0] : undefined;
-        return { stage: alias ? 'configured' : 'select-model', connection,
-          save: () => persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, alias, input.builtin)) } as const;
+        return { stage: alias ? 'configured' : 'select-model', connection, catalog,
+          save: (selected = alias) => persist(connection, () => store.saveGatewayHandoff(catalog, gatewayAliases, selected, input.builtin)) } as const;
       } catch (error) {
         return { stage: !input.builtin && error instanceof HttpError && error.detail.code === 'gateway-setup-key-needed'
           ? 'key-unavailable' : 'models-failed' } as const;
@@ -207,20 +207,22 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     savedRemoteAddress() { return savedRemote()?.url; },
     savedRemoteConnection: savedRemote,
     async testEdit(session: string, input: Record<string, unknown>, defaultAlias: string,
-      recovery?: { prepare: () => Promise<BuiltinGatewayView>; pending: boolean }) {
+      recovery?: { prepare: () => Promise<BuiltinGatewayView>; pending: boolean; address?: string }) {
       const pending = recovery?.pending && !Object.keys(input).length && !current().url;
       let connection = pending ? undefined : edit(input);
-      const builtin = pending || (connection && isActiveBuiltin(connection.url));
+      const builtin = pending || (connection && (isActiveBuiltin(connection.url) || !connection.key && connection.url === recovery?.address));
       if (recovery && builtin) {
         const status = await recovery.prepare();
-        if ((pending || status.managed) && (status.issue || status.state !== 'serving')) return { gatewayStatus: status };
+        if ((pending || status.managed) && (status.issue || status.state !== 'serving')) {
+          return { gatewayStatus: status, models: undefined, needsDefault: undefined, builtin: undefined };
+        }
         if (status.managed) connection = gatewayInput({ url: `http://127.0.0.1:${status.port}/v1` });
       }
       const catalog = await test('edit:' + session, connection ?? edit(input), defaultAlias, builtin);
-      return { models: catalog.ids, needsDefault: !catalog.ids.includes(defaultAlias) };
+      return { models: catalog.ids, needsDefault: !catalog.ids.includes(defaultAlias), ...(builtin && { builtin: true }) };
     },
-    saveEdit(session: string, input: Record<string, unknown>, builtIns: readonly string[], defaultAlias: string,
-      apply: (save: () => void) => void) {
+    saveEdit<T>(session: string, input: Record<string, unknown>, builtIns: readonly string[], defaultAlias: string,
+      apply: (save: () => void, connection: GatewayConnection, requestedAlias?: string) => T) {
       const connection = edit(input, true);
       const catalog = match('edit:' + session, connection)?.catalog;
       if (input.alias !== undefined && !catalog?.ids.includes(input.alias as string)) {
@@ -228,7 +230,8 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       }
       const alias = catalog?.ids.includes(defaultAlias) ? defaultAlias : input.alias as string | undefined;
       const builtin = isActiveBuiltin(connection.url);
-      apply(() => persist(connection, () => store.saveGatewayConnection(catalog, builtIns, alias, builtin)));
+      return apply(() => persist(connection, () => store.saveGatewayConnection(catalog, builtIns, alias, builtin)), connection,
+        input.alias as string | undefined);
     },
     async test(session: string, input: Record<string, unknown>, remoteRequested = false) {
       const catalog = await test(session, setupConnection(input, remoteRequested));

@@ -1,7 +1,7 @@
 import { appendFileSync, mkdtempSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySearch, gatewaySettings, startGateway,
+import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySearch, gatewaySettings, maxSelectedModels, startGateway,
   type GatewayModelCatalog } from '../../adapter/src/opencode/gateway.ts';
 import { gatewayVoice } from '../../adapter/src/opencode/gateway-voice.ts';
 import type { GatewayConnection, GatewayTrace } from '../../adapter/src/opencode/gateway.ts';
@@ -64,11 +64,11 @@ export async function startRuntime(root: string, synthetic?: SyntheticGateway, p
 
 async function createRuntime(startup: { stage: StartupStage }, root: string, synthetic: SyntheticGateway | undefined,
   profile: string | undefined, customMcp: readonly CustomMcp[], web?: WebRuntime) {
-  const settings = synthetic ?? (web ? web.gateway ?? {
+  const settings: GatewayConnection = { ...(synthetic ?? (web ? web.gateway ?? {
     url: 'http://127.0.0.1:1', key: randomBytes(32).toString('hex'),
     fetch: async () => new Response(null, { status: 503 }),
-  } : gatewaySettings());
-  const credentialsConfigured = !web || Boolean(web.gateway);
+  } : gatewaySettings())) };
+  let credentialsConfigured = !web || Boolean(web.gateway);
   const builtInAliases = synthetic ? synthetic.aliases ?? [synthetic.alias] : gatewayAliases;
   let alias = synthetic?.alias ?? process.env.OEP_MODEL_ALIAS ?? gatewayAliases[0];
   let aliases: string[] = [...builtInAliases];
@@ -111,10 +111,12 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   startup.stage = 'other';
   const audit = (name: string, record: object) => appendFileSync(join(root, name), `${JSON.stringify(record)}\n`);
   const requests: GatewayTrace[] = [];
+  const gatewayReplies = new Set<() => void>();
   const relay = await startGateway({
-    ...settings, alias, aliases, web: Boolean(profile), managed: true, scoped: Boolean(profile), trace: (value) => {
+    ...settings, upstream: settings, alias, aliases, web: Boolean(profile), managed: true, scoped: Boolean(profile), trace: (value) => {
       requests.push(value);
       audit('gateway.jsonl', value);
+      if (value.status === 200 && value.output === 'text') for (const notify of gatewayReplies) notify();
     },
     // A model the gateway does not serve means the list is out of date: read /v1/models again instead of retrying it.
     invalidModel: () => { catalogStale = true; },
@@ -182,7 +184,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   try {
     if (profile) {
       startup.stage = 'knowledge';
-      knowledge = await startKnowledgeRuntime(profile, root, { ...settings, alias, aliases,
+      knowledge = await startKnowledgeRuntime(profile, root, { ...settings, upstream: settings, alias, aliases,
         additionalAlias: name => quickAliases().includes(name), invalidModel: () => { catalogStale = true; } }, () => alias, modelSeat);
     }
     if (toolTickets) {
@@ -271,8 +273,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     }
     let nextCheck = 0;
     let checking = false;
-    async function checkAliases() {
-      if (checking || testing || Date.now() < nextCheck) return false;
+    async function checkAliases(force = false) {
+      if (checking || testing || !force && Date.now() < nextCheck) return false;
       checking = true;
       nextCheck = Date.now() + 30_000;
       try {
@@ -287,6 +289,37 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     if (credentialsConfigured && profile && (!synthetic || synthetic.aliases)) {
       await checkAliases();
       nextCheck = 0;
+    }
+    let configuredModels = [...aliases];
+    async function connectBuiltin(store: WebStore, connection: GatewayConnection, catalog: GatewayModelCatalog,
+      save: (defaultAlias: string) => void, preferred?: string, requestedAlias?: string) {
+      const previous = store.modelSelection(builtInAliases, alias);
+      const selected = previous.ids.filter(name => catalog.ids.includes(name));
+      const nextAlias = requestedAlias && catalog.ids.includes(requestedAlias) ? requestedAlias : selected.includes(previous.defaultAlias) ? previous.defaultAlias :
+        selected[0] ?? (preferred && catalog.ids.includes(preferred) ? preferred : catalog.ids[0]);
+      if (!selected.includes(nextAlias)) {
+        if (selected.length === maxSelectedModels) selected.pop();
+        selected.push(nextAlias);
+      }
+      const reload = selected.some(name => !configuredModels.includes(name));
+      if (reload) await supervisor.reloadModels(selected);
+      try { save(nextAlias); }
+      catch (error) {
+        if (reload) await supervisor.reloadModels(configuredModels);
+        throw error;
+      }
+      if (reload) configuredModels = [...selected];
+      relay.protectUpstream(connection);
+      knowledge?.protectUpstream(connection);
+      Object.assign(settings, connection);
+      aliases.splice(0, aliases.length, ...selected);
+      alias = nextAlias;
+      knowledge?.updateModels();
+      credentialsConfigured = true;
+      modelCatalog = catalog;
+      catalogStale = false;
+      health.clear();
+      await checkAliases(true);
     }
     const logWebSearch = (attempt: { engine: string; outcome: string; durationMs: number; status?: number; results: number }) =>
       console.log(JSON.stringify({ event: 'web-search-attempt', ...attempt, status: attempt.status ?? null }));
@@ -303,7 +336,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       exaSearch(join(dirname(profile), 'exa-search-cooldown.json'),
         windowsCredentials({ [exaCredentialName]: 'OEP/Search/Exa' }, false), relay.redact,
         { onAttempt: logWebSearch, onKey: relay.addMarker }) : undefined);
-    return { ...initial, root, credentialsConfigured, get alias() { return alias; }, aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels,
+    return { ...initial, root, get credentialsConfigured() { return credentialsConfigured; }, get alias() { return alias; },
+      aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels, connectBuiltin,
       /** Whether this run uses the gateway's own model list (read and not reported out of date), not the built-in stand-in. */
       get modelsCurrent() { return Boolean(modelCatalog) && !catalogStale; },
       setDefaultAlias(name: string) {
@@ -315,8 +349,9 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       get customMcp() { return customDefinitions; }, get remoteMcp() { return remoteMcp; }, reloadCustomMcp, mcpOAuth, mcpFingerprint,
       startupReadiness, gatewayObservation: () => ({ at: gatewayCheckedAt, duration: gatewayDuration }),
       gatewayCursor: relay.requestCursor, setTurnBoundary: relay.setTurnBoundary, gatewaySince, modelSeat, toolTickets,
-      webSearch: credentialsConfigured ? gatewaySearch(settings) : undefined,
-      voice: credentialsConfigured ? gatewayVoice(settings, () => modelCatalog) : undefined,
+      onGatewayReply(notify: () => void) { gatewayReplies.add(notify); return () => { gatewayReplies.delete(notify); }; },
+      get webSearch() { return credentialsConfigured ? gatewaySearch(settings) : undefined; },
+      get voice() { return credentialsConfigured ? gatewayVoice(settings, () => modelCatalog) : undefined; },
       browserSearch: localSearch,
       exaSearch: hostedSearch,
       logWebSearch: synthetic || web?.isolatedJob ? undefined : logWebSearch,

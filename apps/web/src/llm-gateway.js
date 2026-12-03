@@ -2,7 +2,6 @@
 // at /api/settings/llm-gateway. The key is copied on the server to this computer's clipboard and never reaches the page.
 import { errorText, request } from './api.js';
 import { joinText, message, setText } from './i18n.js';
-import { reloadAfterRestart } from './gateway-setup.js';
 
 const route = '/api/settings/llm-gateway';
 const refreshMessages = {
@@ -43,7 +42,7 @@ export function gatewayIssueText(view) {
   return issueMessages[issue.code];
 }
 
-export function bindLlmGateway(openUpstream, recheckModels, showCompanySignIn) {
+export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
   const find = (id) => document.getElementById(id);
   const card = find('llm-gateway-card');
   const state = find('llm-gateway-state');
@@ -113,8 +112,6 @@ export function bindLlmGateway(openUpstream, recheckModels, showCompanySignIn) {
   }
 
   function render(next) {
-    const wasStarting = view?.state === 'starting';
-    const hadIssue = Boolean(view?.issue);
     if (next?.issue && view?.state === 'serving') signInNote = undefined;
     view = next;
     card.hidden = !next?.available;
@@ -139,22 +136,20 @@ export function bindLlmGateway(openUpstream, recheckModels, showCompanySignIn) {
       signInNote = next.state === 'serving' ? message('llmGateway.signed-in') : next.configured
         ? message('llmGateway.sign-in-start-failed') : message('llmGateway.refresh-no-upstream');
     }
-    if (next.state === 'serving' && !next.issue && (next.pending || next.needsReconnect)) void applyPending(next.needsReconnect);
-    else if (next.state === 'serving' && !next.issue && (signInFinished || next.active && (wasStarting || hadIssue))) void recheckModels();
     if (next.active || next.pending || next.state === 'starting' && !card.closest('[hidden]')) {
-      poll = setTimeout(() => void load(), next.state === 'starting' ? 2000 : next.pending ? 5000 : 10000);
+      poll = setTimeout(() => void load(), next.state === 'starting' || next.pending || !next.model?.aliases.some(model => model.healthy) ? 2000 : 10000);
     }
     update();
   }
 
-  async function applyPending(reconnect) {
+  async function refreshReady() {
     if (applying) return;
     applying = true;
     try {
-      const result = await request('/api/settings/model/gateway/detect', { data: reconnect ? { builtin: true } : { automatic: true } });
-      if (result.state === 'restarting') {
-        clearTimeout(poll);
-        await reloadAfterRestart(result, 'applied');
+      const result = await request('/api/settings/model/gateway/detect', { data: { builtin: true } });
+      if (result.state === 'connected') {
+        updateModels(result.model);
+        render({ ...view, active: true, pending: false, needsReconnect: false, model: result.model });
       }
     } catch { /* Active work or a failed probe leaves the selection pending for the next check. */ }
     finally { applying = false; }
@@ -163,7 +158,10 @@ export function bindLlmGateway(openUpstream, recheckModels, showCompanySignIn) {
   async function load() {
     try {
       const next = await request(route);
-      if (!busy) render(next);
+      if (!busy) {
+        if (next.model && !applying) updateModels(next.model);
+        render(next);
+      }
     } catch { if (!view) render(undefined); }
   }
 
@@ -201,6 +199,7 @@ export function bindLlmGateway(openUpstream, recheckModels, showCompanySignIn) {
     finally {
       busy = false;
       update();
+      if ((view?.active || view?.pending) && view.state === 'serving' && !view.issue) void refreshReady();
     }
   }
 

@@ -71,6 +71,12 @@ export function openCodeEndpoint(port: number, pid: number, password: string, al
   const client = OpenCode.make({ baseUrl: url, fetch: observed, headers: { authorization } });
   return {
     client, listeners, prewarm: guarded.prewarm,
+    async reloadLocations() {
+      const response = await guarded(`${url}/api/location/reload`, { method: 'POST', headers: { authorization },
+        signal: AbortSignal.timeout(30_000) });
+      await response.body?.cancel();
+      if (response.status !== 204) throw new Error('OpenCode could not reload its model configuration');
+    },
     request: (path: '/api/info' | '/api/event', signal: AbortSignal, authenticated = true) =>
       guarded(`${url}${path}`, { headers: authenticated ? { authorization } : {}, signal }),
   };

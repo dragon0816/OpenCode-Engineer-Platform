@@ -3500,9 +3500,10 @@ const loadLlmGateway = bindLlmGateway(() => {
   selectProvider('gateway');
   showSettings();
   find('llm-gateway-upstream-url').focus();
-}, async () => {
-  await updateModel('refresh');
-  await updateModel('recheck');
+}, (value) => {
+  if (modelBusy) return;
+  const draft = modelDirty() ? { alias: defaultAlias.value, selected: [...selectedModels], notes: Object.fromEntries(modelNoteEdits) } : undefined;
+  if (JSON.stringify(modelSettings) !== JSON.stringify(value)) applyModel(value, draft);
 }, (pending) => {
   companySignInPending = pending;
   renderProviderGatewayStatus();
@@ -4598,7 +4599,7 @@ try {
   bindGatewaySettings(openFeaturePreview, closeTab, gatewayIssueText, loadLlmGateway);
   if (bootstrap.gatewayBuiltinActive || bootstrap.gatewayBuiltinSetup) void loadLlmGateway();
   bindGatewayDetect('gateway-detect', 'gateway-status');
-  bindGatewayDetect('llm-gateway-use', 'llm-gateway-message', { builtin: true });
+  bindGatewayDetect('llm-gateway-use', 'llm-gateway-message', { builtin: true }, loadLlmGateway);
   plugins.connect();
   setText(connection, message('chat.connected'));
   setText(model, bootstrap.alias);

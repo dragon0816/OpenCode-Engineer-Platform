@@ -502,10 +502,12 @@ else throw new Error('Unexpected Gateway write');
           writeFileSync(join(dir, 'handoff.json'), JSON.stringify({ ...handoff, keyFile }));
         }
         const firewallPending = join(dir, 'firewall-pending.txt');
+        const gatewayPort = join(dir, 'gateway-port.txt');
         const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
           '-File', fixtureSetup, ...archiveArgs, '-SetupDirectory', dir, '-Log', log, '-InstallRoot', install,
           '-DataRoot', data, '-InstallerLanguage', scenario === 'keep-remote' ? '1028' : '1033',
-          '-ProgressWindow', '0', '-GatewayFirewallPendingFile', firewallPending, ...(silent ? ['-Silent'] : [])];
+          '-ProgressWindow', '0', '-GatewayFirewallPendingFile', firewallPending, '-GatewayPortFile', gatewayPort,
+          ...(silent ? ['-Silent'] : [])];
         const options = {
           env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: dir, OEP_DATA_DIR: data, FIXTURE_REMOTE: remote,
             FIXTURE_OTHER: adoptOther ? '1' : '0', FIXTURE_UNKNOWN_RULE: unknownRule ? '1' : '0' },
@@ -525,6 +527,7 @@ else throw new Error('Unexpected Gateway write');
         if (unknownRule) {
           assert.match(setupLog, /gateway firewall-removal-failed rule-query-unavailable\r?\ngateway install-builtin builtin-sign-in-pending/);
           assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');
+          assert.equal(readFileSync(join(dir, 'gateway-setup-result.txt'), 'utf8').trim(), 'sign-in-failed');
         } else if (chooseLocal) {
           assert.match(setupLog, /gateway firewall-removal-skipped defer-to-settings\r?\ngateway install-builtin builtin-firewall-removal-pending/);
           assert.equal(readFileSync(firewallPending, 'utf8'), 'pending');
@@ -546,7 +549,10 @@ else throw new Error('Unexpected Gateway write');
           assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), false);
           return;
         }
-        if (chooseLocal) assert.equal(readFileSync(join(data, gatewayHandoffStatusFile), 'utf8'), 'existing-kept');
+        if (chooseLocal) {
+          assert.equal(readFileSync(join(data, gatewayHandoffStatusFile), 'utf8'), 'not-running');
+          assert.match(setupLog, /gateway select-local not-running[\s\S]+gateway apply not-running/);
+        }
         else assert.equal(existsSync(join(data, gatewayHandoffStatusFile)), false);
         assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), !hasRemote);
         if (hasRemote) return;

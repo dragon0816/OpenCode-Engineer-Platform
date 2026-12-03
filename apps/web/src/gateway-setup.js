@@ -303,7 +303,7 @@ export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, 
       try {
         const result = await request(gatewaySettingsPath + '/test', { data: draft(), signal });
         if (signal.aborted) return;
-        if (activeBuiltin() || result.gatewayStatus) void recheckBuiltin();
+        if (activeBuiltin() || result.builtin || result.gatewayStatus) void recheckBuiltin();
         if (result.gatewayStatus) {
           setText(status, explainBuiltinIssue(result.gatewayStatus));
           return;
@@ -336,6 +336,11 @@ export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, 
         const result = await request(gatewaySettingsPath + '/save', { data: { ...draft(), ...(alias.value && { alias: alias.value }) } });
         pendingDraft = undefined;
         initial = undefined;
+        if (result.state === 'connected') {
+          void recheckBuiltin();
+          closePanel('gateway-settings');
+          return;
+        }
         void reloadAfterRestart(result, 'check');
         if (signal.aborted) return;
         key.value = '';
@@ -350,15 +355,20 @@ export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, 
     save.addEventListener('click', () => { if (!save.disabled) void apply(); }, { signal });
 
     try {
-      const state = await request(gatewaySettingsPath, { signal });
+      let state = await request(gatewaySettingsPath, { signal });
       if (signal.aborted) return;
       if (!state.url && !pendingDraft) {
         setText(status, message('gateway.detecting'));
         detecting ??= request(gatewaySettingsPath + '/detect', { data: { automatic: true } }).then((result) => {
           if (result.state === 'restarting') void reloadAfterRestart(result, 'applied');
-          return result.state === 'restarting';
+          return result.state;
         }).catch(() => false).finally(() => { detecting = undefined; });
-        if (await detecting || signal.aborted) return;
+        const detected = await detecting;
+        if (detected === 'restarting' || signal.aborted) return;
+        if (detected === 'connected') {
+          state = await request(gatewaySettingsPath, { signal });
+          void recheckBuiltin();
+        }
         setText(status, '');
       }
       initial = state;
@@ -378,7 +388,7 @@ export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, 
  * "Detect local gateway": finds an installed gateway on this computer (handoff file, gateway homes, a LiteLLM process
  * or scheduled task), stores its address and key without showing the key, and restarts OEP.
  */
-export function bindGatewayDetect(buttonId, statusId, data = {}) {
+export function bindGatewayDetect(buttonId, statusId, data = {}, onConnected) {
   const button = document.getElementById(buttonId);
   const status = document.getElementById(statusId);
   if (!button || !status) return;
@@ -391,6 +401,12 @@ export function bindGatewayDetect(buttonId, statusId, data = {}) {
       if (result.state === 'restarting') {
         setText(status, message('gateway.detect-found'));
         void reloadAfterRestart(result, 'applied');
+        return;
+      }
+      if (result.state === 'connected') {
+        setText(status, message('gateway.applied'));
+        void onConnected?.();
+        button.disabled = false;
         return;
       }
       setText(status, result.result === 'existing-kept' ? message('gateway.detect-existing-kept') :

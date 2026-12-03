@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { BuiltinGateway } from '../../apps/adapter/src/llm-gateway/control.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
@@ -13,7 +14,9 @@ import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile } from '../../package
 import { chromium } from './chromium.ts';
 import { assertUiText } from './forbidden-shell-text.ts';
 import { selectLocale } from './gui-locales.ts';
+import { completion } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
+import { webAPI } from './web-api.ts';
 
 // Settings > Models > Built-in LLM gateway in both languages, with a fake gateway, firewall and clipboard: no real
 // gateway, scheduled task, firewall rule or clipboard is touched.
@@ -270,7 +273,9 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
   const settings = '#settings-gateway-sign-in';
   try {
     await page.command('Page.navigate', { url: await Promise.race([handoff.promise, opened.then(() => { throw new Error('The test launcher closed'); })]) });
+    const bootstrapInstance = "fetch('/api/bootstrap').then(res => res.json()).then(value => value.instance)";
     await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
+    const initialInstance = await page.evaluate(bootstrapInstance);
     await click('#open-chat');
     await page.ready(shown(chat) + ' && ' + textIs(chat + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
     assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
@@ -306,6 +311,7 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     await page.ready(textIs(settings + ' p', 'Signing in with Windows and starting the LLM Gateway…'));
     signIn.resolve();
     await page.ready("fetch('/api/bootstrap').then(res => res.json()).then(value => value.gatewayBuiltinActive === true)", 30_000);
+    assert.equal(await page.evaluate(bootstrapInstance), initialInstance);
     await page.ready('!' + shown(chat + ' button'));
     assert.ok(listed > 0);
     assert.equal(values.get(urlName), 'http://127.0.0.1:4105/v1');
@@ -361,7 +367,6 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     tokenPresent = expired = false;
     stale = true;
     await expectRecovery('The built-in LLM gateway needs an upstream sign-in.', 'Sign in and start');
-    const bootstrapInstance = "fetch('/api/bootstrap').then(res => res.json()).then(value => value.instance)";
     const instance = await page.evaluate(bootstrapInstance);
     listedModels.push('synthetic-new-company-model');
     await click(settings + ' button');
@@ -391,3 +396,97 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     await Promise.all([page.close(), opened]);
   }
 });
+
+for (const readyOnLaunch of [true, false]) {
+  test(`setup's keyless built-in gateway connects ${readyOnLaunch ? 'on first launch' : 'when it starts later with settings closed'}`,
+    { timeout: 60_000 }, async () => {
+      const root = dataDirectory();
+      const dataRoot = join(root, 'data');
+      const home = join(root, 'gateway');
+      mkdirSync(dataRoot);
+      mkdirSync(home);
+      writeFileSync(join(dataRoot, gatewayBuiltinSetupFile), 'local');
+      writeFileSync(join(home, 'gateway.json'), '{"port":4100}');
+      let model = 'synthetic-company-first';
+      let serving = readyOnLaunch;
+      let healthChecks = 0;
+      let replied = false;
+      const values = new Map<string, string>();
+      const paired = Promise.withResolvers<string>();
+      const shutdown = Promise.withResolvers<void>();
+      const builtinGateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async () => ({ code: 0,
+        json: { ok: true, managed: true, configured: true, port: 4100, state: serving ? 'serving' : 'stopped', ours: serving,
+          token: { present: true, expired: false }, issue: serving ? null : { code: 'not-running' } } }) });
+      const opened = launch({ dataRoot, builtinGateway, credentials: {
+        readCredentials: names => Object.fromEntries(names.map(name => [name, values.get(name)])),
+        writeCredential: (name, value) => { if (value === null) values.delete(name); else values.set(name, value); },
+      }, handoff: async url => { paired.resolve(url); }, async fetchGateway(input, init) {
+        const url = new URL(String(input));
+        assert.equal(url.origin, 'http://127.0.0.1:4100');
+        assert.equal(new Headers(init?.headers).get('authorization'), null);
+        if (!serving) return new Response(null, { status: 503 });
+        if (url.pathname.endsWith('/health/liveliness')) return new Response(null);
+        if (url.pathname === '/v1/models') return Response.json({ object: 'list', data: [{ id: model }] });
+        const body = JSON.parse(String(init?.body));
+        assert.equal(body.model, model);
+        if (body.stream) {
+          replied = true;
+          return completion(model, [{ role: 'assistant', content: 'Synthetic gateway reply' }], 'stop');
+        }
+        if (++healthChecks <= 2 || readyOnLaunch && !replied) return new Response(null, { status: 503 });
+        return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
+      } }).finally(() => shutdown.resolve());
+      const api = await webAPI(await Promise.race([paired.promise, opened.then(() => { throw new Error('The test launcher closed'); })]));
+      const read = async (path: string) => {
+        const response = await api.get(path);
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      const snapshot = () => read('/api/settings/model');
+      const waitForModel = async () => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const value = await snapshot();
+          if (value.defaultAlias === model && value.aliases[0]?.healthy) return value;
+          await pause(200);
+        }
+        assert.fail('The built-in model did not become verified');
+      };
+      try {
+        const initial = await read('/api/bootstrap');
+        const before = await snapshot();
+        assert.equal(before.credentialsConfigured, readyOnLaunch);
+        if (readyOnLaunch) {
+          assert.deepEqual(before.choices, [model]);
+          assert.equal(before.aliases[0].healthy, false);
+          const session = await api.post('/api/sessions', { agent: 'inspector' });
+          assert.equal(session.status, 201);
+          const { id } = await session.json();
+          assert.equal((await api.post('/api/sessions/' + id + '/turns', {
+            id: randomUUID(), text: 'Reply to this synthetic readiness turn.', attachments: [], workbook: false,
+          })).status, 202);
+        }
+        serving = true;
+        const verified = await waitForModel();
+        assert.deepEqual(verified.choices, [model]);
+        assert.deepEqual(verified.selected, [model]);
+        if (readyOnLaunch) assert.equal(replied, true);
+        assert.equal((await read('/api/bootstrap')).instance, initial.instance);
+        assert.equal(values.get(gatewayCredentialNames[0]), 'http://127.0.0.1:4100/v1');
+        assert.equal(values.get(gatewayCredentialNames[1]), '');
+
+        model = 'synthetic-company-replacement';
+        const test = await api.post('/api/settings/model/gateway/test', { url: 'http://127.0.0.1:4100/v1' });
+        assert.equal(test.status, 200);
+        assert.deepEqual((await waitForModel()).choices, [model]);
+        model = 'synthetic-company-saved';
+        const saved = await api.post('/api/settings/model/gateway/save', { url: 'http://127.0.0.1:4100/v1' });
+        assert.equal(saved.status, 200);
+        assert.deepEqual((await waitForModel()).choices, [model]);
+        assert.equal((await read('/api/bootstrap')).instance, initial.instance);
+      } finally {
+        await api.post('/api/stop', {}).catch(() => {});
+        await Promise.race([shutdown.promise, pause(3_000)]);
+        await opened;
+      }
+    });
+}

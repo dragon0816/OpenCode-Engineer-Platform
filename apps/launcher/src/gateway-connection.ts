@@ -15,7 +15,7 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
   const builtin = store.gatewayUsesBuiltin();
   const pending = join(data, gatewayBuiltinSetupFile);
   const selected = existsSync(pending);
-  const unconfigured = !previous.url && !preferStored && !store.gatewaySetupSkipped();
+  const unconfigured = !previous.url && !store.gatewayConnectionChanged() && !store.gatewaySetupSkipped();
   const previousAddress = previous.url ? URL.parse(previous.url) : null;
   const legacyAddress = previous.key && previousAddress && isLoopbackGateway(previousAddress) ? previousAddress.href : undefined;
   const setup = gatewaySetup(store, credentials, fetchGateway, previous);
@@ -27,7 +27,10 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
     if (found) {
       const result = await prepareLocalGateway(setup, found, fetchGateway, true);
       if (result.save) {
-        if (!builtin || selected || previous.key || previous.url !== result.connection.url) result.save();
+        const savedDefault = builtin ? store.defaultAlias() : undefined;
+        const alias = savedDefault && result.catalog.ids.includes(savedDefault) ? savedDefault : undefined;
+        if (!builtin || previous.key || previous.url !== result.connection.url) result.save(alias);
+        else store.refreshBuiltinModelCatalog(result.catalog, gatewayAliases, alias ?? result.catalog.ids[0]);
         if (selected) rmSync(pending, { force: true });
         return result.connection;
       }

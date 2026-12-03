@@ -432,14 +432,18 @@ try {
                         Write-SetupLog 'gateway apply already-attempted'
                         if ($localSelected -or $target -ceq 'existing') {
                             $stage = Invoke-GatewaySetup $installed 'select-local' @($DataRoot, $target) 'settings-failed'
+                            Write-SetupLog "gateway apply $stage"
                         }
                     } else {
                         $applyArgs = @($DataRoot, $prepared)
                         if ($target) { $applyArgs += $target }
                         $stage = Invoke-GatewaySetup $installed 'apply' $applyArgs 'settings-failed'
-                        [IO.File]::WriteAllText($handoffStatus, $stage)
                     }
+                } elseif ($prepared -and $script:gatewaySetupFailure) {
+                    $stage = if ($script:gatewaySetupFailure -ceq 'sign-in-failed') { 'sign-in-pending' } else { 'not-running' }
+                    Write-SetupLog "gateway apply $stage"
                 }
+                if ($stage) { [IO.File]::WriteAllText($handoffStatus, $stage) }
                 $connected = $stage -cin @('configured', 'select-model', 'existing-kept')
                 if ($script:gatewaySetupReady) {
                     Write-SetupLog $(if ($connected) { 'gateway-step apply ok' } else { 'gateway-step apply failed' })
@@ -450,7 +454,8 @@ try {
                 } elseif ($localSelected -or $mode -ceq 'remote') {
                     [IO.File]::Delete($remoteSetup)
                 }
-                if (($localSelected -or $target -ceq 'local') -and !$connected -and $builtin) {
+                if (($localSelected -or $target -ceq 'local') -and $builtin) {
+                    # The first launch verifies and adopts this explicit choice even if credential persistence failed in setup.
                     [IO.File]::WriteAllText($builtinSetup, 'local')
                 } elseif ($localSelected -or $mode -ceq 'remote') { [IO.File]::Delete($builtinSetup) }
                 if ($builtin) { [IO.File]::WriteAllText((Join-Path $DataRoot 'gateway-builtin.status'), $builtin) }
