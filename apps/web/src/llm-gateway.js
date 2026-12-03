@@ -32,11 +32,13 @@ const recoveryMessages = { 'sign-in': message('llmGateway.auto-sign-in-failed'),
 const recoveryText = view => view?.recovery?.state === 'restarting' ? message('llmGateway.auto-restarting')
   : view?.recovery?.state === 'backoff' ? recoveryMessages[view.recovery.reason] : undefined;
 
+export const gatewayNeedsSignIn = view => Boolean(view?.managed && ['token-missing', 'token-expired'].includes(view.issue?.code));
+
 export function gatewayIssueText(view) {
   const { issue, port } = view;
   if (!issue) return stateMessages(port)[view.state];
-  if (['token-missing', 'token-expired'].includes(issue.code) && view.refreshError === 'no_kerberos_ticket') {
-    return refreshMessages.no_kerberos_ticket;
+  if (gatewayNeedsSignIn(view) && ['no_kerberos_ticket', 'kerberos_rejected'].includes(view.refreshError)) {
+    return refreshMessages[view.refreshError];
   }
   if (issue.code === 'config-invalid' && issue.line && issue.column) return message('llmGateway.issue-config-location', issue);
   if (issue.code === 'crashed') return joinText([message('llmGateway.issue-crashed'),
@@ -204,6 +206,7 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
       update();
       if ((view?.active || view?.pending) && view.state === 'serving' && !view.issue) void refreshReady();
     }
+    return { status: view, text: signInNote };
   }
 
   for (const { button } of signInNotices) button.addEventListener('click', () => {
@@ -255,5 +258,5 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
     signInNote = undefined;
     void act('upstream', { url: find('llm-gateway-upstream-url').value.trim(), models: find('llm-gateway-upstream-models').value });
   });
-  return load;
+  return { load, signIn };
 }

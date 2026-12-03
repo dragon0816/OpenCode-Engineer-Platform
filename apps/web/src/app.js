@@ -22,7 +22,7 @@ import { bindProductDocs } from './product-docs.js';
 import { bindDoctor } from './doctor.js';
 import { bindChatProposals } from './chat-proposals.js';
 import { bindSecretEntry } from './secret-entry.js';
-import { bindLlmGateway, gatewayIssueText } from './llm-gateway.js';
+import { bindLlmGateway } from './llm-gateway.js';
 import { bindGatewayDetect, bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   checkSavedGateway, reloadAfterRestart, searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
@@ -3495,7 +3495,7 @@ async function loadMcpSettings() {
   } catch { setText(status, message('chat.could-not-check-the-connection-refresh-the')); }
 }
 
-const loadLlmGateway = bindLlmGateway(() => {
+const { load: loadLlmGateway, signIn: signInLlmGateway } = bindLlmGateway(() => {
   switchSettingsSection('model');
   selectProvider('gateway');
   showSettings();
@@ -4595,8 +4595,8 @@ try {
   await voice.loadSettings();
   void voice.refresh(true);
   bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress, bootstrap.gatewayRemoteSetup,
-    bootstrap.gatewayBuiltinSetup);
-  bindGatewaySettings(openFeaturePreview, closeTab, gatewayIssueText, loadLlmGateway);
+    bootstrap.gatewayBuiltinSetup, signInLlmGateway);
+  bindGatewaySettings(openFeaturePreview, closeTab, loadLlmGateway, signInLlmGateway);
   if (bootstrap.gatewayBuiltinActive || bootstrap.gatewayBuiltinSetup) void loadLlmGateway();
   bindGatewayDetect('gateway-detect', 'gateway-status');
   bindGatewayDetect('llm-gateway-use', 'llm-gateway-message', { builtin: true }, loadLlmGateway);

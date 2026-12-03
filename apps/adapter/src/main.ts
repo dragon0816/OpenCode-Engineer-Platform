@@ -1436,7 +1436,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (path.startsWith('/api/settings/gateway/') && method === 'POST') {
       if (!setup || setupSaved) throw new HttpError(409, 'gateway-setup-closed');
       const input = await body(request, 16 * 1024);
-      if (path === '/api/settings/gateway/test') return send(response, 200, await setup.test(csrf, input, remoteSetup));
+      if (path === '/api/settings/gateway/test') {
+        const found = await findBuiltinGateway(builtinGateway?.home);
+        const target = builtinGateway && found ? { address: new URL('/v1', found.baseUrl).href, status: () => builtinGateway.status() } : undefined;
+        return send(response, 200, await setup.test(csrf, input, remoteSetup, target));
+      }
       if (path === '/api/settings/gateway/save') {
         setup.save(csrf, input, remoteSetup);
         setupSaved = true;
@@ -1919,11 +1923,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (setupSaved) throw new HttpError(409, 'gateway-setup-closed');
       const input = await body(request, 16 * 1024);
       const { defaultAlias } = modelSelection();
-      const builtin = !remoteSetup && builtinGateway ? await findBuiltinGateway(builtinGateway.home) : undefined;
+      const builtin = await findBuiltinGateway(builtinGateway?.home);
       const builtinUrl = builtin ? new URL('/v1', builtin.baseUrl).href : undefined;
       if (path.endsWith('/test')) {
-        const result = await gateway.testEdit(csrf, input, defaultAlias, builtinGateway && !remoteSetup
-          ? { prepare: () => builtinGateway.prepareConnection(), pending: builtinSetupPending(), address: builtinUrl } : undefined);
+        const result = await gateway.testEdit(csrf, input, defaultAlias, builtinGateway
+          ? { ...(!remoteSetup && { prepare: () => builtinGateway.prepareConnection() }), status: () => builtinGateway.status(),
+            pending: !remoteSetup && builtinSetupPending(), address: builtinUrl } : undefined);
         if (result.builtin && builtin && (store.gatewayUsesBuiltin() || builtinSetupPending())) {
           retryBuiltinCatalog = true;
           await connectReadyBuiltin(builtin).catch(() => undefined);
@@ -1932,7 +1937,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       await gateway.saveEdit(csrf, input, runtime.builtInAliases, defaultAlias,
         async (save, connection, requestedAlias) => {
-          if (builtin && !connection.key && connection.url === builtinUrl) {
+          if (!remoteSetup && builtin && !connection.key && connection.url === builtinUrl) {
             const connected = await connectReadyBuiltin(builtin, undefined, requestedAlias);
             if (!connected) throw new HttpError(409, 'gateway-setup-sign-in');
             return send(response, 200, connected);

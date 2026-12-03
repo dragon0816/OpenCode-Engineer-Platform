@@ -1,5 +1,6 @@
 import { errorText, request } from './api.js';
 import { formatDate, getLocale, joinText, message, optionText, setLocale, setText, textNode } from './i18n.js';
+import { gatewayIssueText, gatewayNeedsSignIn } from './llm-gateway.js';
 
 const handoffMessages = new Map([
   ['pack-absent', message('gateway.handoff-pack-absent')],
@@ -23,7 +24,12 @@ const handoffMessages = new Map([
   ['local-gateway-restarting', message('server.local-gateway-restarting')],
 ]);
 
-export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup, builtinSetup) {
+function showGatewayTestIssue(status, signIn, view) {
+  setText(status, gatewayIssueText(view));
+  signIn.hidden = !gatewayNeedsSignIn(view);
+}
+
+export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup, builtinSetup, signInGateway) {
   const find = (id) => document.getElementById(id);
   const dialog = find('gateway-setup');
   const address = find('gateway-url');
@@ -35,6 +41,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
   const skip = find('gateway-skip');
   const save = find('gateway-save');
   const test = find('gateway-test');
+  const signIn = find('gateway-setup-sign-in');
   const restart = find('gateway-restart');
   const language = find('gateway-language');
   let selected = [];
@@ -50,7 +57,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
   }
 
   function controls() {
-    for (const control of [address, key, test, skip, defaultModel, restart, ...options.querySelectorAll('input')]) control.disabled = busy;
+    for (const control of [address, key, test, signIn, skip, defaultModel, restart, ...options.querySelectorAll('input')]) control.disabled = busy;
     save.disabled = busy || !selected.length || selected.length > maxSelected;
     save.hidden = models.hidden || saved;
     find('gateway-connection').hidden = saved;
@@ -60,6 +67,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
 
   function resetModels() {
     models.hidden = true;
+    signIn.hidden = true;
     selected = [];
     options.replaceChildren();
     defaultModel.replaceChildren();
@@ -142,10 +150,19 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
     void perform(async () => {
       resetModels();
       const result = await request('/api/settings/gateway/test', { data: connection() });
+      if (result.gatewayStatus) {
+        showGatewayTestIssue(status, signIn, result.gatewayStatus);
+        return;
+      }
       chooseModels(result.models, result.maxSelected);
       setText(status, message('gateway.connected'));
     }, message('gateway.testing'));
   });
+  signIn.addEventListener('click', () => void perform(async () => {
+    const outcome = await signInGateway();
+    if (outcome?.text) setText(status, outcome.text);
+    if (outcome?.status?.state === 'serving') signIn.hidden = true;
+  }, message('llmGateway.signing-in')));
   save.addEventListener('click', () => void perform(async () => {
     await request('/api/settings/gateway/save', { data: { ...connection(), selected, alias: defaultModel.value, locale: getLocale() } });
     saved = true;
@@ -194,14 +211,14 @@ export async function checkSavedGateway(status) {
   status.hidden = false;
   setText(status, message('gateway.saved-testing'));
   try {
-    await request(gatewaySettingsPath + '/test', { data: {} });
-    setText(status, message('gateway.saved-passed'));
+    const result = await request(gatewaySettingsPath + '/test', { data: {} });
+    setText(status, result.gatewayStatus ? gatewayIssueText(result.gatewayStatus) : message('gateway.saved-passed'));
   } catch (error) {
     setText(status, joinText([message('gateway.saved-failed'), errorText(error)], ' '));
   }
 }
 
-export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, recheckBuiltin) {
+export function bindGatewaySettings(openPanel, closePanel, recheckBuiltin, signInGateway) {
   const find = (id) => document.getElementById(id);
   const opener = find('open-gateway-settings');
   const editor = find('gateway-editor');
@@ -221,6 +238,7 @@ export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, 
     const alias = find('gateway-editor-default');
     const status = find('gateway-editor-status');
     const test = find('gateway-editor-test');
+    const signIn = find('gateway-editor-sign-in');
     const save = find('gateway-editor-save');
     const cancel = find('gateway-editor-cancel');
     let initial;
@@ -235,7 +253,7 @@ export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, 
       return { ...(url !== (initial?.url ?? '') && { url }), ...(!activeBuiltin() && editingKey && { key: key.value }) };
     }
     function controls() {
-      for (const field of [address, key, replaceKey, alias, test]) field.disabled = Boolean(busy) || !initial;
+      for (const field of [address, key, replaceKey, alias, test, signIn]) field.disabled = Boolean(busy) || !initial;
       credentials.hidden = !initial || activeBuiltin();
       const keyConfigured = initial?.keyConfigured && !usingRemote;
       keyStatus.hidden = replaceKey.hidden = !keyConfigured;
@@ -248,6 +266,7 @@ export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, 
     }
     function resetTest() {
       chooseDefault.hidden = true;
+      signIn.hidden = true;
       alias.replaceChildren();
     }
 
@@ -293,6 +312,18 @@ export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, 
       test.focus();
     }, { signal });
     alias.addEventListener('change', controls, { signal });
+    signIn.addEventListener('click', async () => {
+      if (busy) return;
+      busy = 'sign-in';
+      controls();
+      setText(status, message('llmGateway.signing-in'));
+      const outcome = await signInGateway();
+      if (signal.aborted) return;
+      if (outcome?.text) setText(status, outcome.text);
+      if (outcome?.status?.state === 'serving') signIn.hidden = true;
+      busy = undefined;
+      controls();
+    }, { signal });
     editor.addEventListener('submit', async (event) => {
       event.preventDefault();
       if (test.disabled) return;
@@ -305,7 +336,7 @@ export function bindGatewaySettings(openPanel, closePanel, explainBuiltinIssue, 
         if (signal.aborted) return;
         if (activeBuiltin() || result.builtin || result.gatewayStatus) void recheckBuiltin();
         if (result.gatewayStatus) {
-          setText(status, explainBuiltinIssue(result.gatewayStatus));
+          showGatewayTestIssue(status, signIn, result.gatewayStatus);
           return;
         }
         if (result.needsDefault) {

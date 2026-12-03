@@ -9,6 +9,22 @@ import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { HttpError } from './errors.ts';
 
+type BuiltinTestTarget = { address?: string; status: () => Promise<BuiltinGatewayView> };
+type BuiltinTestRecovery = BuiltinTestTarget & { prepare?: () => Promise<BuiltinGatewayView>; pending: boolean };
+
+function matchesBuiltinTestAddress(address: string, builtinAddress?: string) {
+  if (!builtinAddress) return false;
+  const actual = new URL(address);
+  const builtin = new URL(builtinAddress);
+  return isLoopbackGateway(actual) && actual.protocol === builtin.protocol && actual.port === builtin.port &&
+    actual.pathname === builtin.pathname;
+}
+
+function stoppedForSignIn(view: BuiltinGatewayView) {
+  return view.installed && view.managed && view.state === 'stopped' &&
+    (view.issue?.code === 'token-missing' || view.issue?.code === 'token-expired');
+}
+
 export function gatewayAddress(url: unknown) {
   const raw = typeof url === 'string' && url.length <= 2048 ? url.trim() : '';
   const address = /^https?:\/\//i.test(raw) && !/[\u0000-\u0020\u007f\\?#]/.test(raw) ? URL.parse(raw) : null;
@@ -207,13 +223,17 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     savedRemoteAddress() { return savedRemote()?.url; },
     savedRemoteConnection: savedRemote,
     async testEdit(session: string, input: Record<string, unknown>, defaultAlias: string,
-      recovery?: { prepare: () => Promise<BuiltinGatewayView>; pending: boolean; address?: string }) {
+      recovery?: BuiltinTestRecovery) {
       const pending = recovery?.pending && !Object.keys(input).length && !current().url;
       let connection = pending ? undefined : edit(input);
-      const builtin = pending || (connection && (isActiveBuiltin(connection.url) || !connection.key && connection.url === recovery?.address));
+      const local = connection && !input.key && matchesBuiltinTestAddress(connection.url, recovery?.address);
+      if (local && connection) connection.key = '';
+      const builtin = pending || local || (connection && isActiveBuiltin(connection.url));
       if (recovery && builtin) {
-        const status = await recovery.prepare();
-        if ((pending || status.managed) && (status.issue || status.state !== 'serving')) {
+        const current = await recovery.status();
+        const hasSignInDiagnosis = stoppedForSignIn(current) && Boolean(current.refreshError);
+        const status = recovery.prepare && !hasSignInDiagnosis ? await recovery.prepare() : current;
+        if (stoppedForSignIn(status) || recovery.prepare && (pending || status.managed) && (status.issue || status.state !== 'serving')) {
           return { gatewayStatus: status, models: undefined, needsDefault: undefined, builtin: undefined };
         }
         if (status.managed) connection = gatewayInput({ url: `http://127.0.0.1:${status.port}/v1` });
@@ -233,8 +253,14 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
       return apply(() => persist(connection, () => store.saveGatewayConnection(catalog, builtIns, alias, builtin)), connection,
         input.alias as string | undefined);
     },
-    async test(session: string, input: Record<string, unknown>, remoteRequested = false) {
-      const catalog = await test(session, setupConnection(input, remoteRequested));
+    async test(session: string, input: Record<string, unknown>, remoteRequested = false, target?: BuiltinTestTarget) {
+      const connection = setupConnection(input, remoteRequested);
+      const builtin = !connection.key && matchesBuiltinTestAddress(connection.url, target?.address);
+      if (builtin && target) {
+        const status = await target.status();
+        if (stoppedForSignIn(status)) return { gatewayStatus: status };
+      }
+      const catalog = await test(session, connection, undefined, builtin || isActiveBuiltin(connection.url));
       return { models: catalog.ids, maxSelected: maxSelectedModels };
     },
     save(session: string, input: Record<string, unknown>, remoteRequested = false) {

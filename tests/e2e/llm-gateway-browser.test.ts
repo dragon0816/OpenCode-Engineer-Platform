@@ -222,6 +222,7 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
   let expired = false;
   let stale = false;
   let issue: Record<string, unknown> | null = null;
+  let refreshError: string | null = null;
   let listed = 0;
   const listedModels: string[] = [...gatewayAliases];
   const calls: string[][] = [];
@@ -232,9 +233,11 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     if (args[0] === 'sync') stale = false;
     if (args[0] === 'refresh-token') {
       if (!configured) return { code: 1, json: { ok: false, code: 'no_upstream' } };
+      if (refreshError && !args.includes('--restart')) return { code: 1, json: { ok: false, code: refreshError } };
       await signIn.promise;
       tokenPresent = true;
       expired = false;
+      refreshError = null;
       if (args.includes('--restart')) serving = true;
       issue = null;
       return { code: 0, json: { ok: true, code: 'renewed' } };
@@ -242,7 +245,8 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     if (args[0] === 'start' || args[0] === 'restart') { serving = true; issue = null; }
     return { code: 0, json: { ok: true, configured, port: 4105, state: serving ? 'serving' : 'stopped', ours: serving,
       issue: issue ?? (!configured ? { code: 'upstream-missing' } : !tokenPresent ? { code: 'token-missing' } : null),
-      config_stale: stale, token: { present: tokenPresent, expired, ...(tokenPresent && { days_left: 21 }) } } };
+      config_stale: stale, last_refresh_error: refreshError,
+      token: { present: tokenPresent, expired, ...(tokenPresent && { days_left: 21 }) } } };
   } });
   const page = await chromium(join(root, 'browser'));
   const handoff = Promise.withResolvers<string>();
@@ -384,6 +388,19 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     await click('#gateway-editor-test');
     await page.ready(textIs('#gateway-editor-status', 'Connection test passed.'));
     assert.deepEqual(calls.slice(since).filter(([command]) => command !== 'status'), [['sync'], ['refresh-token'], ['start', '--wait', '30']]);
+
+    serving = tokenPresent = false;
+    refreshError = 'no_kerberos_ticket';
+    issue = { code: 'token-missing' };
+    const guidance = 'Windows has no company domain sign-in credentials. Connect to the company network or VPN, press Win+L to lock the PC, sign back in to Windows, then select Sign in and start.';
+    await click('#gateway-editor-test');
+    const editorSignIn = '#gateway-editor-sign-in';
+    await page.ready(textIs('#gateway-editor-status', guidance) + ' && ' + shown(editorSignIn));
+    await selectLocale(page, 'zh-TW');
+    await page.ready(textIs(editorSignIn, '登入並啟動') + ' && document.querySelector("#gateway-editor-status").textContent.includes("公司網域登入憑證")');
+    await click(editorSignIn);
+    await page.ready('!' + shown(editorSignIn));
+    assert.deepEqual(calls.filter(args => args[0] === 'refresh-token').at(-1), ['refresh-token', '--force', '--restart']);
   } finally {
     signIn.resolve();
     if (!done) await page.evaluate(`document.querySelector('#open-settings').click();

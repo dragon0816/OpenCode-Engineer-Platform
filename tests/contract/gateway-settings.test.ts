@@ -9,6 +9,7 @@ import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { gatewayAliases, gatewayCredentialNames, savedRemoteGatewayNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { BuiltinGateway } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { gatewayBuiltinSetupFile } from '../../packages/contracts/src/gateway-handoff.ts';
 import { webAPI } from '../e2e/web-api.ts';
 
@@ -18,7 +19,7 @@ const newUrl = 'https://next-gateway.example/service';
 const normalizedUrl = newUrl + '/v1';
 const [urlName, keyName] = gatewayCredentialNames;
 
-async function fixture(options: { missingDefault?: boolean; writeFailure?: boolean; pendingBuiltin?: boolean } = {}) {
+async function fixture(options: { missingDefault?: boolean; writeFailure?: boolean; pendingBuiltin?: boolean; missingTicket?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'oep-gateway-api-'));
   const oldKey = randomUUID();
   const newKey = randomUUID();
@@ -26,9 +27,11 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
   const builtin = join(root, 'builtin');
   const pending = join(root, gatewayBuiltinSetupFile);
   const builtinState = { healthy: false, models: false };
-  if (options.pendingBuiltin) {
+  if (options.pendingBuiltin || options.missingTicket) {
     mkdirSync(builtin);
     writeFileSync(join(builtin, 'gateway.json'), '{"port":4100,"default_model":"fixture-chat"}');
+  }
+  if (options.pendingBuiltin) {
     writeFileSync(pending, 'local');
   }
   const ids = options.missingDefault ? ['new-model-a', 'new-model-b'] : [...gatewayAliases];
@@ -39,13 +42,18 @@ async function fixture(options: { missingDefault?: boolean; writeFailure?: boole
   let restarts = 0;
   const runtime = {
     root, version: '2.3.2', alias: gatewayAliases[0], aliases: gatewayAliases, builtInAliases: gatewayAliases,
-    credentialsConfigured: true, aliasHealth: () => gatewayAliases.map((alias) => ({ alias, healthy: true })),
+    credentialsConfigured: !options.missingTicket, aliasHealth: () => gatewayAliases.map((alias) => ({ alias, healthy: true })),
     redact: (value: string) => value, endpoint: { request: async () => new Response(null, { status: 503 }) },
     checkModel: () => { checking.resolve(); return checkDone.promise; },
   } as unknown as Runtime;
   const server = await startAdapter(root, runtime, () => {}, false, () => { restarts++; },
     undefined, undefined, undefined, undefined, {
       ...(options.pendingBuiltin && { dataRoot: root, gatewayDetect: { handoffPath: join(builtin, 'handoff.json'), homes: { oep: builtin } } }),
+      ...(options.missingTicket && { builtinGateway: new BuiltinGateway({ home: builtin, platform: 'linux', cli: async ([action]) => {
+        assert.equal(action, 'status');
+        return { code: 0, json: { ok: true, managed: true, configured: true, port: 4100, state: 'stopped',
+          token: { present: false }, issue: { code: 'token-missing' }, last_refresh_error: 'no_kerberos_ticket' } };
+      } }) }),
       gatewayCredentials: {
         readCredentials: (names) => Object.fromEntries(names.map((name) => [name, values.get(name)])),
         writeCredential(name, value) {
@@ -141,6 +149,22 @@ test('automatic built-in selection keeps the working connection until keyless mo
   assert.equal(f.values.get(savedRemoteGatewayNames[0]), oldUrl);
   assert.equal(existsSync(f.pending), false);
   assert.equal(f.restarts(), 1);
+});
+
+test('both connection tests report the matching built-in gateway’s missing Windows sign-in', async (t) => {
+  const f = await fixture({ missingTicket: true });
+  t.after(() => f.close());
+  for (const path of ['/api/settings/gateway/test', endpoint + '/test']) {
+    const result = await f.api.post(path, { url: 'http://localhost:4100/v1' });
+    assert.equal(result.status, 200);
+    const body = await result.json();
+    assert.equal(body.gatewayStatus.state, 'stopped');
+    assert.equal(body.gatewayStatus.issue.code, 'token-missing');
+    assert.equal(body.gatewayStatus.refreshError, 'no_kerberos_ticket');
+    assert.equal(body.models, undefined);
+  }
+  await f.post('test', { url: '127.0.0.1:4101' }, 400, 'gateway-setup-refused');
+  assert.deepEqual(f.writes, []);
 });
 
 for (const change of ['url', 'key', 'both'] as const) {
