@@ -139,6 +139,9 @@ test('first launch verifies the built-in gateway without its legacy key and can 
   const store = new WebStore(join(root, 'web.sqlite'));
   let healthy = false;
   let models = false;
+  const gateway = new BuiltinGateway({ home, cli: async () => ({ code: 0, json: {
+    ok: true, port: 4105, state: 'serving', ours: true, managed: true,
+  } }) });
   const connect = (workbench = store) => startupGatewayConnection(root, workbench, credentials, true, { oep: home }, async (input, init) => {
     const url = new URL(String(input));
     const builtin = url.hostname === '127.0.0.1';
@@ -147,7 +150,7 @@ test('first launch verifies the built-in gateway without its legacy key and can 
       return Response.json({ object: 'list', data: [{ id: 'fixture-chat' }] });
     }
     return new Response(null, { status: 401 });
-  });
+  }, gateway);
   try {
     assert.equal((await connect()).url, remoteUrl);
     assert.equal(store.gatewayUsesBuiltin(), false);
@@ -185,6 +188,35 @@ test('first launch verifies the built-in gateway without its legacy key and can 
     assert.equal(existsSync(marker), true);
     assert.equal(store.gatewayUsesBuiltin(), false);
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('first launch will not adopt a listener without matching built-in ownership', async () => {
+  const home = scratch();
+  const store = new WebStore(join(home, 'web.sqlite'));
+  try {
+    writeFileSync(join(home, 'gateway.json'), '{"port":4105}');
+    const pending = join(home, gatewayBuiltinSetupFile);
+    writeFileSync(pending, 'local');
+    let calls = 0;
+    let writes = 0;
+    const credentials = { readCredentials: () => ({ [gatewayCredentialNames[0]]: 'http://127.0.0.1:4105/v1' }),
+      writeCredential: () => { writes++; } };
+    const fetchGateway: typeof fetch = async input => {
+      calls++;
+      return new URL(String(input)).pathname.endsWith('/models') ? Response.json({ data: [{ id: 'model-a' }] }) : new Response(null);
+    };
+    for (const [ours, port] of [[false, 4105], [true, 4106]] as const) {
+      const gateway = new BuiltinGateway({ home, cli: async args => {
+        assert.deepEqual(args, ['status', '--quick']);
+        return { code: 0, json: { ok: true, state: 'serving', ours, managed: true, port } };
+      } });
+      assert.equal((await startupGatewayConnection(home, store, credentials, true, { oep: home }, fetchGateway, gateway)).url, undefined);
+    }
+    assert.equal(calls, 0);
+    assert.equal(writes, 0);
+    assert.equal(store.gatewayUsesBuiltin(), false);
+    assert.equal(existsSync(pending), true);
+  } finally { store.close(); rmSync(home, { recursive: true, force: true }); }
 });
 
 test('launch and connection tests synchronize valid gateway settings and try missing sign-in once', async () => {
