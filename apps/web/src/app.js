@@ -215,7 +215,7 @@ function setControls() {
   const blocked = !current ? true : (!gatewayConfigured && (assistant?.modelSource ?? 'gateway') === 'gateway') ||
     uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating || current.recall?.pending);
   const busy = Boolean(current) && activeStates.has(current.state?.runs.at(-1)?.state);
-  send.disabled = arriving ? stopped || arriving.held
+  send.disabled = arriving ? stopped || Boolean(arriving.held)
     : !current ? !canStartMainSession() || !gatewayConfigured || uploadBusy || sending || stopped : blocked || busy;
   sendWhileRunning.hidden = !cancellable || !busy;
   sendWhileRunning.disabled = blocked || !busy;
@@ -1368,7 +1368,8 @@ function updateProgress() {
   if (stopped) return;
   if (arriving) {
     const text = joinText([arriving.fresh ? message('chat.creating-conversation') : message('chat.loading-session'),
-      arriving.held && message('chat.message-waits-for-conversation')].filter(Boolean));
+      arriving.held === 'command' ? message('chat.command-waits-for-conversation')
+        : arriving.held && message('chat.message-waits-for-conversation')].filter(Boolean));
     if (progress.textContent !== resolveText(text)) setText(progress, text);
     progressWriter.hidden = true;
     return;
@@ -1821,6 +1822,8 @@ document.addEventListener('keydown', (event) => {
 
 function select(id) {
   if (!closePanel(false)) return;
+  // Opening another conversation gives up one that is still being created or loaded; nothing typed is lost.
+  leaveArrival();
   voice.cancel();
   find('project-read').open = false;
   setAttachMenu(false);
@@ -2061,6 +2064,8 @@ function renderAssistantSessions(group, entry, query) {
         if (narrowNavigation.matches) setSidebar(false);
         (entry.state === 'archived' ? sessionTitle : prompt).focus();
       });
+      // A conversation can be opened while another one is being created (see leaveArrival), whenever the list is drawn.
+      link.disabled = stopped;
       setAttribute(link, 'title', label);
       const name = node('span', label, 'session-name');
       name.classList.toggle('session-name-default', !session.title);
@@ -3861,34 +3866,39 @@ async function removeSession(session, opener) {
  * conversation to select. From the click on, the composer belongs to that conversation. The conversation being left
  * keeps the draft it had, what the owner types meanwhile arrives in the opened conversation, and a message sent
  * meanwhile waits and is sent there (see the composer's submit). Without this, a message sent while the request ran
- * went to the conversation being left. Resolves the opened conversation, or nothing when it could not be opened.
+ * went to the conversation being left. Resolves the opened conversation, or nothing when it could not be opened or
+ * the owner opened another conversation first (see leaveArrival).
  */
 async function arriveIn(open, fresh = false) {
+  // A conversation that is still being opened is given up for this one.
+  leaveArrival();
   const origin = current;
   // With no conversation open, the text in the composer is already meant for the one being opened and stays.
   const left = origin ? prompt.value : '';
-  const arrival = { fresh, held: false, done: Promise.withResolvers() };
+  const arrival = { fresh, held: false, done: Promise.withResolvers(), origin, left };
   prompt.value = origin ? '' : prompt.value;
   arriving = arrival;
   setControls();
   updateProgress();
+  let id;
   let opened;
   let typed;
-  const joined = (...parts) => parts.filter(Boolean).join('\n');
   try {
-    const id = await open();
-    if (id !== undefined && !stopped) {
+    id = await open();
+    if (id !== undefined && !stopped && !arrival.abandoned) {
       if (current === origin) {
         typed = prompt.value;
         // select() saves the composer as the draft of the conversation being left.
         prompt.value = left;
       }
+      arrival.landing = true;
       select(id);
       if (current?.id === id) opened = id;
     }
   } finally {
-    if (opened !== undefined) prompt.value = joined(prompt.value, typed);
-    else if (current === origin) prompt.value = joined(left, typed ?? prompt.value);
+    if (arrival.abandoned) keepTyped(arrival, id);
+    else if (opened !== undefined) prompt.value = joinLines(prompt.value, typed);
+    else if (current === origin) prompt.value = joinLines(left, typed ?? prompt.value);
     if (arriving === arrival) arriving = undefined;
     arrival.done.resolve(opened);
     setControls();
@@ -3920,6 +3930,69 @@ async function createAgentSession(agentId) {
     if (current) prompt.focus();
   }
   return current;
+}
+
+function joinLines(...parts) {
+  return parts.filter(Boolean).join('\n');
+}
+
+/**
+ * The owner opened another conversation while one was still being created or loaded. The switch wins: the buttons of
+ * the other conversations stay usable, and a request that hangs must not keep the owner out of them. Nothing typed is
+ * lost. The conversation being left gets back the draft it had at the click, before select() saves the composer for
+ * it. What was typed since, sent with Enter or not, belongs to the conversation that was being opened and waits there
+ * as its draft (see keepTyped). OEP does not send it by itself: the owner is no longer looking at that conversation.
+ * Before this, the switch saved the new conversation's text as the left conversation's draft, over the draft it had,
+ * a message sent with Enter was never sent, and the page then jumped to the new conversation.
+ */
+function leaveArrival() {
+  const arrival = arriving;
+  if (!arrival || arrival.landing) return;
+  arrival.abandoned = true;
+  arrival.typed = prompt.value;
+  prompt.value = arrival.left;
+  arriving = undefined;
+  // A message or command held for that conversation is released without being sent (see heldForArrival).
+  arrival.done.resolve(undefined);
+}
+
+/**
+ * Keeps what the owner typed for a conversation they left before it opened. It becomes that conversation's draft. If
+ * the conversation could not be opened, it returns to the conversation it was typed in, as it does when the owner
+ * stayed. Where neither can take a draft, it is added to the composer, so the text is never dropped.
+ */
+function keepTyped(arrival, id) {
+  const { typed, origin } = arrival;
+  if (!typed) return;
+  // A draft recalled from a waiting message replaces the saved draft when its conversation opens.
+  const takes = (session) => session !== undefined && knownSessions.has(session) && !readRecall(session);
+  const addDraft = (session) => drafts.set(session, { ...drafts.get(session), text: joinLines(drafts.get(session)?.text, typed) });
+  if (id !== undefined && current?.id === id) prompt.value = joinLines(prompt.value, typed);
+  else if (takes(id)) {
+    addDraft(id);
+    setText(find('command-toast'), arrival.held === 'message' ? message('chat.message-kept-as-draft') : message('chat.typed-kept-as-draft'));
+  } else if (origin && current?.id === origin.id) prompt.value = joinLines(prompt.value, typed);
+  else if (takes(origin?.id)) addDraft(origin.id);
+  else prompt.value = joinLines(prompt.value, typed);
+}
+
+/**
+ * Holds a message or a command the owner sent while a conversation is being opened until that conversation is there.
+ * The composer is read-only meanwhile. Resolves true when the conversation opened and is the current one, so what was
+ * held goes there and never to the conversation being left. One thing is held at a time.
+ */
+async function heldForArrival(kind = 'message') {
+  const arrival = arriving;
+  if (!arrival) return true;
+  if (arrival.held) return false;
+  arrival.held = kind;
+  prompt.readOnly = true;
+  setControls();
+  updateProgress();
+  let opened;
+  try { opened = await arrival.done.promise; }
+  finally { prompt.readOnly = false; }
+  return opened !== undefined && current?.id === opened && !arriving;
 }
 const attachOptions = [...attachMenu.querySelectorAll('button')];
 pick.addEventListener('click', () => {
@@ -4304,16 +4377,7 @@ find('composer').addEventListener('submit', async (event) => {
   if (arriving) {
     // Sent while a conversation is being created or opened: the message waits and goes to that conversation, never
     // to the one being left. Nothing is sent when the conversation could not be opened; the text stays in the composer.
-    const arrival = arriving;
-    if (arrival.held || !prompt.value.trim()) return;
-    arrival.held = true;
-    prompt.readOnly = true;
-    setControls();
-    updateProgress();
-    let opened;
-    try { opened = await arrival.done.promise; }
-    finally { prompt.readOnly = false; }
-    if (opened === undefined || current?.id !== opened || arriving) return;
+    if (!prompt.value.trim() || !await heldForArrival()) return;
     setControls();
   }
   const whileRunning = send.disabled && !sendWhileRunning.hidden && !sendWhileRunning.disabled;
