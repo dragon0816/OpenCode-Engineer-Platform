@@ -178,14 +178,16 @@ export async function projectGitStatus(root: string, signal: AbortSignal, execut
   } catch { return undefined; }
 }
 
-export type DiffSide = { kind: 'text'; text: string } | { kind: 'binary' | 'large' | 'unavailable' };
+export type DiffSide = { kind: 'text'; text: string } | { kind: 'binary' | 'encoding' | 'large' | 'unavailable' };
 export function diffSide(bytes: Buffer): DiffSide {
   if (bytes.length > projectDiffBytes) return { kind: 'large' };
+  if (bytes[0] === 0xfe && bytes[1] === 0xff || bytes[0] === 0xff && bytes[1] === 0xfe) return { kind: 'encoding' };
+  if (bytes.some(byte => byte < 0x09 || byte === 0x0b || byte === 0x0c || byte >= 0x0e && byte <= 0x1f || byte === 0x7f)) {
+    return { kind: 'binary' };
+  }
   try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return { kind: 'text', text };
-  } catch { /* Non-UTF-8 files are binary for this preview. */ }
-  return { kind: 'binary' };
+    return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+  } catch { return { kind: 'encoding' }; }
 }
 
 export async function projectGitBase(root: string, head: string | undefined, path: string, signal: AbortSignal): Promise<DiffSide> {

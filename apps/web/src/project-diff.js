@@ -1,4 +1,4 @@
-import { formatNumber, message, setText } from './i18n.js';
+import { formatNumber, joinText, message, setText } from './i18n.js';
 
 // Myers' shortest edit script with a bounded edit distance for the workbench.
 function sequenceDiff(before, after, limit) {
@@ -49,8 +49,13 @@ const maxLines = 8000;
 const contextLines = 3;
 const diffNotes = {
   binary: message('project.diff-binary'),
+  encoding: message('project.diff-encoding'),
   large: message('project.diff-large'),
   unavailable: message('project.diff-unavailable'),
+  absentBefore: joinText([message('project.before'), message('project.absent')]),
+  absentAfter: joinText([message('project.after'), message('project.absent')]),
+  lineEndings: message('project.diff-line-endings'),
+  unchanged: message('project.diff-unchanged'),
 };
 
 function highlightWords(removed, added) {
@@ -70,8 +75,8 @@ function highlightWords(removed, added) {
 }
 
 export function projectDiffHunks(before, after) {
-  const oldLines = lines(before);
-  const newLines = lines(after);
+  const oldLines = lines(before ?? '');
+  const newLines = lines(after ?? '');
   if (oldLines.length > maxLines || newLines.length > maxLines) return;
   const edits = sequenceDiff(oldLines, newLines, 768);
   if (!edits) return;
@@ -109,7 +114,9 @@ export function projectDiffHunks(before, after) {
       if (trailing) groups.push({ rows: rows.slice(-trailing) });
     }
   }
-  return { added, removed, groups };
+  const note = added || removed ? undefined : before === null ? 'absentBefore' : after === null ? 'absentAfter' :
+    before === after ? 'unchanged' : 'lineEndings';
+  return { added, removed, groups, note };
 }
 
 function element(tag, className, text) {
@@ -157,8 +164,8 @@ export function renderProjectDiff(path, result) {
   totals.append(element('span', 'project-diff-add-count', () => '+' + formatNumber(diff.added)()), ' ',
     element('span', 'project-diff-remove-count', () => '−' + formatNumber(diff.removed)()));
   header.append(totals);
-  if (!diff.added && !diff.removed) {
-    view.append(element('p', 'project-diff-note', message('project.diff-unchanged')));
+  if (diff.note) {
+    view.append(element('p', 'project-diff-note', diffNotes[diff.note]));
     return view;
   }
   for (const { collapsed, rows } of diff.groups) {

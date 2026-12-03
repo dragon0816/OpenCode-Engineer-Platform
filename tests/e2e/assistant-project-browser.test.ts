@@ -848,6 +848,8 @@ async function verifyExplorer(db: WebStore) {
   await db.assistantProjects!.stage(entry.id, proposal, 'workflow', 'local', [
     { path: 'existing.txt', before: createHash('sha256').update('Synthetic original').digest('hex'), after: Buffer.from('Synthetic approved') },
     { path: 'new.txt', before: null, after: Buffer.from('Synthetic new') },
+    { path: 'empty.txt', before: null, after: Buffer.alloc(0) },
+    { path: 'legacy.txt', before: null, after: Buffer.from('Café\n', 'latin1') },
   ]);
   await click(toggle);
   await wait(item('new.txt') + ' [data-marker=new]');
@@ -859,6 +861,12 @@ async function verifyExplorer(db: WebStore) {
   await wait('[data-project-change="' + proposal + '"]');
   await click('[data-project-change="' + proposal + '"]');
   await wait('#project-change-apply');
+  assert.equal(await page.evaluate(`[...document.querySelectorAll('.project-unified-diff')].find(view =>
+    view.querySelector('.project-diff-path').textContent === 'empty.txt')?.querySelector('.project-diff-note')?.textContent`),
+    'Before · File absent');
+  assert.equal(await page.evaluate(`[...document.querySelectorAll('h3')].find(heading =>
+    heading.textContent === 'legacy.txt')?.nextElementSibling?.querySelector('section:last-child pre')?.textContent`),
+    'This file is not UTF-8 text.');
   await click('#project-change-apply');
   await wait('#project-change-revert');
   await page.evaluate("[...document.querySelectorAll('#panel-tabs [role=tab]')].find(tab => tab.textContent === 'Project files').click()");

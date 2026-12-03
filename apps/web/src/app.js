@@ -2581,7 +2581,7 @@ function openProjectChanges(agentId, opener, changeId) {
     if (change.origin === 'remote') content.append(node('p', message('project.remote-review')));
     for (const { path, before, after } of change.files) {
       if ([before, after].every(value => typeof value === 'string' || value === null)) {
-        content.append(renderProjectDiff(path, { kind: 'diff', before: before ?? '', after: after ?? '' }));
+        content.append(renderProjectDiff(path, { kind: 'diff', before, after }));
         continue;
       }
       const summary = node('h3', path);
@@ -2589,7 +2589,8 @@ function openProjectChanges(agentId, opener, changeId) {
       const diff = node('div', undefined, 'project-file-diff');
       const add = (label, value) => {
         const part = node('section');
-        const text = typeof value === 'string' ? value : value ? message('project.binary', value) : message('project.absent');
+        const text = typeof value === 'string' ? value : value?.encoding ? message('project.diff-encoding') :
+          value ? message('project.binary', value) : message('project.absent');
         const pre = node('pre', text);
         pre.toggleAttribute('data-ui-content', typeof value === 'string');
         part.append(node('h4', label), pre);

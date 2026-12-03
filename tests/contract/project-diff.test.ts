@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { diffSide } from '../../apps/adapter/src/runs/project-file-git.ts';
 
 type Row = { kind: string; text: string; old?: number; next?: number; noNewline?: boolean;
   parts?: { marked: boolean; text: string }[] };
-type Diff = { added: number; removed: number; groups: { collapsed?: boolean; rows: Row[] }[] };
+type Diff = { added: number; removed: number; groups: { collapsed?: boolean; rows: Row[] }[]; note?: string };
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } });
 const { projectDiffHunks } = await import(new URL('../../apps/web/src/project-diff.js', import.meta.url).href) as {
-  projectDiffHunks(before: string, after: string): Diff | undefined;
+  projectDiffHunks(before: string | null, after: string | null): Diff | undefined;
 };
 
 test('unified hunks retain line numbers, collapse context and mark only changed words', () => {
@@ -35,4 +36,19 @@ test('added and deleted files show every line, including blank lines and a missi
   const eol = projectDiffHunks('same', 'same\n')!;
   assert.deepEqual([eol.added, eol.removed], [1, 1]);
   assert.equal(projectDiffHunks('', 'once\n'.repeat(8001)), undefined);
+});
+
+test('an absent side and a line-ending-only edit have distinct notes', () => {
+  assert.equal(projectDiffHunks(null, '')?.note, 'absentBefore');
+  assert.equal(projectDiffHunks('', null)?.note, 'absentAfter');
+  assert.equal(projectDiffHunks('', '')?.note, 'unchanged');
+  assert.equal(projectDiffHunks('first\r\nsecond\r\n', 'first\nsecond\n')?.note, 'lineEndings');
+  assert.equal(projectDiffHunks('same', 'same\n')?.note, undefined);
+  assert.equal(projectDiffHunks(null, 'new file\n')?.note, undefined);
+});
+
+test('a text encoding error is distinct from binary bytes', () => {
+  assert.deepEqual(diffSide(Buffer.from('Café\n', 'latin1')), { kind: 'encoding' });
+  assert.deepEqual(diffSide(Buffer.from([0xff, 0xfe, 0x41, 0])), { kind: 'encoding' });
+  assert.deepEqual(diffSide(Buffer.from([0, 0xff, 0x7f])), { kind: 'binary' });
 });

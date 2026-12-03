@@ -1048,8 +1048,9 @@ export class ProjectFolders {
       const decode = (item: Image | null) => {
         if (!item) return null;
         const bytes = Buffer.from(item.content, 'base64');
-        try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-        catch { return { bytes: bytes.length, sha256: item.sha256 }; }
+        const side = diffSide(bytes);
+        return side.kind === 'text' ? side.text :
+          { bytes: bytes.length, sha256: item.sha256, ...(side.kind === 'encoding' && { encoding: true }) };
       };
       return { path, before: decode(before), after: decode(after) };
     });

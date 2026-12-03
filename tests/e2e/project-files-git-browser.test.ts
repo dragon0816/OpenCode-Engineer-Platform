@@ -20,6 +20,7 @@ test('Chromium refreshes project files after terminal and external writes and sh
   const shots = resolve('.phase0/project-files-git');
   mkdirSync(shots, { recursive: true });
   const git = syntheticProjectGit(root);
+  git('config', 'core.autocrlf', 'false');
   const file = '量測 notes.txt';
   const middle = Array.from({ length: 14 }, (_, i) => 'Context line ' + (i + 1)).join('\n');
   const oldText = 'return old_value\n' + middle + '\nprint(old_value)\n';
@@ -29,6 +30,7 @@ test('Chromium refreshes project files after terminal and external writes and sh
   writeFileSync(join(root, '.gitignore'), '*.ignored\n');
   writeFileSync(join(root, 'retired/deleted.txt'), 'Deleted line one\nDeleted line two\n');
   writeFileSync(join(root, 'clean.txt'), 'Clean file\n');
+  writeFileSync(join(root, 'endings.txt'), 'same lines\n');
   writeFileSync(join(root, file), oldText);
   git('add', '.');
   git('commit', '-qm', 'Commit fixture');
@@ -36,6 +38,8 @@ test('Chromium refreshes project files after terminal and external writes and sh
   writeFileSync(join(root, 'added.txt'), '<img src=x onerror=alert(1)>\n' + 's'.repeat(380) + '\n');
   git('add', 'added.txt');
   writeFileSync(join(root, 'binary.bin'), Buffer.from([0, 255, 1]));
+  writeFileSync(join(root, 'legacy.txt'), Buffer.from('Café\n', 'latin1'));
+  writeFileSync(join(root, 'endings.txt'), 'same lines\r\n');
   writeFileSync(join(root, 'local.ignored'), 'Ignored fixture\n');
   rmSync(join(root, 'retired/deleted.txt'));
   rmdirSync(join(root, 'retired'));
@@ -62,15 +66,20 @@ test('Chromium refreshes project files after terminal and external writes and sh
       const wait = (selector: string, timeout = 16_000) => page.ready(query(selector) + '?.checkVisibility()', timeout);
       const click = (selector: string) => page.evaluate(query(selector) + '.click()');
       await wait('[data-agent="main"]');
-      const project = await page.evaluate<{ agent: { id: string; projectFolder: { revision: number } } }>(`(async () => {
+      const project = await page.evaluate<string>(`(async () => {
         const { request } = await import('/api.js');
         const { revision } = await request('/api/agents');
-        return request('/api/agents', { data: { revision, name: 'Synthetic Git project',
+        const { agent } = await request('/api/agents', { data: { revision, name: 'Synthetic Git project',
           projectFolder: { path: ${JSON.stringify(root)}, classification: 'public', confirm: true } } });
+        const workspace = agent.workspaces.find(item => item.isDefault);
+        await request('/api/agents/' + agent.id + '/workspaces/' + workspace.id + '/sessions', { data: {} });
+        return agent.id;
       })()`);
+      const projectLink = `[data-project-agent="${project}"] .project-rail-open`;
+      await page.evaluate("document.documentElement.dataset.beforeFixtureReload = 'true'");
       await page.command('Page.reload');
-      const projectLink = `[data-project-agent="${project.agent.id}"] .project-rail-open`;
-      await wait(projectLink);
+      await page.ready("!document.documentElement.dataset.beforeFixtureReload && " + query(projectLink) +
+        "?.checkVisibility() && document.querySelector('#new-session')?.disabled === false", 24_000);
       await click(projectLink);
       await wait('#toggle-project-files');
       await click('#toggle-project-files');
@@ -206,6 +215,13 @@ test('Chromium refreshes project files after terminal and external writes and sh
       await click(diffToggle);
       await wait(panel + ' .project-diff-note');
       assert.match(await page.evaluate<string>(query(panel + ' .project-diff-note') + '.textContent'), /二進位/);
+      for (const [name, expected] of [['legacy.txt', '此檔案不是 UTF-8 文字。'], ['endings.txt', '只有換行符號不同。']]) {
+        await openTree();
+        await openFile(name);
+        await click(diffToggle);
+        await wait(panel + ' .project-diff-note');
+        assert.equal(await page.evaluate(query(panel + ' .project-diff-note') + '.textContent'), expected);
+      }
       await openTree();
       await openFile('clean.txt');
       await wait(panel + ' .project-source');
