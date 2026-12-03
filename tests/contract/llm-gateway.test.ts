@@ -936,7 +936,7 @@ test('desktop setup signs in and selects the bundled gateway on fresh install an
       const models = ['preset-a', 'preset-b'];
       writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify({ ...config, upstreamUrl: origin + '/v1', models,
         defaultModel: models[0], port }));
-      writeFileSync(join(root, 'klist.cmd'), '@echo krbtgt/synthetic\r\n');
+      writeFileSync(join(root, 'klist.cmd'), '@echo foreign klist fixture\r\n');
       mkdirSync(windows, { recursive: true });
       copyFileSync(process.execPath, join(source, 'OEP.exe'));
       writeFileSync(join(source, 'package.json'), '{"type":"module"}');
@@ -946,6 +946,12 @@ test('desktop setup signs in and selects the bundled gateway on fresh install an
       const workerFiles = readdirSync(resolve('workers/python/oep_gateway')).filter(name => name.endsWith('.py'))
         .map(name => 'workers/python/oep_gateway/' + name).concat('workers/python/oep_gateway_run.py');
       for (const name of workerFiles) files[name] = readFileSync(resolve(name));
+      // The loopback upstream serves the synthetic token without Windows credentials. Exercise the missing-tool fallback.
+      const refreshScript = 'workers/python/oep_gateway/token_refresh.py';
+      const windowsKlist = String.raw`"$env:SystemRoot\System32\klist.exe"`;
+      const refreshSource = Buffer.from(files[refreshScript]).toString('utf8');
+      assert.ok(refreshSource.includes(windowsKlist));
+      files[refreshScript] = Buffer.from(refreshSource.replace(windowsKlist, '(Join-Path $env:TEMP "fixture-missing-klist.exe")'));
       for (const [name, bytes] of Object.entries(files)) {
         const target = join(source, name);
         mkdirSync(join(target, '..'), { recursive: true });
