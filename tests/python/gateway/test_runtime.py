@@ -324,13 +324,16 @@ class TokenRefresh(HomeCase):
 
     def test_script_follows_redirects_one_hop_at_a_time(self) -> None:
         script = token_refresh.REFRESH_SCRIPT
-        self.assertIn("UseDefaultCredentials = $true", script)
+        self.assertIn("UseDefaultCredentials = $upstream.Scheme -eq 'https'", script)
         self.assertIn("AllowAutoRedirect = $false", script)
         self.assertIn("for ($hop = 1; $hop -le 10; $hop++)", script)
 
     def test_script_uses_only_windows_klist(self) -> None:
         script = token_refresh.REFRESH_SCRIPT
-        self.assertIn(r'$klist = "$env:SystemRoot\System32\klist.exe"', script)
+        self.assertIn('$systemDirectory = [Environment]::SystemDirectory', script)
+        self.assertIn("$klist = Join-Path $systemDirectory 'klist.exe'", script)
+        self.assertIn(r"'Sysnative\klist.exe'", script)
+        self.assertIn('[Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess', script)
         self.assertIn('if (Test-Path -LiteralPath $klist -PathType Leaf)', script)
         self.assertIn('$tickets = (& $klist 2>&1 | Out-String)', script)
 
@@ -340,13 +343,31 @@ class TokenRefresh(HomeCase):
         shadow.write_text('@echo PATH klist ran\n', encoding='ascii')
         script = token_refresh.REFRESH_SCRIPT.replace(
             'Add-Type -AssemblyName System.Net.Http', "[Console]::WriteLine('handshake'); exit 0", 1)
-        command = f"$env:SystemRoot = {token_refresh.quoted(str(self.home))}; " \
-                  f"& {{ {script} }} -Base 'https://fixture.example.invalid' -SignIn '/login'"
+        script = script.replace("[Environment]::SystemDirectory", token_refresh.quoted(str(self.home)), 1)
+        command = f"& {{ {script} }} -Base 'https://fixture.example.invalid' -SignIn '/login'"
         result = subprocess.run([token_refresh.powershell_executable(), *SWITCHES, '-Command', command],
                                 capture_output=True, text=True, timeout=15,
                                 env={**os.environ, 'PATH': str(self.home) + os.pathsep + os.environ.get('PATH', '')})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), 'handshake')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows PowerShell')
+    def test_redirect_validates_the_resolved_target_before_sending_windows_credentials(self) -> None:
+        function = token_refresh.REFRESH_SCRIPT.split('function Get-SignInRedirect', 1)[1].split('Add-Type', 1)[0]
+        command = 'function Get-SignInRedirect' + function + r"""
+        $base = [Uri]'https://fixture.example.invalid'
+        $current = [Uri]'https://fixture.example.invalid/auth/start'
+        foreach ($location in @('../login', 'https://fixture.example.invalid/next',
+            'http://fixture.example.invalid/login', '//unrelated.invalid/login',
+            'https://fixture.example.invalid.unrelated.invalid/login', 'https://user@fixture.example.invalid/login')) {
+            $result = Get-SignInRedirect $base $current $location
+            if ($result) { $result.AbsoluteUri } else { 'blocked' }
+        }
+        """
+        result = token_refresh.run_powershell([token_refresh.powershell_executable(), *SWITCHES, '-Command', command], 15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['https://fixture.example.invalid/login',
+                         'https://fixture.example.invalid/next', 'blocked', 'blocked', 'blocked', 'blocked'])
 
 
 class Autostart(HomeCase):

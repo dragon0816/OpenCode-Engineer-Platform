@@ -16,7 +16,7 @@ The PowerShell part only obtains the token and hands it back on its standard
 output (a pipe this process reads, never a console or a log); this module
 checks it is a readable, unexpired, new JWT before writing it to the token
 file (with a .bak of the previous file). Redirects are followed one hop at a
-time because .NET drops credentials on a cross-host redirect.
+time and Windows credentials stay on the configured HTTPS host.
 """
 
 from __future__ import annotations
@@ -62,15 +62,26 @@ SCRIPT_FAILURES = {
 REFRESH_SCRIPT = r"""
 param([Parameter(Mandatory = $true)][string]$Base, [Parameter(Mandatory = $true)][string]$SignIn)
 $ErrorActionPreference = 'Stop'
-$klist = "$env:SystemRoot\System32\klist.exe"
+$systemDirectory = [Environment]::SystemDirectory
+$klist = Join-Path $systemDirectory 'klist.exe'
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $nativeKlist = Join-Path (Split-Path -Parent $systemDirectory) 'Sysnative\klist.exe'
+    if (Test-Path -LiteralPath $nativeKlist -PathType Leaf) { $klist = $nativeKlist }
+}
 if (Test-Path -LiteralPath $klist -PathType Leaf) {
     $tickets = (& $klist 2>&1 | Out-String)
     if ($tickets -notmatch 'krbtgt/') { [Console]::Error.WriteLine('no Kerberos ticket'); exit 10 }
 }
+function Get-SignInRedirect([Uri]$Upstream, [Uri]$Current, [string]$Location) {
+    $next = $null
+    if ([Uri]::TryCreate($Current, $Location, [ref]$next) -and $next.Scheme -eq 'https' -and
+        $next.IdnHost -eq $Upstream.IdnHost -and -not $next.UserInfo) { return $next }
+}
 Add-Type -AssemblyName System.Net.Http
 $jar = New-Object System.Net.CookieContainer
 $handler = New-Object System.Net.Http.HttpClientHandler
-$handler.UseDefaultCredentials = $true
+$upstream = [Uri]$Base
+$handler.UseDefaultCredentials = $upstream.Scheme -eq 'https'
 $handler.AllowAutoRedirect = $false
 $handler.CookieContainer = $jar
 $client = New-Object System.Net.Http.HttpClient($handler)
@@ -86,10 +97,10 @@ try {
         if ([int]$response.StatusCode -eq 401) {
             [Console]::Error.WriteLine("401 at hop $hop"); exit 11
         }
-        if (-not $response.Headers.Location) { break }
-        $location = $response.Headers.Location.ToString()
-        $url = if ($location -match '^https?://') { $location }
-               else { ([Uri]::new([Uri]$url, $location)).AbsoluteUri }
+        if ([int]$response.StatusCode -lt 300 -or [int]$response.StatusCode -ge 400 -or -not $response.Headers.Location) { break }
+        $next = Get-SignInRedirect $upstream ([Uri]$url) ($response.Headers.Location.ToString())
+        if (-not $next) { break }
+        $url = $next.AbsoluteUri
     }
 } finally { $client.Dispose() }
 if (-not $token) { [Console]::Error.WriteLine('no token cookie'); exit 12 }

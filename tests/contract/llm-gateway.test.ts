@@ -1011,9 +1011,8 @@ test('desktop setup signs in and selects the bundled gateway on fresh install an
     const server = createServer((request, response) => {
       if (request.url === '/oauth/oidc/login') {
         signIns++;
-        return response.writeHead(302, { location: '/signed-in' }).end();
+        return response.writeHead(200, { 'set-cookie': 'token=' + jwt + '; Path=/; HttpOnly' }).end();
       }
-      if (request.url === '/signed-in') return response.writeHead(200, { 'set-cookie': 'token=' + jwt + '; Path=/; HttpOnly' }).end();
       if (request.method === 'POST' && request.url === '/v1/chat/completions' && request.headers.authorization === 'Bearer ' + jwt) {
         authorized++;
         request.resume();
@@ -1048,10 +1047,10 @@ test('desktop setup signs in and selects the bundled gateway on fresh install an
       for (const name of workerFiles) files[name] = readFileSync(resolve(name));
       // The loopback upstream serves the synthetic token without Windows credentials. Exercise the missing-tool fallback.
       const refreshScript = 'workers/python/oep_gateway/token_refresh.py';
-      const windowsKlist = String.raw`"$env:SystemRoot\System32\klist.exe"`;
+      const windowsKlist = '[Environment]::SystemDirectory';
       const refreshSource = Buffer.from(files[refreshScript]).toString('utf8');
       assert.ok(refreshSource.includes(windowsKlist));
-      files[refreshScript] = Buffer.from(refreshSource.replace(windowsKlist, '(Join-Path $env:TEMP "fixture-missing-klist.exe")'));
+      files[refreshScript] = Buffer.from(refreshSource.replace(windowsKlist, '(Join-Path $env:TEMP "fixture-no-system-directory")'));
       for (const [name, bytes] of Object.entries(files)) {
         const target = join(source, name);
         mkdirSync(join(target, '..'), { recursive: true });
