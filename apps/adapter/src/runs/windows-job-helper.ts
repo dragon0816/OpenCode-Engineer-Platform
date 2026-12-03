@@ -251,49 +251,78 @@ export async function prepareJobHelper(data: string, env: NodeJS.ProcessEnv = pr
   return found;
 }
 
-let prepared: Promise<string | undefined> | undefined;
-let settled: { path: string; sha256: string } | undefined;
-let done = false;
-let reported = false;
-
-function unavailable(reason: string) {
-  if (!reported) console.error('OEP job helper is not used: ' + reason + '. Windows PowerShell runs the Job operations instead.');
-  reported = true;
-  return undefined;
-}
-
 /**
- * The settled program, if its bytes are still the verified ones. They are compared before every start: the program is
- * started by its path, so a file that was replaced or damaged since the start of OEP must not run. A few kilobytes are
- * read; that costs a fraction of a millisecond.
+ * What one process knows about the program: prepared once, in the background.
+ * - A caller waits for a preparation that is still running, but only the first time and not for longer than a build
+ *   normally takes. When that wait ran out (a compiler that hangs behind antivirus), every later caller gets "not
+ *   available" at once and uses PowerShell, until the preparation has settled. Each Job operation used to wait the
+ *   full time again.
+ * - A preparation that failed is not tried again in this process: the next start of OEP tries again.
+ * - The program's bytes are compared with the verified SHA-256 before every start. The program is started by its path,
+ *   so a file that was replaced or damaged since must not run. A few kilobytes are read; that costs a fraction of a
+ *   millisecond.
  */
-function current() {
-  if (!settled) return;
-  try { if (digest(readFileSync(settled.path)) === settled.sha256) return settled.path; }
-  catch { /* Removed since. */ }
-  jobHelperFailed('changed');
+export function helperState(prepare: () => Promise<Prepared>, waitMs = readyWaitMs, log: (line: string) => void = line => console.error(line)) {
+  let prepared: Promise<string | undefined> | undefined;
+  let settled: { path: string; sha256: string } | undefined;
+  let done = false;
+  let waitedOut = false;
+  let reported = false;
+
+  const unavailable = (reason: string) => {
+    if (!reported) log('OEP job helper is not used: ' + reason + '. Windows PowerShell runs the Job operations instead.');
+    reported = true;
+    return undefined;
+  };
+  const failed = (reason = 'start') => {
+    settled = undefined;
+    done = true;
+    prepared = Promise.resolve(unavailable(reason));
+  };
+  const current = () => {
+    if (!settled) return;
+    try { if (digest(readFileSync(settled.path)) === settled.sha256) return settled.path; }
+    catch { /* Removed since. */ }
+    failed('changed');
+  };
+  const get = (): Promise<string | undefined> => {
+    if (done) return Promise.resolve(current());
+    prepared ??= prepare().then(({ path, sha256, reason }) => {
+      // `failed` may have settled this state meanwhile; then its word stands.
+      if (done) return current();
+      done = true;
+      if (!path || !sha256) return unavailable(reason ?? 'build');
+      settled = { path, sha256 };
+      return path;
+    }, () => {
+      if (done) return current();
+      done = true;
+      return unavailable('error');
+    });
+    if (waitedOut) return Promise.resolve(undefined);
+    return Promise.race([prepared, delay(waitMs, undefined, { ref: false }).then(() => {
+      if (!done) waitedOut = true;
+      return undefined;
+    })]);
+  };
+  return { get, now: current, failed };
 }
+
+let state: ReturnType<typeof helperState> | undefined;
 
 /**
  * The path of the verified program, or undefined when the PowerShell wrappers have to do the work: not on Windows,
- * switched off with OEP_JOB_HELPER=off, no data folder, or a build that failed. Prepared once per process. A caller
- * waits for a build that is still running, but not for longer than a build normally takes.
+ * switched off with OEP_JOB_HELPER=off, no data folder, a preparation that failed, or one that is taking too long
+ * (see helperState).
  */
 export function jobHelper(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
   if (process.platform !== 'win32' || env.OEP_JOB_HELPER === 'off') return Promise.resolve(undefined);
-  if (done) return Promise.resolve(current());
-  prepared ??= (async () => {
+  state ??= helperState(async () => {
     const data = env.OEP_DATA_DIR || (env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'OEP'));
-    if (!data || !isAbsolute(data)) return unavailable('data');
-    const { path, sha256, reason } = await prepareJobHelper(data, env);
-    if (!path || !sha256) return unavailable(reason ?? 'build');
-    settled = { path, sha256 };
-    return path;
-  })().catch(() => unavailable('error')).then(path => {
-    done = true;
-    return path;
+    if (!data || !isAbsolute(data)) return { reason: 'data' };
+    return prepareJobHelper(data, env);
   });
-  return Promise.race([prepared, delay(readyWaitMs, undefined, { ref: false })]);
+  return state.get();
 }
 
 /**
@@ -301,16 +330,14 @@ export function jobHelper(env: NodeJS.ProcessEnv = process.env): Promise<string 
  * using it, so the next operation goes through PowerShell instead of failing the same way.
  */
 export function jobHelperFailed(reason = 'start') {
-  settled = undefined;
-  done = true;
-  prepared = Promise.resolve(unavailable(reason));
+  state?.failed(reason);
 }
 
 /**
  * The program if it is ready now, without waiting. For a caller that must start its process in the same step, after
  * something earlier on its way has waited for `jobHelper()`.
  */
-export const jobHelperNow = () => current();
+export const jobHelperNow = () => state?.now();
 
 /** "-" stands for an argument that is not given (see the entry point in helper-process-job.cs). */
 export const helperArgument = (value?: string) => value || '-';

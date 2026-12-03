@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { commandWrapper, windowsMembers } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
-import { jobHelper, jobHelperKey, prepareJobHelper, verifiedJobHelper } from '../../apps/adapter/src/runs/windows-job-helper.ts';
+import { helperState, jobHelper, jobHelperKey, prepareJobHelper, verifiedJobHelper } from '../../apps/adapter/src/runs/windows-job-helper.ts';
 
 const run = promisify(execFile);
 const windows = { skip: process.platform !== 'win32', timeout: 180_000 };
@@ -104,4 +105,50 @@ test('a command through the Job helper costs well under a second, and Windows Po
   // The other way, for a machine where the program cannot be built or started.
   const fallback = await wrapped(undefined, root, script);
   assert.deepEqual([fallback.stdout, fallback.code], [direct.stdout, 7]);
+});
+
+// Review of the 1.0.43 terminal fixes: while a first build hung, every Job operation waited the full twenty seconds for
+// it again before it used PowerShell.
+test('a preparation that hangs is waited for once, a failed one is not tried again, and changed bytes are not started', async t => {
+  const folder = scratch('jh-state-');
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const lines: string[] = [];
+  const log = (line: string) => { lines.push(line); };
+  type Result = { path?: string; sha256?: string; reason?: string };
+  let calls = 0;
+  let settle!: (result: Result) => void;
+  const hung = helperState(() => { calls++; return new Promise<Result>(resolve => { settle = resolve; }); }, 300, log);
+  // The first caller waits, for the given time and no longer.
+  let started = performance.now();
+  assert.equal(await hung.get(), undefined);
+  assert.ok(performance.now() - started >= 250, 'the first caller waited for the preparation');
+  // Later callers are told at once, and the preparation is not started again.
+  started = performance.now();
+  for (let round = 0; round < 5; round++) assert.equal(await hung.get(), undefined);
+  assert.ok(performance.now() - started < 150, 'later callers did not wait again: ' + Math.round(performance.now() - started) + ' ms');
+  assert.deepEqual([hung.now(), calls, lines.length], [undefined, 1, 0]);
+  // Once it has settled, the program is used.
+  const path = join(folder, 'program.bin');
+  writeFileSync(path, 'synthetic program');
+  settle({ path, sha256: createHash('sha256').update('synthetic program').digest('hex') });
+  await delay(20);
+  assert.deepEqual([await hung.get(), hung.now(), calls], [path, path, 1]);
+  // Bytes that are no longer the verified ones are not started, and the process stops using the program.
+  writeFileSync(path, 'replaced');
+  assert.deepEqual([await hung.get(), hung.now()], [undefined, undefined]);
+  writeFileSync(path, 'synthetic program');
+  assert.equal(await hung.get(), undefined, 'a program that was given up stays given up in this process');
+  assert.deepEqual(lines, ['OEP job helper is not used: changed. Windows PowerShell runs the Job operations instead.']);
+
+  // A build that failed is known for the rest of the process: one attempt, one log line, no waiting.
+  lines.length = 0;
+  calls = 0;
+  const broken = helperState(async () => { calls++; return { reason: 'build' }; }, 300, log);
+  started = performance.now();
+  for (let round = 0; round < 5; round++) assert.equal(await broken.get(), undefined);
+  assert.ok(performance.now() - started < 150);
+  assert.deepEqual([calls, lines], [1, ['OEP job helper is not used: build. Windows PowerShell runs the Job operations instead.']]);
+  const thrown = helperState(() => { calls++; return Promise.reject(new Error('synthetic')); }, 300, log);
+  assert.deepEqual([await thrown.get(), await thrown.get(), calls], [undefined, undefined, 2]);
+  assert.match(lines[1], /not used: error\./);
 });
