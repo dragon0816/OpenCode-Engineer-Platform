@@ -345,6 +345,45 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
         await page.ready(`[...document.querySelectorAll('#messages .message.user')].some(entry => entry.textContent.includes('SYNTHETIC SENT DURING CREATION')) &&
           [...document.querySelectorAll('#messages .message.assistant')].some(entry => entry.textContent.includes('SYNTHETIC_REPLY'))`, 90_000);
         assert.equal(await page.evaluate("document.querySelector('#prompt').value"), '');
+
+        // The page's part of two server states that cannot be produced from a browser (their server side is covered in
+        // tests/contract/chat-turn-routing.test.ts): a turn OEP is still checking, and a message OpenCode never received.
+        await page.evaluate(`(() => {
+          const original = window.fetch;
+          const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+          window.fetch = async (url, options) => {
+            const target = String(url);
+            if (target.endsWith('/unsent-turn')) return json({ draft: { text: 'SYNTHETIC UNSENT TEXT', attachments: [] } });
+            const response = await original(url, options);
+            if (!window.syntheticRun || !target.endsWith('/state') || !response.ok) return response;
+            const state = await response.json();
+            const run = { id: '00000000-0000-4000-8000-000000000001', createdAt: Date.now(), ...window.syntheticRun };
+            state.runs.push(run);
+            if (run.unsent) state.messages.push({ id: 'msg_synthetic_unsent', role: 'user', runId: run.id, unsent: true,
+              text: 'SYNTHETIC UNSENT TEXT', createdAt: Date.now() });
+            return json(state);
+          };
+        })()`);
+        const reselect = () => page.evaluate("document.querySelector('[aria-current=true][data-session]').click()");
+        // A turn being checked can be stopped: the Stop button is shown, as for a running turn.
+        await page.evaluate(`window.syntheticRun = { state: 'indeterminate', error: 'x', errorDetail: { code: 'turn-submission-unconfirmed', text: 'x' } }`);
+        await reselect();
+        await page.ready("!document.querySelector('#cancel-turn').hidden && !document.querySelector('#cancel-turn').disabled && document.querySelector('#send').hidden", 30_000);
+        assert.equal(await page.evaluate("document.querySelector('#progress').textContent.startsWith('Checking the outcome')"), true);
+        // A message that was not sent is marked and can be restored to the draft; nothing is sent by that.
+        await page.evaluate(`window.syntheticRun = { state: 'failed', finishedAt: Date.now(), unsent: true, error: 'x', errorDetail: { code: 'turn-not-sent', text: 'x' } }`);
+        await reselect();
+        const unsent = "document.querySelector('#messages [data-unsent] .message-unsent')";
+        await page.ready(`${unsent}?.querySelector('button')`, 30_000);
+        assert.equal(await page.evaluate(`${unsent}.querySelector('span').textContent`), 'Not sent');
+        assert.equal(await page.evaluate(`${unsent}.querySelector('button').textContent`), 'Restore to draft');
+        assert.match(await page.evaluate<string>("document.querySelector('#error').innerText"), /didn’t receive this message/);
+        assert.equal(await page.evaluate("document.querySelector('#cancel-turn').hidden"), true);
+        const routesBefore = await page.evaluate<number>('window.syntheticTurnRoutes.length');
+        await page.evaluate(`${unsent}.querySelector('button').click()`);
+        await page.ready("document.querySelector('#prompt').value === 'SYNTHETIC UNSENT TEXT'");
+        assert.equal(await page.evaluate('window.syntheticTurnRoutes.length'), routesBefore);
+        await page.evaluate("window.syntheticRun = undefined; document.querySelector('#prompt').value = ''");
       } finally { await page.close(); }
     } finally { await web.close(); }
   } finally {
