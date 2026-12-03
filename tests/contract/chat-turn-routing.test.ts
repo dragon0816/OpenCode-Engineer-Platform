@@ -1451,3 +1451,117 @@ test('a new turn waits for every late Stop of its conversation, and its own Stop
   await stopped;
   stuck.resolve();
 });
+
+/**
+ * Field report on 1.0.42 (P5). OEP's own OpenCode process was suspended for 40 s and for 75 s during a long turn. A
+ * suspended process still accepts connections and answers nothing, so a request to it never completes by itself. The
+ * owner's Stop closed the turn only about 3 s after OpenCode resumed (38.4 s and 77.1 s after the press): the stop of a
+ * running turn waited for OpenCode's confirmation without a bound. While OpenCode hangs, a call here ends only when its
+ * caller gives it up through its signal. When OpenCode resumes, the calls still waiting are answered.
+ */
+function hangingOpenCode(runtime: ReturnType<typeof syntheticRuntime>['runtime'], hangAtPrompt = false) {
+  const state = { hung: false, unbounded: [] as string[] };
+  const waiting = new Set<() => void>();
+  const guard = <A extends unknown[], R>(name: string, call: (...args: A) => R) => (...args: A): R | Promise<Awaited<R>> => {
+    if (hangAtPrompt && name === 'session.prompt') state.hung = true;
+    if (!state.hung) return call(...args);
+    const options = args.findLast((arg): arg is { signal?: AbortSignal } => typeof arg === 'object' && arg !== null && 'signal' in arg);
+    const signal = options?.signal;
+    // A call without a signal could never be given up: it would wait for as long as OpenCode hangs.
+    if (!signal) state.unbounded.push(name);
+    return new Promise<Awaited<R>>((resolve, reject) => {
+      const resume = () => { signal?.removeEventListener('abort', abort); resolve(call(...args) as Awaited<R>); };
+      const abort = () => { waiting.delete(resume); reject(signal!.reason); };
+      if (signal?.aborted) { reject(signal.reason); return; }
+      waiting.add(resume);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  };
+  const { session, permission, message, mcp } = runtime.client;
+  session.get = guard('session.get', session.get) as typeof session.get;
+  session.active = guard('session.active', session.active) as typeof session.active;
+  session.interrupt = guard('session.interrupt', session.interrupt) as typeof session.interrupt;
+  session.prompt = guard('session.prompt', session.prompt) as typeof session.prompt;
+  session.update = guard('session.update', session.update) as typeof session.update;
+  session.inbox.list = guard('session.inbox.list', session.inbox.list) as typeof session.inbox.list;
+  session.inbox.cancel = guard('session.inbox.cancel', session.inbox.cancel) as typeof session.inbox.cancel;
+  permission.list = guard('permission.list', permission.list) as typeof permission.list;
+  message.list = guard('message.list', message.list) as typeof message.list;
+  mcp.list = guard('mcp.list', mcp.list) as typeof mcp.list;
+  return Object.assign(state, { resume: () => {
+    state.hung = false;
+    hangAtPrompt = false;
+    for (const answer of [...waiting]) { waiting.delete(answer); answer(); }
+  } });
+}
+
+test('the owner’s Stop closes a running turn and frees its seat within the bound while OpenCode accepts requests and never answers', { timeout: 90_000 }, async t => {
+  const { chat, store, runtime, turn, gate, running, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const frozen = hangingOpenCode(runtime);
+  t.after(() => frozen.resume());
+  const long = turn('Synthetic long turn during which OpenCode hangs');
+  gate(long.text);
+  await chat.submit(session, long);
+  await running(session, long.text);
+  await until(() => store.get(long.id).state === 'running');
+  const queued = { ...turn('Synthetic message queued behind the hung turn'), route: 'queue' as const };
+  assert.equal((await chat.submit(session, queued)).state, 'routed');
+  const work = store.workItems.byRun('web', long.id)!;
+  assert.equal(runtime.modelSeat.taken, 1);
+  // OpenCode stops answering. The turn's own observation of the session is now waiting on it.
+  frozen.hung = true;
+  await new Promise(resolve => setTimeout(resolve, 1_500));
+  assert.equal(store.get(long.id).state, 'running');
+  try {
+    const started = Date.now();
+    const stopped = await chat.cancel(session, long.id);
+    const took = Date.now() - started;
+    assert.ok(took < 5_500, 'Stop closes the turn within about five seconds: ' + took + ' ms');
+    assert.equal(stopped.state, 'cancelled');
+    assert.equal(stopped.errorDetail?.code, 'turn-stopped-unconfirmed');
+    assert.equal(store.get(long.id).state, 'cancelled');
+    // Main is free with OpenCode still hanging: the work is over, and its seat went to the message queued behind it.
+    await until(() => store.workItems.get(work.id)?.state === 'cancelled', 1_000);
+    assert.ok(Date.now() - started < 6_000, 'the work ends with the turn');
+    // The message queued behind it becomes the next turn at once.
+    await until(() => store.routedMessages().get(queued.id)?.state === 'follow-up', 5_000);
+    // A second Stop of the closed turn changes nothing.
+    assert.equal((await chat.cancel(session, long.id)).state, 'cancelled');
+    assert.deepEqual(frozen.unbounded, [], 'every call on the Stop path can be given up');
+  } finally { frozen.resume(); }
+  // OpenCode answers again. The follow-up runs to its end: the late Stop of the closed turn does not interrupt it, and
+  // the closed turn then no longer says that OEP keeps asking.
+  await until(() => prompts.some(prompt => prompt.text === queued.text), 20_000);
+  await until(() => store.turns(session.id).some(run => run.id !== long.id && run.state === 'verified'), 20_000);
+  await until(() => store.get(long.id).errors.length === 0, 20_000);
+  assert.equal(store.get(long.id).unsubmitted, undefined, 'the message did reach OpenCode');
+  assert.equal(runtime.modelSeat.taken, 0);
+});
+
+test('the owner’s Stop during a submission that OpenCode never answers closes the turn within the bound and keeps the message', { timeout: 90_000 }, async t => {
+  const { chat, store, runtime, turn, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  // OpenCode hangs from the moment the message is submitted: the submission is never recorded.
+  const frozen = hangingOpenCode(runtime, true);
+  t.after(() => frozen.resume());
+  const lost = turn('Synthetic message submitted to a hung OpenCode');
+  await chat.submit(session, lost);
+  await until(() => frozen.hung, 10_000);
+  await new Promise(resolve => setTimeout(resolve, 500));
+  try {
+    const started = Date.now();
+    const stopped = await chat.cancel(session, lost.id);
+    const took = Date.now() - started;
+    assert.ok(took < 5_500, 'Stop closes the turn within about five seconds: ' + took + ' ms');
+    assert.equal(stopped.state, 'cancelled');
+    assert.equal(stopped.errorDetail?.code, 'turn-stopped-unconfirmed');
+    assert.equal(runtime.modelSeat.taken, 0);
+  } finally { frozen.resume(); }
+  // The request was given up and OpenCode never recorded it. Once OpenCode can be read, the closed turn says that the
+  // message was not sent and offers it back; OEP never sends it again by itself.
+  await until(() => store.get(lost.id).unsubmitted === true, 30_000);
+  assert.deepEqual(store.get(lost.id).errors, ['turn-stopped-not-sent']);
+  assert.equal((await chat.unsentDraft(session, lost.id, randomUUID())).draft.text, lost.text);
+  assert.equal(prompts.some(prompt => prompt.text === lost.text), false);
+});
