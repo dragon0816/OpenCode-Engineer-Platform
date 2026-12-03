@@ -71,6 +71,8 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
   let view;
   let busy = false;
   let poll;
+  let pollState;
+  let pollAttempts = 0;
   let signInNote;
   let startingAfterSignIn = false;
   let applying = false;
@@ -141,10 +143,19 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
       signInNote = next.state === 'serving' ? message('llmGateway.signed-in') : next.configured
         ? message('llmGateway.sign-in-start-failed') : message('llmGateway.refresh-no-upstream');
     }
-    if (next.active || next.pending || next.state === 'starting' && !card.closest('[hidden]')) {
-      poll = setTimeout(() => void load(), next.state === 'starting' || next.pending || !next.model?.aliases.some(model => model.healthy) ? 2000 : 10000);
-    }
+    schedulePoll();
     update();
+  }
+
+  function schedulePoll() {
+    clearTimeout(poll);
+    if (!view || !(view.active || view.pending || view.state === 'starting' && !card.closest('[hidden]'))) return;
+    const healthy = view.state === 'serving' && !view.issue && !view.pending && view.model?.aliases.some(model => model.healthy);
+    const status = healthy ? 'ready' : view.issue?.code ?? view.state;
+    if (status !== pollState) pollAttempts = 0;
+    pollState = status;
+    const delay = healthy ? 16_000 : Math.min(120_000, 2_000 * 2 ** Math.min(pollAttempts++, 6));
+    poll = setTimeout(() => void load(Boolean(view.active || view.pending)), delay);
   }
 
   async function refreshReady() {
@@ -160,14 +171,14 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
     finally { applying = false; }
   }
 
-  async function load() {
+  async function load(observed = false) {
     try {
-      const next = await request(route);
+      const next = await request(observed ? route + '/observed' : route);
       if (!busy) {
         if (next.model && !applying) updateModels(next.model);
         render(next);
-      }
-    } catch { if (!view) render(undefined); }
+      } else if (observed) schedulePoll();
+    } catch { if (!view) render(undefined); else if (observed) schedulePoll(); }
   }
 
   async function act(action, data = {}, done) {
@@ -192,6 +203,7 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
   async function signIn() {
     if (busy) return;
     busy = true;
+    pollAttempts = 0;
     signInNote = message('llmGateway.signing-in');
     update();
     try {

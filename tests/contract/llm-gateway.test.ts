@@ -15,6 +15,7 @@ import { BuiltinGateway, clipboardCommand, gatewayView, localGatewayFailure, loc
 import { describeTurnError } from '../../apps/adapter/src/http/messages.ts';
 import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
+import { gatewayWatchSchedule, type GatewayWatchState } from '../../apps/adapter/src/llm-gateway/watch.ts';
 import { changeFirewallRule, firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome,
   removeGatewayFirewallRule } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
@@ -78,6 +79,40 @@ test('a model that remains listed after rejection cannot trigger a completion lo
     now = at + 1;
     assert.deepEqual(health.due(aliases), []);
   }
+});
+
+test('gateway watching shares one quick status per tick and backs off in each steady state', async () => {
+  const home = scratch();
+  try {
+    writeFileSync(join(home, 'gateway.json'), '{}');
+    for (const state of ['ready', 'sign-in', 'stopped'] satisfies GatewayWatchState[]) {
+      let now = 0;
+      const schedule = gatewayWatchSchedule(() => now);
+      const calls: number[] = [];
+      const gateway = new BuiltinGateway({ home, cli: async args => {
+        if (args[0] !== 'status') return { code: 1, json: { ok: false } };
+        assert.deepEqual(args, ['status', '--quick']);
+        calls.push(now);
+        const ready = state === 'ready';
+        return { code: 0, json: { ok: true, state: ready ? 'serving' : 'stopped', ours: ready, configured: true,
+          token: { present: state !== 'sign-in' }, issue: ready ? undefined : { code: state === 'sign-in' ? 'token-missing' : 'not-running' } } };
+      } });
+      const tick = async () => {
+        if (!schedule.due()) return;
+        const observation = await gateway.quickStatus();
+        await gateway.checkRecovery(() => true, () => now, observation);
+        const { view } = observation;
+        schedule.settled(view.state === 'serving' ? 'ready' : view.issue?.code === 'token-missing' ? 'sign-in' : 'stopped');
+        assert.equal(gateway.snapshot()?.state, view.state);
+      };
+      for (now = 0; now <= 250_000; now += 2_000) await tick();
+      if (state === 'ready') assert.deepEqual(calls, Array.from({ length: 16 }, (_, index) => index * 16_000));
+      else assert.deepEqual(calls, [0, 2_000, 6_000, 14_000, 30_000, 62_000, 126_000, 246_000]);
+      schedule.wake(); // Explicit Sign in and start bypasses the current wait.
+      await tick();
+      assert.equal(calls.at(-1), 252_000);
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test('first launch verifies the built-in gateway without its legacy key and can recover a saved keyless remote', async () => {

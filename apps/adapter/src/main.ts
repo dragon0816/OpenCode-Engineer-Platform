@@ -63,6 +63,7 @@ import { gatewaySetup, prepareLocalGateway } from './http/gateway-setup.ts';
 import { gatewayBuiltinSetupFile, gatewayBuiltinStage, gatewayBuiltinStatusFile, gatewayHandoffStage, gatewayHandoffStatusFile,
   gatewayRemoteSetupFile } from '../../../packages/contracts/src/gateway-handoff.ts';
 import { BuiltinGateway, useBuiltinGateway } from './llm-gateway/control.ts';
+import { gatewayWatchSchedule } from './llm-gateway/watch.ts';
 import { installBuiltinGateway } from './llm-gateway/install.ts';
 import { runtimeAvailable } from './llm-gateway/runtime.ts';
 import { findBuiltinGateway, findGateway, gatewayHomes, isBuiltinHandoff,
@@ -801,6 +802,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   let testingMcp = false;
   let refreshingModels = false;
   let retryBuiltinCatalog = false;
+  const gatewaySchedule = gatewayWatchSchedule();
+  let gatewayWakeVersion = 0;
+  const wakeGatewayWatch = () => { gatewayWakeVersion++; gatewaySchedule.wake(); };
   async function connectReadyBuiltin(found: NonNullable<Awaited<ReturnType<typeof findBuiltinGateway>>>,
     observed?: Awaited<ReturnType<BuiltinGateway['status']>>, requestedAlias?: string) {
     if (!gateway || !builtinGateway) return;
@@ -1453,9 +1457,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       else throw new HttpError(404, 'route-not-found');
       return send(response, 200, {});
     }
-    if (path === '/api/settings/llm-gateway' && method === 'GET') {
+    if ((path === '/api/settings/llm-gateway' || path === '/api/settings/llm-gateway/observed') && method === 'GET') {
       if (!builtinGateway) return send(response, 200, { available: false });
-      const status = await builtinGateway.status();
+      const status = (path.endsWith('/observed') ? builtinGateway.snapshot() : undefined) ?? await builtinGateway.status();
       const active = store.gatewayUsesBuiltin() && !remoteSetup;
       const address = active ? gateway?.state().url : undefined;
       const needsReconnect = active && status.state === 'serving' && status.managed &&
@@ -1484,12 +1488,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const action = llmGatewayAction[1];
       if (action !== 'lan' && action !== 'upstream' && Object.keys(input).length) throw new HttpError(400, 'invalid-json');
       if (action === 'lan' && (Object.keys(input).join() !== 'on' || typeof input.on !== 'boolean')) throw new HttpError(400, 'invalid-json');
-      return send(response, 200, action === 'start' ? await builtinGateway.start() : action === 'restart' ? await builtinGateway.restart()
+      const outcome = action === 'start' ? await builtinGateway.start() : action === 'restart' ? await builtinGateway.restart()
         : action === 'stop' ? await builtinGateway.stop()
         : action === 'test' ? await builtinGateway.test(!remoteSetup && (store.gatewayUsesBuiltin() || builtinSetupPending()))
           : action === 'refresh' ? await builtinGateway.refresh()
           : action === 'lan' ? await builtinGateway.setLan(input.on as boolean) : action === 'upstream' ? await builtinGateway.setUpstream(input)
-            : await builtinGateway.copyKey());
+            : await builtinGateway.copyKey();
+      if (['refresh', 'start', 'restart', 'upstream'].includes(action)) wakeGatewayWatch();
+      return send(response, 200, outcome);
     }
     if (path === '/api/settings/workbench' && method === 'POST') {
       send(response, 200, store.saveWorkbenchSetting(await body(request, 512)));
@@ -3123,20 +3129,25 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const gatewaySelected = () => !gatewayWatch.signal.aborted && !remoteSetup && !builtinInstalling &&
     (store.gatewayUsesBuiltin() || builtinSetupPending());
   let readyObserved = false;
-  let healthRetryAt = 0;
-  let healthFailures = 0;
+  let recoveredReply = false;
   let watchingGateway: Promise<void> | undefined;
   const hasHealthyModel = () => runtime.aliasHealth().some(model => model.healthy);
   const watchGateway = () => {
-    if (!builtinGateway || !gatewaySelected() || watchingGateway || Date.now() < healthRetryAt) return;
+    if (!builtinGateway || !gatewaySelected() || watchingGateway || !gatewaySchedule.due()) return;
+    const version = gatewayWakeVersion;
+    const settle = (state: Parameters<typeof gatewaySchedule.settled>[0]) => {
+      if (version === gatewayWakeVersion) gatewaySchedule.settled(state);
+    };
     watchingGateway = (async () => {
-      await builtinGateway.checkRecovery(() => gatewaySelected() && store.gatewayUsesBuiltin());
-      if (!gatewaySelected()) return;
-      const status = await builtinGateway.status();
-      if (!gatewaySelected()) return;
+      const observation = await builtinGateway.quickStatus();
+      const { view: status } = observation;
+      await builtinGateway.checkRecovery(() => gatewaySelected() && store.gatewayUsesBuiltin(), Date.now, observation);
+      if (!gatewaySelected() || version !== gatewayWakeVersion) return;
       if (status.state !== 'serving' || !status.ours || !status.managed || status.issue) {
         readyObserved = false;
-        healthFailures = 0;
+        recoveredReply = false;
+        settle(status.state === 'starting' ? 'starting' :
+          ['token-missing', 'token-expired'].includes(status.issue?.code ?? '') ? 'sign-in' : 'stopped');
         return;
       }
       const address = gateway?.state().url;
@@ -3145,12 +3156,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const found = await findBuiltinGateway(builtinGateway.home);
         readyObserved = Boolean(found && gatewaySelected() && await connectReadyBuiltin(found, status));
       } else await runtime.checkAliases(true);
-      healthFailures = readyObserved && hasHealthyModel() ? 0 : healthFailures + 1;
-      healthRetryAt = Date.now() + Math.min(30_000, 2_000 * 2 ** Math.min(healthFailures, 4));
-    })().catch(() => { healthRetryAt = Date.now() + 2_000; }).finally(() => { watchingGateway = undefined; });
+      const healthy = readyObserved && hasHealthyModel();
+      if (healthy) recoveredReply = false;
+      settle(healthy ? 'ready' : 'checking-models');
+    })().catch(() => settle('checking-models')).finally(() => { watchingGateway = undefined; });
   };
   const removeGatewayReply = runtime.onGatewayReply?.(() => {
-    if (gatewaySelected() && !hasHealthyModel()) healthRetryAt = 0;
+    if (gatewaySelected() && !hasHealthyModel() && !recoveredReply) {
+      recoveredReply = true;
+      wakeGatewayWatch();
+    }
   });
   const gatewayWatchTimer = builtinGateway && setInterval(watchGateway, 2_000);
   gatewayWatchTimer?.unref();

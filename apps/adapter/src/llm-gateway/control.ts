@@ -19,6 +19,7 @@ export const builtinGatewayStates = ['serving', 'starting', 'stopped', 'not-ours
 export type BuiltinGatewayState = typeof builtinGatewayStates[number];
 export type GatewayCliResult = { code: number | null; json?: Record<string, unknown> };
 export type GatewayCli = (args: string[]) => Promise<GatewayCliResult>;
+type QuickObservation = { raw?: Record<string, unknown>; view: BuiltinGatewayView; operation: number };
 
 /** Runs `oep_gateway_run.py --home <home> <args>` and parses the one JSON object it prints. */
 export function pythonGatewayCli(python: string, bootstrap: string, home: string, run: CommandRunner = runCommand): GatewayCli {
@@ -160,6 +161,17 @@ export class BuiltinGateway {
     return this.snapshot()!;
   }
 
+  /** The watch and recovery share one observation, without querying Task Scheduler or Windows Firewall. */
+  async quickStatus(): Promise<QuickObservation> {
+    const installed = this.installed();
+    const operation = this.operation;
+    const result = installed ? await this.cli?.(['status', '--quick']).catch(() => undefined) : undefined;
+    const view = gatewayView(result?.json, this.firewallCache?.state ?? 'unknown', installed);
+    if (installed && this.last) view.autostart = this.last.autostart;
+    if (operation === this.operation && !this.busy) this.last = view;
+    return { raw: result?.json, view, operation };
+  }
+
   private async run(args: string[]) {
     if (!this.installed() || !this.cli) throw new HttpError(409, 'llm-gateway-not-installed');
     const result = await this.cli(args);
@@ -239,7 +251,7 @@ export class BuiltinGateway {
     this.misses = this.healthyChecks = this.recoveryAttempts = this.retryAt = 0;
   }
 
-  async checkRecovery(selected: () => boolean, clock = Date.now) {
+  async checkRecovery(selected: () => boolean, clock = Date.now, observation?: QuickObservation) {
     if (this.busy || this.checkingRecovery) return;
     if (!selected()) { this.resetRecovery(); return; }
     const home = this.home;
@@ -249,8 +261,9 @@ export class BuiltinGateway {
     this.checkingRecovery = true;
     const operation = this.operation;
     try {
-      const observed = (await this.cli(['status', '--quick']).catch(() => undefined))?.json;
-      if (!recover() || operation !== this.operation) return;
+      const quick = observation ?? await this.quickStatus();
+      if (!recover() || quick.operation !== operation || operation !== this.operation) return;
+      const observed = quick.raw;
       const issue = observed && gatewayIssue(observed)?.code;
       if (observed?.state === 'serving' && observed.ours === true && issue !== 'port-in-use') {
         this.recovery = undefined;
