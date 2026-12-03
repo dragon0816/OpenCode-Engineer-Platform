@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { GatewayBuiltinStage } from '../../../../packages/contracts/src/gateway-handoff.ts';
-import { gatewayRefreshError, pythonGatewayCli } from './control.ts';
+import { gatewayRefreshError, gatewayToken, gatewayTokenDue, gatewayTokenValid, pythonGatewayCli } from './control.ts';
 import type { GatewayCli } from './control.ts';
 import type { GatewayHomes } from './detect.ts';
 import { findLocalGatewayUpstream } from './import-upstream.ts';
@@ -116,17 +116,13 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   const synced = await run(['sync']);
   if (synced?.ok !== true) { report('render', 'failed'); return lan ?? 'builtin-render-failed'; }
   report('render', 'ok');
-  const token = (status: Record<string, unknown> | undefined) =>
-    status?.token as { present?: boolean; expired?: boolean } | undefined;
-  const usableToken = (status: Record<string, unknown> | undefined) =>
-    token(status)?.present === true && token(status)?.expired !== true;
-  if (upstreamChanged || !usableToken(synced)) {
-    const signIn = await run(['refresh-token', '--force']);
+  if (upstreamChanged || gatewayTokenDue(synced)) {
+    const signIn = await run(upstreamChanged ? ['refresh-token', '--force'] : ['refresh-token']);
     if (signIn?.ok !== true) {
       const final = await run(['status', '--quick']);
       // Another sign-in can finish while this setup is running. Use the credentials on disk.
-      if (upstreamChanged || !usableToken(final)) {
-        if (signIn?.ok === false || token(final)?.present === false || token(final)?.expired === true) {
+      if (upstreamChanged || !gatewayTokenValid(final ?? synced)) {
+        if (signIn?.ok === false || gatewayToken(final)?.present === false || gatewayToken(final)?.expired === true) {
           report('sign-in', 'failed', { reason: gatewayRefreshError(signIn?.code) ?? 'status-unavailable' });
           return lan ?? 'builtin-sign-in-pending';
         }

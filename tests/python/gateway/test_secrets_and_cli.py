@@ -53,6 +53,7 @@ class TokenFile(HomeCase):
         self.assertNotIn("eyJ", json.dumps(shown))
         self.assertTrue(secrets_file.token_info(fake_jwt(-5)).expired())
         self.assertFalse(secrets_file.token_info("not-a-jwt").readable)
+        self.assertFalse(secrets_file.token_info(fake_jwt(10**20)).readable)
 
 
 class CommandLine(HomeCase):

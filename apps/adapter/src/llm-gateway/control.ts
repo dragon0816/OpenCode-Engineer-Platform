@@ -21,6 +21,21 @@ export type GatewayCliResult = { code: number | null; json?: Record<string, unkn
 export type GatewayCli = (args: string[], timeout?: number) => Promise<GatewayCliResult>;
 type QuickObservation = { raw?: Record<string, unknown>; view: BuiltinGatewayView; operation: number };
 
+export const gatewayToken = (status?: Record<string, unknown>) =>
+  status?.token as { present?: boolean; readable?: boolean; expired?: boolean; days_left?: number; expires_at?: string } | undefined;
+
+export function gatewayTokenValid(status?: Record<string, unknown>) {
+  const token = gatewayToken(status);
+  return token?.present === true && token.readable === true && token.expired === false &&
+    (token.expires_at === undefined || Date.parse(token.expires_at) > Date.now());
+}
+
+export function gatewayTokenDue(status?: Record<string, unknown>) {
+  const daysLeft = gatewayToken(status)?.days_left;
+  // Match the renewal window in token_refresh.py. The CLI makes the final decision using the unrounded expiry.
+  return !gatewayTokenValid(status) || typeof daysLeft !== 'number' || !Number.isFinite(daysLeft) || daysLeft <= 7;
+}
+
 /** Runs `oep_gateway_run.py --home <home> <args>` and parses the one JSON object it prints. */
 export function pythonGatewayCli(python: string, bootstrap: string, home: string, run?: CommandRunner): GatewayCli {
   return async (args, timeout) => {
@@ -126,6 +141,7 @@ export class BuiltinGateway {
   private healthyChecks = 0;
   private recoveryAttempts = 0;
   private retryAt = 0;
+  private renewAt = 0;
   private stoppedByOwner = false;
 
   constructor(options: BuiltinGatewayOptions = {}) {
@@ -270,6 +286,14 @@ export class BuiltinGateway {
         this.recovery = undefined;
         this.misses = 0;
         if (++this.healthyChecks >= 2) this.resetRecovery();
+        const now = clock();
+        if (observed.ok === true && observed.managed !== false && observed.configured === true &&
+            typeof gatewayToken(observed)?.readable === 'boolean' && gatewayTokenDue(observed) && now >= this.renewAt) {
+          // A failed Windows sign-in leaves a still-valid token in use. Retry periodically while the app is running.
+          this.renewAt = now + 15 * 60_000;
+          const cli = this.cli;
+          await this.exclusive(() => cli(['refresh-token', '--restart'])).catch(() => undefined);
+        }
         return;
       }
       this.healthyChecks = 0;

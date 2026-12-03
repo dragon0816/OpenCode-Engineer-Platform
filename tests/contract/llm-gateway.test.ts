@@ -508,7 +508,7 @@ test('upgrading with a sidecar preserves a valid token and verifies the restarte
     mkdirSync(home);
     writeFileSync(join(home, 'gateway.json'), '{"port":4100}');
     writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
-    const token = { present: true, expired: false, days_left: 27 };
+    const token = { present: true, readable: true, expired: false, days_left: 27 };
     const calls: string[] = [];
     const progress: unknown[] = [];
     const cli: GatewayCli = async ([command]) => {
@@ -524,23 +524,57 @@ test('upgrading with a sidecar preserves a valid token and verifies the restarte
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a failed refresh does not report sign-in pending when the final token is valid', async () => {
+test('setup renews a due or unreadable token without force and can start with a still-valid token', async () => {
   const root = scratch();
   try {
     const source = fakeRelease(root, {});
     const home = join(root, 'home');
     writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
-    const calls: string[] = [];
-    const cli: GatewayCli = async ([command]) => {
-      calls.push(command);
-      if (command === 'refresh-token') return { code: 1, json: { ok: false, code: 'no_kerberos_ticket' } };
-      return { code: 0, json: { ok: true, configured: true, state: 'serving', ours: true, port: 4100, count: 2,
-        token: { present: command === 'status', expired: false } } };
-    };
-    assert.equal(await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.44', allowLan: false, cli,
-      installRuntime: async () => 'current', portAvailable: async port => port === 4100 }), 'builtin-installed');
-    assert.deepEqual(calls.slice(-4), ['refresh-token', 'status', 'start', 'verify-models']);
+    for (const readable of [true, false]) {
+      const calls: string[][] = [];
+      const cli: GatewayCli = async args => {
+        calls.push(args);
+        if (args[0] === 'refresh-token') return { code: 1, json: { ok: false, code: 'no_kerberos_ticket' } };
+        return { code: 0, json: { ok: true, configured: true, state: 'serving', ours: true, port: 4100, count: 2,
+          token: { present: true, readable, expired: false, days_left: readable ? 0.5 : null } } };
+      };
+      assert.equal(await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.44', allowLan: false, cli,
+        installRuntime: async () => 'current', portAvailable: async port => port === 4100 }),
+      readable ? 'builtin-installed' : 'builtin-sign-in-pending');
+      const attempt = calls.find(([command]) => command === 'refresh-token');
+      assert.deepEqual(attempt, ['refresh-token']);
+      assert.equal(calls.some(([command]) => command === 'start'), readable);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the watcher renews a serving owned Gateway when due and paces further attempts', async () => {
+  const home = scratch();
+  try {
+    writeFileSync(join(home, 'gateway.json'), '{}');
+    let now = 0;
+    let days_left = 8;
+    const attempts: number[] = [];
+    const cli: GatewayCli = async args => {
+      if (args[0] === 'refresh-token') {
+        assert.deepEqual(args, ['refresh-token', '--restart']);
+        attempts.push(now);
+        return { code: 1, json: { ok: false, code: 'no_kerberos_ticket' } };
+      }
+      return { code: 0, json: { ok: true, state: 'serving', ours: true, managed: true, configured: true,
+        token: { present: true, readable: true, expired: false, days_left } } };
+    };
+    const gateway = new BuiltinGateway({ home, cli });
+    const tick = () => gateway.checkRecovery(() => true, () => now);
+    await tick();
+    days_left = 7;
+    await tick();
+    now = 16_000;
+    await tick();
+    now = 900_000;
+    await tick();
+    assert.deepEqual(attempts, [0, 900_000]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test('setup rechecks a late owned gateway on its saved port before applying its models', async () => {
@@ -733,7 +767,7 @@ test('setup imports a detected LiteLLM configuration and only its referenced ups
     assert.ok(!storedEnv.includes(foreignKey) && !storedEnv.includes('OTHER='));
     assert.ok(!JSON.stringify(calls).includes(token), 'The upstream credential is not on the command line');
     assert.ok(!JSON.stringify(settings).includes(token), 'The upstream credential is not in gateway settings');
-    assert.deepEqual(calls.map(args => args[0]), ['init', 'autostart', 'sync', 'start', 'verify-models']);
+    assert.deepEqual(calls.map(args => args[0]), ['init', 'autostart', 'sync', 'refresh-token', 'start', 'verify-models']);
     // A gateway started by hand from the runtime keeps its files open: setup stops those runtime processes and retries.
     let attempts = 0;
     const stoppedFolders: string[] = [];
