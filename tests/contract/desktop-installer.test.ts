@@ -328,9 +328,11 @@ test('gateway preflight reads only local configuration and logs its phases witho
       await runPreflight();
       assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
       const log = readFileSync(fixture.log, 'utf8');
-      for (const phase of ['installed version', 'company config', 'saved address', 'built-in settings', 'loopback health', 'firewall']) {
+      for (const phase of ['installed version', 'company config', 'saved address', 'built-in settings', 'loopback health']) {
         assert.equal([...log.matchAll(new RegExp('gateway preflight ' + phase + ': \\d+ ms', 'g'))].length, 5);
       }
+      assert.match(log, /gateway preflight loopback probe: \d+ ms/);
+      assert.equal(log.match(/gateway preflight firewall: deferred to local setup/g)?.length, 5);
       assert.ok(!log.includes(remote));
       assert.doesNotMatch(log, /package (verify|extract):/);
       assert.ok(!existsSync(join(fixture.root, 'payload')));
@@ -444,6 +446,12 @@ test('setup checks the ZIP SHA-256 before extraction and the extractor rejects a
     assert.deepEqual(readFileSync(join(output, filename)), contents);
     assert.deepEqual(readFileSync(join(output, unicodeFilename)), contents);
   } finally { fixture.cleanup(); }
+});
+
+test('an upgrade stages the incoming release while OEP is still available', () => {
+  const source = readFileSync('scripts/windows/Upgrade-OEP.ps1', 'utf8');
+  assert.match(source, /ShouldProcess\(\$target[\s\S]+Prepare-StagedReleaseOEP \$release \$stage[\s\S]+Stop-UpgradeLauncher \$InstallRoot \$current/);
+  assert.match(source, /Stop-UpgradeLauncher \$InstallRoot \$current[\s\S]+New-Backup \$DataRoot[\s\S]+Write-OEP \$journalPath \$journal[\s\S]+Publish-StagedReleaseOEP \$release \$target \$stage/);
 });
 
 test('ZIP fallback replaces partial tar output with files beyond the legacy Windows path limit', { skip: !windows }, () => {

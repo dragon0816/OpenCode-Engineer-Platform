@@ -19,6 +19,11 @@ $stage = $null
 $published = $false
 $repairReady = $null
 $recover = $false
+$phaseClock = [Diagnostics.Stopwatch]::StartNew()
+function Write-UpgradeTiming([string]$Phase) {
+    if ($SetupProgress) { [Console]::WriteLine("OEP-TIMING $Phase $($phaseClock.ElapsedMilliseconds)") }
+    $phaseClock.Restart()
+}
 try {
     $mutex = Lock-OEP
     $InstallRoot = Root-OEP $InstallRoot
@@ -74,21 +79,26 @@ try {
     $migration = 'scripts/windows/migrate-data.ts'
     if (![IO.File]::Exists((Entry-OEP $release.root $migration))) { Fail-OEP '新版缺少離線資料庫遷移程式。' $migration }
     if (!$PSCmdlet.ShouldProcess($target, '備份、遷移與升級 OEP')) { return }
+    Write-UpgradeTiming 'validate'
+    $id = [guid]::NewGuid().ToString('N')
+    $stage = Root-OEP (Join-Path $InstallRoot ".install-$id")
+    if (!$Repair) { Prepare-StagedReleaseOEP $release $stage }
+    Write-UpgradeTiming 'stage'
     $marker = Root-OEP (Join-Path $InstallRoot 'upgrade.active')
     Check-OEP '寫入升級執行標記失敗。' $marker
     [IO.File]::WriteAllText($marker, '')
     Stop-UpgradeLauncher $InstallRoot $current
+    Write-UpgradeTiming 'stop'
     if (!$Repair) {
         Write-MaintenanceProgress 'installed'
         [void](Read-InstalledRelease $InstallRoot $current -CleanPythonCache -MetadataOnly -SetupPhase 'installed')
     }
     $backupRoot = Root-OEP (Join-Path $InstallRoot 'upgrade-backups')
-    $id = [guid]::NewGuid().ToString('N')
-    $stage = Root-OEP (Join-Path $InstallRoot ".install-$id")
     if ($Repair) {
         $repairReady = Root-OEP (Join-Path $InstallRoot ".repair-ready-$id")
         $repairFiles = @(Stage-RepairOEP $release $target $repairReady)
     }
+    Write-UpgradeTiming 'previous-version'
     Write-MaintenanceProgress 'backup'
     $backup = New-Backup $DataRoot $backupRoot $current.version
     $journal = @{
@@ -100,22 +110,27 @@ try {
     if ($Repair) { $journal.repairFiles = $repairFiles }
     Write-OEP $journalPath $journal
     $recover = $true
+    Write-UpgradeTiming 'backup'
     Interrupt-Upgrade 'backup'
     if ($Repair) { Complete-Repair $InstallRoot $journal }
     else {
-        Stage-ReleaseOEP $release $target $stage
+        Publish-StagedReleaseOEP $release $target $stage
         $published = $true
     }
+    Write-UpgradeTiming 'publish'
     Write-MaintenanceProgress 'migrate'
     $result = Invoke-OEPDataTool (Node-OEP $target) (Entry-OEP $target $migration) @($DataRoot) '新版資料庫遷移失敗。' $migration
     Check-OEP '解析遷移結果 JSON 失敗。' $migration
     $journal.migration = $result | ConvertFrom-Json -AsHashtable
     Write-OEP $journalPath $journal
+    Write-UpgradeTiming 'migration'
     Interrupt-Upgrade 'migration'
     [void](Read-RollbackBackup $journal)
+    Write-UpgradeTiming 'verify-backup'
     $reconciliation = 'scripts/windows/data-snapshot.mjs'
     [void](Invoke-OEPDataTool (Node-OEP $target) (Entry-OEP $target $reconciliation) @('reconcile-upgrade', $DataRoot, $backup) '升級比對失敗。' $reconciliation)
     Select-OEPVersion $InstallRoot $DataRoot $journal.next
+    Write-UpgradeTiming 'reconcile-and-select'
     Log-OEP $InstallRoot 'UPGRADE OK'
     Check-OEP '移除升級執行標記失敗。' $marker
     [IO.File]::Delete($marker)

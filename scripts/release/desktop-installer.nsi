@@ -8,8 +8,7 @@
 
 Unicode true
 ManifestDPIAware true
-SetCompressor lzma
-SetCompressorDictSize 64
+SetCompressor zlib
 SetDatablockOptimize on
 SetDateSave off
 RequestExecutionLevel user
@@ -111,8 +110,8 @@ LangString AppSection ${LANG_TRADCHINESE} "OEP 桌面版"
 LangString AppSection ${LANG_ENGLISH} "OEP desktop app"
 LangString DesktopSection ${LANG_TRADCHINESE} "建立桌面捷徑（首次安裝）"
 LangString DesktopSection ${LANG_ENGLISH} "Desktop shortcut (first installation)"
-LangString Extracting ${LANG_TRADCHINESE} "正在準備安裝檔案…"
-LangString Extracting ${LANG_ENGLISH} "Preparing the installation files…"
+LangString Extracting ${LANG_TRADCHINESE} "步驟 1/6：正在準備安裝套件…"
+LangString Extracting ${LANG_ENGLISH} "Step 1/6: Preparing the installation package…"
 LangString Installing ${LANG_TRADCHINESE} "正在驗證並安裝 OEP，可能需要幾分鐘…"
 LangString Installing ${LANG_ENGLISH} "Verifying and installing OEP. This can take a few minutes…"
 LangString Failed ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成，詳細資訊請見紀錄檔。$\r$\n$LogPath$\r$\n$\r$\n要現在開啟紀錄檔嗎？"
@@ -172,6 +171,7 @@ Var PreflightBar
 Var PreflightStatus
 Var PreflightPhase
 Var PreflightPhaseStarted
+Var ArchiveStarted
 
 Function .onInit
   ${GetParameters} $R0
@@ -219,8 +219,19 @@ Function ExtractSetupArchive
   DetailPrint "$(Extracting)"
   SetOutPath "$PLUGINSDIR"
   SetDetailsPrint none
-  ; The published ZIP stores files without compression. Keep the payload LZMA-compressed in setup.
+  System::Call 'kernel32::GetTickCount() i .s'
+  Pop $ArchiveStarted
+  ; The published ZIP stores files without compression. Use zlib for a faster setup decode.
   File /oname=release.zip "${PAYLOAD}"
+  System::Call 'kernel32::GetTickCount() i .r1'
+  IntOp $1 $1 - $ArchiveStarted
+  ClearErrors
+  FileOpen $2 "$LogPath" a
+  ${IfNot} ${Errors}
+    FileSeek $2 0 END
+    FileWrite $2 "setup timing nsis-payload: $1 ms$\r$\n"
+    FileClose $2
+  ${EndIf}
   SetDetailsPrint both
 FunctionEnd
 
@@ -315,7 +326,6 @@ Function PollGatewayPreflight
             ${NSD_SetText} $PreflightStatus "$(PreflightConfig)"
             SendMessage $PreflightBar ${PBM_SETPOS} 33 0
           ${ElseIf} $1 == "loopback-health"
-          ${OrIf} $1 == "firewall"
             ${NSD_SetText} $PreflightStatus "$(PreflightGateway)"
             SendMessage $PreflightBar ${PBM_SETPOS} 66 0
           ${EndIf}

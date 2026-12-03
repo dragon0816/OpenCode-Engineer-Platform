@@ -27,6 +27,8 @@ function Read-PreflightGatewayAddress {
     $hasDatabase = [IO.File]::Exists($database)
     if ($address -and !$hasDatabase) { return $address }
     try {
+        Write-SetupLog 'gateway preflight saved address helper: starting'
+        $helperClock = [Diagnostics.Stopwatch]::StartNew()
         Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -83,10 +85,15 @@ public static class OepSetupGatewayAddress {
     }
 }
 '@
+        Write-SetupLog "gateway preflight saved address helper: $($helperClock.ElapsedMilliseconds) ms"
+        $helperClock.Restart()
         if ($address -and ![OepSetupGatewayAddress]::PrefersStored($database)) { return $address }
         $saved = [OepSetupGatewayAddress]::Read()
         if ($null -ne $saved) { return $saved }
     } catch { if ($address) { return $address } }
+    finally {
+        if ($helperClock) { Write-SetupLog "gateway preflight saved address lookup: $($helperClock.ElapsedMilliseconds) ms" }
+    }
     [Environment]::GetEnvironmentVariable('OEP_LITELLM_BASE_URL', 'User')
 }
 
@@ -130,18 +137,13 @@ function Find-PreflightLocalGateway([string]$OepHome, [int]$BuiltinPort) {
         $candidates += [Uri]'http://127.0.0.1:4000/health/liveliness'
     }
     foreach ($candidate in ($candidates | Select-Object -Unique)) {
-        if (($candidate.Scheme -ne 'http' -or $candidate.Port -ne $BuiltinPort) -and
-            (Test-PreflightGatewayHealth $candidate)) { return $true }
+        if ($candidate.Scheme -eq 'http' -and $candidate.Port -eq $BuiltinPort) { continue }
+        $probeClock = [Diagnostics.Stopwatch]::StartNew()
+        $healthy = Test-PreflightGatewayHealth $candidate
+        Write-SetupLog "gateway preflight loopback probe: $($probeClock.ElapsedMilliseconds) ms"
+        if ($healthy) { return $true }
     }
     $false
-}
-
-function Test-PreflightGatewayFirewall {
-    if ($env:OEP_TEST_ISOLATED_INSTALL -eq '1') { return $false }
-    try {
-        $policy = New-Object -ComObject HNetCfg.FwPolicy2
-        $null -ne $policy.Rules.Item('OEP LLM Gateway (local network)')
-    } catch { $false }
 }
 
 function Test-PreflightCompanyConfig($Config) {
@@ -206,11 +208,10 @@ function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
     [IO.File]::WriteAllText($phaseFile, 'loopback-health')
     $existing = $current -eq 'existing' -or (Find-PreflightLocalGateway $homePath $builtinPort)
     Write-SetupLog "gateway preflight loopback health: $($Clock.ElapsedMilliseconds) ms"
-    $Clock.Restart()
-    [IO.File]::WriteAllText($phaseFile, 'firewall')
-    $localDetail = if ($currentLan -or (Test-PreflightGatewayFirewall)) { 'firewall' } else { 'local' }
+    # The rules collection can block in Windows policy providers. Setup queries it with a deadline only when applying local mode.
+    $localDetail = if ($currentLan) { 'firewall' } elseif ($env:OEP_TEST_ISOLATED_INSTALL -eq '1') { 'local' } else { 'unknown' }
     $remoteDetail = if ($existing) { 'existing' } elseif ($current -eq 'remote') { 'remote' } else { 'new' }
     [IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'gateway-choice.txt'),
         [string[]]@($defaultMode, $localDetail, $remoteDetail), [Text.Encoding]::ASCII)
-    Write-SetupLog "gateway preflight firewall: $($Clock.ElapsedMilliseconds) ms"
+    Write-SetupLog 'gateway preflight firewall: deferred to local setup'
 }

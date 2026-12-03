@@ -806,10 +806,10 @@ function Move-ReleaseDirectoryOEP($Source, $Destination, [switch]$AllowCopy) {
     }
 }
 
-function Stage-ReleaseOEP($Release, $target, $stage) {
+function Prepare-StagedReleaseOEP($Release, $stage) {
     $sourcePath = $Release.root
-    Check-OEP '建立發行版本的安裝目錄失敗。' $target
-    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+    Check-OEP '建立發行版本的安裝目錄失敗。' $stage
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($stage))
     $moved = $false
     if ([IO.Path]::GetPathRoot($sourcePath) -eq [IO.Path]::GetPathRoot($stage)) {
         Write-MaintenanceProgress 'stage'
@@ -824,6 +824,9 @@ function Stage-ReleaseOEP($Release, $target, $stage) {
         }
     }
     if (!$moved) { Copy-ReleaseOEP $Release $sourcePath $stage 'copy' 'staged' }
+}
+
+function Publish-StagedReleaseOEP($Release, $target, $stage) {
     Write-MaintenanceProgress 'publish'
     $original = Root-OEP ($stage + '-original')
     $copy = $null
@@ -847,6 +850,10 @@ function Stage-ReleaseOEP($Release, $target, $stage) {
     } finally { Clear-OEPArtifact $copy -Directory }
     if ($script:maintenanceRoot -eq $stage) { $script:maintenanceRoot = $target }
     Clear-OEPArtifact $original -Directory
+}
+function Stage-ReleaseOEP($Release, $target, $stage) {
+    Prepare-StagedReleaseOEP $Release $stage
+    Publish-StagedReleaseOEP $Release $target $stage
 }
 function Verify-StagedRelease($Release, $Target) {
     $manifestName = 'config/release.manifest.json'

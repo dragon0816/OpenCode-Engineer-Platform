@@ -59,9 +59,9 @@ $progressPhases = @{
     'repair-check'  = @(4, 63, 67, 'Check installed files for repair', '檢查需要修復的已安裝檔案')
     'repair-copy'   = @(4, 67, 69, 'Stage files that need repair', '暫存需要修復的檔案')
     'backup'        = @(5, 69, 69, 'Back up data', '備份資料')
-    'copy'          = @(5, 74, 84, 'Copy installation files', '複製安裝檔案')
-    'stage'         = @(5, 84, 84, 'Move the release into place', '移入發行檔案')
-    'staged'        = @(5, 84, 90, 'Check copied file inventory and sizes', '核對複製的檔案清單及大小')
+    'copy'          = @(4, 53, 58, 'Copy installation files', '複製安裝檔案')
+    'stage'         = @(4, 53, 53, 'Stage the new release', '暫存新版本')
+    'staged'        = @(4, 58, 59, 'Check copied file inventory and sizes', '核對複製的檔案清單及大小')
     'publish'       = @(5, 91, 91, 'Publish the version folder', '發布版本目錄')
     'publish-copy'  = @(5, 91, 91, 'Copy the release into a new staging folder', '將發行檔案複製到新的暫存目錄')
     'publish-verify' = @(5, 91, 91, 'Check the new staging folder inventory and sizes', '核對新暫存目錄的檔案清單及大小')
@@ -75,7 +75,11 @@ $progressPhases = @{
     'already-installed' = @(6, 100, 100, 'OEP is already installed, nothing to do.', '已安裝相同版本的 OEP，無須再安裝。')
 }
 $script:setupPosition = 0
+$setupClock = [Diagnostics.Stopwatch]::StartNew()
 function Write-SetupLog([string]$Text) { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
+function Write-SetupTiming([string]$Phase, [long]$Started) {
+    Write-SetupLog "setup timing $Phase`: $($setupClock.ElapsedMilliseconds - $Started) ms"
+}
 function Write-SetupProgress([string]$Phase, [int]$Done = 0, [int]$Total = 0) {
     $step = $progressPhases[$Phase]
     if (!$step -or $Done -gt $Total) { return }
@@ -99,6 +103,7 @@ function Write-SetupProgress([string]$Phase, [int]$Done = 0, [int]$Total = 0) {
 }
 function Quote-SetupOEP([string]$Value) { "'" + $Value.Replace("'", "''") + "'" }
 function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
+    $started = $setupClock.ElapsedMilliseconds
     $path = Join-Path $payload "scripts\windows\$Script"
     $call = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & ' + (Quote-SetupOEP $path) + ' ' +
         (($Arguments | ForEach-Object { if ($_ -like '-*') { $_ } else { Quote-SetupOEP $_ } }) -join ' ') + '; exit $LASTEXITCODE'
@@ -117,10 +122,13 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         while ($null -ne ($line = $process.StandardOutput.ReadLine())) {
             if ($line -cmatch '^OEP-PROGRESS ([a-z-]+) ([0-9]{1,9}) ([0-9]{1,9})$') {
                 Write-SetupProgress $Matches[1] $Matches[2] $Matches[3]
+            } elseif ($line -cmatch '^OEP-TIMING (validate|stage|stop|previous-version|backup|publish|migration|verify-backup|reconcile-and-select) ([0-9]{1,12})$') {
+                Write-SetupLog "upgrade timing $($Matches[1]): $($Matches[2]) ms"
             } elseif ($line -ceq 'OEP-RESTART') {
                 $script:restartRequested = $true
+                $script:appStoppedAt = $setupClock.ElapsedMilliseconds
                 Write-SetupProgress 'app-stopped'
-            } elseif ($line -cnotlike 'OEP-PROGRESS *') {
+            } elseif ($line -cnotmatch '^OEP-(?:PROGRESS|TIMING) ') {
                 Write-SetupLog $line
             }
         }
@@ -128,7 +136,10 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         $errorText = $errors.GetAwaiter().GetResult()
         if ($errorText) { Write-SetupLog $errorText.TrimEnd() }
         $process.ExitCode
-    } finally { $process.Dispose() }
+    } finally {
+        $process.Dispose()
+        Write-SetupTiming 'maintenance-child' $started
+    }
 }
 function Read-SetupJson($Path) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
 
@@ -162,6 +173,7 @@ function Restart-SetupOEP {
         }
         Write-SetupProgress 'restart'
         Start-InstalledOEP
+        Write-SetupTiming 'app-stopped-to-reopen-request' $script:appStoppedAt
         Write-SetupLog 'restart requested through Explorer'
         return $true
     } catch {
@@ -171,6 +183,7 @@ function Restart-SetupOEP {
 }
 
 function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments, [string]$Fallback) {
+    $started = $setupClock.ElapsedMilliseconds
     $allowed = @('detected', 'pack-absent', 'pack-invalid', 'pack-hash-mismatch', 'pack-extract-failed',
         'installer-missing', 'installer-ok', 'sign-in-pending', 'health-failed', 'copy-failed', 'port-busy',
         'installer-other', 'installer-timeout', 'handoff-missing', 'handoff-invalid', 'key-unavailable',
@@ -208,6 +221,7 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         }
     } catch { } # Gateway helpers report fixed codes only. Never relay their output or exceptions.
     Write-SetupLog "gateway $Stage $result"
+    Write-SetupTiming "gateway-$Stage" $started
     $result
 }
 
@@ -343,7 +357,9 @@ try {
     $allowLan = 'keep'
     if ($SetupDirectory) {
         Write-SetupProgress 'prepare'
+        $started = $setupClock.ElapsedMilliseconds
         $choice = Read-GatewayChoice
+        Write-SetupTiming 'gateway-inspect' $started
         if (!$Silent -and $GatewayMode) {
             if (!$choice) { $choice = @{ defaultMode = 'local' } }
             $mode = $GatewayMode
@@ -440,9 +456,11 @@ try {
             if ($script:gatewaySetupReady) { $script:gatewaySetupFailure = 'apply-failed' }
         }
     }
+    if ((Restart-SetupOEP) -and $code -eq 0 -and $InstallerLanguage) { $code = 11 }
+    $started = $setupClock.ElapsedMilliseconds
     Clear-OEPArtifact $payload -Directory
     $payload = $null
-    if ((Restart-SetupOEP) -and $code -eq 0 -and $InstallerLanguage) { $code = 11 }
+    Write-SetupTiming 'payload-cleanup' $started
     if ($code -in @(0,11)) {
         if ($GatewaySetupResultFile -and ($script:gatewaySetupFailure -or $script:gatewaySetupReady)) {
             $result = if ($script:gatewaySetupFailure) { @($script:gatewaySetupFailure) } else { $script:gatewaySetupReady }
