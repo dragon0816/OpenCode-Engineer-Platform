@@ -1034,7 +1034,7 @@ else console.log(args[1] === 'installer-ok' ? 'configured' : 'settings-failed');
 
 const bundledDesktop = process.env.OEP_TEST_DESKTOP_RELEASE && resolve(process.env.OEP_TEST_DESKTOP_RELEASE);
 
-test('desktop setup signs in and selects the bundled gateway on fresh install and same-version repair',
+test('desktop setup signs in on fresh install and reuses the bundled Gateway token on repair',
   { skip: process.platform !== 'win32' || !bundledDesktop, timeout: 300_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'gw-'));
     const home = join(root, 'gw');
@@ -1159,7 +1159,7 @@ test('desktop setup signs in and selects the bundled gateway on fresh install an
         assert.match(log, new RegExp('gateway-step settings ok[\\s\\S]+gateway-step render ok[\\s\\S]+gateway-step sign-in ok' +
           '[\\s\\S]+gateway-step start ok[\\s\\S]+gateway-step models ok ' + port + ' 2[\\s\\S]+gateway-step apply ok'));
         assert.equal(log.includes('Matching OEP release.'), broken);
-        assert.equal(signIns, broken ? 2 : 1);
+        assert.equal(signIns, 1);
         const settings = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
         assert.deepEqual(settings.models, models.map(name => ({ name, upstream: name, note: '' })));
         assert.match(readFileSync(join(home, 'litellm-config.yaml'), 'utf8'), /model_name: preset-b/);
