@@ -187,8 +187,8 @@ export class ProjectTerminals {
       .catch(() => { session.exitCode = 1; }).finally(() => {
         session.ended = true;
         session.pending = [];
-        // The Job's own reservation takes over from here (see ProjectWriterJobs.standby).
-        if (session.hold === 'held') session.folder?.release();
+        // The Job's own reservation has taken over (see ProjectWriterJobs.standby) under the name this terminal held the
+        // folder with. It is not released here: a Job that still has processes keeps its folder.
         session.hold = 'idle';
         rmSync(session.stopFile, { force: true });
         if (session.stream && !session.closing) {
