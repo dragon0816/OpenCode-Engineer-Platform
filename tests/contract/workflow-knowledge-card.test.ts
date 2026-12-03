@@ -86,7 +86,7 @@ test('Sales cards cannot turn uncertain digits or crossed-out text into definite
   assert.deepEqual(Object.keys(result.provenance), ['Time']);
 });
 
-test('Sales model quotes must preserve the written amount and be supported by the complete line', () => {
+test('Sales model quotes must preserve the written amount and its immediate source context', () => {
   for (const [text, value, evidence] of [
     ['They wrote 3?0 萬 for hardware.', '0 萬', '0 萬'],
     ['They wrote 300 萬〔?〕 for hardware.', '300 萬', '300 萬'],
@@ -100,6 +100,21 @@ test('Sales model quotes must preserve the written amount and be supported by th
   const text = 'Budget: 300 萬（待確認）';
   assert.equal(analyzeSalesNote(text, { Budget: { value: '300 萬', evidence: text, confidence: 1 } }).fields.Budget,
     '300 萬（待確認）');
+});
+
+test('Sales evidence accepts wrapped text, repeated spaces and ordinary question marks', () => {
+  const wrap = 'The approved pilot\nstarts in October. Next step?';
+  const time = { value: 'starts in October', evidence: 'The approved pilot starts in October. Next step?', confidence: 1 };
+  assert.equal(analyzeSalesNote(wrap, { Time: time }).fields.Time, time.value);
+  assert.equal(analyzeSalesNote(wrap, { Time: { ...time, value: 'starts  in October' } }).fields.Time, 'starts  in October');
+
+  const budget = { value: '300 萬', evidence: 'They wrote 300 萬. Next step?', confidence: 1 };
+  assert.equal(analyzeSalesNote('They wrote 300  萬. Next step?', { Budget: budget }).fields.Budget, '300 萬');
+  const withUrl = 'They wrote 300 萬. https://example.com/cases/123?preview=1';
+  assert.equal(analyzeSalesNote(withUrl, { Budget: { ...budget, evidence: withUrl } }).fields.Budget, '300 萬');
+  assert.equal(analyzeSalesNote('預算：300 萬，下一步？').fields.Budget, '300 萬，下一步？');
+  assert.equal(analyzeSalesNote('會議日期：2026-03-17\n時間：Q4?').fields.Date, '2026-03-17');
+  assert.equal(analyzeSalesNote('時間：2026-03-1〔?〕\n會議日期：2026-03-17').fields.Date, null);
 });
 
 test('Sales notes leave placeholder values empty and preserve explicit budget status', () => {
