@@ -9,6 +9,7 @@ import { parseTerminalCommand, readOnlyGit, refusedTerminalCommand, terminalTool
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { resolveProgram, runTerminalFolder, TerminalFailure, terminalFailure, terminalFolderEnvironment, terminalStoppedNote } from '../../apps/adapter/src/runs/terminal-folder.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
+import { ProjectWriterJobs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
 
 test('terminal accepts only bounded argv for allowed Python and read-only Git commands', () => {
   const literal = ['-c', 'import sys; print(sys.argv[1:])', '|', '&', '>', 'quote" and slash\\', ''];
@@ -164,4 +165,36 @@ test('a folder terminal releases the writer only after its detached child is gon
   });
   assert.equal((await commandDone).exitCode, 0);
   await nextWriter;
+});
+
+test('a command’s time limit runs from the start of the command, not from the start of its wrapper', {
+  skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
+  const root = mkdtempSync(join(resolve('.phase0/tmp'), 'tf-limit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const env = { ...terminalFolderEnvironment(), PATH: dirname(process.execPath) };
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(join(root, 'data'), locks);
+  t.after(() => jobs.close());
+  const folder = join(root, 'project');
+  mkdirSync(folder);
+  const command = parseTerminalCommand({ program: 'node', cwd: 'folder', timeoutSeconds: 5,
+    args: ['-e', 'setTimeout(() => console.log("DONE"), 7000)'] })!;
+  // The limit follows the wrapper's word that the program has started. Here that word comes six seconds late, as from
+  // a wrapper that first starts Windows PowerShell and compiles (the company PC of the field report on 1.0.43, where a
+  // command with a short limit was ended before it ran). Counted from the start of the wrapper, five seconds would
+  // end this command before it prints.
+  const slow = await locks.run(folder, 'assistant', AbortSignal.timeout(40_000), () =>
+    jobs.run(folder, 'assistant', { kind: 'command', project: 'synthetic' }, AbortSignal.timeout(40_000), (job, active) => {
+      const started = Date.now();
+      return runTerminalFolder(folder, command, active, text => text, env, { ...job!, launched: () => Date.now() - started >= 6_000 && job!.launched() });
+    }));
+  assert.deepEqual([slow.stdout.trim(), slow.exitCode, slow.error], ['DONE', 0, undefined]);
+  // The limit itself still ends a command that runs longer than it may.
+  const hung = parseTerminalCommand({ program: 'node', cwd: 'folder', timeoutSeconds: 5, args: ['-e', 'console.log("UP"); setInterval(() => {}, 1000)'] })!;
+  const began = Date.now();
+  const limited = await locks.run(folder, 'assistant', AbortSignal.timeout(40_000), () =>
+    jobs.run(folder, 'assistant', { kind: 'command', project: 'synthetic' }, AbortSignal.timeout(40_000),
+      (job, active) => runTerminalFolder(folder, hung, active, text => text, env, job)));
+  assert.deepEqual([limited.error, limited.stopped, limited.stdout.trim()], ['terminal-timeout', true, 'UP']);
+  assert.ok(Date.now() - began < 12_000, 'the command was ended at its limit');
 });

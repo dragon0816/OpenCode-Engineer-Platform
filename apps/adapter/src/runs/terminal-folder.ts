@@ -72,6 +72,13 @@ export function resolveProgram(program: string, env: NodeJS.ProcessEnv) {
 /** Quoting for one cmd.exe argument: batch shims (npm.cmd and similar) can only start through cmd.exe. */
 const cmdArgument = (value: string) => '"' + value.replace(/"/g, '""') + '"';
 /**
+ * How long the wrapper is given to start the command before the command's time limit begins anyway. The limit belongs
+ * to the command, so the wrapper's own start is not taken from it; this only keeps a wrapper that never starts anything
+ * from holding the tool call open.
+ */
+const wrapperStartMs = 60_000;
+
+/**
  * The result of a command in the project folder. `stopped` marks a command OEP ended: `error` says whether its time
  * limit or a stop ended it, and `note` tells the assistant that it may have changed files before that.
  */
@@ -136,7 +143,18 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
     else child.kill('SIGKILL');
   };
   const stopped = () => stopTree('terminal-stopped');
-  const deadline = setTimeout(() => stopTree('terminal-timeout'), timeoutSeconds * 1000);
+  // The time limit is the command's own run time. The wrapper consumes the launch permit immediately before it starts
+  // the program, so the limit runs from there. It used to run from the start of the wrapper, which alone took up to
+  // twelve seconds on a company PC, so a command with a ten-second limit was ended before it had started.
+  let deadline: NodeJS.Timeout | undefined;
+  const limit = () => { deadline ??= setTimeout(() => stopTree('terminal-timeout'), timeoutSeconds * 1000); };
+  const spawned = Date.now();
+  const launch = windows && writerJob ? setInterval(() => {
+    if (!writerJob.launched() && Date.now() - spawned < wrapperStartMs) return;
+    clearInterval(launch);
+    limit();
+  }, 20) : undefined;
+  if (!launch) limit();
   signal.addEventListener('abort', stopped, { once: true });
   if (signal.aborted) stopped();
   try {
@@ -162,6 +180,7 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
     if (ended) return { ...output, isError: true, error: ended, stopped: true, note: terminalStoppedNote };
     return { ...output, ...(exitCode !== 0 && { isError: true as const }) };
   } finally {
+    clearInterval(launch);
     clearTimeout(deadline);
     signal.removeEventListener('abort', stopped);
     if (stopFile && jobDirectory) {

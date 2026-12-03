@@ -40,6 +40,11 @@ export type WriterJob = {
   stop(): Promise<boolean>;
   /** Names the wrapper process that owns the Job, so Stop can end it when Windows cannot be asked about the Job. */
   wrapper(child: ChildProcess): void;
+  /**
+   * Whether the wrapper has consumed the launch permit: it has started, loaded its code and is starting the writer's
+   * program now. A command's time limit runs from here, so the wrapper's own start is not taken from it.
+   */
+  launched(): boolean;
   /** Lets the writer say which programs hold the folder, and end only those (see ProjectWriterJobs.stopPrograms). */
   programs(programs: WriterPrograms): void;
   /**
@@ -368,6 +373,7 @@ export class ProjectWriterJobs {
   private job(entry: Entry): WriterJob {
     const { id } = entry.record;
     return { id, permit: this.permit(id), stop: () => this.stop(id), wrapper: child => { entry.wrapper = child; },
+      launched: () => existsSync(this.launch(id)),
       programs: programs => { entry.programs = programs; }, endProcesses: processes => this.endInJob(entry, processes) };
   }
 
