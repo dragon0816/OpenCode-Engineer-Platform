@@ -19,7 +19,7 @@
 //   before, from the same sources.
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -131,16 +131,27 @@ const protectScript = [
   "[Console]::Out.Write('OEP-JOB-HELPER-ACL ' + $bad)",
 ].join('\n');
 
-/** True when the folder is a plain directory that is now private, with everything in it (see protectScript). */
-async function protect(folder: string, env: NodeJS.ProcessEnv) {
-  if (!plainDirectory(folder)) return false;
+/**
+ * What the check of a cache folder found (see protectScript).
+ * - `private`: a plain directory that is private now, with everything in it.
+ * - `exposed`: the check ran and found an entry with another owner, another rule or a link, or the folder is a link.
+ * - `unknown`: the check itself could not run or did not finish (PowerShell failed to start, was ended, or printed
+ *   something else). That says nothing about the folder, so nothing is done to it.
+ */
+type Privacy = 'private' | 'exposed' | 'unknown';
+
+async function protect(folder: string, env: NodeJS.ProcessEnv): Promise<Privacy> {
+  const entry = lstatSync(folder, { throwIfNoEntry: false });
+  if (!entry) return 'unknown';
+  if (!entry.isDirectory() || entry.isSymbolicLink()) return 'exposed';
   const windows = systemRoot(env);
   try {
     const { stdout } = await run(join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', protectScript],
       { windowsHide: true, timeout: 60_000, maxBuffer: 4096, env: { SystemRoot: windows, TEMP: env.TEMP, TMP: env.TMP, OEP_JOB_HELPER_ROOT: folder } });
-    return stdout.trim() === 'OEP-JOB-HELPER-ACL 0';
-  } catch { return false; }
+    const failed = /^OEP-JOB-HELPER-ACL (\d+)$/.exec(stdout.trim())?.[1];
+    return failed === undefined ? 'unknown' : failed === '0' ? 'private' : 'exposed';
+  } catch { return 'unknown'; }
 }
 
 /**
@@ -153,16 +164,24 @@ function setAside(folder: string) {
 }
 
 /**
- * A private, plain cache folder at `root`. One that is there and cannot be made private is set aside and a new one is
- * made. False when even the new one fails the check.
+ * A private, plain cache folder at `root`. A folder that is there and was found exposed is set aside and a new one is
+ * made. Setting a folder aside takes it away from every OEP process that uses it at that moment, so it is done only on
+ * a finding, never because the check could not run, and only when a second check a moment later finds the same (a
+ * file that another process had open for a moment reads as a failure once). False when the folder cannot be shown to
+ * be private; the program is then not used.
  */
 async function privateFolder(root: string, env: NodeJS.ProcessEnv) {
-  if (existsSync(root) || lstatSync(root, { throwIfNoEntry: false })) {
-    if (await protect(root, env)) return true;
+  if (lstatSync(root, { throwIfNoEntry: false })) {
+    let found = await protect(root, env);
+    if (found === 'exposed' && plainDirectory(root)) {
+      await delay(500, undefined, { ref: false });
+      found = await protect(root, env);
+    }
+    if (found !== 'exposed') return found === 'private';
     setAside(root);
   }
   mkdirSync(root, { recursive: true });
-  return protect(root, env);
+  return await protect(root, env) === 'private';
 }
 
 /** Compiles the sources into a new folder and moves that folder into place. The move publishes the build as a whole. */

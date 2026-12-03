@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -111,4 +111,26 @@ test('a junction in place of the cache folder or of a build is never followed', 
   assert.equal(rejected(data).length, 2);
   assert.deepEqual(readdirSync(planted).sort(), ['manifest.json', 'oep-job-helper.exe'], 'the junction’s target was left as it was');
   assert.deepEqual(readdirSync(elsewhere).sort(), ['old-build', 'planted', 'sentinel.txt']);
+});
+
+// Found while rerunning the gates: one test process runs with an environment in which the check prints nothing. The
+// first version took "the check did not run" for "the folder is not private" and set the cache aside under every other
+// process that was using it, which failed a command in another test.
+test('a check that could not run says nothing about the folder: nothing is set aside and the program is not used', windows, async t => {
+  const data = scratch(t, 'jhu-');
+  const first = await prepareJobHelper(data);
+  assert.ok(first.path, 'the program was built: ' + first.reason);
+  const built = statSync(first.path).mtimeMs;
+  // A Windows folder whose PowerShell answers nothing the check understands: it exits with a code and prints nothing.
+  const fake = scratch(t, 'jhu-windows-');
+  mkdirSync(join(fake, 'System32', 'WindowsPowerShell', 'v1.0'), { recursive: true });
+  copyFileSync(first.path, join(fake, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+  const blind = await prepareJobHelper(data, { ...process.env, SystemRoot: fake });
+  assert.deepEqual([blind.path, blind.reason], [undefined, 'protect'], 'without the check the program is not used');
+  assert.deepEqual(rejected(data), [], 'a folder is set aside on a finding only');
+  assert.equal(verifiedJobHelper(dirname(first.path), jobHelperKey()), first.path, 'the cache is as it was');
+  // With the check back, the same program is used again, without a new build.
+  const again = await prepareJobHelper(data);
+  assert.equal(again.path, first.path);
+  assert.equal(statSync(first.path).mtimeMs, built);
 });
