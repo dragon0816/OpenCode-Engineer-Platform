@@ -8,12 +8,12 @@ param(
 # Read only the state displayed on the native setup page. The verified release reads it again before applying a choice.
 $ErrorActionPreference = 'Stop'
 $utf8 = [Text.UTF8Encoding]::new($false)
-$phaseFile = Join-Path $PSScriptRoot 'gateway-phase.txt'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 function Write-SetupLog([string]$Text) { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
 function Invoke-PreflightPhase([string]$Name, [scriptblock]$Work) {
     $started = $clock.ElapsedMilliseconds
-    [IO.File]::WriteAllText($phaseFile, $Name)
+    # Setup checks existence only. It never opens a file that the worker is writing.
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot "gateway-phase-$Name"), '')
     Write-SetupLog "gateway preflight $Name start"
     try { & $Work }
     finally { Write-SetupLog "gateway preflight $Name end: $($clock.ElapsedMilliseconds - $started) ms" }

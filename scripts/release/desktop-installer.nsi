@@ -321,7 +321,10 @@ Function StartGatewayPreflight
   ${If} $3 == 0
     StrCpy $0 "could not start"
     Call LogGatewayPreflight
-    Call FailSetup
+    ${NSD_KillTimer} PollGatewayPreflight
+    Call UsePartialGatewayChoice
+    Call FinishGatewayPreflight
+    Return
   ${EndIf}
   StrCpy $0 "worker launched"
   Call LogGatewayPage
@@ -337,36 +340,9 @@ Function PollGatewayPreflight
     Call StartGatewayPreflight
     Return
   ${EndIf}
+  Call ObserveGatewayPreflightPhase
   System::Call 'kernel32::WaitForSingleObject(p $PreflightProcess, i 0) i .r0'
   ${If} $0 == 258 ; WAIT_TIMEOUT
-    ${If} ${FileExists} "$PLUGINSDIR\gateway-phase.txt"
-      ClearErrors
-      FileOpen $0 "$PLUGINSDIR\gateway-phase.txt" r
-      ${IfNot} ${Errors}
-        FileRead $0 $1
-        FileClose $0
-        ${If} $1 != ""
-        ${AndIf} $1 != $PreflightPhase
-          ${If} $PreflightPhase == "worker-startup"
-            Push $1
-            StrCpy $0 "worker began checking"
-            Call LogGatewayPage
-            Pop $1
-          ${EndIf}
-          StrCpy $PreflightPhase $1
-          ${If} $1 == "company-config"
-          ${OrIf} $1 == "saved-address"
-          ${OrIf} $1 == "builtin-settings"
-            ${NSD_SetText} $PreflightStatus "$(PreflightConfig)"
-            SendMessage $PreflightBar ${PBM_SETPOS} 33 0
-          ${ElseIf} $1 == "loopback-health"
-          ${OrIf} $1 == "loopback-probe"
-            ${NSD_SetText} $PreflightStatus "$(PreflightGateway)"
-            SendMessage $PreflightBar ${PBM_SETPOS} 66 0
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
     System::Call 'kernel32::GetTickCount() i .r0'
     IntOp $1 $0 - $PreflightStarted
     ${If} $1 < ${PreflightTimeoutMs}
@@ -389,28 +365,8 @@ Function PollGatewayPreflight
   ${NSD_KillTimer} PollGatewayPreflight
   Call LogGatewayPreflight
   Call AppendGatewayPreflightLog
-  ${If} $0 == "timed out"
-    StrCpy $GatewayMode "local"
-    StrCpy $GatewayLocalInfo "unknown"
-    StrCpy $GatewayRemoteInfo "new"
-    ${If} ${FileExists} "$PLUGINSDIR\gateway-saved-mode.txt"
-      ClearErrors
-      FileOpen $0 "$PLUGINSDIR\gateway-saved-mode.txt" r
-      ${IfNot} ${Errors}
-        FileRead $0 $1
-        FileClose $0
-        ${If} $1 == "lan"
-          StrCpy $GatewayMode $1
-          StrCpy $GatewayLocalInfo "deferred"
-        ${ElseIf} $1 == "remote"
-          StrCpy $GatewayMode $1
-          StrCpy $GatewayRemoteInfo "remote"
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-  ${ElseIf} $0 != 0
-    Call FailSetup
-  ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-choice.txt"
+  ${If} $0 == 0
+  ${AndIf} ${FileExists} "$PLUGINSDIR\gateway-choice.txt"
     FileOpen $0 "$PLUGINSDIR\gateway-choice.txt" r
     FileRead $0 $GatewayMode
     FileRead $0 $GatewayLocalInfo
@@ -420,8 +376,74 @@ Function PollGatewayPreflight
     ${TrimNewLines} $GatewayLocalInfo $GatewayLocalInfo
     ${TrimNewLines} $GatewayRemoteInfo $GatewayRemoteInfo
   ${Else}
-    Call FailSetup
+    Call UsePartialGatewayChoice
   ${EndIf}
+  Call FinishGatewayPreflight
+FunctionEnd
+
+Function ObserveGatewayPreflightPhase
+  ; Phase markers are append-only for this wizard. Check the newest possible phase first.
+  ${If} ${FileExists} "$PLUGINSDIR\gateway-phase-write-choice"
+    StrCpy $1 "write-choice"
+  ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-phase-loopback-probe"
+    StrCpy $1 "loopback-probe"
+  ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-phase-loopback-health"
+    StrCpy $1 "loopback-health"
+  ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-phase-saved-address-lookup"
+    StrCpy $1 "saved-address-lookup"
+  ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-phase-saved-address-helper"
+    StrCpy $1 "saved-address-helper"
+  ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-phase-saved-address"
+    StrCpy $1 "saved-address"
+  ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-phase-builtin-settings"
+    StrCpy $1 "builtin-settings"
+  ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-phase-company-config"
+    StrCpy $1 "company-config"
+  ${Else}
+    Return
+  ${EndIf}
+  ${If} $1 == $PreflightPhase
+    Return
+  ${EndIf}
+  ${If} $PreflightPhase == "worker-startup"
+    Push $1
+    StrCpy $0 "worker began checking"
+    Call LogGatewayPage
+    Pop $1
+  ${EndIf}
+  StrCpy $PreflightPhase $1
+  ${If} $1 == "loopback-health"
+  ${OrIf} $1 == "loopback-probe"
+  ${OrIf} $1 == "write-choice"
+    ${NSD_SetText} $PreflightStatus "$(PreflightGateway)"
+    SendMessage $PreflightBar ${PBM_SETPOS} 66 0
+  ${Else}
+    SendMessage $PreflightBar ${PBM_SETPOS} 33 0
+  ${EndIf}
+FunctionEnd
+
+Function UsePartialGatewayChoice
+  StrCpy $GatewayMode "local"
+  StrCpy $GatewayLocalInfo "unknown"
+  StrCpy $GatewayRemoteInfo "new"
+  ${If} ${FileExists} "$PLUGINSDIR\gateway-saved-mode.txt"
+    ClearErrors
+    FileOpen $0 "$PLUGINSDIR\gateway-saved-mode.txt" r
+    ${IfNot} ${Errors}
+      FileRead $0 $1
+      FileClose $0
+      ${If} $1 == "lan"
+        StrCpy $GatewayMode $1
+        StrCpy $GatewayLocalInfo "deferred"
+      ${ElseIf} $1 == "remote"
+        StrCpy $GatewayMode $1
+        StrCpy $GatewayRemoteInfo "remote"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function FinishGatewayPreflight
   StrCpy $GatewayPrepared 1
   Call ShowGatewayChoices
   StrCpy $0 "choices displayed"

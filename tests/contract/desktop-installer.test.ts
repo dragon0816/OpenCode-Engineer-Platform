@@ -235,8 +235,8 @@ for (const { config, saved, timedOut } of wizardScenarios) {
 
       // Apply the native wizard's timeout contract independently of the worker's eventual selection.
       const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
-      const timeout = /Call AppendGatewayPreflightLog\s+\$\{If\} \$0 == "timed out"([\s\S]*?)\$\{ElseIf\} \$0 != 0/.exec(nsis)![1];
-      assert.match(nsis, /\$\{ElseIf\} \$\{FileExists\} "\$PLUGINSDIR\\gateway-choice\.txt"[\s\S]*?FileRead \$0 \$GatewayMode/);
+      const partial = /Function UsePartialGatewayChoice\s+([\s\S]*?)FunctionEnd/.exec(nsis)![1];
+      assert.match(nsis, /\$\{AndIf\} \$\{FileExists\} "\$PLUGINSDIR\\gateway-choice\.txt"[\s\S]*?FileRead \$0 \$GatewayMode/);
       if (timedOut) {
         const worker = join(fixture.root, 'Get-OEPDesktopGatewayChoice.ps1');
         const checkpoint = saved ? "    $existing = Invoke-PreflightPhase 'loopback-health'" : '    $current = Invoke-PreflightPhase';
@@ -251,9 +251,9 @@ for (const { config, saved, timedOut } of wizardScenarios) {
         const savedFile = join(fixture.root, 'gateway-saved-mode.txt');
         if (saved) assert.equal(readFileSync(savedFile, 'utf8'), saved);
         else assert.ok(!existsSync(savedFile));
-        assert.deepEqual(timeout.match(/StrCpy \$GatewayMode "([^"]+)"/g), ['StrCpy $GatewayMode "local"']);
-        assert.match(timeout, /gateway-saved-mode\.txt[\s\S]*?\$1 == "lan"[\s\S]*?\$1 == "remote"/);
-        assert.doesNotMatch(timeout, /gateway-choice\.txt|COMPANY_GATEWAY_CONFIG/);
+        assert.deepEqual(partial.match(/StrCpy \$GatewayMode "([^"]+)"/g), ['StrCpy $GatewayMode "local"']);
+        assert.match(partial, /gateway-saved-mode\.txt[\s\S]*?\$1 == "lan"[\s\S]*?\$1 == "remote"/);
+        assert.doesNotMatch(partial, /gateway-choice\.txt|COMPANY_GATEWAY_CONFIG/);
       } else {
         fixture.run(args, 0, script);
         assert.equal(readFileSync(join(fixture.root, 'gateway-choice.txt'), 'utf8').split(/\r?\n/)[0], saved || 'local');
@@ -272,7 +272,11 @@ test('gateway preflight shows the choices without advancing and the Install acti
   assert.doesNotMatch(start, /PrepareSetup|Maintenance\.ps1|Install-OEPDesktop\.ps1/);
   assert.match(start, /CreateProcessW/);
   assert.match(functionBody('PollGatewayPreflight'), /WaitForSingleObject\(p \$PreflightProcess, i 0\)/);
-  assert.match(functionBody('PollGatewayPreflight'), /Call ShowGatewayChoices/);
+  assert.match(functionBody('PollGatewayPreflight'), /Call UsePartialGatewayChoice[\s\S]*Call FinishGatewayPreflight/);
+  assert.match(functionBody('FinishGatewayPreflight'), /Call ShowGatewayChoices/);
+  const observe = functionBody('ObserveGatewayPreflightPhase');
+  assert.match(observe, /FileExists\} "\$PLUGINSDIR\\gateway-phase-company-config"/);
+  assert.doesNotMatch(observe, /FileOpen|FileRead/);
   assert.doesNotMatch(functionBody('PollGatewayPreflight'), /NotifyOuterNext|PostMessageW|InstallConfirmed/);
   assert.match(functionBody('LogGatewayPreflight'), /last phase: \$PreflightPhase/);
   assert.match(nsis, /!define MUI_CUSTOMFUNCTION_ABORT CancelGatewayPreflight/);
