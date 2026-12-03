@@ -10,6 +10,11 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### Windows 防火牆視窗擋住安裝核准視窗（2026-12-03）
+
+- [x] 內建 Gateway 的連接埠探測改用 Windows TCP 狀態、連線檢查與 loopback 監聽。保留 4000 已占用時改用 4100–4199 的行為。
+- [x] 稽核 OEP/Electron 網路監聽及 1.0.42 安裝提權路徑。新增來源合約和連接埠探測回歸測試。 [決策紀錄](DECISIONS.md#2026-12-03-keep-oep-network-listeners-on-loopback)
+
 ### 1.0.41 安裝程式與 Sales 筆記現場回報（2026-12-03）
 
 - [x] 安裝精靈優先預選已儲存的區域網路或遠端模式，其次採用有效的公司設定，再預設僅限本機。全新安裝的預檢逾時時預選僅限本機，並記錄逾時階段。
