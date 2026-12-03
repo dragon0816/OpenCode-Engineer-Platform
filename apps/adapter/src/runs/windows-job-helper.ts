@@ -150,6 +150,7 @@ export async function prepareJobHelper(data: string, env: NodeJS.ProcessEnv = pr
 
 let prepared: Promise<string | undefined> | undefined;
 let settled: string | undefined;
+let done = false;
 let reported = false;
 
 function unavailable(reason: string) {
@@ -165,12 +166,16 @@ function unavailable(reason: string) {
  */
 export function jobHelper(env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
   if (process.platform !== 'win32' || env.OEP_JOB_HELPER === 'off') return Promise.resolve(undefined);
+  if (done) return Promise.resolve(settled);
   prepared ??= (async () => {
     const data = env.OEP_DATA_DIR || (env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'OEP'));
     if (!data || !isAbsolute(data)) return unavailable('data');
     const { path, reason } = await prepareJobHelper(data, env);
     return path ?? unavailable(reason ?? 'build');
-  })().catch(() => unavailable('error')).then(path => settled = path);
+  })().catch(() => unavailable('error')).then(path => {
+    done = true;
+    return settled = path;
+  });
   return Promise.race([prepared, delay(readyWaitMs, undefined, { ref: false })]);
 }
 
@@ -180,6 +185,7 @@ export function jobHelper(env: NodeJS.ProcessEnv = process.env): Promise<string 
  */
 export function jobHelperFailed() {
   settled = undefined;
+  done = true;
   prepared = Promise.resolve(unavailable('start'));
 }
 

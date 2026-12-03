@@ -139,6 +139,8 @@ function useDatabase(path, operation) {
 function excluded(name) {
   const parts = name.split('/');
   return parts[0] === 'maintenance.log' || parts[0] === 'backup.manifest.json' ||
+    // The compiled Job helper program is a cache (windows-job-helper.ts). Each OEP builds and verifies its own.
+    parts[0] === 'job-helper' ||
     (parts[0] === 'web' && (parts[1] === mcpOAuthFolder || parts[1] === sharePlatformFolder ||
       // Protected Git credentials and the publishing key are bound to this Windows user and are not backed up.
       parts[1] === knowledgeGitFolder && parts[2] === 'credentials' ||
