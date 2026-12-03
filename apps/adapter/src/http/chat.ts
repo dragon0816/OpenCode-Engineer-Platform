@@ -78,6 +78,7 @@ import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
+import { projectReadFailure } from '../runs/assistant-project-folders.ts';
 import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
 import { toolUseGuidance } from '../opencode/tool-groups.ts';
@@ -2911,7 +2912,11 @@ export class ChatService {
             const data = files.get(path)!;
             if (!liveScope() || blockedExternalText.test(data.toString('utf8'))) return { isError: true, error: 'project-folder-invalid' };
             return readFileResult(path, data, createHash('sha256').update(data).digest('hex'), true);
-          } catch { return { isError: true, error: 'project-folder-invalid' }; }
+          } catch (error) {
+            // The real reason is told and logged: a missing file, or one another program keeps changing, is not an
+            // invalid project folder.
+            return projectReadFailure(error);
+          }
         }
         if (skillResourceArgs(args)) {
           const data = scope.skills.some(({ name }) => name === args.skill) &&

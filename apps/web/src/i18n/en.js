@@ -1928,6 +1928,7 @@ export default {
   'server.agent-settings-invalid': "Check the assistant settings.",
   'server.project-file-conflict': '{path} changed. Check the file before applying or reverting.',
   'server.project-folder-invalid': 'Select an existing supported local project folder.',
+  'server.project-file-busy': 'Another program is writing or using this file. Read it again in a moment.',
   'server.projects-root-invalid': 'Choose a local projects root outside OEP’s installation and data folders and Windows system folders.',
   'server.project-path-changed': 'The project folder path changed. Review the new path and confirm folder permissions again.',
   'server.project-folder-conflict': 'The folder or a file changed, or the requested access is unavailable. Reload and review the current settings.',
