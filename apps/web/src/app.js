@@ -4177,7 +4177,9 @@ const executeCommand = bindCommands(prompt, find('slash-palette'), find('command
 }, (error) => {
   if (current) current.requestError = Boolean(error);
   showError(error);
-});
+// A command typed while a conversation is being opened waits for it and acts on it, not on the conversation being
+// left (`/stop` stopped the old conversation's turn). Commands that concern no conversation run at once.
+}, (name) => ['/new', '/theme', '/help', '/clear-search'].includes(name) || heldForArrival('command'));
 
 prompt.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.shiftKey || composing(event)) return;

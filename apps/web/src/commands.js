@@ -10,7 +10,8 @@ const commands = [
   ['/help', '', message('commands.show-command-help')],
 ];
 
-export function bindCommands(prompt, list, toast, handlers, report) {
+/** `ready(name)` may hold a command back; a command it answers false for is not run and stays in the composer. */
+export function bindCommands(prompt, list, toast, handlers, report, ready) {
   let active = 0;
   let options = [];
   let busy = false;
@@ -86,8 +87,10 @@ export function bindCommands(prompt, list, toast, handlers, report) {
     busy = true;
     close();
     report();
-    prompt.value = '';
     try {
+      // The composer can have changed while the command waited: then it is no longer this command alone.
+      if (ready && (!await ready(name) || prompt.value !== original)) return;
+      prompt.value = '';
       if (name === '/help') notify(joinText(commands.map(commandHelp), '\n'));
       else {
         const result = await handlers[name](argument);
