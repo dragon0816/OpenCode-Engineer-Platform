@@ -855,12 +855,13 @@ export class ChatService {
     const routed = this.store.runStore === 'web' ? this.store.routedMessages().forSession(session.id) : [];
     // A message OpenCode never received is not in its transcript. It is shown where the owner sent it, marked as not
     // sent, so it can be taken back into the composer.
-    for (const run of runs) {
+    // Without a transcript (OpenCode could not be read) the page keeps the one it has, so nothing is added to an empty one.
+    const transcript = messages;
+    if (transcript) for (const run of runs) {
       const input = this.unsentInput(session, run);
-      if (!input || messages?.some(message => message.id === run.submissionID)) continue;
-      messages ??= [];
-      const later = messages.findIndex(message => (message.createdAt ?? 0) > run.createdAt);
-      messages.splice(later < 0 ? messages.length : later, 0, { id: run.submissionID!, role: 'user', runId: run.id, unsent: true,
+      if (!input || transcript.some(message => message.id === run.submissionID)) continue;
+      const later = transcript.findIndex(message => (message.createdAt ?? 0) > run.createdAt);
+      transcript.splice(later < 0 ? transcript.length : later, 0, { id: run.submissionID!, role: 'user', runId: run.id, unsent: true,
         text: stripTransportText(this.runtime.redact(input.text)), reply: this.store.reply(run.id), createdAt: run.createdAt });
     }
     if (runs.some(({ external }) => external)) {
