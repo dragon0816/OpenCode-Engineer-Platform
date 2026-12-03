@@ -411,22 +411,24 @@ test('firewall removal reports absence, UAC cancellation, command errors and fai
   }
 });
 
-test('local-only gateway installation logs an existing rule and defers removal without elevation', async () => {
+test('local-only gateway installation distinguishes confirmed rules from unknown state without elevation', async () => {
   const root = scratch();
   try {
     const source = fakeRelease(root, {});
     const home = join(root, 'home');
     writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
-    const reports: unknown[] = [];
-    const commands: string[][] = [];
-    const stage = await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.42', allowLan: false,
-      cli: setupCli(home, []), installRuntime: async () => 'installed', portAvailable: async () => true,
-      firewall: async argv => { commands.push(argv); return { code: 0, stdout: 'present' }; },
-      onFirewallRemoval: (...args) => reports.push(args) });
-    assert.equal(stage, 'builtin-firewall-removal-pending');
-    assert.deepEqual(reports, [['skipped', 'defer-to-settings']]);
-    assert.equal(commands.length, 1);
-    assert.match(commands[0].at(-1)!, /Get-NetFirewallRule/);
+    for (const rule of ['present', 'disabled', 'unknown']) {
+      const reports: unknown[] = [];
+      const commands: string[][] = [];
+      const stage = await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.42', allowLan: false,
+        cli: setupCli(home, []), installRuntime: async () => 'installed', portAvailable: async () => true,
+        firewall: async argv => { commands.push(argv); return { code: 0, stdout: rule }; },
+        onFirewallRemoval: (...args) => reports.push(args) });
+      assert.equal(stage, rule === 'unknown' ? 'builtin-installed' : 'builtin-firewall-removal-pending');
+      assert.deepEqual(reports, rule === 'unknown' ? [['failed', 'rule-query-unavailable']] : [['skipped', 'defer-to-settings']]);
+      assert.equal(commands.length, 1);
+      assert.match(commands[0].at(-1)!, /Get-NetFirewallRule/);
+    }
     assert.equal(JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8')).allow_lan, false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -1180,7 +1182,13 @@ test('setup returns to loopback without elevating for existing firewall rules an
       assert.equal(await refreshBuiltinGateway({ ...options, silent: true }), 'builtin-firewall-removal-pending');
       assert.deepEqual(outcomes, [['skipped', 'defer-to-settings'], ['skipped', 'silent-setup']]);
       assert.deepEqual(actions, ['set --allow-lan off', 'restart']);
-    } else assert.equal((await gateway.setLan(false)).outcome, 'declined');
+      assert.equal(await refreshBuiltinGateway({ ...options, firewall: async () => ({ code: null, stdout: '', failure: 'timeout' }) }), 'builtin-current');
+      assert.deepEqual(outcomes.at(-1), ['failed', 'rule-query-unavailable']);
+      assert.deepEqual(actions, ['set --allow-lan off', 'restart']);
+    } else {
+      assert.equal((await gateway.setLan(false)).outcome, 'declined');
+      assert.deepEqual(actions, ['set --allow-lan off', 'restart', 'remove firewall rule']);
+    }
     const local = await gateway.status();
     assert.equal(local.allowLan, false);
     assert.equal(local.firewallRule, 'present');

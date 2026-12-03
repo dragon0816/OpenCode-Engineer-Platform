@@ -102,7 +102,7 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
     const rule = await firewallRuleState(query);
     const removal = await removeGatewayFirewallRule(rule, port, join(source, firewallHelperScript),
       options.silent ? 'silent-setup' : 'defer-to-settings', query, options.onFirewallRemoval);
-    if (removal !== 'not-needed') lan = 'builtin-firewall-removal-pending';
+    if (removal === 'skipped') lan = 'builtin-firewall-removal-pending';
   }
   if (!options.existing) report('autostart', (await run(['autostart', '--on']))?.ok === true ? 'ok' : 'failed');
   if (!configured) return lan ?? (config === 'invalid' ? 'builtin-config-invalid' : 'builtin-needs-upstream');

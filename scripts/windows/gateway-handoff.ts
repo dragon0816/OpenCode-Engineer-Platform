@@ -208,7 +208,7 @@ async function refreshInstalledGateway(options: BuiltinRefreshOptions, runtime: 
       const { outcome, removal } = await control.setLan(options.allowLan, policy, options.onFirewallRemoval);
       lanDeclined = options.allowLan && outcome === 'declined';
       if (options.allowLan && outcome === 'failed') return 'builtin-lan-failed';
-      removalPending = removal === 'failed' || removal === 'declined' || removal === 'skipped';
+      removalPending = removal === 'skipped';
     }
     if (running && !changed) {
       const updated = await cli(['status']).catch(() => undefined);

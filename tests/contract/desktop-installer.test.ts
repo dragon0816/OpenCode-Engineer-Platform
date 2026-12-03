@@ -79,6 +79,7 @@ test('interactive setup collects the gateway mode in a native NSIS page before i
   assert.doesNotMatch(nsis, /模型供應商|Model Providers/);
   const finish = /Function ShowSetupResult\r?\n([\s\S]*?)FunctionEnd/.exec(nsis)![1];
   assert.match(finish, /Call ReadGatewaySetupResult[\s\S]*StrCpy \$0 "\$\(InstalledText\)"/);
+  assert.match(finish, /\$1 == "unknown"\s+StrCpy .+\$\(FirewallUnknownText\)/);
   assert.doesNotMatch(finish, /\$\\r\$\\n\$\\r\$\\n/);
   assert.match(nsis, /Function FailSetup\s+MessageBox [\s\S]+?SetErrorLevel 1\s+Quit\s+FunctionEnd/);
   assert.match(nsis, /!ifdef COMPANY_GATEWAY_CONFIG\s+\$\{If\} \$ExtractTo == ""\s+File \/oname=oep-gateway\.json "\$\{COMPANY_GATEWAY_CONFIG\}"/);

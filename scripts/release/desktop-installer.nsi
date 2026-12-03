@@ -82,6 +82,8 @@ LangString LanDeclinedText ${LANG_TRADCHINESE} "OEP 已安裝。未取得 Window
 LangString LanDeclinedText ${LANG_ENGLISH} "OEP is installed. Windows administrator approval was declined, so the LLM gateway was set up for this computer only."
 LangString FirewallRemovalText ${LANG_TRADCHINESE} "可在「模型提供者」中移除 Gateway 的防火牆規則。"
 LangString FirewallRemovalText ${LANG_ENGLISH} "You can remove the Gateway firewall rule in LLM Provider."
+LangString FirewallUnknownText ${LANG_TRADCHINESE} "安裝程式無法確認 Gateway 的防火牆規則是否存在。可在 Windows 防火牆中檢查。"
+LangString FirewallUnknownText ${LANG_ENGLISH} "Setup could not determine if the Gateway firewall rule exists. You can check in Windows Firewall."
 LangString GatewayPortText ${LANG_TRADCHINESE} "內建 LLM Gateway 連接埠 $GatewayPort"
 LangString GatewayPortText ${LANG_ENGLISH} "Built-in LLM gateway port $GatewayPort"
 LangString GatewayReadyText ${LANG_TRADCHINESE} "LLM Gateway 已在連接埠 $GatewayPort 就緒，提供 $GatewayModelCount 個模型。"
@@ -566,7 +568,17 @@ Function ShowSetupResult
     StrCpy $0 "$0$\r$\n$(GatewayPortText)"
   ${EndIf}
   ${If} ${FileExists} "$PLUGINSDIR\gateway-firewall-pending.txt"
-    StrCpy $0 "$0$\r$\n$(FirewallRemovalText)"
+    ClearErrors
+    FileOpen $2 "$PLUGINSDIR\gateway-firewall-pending.txt" r
+    ${IfNot} ${Errors}
+      FileRead $2 $1
+      FileClose $2
+      ${If} $1 == "unknown"
+        StrCpy $0 "$0$\r$\n$(FirewallUnknownText)"
+      ${ElseIf} $1 == "pending"
+        StrCpy $0 "$0$\r$\n$(FirewallRemovalText)"
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
   ${NSD_SetText} $mui.FinishPage.Text $0
 FunctionEnd
