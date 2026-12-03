@@ -3144,7 +3144,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!readyObserved || reconnect || builtinSetupPending() || !runtime.credentialsConfigured || runtime.modelsCurrent === false || retryBuiltinCatalog) {
         const found = await findBuiltinGateway(builtinGateway.home);
         readyObserved = Boolean(found && gatewaySelected() && await connectReadyBuiltin(found, status));
-      } else if (!hasHealthyModel()) await runtime.checkAliases(true);
+      } else await runtime.checkAliases(true);
       healthFailures = readyObserved && hasHealthyModel() ? 0 : healthFailures + 1;
       healthRetryAt = Date.now() + Math.min(30_000, 2_000 * 2 ** Math.min(healthFailures, 4));
     })().catch(() => { healthRetryAt = Date.now() + 2_000; }).finally(() => { watchingGateway = undefined; });

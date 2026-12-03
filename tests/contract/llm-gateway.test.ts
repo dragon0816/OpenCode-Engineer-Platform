@@ -24,7 +24,8 @@ import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { classify, complianceArtifacts } from '../../scripts/release/compliance.mjs';
 import { gatewayWheelFiles, pypiName } from '../../scripts/release/llm-gateway.mjs';
 import { gatewaySettingsJson, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
-import { gatewayCredentialNames, savedRemoteGatewayNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { gatewayCredentialNames, gatewayPing, savedRemoteGatewayNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { GatewayHealth } from '../../apps/launcher/src/gateway-health.ts';
 import { applyGatewayHandoff, findGateway, installBuiltinGateway, refreshBuiltinGateway } from '../../scripts/windows/gateway-handoff.ts';
 import { startupGatewayConnection } from '../../apps/launcher/src/gateway-connection.ts';
 import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile, gatewayRemoteSetupFile } from '../../packages/contracts/src/gateway-handoff.ts';
@@ -46,6 +47,38 @@ const keyPrefix = ['LITELLM_MASTER_KEY', ''].join('=');
 const keyLine = (home: string) => readFileSync(join(home, 'gateway.env'), 'utf8').split(/\r?\n/)
   .find(line => line.startsWith(keyPrefix))!.slice(keyPrefix.length);
 const firewallScript = (args: string[]) => Buffer.from(args.at(-1)!, 'base64').toString('utf16le');
+
+test('a model that remains listed after rejection cannot trigger a completion loop', async () => {
+  let now = 0;
+  let stale = false;
+  let catalogReads = 0;
+  const health = new GatewayHealth(() => now);
+  const aliases = ['model-a', 'model-b'];
+  const requests: { name: string; at: number }[] = [];
+  const ping = gatewayPing({ url: 'https://synthetic-gateway.invalid', key: '', fetch: async (_input, init) => {
+    const name = JSON.parse(String(init?.body)).model;
+    requests.push({ name, at: now });
+    return name === 'model-a' ? Response.json({ error: { message: 'Invalid model name' } }, { status: 400 }) :
+      Response.json({ choices: [{ message: { content: 'ok' } }] });
+  } }, name => { if (health.rejected(name)) stale = true; });
+  for (now = 0; now <= 60_000; now += 2_000) {
+    if (stale) { catalogReads++; stale = false; } // The fresh list still includes both aliases.
+    for (const name of health.due(aliases)) await health.probe(name, ping);
+  }
+  assert.equal(catalogReads, 1);
+  assert.deepEqual(requests.filter(request => request.name === 'model-a').map(request => request.at),
+    [0, 2_000, 6_000, 14_000, 30_000]);
+  assert.deepEqual(requests.filter(request => request.name === 'model-b').map(request => request.at), [0]);
+  assert.equal(health.healthy('model-a'), false);
+  assert.equal(health.healthy('model-b'), true);
+  for (const at of [62_000, 126_000, 246_000]) {
+    now = at;
+    assert.deepEqual(health.due(aliases), ['model-a']);
+    await health.probe('model-a', ping);
+    now = at + 1;
+    assert.deepEqual(health.due(aliases), []);
+  }
+});
 
 test('first launch verifies the built-in gateway without its legacy key and can recover a saved keyless remote', async () => {
   const root = scratch();

@@ -35,6 +35,7 @@ import { repo } from './paths.ts';
 import { StartupReadiness } from '../../adapter/src/runs/startup-readiness.ts';
 import type { StartupStage } from '../../../packages/contracts/src/startup.ts';
 import { atStartupStage, writeStartupFailure } from './startup-failure.ts';
+import { GatewayHealth } from './gateway-health.ts';
 
 export type Runtime = Awaited<ReturnType<typeof startRuntime>>;
 
@@ -73,8 +74,10 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   let alias = synthetic?.alias ?? process.env.OEP_MODEL_ALIAS ?? gatewayAliases[0];
   let aliases: string[] = [...builtInAliases];
   let modelCatalog: GatewayModelCatalog | undefined;
+  const health = new GatewayHealth();
   // True after the gateway said it does not serve a model this run uses: the model list is read again.
   let catalogStale = false;
+  const invalidModel = (name: string) => { if (health.rejected(name)) catalogStale = true; };
   const quickAliases = () => !catalogStale && modelCatalog ? modelCatalog.ids : [];
   async function refreshModels(store: WebStore) {
     if (!credentialsConfigured) return false;
@@ -119,7 +122,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       if (value.status === 200 && value.output === 'text') for (const notify of gatewayReplies) notify();
     },
     // A model the gateway does not serve means the list is out of date: read /v1/models again instead of retrying it.
-    invalidModel: () => { catalogStale = true; },
+    invalidModel,
   });
   const gatewaySince = (cursor: number, turn?: string) => requests.filter(request =>
     request.request > cursor && (turn === undefined || request.turn === turn));
@@ -185,7 +188,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     if (profile) {
       startup.stage = 'knowledge';
       knowledge = await startKnowledgeRuntime(profile, root, { ...settings, upstream: settings, alias, aliases,
-        additionalAlias: name => quickAliases().includes(name), invalidModel: () => { catalogStale = true; } }, () => alias, modelSeat);
+        additionalAlias: name => quickAliases().includes(name), invalidModel }, () => alias, modelSeat);
     }
     if (toolTickets) {
       startup.stage = 'broker';
@@ -253,19 +256,17 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       const health = firstHealth === 'empty-output' || transient ? await checkHealth(1) : firstHealth;
       if (health !== 'passed') throw new Error('Model health turn failed');
     }
-    const health = new Map(aliases.map((name) => [name, false]));
     let gatewayCheckedAt: number | undefined;
     let gatewayDuration: number | undefined;
-    const aliasHealth = () => aliases.map((name) => ({ alias: name, healthy: health.get(name) ?? false }));
-    const testModel = gatewayPing(settings, () => { catalogStale = true; });
+    const aliasHealth = () => aliases.map((name) => ({ alias: name, healthy: health.healthy(name) }));
+    const testModel = gatewayPing(settings, invalidModel);
     let testing = false;
     async function checkModel(name: string) {
       if (checking || testing) return;
       testing = true;
       try {
         const startedAt = Date.now();
-        const healthy = await testModel(name);
-        health.set(name, healthy);
+        const healthy = await health.probe(name, testModel);
         gatewayCheckedAt = Date.now();
         gatewayDuration = gatewayCheckedAt - startedAt;
         return { healthy };
@@ -273,13 +274,16 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     }
     let nextCheck = 0;
     let checking = false;
-    async function checkAliases(force = false) {
-      if (checking || testing || !force && Date.now() < nextCheck) return false;
+    async function checkAliases(retryOnly = false) {
+      if (checking || testing || !retryOnly && Date.now() < nextCheck) return false;
+      // Only owner-requested checks can repeat a healthy probe before its retry window.
+      const due = retryOnly ? health.due(aliases) : aliases;
+      if (!retryOnly) nextCheck = Date.now() + 30_000;
+      if (!due.length) return !retryOnly;
       checking = true;
-      nextCheck = Date.now() + 30_000;
       try {
         const startedAt = Date.now();
-        await Promise.all(aliases.map(async (name) => { health.set(name, await relay.ping(name)); }));
+        await Promise.all(due.map(name => health.probe(name, relay.ping)));
         gatewayCheckedAt = Date.now();
         gatewayDuration = gatewayCheckedAt - startedAt;
         audit('health.jsonl', { checkedAt: Date.now(), aliases: aliasHealth() });
@@ -309,6 +313,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
         throw error;
       }
       if (reload) configuredModels = [...selected];
+      const changedConnection = !credentialsConfigured || settings.url !== connection.url || settings.key !== connection.key;
       relay.protectUpstream(connection);
       knowledge?.protectUpstream(connection);
       Object.assign(settings, connection);
@@ -318,8 +323,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       credentialsConfigured = true;
       modelCatalog = catalog;
       catalogStale = false;
-      health.clear();
-      await checkAliases(true);
+      if (changedConnection) health.reset();
+      if (changedConnection || reload) await checkAliases(true);
     }
     const logWebSearch = (attempt: { engine: string; outcome: string; durationMs: number; status?: number; results: number }) =>
       console.log(JSON.stringify({ event: 'web-search-attempt', ...attempt, status: attempt.status ?? null }));
