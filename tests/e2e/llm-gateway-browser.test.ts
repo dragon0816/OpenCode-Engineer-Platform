@@ -416,7 +416,7 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
 
 for (const readyOnLaunch of [true, false]) {
   test(`setup's keyless built-in gateway connects ${readyOnLaunch ? 'on first launch' : 'when it starts later with settings closed'}`,
-    { timeout: 60_000 }, async () => {
+    { timeout: 60_000 }, async t => {
       const root = dataDirectory();
       const dataRoot = join(root, 'data');
       const home = join(root, 'gateway');
@@ -468,6 +468,7 @@ for (const readyOnLaunch of [true, false]) {
         }
         assert.fail('The built-in model did not become verified');
       };
+      let page: Awaited<ReturnType<typeof chromium>> | undefined;
       try {
         const initial = await read('/api/bootstrap');
         const before = await snapshot();
@@ -481,9 +482,22 @@ for (const readyOnLaunch of [true, false]) {
           assert.equal((await api.post('/api/sessions/' + id + '/turns', {
             id: randomUUID(), text: 'Reply to this synthetic readiness turn.', attachments: [], workbook: false,
           })).status, 202);
+        } else {
+          page = await chromium(join(root, 'late-gateway-browser'));
+          const separator = api.cookie.indexOf('=');
+          await page.command('Network.setCookie', { name: api.cookie.slice(0, separator), value: api.cookie.slice(separator + 1), url: api.origin });
+          await page.command('Page.navigate', { url: api.origin });
+          await page.ready("document.querySelector('#provider-gateway-status')?.textContent.trim().length > 0");
         }
+        const readyAt = performance.now();
         serving = true;
         const verified = await waitForModel();
+        t.diagnostic(`Serving to verified model: ${Math.round(performance.now() - readyAt)} ms`);
+        if (page) {
+          const remaining = Math.max(1, 20_000 - (performance.now() - readyAt));
+          await page.ready("document.querySelector('#provider-gateway-status').classList.contains('provider-ready')", remaining);
+          t.diagnostic(`Serving to verified in Chromium: ${Math.round(performance.now() - readyAt)} ms`);
+        }
         assert.deepEqual(verified.choices, [model]);
         assert.deepEqual(verified.selected, [model]);
         if (readyOnLaunch) assert.equal(replied, true);
@@ -501,6 +515,7 @@ for (const readyOnLaunch of [true, false]) {
         assert.deepEqual((await waitForModel()).choices, [model]);
         assert.equal((await read('/api/bootstrap')).instance, initial.instance);
       } finally {
+        await page?.close();
         await api.post('/api/stop', {}).catch(() => {});
         await Promise.race([shutdown.promise, pause(3_000)]);
         await opened;

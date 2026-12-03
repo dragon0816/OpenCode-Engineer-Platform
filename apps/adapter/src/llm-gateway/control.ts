@@ -22,9 +22,10 @@ export type GatewayCli = (args: string[]) => Promise<GatewayCliResult>;
 type QuickObservation = { raw?: Record<string, unknown>; view: BuiltinGatewayView; operation: number };
 
 /** Runs `oep_gateway_run.py --home <home> <args>` and parses the one JSON object it prints. */
-export function pythonGatewayCli(python: string, bootstrap: string, home: string, run: CommandRunner = runCommand): GatewayCli {
+export function pythonGatewayCli(python: string, bootstrap: string, home: string, run?: CommandRunner): GatewayCli {
   return async (args) => {
-    const { code, stdout } = await run([python, '-I', '-B', bootstrap, '--home', home, ...args]);
+    const command = [python, '-I', '-B', bootstrap, '--home', home, ...args];
+    const { code, stdout } = await (run ? run(command) : runCommand(command, args[0] === 'status' && args[1] === '--quick' ? 5_000 : undefined));
     const line = stdout.trim().split(/\r?\n/).at(-1) ?? '';
     try {
       const json = JSON.parse(line) as unknown;
@@ -210,7 +211,7 @@ export class BuiltinGateway {
     recovery, observed }: { restart?: boolean; refreshMissing?: boolean; onLaunch?: boolean;
     recovery?: () => boolean; observed?: Record<string, unknown> } = {}): Promise<RecoveryFailure | undefined> {
     if (!this.installed() || !this.cli) return;
-    const json = observed ?? (await this.cli(['status'])).json;
+    const json = observed ?? (await this.cli(onLaunch ? ['status', '--quick'] : ['status'])).json;
     if (!json || json.ok !== true || json.managed === false) return;
     const diagnosis = gatewayIssue(json);
     const issue = diagnosis?.code;

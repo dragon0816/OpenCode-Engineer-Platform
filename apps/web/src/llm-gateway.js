@@ -154,7 +154,10 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
     const status = healthy ? 'ready' : view.issue?.code ?? view.state;
     if (status !== pollState) pollAttempts = 0;
     pollState = status;
-    const delay = healthy ? 16_000 : Math.min(120_000, 2_000 * 2 ** Math.min(pollAttempts++, 6));
+    const connecting = view.state === 'starting' || view.state === 'serving' ||
+      view.pending && !['token-missing', 'token-expired'].includes(view.issue?.code);
+    const limit = connecting ? 8_000 : 120_000;
+    const delay = healthy ? 16_000 : Math.min(limit, 2_000 * 2 ** Math.min(pollAttempts++, 6));
     poll = setTimeout(() => void load(Boolean(view.active || view.pending)), delay);
   }
 

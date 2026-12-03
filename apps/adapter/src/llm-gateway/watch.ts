@@ -1,4 +1,4 @@
-export type GatewayWatchState = 'ready' | 'checking-models' | 'starting' | 'sign-in' | 'stopped';
+export type GatewayWatchState = 'ready' | 'checking-models' | 'starting' | 'connecting' | 'sign-in' | 'stopped';
 
 export function gatewayWatchSchedule(clock = Date.now) {
   let state: GatewayWatchState | undefined;
@@ -10,7 +10,8 @@ export function gatewayWatchSchedule(clock = Date.now) {
     settled(next: GatewayWatchState) {
       if (state !== next) attempts = 0;
       state = next;
-      const delay = next === 'ready' ? 16_000 : Math.min(120_000, 2_000 * 2 ** Math.min(attempts++, 6));
+      const limit = next === 'starting' || next === 'connecting' ? 8_000 : 120_000;
+      const delay = next === 'ready' ? 16_000 : Math.min(limit, 2_000 * 2 ** Math.min(attempts++, 6));
       retryAt = clock() + delay;
     },
   };

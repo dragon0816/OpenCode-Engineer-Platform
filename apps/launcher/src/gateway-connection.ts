@@ -35,7 +35,7 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
         if (!builtin || previous.key || previous.url !== result.connection.url) result.save(alias);
         else store.refreshBuiltinModelCatalog(result.catalog, gatewayAliases, alias ?? result.catalog.ids[0]);
         if (selected) rmSync(pending, { force: true });
-        return result.connection;
+        return { ...result.connection, catalog: result.catalog };
       }
     }
     const previousMatchesBuiltin = sameLocalGateway(previousAddress?.href, found);
