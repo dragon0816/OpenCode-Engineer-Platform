@@ -26,6 +26,11 @@ export type ProjectWriterBlocker = {
   kind: Writer['kind']; project: string; jobId: string; session?: string;
   /** The programs that keep the folder taken, by file name only. Present for a terminal that reports them. */
   programs?: string[];
+  /**
+   * A terminal keeps the folder without a program of its own in its Job: the shell itself is at work (a loop that
+   * prints, a long built-in command). The stop action then interrupts the shell's command, as Ctrl+C does.
+   */
+  shell?: true;
 };
 /** What a standby writer knows about the programs in its Job that are not the writer itself. */
 export type WriterPrograms = {
@@ -33,6 +38,8 @@ export type WriterPrograms = {
   names(): string[];
   /** Ends them and keeps the writer. True once none is left. */
   stop(): Promise<boolean>;
+  /** Interrupts what the writer's shell itself is doing and keeps the writer. True once it has given the folder back. */
+  interrupt(): Promise<boolean>;
 };
 export type WriterJob = {
   id: string; permit: string;
@@ -294,14 +301,14 @@ export class ProjectWriterJobs {
 
   has(id: string) { return this.entries.has(id); }
 
-  blocker(owner: string) {
+  blocker(owner: string): ProjectWriterBlocker | undefined {
     const entry = (owner.startsWith('writer:') ? this.entries.get(owner.slice('writer:'.length)) : undefined) ??
       [...this.entries.values()].find(entry => entry.record.owner === owner);
     if (!entry) return;
     const { record: writer } = entry;
     const programs = entry.programs?.names() ?? [];
     return { kind: writer.kind, project: writer.project, jobId: writer.id, session: writer.session,
-      ...(programs.length && { programs }) } satisfies ProjectWriterBlocker;
+      ...(programs.length ? { programs } : entry.programs && { shell: true as const }) };
   }
 
   /** Writes the launch permit and the reservation record of a new Job. */
@@ -461,6 +468,18 @@ export class ProjectWriterJobs {
     if (!entry) return true;
     if (project !== undefined && project !== entry.record.project || !entry.programs) return false;
     return entry.programs.stop().catch(() => false);
+  }
+
+  /**
+   * Interrupts the command a standby writer's shell is running by itself and keeps the writer: Ctrl+C in a terminal
+   * whose loop keeps printing. True once the writer has given the folder back. False when this writer cannot be
+   * interrupted or went on, so the caller can stop the whole writer instead.
+   */
+  async interruptWriter(id: string, project?: string) {
+    const entry = this.entries.get(id);
+    if (!entry) return true;
+    if (project !== undefined && project !== entry.record.project || !entry.programs) return false;
+    return entry.programs.interrupt().catch(() => false);
   }
 
   async stopProject(project: string) {

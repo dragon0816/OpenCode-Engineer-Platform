@@ -15,7 +15,7 @@ export function projectWriterStatus(blocker, fallback) {
     // A terminal names the programs that keep the folder, by file name.
     case 'terminal': return blocker.programs?.length
       ? message('chat.queued-project-terminal-programs', { names: blocker.programs.join(', ') })
-      : message('chat.queued-project-terminal');
+      : blocker.shell ? message('chat.queued-project-terminal-command') : message('chat.queued-project-terminal');
     case 'helper': return message('chat.queued-project-helper');
     case 'command': return message('chat.queued-project-command');
     case 'job': return message('chat.queued-project-job');
@@ -23,13 +23,19 @@ export function projectWriterStatus(blocker, fallback) {
   }
 }
 
-/** With named programs the stop action ends only those and keeps the terminal; otherwise it stops the whole writer. */
-export function stopProjectWriter({ project, jobId, programs }) {
-  return request(`/api/agents/${project}/writer/${jobId}/stop`, { data: programs?.length ? { programs: true } : {} });
+/**
+ * With named programs the stop action ends only those and keeps the terminal. When the terminal's shell itself keeps the
+ * folder (a loop that prints), it interrupts the shell's command the way Ctrl+C does. Otherwise it stops the whole writer.
+ */
+export function stopProjectWriter({ project, jobId, programs, shell }) {
+  return request(`/api/agents/${project}/writer/${jobId}/stop`, {
+    data: programs?.length ? { programs: true } : shell ? { interrupt: true } : {},
+  });
 }
 
 export function stopWriterLabel(blocker) {
-  return blocker?.programs?.length ? message('chat.stop-project-programs') : message('chat.stop-project-writer');
+  return blocker?.programs?.length ? message('chat.stop-project-programs')
+    : blocker?.shell ? message('chat.stop-project-terminal-command') : message('chat.stop-project-writer');
 }
 
 function theme(display) {

@@ -27,6 +27,11 @@ const settleMs = 300;
 /** The wrapper reports at least twice a second. An older report says nothing about the Job as it is now. */
 const staleMs = 3_000;
 /**
+ * How long the stop action waits for a terminal to give its folder back after it interrupted the shell's command. The
+ * folder comes back after the quiet time; a shell that goes on printing after Ctrl+C has not stopped.
+ */
+const interruptWaitMs = quietMs + 2_500;
+/**
  * What the terminal emulator answers by itself when the shell asks: cursor position, device attributes, status, focus
  * and colours. These arrive as input but the owner typed nothing and they start nothing, so they never take the folder.
  */
@@ -234,7 +239,7 @@ export class ProjectTerminals {
 
   private setWaiting(session: Terminal, waiting: boolean, blocker?: ProjectWriterBlocker) {
     if (session.waiting === waiting && session.blocker?.jobId === blocker?.jobId &&
-        session.blocker?.programs?.join('|') === blocker?.programs?.join('|')) return;
+        session.blocker?.programs?.join('|') === blocker?.programs?.join('|') && session.blocker?.shell === blocker?.shell) return;
     session.waiting = waiting;
     session.blocker = waiting ? blocker : undefined;
     this.status(session);
@@ -307,6 +312,25 @@ export class ProjectTerminals {
     if (session.ended || session.hold !== 'held' || session.pending.length || session.unknown || this.programs(session).length ||
         !settled() || now - session.reportedAt >= staleMs || now - session.inputAt < quietMs) return;
     this.giveBack(session);
+  }
+
+  /**
+   * Interrupts what the shell itself is doing, for a writer that waits while this terminal holds the folder with no
+   * program of its own in the Job: a loop that prints, a long built-in command. Nothing in the Job can be ended then
+   * without ending the shell, and the waiting status used to offer only the action that closes the whole terminal
+   * (field report on 1.0.43). Ctrl+C goes to the shell as if the owner had pressed it in that terminal. It counts as
+   * input, so the folder is given back by the usual rule: no program, and 2.5 s without input and output. True once
+   * that happened. A shell that goes on printing keeps the folder, and the caller stops the terminal instead.
+   */
+  private async interrupt(session: Terminal) {
+    const input = session.child?.stdin;
+    const released = () => !session.ended && session.hold === 'idle';
+    if (session.ended || session.hold !== 'held' || !input?.writable) return released();
+    session.inputAt = Date.now();
+    this.forward(session, inputFrame('\x03', false));
+    const asked = Date.now();
+    while (!session.ended && !released() && Date.now() - asked < interruptWaitMs) await delay(25, undefined, { ref: false });
+    return released();
   }
 
   private giveBack(session: Terminal) {
@@ -461,7 +485,8 @@ export class ProjectTerminals {
     session.child = child;
     session.job = job;
     job?.wrapper(child);
-    job?.programs({ names: () => this.programNames(session), stop: () => this.stopPrograms(session) });
+    job?.programs({ names: () => this.programNames(session), stop: () => this.stopPrograms(session),
+      interrupt: () => this.interrupt(session) });
     this.setWaiting(session, false);
     child.stdin.on('error', () => {});
     child.on('error', () => {});

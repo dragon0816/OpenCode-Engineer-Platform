@@ -1004,13 +1004,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const [, project, id] = projectWriter;
       const input = await body(request, 1024);
-      const { programs, ...rest } = input;
-      if (Object.keys(rest).length || programs !== undefined && programs !== true) throw new HttpError(400, 'invalid-json');
+      const { programs, interrupt, ...rest } = input;
+      if (Object.keys(rest).length || programs !== undefined && programs !== true ||
+          interrupt !== undefined && interrupt !== true || programs && interrupt) throw new HttpError(400, 'invalid-json');
       if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
       const jobs = store.assistantProjects!.writerJobs;
-      // `programs` ends only the programs a terminal reports and keeps the terminal. When that cannot be done, the
-      // whole writer is stopped as before, so the stop action stays a way out.
-      if (!(programs && await jobs.stopPrograms(id, project)) && !await jobs.stop(id, project).catch(() => false)) {
+      // `programs` ends only the programs a terminal reports and keeps the terminal. `interrupt` sends Ctrl+C to a
+      // terminal whose shell itself keeps the folder. When neither frees the folder, the whole writer is stopped as
+      // before, so the stop action stays a way out.
+      const kept = programs ? await jobs.stopPrograms(id, project) : interrupt ? await jobs.interruptWriter(id, project) : false;
+      if (!kept && !await jobs.stop(id, project).catch(() => false)) {
         throw new HttpError(409, 'project-writer-stop-unverified');
       }
       return send(response, 200, {});
