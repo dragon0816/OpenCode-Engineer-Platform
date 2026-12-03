@@ -77,7 +77,7 @@ import { ocrOptions, sandboxOcr } from '../runs/document-recognition.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
-import { runTerminalFolder } from '../runs/terminal-folder.ts';
+import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
 import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
 import { toolUseGuidance } from '../opencode/tool-groups.ts';
@@ -2822,12 +2822,16 @@ export class ChatService {
             }
             if (!binding || !projects) return { isError: true, error: 'terminal-project-unavailable' };
             try {
-              return await projects.writerJobs.run(binding.identity, writer,
+              const outcome = await projects.writerJobs.run(binding.identity, writer,
                 { kind: 'command', project: scope.agentID, session: session.id }, toolSignal,
                 (job, active) => runTerminalFolder(binding.path, command, active, this.runtime.redact, process.env, job));
+              // A command the turn's own stop ended has no reader. One that ended by itself is returned as it ended.
+              if (outcome.stopped) toolSignal.throwIfAborted();
+              return outcome;
             } catch (error) {
               toolSignal.throwIfAborted();
-              return { isError: true, error: error instanceof HttpError ? error.detail.code : 'terminal-stopped' };
+              // The real code is told and logged. Everything used to be reported as "terminal-stopped" here.
+              return terminalFailure(error);
             }
           }
           const sandbox = this.building?.sandbox;
@@ -2877,7 +2881,7 @@ export class ChatService {
             });
           } catch (error) {
             toolSignal.throwIfAborted();
-            return { isError: true, error: error instanceof HttpError ? error.detail.code : 'terminal-stopped' };
+            return terminalFailure(error);
           }
         });
         const custom = this.runtime.remoteMcp;

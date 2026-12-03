@@ -115,6 +115,14 @@ export async function windowsWrapperGone(pid: number, started: string, stop: boo
   return state === 'gone';
 }
 
+/** A writer Job was asked for by a caller that does not hold the project folder. Named so that the log says so. */
+export class WriterUnreserved extends Error {
+  constructor() {
+    super('Project writer has no folder reservation');
+    this.name = 'WriterUnreserved';
+  }
+}
+
 const running = (child: ChildProcess) => child.exitCode === null && child.signalCode === null;
 
 /** Ends a process this adapter started. Its handle identifies it, so a reused PID cannot be hit. */
@@ -322,7 +330,9 @@ export class ProjectWriterJobs {
   async run<T>(folder: string, owner: string, writer: Writer, signal: AbortSignal,
     operation: (job: WriterJob | undefined, active: AbortSignal) => T | Promise<T>) {
     signal.throwIfAborted();
-    if (this.locks.holder(folder) !== owner) throw new Error('Project writer has no folder reservation');
+    // The caller must hold the folder. It need not be the first of its owners: a terminal whose program started by
+    // itself is recorded next to the writer that was already at work (see FolderHold.join).
+    if (!this.locks.holds(folder, owner)) throw new WriterUnreserved();
     if (!this.members) return operation(undefined, signal);
     const id = randomUUID();
     const record: Reservation = { ...writer, id, folder, owner };

@@ -411,7 +411,9 @@ test('a stopped folder command ends with its wrapper when its Job cannot be stop
   await eventually(() => existsSync(ready) && readFileSync(ready, 'utf8').length > 0, 'the command did not start');
   const worker = Number(readFileSync(ready, 'utf8'));
   stop.abort();
-  await assert.rejects(done);
+  // A command that OEP ended says that it was stopped (it used to throw): the caller decides what to do with it.
+  const ended = await done;
+  assert.deepEqual([ended.error, ended.stopped, ended.isError], ['terminal-stopped', true, true]);
   await eventually(() => gone(worker), 'the command outlived its wrapper');
 });
 
@@ -730,4 +732,25 @@ test('revoking a permit leaves its proof on disk until the reservation record is
   assert.equal(restarted.has(id), false);
   assert.equal(restartedLocks.tryAcquire(folder, 'next-writer'), true);
   assert.deepEqual(journalFiles(root), []);
+});
+
+// Field report on 1.0.42 (P6): the check asked whether the caller was the first owner of the folder. A second writer can be
+// recorded next to the first, and a nested run then gave the folder back under its caller.
+test('a writer that holds the folder next to another one keeps it through a nested run and may start its Job', async () => {
+  const locks = new ProjectLocks();
+  const signal = new AbortController().signal;
+  // A second writer recorded before this one, as after a restart or a program that started by itself in a terminal.
+  locks.recover('physical-folder', 'writer:terminal');
+  locks.recover('physical-folder', 'assistant');
+  assert.equal(locks.holder('physical-folder'), 'writer:terminal');
+  assert.equal(locks.holds('physical-folder', 'assistant'), true);
+  await locks.run('physical-folder', 'assistant', signal, () => {});
+  assert.equal(locks.holds('physical-folder', 'assistant'), true, 'a nested run gave the folder back under its caller');
+  const directory = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'tn-'));
+  const jobs = new ProjectWriterJobs(directory, locks, undefined);
+  try {
+    assert.equal(await jobs.run('physical-folder', 'assistant', { kind: 'command', project: 'synthetic-project' }, signal, () => 'ran'), 'ran');
+    await assert.rejects(async () => jobs.run('physical-folder', 'nobody', { kind: 'command', project: 'synthetic-project' }, signal, () => 'ran'),
+      { name: 'WriterUnreserved' });
+  } finally { jobs.close(); rmSync(directory, { recursive: true, force: true }); }
 });

@@ -6,7 +6,8 @@ import { grantsTerminal } from '../../apps/adapter/src/http/chat.ts';
 import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts';
 import { allowedModelTool, builderToolNames, pythonTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { parseTerminalCommand, readOnlyGit, refusedTerminalCommand, terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
-import { resolveProgram, runTerminalFolder, terminalFolderEnvironment } from '../../apps/adapter/src/runs/terminal-folder.ts';
+import { HttpError } from '../../apps/adapter/src/http/errors.ts';
+import { resolveProgram, runTerminalFolder, TerminalFailure, terminalFailure, terminalFolderEnvironment, terminalStoppedNote } from '../../apps/adapter/src/runs/terminal-folder.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 
 test('terminal accepts only bounded argv for allowed Python and read-only Git commands', () => {
@@ -102,9 +103,36 @@ test('the folder terminal runs in the project folder with a clean environment an
       AbortSignal.timeout(30_000), text => text, env), /terminal-program-not-found|找不到/);
     await assert.rejects(runTerminalFolder(root, parseTerminalCommand({ program: 'node', cwd: 'folder', args: ['-e', 'iex'] })!,
       AbortSignal.timeout(30_000), text => text, env), /terminal-command-refused|系統管理員/);
-    await assert.rejects(runTerminalFolder(root, parseTerminalCommand({ program: 'node', cwd: 'folder', timeoutSeconds: 5,
-      args: ['-e', 'setInterval(() => {}, 1000)'] })!, AbortSignal.timeout(30_000), text => text, env), /terminal-timeout|時間上限/);
+    // A command OEP ends at its time limit is reported as a timeout, with what it printed and the note that it may have
+    // changed files. This one wrote a file before it hung (field report on 1.0.42: a failure was reported after a write).
+    const hung = await runTerminalFolder(root, parseTerminalCommand({ program: 'node', cwd: 'folder', timeoutSeconds: 5,
+      args: ['-e', 'require("node:fs").writeFileSync("written.txt", "synthetic"); console.log("WROTE"); setInterval(() => {}, 1000)'] })!,
+    AbortSignal.timeout(30_000), text => text, env);
+    assert.deepEqual({ error: hung.error, isError: hung.isError, stopped: hung.stopped, note: hung.note },
+      { error: 'terminal-timeout', isError: true, stopped: true, note: terminalStoppedNote });
+    assert.match(hung.stdout, /WROTE/);
+    assert.equal(readFileSync(join(root, 'written.txt'), 'utf8'), 'synthetic');
+    // A command that the turn's stop ended says so, and is not taken for a timeout.
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 1_500);
+    const ended = await runTerminalFolder(root, parseTerminalCommand({ program: 'node', cwd: 'folder',
+      args: ['-e', 'console.log("STARTED"); setInterval(() => {}, 1000)'] })!, stop.signal, text => text, env);
+    assert.deepEqual([ended.error, ended.stopped], ['terminal-stopped', true]);
   });
+
+test('a terminal command that fails inside OEP is told and logged by its real code, without message text', () => {
+  const lines: string[] = [];
+  const log = (line: string) => lines.push(line);
+  assert.deepEqual(terminalFailure(new HttpError(404, 'terminal-program-not-found'), log), { isError: true, error: 'terminal-program-not-found' });
+  assert.deepEqual(terminalFailure(new TerminalFailure('terminal-failed', 'spawn:ENOENT'), log), { isError: true, error: 'terminal-failed' });
+  const secret = Object.assign(new Error('C:\\Users\\synthetic\\secret-path sk-synthetic'), { code: 'EPERM' });
+  assert.deepEqual(terminalFailure(secret, log), { isError: true, error: 'terminal-failed' });
+  // Everything that was not an OEP answer used to be reported as "terminal-stopped".
+  assert.equal(lines.some(line => line.includes('terminal-stopped')), false);
+  assert.deepEqual(lines, ['OEP terminal command failed: terminal-program-not-found (HttpError)',
+    'OEP terminal command failed: terminal-failed (spawn:ENOENT)', 'OEP terminal command failed: terminal-failed (Error:EPERM)']);
+  assert.equal(lines.join('\n').includes('secret'), false);
+});
 
 test('a folder terminal releases the writer only after its detached child is gone', { skip: process.platform !== 'win32' }, async t => {
   const root = mkdtempSync(join(resolve('.phase0/tmp'), 'tf-job-'));
