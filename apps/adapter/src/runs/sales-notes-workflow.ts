@@ -9,7 +9,7 @@ export const salesFieldLabels: Record<string, string> = { Application: '應用',
   Time: '時程', 'Customer/company': '客戶／公司', Contact: '聯絡人', Date: '日期' };
 export const salesTranscriptLabels = new Map<string, string>([...salesNoteFields.map(name => [name.toLowerCase(), name] as const),
   ...Object.entries(salesFieldLabels).map(([name, label]) => [label.normalize('NFKC'), name] as const),
-  ['應用場景', 'Application'], ['決策者', 'Decision'], ['決策流程', 'Decision'], ['專案時程', 'Time'],
+  ['應用場景', 'Application'], ['rival', 'Competitor'], ['決策者', 'Decision'], ['決策流程', 'Decision'], ['專案時程', 'Time'],
   ['時程表', 'Time'], ['會議日期', 'Date'], ['會議時間', 'Date'], ['聯繫人', 'Contact']]);
 export const salesFieldAliases = new Map<string, string>([...salesTranscriptLabels,
   ['use case', 'Application'], ['用途', 'Application'], ['競品', 'Competitor'], ['對手', 'Competitor'],
@@ -17,12 +17,15 @@ export const salesFieldAliases = new Map<string, string>([...salesTranscriptLabe
   ['客戶', 'Customer/company'], ['公司', 'Customer/company'], ['customer', 'Customer/company'], ['company', 'Customer/company']]);
 
 // Applied when running the built-in workflow, including copies already approved on earlier releases.
-export const salesNotesVisionFormat = `Preserve explicit field headings in the reconstructed text. For every clearly stated sales field,
+export const salesNotesVisionFormat = `Preserve explicit field headings in the reconstructed text. For every stated sales field,
 include one separate line using its exact English key followed by a colon and the value in the note's original language,
 including qualifiers. For example, write "Time: 目標 Q4 pilot（待確認）" for a stated target. When returning a field object,
 copy the value and evidence from that line character for character. Extract fields from prose too, when the note clearly states
 them. Use Date for the meeting date or time and Time for the project timeline. Omit field lines for missing or unknown
-values. Leave 〔?〕 where the reading is uncertain.`;
+values. Keep any uncertain value under its field heading in the transcript, with one 〔?〕 at each unreadable position.
+For example, preserve "Budget: 3〔?〕0 萬" and leave the Budget field empty. Preserve readable text around overwrites and use
+〔?〕 for struck-through names or digits whose intended replacement is unclear. Copy any currency, unit and qualifier literally.
+Use only what the note supplies. Do not remove digits, resolve ambiguous spellings or add currency symbols or approximations.`;
 
 const run = (name: string) => ({ source: 'run', path: [name] });
 const fixed = (value: unknown) => ({ source: 'fixed', value });
