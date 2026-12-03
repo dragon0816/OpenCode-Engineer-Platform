@@ -9,8 +9,12 @@ import { writerJobArgs, type FolderHold, type ProjectWriterBlocker, type WriterJ
 
 /** The line the wrapper writes to its error stream to name the processes in the terminal's Job (project-terminal-job.cs). */
 const membersLine = 'OEP-TERMINAL-MEMBERS ';
-/** The folder is given back this long after the last input and output, once the Job runs nothing but the idle shell. */
-const quietMs = 1_000;
+/**
+ * The folder is given back this long after the last input and output, once the Job runs nothing but the idle shell.
+ * A program that starts later than this after Enter without printing anything (a first module load, a slow antivirus
+ * scan, `Start-Sleep 2; tool`) finds the folder given back and takes it again as a start of its own.
+ */
+const quietMs = 2_500;
 /** A report counts for a release only if it was made this long after the last input: the shell had time to start a program. */
 const settleMs = 300;
 /** The wrapper reports at least once a second. An older report says nothing about the Job as it is now. */

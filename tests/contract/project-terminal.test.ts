@@ -187,8 +187,9 @@ test('an open terminal holds its project folder only while it runs a program', {
   assert.equal(natural.printed(), false);
   assert.equal(locks.tryAcquire(folder, 'assistant'), false, 'the running program keeps the folder');
   await until(natural.printed, 30_000, 'ping to end');
-  const released = await until(free, 5_000, 'the folder after a natural end');
-  assert.ok(released < 3_000, 'freed within a couple of seconds: ' + released + ' ms');
+  // The folder is given back after 2.5 s of quiet and a fresh report (review F5: one second was too short).
+  const released = await until(free, 6_000, 'the folder after a natural end');
+  assert.ok(released >= 1_500 && released < 4_500, 'freed about three seconds after the end: ' + released + ' ms');
 
   // A program left in the background keeps the folder after the prompt returned, until it ends.
   const background = mark('BACKGROUND');
@@ -204,7 +205,7 @@ test('an open terminal holds its project folder only while it runs a program', {
   assert.equal(free(), false);
   type('\x03');
   const interrupted = await until(free, 6_000, 'the folder after Ctrl+C');
-  assert.ok(interrupted < 3_500, 'freed within a couple of seconds of Ctrl+C: ' + interrupted + ' ms');
+  assert.ok(interrupted < 4_500, 'freed about three seconds after Ctrl+C: ' + interrupted + ' ms');
 
   // While another writer holds the folder, input waits (the terminal says so) and runs when that writer is done.
   await locks.acquire(folder, 'assistant', stop.signal);
@@ -223,7 +224,7 @@ test('an open terminal holds its project folder only while it runs a program', {
   // A program that starts by itself while another writer is at work cannot be held back: both are recorded as writers.
   const delayed = mark('DELAYED');
   type('Start-Sleep -Seconds 5; ping -n 5 127.0.0.1 > $null; ' + delayed.command + '\r');
-  await until(free, 4_000, 'the folder while the shell only sleeps');
+  await until(free, 4_500, 'the folder while the shell only sleeps');
   assert.equal(locks.tryAcquire(folder, 'assistant'), true);
   await until(() => locks.holder(folder, 'assistant') === writer, 15_000, 'the delayed program to be recorded as a writer');
   assert.equal(session().waiting, false);
