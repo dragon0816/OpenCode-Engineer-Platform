@@ -174,9 +174,10 @@ function Test-PreflightCompanyConfig($Config) {
 function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
     $phaseFile = Join-Path $PSScriptRoot 'gateway-phase.txt'
     [IO.File]::WriteAllText($phaseFile, 'company-config')
-    $companyConfig = $false
+    $companyMode = $null
     if ($gatewayConfigDirectory) {
-        $companyConfig = Test-PreflightCompanyConfig (Read-PreflightJson (Join-Path $gatewayConfigDirectory 'oep-gateway.json'))
+        $config = Read-PreflightJson (Join-Path $gatewayConfigDirectory 'oep-gateway.json')
+        if (Test-PreflightCompanyConfig $config) { $companyMode = $config.mode }
     }
     Write-SetupLog "gateway preflight company config: $($Clock.ElapsedMilliseconds) ms"
     $Clock.Restart()
@@ -197,7 +198,9 @@ function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
         else { 'existing' }
     }
     $currentLan = $installed -and $builtin.allow_lan -is [bool] -and $builtin.allow_lan
-    $defaultMode = if ($companyConfig) { 'local' } elseif ($current -eq 'remote') { 'remote' } elseif ($currentLan) { 'lan' } else { 'local' }
+    $savedMode = if ($current -eq 'remote') { 'remote' } elseif ($currentLan) { 'lan' }
+    $defaultMode = if ($savedMode) { $savedMode } elseif ($companyMode) { $companyMode } else { 'local' }
+    if ($savedMode) { [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'gateway-saved-mode.txt'), $savedMode) }
     Write-SetupLog "gateway preflight built-in settings: $($Clock.ElapsedMilliseconds) ms"
     $Clock.Restart()
     [IO.File]::WriteAllText($phaseFile, 'loopback-health')

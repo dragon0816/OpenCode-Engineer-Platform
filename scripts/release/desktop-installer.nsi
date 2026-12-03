@@ -80,8 +80,8 @@ LangString InstalledText ${LANG_TRADCHINESE} "OEP 已安裝。"
 LangString InstalledText ${LANG_ENGLISH} "OEP is installed."
 LangString LanDeclinedText ${LANG_TRADCHINESE} "OEP 已安裝。未取得 Windows 系統管理員核准，LLM Gateway 已設為僅供這台電腦使用。"
 LangString LanDeclinedText ${LANG_ENGLISH} "OEP is installed. Windows administrator approval was declined, so the LLM gateway was set up for this computer only."
-LangString FirewallRemovalText ${LANG_TRADCHINESE} "可在模型提供者設定中重試移除 Gateway 的防火牆規則。"
-LangString FirewallRemovalText ${LANG_ENGLISH} "Retry firewall rule removal in Model Providers."
+LangString FirewallRemovalText ${LANG_TRADCHINESE} "可在「模型提供者」中移除 Gateway 的防火牆規則。"
+LangString FirewallRemovalText ${LANG_ENGLISH} "You can remove the Gateway firewall rule in LLM Provider."
 LangString GatewayPortText ${LANG_TRADCHINESE} "內建 LLM Gateway 連接埠 $GatewayPort"
 LangString GatewayPortText ${LANG_ENGLISH} "Built-in LLM gateway port $GatewayPort"
 LangString GatewayReadyText ${LANG_TRADCHINESE} "LLM Gateway 已在連接埠 $GatewayPort 就緒，提供 $GatewayModelCount 個模型。"
@@ -132,8 +132,8 @@ LangString GatewayLocal ${LANG_TRADCHINESE} "安裝內建 Gateway，僅供這台
 LangString GatewayLocal ${LANG_ENGLISH} "Install the built-in gateway for this computer only"
 LangString GatewayLocalDetail ${LANG_TRADCHINESE} "無須系統管理員權限，也不會變更防火牆。"
 LangString GatewayLocalDetail ${LANG_ENGLISH} "No firewall changes or administrator approval needed."
-LangString GatewayLocalFirewall ${LANG_TRADCHINESE} "如有防火牆規則，可在「模型供應商」中移除。"
-LangString GatewayLocalFirewall ${LANG_ENGLISH} "You can remove any existing firewall rule in Model Providers."
+LangString GatewayLocalFirewall ${LANG_TRADCHINESE} "如有防火牆規則，可在「模型提供者」中移除。"
+LangString GatewayLocalFirewall ${LANG_ENGLISH} "You can remove any existing firewall rule in LLM Provider."
 LangString GatewayLan ${LANG_TRADCHINESE} "安裝內建 Gateway，並透過區域網路分享"
 LangString GatewayLan ${LANG_ENGLISH} "Install the built-in gateway and share it on the local network"
 LangString GatewayLanDetail ${LANG_TRADCHINESE} "Windows 會要求系統管理員核准，開放同一子網路的存取。其他電腦需要 Gateway 金鑰。若未核准，Gateway 僅供本機使用。"
@@ -258,6 +258,7 @@ Function StartGatewayPreflight
   StrCpy $PreflightPhase "startup"
   StrCpy $PreflightPhaseStarted $PreflightStarted
   Call PrepareSetup
+  Delete "$PLUGINSDIR\gateway-saved-mode.txt"
   File "${WINDOWS_SCRIPTS}\Get-OEPDesktopGatewayChoice.ps1"
   StrCpy $0 '${SetupPowerShell} ${SetupTarget} ${SetupGateway} -Log "$LogPath" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -PrepareGatewayPage $Repair'
   ; setup.exe is x86. STARTUPINFOW is 68 bytes, and PROCESS_INFORMATION is 16 bytes.
@@ -347,6 +348,21 @@ Function PollGatewayPreflight
     StrCpy $GatewayMode "local"
     StrCpy $GatewayLocalInfo "unknown"
     StrCpy $GatewayRemoteInfo "new"
+    ${If} ${FileExists} "$PLUGINSDIR\gateway-saved-mode.txt"
+      ClearErrors
+      FileOpen $0 "$PLUGINSDIR\gateway-saved-mode.txt" r
+      ${IfNot} ${Errors}
+        FileRead $0 $1
+        FileClose $0
+        ${If} $1 == "lan"
+          StrCpy $GatewayMode $1
+          StrCpy $GatewayLocalInfo "firewall"
+        ${ElseIf} $1 == "remote"
+          StrCpy $GatewayMode $1
+          StrCpy $GatewayRemoteInfo "remote"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
   ${ElseIf} $0 != 0
     Call FailSetup
   ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-choice.txt"
