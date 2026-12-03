@@ -1217,9 +1217,17 @@ test('a submission lost while OpenCode was unreachable ends as not sent once Ope
   assert.equal(run.errorDetail?.code, 'turn-not-sent');
   const shown = view.messages?.find(message => message.runId === lost.id);
   assert.deepEqual({ role: shown?.role, text: shown?.text, unsent: shown?.unsent }, { role: 'user', text: lost.text, unsent: true });
-  assert.equal(chat.unsentDraft(session, lost.id).draft.text, lost.text);
+  const restore = randomUUID();
+  assert.equal((await chat.unsentDraft(session, lost.id, restore)).draft.text, lost.text);
+  // F7: the message is restored once. The same request, sent again because its answer was lost, gets its answer; any
+  // other request is refused, and the page is told that the message was restored.
+  assert.equal((await chat.unsentDraft(session, lost.id, restore)).draft.text, lost.text);
+  await assert.rejects(chat.unsentDraft(session, lost.id, randomUUID()), /turn-already-restored|已經還原/);
+  const restored = await chat.state(session);
+  assert.equal(restored.runs.find(entry => entry.id === lost.id)?.restored, true);
+  assert.equal(restored.messages?.find(message => message.runId === lost.id)?.restored, true);
   const sent = store.turns(session.id).find(entry => entry.id !== lost.id)!;
-  assert.throws(() => chat.unsentDraft(session, sent.id), /turn-already-sent|已送出/);
+  await assert.rejects(chat.unsentDraft(session, sent.id, randomUUID()), /turn-already-sent|已送出/);
   // While OpenCode cannot be read the state has no transcript, and the page keeps the one it shows. The not-sent
   // message alone must not be offered as the transcript.
   outage.down = true;
@@ -1256,7 +1264,7 @@ test('the owner’s Stop closes a turn that is being checked while OpenCode cann
 });
 
 test('the owner’s Stop of a turn being checked is confirmed when OpenCode answers idle', { timeout: 60_000 }, async t => {
-  const { chat, store, runtime, turn } = await harness(t);
+  const { chat, store, runtime, turn, prompts } = await harness(t);
   const session = await chat.create('inspector');
   const outage = unreachableOpenCode(runtime);
   const lost = turn('Synthetic message stopped after the outage');
@@ -1267,6 +1275,154 @@ test('the owner’s Stop of a turn being checked is confirmed when OpenCode answ
   outage.recover();
   const stopped = await chat.cancel(session, lost.id);
   assert.equal(stopped.state, 'cancelled');
-  assert.equal(stopped.error, undefined);
   assert.equal(runtime.modelSeat.taken, 0);
+  // F3: OpenCode answered at Stop, idle and without the message, so it is known at once that the message was not sent.
+  // It used to disappear: the turn closed as stopped, and only a failed turn offered its message back.
+  assert.equal(stopped.errorDetail?.code, 'turn-stopped-not-sent');
+  assert.equal(stopped.unsent, true);
+  assert.equal(store.get(lost.id).unsubmitted, true);
+  const view = await chat.state(session);
+  const shown = view.messages?.find(message => message.runId === lost.id);
+  assert.deepEqual({ role: shown?.role, text: shown?.text, unsent: shown?.unsent }, { role: 'user', text: lost.text, unsent: true });
+  assert.equal((await chat.unsentDraft(session, lost.id, randomUUID())).draft.text, lost.text);
+  assert.equal(prompts.some(prompt => prompt.text === lost.text), false, 'the stopped message is never sent again by OEP');
+});
+
+// F3, the field flow: outage, stuck turn, Stop. OpenCode cannot be read at Stop, so nothing is known about the message
+// yet. The turn closes at once, and the message is offered back as soon as OpenCode can be read and does not hold it.
+test('a turn stopped while OpenCode could not be reached offers its message back once OpenCode can be read', { timeout: 60_000 }, async t => {
+  const { chat, store, runtime, turn, prompts, restart } = await harness(t);
+  const session = await chat.create('inspector');
+  const outage = unreachableOpenCode(runtime);
+  const lost = turn('Synthetic message stopped during the outage');
+  await chat.submit(session, lost);
+  await until(() => store.get(lost.id).state === 'indeterminate', 20_000);
+  const work = store.workItems.byRun('web', lost.id)!;
+  await until(() => store.workItems.get(work.id)?.state === 'indeterminate', 5_000);
+  const stopped = await chat.cancel(session, lost.id);
+  assert.equal(stopped.state, 'cancelled');
+  assert.equal(stopped.errorDetail?.code, 'turn-stopped-unconfirmed');
+  assert.equal(stopped.unsent, undefined, 'nothing is claimed about the message while OpenCode cannot be read');
+  await new Promise(resolve => setTimeout(resolve, 2_500));
+  assert.equal(store.get(lost.id).unsubmitted, undefined, 'an unreadable OpenCode decides nothing');
+  // The check goes on after a restart of OEP.
+  const again = await restart();
+  outage.recover();
+  await until(() => again.store.get(lost.id).unsubmitted === true, 20_000);
+  const closed = again.store.get(lost.id);
+  assert.equal(closed.state, 'cancelled');
+  assert.deepEqual(closed.errors, ['turn-stopped-not-sent']);
+  const view = await again.chat.state(session);
+  assert.equal(view.runs.find(run => run.id === lost.id)?.unsent, true);
+  const shown = view.messages?.find(message => message.runId === lost.id);
+  assert.deepEqual({ role: shown?.role, text: shown?.text, unsent: shown?.unsent }, { role: 'user', text: lost.text, unsent: true });
+  assert.equal((await again.chat.unsentDraft(session, lost.id, randomUUID())).draft.text, lost.text);
+  assert.equal(prompts.some(prompt => prompt.text === lost.text), false, 'the stopped message is never sent again by OEP');
+});
+
+/** OpenCode received the message and runs it, but OEP got no answer and then cannot reach OpenCode at all. */
+function answerLost(runtime: ReturnType<typeof syntheticRuntime>['runtime']) {
+  const { session } = runtime.client;
+  const prompt = session.prompt;
+  const outage = unreachableOpenCode(runtime);
+  const unreachable = session.prompt;
+  session.prompt = async input => {
+    // OpenCode records the message and starts the turn. From here on nothing reaches it until the test recovers it.
+    await prompt(input);
+    session.prompt = unreachable;
+    return unreachable(input);
+  };
+  return outage;
+}
+
+test('a stopped turn whose message did reach OpenCode is not offered back, and the stop is settled in the background', { timeout: 60_000 }, async t => {
+  const { chat, store, runtime, turn, gate } = await harness(t);
+  const session = await chat.create('inspector');
+  const received = turn('Synthetic message that arrived before the outage');
+  gate(received.text);
+  const outage = answerLost(runtime);
+  await chat.submit(session, received);
+  await until(() => store.get(received.id).state === 'indeterminate', 20_000);
+  const work = store.workItems.byRun('web', received.id)!;
+  await until(() => store.workItems.get(work.id)?.state === 'indeterminate', 5_000);
+  assert.equal((await chat.cancel(session, received.id)).errorDetail?.code, 'turn-stopped-unconfirmed');
+  outage.recover();
+  // OpenCode is asked to stop until it is idle, and the closed turn then no longer says that OEP keeps asking.
+  await until(() => store.get(received.id).errors.length === 0, 20_000);
+  const closed = store.get(received.id);
+  assert.equal(closed.state, 'cancelled');
+  assert.equal(closed.unsubmitted, undefined);
+  const view = await chat.state(session);
+  assert.equal(view.runs.find(run => run.id === received.id)?.unsent, undefined);
+  assert.equal(view.messages?.find(message => message.id === closed.submissionID)?.unsent, undefined);
+  await assert.rejects(chat.unsentDraft(session, received.id, randomUUID()), /turn-already-sent|已送出/);
+});
+
+// F7: OEP concluded that a message had not arrived, and it arrives after all. Restoring it would let the owner send it twice.
+test('a message that arrived after it was marked as not sent is not restored to the draft', { timeout: 60_000 }, async t => {
+  const { chat, store, runtime, turn } = await harness(t);
+  const session = await chat.create('inspector');
+  const outage = unreachableOpenCode(runtime);
+  const lost = turn('Synthetic message that arrives late');
+  await chat.submit(session, lost);
+  await until(() => store.get(lost.id).state === 'indeterminate', 20_000);
+  outage.recover();
+  await until(() => store.get(lost.id).state === 'failed', 20_000);
+  assert.equal(store.get(lost.id).unsubmitted, true);
+  const { list } = runtime.client.message;
+  const late = { id: store.get(lost.id).submissionID!, type: 'user' as const, text: lost.text, time: { created: Date.now() } };
+  runtime.client.message.list = async input => {
+    const page = await list(input);
+    return { data: input.order === 'desc' ? [late, ...page.data] : [...page.data, late] };
+  };
+  await assert.rejects(chat.unsentDraft(session, lost.id, randomUUID()), /turn-already-sent|已送出/);
+  const closed = store.get(lost.id);
+  assert.equal(closed.unsubmitted, undefined);
+  assert.equal(closed.restored, undefined);
+  assert.deepEqual(closed.errors, ['turn-received-late']);
+  const view = await chat.state(session);
+  assert.equal(view.runs.find(run => run.id === lost.id)?.unsent, undefined);
+  assert.equal(view.messages?.filter(message => message.id === late.id).length, 1);
+  assert.equal(view.messages?.find(message => message.id === late.id)?.unsent, undefined);
+});
+
+// F8: the late Stop of a closed turn interrupts the whole OpenCode session, and the request takes time to arrive. A turn
+// that started meanwhile was stopped by it.
+test('the late Stop of a closed turn never interrupts a turn that started meanwhile', { timeout: 60_000 }, async t => {
+  const { chat, store, runtime, turn, gate, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const old = turn('Synthetic turn that OpenCode still runs');
+  gate(old.text);
+  const outage = answerLost(runtime);
+  await chat.submit(session, old);
+  await until(() => store.get(old.id).state === 'indeterminate', 20_000);
+  const work = store.workItems.byRun('web', old.id)!;
+  await until(() => store.workItems.get(work.id)?.state === 'indeterminate', 5_000);
+  assert.equal((await chat.cancel(session, old.id)).errorDetail?.code, 'turn-stopped-unconfirmed');
+  // OpenCode answers again and still runs the old turn. The interrupt OEP sends for it is slow to arrive.
+  const { interrupt } = runtime.client.session;
+  const arriving = Promise.withResolvers<void>();
+  const order: string[] = [];
+  runtime.client.session.interrupt = async input => {
+    order.push('interrupt sent');
+    await arriving.promise;
+    await interrupt(input);
+    order.push('interrupt arrived');
+  };
+  outage.recover();
+  await until(() => order.length === 1, 15_000);
+  // The owner sends the next message while that request is on its way.
+  const next = turn('Synthetic turn started during the late Stop');
+  const open = gate(next.text);
+  await chat.submit(session, next);
+  await new Promise(resolve => setTimeout(resolve, 1_000));
+  assert.equal(prompts.some(prompt => prompt.text === next.text), false, 'the new message is held until the interrupt is over');
+  arriving.resolve();
+  await until(() => prompts.some(prompt => prompt.text === next.text), 10_000);
+  assert.deepEqual(order, ['interrupt sent', 'interrupt arrived']);
+  // The new turn runs to its end, and no further interrupt is sent while it is open.
+  await new Promise(resolve => setTimeout(resolve, 2_500));
+  open();
+  await until(() => store.get(next.id).state === 'verified', 15_000);
+  assert.deepEqual(order, ['interrupt sent', 'interrupt arrived']);
 });
