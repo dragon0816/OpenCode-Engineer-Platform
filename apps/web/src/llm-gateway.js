@@ -43,7 +43,7 @@ export function gatewayIssueText(view) {
   return issueMessages[issue.code];
 }
 
-export function bindLlmGateway(openUpstream, recheckModels) {
+export function bindLlmGateway(openUpstream, recheckModels, showCompanySignIn) {
   const find = (id) => document.getElementById(id);
   const card = find('llm-gateway-card');
   const state = find('llm-gateway-state');
@@ -87,6 +87,7 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     const managed = installed && view.managed;
     buttons.install.hidden = installed || !view?.installAvailable;
     const needed = recovery();
+    showCompanySignIn(Boolean(managed && (view.active || view.pending) && needed?.action === 'sign-in'));
     buttons.start.hidden = !managed || !view.configured || view.state !== 'stopped' || needed;
     buttons.stop.hidden = !view?.ours;
     buttons.test.hidden = !view || view.state === 'absent';

@@ -215,6 +215,7 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
   let stale = false;
   let issue: Record<string, unknown> | null = null;
   let listed = 0;
+  const listedModels: string[] = [...gatewayAliases];
   const calls: string[][] = [];
   const signIn = Promise.withResolvers<void>();
   const builtinGateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async (args) => {
@@ -250,7 +251,7 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     }
     if (url.pathname === '/v1/models') {
       listed++;
-      return Response.json({ object: 'list', data: gatewayAliases.map(id => ({ id })) });
+      return Response.json({ object: 'list', data: listedModels.map(id => ({ id })) });
     }
     if (url.pathname === '/v1/chat/completions') {
       return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
@@ -287,6 +288,10 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     await page.ready(shown(settings) + ' && ' + textIs(settings + ' button', 'Sign in and start'));
     await page.ready('!' + shown('#llm-gateway-upstream'));
     assert.equal(await page.evaluate(textIs(settings + ' p', 'The built-in LLM gateway needs an upstream sign-in.')), true);
+    await page.ready(textIs('#provider-gateway-status', 'Not signed in to the company service'));
+    await selectLocale(page, 'zh-TW');
+    await page.ready(textIs('#provider-gateway-status', '尚未登入公司服務') + ' && ' + textIs(settings + ' button', '登入並啟動'));
+    await selectLocale(page, 'en');
     assert.equal(await page.evaluate("Array.from(document.querySelector('#provider-gateway-detail .model-gateway .settings-actions').children, item => item.textContent.trim()).join()"), 'Edit connection');
     await click('#open-gateway-settings');
     await page.ready(shown('#gateway-editor-url'));
@@ -347,6 +352,18 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     issue = { code: 'token-expired' };
     await expectRecovery('The upstream sign-in for the built-in LLM gateway has expired.', 'Sign in and start');
 
+    issue = { code: 'token-missing' };
+    tokenPresent = expired = false;
+    stale = true;
+    await expectRecovery('The built-in LLM gateway needs an upstream sign-in.', 'Sign in and start');
+    const bootstrapInstance = "fetch('/api/bootstrap').then(res => res.json()).then(value => value.instance)";
+    const instance = await page.evaluate(bootstrapInstance);
+    listedModels.push('synthetic-new-company-model');
+    await click(settings + ' button');
+    await page.ready("Boolean(document.querySelector('#model-health [data-alias=synthetic-new-company-model]'))");
+    assert.equal(await page.evaluate(bootstrapInstance), instance);
+
+    serving = false;
     issue = { code: 'token-missing' };
     tokenPresent = expired = false;
     stale = true;

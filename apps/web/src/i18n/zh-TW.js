@@ -81,6 +81,7 @@ export default {
   'providers.title': "模型提供者",
   'providers.list': "Providers",
   'providers.gateway': "公司 Gateway",
+  'providers.gateway-sign-in-pending': "尚未登入公司服務",
   'providers.gateway-required': "公司 Gateway 為必要連線",
   'providers.enable-provider': "啟用 {name}",
   'providers.verified': "已驗證",

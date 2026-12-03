@@ -2983,6 +2983,16 @@ function modelDraftChanged() {
   if (!modelRetry) setText(modelStatus, '');
   modelControls();
 }
+let companySignInPending = false;
+function renderProviderGatewayStatus() {
+  if (!modelSettings) return;
+  const configured = modelSettings.credentialsConfigured;
+  const available = modelSettings.aliases.some(({ healthy }) => healthy);
+  const status = find('provider-gateway-status');
+  setText(status, companySignInPending ? message('providers.gateway-sign-in-pending') : !configured ? message('chat.credentials-missing') :
+    available ? message('providers.verified') : message('chat.check-failed'));
+  status.className = companySignInPending || !configured || !available ? 'provider-warning' : 'provider-ready';
+}
 function applyModel(value, draft) {
   modelSettings = value;
   gatewayConfigured = value.credentialsConfigured;
@@ -2991,12 +3001,7 @@ function applyModel(value, draft) {
   modelNoteEdits = new Map(Object.entries(draft?.notes ?? {}).filter(([id]) => value.choices.includes(id)));
   updateDefaultAliasOptions(draft?.alias ?? value.configuredDefaultAlias);
   setText(find('model-credentials'), value.credentialsConfigured ? message('chat.credentials-configured') : message('chat.credentials-missing'));
-  const configured = value.credentialsConfigured;
-  const available = value.aliases.some(({ healthy }) => healthy);
-  const gatewayStatus = find('provider-gateway-status');
-  setText(gatewayStatus, !configured ? message('chat.credentials-missing') :
-    available ? message('providers.verified') : message('chat.check-failed'));
-  gatewayStatus.className = !configured || !available ? 'provider-warning' : 'provider-ready';
+  renderProviderGatewayStatus();
   setText(find('model-discovery'), value.discoveredAt === null ? message('model.built-ins') :
     message('model.last-refresh', { date: formatDate(value.discoveredAt) }));
   setText(find('model-limit'), message('model.selection-limit', { max: value.maxSelected }));
@@ -3496,14 +3501,11 @@ const loadLlmGateway = bindLlmGateway(() => {
   showSettings();
   find('llm-gateway-upstream-url').focus();
 }, async () => {
-  const refreshed = await updateModel('refresh');
-  if (refreshed && modelSettings.restartRequired && modelSettings.canRestart) {
-    try {
-      void reloadAfterRestart(await request('/api/settings/model/restart', { data: { keepPairing: true } }));
-      return;
-    } catch (error) { setText(modelStatus, errorText(error)); }
-  }
+  await updateModel('refresh');
   await updateModel('recheck');
+}, (pending) => {
+  companySignInPending = pending;
+  renderProviderGatewayStatus();
 });
 const loadBrowserSearch = bindBrowserSearch();
 const loadGatewaySearch = bindGatewaySearch(loadBrowserSearch);

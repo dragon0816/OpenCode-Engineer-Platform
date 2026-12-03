@@ -81,6 +81,7 @@ export default {
   'providers.title': "LLM Provider",
   'providers.list': "Providers",
   'providers.gateway': "Company Gateway",
+  'providers.gateway-sign-in-pending': "Not signed in to the company service",
   'providers.gateway-required': "Company Gateway is required",
   'providers.enable-provider': "Enable {name}",
   'providers.verified': "Verified",
