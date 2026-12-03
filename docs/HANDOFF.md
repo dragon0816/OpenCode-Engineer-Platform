@@ -1,8 +1,18 @@
 # OEP 交接
 
-更新 2026-12-03 清晨（Asia/Taipei）。舊內容見 `git log -p docs/HANDOFF.md`。
+更新 2026-12-03 下午（Asia/Taipei）。舊內容見 `git log -p docs/HANDOFF.md`。
 
-## 目前狀態
+## 最新：1.0.42
+
+- main = `94f3352`（未 push）：合併 `t3/fix-1041-field-routing-2`（Fable：P4 送錯對話、P5 卡在核對、P6 終端機寫入鎖、停止鈕對比、P9 計時列，加上 Opus 審查 F1–F10）與 `t3/fix-1041-installer-sales-2`（Codex：安裝預設選項、UAC 等待、Sales 照片逾時與卡片欄位），再補兩個審查小修正（建立途中切換不回傳對話、等待所有晚到的停止）。
+- 驗證：`npm test` 769/770（1 項需手動開啟的略過）、scan 1,801 檔 0 筆；打包後多訊息 1、封存 5、終端機 5、外部幫手 24、Sales 筆記 1、升級與回復 7 全過（`OEP_DATA_DIR=C:\oep-td-1042`，`OEP_TEST_RELEASE=dist/OEP-1.0.42-windows-x64-desktop.zip`）。
+- 公開版 SHA-256 `46cf19685418b6fa567cfa6c25b5ef4d971446e22d712a12922a349059743933`（OEP-share；1.0.41 移到 `OEP-opsrchive\share-1.0.41`）；公司版 `90dd952e397ecbc77e352e207ba3f77d315df37055e84c5735a729f1477e5895`（只在 `OEP-ops\company`）。
+- TP401555 驗收進行中（擁有者已同意升級）。TP401555 的 Codex ChatGPT 登入過期，測試改用 Claude。
+- 已知未做：Git Bash 慢機器上的 shell 偵測（審查 #3）、單次「?」報告的空基準（#5）、follow-up 列還原缺保護（#6b）等 P3，見 DECISIONS 2026-12-03。
+- 知識庫儀表板外掛：已在隔離 OEP 端對端跑通（合成資料），真實 BI 卡需轉換、審核回流與下載鈕待開發；修補在 OEP-plugin 本機分支 `t3/dashboard-e2e` `196f2ff`（未 push）。
+
+## 1.0.41 紀錄
+
 
 - **1.0.41 已打包、已放上分享資料夾，尚未安裝到任何電腦。** 升級 TP401555 或 OpenLab01 前需擁有者同意。
   - 公開版 `OEP-1.0.41-windows-x64-desktop-setup.exe`，SHA-256 `66e226897a024fd65cc3b3691e2331831d4921a990974a71c219addd8b9e573d`，在分享資料夾 `C:\Users\OpenLab\Documents\OEP-share`（舊的 1.0.40 移到 `OEP-ops\archive\share-1.0.40`）。
