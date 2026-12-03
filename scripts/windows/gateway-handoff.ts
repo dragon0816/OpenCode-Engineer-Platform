@@ -11,7 +11,7 @@ import { builtinGatewayConnection, findBuiltinGateway, findGateway, findOtherLoc
 import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { findLocalGatewayUpstream, importGatewayUpstream, startConfiguredGateway } from '../../apps/adapter/src/llm-gateway/import-upstream.ts';
-import { firewallHelperScript, firewallRuleState } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import { firewallHelperScript, firewallRuleState, querySetupFirewall } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner, FirewallRemovalReport } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, runtimeAvailable, runtimeChanged, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
@@ -202,8 +202,10 @@ async function refreshInstalledGateway(options: BuiltinRefreshOptions, runtime: 
     }
     let removalPending = false;
     if (options.allowLan !== undefined) {
-      const control = new BuiltinGateway({ home, cli, helper: join(source, firewallHelperScript), firewall: options.firewall });
-      const { outcome, removal } = await control.setLan(options.allowLan, !options.silent, options.onFirewallRemoval);
+      const firewall = options.firewall ?? (options.allowLan ? undefined : querySetupFirewall);
+      const control = new BuiltinGateway({ home, cli, helper: join(source, firewallHelperScript), firewall });
+      const policy = options.silent ? 'silent-setup' : options.allowLan ? 'prompt' : 'defer-to-settings';
+      const { outcome, removal } = await control.setLan(options.allowLan, policy, options.onFirewallRemoval);
       lanDeclined = options.allowLan && outcome === 'declined';
       if (options.allowLan && outcome === 'failed') return 'builtin-lan-failed';
       removalPending = removal === 'failed' || removal === 'declined' || removal === 'skipped';

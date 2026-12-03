@@ -9,7 +9,7 @@ import { HttpError } from '../http/errors.ts';
 import { findBuiltinGateway, readGatewayKey } from './detect.ts';
 import { importGatewayUpstream, startConfiguredGateway } from './import-upstream.ts';
 import type { GatewayHomes } from './detect.ts';
-import type { CommandRunner, FirewallRemovalReport, FirewallRuleState, LanOutcome } from './lan.ts';
+import type { CommandRunner, FirewallRemovalPolicy, FirewallRemovalReport, FirewallRuleState, LanOutcome } from './lan.ts';
 import { changeFirewallRule, firewallHelperScript, firewallRuleState, powerShellPath, powerShellSwitches, removeGatewayFirewallRule, runCommand } from './lan.ts';
 import { chooseGatewayPort, validGatewayPort } from './port.ts';
 import { gatewaySetupInProgress } from './runtime.ts';
@@ -351,7 +351,7 @@ export class BuiltinGateway {
   }
 
   /** Open the rule before listening on LAN. Return to loopback before requesting the rule's removal. */
-  setLan(on: boolean, elevate = true, onFirewallRemoval?: FirewallRemovalReport) {
+  setLan(on: boolean, policy: FirewallRemovalPolicy = 'prompt', onFirewallRemoval?: FirewallRemovalReport) {
     return this.exclusive(async () => {
       const current = await this.status();
       if (!current.installed || !this.home) throw new HttpError(409, 'llm-gateway-not-installed');
@@ -360,7 +360,7 @@ export class BuiltinGateway {
       let outcome: LanOutcome = 'ok';
       if (on) {
         if (!current.allowLan || current.firewallRule !== 'present') {
-          outcome = await changeFirewallRule('add', current.port, helper, this.options.firewall, elevate);
+          outcome = await changeFirewallRule('add', current.port, helper, this.options.firewall, policy !== 'silent-setup');
         }
         if (outcome !== 'ok') return { outcome, status: current };
       }
@@ -368,7 +368,7 @@ export class BuiltinGateway {
         await this.run(['set', '--allow-lan', on ? 'on' : 'off']);
         if (current.ours && current.state !== 'stopped') await this.run(['restart']);
       }
-      const removal = on ? undefined : await removeGatewayFirewallRule(current.firewallRule, current.port, helper, !elevate,
+      const removal = on ? undefined : await removeGatewayFirewallRule(current.firewallRule, current.port, helper, policy,
         this.options.firewall, onFirewallRemoval);
       if (removal === 'declined' || removal === 'failed') outcome = removal;
       this.firewallCache = undefined;

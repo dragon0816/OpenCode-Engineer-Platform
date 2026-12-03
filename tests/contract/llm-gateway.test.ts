@@ -404,7 +404,7 @@ test('firewall removal reports absence, UAC cancellation, command errors and fai
   for (const [rule, code, after, result, reason] of cases) {
     let calls = 0;
     const reports: unknown[] = [];
-    assert.equal(await removeGatewayFirewallRule(rule, 4100, 'synthetic.ps1', false,
+    assert.equal(await removeGatewayFirewallRule(rule, 4100, 'synthetic.ps1', 'prompt',
       async () => ++calls === 1 ? { code, stdout: '' } : { code: 0, stdout: after }, (...args) => reports.push(args)), result);
     assert.deepEqual(reports, [[result, reason]]);
     assert.equal(calls, rule === 'absent' || rule === 'unknown' ? 0 : code === 0 ? 2 : 1);
@@ -1115,7 +1115,7 @@ test('an OEP upgrade restarts its gateway for old authentication or updated whee
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('setup can change LAN exposure for an existing built-in gateway', async () => {
+test('setup returns to loopback without elevating for existing firewall rules and Model Providers can retry', async () => {
   const root = scratch();
   try {
     const source = fakeRelease(root, { 'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 1\n' } });
@@ -1153,14 +1153,14 @@ test('setup can change LAN exposure for an existing built-in gateway', async () 
     }
     assert.deepEqual(actions, []);
     if (process.platform === 'win32') {
-      const outcomes: string[] = [];
-      const options = { source, home, cli, firewall, allowLan: false, onFirewallRemoval: (outcome: string) => outcomes.push(outcome) };
+      const outcomes: unknown[] = [];
+      const options = { source, home, cli, firewall, allowLan: false, onFirewallRemoval: (...args: unknown[]) => outcomes.push(args) };
       assert.equal(await refreshBuiltinGateway(options), 'builtin-firewall-removal-pending');
-      assert.deepEqual(outcomes, ['declined']);
+      assert.deepEqual(outcomes, [['skipped', 'defer-to-settings']]);
       assert.equal(await refreshBuiltinGateway({ ...options, silent: true }), 'builtin-firewall-removal-pending');
-      assert.deepEqual(outcomes, ['declined', 'skipped']);
+      assert.deepEqual(outcomes, [['skipped', 'defer-to-settings'], ['skipped', 'silent-setup']]);
+      assert.deepEqual(actions, ['set --allow-lan off', 'restart']);
     } else assert.equal((await gateway.setLan(false)).outcome, 'declined');
-    assert.deepEqual(actions, ['set --allow-lan off', 'restart', 'remove firewall rule']);
     const local = await gateway.status();
     assert.equal(local.allowLan, false);
     assert.equal(local.firewallRule, 'present');
