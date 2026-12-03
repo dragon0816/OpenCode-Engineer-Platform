@@ -7,6 +7,7 @@ import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { statusTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { chromium } from './chromium.ts';
+import { inThemes } from './forbidden-shell-text.ts';
 import { selectLocale } from './gui-locales.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
@@ -253,6 +254,38 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
             !${routedEntry(queuedId)} && document.querySelector('#pending-messages').hidden && !document.querySelector('#send').disabled`, 90_000);
           assert.ok(await page.evaluate<number>("[...document.querySelectorAll('#messages .message.assistant')].filter(entry => entry.textContent.includes('SYNTHETIC_REPLY')).length") >= 2);
           assert.equal(await page.evaluate("document.querySelector('#error').innerText"), '');
+          // A completed turn shows its timing under 「進階」 (field report on 1.0.41: the line was never drawn).
+          await page.ready("document.querySelector('#messages .message.assistant .turn-timing p')", 30_000);
+          assert.equal(await page.evaluate("document.querySelector('#messages .turn-timing summary').textContent"), locale === 'en' ? 'Advanced' : '進階');
+          assert.match(await page.evaluate<string>("document.querySelector('#messages .turn-timing p').textContent"),
+            locale === 'en' ? /^\d+\.\d s total · / : /^耗時 \d+\.\d 秒 · /);
+          // The top bar's link button (it stops or opens a writer that blocks the project) is readable in both themes.
+          // It was white on white in the light theme.
+          await inThemes(page, async theme => {
+            const ratio = await page.evaluate<number>(`(() => {
+              const probe = document.querySelector('#progress-writer').cloneNode();
+              probe.removeAttribute('id');
+              probe.hidden = false;
+              probe.textContent = 'Stop';
+              document.querySelector('.top-model').append(probe);
+              const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+              const channels = color => {
+                context.clearRect(0, 0, 1, 1);
+                context.fillStyle = color;
+                context.fillRect(0, 0, 1, 1);
+                return [...context.getImageData(0, 0, 1, 1).data];
+              };
+              const luminance = ([red, green, blue]) => [red, green, blue].map(value => value / 255)
+                .map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+                .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
+              let background = [0, 0, 0, 0];
+              for (let parent = probe; parent && !background[3]; parent = parent.parentElement) background = channels(getComputedStyle(parent).backgroundColor);
+              const levels = [luminance(channels(getComputedStyle(probe).color)), luminance(background)].sort((a, b) => b - a);
+              probe.remove();
+              return (levels[0] + 0.05) / (levels[1] + 0.05);
+            })()`);
+            assert.ok(ratio >= 4.5, 'top bar link button contrast in the ' + theme + ' theme: ' + ratio.toFixed(2));
+          });
 
           // Esc in the composer stops a running turn.
           release = Promise.withResolvers<void>();
@@ -277,6 +310,41 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
             await page.ready("document.querySelector('#send-mode')?.value === '' && document.querySelector('#limit-busyInputMode')?.value === 'queue'");
           }
         }
+
+        // Field report on 1.0.41: Enter 418 ms after 「新對話」 went to the previous conversation, because the new one
+        // was selected only when its request returned 3.3 s later. The server creates it at once; only the answer is slow.
+        await page.ready(`${active} && !document.querySelector('#new-session').disabled`, 30_000);
+        const left = await page.evaluate<string>(active);
+        await page.evaluate(`(() => {
+          const original = window.fetch;
+          window.syntheticTurnRoutes = [];
+          window.fetch = async (url, options) => {
+            if (options?.method === 'POST' && String(url).endsWith('/sessions')) {
+              const response = await original(url, options);
+              await new Promise(resolve => window.releaseSyntheticCreate = resolve);
+              return response;
+            }
+            if (String(url).endsWith('/turns')) window.syntheticTurnRoutes.push(String(url));
+            return original(url, options);
+          };
+          document.querySelector('#new-session').click();
+        })()`);
+        await page.ready("document.querySelector('#progress').textContent.startsWith('Creating a new conversation') && window.releaseSyntheticCreate");
+        assert.equal(await page.evaluate("document.querySelector('#send').disabled"), false);
+        await page.evaluate("document.querySelector('#prompt').focus()");
+        await page.command('Input.insertText', { text: 'SYNTHETIC SENT DURING CREATION' });
+        for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+        await page.ready("document.querySelector('#progress').textContent.includes('Your message will be sent when the conversation is ready')");
+        assert.deepEqual(await page.evaluate('window.syntheticTurnRoutes'), [], 'nothing is sent to the conversation being left');
+        assert.equal(await page.evaluate(active), left);
+        assert.equal(await page.evaluate("document.querySelector('#prompt').value"), 'SYNTHETIC SENT DURING CREATION');
+        await page.evaluate('window.releaseSyntheticCreate()');
+        await page.ready(`${active} && ${active} !== ${JSON.stringify(left)} && window.syntheticTurnRoutes.length === 1`, 30_000);
+        const arrived = await page.evaluate<string>(active);
+        assert.ok((await page.evaluate<string[]>('window.syntheticTurnRoutes'))[0].endsWith('/' + arrived + '/turns'));
+        await page.ready(`[...document.querySelectorAll('#messages .message.user')].some(entry => entry.textContent.includes('SYNTHETIC SENT DURING CREATION')) &&
+          [...document.querySelectorAll('#messages .message.assistant')].some(entry => entry.textContent.includes('SYNTHETIC_REPLY'))`, 90_000);
+        assert.equal(await page.evaluate("document.querySelector('#prompt').value"), '');
       } finally { await page.close(); }
     } finally { await web.close(); }
   } finally {
