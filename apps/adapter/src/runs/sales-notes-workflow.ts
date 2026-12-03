@@ -7,11 +7,13 @@ export const salesNoteFields = [...salesFields, 'Customer/company', 'Contact', '
 export const salesSource = (id: string) => workflowSourceRef(salesNotesVault.id, id);
 export const salesFieldLabels: Record<string, string> = { Application: '應用', Budget: '預算', Competitor: '競爭對手', Decision: '決策',
   Time: '時程', 'Customer/company': '客戶／公司', Contact: '聯絡人', Date: '日期' };
-export const salesFieldAliases = new Map<string, string>([...salesNoteFields.map(name => [name.toLowerCase(), name] as const),
+export const salesTranscriptLabels = new Map<string, string>([...salesNoteFields.map(name => [name.toLowerCase(), name] as const),
   ...Object.entries(salesFieldLabels).map(([name, label]) => [label.normalize('NFKC'), name] as const),
-  ['use case', 'Application'], ['用途', 'Application'], ['應用場景', 'Application'], ['競品', 'Competitor'], ['對手', 'Competitor'],
-  ['決策者', 'Decision'], ['決策流程', 'Decision'], ['decision maker', 'Decision'], ['timeline', 'Time'], ['時間', 'Time'],
-  ['時程表', 'Time'], ['會議日期', 'Date'], ['meeting date', 'Date'], ['聯繫人', 'Contact'],
+  ['應用場景', 'Application'], ['決策者', 'Decision'], ['決策流程', 'Decision'], ['專案時程', 'Time'],
+  ['時程表', 'Time'], ['會議日期', 'Date'], ['會議時間', 'Date'], ['聯繫人', 'Contact']]);
+export const salesFieldAliases = new Map<string, string>([...salesTranscriptLabels,
+  ['use case', 'Application'], ['用途', 'Application'], ['競品', 'Competitor'], ['對手', 'Competitor'],
+  ['decision maker', 'Decision'], ['timeline', 'Time'], ['時間', 'Time'], ['meeting date', 'Date'],
   ['客戶', 'Customer/company'], ['公司', 'Customer/company'], ['customer', 'Customer/company'], ['company', 'Customer/company']]);
 
 // Applied when running the built-in workflow, including copies already approved on earlier releases.
@@ -19,7 +21,8 @@ export const salesNotesVisionFormat = `Preserve explicit field headings in the r
 include one separate line using its exact English key followed by a colon and the value in the note's original language,
 including qualifiers. For example, write "Time: 目標 Q4 pilot（待確認）" for a stated target. When returning a field object,
 copy the value and evidence from that line character for character. Extract fields from prose too, when the note clearly states
-them. Use Date for the meeting date and Time for the project timeline. Leave 〔?〕 where the reading is uncertain.`;
+them. Use Date for the meeting date or time and Time for the project timeline. Omit field lines for missing or unknown
+values. Leave 〔?〕 where the reading is uncertain.`;
 
 const run = (name: string) => ({ source: 'run', path: [name] });
 const fixed = (value: unknown) => ({ source: 'fixed', value });

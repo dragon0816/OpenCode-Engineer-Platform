@@ -5,7 +5,7 @@ import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { type WorkflowCardWrite } from '../../packages/knowledge/src/workflow-cards.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { workflowNoteResult } from '../../apps/adapter/src/runs/workflow-note.ts';
-import { salesFieldAliases, salesNoteFields } from '../../apps/adapter/src/runs/sales-notes-workflow.ts';
+import { salesFieldAliases, salesNoteFields, salesTranscriptLabels } from '../../apps/adapter/src/runs/sales-notes-workflow.ts';
 
 test('Workflow knowledge writes atomically and replays both creation and correction without reactivating an old edition', () => {
   const store = new KnowledgeStore(':memory:');
@@ -50,16 +50,16 @@ test('Workflow notes keep literal supported values and leave unsupported or uncl
 
 test('Sales notes fill every ABCDT field and the meeting date from a mixed-language transcript', () => {
   const text = [
-    '應用：EV inverter 的產線測試', 'Budget: 約 NT$48 萬，等採購確認', '競品：Juniper Bench 的 demo unit',
-    'Decision maker: 製程主管 Lily 簽核', 'Timeline：目標 Q4 pilot（待確認）', '會議日期：2026-11-26', 'Contact: 〔?〕',
+    '應用：EV inverter 的產線測試', 'Budget: 約 NT$48 萬，等採購確認', '競爭對手：Juniper Bench 的 demo unit',
+    '決策者：製程主管 Lily 簽核', 'Time：目標 Q4 pilot（待確認）', '會議日期：2026-11-26', 'Contact: 〔?〕',
   ].join('\n');
   const result = workflowNoteResult(JSON.stringify({ text, fields: {
     Budget: { value: '約 NT$48 萬，等採購確認', evidence: 'Budget: 約 NT$48 萬，等採購確認', confidence: 0.91 },
-    Timeline: { value: '目標 Q4 pilot（待確認）', evidence: 'Timeline：目標 Q4 pilot（待確認）', confidence: 0.94 },
-    競品: { value: 'Juniper Bench 的 demo unit', evidence: '競品：Juniper Bench 的 demo unit', confidence: 0.92 },
+    Time: { value: '目標 Q4 pilot（待確認）', evidence: 'Time：目標 Q4 pilot（待確認）', confidence: 0.94 },
+    競爭對手: { value: 'Juniper Bench 的 demo unit', evidence: '競爭對手：Juniper Bench 的 demo unit', confidence: 0.92 },
     Decision: { value: 'Lily signs off', evidence: 'Process lead Lily signs off.', confidence: 0.9 },
     Contact: { value: '〔?〕', evidence: 'Contact: 〔?〕', confidence: 0.3 },
-  } }), salesNoteFields, '', '/synthetic-note', salesFieldAliases);
+  } }), salesNoteFields, '', '/synthetic-note', salesTranscriptLabels);
   assert.deepEqual(result.fields, { Application: 'EV inverter 的產線測試', Budget: '約 NT$48 萬，等採購確認',
     Competitor: 'Juniper Bench 的 demo unit', Decision: '製程主管 Lily 簽核', Time: '目標 Q4 pilot（待確認）',
     'Customer/company': null, Contact: null, Date: '2026-11-26' });
@@ -68,4 +68,40 @@ test('Sales notes fill every ABCDT field and the meeting date from a mixed-langu
   assert.deepEqual(result.provenance.Date, { source: '/synthetic-note', basis: 'transcript', evidence: '會議日期：2026-11-26' });
   assert.equal(result.text, text);
   assert.match(result.text, /Contact: 〔\?〕/);
+});
+
+const analyzeSalesNote = (text: string, fields?: Record<string, unknown>, names = salesNoteFields) =>
+  workflowNoteResult(JSON.stringify({ text, fields }), names, '', '/synthetic-note', salesTranscriptLabels);
+
+test('Sales notes leave placeholder values empty and preserve explicit budget status', () => {
+  const text = ['Budget: 未提及', 'Competitor: N/A', 'Decision: —', 'Time: null', 'Contact: 無', 'Application: 〔?〕'].join('\n');
+  const analysis = analyzeSalesNote(text);
+  assert.ok(Object.values(analysis.fields).every(value => value === null));
+  assert.deepEqual(analysis.provenance, {});
+  assert.equal(analysis.text, text);
+  for (const value of [' NULL. ', '（None）', '「n/A」', 'NA', '-', '—', '–', '未提及', '無', '没有', '沒有', '不明', '未知',
+    '待補', '待定', 'TBD', 'Unknown', 'Not   Mentioned', '〔?〕']) {
+    const evidence = `Budget: ${value}`;
+    assert.equal(analyzeSalesNote(evidence).fields.Budget, null, value);
+    assert.equal(analyzeSalesNote(evidence, { Budget: { value, evidence, confidence: 1 } }).fields.Budget, null, value);
+  }
+  assert.equal(analyzeSalesNote('Budget: 待定，採購下週回覆').fields.Budget, '待定，採購下週回覆');
+});
+
+test('Sales notes distinguish meeting headers, speaker names and URLs from sales fields', () => {
+  const text = ['時間：2026/11/26 14:00', '客戶：我們預算還沒定', 'Company: https://customer.example.invalid/'].join('\n');
+  const analysis = analyzeSalesNote(text);
+  assert.equal(analysis.fields.Time, null);
+  assert.equal(analysis.fields.Date, '2026/11/26 14:00');
+  assert.equal(analysis.fields['Customer/company'], null);
+  assert.equal(analyzeSalesNote(text, undefined, ['Time']).fields.Time, null);
+  assert.equal(analyzeSalesNote('日期：2026-11-26\n會議時間：14:00\n專案時程：十二月試產').fields.Date, '2026-11-26');
+  assert.equal(analyzeSalesNote('專案時程：十二月試產').fields.Time, '十二月試產');
+  const url = 'https://customer.example.invalid/';
+  const evidence = `Customer/company: ${url}`;
+  assert.equal(analyzeSalesNote(evidence, { 'Customer/company': { value: url, evidence, confidence: 1 } }).fields['Customer/company'], null);
+  assert.equal(analyzeSalesNote('客戶／公司：Sable Fern Optics').fields['Customer/company'], 'Sable Fern Optics');
+  assert.equal(salesFieldAliases.get('客戶'), 'Customer/company');
+  assert.equal(salesFieldAliases.get('company'), 'Customer/company');
+  assert.equal(salesFieldAliases.get('時間'), 'Time');
 });

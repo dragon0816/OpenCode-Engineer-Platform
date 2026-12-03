@@ -46,19 +46,39 @@ export function workflowPhotos(ids: string[], uploads: WorkflowUploads, channel?
 }
 
 const normalize = (value: string) => value.trim().replace(/\s+/gu, ' ').normalize('NFC');
+const normalizeLabel = (value: string) => normalize(value).normalize('NFKC').toLowerCase();
 const unclear = /〔\?〕|�/;
+const placeholders = new Set(['', 'null', 'none', 'n/a', 'na', '未提及', '無', '没有', '沒有', '不明', '未知',
+  '待補', '待定', 'tbd', 'unknown', 'not mentioned']);
+
+function noteValue(value: unknown, name: string): value is string {
+  if (!clean(value, 1000) || unclear.test(value)) return false;
+  const normalized = normalizeLabel(value).replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
+  return !placeholders.has(normalized) && (name !== 'Customer/company' ||
+    !/^(?:[a-z][a-z\d+.-]*:\/\/|\/\/|www\.)/i.test(value.trim().replace(/^[\s<([{*`"']+/u, '')));
+}
 
 function labeledNoteFields(transcript: string, aliases: ReadonlyMap<string, string>) {
   const fields = new Map<string, { value: string; evidence: string }[]>();
+  const meetingTimes: { value: string; evidence: string }[] = [];
   for (const evidence of transcript.split(/\r?\n/)) {
     const match = /^\s*(?:[-*•]\s+)?\**([^:：*]{1,64})\**[:：]\**\s*(.*?)\s*$/.exec(evidence);
     if (!match) continue;
-    const name = aliases.get(normalize(match[1]).normalize('NFKC').toLowerCase());
+    const label = normalizeLabel(match[1]);
+    if (label === '時間' || label === '會議時間') {
+      // Meeting-minute headers can supply Date when there is no explicit date.
+      if (label === '會議時間' || /\d\s*[-/:年月日]/u.test(match[2].normalize('NFKC'))) {
+        meetingTimes.push({ value: match[2], evidence });
+      }
+      continue;
+    }
+    const name = aliases.get(label);
     if (!name) continue;
     const entries = fields.get(name) ?? [];
     entries.push({ value: match[2], evidence });
     fields.set(name, entries);
   }
+  if (!fields.has('Date') && meetingTimes.length) fields.set('Date', meetingTimes);
   return fields;
 }
 
@@ -79,13 +99,13 @@ export function workflowNoteResult(result: string, names: string[], caption: str
   for (const name of names) {
     fields[name] = confidence[name] = null;
     const candidates = Object.entries(supplied ?? {}).filter(([key]) => key === name ||
-      aliases?.get(normalize(key).normalize('NFKC').toLowerCase()) === name);
+      aliases?.get(normalizeLabel(key)) === name);
     for (const [, field] of candidates) {
       const candidate = objectRecord(field);
       const value = candidate?.value;
       const evidence = candidate?.evidence;
       const score = candidate?.confidence;
-      if (!clean(value, 1000) || !value.trim() || !clean(evidence, 1500) || !evidence.trim() ||
+      if (!noteValue(value, name) || !clean(evidence, 1500) || !evidence.trim() ||
           unclear.test(evidence) || typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 1 ||
           !normalize(evidence).includes(normalize(value))) continue;
       const basis = captionEvidence.includes(normalize(evidence)) ? 'caption' :
@@ -98,7 +118,7 @@ export function workflowNoteResult(result: string, names: string[], caption: str
     }
     const entries = labeled?.get(name);
     const first = entries?.[0];
-    if (fields[name] === null && first && clean(first.value, 1000) && first.value && !unclear.test(first.evidence) &&
+    if (fields[name] === null && first && noteValue(first.value, name) &&
         entries?.every(entry => normalize(entry.value) === normalize(first.value))) {
       fields[name] = first.value;
       provenance[name] = { source, basis: 'transcript', evidence: first.evidence };

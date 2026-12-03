@@ -44,7 +44,7 @@ import { salesWorkbookFolder, salesWorkbookGrant, salesWorkbookTarget, workflowS
 import { LocalKnowledgeEditions } from '../knowledge-local.ts';
 import { windowsOcr } from '../bi/windows-ocr.ts';
 import { workflowNoteDestination, workflowNoteId, workflowNoteResult, workflowPhotos, type WorkflowNoteOrigin } from './workflow-note.ts';
-import { salesFieldAliases, salesNotesVisionFormat, salesNotesWorkflowId } from './sales-notes-workflow.ts';
+import { salesTranscriptLabels, salesNotesVisionFormat, salesNotesWorkflowId } from './sales-notes-workflow.ts';
 import { workflowSourceRef, type WorkflowCardWrite } from '../../../../packages/knowledge/src/workflow-cards.ts';
 
 type Args = Record<string, unknown>;
@@ -755,7 +755,7 @@ export class WorkflowService {
               const key = workflowNoteId(operation);
               const caption = String(inputs.caption ?? '');
               const analysis = workflowNoteResult(String(inputs.result), inputs.fields as string[], caption,
-                workflowSourceRef(destination.id, key), salesNotes ? salesFieldAliases : undefined);
+                workflowSourceRef(destination.id, key), salesNotes ? salesTranscriptLabels : undefined);
               const photos = workflowPhotos(inputs.photos as string[], this.uploads, context.channel);
               const title = analysis.fields[String(inputs.title_field)]?.slice(0, 512).toWellFormed() ||
                 analysis.text.trim().split(/\r?\n/)[0].slice(0, 120).toWellFormed();
