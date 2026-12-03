@@ -10,6 +10,16 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
+
+- [x] 安裝精靈先顯示預檢狀態，並記錄原生頁面、PowerShell 啟動和各預檢階段的耗時。更新「安裝」按鈕的 Enter 與空白鍵提示。 [決策紀錄](DECISIONS.md#2026-12-03-keep-setup-responsive-and-apply-gateway-choices-in-1043)
+- [x] 升級沿用有效的內建 Gateway 權杖。OEP 啟動或由安裝程式重新開啟時立即檢查就緒狀態。以合成 Gateway 驗證模型清單與「已驗證」。
+- [x] 智能體從外部幫手切回 Gateway 後，既有對話的下一輪使用新選的模型。以 Chromium 驗證 Claude Code、m1 及切回 Claude Code。
+- [x] 插入目前工作的訊息改為下一輪時，更新訊息標籤並在對話中保留。以 Chromium 驗證中英文。
+- [x] 隔離驗證通過 67 項桌面合約、70 項 Gateway 合約、6 項 Gateway 端對端、2 項 Chromium 助理設定測試及 Chromium 路由測試。隨附 Gateway 的登入與權杖沿用測試另行通過。原生精靈驗證預檢失敗、逾時、焦點 Enter 和未確認不前進。
+- [ ] 完整 `npm test` 為 802 項通過、7 項失敗及 1 項略過。四項工作流程隔離失敗均在 1.0.43 基準重現。其餘三項參照檔案及資料夾授權測試改用隔離的測試程式根目錄及使用者資料夾後通過。
+- [ ] 使用公司端的新版安裝紀錄重測空白頁、預檢最慢階段及 Gateway 驗證時間。
+
 ### Windows 防火牆視窗擋住安裝核准視窗（2026-12-03）
 
 - [x] 內建 Gateway 的連接埠探測改用 Windows TCP 狀態、連線檢查與 loopback 監聽。保留 4000 已占用時改用 4100–4199 的行為。
