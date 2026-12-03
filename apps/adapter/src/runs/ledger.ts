@@ -134,6 +134,21 @@ export class Ledger {
     });
   }
 
+  /**
+   * Records what became known about a turn's message after the turn was closed: OpenCode never received it, it arrived
+   * after all, or the owner took it back into the composer. The state of a closed turn never changes.
+   */
+  amendClosed(id: string, patch: Partial<Pick<RunRecord, 'unsubmitted' | 'restored' | 'errors'>>) {
+    return this.transaction(() => {
+      const previous = this.get(id);
+      if (previous.state !== 'failed' && previous.state !== 'cancelled') throw new Error('Only a closed run can be amended');
+      const updated: RunRecord = { ...previous, ...patch };
+      this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(updated), id);
+      this.append(updated);
+      return updated;
+    });
+  }
+
   history(id: string) {
     return this.db.prepare('SELECT record FROM run_events WHERE run_id = ? ORDER BY sequence').all(id)
       .map((row) => JSON.parse(String(row.record)) as RunRecord);

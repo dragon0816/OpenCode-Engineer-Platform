@@ -564,7 +564,9 @@ function render(context) {
         entry.dataset.unsent = item.runId;
         const note = node('p', undefined, 'message-unsent');
         note.append(node('span', message('chat.message-not-sent')));
-        if (!readOnly) {
+        // A message is restored once: afterwards the row says so and offers nothing.
+        if (item.restored) note.append(node('span', message('chat.message-restored')));
+        else if (!readOnly) {
           const restore = sessionButton(message('routed.restore-to-draft'), () => void restoreUnsent(context, item.runId));
           restore.dataset.unsentAction = 'restore';
           note.append(restore);
@@ -4244,16 +4246,23 @@ async function restoreUnsent(context, runId) {
   if (context.rerouting || context.recall?.pending || stopped) return;
   context.rerouting = true;
   try {
-    const draft = await request(`${context.path}/unsent-turn`, { data: { id: runId } });
+    // The server restores a message once. The token names this request, so sending it again after a lost answer still
+    // gets the text; it is kept until the server has answered.
+    const tokens = context.restoreTokens ??= new Map();
+    if (!tokens.has(runId)) tokens.set(runId, crypto.randomUUID());
+    const draft = await request(`${context.path}/unsent-turn`, { data: { id: runId, token: tokens.get(runId) } });
+    tokens.delete(runId);
     if (current === context) {
       insertRoutedDraft(context, draft);
       saveRecallComposer(context);
     }
   } catch (error) {
+    if (error instanceof RequestError) context.restoreTokens?.delete(runId);
     if (current === context) { context.requestError = true; showError(error); }
   } finally {
     context.rerouting = false;
     if (current === context && context.state) render(context);
+    refresh(context);
   }
 }
 

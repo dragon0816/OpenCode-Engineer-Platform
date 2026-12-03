@@ -238,8 +238,8 @@ export function publicRun(run: RunRecord) {
   const errorDetail = issue ? externalError(new DelegationError(issue.code, issue.item)).detail : recorded ? describeTurnError(recorded) : undefined;
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
     ...(run.external && { external: true }), externalFiles: run.external?.files,
-    // OpenCode never received this turn's message; the owner can take it back into the composer.
-    ...(run.state === 'failed' && run.unsubmitted && { unsent: true }),
+    // OpenCode never received this turn's message; the owner can take it back into the composer, once.
+    ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
     helperTiming: run.external?.timings, ...(run.timing && { timing: run.timing }),
     ...((run.state === 'cancelled' || run.state === 'failed') && run.partialBuilds?.length && { partialBuilds: run.partialBuilds }),
     artifact: run.state === 'verified' && run.artifact
@@ -277,7 +277,7 @@ export class ChatService {
   /** Unconfirmed turns whose check cannot reach OpenCode right now; their status says so. */
   private readonly unreachable = new Set<string>();
   /** What the closed record of a turn the owner stopped says: nothing, or that OpenCode has not confirmed the stop. */
-  private readonly ownerStops = new Map<string, string[]>();
+  private readonly ownerStops = new Map<string, { errors: string[]; unsubmitted?: true }>();
   /** Background requests that keep asking OpenCode to stop a turn the owner closed without its confirmation. */
   private readonly lateStops = new Set<Promise<void>>();
   private readonly externalSnapshots = new Map<string, Awaited<ReturnType<typeof externalTurnSnapshot>>>();
@@ -460,6 +460,8 @@ export class ChatService {
         }
         for (const run of this.store.turns(session.id).filter(run => !active.has(run.state) && run.state !== 'indeterminate')) {
           this.releaseRouted(session, run.id);
+          // A turn the owner stopped before OpenCode confirmed: whether its message arrived is still to be settled.
+          if (this.stopUnsettled(run)) this.stopLate(session, run);
         }
       }
       if (this.standalone) void this.dispatcher.start();
@@ -782,7 +784,7 @@ export class ChatService {
     let runs = this.store.turns(session.id);
     const latest = runs.at(-1);
     let stateErrorDetail: ReturnType<typeof webMessage> | undefined;
-    let messages: { id: string; role: 'user' | 'assistant'; text: string; runId?: string; unsent?: true;
+    let messages: { id: string; role: 'user' | 'assistant'; text: string; runId?: string; unsent?: true; restored?: true;
       createdAt?: number; tools?: ToolCard[]; reply?: { id: string; text: string } }[] | undefined;
     try {
       const unverified = !readOnly && runs.findLast(run => run.state === 'indeterminate' && !run.external);
@@ -862,6 +864,7 @@ export class ChatService {
       if (!input || transcript.some(message => message.id === run.submissionID)) continue;
       const later = transcript.findIndex(message => (message.createdAt ?? 0) > run.createdAt);
       transcript.splice(later < 0 ? transcript.length : later, 0, { id: run.submissionID!, role: 'user', runId: run.id, unsent: true,
+        ...(run.restored && { restored: true as const }),
         text: stripTransportText(this.runtime.redact(input.text)), reply: this.store.reply(run.id), createdAt: run.createdAt });
     }
     if (runs.some(({ external }) => external)) {
@@ -1121,7 +1124,7 @@ export class ChatService {
   private publicRouted(record: RoutedMessage) {
     const fork = record.forkSession ? this.store.sessions(true, record.forkSession)[0] : undefined;
     const run = record.runId && this.store.hasTurn(record.runId) ? this.store.get(record.runId) : undefined;
-    const failedFollowUp = record.state === 'follow-up' && run?.state === 'failed' && run.unsubmitted;
+    const failedFollowUp = record.state === 'follow-up' && (run?.state === 'failed' || run?.state === 'cancelled') && run.unsubmitted;
     const restoreToDraft = Boolean(failedFollowUp || record.state === 'failed' && record.decision !== 'fork' &&
       record.error !== 'agent-inactive' && record.error !== 'routed-delivery-unconfirmed');
     // A claim no request is carrying any more is one whose delivery could not be confirmed. OEP neither sends it again
@@ -1896,10 +1899,11 @@ export class ChatService {
     if (run.state === 'indeterminate' || run.state === 'accepted' && outcome !== 'succeeded') {
       const errors = outcome === 'succeeded' ? [] : outcome === 'failed' && item.reasonCode === 'runtime-reconciled'
         ? ['OpenCode ended the turn before it produced a final answer']
-        : item.reasonCode === 'runtime-submission-absent' ? ['turn-not-sent'] : this.ownerStops.get(run.id) ?? run.errors;
+        : item.reasonCode === 'runtime-submission-absent' ? ['turn-not-sent'] : this.ownerStops.get(run.id)?.errors ?? run.errors;
       this.store.change(run.id, outcome === 'succeeded' ? 'verified' : outcome, {
         finishedAt: Date.now(), errors,
-        ...(item.reasonCode === 'runtime-submission-absent' && { unsubmitted: true }),
+        ...((item.reasonCode === 'runtime-submission-absent' ||
+          outcome === 'cancelled' && this.ownerStops.get(run.id)?.unsubmitted) && { unsubmitted: true }),
         ...(run.external && outcome === 'cancelled' && { external: { ...run.external, issue: undefined } }),
       });
       const session = this.store.sessions(true).find(({ upstreamID }) => upstreamID === run.sessionID);
@@ -2030,23 +2034,30 @@ export class ChatService {
    * longer do anything through OEP: its relay boundary and tool tickets ended with the run, so its model requests are
    * refused and its tools do not run, and OpenCode keeps a later message of the conversation in its inbox until it is
    * over. OEP keeps asking OpenCode to stop it in the background (see stopLate).
+   *
+   * The owner's message is never dropped by this. When OpenCode answers at Stop, idle, and its transcript does not hold
+   * the message, the closed turn says that the message was not sent and offers it back for the composer. When OpenCode
+   * does not answer, the same is decided in the background as soon as it can be read (see stopLate).
    */
   private async stopUnconfirmed(session: WebSession, run: RunRecord) {
     let work = this.dispatcher.items.byRun(this.store.runStore, run.id);
     const watcher = work && this.reconciling.get(work.id);
     if (watcher) watcher.mode = 'interrupt';
     const limit = AbortSignal.any([AbortSignal.timeout(4_000), this.stop.signal]);
-    const confirmed = await (async () => {
+    const evidence = await (async () => {
       await this.stopSubmission(run.sessionID!, run.submissionID!, limit);
-      return Boolean(await until(signal => this.turnSettlement(run.sessionID!, run.submissionID!, AbortSignal.any([signal, limit])), 4_000));
-    })().catch(() => false);
+      return await until(signal => this.turnSettlement(run.sessionID!, run.submissionID!, AbortSignal.any([signal, limit])), 4_000);
+    })().catch(() => undefined);
+    const confirmed = Boolean(evidence);
     if (this.stop.signal.aborted) return;
     if (work?.state === 'running') work = await this.dispatcher.wait(work.id);
     else work = work && this.dispatcher.items.get(work.id);
     if (this.store.get(run.id).state !== 'indeterminate') return;
-    // The closed record says whether OpenCode confirmed the stop (see resolveTurn).
-    const errors = confirmed ? [] : ['turn-stopped-unconfirmed'];
-    this.ownerStops.set(run.id, errors);
+    // The closed record says whether OpenCode confirmed the stop, and whether it ever received the message (see
+    // resolveTurn).
+    const unsent = evidence?.absent === true && this.store.runStore === 'web';
+    const errors = confirmed ? unsent ? ['turn-stopped-not-sent'] : [] : ['turn-stopped-unconfirmed'];
+    this.ownerStops.set(run.id, { errors, ...(unsent && { unsubmitted: true as const }) });
     const resolved = work?.state === 'indeterminate' && work.leaseId !== null &&
       await this.dispatcher.resolve(work.id, work.leaseId, 'cancelled', 'owner-resolved', false);
     this.ownerStops.delete(run.id);
@@ -2054,7 +2065,7 @@ export class ChatService {
       // The turn has no work a dispatcher still holds: close the record itself.
       const latest = work && this.dispatcher.items.get(work.id);
       if (latest && (latest.state === 'indeterminate' || latest.state === 'running' || latest.state === 'queued')) return;
-      this.store.change(run.id, 'cancelled', { finishedAt: Date.now(), errors });
+      this.store.change(run.id, 'cancelled', { finishedAt: Date.now(), errors, ...(unsent && { unsubmitted: true as const }) });
       if (work) this.modelSeat.release(work.id);
       this.ledger.assistantProjects?.writers.release(run.id);
       this.notify(session.id);
@@ -2063,11 +2074,37 @@ export class ChatService {
     if (!confirmed && this.store.get(run.id).state === 'cancelled') this.stopLate(session, run);
   }
 
+  /** A Gateway turn the owner stopped before OpenCode confirmed, with nothing settled about its message yet. */
+  private stopUnsettled(run: RunRecord) {
+    return run.state === 'cancelled' && run.errors.at(-1) === 'turn-stopped-unconfirmed' && !run.external &&
+      Boolean(run.sessionID && run.submissionID);
+  }
+
   /**
-   * After the owner closed a turn that OpenCode had not confirmed as stopped: keeps asking OpenCode to stop that
-   * submission until it is seen idle twice. The inbox entry of the submission is cancelled by its own ID at any time.
-   * The session is interrupted only while no other turn of the conversation is open, because an interrupt stops
-   * whatever the session is doing. Best effort: it ends with OEP, and a leftover turn cannot use the model or OEP's tools.
+   * Whether OpenCode holds a submission, read in the order a message travels: the inbox first, then the transcript to
+   * its end. `absent` means that OpenCode answered and neither holds it. Throws when OpenCode cannot be read.
+   */
+  private async submissionState(sessionID: string, submissionID: string, stop?: AbortSignal) {
+    const { client } = this.runtime;
+    const inbox = await client.session.inbox.list({ sessionID }, { signal: stop ? AbortSignal.any([call().signal, stop]) : call().signal });
+    if (inbox.some(({ id }) => id === submissionID)) return 'inbox' as const;
+    const data = await latestMessages(client, sessionID, submissionID, stop);
+    return data.some(({ id, type }) => id === submissionID && type === 'user') ? 'received' as const : 'absent' as const;
+  }
+
+  /**
+   * After the owner closed a turn that OpenCode had not confirmed as stopped. Two things are still open, and this
+   * settles both in the background. It is started again after a restart of OEP.
+   *
+   * Stopping: OpenCode is asked to stop that submission until it is seen idle twice. The inbox entry of the submission
+   * is cancelled by its own ID at any time. The session itself is interrupted only while no other turn of the
+   * conversation is open, because an interrupt stops whatever the session is doing. A leftover turn cannot use the
+   * model or OEP's tools either way.
+   *
+   * Whether the message arrived: OpenCode's inbox and transcript are read every two seconds. Three readings in a row
+   * without the message mean it never arrived (the same proof as for a turn that was not stopped, see
+   * reconcileWhenIdle): the closed turn then says so and offers the message back for the composer. Finding the message
+   * in the transcript ends the question the other way. An unreadable OpenCode decides nothing.
    */
   private stopLate(session: WebSession, run: RunRecord) {
     const signal = this.stop.signal;
@@ -2075,36 +2112,89 @@ export class ChatService {
     const otherTurn = () => this.store.turns(session.id).some(other => other.id !== run.id &&
       (active.has(other.state) || other.state === 'indeterminate'));
     const task = (async () => {
-      for (let idle = 0; idle < 2 && !signal.aborted;) {
+      let stopping = true;
+      let checking = this.store.runStore === 'web';
+      for (let idle = 0, absent = 0; (stopping || checking) && !signal.aborted;) {
         await delay(2_000, undefined, { signal });
+        if (checking) {
+          const state = await this.submissionState(sessionID, submissionID, signal).catch(() => undefined);
+          absent = state === 'absent' ? absent + 1 : 0;
+          // A message that waits in the inbox would run later with no turn behind it.
+          if (state === 'inbox') await this.cancelInboxSubmission(sessionID, submissionID).catch(() => {});
+          if (state === 'received') checking = false;
+          else if (absent >= 3) {
+            checking = false;
+            const latest = this.store.get(run.id);
+            if (latest.state === 'cancelled' && !latest.unsubmitted) {
+              this.store.amendClosed(run.id, { unsubmitted: true, errors: ['turn-stopped-not-sent'] });
+              this.notify(session.id);
+            }
+          }
+        }
+        if (!stopping) continue;
         const evidence = await this.turnSettlement(sessionID, submissionID, signal).catch(() => undefined);
         idle = evidence ? idle + 1 : 0;
+        if (idle >= 2) stopping = false;
         if (evidence || signal.aborted) continue;
         await this.cancelInboxSubmission(sessionID, submissionID).catch(() => {});
-        if (otherTurn()) return;
-        await this.runtime.client.session.interrupt({ sessionID }, call()).catch(() => {});
+        // With another turn open the session belongs to that turn: nothing more is asked of it.
+        if (otherTurn()) stopping = false;
+        else await this.runtime.client.session.interrupt({ sessionID }, call()).catch(() => {});
+      }
+      // Nothing is being asked of OpenCode any more, so the closed turn no longer says that OEP keeps asking.
+      if (!signal.aborted && this.stopUnsettled(this.store.get(run.id))) {
+        this.store.amendClosed(run.id, { errors: [] });
+        this.notify(session.id);
       }
     })().catch(() => {});
     this.lateStops.add(task);
     void task.finally(() => { this.lateStops.delete(task); });
   }
 
-  /** The input of a turn whose message OpenCode never received, for the composer (「還原到草稿」). Nothing is sent. */
-  unsentDraft(session: WebSession, id: string) {
+  /**
+   * The input of a turn whose message OpenCode never received, for the composer (「還原到草稿」). Nothing is sent.
+   * OpenCode is read once more first: a message that arrived after OEP concluded that it had not is not restored, so
+   * the owner does not send it a second time. A message is restored once. `token` names the request, so the same
+   * request sent again after a lost answer gets its answer, and any other request is refused.
+   */
+  async unsentDraft(session: WebSession, id: string, token: string) {
     this.executionOwner(session);
     const run = this.store.turn(session.id, id)?.run;
     if (!run) throw new HttpError(404, 'turn-not-found');
     const input = this.unsentInput(session, run);
     if (!input) throw new HttpError(409, 'turn-already-sent');
+    if (run.restored && run.restored !== token) throw new HttpError(409, 'turn-already-restored');
+    if (!run.restored) {
+      const read = () => this.submissionState(run.sessionID!, run.submissionID!).catch(() => undefined);
+      let state = run.sessionID && run.submissionID ? await read() : undefined;
+      if (state === 'inbox') {
+        // It waits in OpenCode's inbox with no turn behind it. Taken out by its own ID, it can be restored.
+        await this.cancelInboxSubmission(run.sessionID!, run.submissionID!).catch(() => {});
+        state = await read();
+      }
+      const latest = this.store.get(run.id);
+      if (latest.restored && latest.restored !== token) throw new HttpError(409, 'turn-already-restored');
+      if (state === 'received' || state === 'inbox') {
+        this.store.amendClosed(run.id, { unsubmitted: undefined, errors: ['turn-received-late'] });
+        this.notify(session.id);
+        throw new HttpError(409, 'turn-already-sent');
+      }
+      // An OpenCode that cannot be read decides nothing: the earlier proof stands and the owner gets the text back.
+      this.store.amendClosed(run.id, { restored: token });
+      this.notify(session.id);
+    }
     const reply = this.store.reply(run.id);
     return { draft: { text: stripTransportText(this.runtime.redact(input.text)), attachments: input.attachments,
       projectFiles: input.projectFiles, workbook: input.workbook },
       ...(reply && { reply: { id: reply.id, text: this.runtime.redact(reply.text) } }) };
   }
 
-  /** What the owner sent in a web turn that failed before OpenCode received it. A routed follow-up has its own row. */
+  /**
+   * What the owner sent in a web turn that OpenCode never received: one that failed before it arrived, or one the
+   * owner stopped while that was still unconfirmed. A routed follow-up has its own row.
+   */
   private unsentInput(session: WebSession, run: RunRecord) {
-    if (run.state !== 'failed' || !run.unsubmitted || run.external || this.store.runStore !== 'web') return;
+    if (run.state !== 'failed' && run.state !== 'cancelled' || !run.unsubmitted || run.external || this.store.runStore !== 'web') return;
     const work = this.dispatcher.items.byRun(this.store.runStore, run.id);
     const input = work?.payload.kind === this.workKind ? work.payload.input as Partial<Turn> | undefined : undefined;
     if (typeof input?.text !== 'string' || !Array.isArray(input.attachments)) return;

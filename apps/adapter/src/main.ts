@@ -2994,7 +2994,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     else if (method === 'POST' && resource === 'unsent-turn') {
       const input = await body(request, 1024);
       if (typeof input.id !== 'string' || !uuid.test(input.id)) throw new HttpError(400, 'invalid-turn-id');
-      send(response, 200, chat.unsentDraft(session, input.id));
+      if (typeof input.token !== 'string' || !uuid.test(input.token)) throw new HttpError(400, 'invalid-json');
+      send(response, 200, await chat.unsentDraft(session, input.id, input.token));
     }
     else throw new HttpError(404, 'route-not-found');
   }

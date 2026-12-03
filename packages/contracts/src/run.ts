@@ -96,7 +96,10 @@ export type RunRecord = {
   delegationSummary?: string;
   /** Validated text from the model response interrupted before OpenCode received it. */
   partialReply?: string;
+  /** OpenCode never received this turn's message. */
   unsubmitted?: true;
+  /** The owner took the unsent message back into the composer; the value names the request that did. */
+  restored?: string;
   /** Builder drafts this turn wrote before the owner stopped it or it failed; they stay available to continue. */
   partialBuilds?: { build: string; kind: string; name: string; state: string; files: number }[];
   external?: {
