@@ -190,6 +190,49 @@ test('first launch verifies the built-in gateway without its legacy key and can 
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test('first launch waits for a selected Gateway with a valid token instead of saving another connection', async () => {
+  const root = scratch();
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const home = join(root, 'gateway');
+    mkdirSync(home);
+    writeFileSync(join(home, 'gateway.json'), '{"port":4105}');
+    const pending = join(root, gatewayBuiltinSetupFile);
+    writeFileSync(pending, 'local');
+    const remote = 'https://saved-gateway.example.invalid/v1';
+    const [urlName] = gatewayCredentialNames;
+    const [remoteName] = savedRemoteGatewayNames;
+    const values = new Map<string, string>([[urlName, remote], [remoteName, remote]]);
+    const credentials = {
+      readCredentials: (names: string[]) => Object.fromEntries(names.map(name => [name, values.get(name)])),
+      writeCredential: (name: string, value: string | null) => { if (value === null) values.delete(name); else values.set(name, value); },
+    };
+    let serving = false;
+    let available = true;
+    const gateway = new BuiltinGateway({ home, cli: async () => available ? { code: 0, json: { ok: true, port: 4105,
+      state: serving ? 'serving' : 'stopped', ours: serving, managed: true, configured: true,
+      token: { present: true, readable: true, expired: false, days_left: 27 } } } : { code: null } });
+    const url = 'http://127.0.0.1:4105/v1';
+    const connect = () => startupGatewayConnection(root, store, credentials, true, { oep: home }, async input => {
+      assert.equal(new URL(String(input)).origin, 'http://127.0.0.1:4105', 'startup must avoid saved or detected alternatives');
+      return Response.json({ object: 'list', data: [{ id: 'fixture-chat' }] });
+    }, gateway);
+    assert.equal((await connect()).url, undefined);
+    assert.equal(values.get(urlName), remote);
+    serving = true;
+    assert.equal((await connect()).url, url);
+    assert.equal(store.gatewayUsesBuiltin(), true);
+    serving = false;
+    assert.equal((await connect()).url, undefined);
+    available = false;
+    assert.equal((await connect()).url, undefined);
+    assert.equal(values.get(urlName), url);
+    assert.equal(values.get(remoteName), remote);
+    assert.equal(store.gatewayUsesBuiltin(), true);
+    assert.equal(existsSync(pending), true);
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test('first launch will not adopt a listener without matching built-in ownership', async () => {
   const home = scratch();
   const store = new WebStore(join(home, 'web.sqlite'));
