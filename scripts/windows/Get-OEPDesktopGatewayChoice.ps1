@@ -209,7 +209,7 @@ function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
     $existing = $current -eq 'existing' -or (Find-PreflightLocalGateway $homePath $builtinPort)
     Write-SetupLog "gateway preflight loopback health: $($Clock.ElapsedMilliseconds) ms"
     # The rules collection can block in Windows policy providers. Setup queries it with a deadline only when applying local mode.
-    $localDetail = if ($currentLan) { 'firewall' } elseif ($env:OEP_TEST_ISOLATED_INSTALL -eq '1') { 'local' } else { 'unknown' }
+    $localDetail = if ($currentLan) { 'firewall' } elseif ($env:OEP_TEST_ISOLATED_INSTALL -eq '1') { 'local' } else { 'deferred' }
     $remoteDetail = if ($existing) { 'existing' } elseif ($current -eq 'remote') { 'remote' } else { 'new' }
     [IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'gateway-choice.txt'),
         [string[]]@($defaultMode, $localDetail, $remoteDetail), [Text.Encoding]::ASCII)
