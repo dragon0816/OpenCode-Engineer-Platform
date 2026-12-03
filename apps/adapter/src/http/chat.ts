@@ -989,7 +989,7 @@ export class ChatService {
       return this.routedResult(routed);
     }
     if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
-    const { owner } = this.executionOwner(session, channel, Boolean(lease?.delegation));
+    const { owner, profile } = this.executionOwner(session, channel, Boolean(lease?.delegation));
     if (this.stoppingAgents.has(owner.agentID)) throw new HttpError(409, 'agent-inactive');
     const running = routing ? this.runningTurn(session) : undefined;
     if (running) return this.route(session, input, hash, reply, running, owner.agentID, signal, pair);
@@ -1032,7 +1032,10 @@ export class ChatService {
     }
     if (input.externalConfirmation || input.projectFiles?.length) throw new HttpError(409, 'external-settings-changed');
     const pendingModel = this.store.pendingSessionModel(session.id);
-    const requestedModel = pendingModel && (pendingModel.alias ?? this.runtime.alias);
+    // Telegram has no conversation model override. Resolve the assistant's saved default when its queued work is admitted.
+    const channelModel = channel && (profile.defaultModel && this.runtime.aliases.includes(profile.defaultModel)
+      ? profile.defaultModel : this.runtime.alias);
+    const requestedModel = channelModel || pendingModel && (pendingModel.alias ?? this.runtime.alias);
     const selectedModel = requestedModel && this.runtime.aliases.includes(requestedModel) ? requestedModel : undefined;
     const modelFallback = !selectedModel && !this.runtime.aliases.includes(session.alias) ? this.runtime.alias : undefined;
     const accept = () => {
@@ -1044,7 +1047,8 @@ export class ChatService {
       try { return this.acceptTurn(session, input, hash, reply, channel, lease, undefined, onAccept); }
       catch (error) { this.pairedTurns.delete(input.id); throw error; }
     };
-    const run = selectedModel ? await this.applyModel(session, selectedModel, accept, pendingModel?.revision)
+    const run = selectedModel && (session.alias !== selectedModel || pendingModel)
+      ? await this.applyModel(session, selectedModel, accept, pendingModel?.revision)
       : modelFallback ? await this.applyModel(session, modelFallback, accept) : accept();
     if (lease) {
       await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);

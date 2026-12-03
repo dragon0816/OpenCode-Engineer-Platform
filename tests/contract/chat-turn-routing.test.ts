@@ -120,7 +120,11 @@ function syntheticRuntime(alias: string) {
         get: async ({ sessionID }: { sessionID: string }, options?: { signal?: AbortSignal }) => {
           options?.signal?.throwIfAborted();
           const session = sessions.get(sessionID)!;
-          return { ...session.profile, model: { id: alias, providerID: 'oep-relay' }, ...(!session.busy && { outcome: 'succeeded' }) };
+          return { ...session.profile, ...(!session.busy && { outcome: 'succeeded' }) };
+        },
+        switchModel: async ({ sessionID, model }: { sessionID: string; model: { id: string; providerID: string } }) => {
+          const session = sessions.get(sessionID)!;
+          session.profile = { ...session.profile, model };
         },
         update: async () => {},
         active: async (options?: { signal?: AbortSignal }) => (options?.signal?.throwIfAborted(), Object.fromEntries([...sessions].filter(([, session]) => session.busy).map(([id]) => [id, true]))),
@@ -563,7 +567,7 @@ for (const { workbook, durable } of [{ workbook: false, durable: false }, { work
 }
 
 test('startup drains terminal-run pending messages and recovers a pre-admission follow-up and fork', async t => {
-  const { chat, store, restart, turn, running, prompts } = await harness(t);
+  const { chat, store, restart, turn, running, prompts, runtime } = await harness(t);
   const session = await chat.create('inspector');
   const first = turn('Finish synthetic work before the crash');
   await chat.submit(session, first);
@@ -581,6 +585,11 @@ test('startup drains terminal-run pending messages and recovers a pre-admission 
   const firstQueued = add('Synthetic pending after terminal', 'pending');
   const secondQueued = add('Synthetic interrupted admission', 'follow-up');
   const forked = add('Synthetic interrupted fork', 'forked');
+  const nextModel = 'synthetic-follow-up-model';
+  runtime.aliases.push(nextModel);
+  const revision = store.agents().find(({ id }) => id === 'main')!.revision;
+  store.updateAgent('main', revision, { modelSource: 'claude_code' }, 'available');
+  store.updateAgent('main', revision + 1, { modelSource: 'gateway', defaultModel: nextModel }, 'available');
 
   const resumed = await restart();
   await until(() => resumed.store.turns(session.id).filter(({ state }) => state === 'verified').length === 3);
@@ -593,7 +602,33 @@ test('startup drains terminal-run pending messages and recovers a pre-admission 
   const a = resumed.store.routedMessages().get(firstQueued)!;
   const b = resumed.store.routedMessages().get(secondQueued)!;
   assert.equal(b.targetRun, a.runId);
+  assert.equal(resumed.store.get(a.runId!).alias, nextModel, 'queued follow-up uses the new Gateway model');
+  assert.equal(resumed.store.get(b.runId!).alias, nextModel);
   assert.equal(resumed.store.workItems.byRun('web', b.runId!)?.payload.sessionId, session.id);
+});
+
+test('queued Telegram turns in an existing conversation use the assistant’s saved Gateway model', async t => {
+  const { root, store, runtime, turn } = await harness(t);
+  const telegram = new WebStore(join(root, 'telegram-chat.sqlite'));
+  const chat = new ChatService(telegram, runtime as unknown as Runtime, root, join(root, 'telegram-audit.jsonl'), () => {}, store);
+  const channel = { agentId: 'main', accountId: 'synthetic-account', bindingRevision: 1, conversationKey: 'synthetic:1' };
+  try {
+    const revision = store.agents().find(({ id }) => id === 'main')!.revision;
+    store.updateAgent('main', revision, { modelSource: 'claude_code' }, 'available');
+    const session = await chat.create('inspector', undefined, undefined, channel);
+    assert.equal(session.alias, runtime.alias);
+    const model = 'synthetic-telegram-model';
+    runtime.aliases.push(model);
+    store.updateAgent('main', revision + 1, { modelSource: 'gateway', defaultModel: model }, 'available');
+    const input = turn('Synthetic queued Telegram message');
+    await chat.submit(session, input, undefined, channel);
+    await until(() => telegram.get(input.id).state === 'verified');
+    assert.equal(telegram.get(input.id).alias, model);
+    assert.equal(telegram.sessions(false, session.id)[0].alias, model);
+  } finally {
+    await chat.close();
+    telegram.close();
+  }
 });
 
 test('a Gateway merge with a workbook, native attachment or quote queues the full input', async t => {
