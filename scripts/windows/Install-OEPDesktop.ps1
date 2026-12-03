@@ -205,6 +205,14 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
             } elseif ($line -is [string] -and $line -cmatch '^gateway-step (runtime|stop|port|settings|render|autostart|sign-in|start|models) (ok|failed|missing|invalid)(?: ([0-9]{4,5}) ([0-9]{1,2})| (readiness-timeout|port-in-use|wrong-port|not-owned|process-stopped|status-unavailable|no_kerberos_ticket|kerberos_rejected|no_token_issued|script_failed|unreadable_token|expired_token|not_windows|no_upstream|not_managed))?$') {
                 $script:gatewayProgress = $true
                 Write-SetupLog $line
+                if ($Matches[1] -ceq 'sign-in') {
+                    $script:gatewaySignInNeedsTicket = $Matches[2] -ceq 'failed' -and $Matches[5] -ceq 'no_kerberos_ticket'
+                    if ($script:gatewaySignInNeedsTicket) {
+                        $help = if ($zh) { 'Windows 目前沒有公司網域登入憑證。請連上公司網路或 VPN，按 Win+L 鎖定電腦，重新登入 Windows 後，再在 OEP 的「模型提供者」按「登入並啟動」。' }
+                            else { 'Windows has no company domain sign-in credentials. Connect to the company network or VPN, press Win+L to lock the PC, sign back in to Windows, then select Sign in and start in OEP LLM Provider settings.' }
+                        Write-SetupLog $help
+                    }
+                }
                 if ($Matches[2] -cne 'ok' -and $Matches[1] -cne 'autostart') {
                     $script:gatewaySetupFailure = "$($Matches[1])-$($Matches[2])"
                 } elseif ($Matches[1] -ceq 'models' -and $Matches[3] -and $Matches[4]) {
@@ -472,7 +480,8 @@ try {
     Write-SetupTiming 'payload-cleanup' $started
     if ($code -in @(0,11)) {
         if ($GatewaySetupResultFile -and ($script:gatewaySetupFailure -or $script:gatewaySetupReady)) {
-            $result = if ($script:gatewaySetupFailure) { @($script:gatewaySetupFailure) } else { $script:gatewaySetupReady }
+            $result = if ($script:gatewaySetupFailure -ceq 'sign-in-failed' -and $script:gatewaySignInNeedsTicket) { @('sign-in-no-ticket') }
+                elseif ($script:gatewaySetupFailure) { @($script:gatewaySetupFailure) } else { $script:gatewaySetupReady }
             try { [IO.File]::WriteAllLines($GatewaySetupResultFile, [string[]]$result, [Text.Encoding]::ASCII) } catch { }
         }
         if ($builtinPort -and $builtinPort -ne 4000) {

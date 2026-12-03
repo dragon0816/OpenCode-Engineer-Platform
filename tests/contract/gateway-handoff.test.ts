@@ -452,7 +452,10 @@ if (action === 'inspect') {
   console.log(JSON.stringify(await inspectGatewayChoice(setup, join(setup, 'handoff.json'),
     process.env.FIXTURE_REMOTE, {}, health)));
 } else if (action === 'install-builtin') {
-  if (process.env.FIXTURE_UNKNOWN_RULE === '1') {
+  if (process.env.FIXTURE_NO_TICKET === '1') {
+    console.log('gateway-step sign-in failed no_kerberos_ticket');
+    console.log('builtin-sign-in-pending');
+  } else if (process.env.FIXTURE_UNKNOWN_RULE === '1') {
     console.log('firewall-removal-failed rule-query-unavailable');
     console.log('builtin-sign-in-pending');
   } else if (process.env.FIXTURE_REMOTE) {
@@ -472,7 +475,7 @@ else throw new Error('Unexpected Gateway write');
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 
     for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'unknown-rule', 'silent-preset', 'silent-keep',
-      'existing-local', 'existing-lan', 'existing-adopt'] as const) {
+      'existing-local', 'existing-lan', 'existing-adopt', 'no-ticket-en', 'no-ticket-zh'] as const) {
       await t.test(scenario, async () => {
         const dir = join(root, scenario);
         mkdirSync(dir);
@@ -480,6 +483,8 @@ else throw new Error('Unexpected Gateway write');
         const log = join(dir, 'setup.log');
         const silent = scenario.startsWith('silent');
         const unknownRule = scenario === 'unknown-rule';
+        const noTicket = scenario.startsWith('no-ticket-');
+        const zh = scenario === 'keep-remote' || scenario === 'no-ticket-zh';
         const chooseLocal = scenario === 'choose-local' || unknownRule;
         const adoptOther = scenario.startsWith('existing-');
         const hasRemote = scenario === 'keep-remote' || scenario === 'silent-keep' || chooseLocal;
@@ -505,15 +510,16 @@ else throw new Error('Unexpected Gateway write');
         const gatewayPort = join(dir, 'gateway-port.txt');
         const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
           '-File', fixtureSetup, ...archiveArgs, '-SetupDirectory', dir, '-Log', log, '-InstallRoot', install,
-          '-DataRoot', data, '-InstallerLanguage', scenario === 'keep-remote' ? '1028' : '1033',
+          '-DataRoot', data, '-InstallerLanguage', zh ? '1028' : '1033',
           '-ProgressWindow', '0', '-GatewayFirewallPendingFile', firewallPending, '-GatewayPortFile', gatewayPort,
           ...(silent ? ['-Silent'] : [])];
         const options = {
           env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: dir, OEP_DATA_DIR: data, FIXTURE_REMOTE: remote,
-            FIXTURE_OTHER: adoptOther ? '1' : '0', FIXTURE_UNKNOWN_RULE: unknownRule ? '1' : '0' },
+            FIXTURE_OTHER: adoptOther ? '1' : '0', FIXTURE_UNKNOWN_RULE: unknownRule ? '1' : '0', FIXTURE_NO_TICKET: noTicket ? '1' : '0' },
           encoding: 'utf16le' as const, windowsHide: true, cwd: root, timeout: 30_000,
         };
-        const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || scenario === 'existing-local' ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
+        const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || noTicket || scenario === 'existing-local'
+          ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
         if (!silent) args.push('-GatewayMode', mode);
         const { stdout, stderr } = await exec(powerShell, args, options);
         const setupLog = readFileSync(log, 'utf8');
@@ -524,6 +530,14 @@ else throw new Error('Unexpected Gateway write');
         assert.match(setupLog, new RegExp('gateway choice ' + mode));
         assert.match(setupLog, hasRemote ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
         assert.ok(![setupLog, stdout, stderr].some(output => output.includes('gateway.example.invalid')));
+        if (noTicket) {
+          assert.match(setupLog, /gateway-step sign-in failed no_kerberos_ticket/);
+          assert.match(setupLog, zh ? /公司網域登入憑證.*VPN.*Win\+L.*登入 Windows.*登入並啟動/
+            : /company domain sign-in credentials.*VPN.*Win\+L.*sign back in to Windows.*Sign in and start/);
+          assert.equal(readFileSync(join(dir, 'gateway-setup-result.txt'), 'utf8').trim(), 'sign-in-no-ticket');
+          assert.equal(readFileSync(join(data, gatewayHandoffStatusFile), 'utf8'), 'sign-in-pending');
+          return;
+        }
         if (unknownRule) {
           assert.match(setupLog, /gateway firewall-removal-failed rule-query-unavailable\r?\ngateway install-builtin builtin-sign-in-pending/);
           assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');

@@ -35,6 +35,9 @@ const recoveryText = view => view?.recovery?.state === 'restarting' ? message('l
 export function gatewayIssueText(view) {
   const { issue, port } = view;
   if (!issue) return stateMessages(port)[view.state];
+  if (['token-missing', 'token-expired'].includes(issue.code) && view.refreshError === 'no_kerberos_ticket') {
+    return refreshMessages.no_kerberos_ticket;
+  }
   if (issue.code === 'config-invalid' && issue.line && issue.column) return message('llmGateway.issue-config-location', issue);
   if (issue.code === 'crashed') return joinText([message('llmGateway.issue-crashed'),
     crashMessages[issue.summary] ?? crashMessages['unexpected-exit']], ' ');
@@ -101,9 +104,9 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
     credentials.hidden = Boolean(view?.active || view?.pending);
     for (const { location, notice, text, button } of signInNotices) {
       if (location === 'chat' && !view?.active && !view?.pending) { notice.hidden = true; continue; }
-      const automatic = recoveryText(view);
+      const automatic = view?.recovery?.state === 'backoff' && needed?.text === refreshMessages.no_kerberos_ticket ? undefined : recoveryText(view);
       notice.hidden = !needed && !automatic && !signInNote && !(view?.state === 'starting' && (view.active || view.pending));
-      setText(text, signInNote && needed && !busy ? joinText([needed.text, signInNote], ' ')
+      setText(text, signInNote && needed && !busy && needed.text !== signInNote ? joinText([needed.text, signInNote], ' ')
         : signInNote ?? automatic ?? needed?.text ?? (view?.state === 'starting' ? gatewayIssueText(view) : ''));
       if (needed) setText(button, recoveryLabels[needed.action]);
       button.hidden = !needed;

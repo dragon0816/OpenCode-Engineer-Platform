@@ -43,8 +43,8 @@ EXIT_NO_COOKIE = 12
 SCRIPT_FAILURES = {
     EXIT_NO_TICKET: (
         "no_kerberos_ticket",
-        "No Kerberos ticket (klist shows no krbtgt). Sign in to the company domain, "
-        "or connect the VPN, then refresh again.",
+        "Windows has no company domain sign-in credentials. Connect to the company network or VPN, "
+        "press Win+L to lock the PC, sign back in to Windows, then select Sign in and start in OEP.",
     ),
     EXIT_REJECTED: (
         "kerberos_rejected",

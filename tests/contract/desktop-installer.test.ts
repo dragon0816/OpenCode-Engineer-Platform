@@ -460,6 +460,9 @@ test('setup displays bilingual sign-in recovery for the pending stage and only a
   assert.match(nsis, /GatewaySignInFailed \$\{LANG_TRADCHINESE\}.*尚未登入.*模型提供者.*登入並啟動/);
   assert.match(nsis, /GatewaySignInFailed \$\{LANG_ENGLISH\}.*not signed in.*LLM Provider.*Sign in and start/);
   assert.match(nsis, /\$\{Case\} "sign-in-failed"\s+StrCpy \$1 "\$\(GatewaySignInFailed\)"/);
+  assert.match(nsis, /GatewaySignInNoTicket \$\{LANG_TRADCHINESE\}.*VPN.*Win\+L.*登入並啟動/);
+  assert.match(nsis, /GatewaySignInNoTicket \$\{LANG_ENGLISH\}.*VPN.*Win\+L.*Sign in and start/);
+  assert.match(nsis, /\$\{Case\} "sign-in-no-ticket"\s+StrCpy \$1 "\$\(GatewaySignInNoTicket\)"/);
   assert.match(bootstrap, /-cmatch '\^gateway-step [^\r\n]*\bkerberos_rejected\b[^\r\n]*\$'/);
   assert.match(bootstrap, /\$result -cin @\('builtin-sign-in-pending', 'sign-in-pending'\)[\s\S]*?\$script:gatewaySetupFailure = 'sign-in-failed'/);
 });

@@ -100,6 +100,8 @@ LangString GatewayRenderFailed ${LANG_TRADCHINESE} "LLM Gateway 無法產生模�
 LangString GatewayRenderFailed ${LANG_ENGLISH} "LLM gateway setup could not generate the model service configuration."
 LangString GatewaySignInFailed ${LANG_TRADCHINESE} "公司模型服務尚未登入。請連上公司網路後，在 OEP 的「設定 → 模型提供者 → 公司 Gateway」按「登入並啟動」。"
 LangString GatewaySignInFailed ${LANG_ENGLISH} "You are not signed in to the company model service. Connect to the company network, then go to OEP Settings → LLM Provider → Company Gateway and select Sign in and start."
+LangString GatewaySignInNoTicket ${LANG_TRADCHINESE} "Windows 目前沒有公司網域登入憑證。請連上公司網路或 VPN，按 Win+L 鎖定電腦，重新登入 Windows 後，再在 OEP 的「模型提供者」按「登入並啟動」。"
+LangString GatewaySignInNoTicket ${LANG_ENGLISH} "Windows has no company domain sign-in credentials. Connect to the company network or VPN, press Win+L to lock the PC, sign back in to Windows, then select Sign in and start in OEP LLM Provider settings."
 LangString GatewayStartFailed ${LANG_TRADCHINESE} "LLM Gateway 未能啟動並接受連線。"
 LangString GatewayStartFailed ${LANG_ENGLISH} "The LLM gateway did not become ready."
 LangString GatewayModelsFailed ${LANG_TRADCHINESE} "LLM Gateway 未能驗證已設定的模型清單。"
@@ -659,6 +661,9 @@ Function ReadGatewaySetupResult
       ${Break}
     ${Case} "sign-in-failed"
       StrCpy $1 "$(GatewaySignInFailed)"
+      ${Break}
+    ${Case} "sign-in-no-ticket"
+      StrCpy $1 "$(GatewaySignInNoTicket)"
       ${Break}
     ${Case} "start-failed"
       StrCpy $1 "$(GatewayStartFailed)"
