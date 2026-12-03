@@ -30,6 +30,7 @@ const messages = {
   'terminal-input-busy': '輸入過多。請等終端機處理完再輸入。',
   'project-folder-invalid': '請選擇支援的本機專案資料夾。',
   'project-file-busy': '另一個程式正在寫入或使用這個檔案。請稍後再讀一次。',
+  'project-file-denied': 'Windows 不允許 OEP 讀取這個檔案。請檢查檔案的權限。',
   'projects-root-invalid': '請選擇 OEP 安裝目錄、資料目錄及系統資料夾以外的本機專案根目錄。',
   'project-path-changed': '專案資料夾路徑已變更。請確認新路徑及資料夾權限。',
   'project-folder-conflict': '資料夾或檔案已變更，或目前無法使用要求的存取權限。請重新載入並檢查設定。',

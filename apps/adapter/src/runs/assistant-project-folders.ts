@@ -250,7 +250,10 @@ const pause = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffe
  * during repeated writes next to two terminals. Now:
  * - a file that changed during the read, or that another program holds, is read again after a short pause;
  * - if it still changes after the last attempt, the answer is "project-file-busy";
- * - a file that is not there is "file-not-found".
+ * - a file that is not there is "file-not-found";
+ * - a file Windows does not let OEP read is "project-file-denied". Windows also answers "access denied" for a file that
+ *   is being deleted or replaced at that moment, so a denial is tried again only when the file is not what it was just
+ *   before the attempt. A file that is the same and still denied is denied, not busy.
  * Everything else is reported as before.
  */
 export function readSelectedProjectFiles(root: string, names: readonly string[], check: () => void,
@@ -258,14 +261,22 @@ export function readSelectedProjectFiles(root: string, names: readonly string[],
   return names.map(name => {
     check();
     const path = projectPath(root, name);
+    // What the file is right now: empty when it is not there, undefined when Windows cannot be asked.
+    const state = () => {
+      try {
+        const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+        return entry ? [entry.ino, entry.size, entry.mtimeNs].join(':') : '';
+      } catch { return undefined; }
+    };
     for (let attempt = 1; ; attempt++) {
+      const before = state();
       try { return [name, open(root, name, fileLimit).data] as const; }
       catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
-        let present = true;
-        try { present = Boolean(lstatSync(path, { throwIfNoEntry: false })); }
-        catch { /* It cannot be asked; the read's own error stands. */ }
-        const changing = error instanceof WorkspaceFileChanged || code === 'EBUSY' || code === 'EPERM';
+        const after = state();
+        const present = after !== '';
+        const denied = code === 'EPERM' || code === 'EACCES';
+        const changing = error instanceof WorkspaceFileChanged || code === 'EBUSY' || denied && after !== before;
         // A program that replaces a file removes it for a moment, so one more look is taken before "not found".
         if ((changing || !present) && attempt < (present ? readAttempts : 2)) {
           check();
@@ -274,6 +285,7 @@ export function readSelectedProjectFiles(root: string, names: readonly string[],
         }
         if (!present) throw new HttpError(404, 'file-not-found');
         if (changing) throw new HttpError(409, 'project-file-busy');
+        if (denied) throw new HttpError(403, 'project-file-denied');
         throw error;
       }
     }

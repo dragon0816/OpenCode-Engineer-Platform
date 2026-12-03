@@ -1929,6 +1929,7 @@ export default {
   'server.project-file-conflict': '{path} 已變更。請檢查檔案後再套用或還原。',
   'server.project-folder-invalid': '請選擇支援的本機專案資料夾。',
   'server.project-file-busy': '另一個程式正在寫入或使用這個檔案。請稍後再讀一次。',
+  'server.project-file-denied': 'Windows 不允許 OEP 讀取這個檔案。請檢查檔案的權限。',
   'server.projects-root-invalid': '請選擇 OEP 安裝目錄、資料目錄及系統資料夾以外的本機專案根目錄。',
   'server.project-path-changed': '專案資料夾路徑已變更。請確認新路徑及資料夾權限。',
   'server.project-folder-conflict': '資料夾或檔案已變更，或目前無法使用要求的存取權限。請重新載入並檢查設定。',

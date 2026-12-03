@@ -44,6 +44,26 @@ test('a project file that another program rewrites is read again, and a missing 
   const held = (): never => { throw Object.assign(new Error('synthetic'), { code: 'EBUSY' }); };
   assert.throws(() => readSelectedProjectFiles(root, ['notes.txt'], check, held, wait), code('project-file-busy'));
 
+  // Review of the 1.0.43 terminal fixes: "access denied" on a file that stays the same is a denial. It is not tried
+  // again and not called busy.
+  for (const errno of ['EPERM', 'EACCES']) {
+    reads = 0;
+    waits.length = 0;
+    const denied = (): never => { reads++; throw Object.assign(new Error('synthetic'), { code: errno }); };
+    assert.throws(() => readSelectedProjectFiles(root, ['notes.txt'], check, denied, wait), code('project-file-denied'), errno);
+    assert.deepEqual([reads, waits.length], [1, 0], errno);
+  }
+  // Windows gives the same answer for a file that is being replaced at that moment. That one changed, so it is read
+  // again, and it is busy if it never holds still.
+  reads = 0;
+  const replaced = (): never => {
+    writeFileSync(join(root, 'notes.txt'), 'version ' + (++reads) + ' '.repeat(reads));
+    throw Object.assign(new Error('synthetic'), { code: 'EPERM' });
+  };
+  assert.throws(() => readSelectedProjectFiles(root, ['notes.txt'], check, replaced, wait), code('project-file-busy'));
+  assert.equal(reads, 4);
+  writeFileSync(join(root, 'notes.txt'), 'synthetic');
+
   // A file that is not there is not found. It is looked for twice, because replacing a file removes it for a moment.
   waits.length = 0;
   assert.throws(() => readSelectedProjectFiles(root, ['absent.txt'], check, undefined, wait), code('file-not-found'));
