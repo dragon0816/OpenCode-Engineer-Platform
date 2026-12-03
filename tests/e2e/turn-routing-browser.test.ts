@@ -346,6 +346,61 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           [...document.querySelectorAll('#messages .message.assistant')].some(entry => entry.textContent.includes('SYNTHETIC_REPLY'))`, 90_000);
         assert.equal(await page.evaluate("document.querySelector('#prompt').value"), '');
 
+        // Review F10: a slash command typed while a conversation is created waits for it, like a message.
+        const create = () => page.evaluate("window.releaseSyntheticCreate = undefined; document.querySelector('#new-session').click()");
+        const creating = "document.querySelector('#progress').textContent.startsWith('Creating a new conversation') && window.releaseSyntheticCreate";
+        const type = async (text: string) => {
+          await page.evaluate("document.querySelector('#prompt').focus()");
+          await page.command('Input.insertText', { text });
+        };
+        await page.ready("!document.querySelector('#new-session').disabled", 30_000);
+        await create();
+        await page.ready(creating);
+        await type('/stop');
+        for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+        await page.ready("document.querySelector('#progress').textContent.includes('Your command will run when the conversation is ready')");
+        assert.equal(await page.evaluate("document.querySelector('#prompt').value"), '/stop');
+        assert.equal(await page.evaluate(active), arrived, 'the command has not run in the conversation being left');
+        await page.evaluate('window.releaseSyntheticCreate()');
+        // It runs in the new conversation, which has no turn to stop.
+        await page.ready(`${active} && ${active} !== ${JSON.stringify(arrived)} && document.querySelector('#error').innerText.includes('no active turn to stop')`, 30_000);
+        const commanded = await page.evaluate<string>(active);
+        await page.evaluate("document.querySelector('#prompt').value = ''");
+
+        // Review F2: opening another conversation while a new one is created. The conversation being left keeps its own
+        // draft, the page stays where the owner went, and the text typed for the new conversation waits there as a draft.
+        await page.ready("!document.querySelector('#new-session').disabled", 30_000);
+        await type('SYNTHETIC OLD DRAFT');
+        await create();
+        await page.ready(creating);
+        assert.equal(await page.evaluate("document.querySelector('#prompt').value"), '');
+        await type('SYNTHETIC TYPED BEFORE THE SWITCH');
+        for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+        await page.ready("document.querySelector('#prompt').readOnly");
+        const known = await page.evaluate<string[]>("[...document.querySelectorAll('[data-session]')].map(entry => entry.dataset.session)");
+        const other = `document.querySelector('[data-session="${arrived}"]')`;
+        assert.equal(await page.evaluate(other + '.disabled'), false, 'another conversation can be opened during the creation');
+        await page.evaluate(other + '.click()');
+        await page.ready(`${active} === ${JSON.stringify(arrived)} && !document.querySelector('#prompt').readOnly`);
+        assert.equal(await page.evaluate("document.querySelector('#prompt').value"), '');
+        const routesAtSwitch = await page.evaluate<number>('window.syntheticTurnRoutes.length');
+        await page.evaluate('window.releaseSyntheticCreate()');
+        await page.ready("document.querySelector('#command-toast').textContent.includes('kept as a draft')", 30_000);
+        assert.match(await page.evaluate<string>("document.querySelector('#command-toast').textContent"), /wasn’t sent/);
+        assert.equal(await page.evaluate(active), arrived, 'the page does not jump to the new conversation');
+        assert.equal(await page.evaluate('window.syntheticTurnRoutes.length'), routesAtSwitch, 'the held message is sent nowhere');
+        await page.evaluate(`document.querySelector('[data-session="${commanded}"]').click()`);
+        await page.ready(`${active} === ${JSON.stringify(commanded)}`);
+        assert.equal(await page.evaluate("document.querySelector('#prompt').value"), 'SYNTHETIC OLD DRAFT', 'the left conversation keeps its draft');
+        await page.evaluate("document.querySelector('#prompt').value = ''");
+        const fresh = await page.evaluate<string>(`[...document.querySelectorAll('[data-session]')].map(entry => entry.dataset.session)
+          .find(id => !${JSON.stringify(known)}.includes(id))`);
+        assert.ok(fresh, 'the new conversation is listed');
+        await page.evaluate(`document.querySelector('[data-session="${fresh}"]').click()`);
+        await page.ready(`${active} === ${JSON.stringify(fresh)}`);
+        assert.equal(await page.evaluate("document.querySelector('#prompt').value"), 'SYNTHETIC TYPED BEFORE THE SWITCH');
+        await page.evaluate("document.querySelector('#prompt').value = ''");
+
         // The page's part of two server states that cannot be produced from a browser (their server side is covered in
         // tests/contract/chat-turn-routing.test.ts): a turn OEP is still checking, and a message OpenCode never received.
         await page.evaluate(`(() => {
@@ -353,14 +408,19 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           const json = value => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
           window.fetch = async (url, options) => {
             const target = String(url);
-            if (target.endsWith('/unsent-turn')) return json({ draft: { text: 'SYNTHETIC UNSENT TEXT', attachments: [] } });
+            if (target.endsWith('/unsent-turn')) {
+              // As the server does: the message is restored once, for the request that names itself with a token.
+              window.syntheticRestore = JSON.parse(options.body);
+              window.syntheticRun.restored = true;
+              return json({ draft: { text: 'SYNTHETIC UNSENT TEXT', attachments: [] } });
+            }
             const response = await original(url, options);
             if (!window.syntheticRun || !target.endsWith('/state') || !response.ok) return response;
             const state = await response.json();
             const run = { id: '00000000-0000-4000-8000-000000000001', createdAt: Date.now(), ...window.syntheticRun };
             state.runs.push(run);
             if (run.unsent) state.messages.push({ id: 'msg_synthetic_unsent', role: 'user', runId: run.id, unsent: true,
-              text: 'SYNTHETIC UNSENT TEXT', createdAt: Date.now() });
+              ...(run.restored && { restored: true }), text: 'SYNTHETIC UNSENT TEXT', createdAt: Date.now() });
             return json(state);
           };
         })()`);
@@ -383,6 +443,9 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
         await page.evaluate(`${unsent}.querySelector('button').click()`);
         await page.ready("document.querySelector('#prompt').value === 'SYNTHETIC UNSENT TEXT'");
         assert.equal(await page.evaluate('window.syntheticTurnRoutes.length'), routesBefore);
+        // Review F7: the request names itself, and a restored message offers no second restore.
+        assert.match(await page.evaluate<string>('window.syntheticRestore.token'), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        await page.ready(`${unsent} && !${unsent}.querySelector('button') && ${unsent}.textContent.includes('Restored to draft')`, 30_000);
         await page.evaluate("window.syntheticRun = undefined; document.querySelector('#prompt').value = ''");
       } finally { await page.close(); }
     } finally { await web.close(); }

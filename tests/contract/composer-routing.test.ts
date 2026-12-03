@@ -194,9 +194,10 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
   const turns: { route: string; text: string }[] = [];
   const errors: unknown[] = [];
   const noOp = () => {};
-  const prompt = { value: '', readOnly: false, focus: noOp,
+  const prompt = { value: '', readOnly: false, focus: noOp, setAttribute: noOp, removeAttribute: noOp,
     addEventListener: (_event: string, handler: typeof keyHandlers[number]) => keyHandlers.push(handler) };
   const send = { disabled: false };
+  const toasts: string[] = [];
   let pending: Promise<void> | undefined;
   let onSubmit: (event: object) => Promise<void>;
   const composer = {
@@ -206,17 +207,22 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
   const conversation = (id: string, running = false) => ({ id, path: '/sessions/' + id, selected: new Map(), draftUploads: new Set(),
     state: { runs: running ? [{ id: 'running-turn', state: 'running' }] : [], routed: [] } });
   const sandbox = {
-    current: conversation('previous', true) as ReturnType<typeof conversation> | undefined, arriving: undefined as { held: boolean } | undefined,
+    current: conversation('previous', true) as ReturnType<typeof conversation> | undefined, arriving: undefined as { held: boolean | string } | undefined,
     prompt, send, sendWhileRunning: { hidden: false, disabled: false }, sendMode: { value: '' }, cancelTurn: { hidden: true, disabled: true },
-    crypto, stopped: false, projectBusy: false, sending: false, submitted: new Map(), replies: new Map(), drafts, knownSessions: new Map(),
+    crypto, stopped: false, projectBusy: false, sending: false, submitted: new Map(), replies: new Map(), drafts,
+    knownSessions: new Map<string, object>([['previous', {}], ['other', {}]]),
     assistantEntries: [{ id: 'main', workspaces: [{ id: 'workspace', isDefault: true }] }], agentEditor: { leave: () => true },
-    narrowNavigation: { matches: false }, sessionsPath: () => '/sessions', addSession: noOp, renderAgents: noOp, renderSessions: noOp,
+    narrowNavigation: { matches: false }, sessionsPath: () => '/sessions', renderAgents: noOp, renderSessions: noOp,
+    addSession: (session: { id: string }) => { sandbox.knownSessions.set(session.id, session); },
+    readRecall: () => null, message: (key: string) => key, setText: (_target: object, key: string) => { toasts.push(key); },
     renderReply: noOp, refresh: noOp, updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp,
     showError: (error: unknown) => { if (error) errors.push(error); }, RequestError: Error,
     // As in the page: while a conversation is opened the send button belongs to it; the previous one is busy.
-    setControls: () => { send.disabled = sandbox.arriving ? sandbox.arriving.held : Boolean(sandbox.current?.state.runs.length); },
-    // As in the page: the composer is saved as the draft of the conversation being left and the opened one's is loaded.
+    setControls: () => { send.disabled = sandbox.arriving ? Boolean(sandbox.arriving.held) : Boolean(sandbox.current?.state.runs.length); },
+    // As in the page: a conversation still being opened is given up, the composer is saved as the draft of the
+    // conversation being left and the opened one's is loaded.
     select: (id: string) => {
+      page.leaveArrival();
       if (sandbox.current) drafts.set(sandbox.current.id, { text: prompt.value });
       sandbox.current = conversation(id);
       prompt.value = drafts.get(id)?.text ?? '';
@@ -229,9 +235,9 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
     },
   };
   sandbox.setControls();
-  const page = runInNewContext(opening + source.slice(start, end) + submit + '\n({ createAgentSession })', sandbox) as
-    { createAgentSession: (agent: string) => Promise<unknown> };
-  return { page, sandbox, prompt, send, drafts, turns, errors,
+  const page = runInNewContext(opening + source.slice(start, end) + submit + '\n({ createAgentSession, leaveArrival, heldForArrival })', sandbox) as
+    { createAgentSession: (agent: string) => Promise<unknown>; leaveArrival: () => void; heldForArrival: (kind?: string) => Promise<boolean> };
+  return { page, sandbox, prompt, send, drafts, turns, errors, toasts,
     enter: () => { for (const handler of keyHandlers) handler({ key: 'Enter', preventDefault: noOp }); return pending; } };
 }
 
@@ -306,4 +312,129 @@ test('the first message with no conversation open creates one and is sent there'
   created.resolve({ id: 'created' });
   await sent;
   assert.deepEqual(turns, [{ route: '/sessions/created/turns', text: 'First message' }]);
+});
+
+// Review of the 1.0.41 field fixes (F2). The buttons of the other conversations stay usable while a new one is created.
+// Clicking one saved the text typed for the new conversation as the draft of the conversation being left, over the
+// draft it had, a message sent with Enter was never sent, and the page then jumped to the new conversation.
+test('opening another conversation while a new one is created keeps every draft and stays where the owner went', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const { page, sandbox, prompt, drafts, turns, toasts } = composerPage(() => created.promise);
+  drafts.set('other', { text: 'Draft of the other conversation' });
+  prompt.value = 'Draft of the previous conversation';
+  const creating = page.createAgentSession('main');
+  prompt.value = 'Typed for the new conversation';
+  sandbox.select('other');
+  assert.equal(sandbox.current?.id, 'other');
+  assert.equal(prompt.value, 'Draft of the other conversation');
+  assert.equal(drafts.get('previous')?.text, 'Draft of the previous conversation', 'the left conversation keeps its own draft');
+  assert.equal(sandbox.arriving, undefined);
+  prompt.value = 'Draft of the other conversation, edited';
+  created.resolve({ id: 'created' });
+  await creating;
+  assert.equal(sandbox.current?.id, 'other', 'the page does not jump to the new conversation');
+  assert.equal(prompt.value, 'Draft of the other conversation, edited');
+  assert.equal(drafts.get('created')?.text, 'Typed for the new conversation', 'the typed text waits in the new conversation');
+  assert.deepEqual(toasts, ['chat.typed-kept-as-draft']);
+  assert.deepEqual(turns, []);
+  sandbox.select('created');
+  assert.equal(prompt.value, 'Typed for the new conversation');
+});
+
+test('a message held for a new conversation is kept as its draft when the owner opens another conversation first', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const { page, sandbox, prompt, drafts, turns, toasts, enter } = composerPage(() => created.promise);
+  prompt.value = 'Draft of the previous conversation';
+  const creating = page.createAgentSession('main');
+  prompt.value = 'Message for the new conversation';
+  const sent = enter();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prompt.readOnly, true);
+  sandbox.select('other');
+  await sent;
+  assert.equal(prompt.readOnly, false, 'the composer of the conversation the owner opened is usable');
+  assert.equal(prompt.value, '');
+  assert.equal(drafts.get('previous')?.text, 'Draft of the previous conversation');
+  created.resolve({ id: 'created' });
+  await creating;
+  assert.deepEqual(turns, [], 'the message is sent nowhere by itself');
+  assert.equal(sandbox.current?.id, 'other');
+  assert.equal(drafts.get('created')?.text, 'Message for the new conversation');
+  assert.deepEqual(toasts, ['chat.message-kept-as-draft'], 'the owner is told that the message was not sent');
+});
+
+test('text typed for a conversation that could not be created returns to the conversation it was typed in', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const { page, sandbox, prompt, drafts, turns, errors } = composerPage(() => created.promise);
+  prompt.value = 'Draft of the previous conversation';
+  const creating = page.createAgentSession('main');
+  prompt.value = 'Typed for the new conversation';
+  sandbox.select('other');
+  const failure = new Error('Synthetic creation failure');
+  created.reject(failure);
+  await creating;
+  assert.equal(sandbox.current?.id, 'other');
+  assert.equal(prompt.value, '');
+  assert.equal(drafts.get('previous')?.text, 'Draft of the previous conversation\nTyped for the new conversation');
+  assert.deepEqual(turns, []);
+  assert.deepEqual(errors, [failure]);
+});
+
+// F10: `/stop` typed while a new conversation was being created stopped the turn of the conversation being left.
+function commandsOn({ page, sandbox, prompt }: ReturnType<typeof composerPage>) {
+  const module = readFileSync(new URL('../../apps/web/src/commands.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n')
+    .replace(/^import .*\n/, '').replace('export function bindCommands', 'function bindCommands');
+  const ran: string[] = [];
+  const reports: unknown[] = [];
+  const list = { hidden: true, children: [], replaceChildren: () => {} };
+  const bind = runInNewContext(module + '\nbindCommands', { message: (key: string) => key, joinText: (parts: string[]) => parts.join(' '),
+    setText: () => {}, document: {} }) as (...args: unknown[]) => () => Promise<void>;
+  const execute = bind(prompt, list, {}, {
+    '/stop': () => { ran.push('/stop in ' + sandbox.current?.id); },
+    '/theme': (value: string) => { ran.push('/theme ' + value); },
+  }, (error: unknown) => { if (error) reports.push(error); },
+  // As in the page.
+  (name: string) => ['/new', '/theme', '/help', '/clear-search'].includes(name) || page.heldForArrival('command'));
+  return { execute, ran, reports };
+}
+
+test('a slash command typed while a new conversation is created waits and acts on the new conversation', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const composer = composerPage(() => created.promise);
+  const { page, sandbox, prompt } = composer;
+  const { execute, ran } = commandsOn(composer);
+  const creating = page.createAgentSession('main');
+  prompt.value = '/stop';
+  const stopping = execute();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(ran, [], 'the turn of the conversation being left is not stopped');
+  assert.equal(prompt.value, '/stop');
+  assert.equal(prompt.readOnly, true);
+  assert.equal(sandbox.arriving?.held, 'command');
+  created.resolve({ id: 'created' });
+  await Promise.all([creating, stopping]);
+  assert.deepEqual(ran, ['/stop in created']);
+  assert.equal(prompt.value, '');
+  assert.equal(prompt.readOnly, false);
+});
+
+test('a command that concerns no conversation runs at once, and a held command is not run where the owner went instead', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const composer = composerPage(() => created.promise);
+  const { page, sandbox, prompt, drafts } = composer;
+  const { execute, ran } = commandsOn(composer);
+  const creating = page.createAgentSession('main');
+  prompt.value = '/theme dark';
+  await execute();
+  assert.deepEqual(ran, ['/theme dark']);
+  prompt.value = '/stop';
+  const stopping = execute();
+  await new Promise(resolve => setImmediate(resolve));
+  sandbox.select('other');
+  await stopping;
+  created.resolve({ id: 'created' });
+  await creating;
+  assert.deepEqual(ran, ['/theme dark'], 'the command stopped nothing in another conversation');
+  assert.equal(sandbox.current?.id, 'other');
+  assert.equal(drafts.get('created')?.text, '/stop');
 });
