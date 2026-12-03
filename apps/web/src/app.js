@@ -456,6 +456,16 @@ function helperTimingDetails(timing, runId, previous) {
   return details;
 }
 
+/** Adds each turn's 「進階」 timing to the last message of that turn: the Gateway turn's line and a helper turn's breakdown. */
+function appendRunTimings(runs, anchors, priorTurnTimings, priorHelperTimings) {
+  for (const run of runs) {
+    const anchor = anchors.get(run.id);
+    if (!anchor) continue;
+    if (run.timing) anchor.append(turnTiming(run, priorTurnTimings.get(run.id)));
+    if (run.finishedAt && run.helperTiming) anchor.append(helperTimingDetails(run.helperTiming, run.id, priorHelperTimings.get(run.id)));
+  }
+}
+
 function render(context) {
   const { state, id } = context;
   if (state.browserHandoff && state.browserHandoff !== context.browserHandoff) {
@@ -576,10 +586,7 @@ function render(context) {
     if (state.forkedFrom) fragment.prepend(forkedFromNotice(state.forkedFrom));
     appendEvents(Infinity);
     void syncForkSessions(context);
-    for (const run of state.runs) {
-    const priorTimings = new Map([...messages.querySelectorAll('[data-helper-timing]')].map(card => [card.dataset.helperTiming, card]));
-    const priorTurnTimings = new Map([...messages.querySelectorAll('.turn-timing')].map(card => [card.dataset.timing, card]));
-    }
+    appendRunTimings(state.runs, anchors, priorTurnTimings, priorTimings);
     if (!readOnly && assistant) for (const change of state.projectChanges ?? []) {
       const card = helperChangeNotice(context, assistant, change, priorChanges.get(change.id));
       const anchor = anchors.get(change.runId);
