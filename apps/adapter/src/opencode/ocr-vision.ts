@@ -1,5 +1,6 @@
 import { knowledgeCompletion } from './knowledge-model.ts';
 import type { ModelSeat } from './model-seat.ts';
+import { prepareVisionPhoto } from './vision-photo.ts';
 
 const probe = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAbUlEQVR4nO3PwQkAUQhDQftv2q3hH9wQGHhnzczOnHZ7/YfyCwDKyy8AKC+/AKC8/AKA8vILAMrLLwAoL78AoLz8AoDy8gsAyssvACjv/sHxh905DQAAAAAAAAAAAAAAAAAAAAAAAAAAAADguQ/7Be0ehXGAqQAAAABJRU5ErkJggg==';
 const probeQuestion = 'Name the four solid colors in reading order, top left, top right, bottom left, bottom right. Reply with four English color words only.';
@@ -72,8 +73,12 @@ export function ocrVision(relay: Relay, seat: ModelSeat, approved: readonly stri
     preferred: string, inTurn: boolean, beforeRequest: () => void) {
     const alias = select(preferred);
     if (!alias) return;
+    const prepared: typeof photos = [];
+    for (let offset = 0; offset < photos.length; offset += 3) {
+      prepared.push(...await Promise.all(photos.slice(offset, offset + 3).map(photo => prepareVisionPhoto(photo, signal))));
+    }
     const request = () => knowledgeCompletion(relay, alias, prompt, JSON.stringify(input), signal, beforeRequest, 8192,
-      photos.map(({ bytes, mime }) => ({ url: `data:${mime};base64,${bytes.toString('base64')}`, detail: 'high' })));
+      prepared.map(({ bytes, mime }) => ({ url: `data:${mime};base64,${bytes.toString('base64')}`, detail: 'high' })), 75_000);
     // Chat Workflows already hold the seat for their parent turn.
     const reply = await (inTurn ? request() : seat.run(request, signal));
     signal.throwIfAborted();
