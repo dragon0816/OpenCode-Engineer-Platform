@@ -1926,6 +1926,9 @@ export class ChatService {
    * OpenCode accepts the connection and never answers), and requests still on their way are given up.
    */
   private async confirmStop(sessionID: string, submissionID: string, ownerStop?: OwnerStop) {
+    // The owner's limit is already over (a submission in flight used it up): nothing is asked here. The late Stop asks
+    // at once instead (see stopLate), with its request registered so that the next turn waits for it.
+    if (ownerStop?.limit.signal.aborted) return;
     const over = new AbortController();
     const limit = ownerStop ? AbortSignal.any([ownerStop.limit.signal, over.signal]) : over.signal;
     const asking = (async () => {
@@ -2205,7 +2208,13 @@ export class ChatService {
       if (!pending.size && this.lateInterrupts.get(sessionID) === pending) this.lateInterrupts.delete(sessionID);
       return true;
     };
+    // One request goes out at once, before anything is awaited. The Stop's own time can have passed without a request
+    // (see confirmStop), and the message queued behind this turn starts now: two seconds later that turn is open and
+    // nothing more may be asked of the session, so the stopped turn would run on in OpenCode with the next message
+    // waiting behind it. The request is registered like every late Stop, so that turn submits only when it is over.
+    const first = interrupt().catch(() => false);
     const task = (async () => {
+      await first;
       let stopping = true;
       let checking = this.store.runStore === 'web';
       for (let idle = 0, absent = 0; (stopping || checking) && !signal.aborted;) {

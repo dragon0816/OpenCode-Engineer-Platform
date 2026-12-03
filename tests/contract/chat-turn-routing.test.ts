@@ -1565,3 +1565,54 @@ test('the owner’s Stop during a submission that OpenCode never answers closes 
   assert.equal((await chat.unsentDraft(session, lost.id, randomUUID())).draft.text, lost.text);
   assert.equal(prompts.some(prompt => prompt.text === lost.text), false);
 });
+
+// Review of the 1.0.42 field fixes. When the submission in flight used up the Stop's four seconds, no stop request was
+// sent at all, and the late Stop asked only two seconds later. By then the message queued behind the turn had started,
+// so nothing more was asked of the session: the stopped turn ran on in OpenCode with the next message waiting behind it.
+test('a Stop whose time the submission used up interrupts the old turn once, before the queued message is submitted', { timeout: 60_000 }, async t => {
+  const { chat, store, runtime, turn, gate } = await harness(t);
+  const session = await chat.create('inspector');
+  const opencode = runtime.client.session;
+  const order: string[] = [];
+  const slow = turn('Synthetic message whose submission is answered late');
+  gate(slow.text);
+  // OpenCode is alive but slow: it records the message and starts the turn, and its answer takes longer than Stop waits.
+  const prompt = opencode.prompt;
+  opencode.prompt = async (input: Parameters<typeof prompt>[0], options?: { signal?: AbortSignal }) => {
+    const first = input.text.split('\n')[0];
+    order.push('prompt ' + first);
+    const answer = await prompt(input);
+    if (first === slow.text) await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, 9_000);
+      options?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(options.signal!.reason); }, { once: true });
+    });
+    return answer;
+  };
+  const interrupt = opencode.interrupt;
+  opencode.interrupt = async (input: Parameters<typeof interrupt>[0], options?: { signal?: AbortSignal }) => {
+    // As with the real transport, a request that was given up before it started is not sent.
+    options?.signal?.throwIfAborted();
+    order.push('interrupt');
+    await interrupt(input);
+  };
+  await chat.submit(session, slow);
+  await until(() => order.length === 1);
+  await until(() => store.get(slow.id).state === 'running');
+  const queued = { ...turn('Synthetic message queued behind the slow submission'), route: 'queue' as const };
+  const finish = gate(queued.text);
+  assert.equal((await chat.submit(session, queued)).state, 'routed');
+  const started = Date.now();
+  const stopped = await chat.cancel(session, slow.id);
+  assert.ok(Date.now() - started < 5_500, 'Stop closes the turn within about five seconds: ' + (Date.now() - started) + ' ms');
+  assert.equal(stopped.errorDetail?.code, 'turn-stopped-unconfirmed');
+  // The old turn is asked to stop exactly once, and the queued message is submitted only after that.
+  await until(() => order.includes('prompt ' + queued.text), 15_000);
+  assert.deepEqual(order, ['prompt ' + slow.text, 'interrupt', 'prompt ' + queued.text]);
+  // The new turn runs in OpenCode, through the next checks of the late Stop, and to its end: it is never interrupted.
+  await new Promise(resolve => setTimeout(resolve, 2_500));
+  assert.deepEqual(await opencode.active(), { [session.upstreamID]: true });
+  finish();
+  await until(() => store.turns(session.id).some(run => run.id !== slow.id && run.state === 'verified'), 20_000);
+  await until(() => store.get(slow.id).errors.length === 0, 20_000);
+  assert.equal(order.filter(entry => entry === 'interrupt').length, 1);
+});
