@@ -144,18 +144,47 @@ function Test-PreflightGatewayFirewall {
     } catch { $false }
 }
 
+function Test-PreflightCompanyConfig($Config) {
+    # Match the setup-config.ts company contract before the release is available to load it.
+    if ($Config -isnot [PSCustomObject] -or ($Config.formatVersion -isnot [long] -and $Config.formatVersion -isnot [int]) -or
+        $Config.formatVersion -ne 1 -or $Config.authentication -cne 'windows-integrated') { return $false }
+    $keys = $Config.PSObject.Properties.Name
+    if ($keys | Where-Object { $_ -cnotin @('formatVersion', 'authentication', 'upstreamUrl', 'models', 'defaultModel', 'port', 'allowLan', 'mode') }) { return $false }
+    if ('mode' -cin $keys -and $Config.mode -cnotin @('local', 'lan', 'remote')) { return $false }
+    if ('port' -cin $keys -and ($null -eq $Config.port -or !(Get-PreflightGatewayPort $Config))) { return $false }
+    if ('allowLan' -cin $keys -and $Config.allowLan -isnot [bool]) { return $false }
+    $url = ConvertTo-PreflightGatewayUri $Config.upstreamUrl
+    if (!$url -or $Config.upstreamUrl -match '[\s"'']' -or ($url.Scheme -ne 'https' -and
+        ($url.Host -notin @('127.0.0.1', 'localhost') -or $url.IsDefaultPort))) { return $false }
+    if ($Config.models -isnot [array] -or !$Config.models.Count -or $Config.models.Count -gt 64) { return $false }
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $pattern = '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z'
+    foreach ($model in $Config.models) {
+        $name = $model
+        if ($model -is [PSCustomObject]) {
+            if ($model.PSObject.Properties.Name | Where-Object { $_ -cnotin @('name', 'upstream') }) { return $false }
+            $name = $model.name
+            if ($model.PSObject.Properties['upstream'] -and ($model.upstream -isnot [string] -or $model.upstream -cnotmatch $pattern)) { return $false }
+        }
+        if ($name -isnot [string] -or $name -cnotmatch $pattern -or !$names.Add($name)) { return $false }
+    }
+    'defaultModel' -cnotin $keys -or ($Config.defaultModel -is [string] -and $names.Contains($Config.defaultModel))
+}
+
 function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
     $phaseFile = Join-Path $PSScriptRoot 'gateway-phase.txt'
-    [IO.File]::WriteAllText($phaseFile, 'config')
-    $presetMode = $null
-    if ($EmbeddedGatewayConfig -and $gatewayConfigDirectory) {
-        try { $mode = (Read-SetupJson (Join-Path $gatewayConfigDirectory 'oep-gateway.json')).mode } catch { $mode = $null }
-        if ($mode -is [string] -and $mode -cin @('local', 'lan', 'remote')) {
-            $presetMode = $mode
-            [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'gateway-preset-mode.txt'), $presetMode, [Text.Encoding]::ASCII)
-        }
+    [IO.File]::WriteAllText($phaseFile, 'company-config')
+    $companyConfig = $false
+    if ($gatewayConfigDirectory) {
+        $companyConfig = Test-PreflightCompanyConfig (Read-PreflightJson (Join-Path $gatewayConfigDirectory 'oep-gateway.json'))
     }
+    Write-SetupLog "gateway preflight company config: $($Clock.ElapsedMilliseconds) ms"
+    $Clock.Restart()
+    [IO.File]::WriteAllText($phaseFile, 'saved-address')
     $address = ConvertTo-PreflightGatewayUri (Read-PreflightGatewayAddress)
+    Write-SetupLog "gateway preflight saved address: $($Clock.ElapsedMilliseconds) ms"
+    $Clock.Restart()
+    [IO.File]::WriteAllText($phaseFile, 'builtin-settings')
     $customHome = ([string]$env:OEP_GATEWAY_HOME).Trim()
     $homePath = if ($customHome -and $env:OEP_TEST_ISOLATED_INSTALL -ne '1') { $customHome }
         else { Join-Path $env:LOCALAPPDATA 'oep-gateway' }
@@ -168,14 +197,17 @@ function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
         else { 'existing' }
     }
     $currentLan = $installed -and $builtin.allow_lan -is [bool] -and $builtin.allow_lan
-    $defaultMode = if ($presetMode) { $presetMode } elseif ($current -eq 'remote') { 'remote' } elseif ($currentLan) { 'lan' } else { 'local' }
-    Write-SetupLog "gateway preflight configuration: $($Clock.ElapsedMilliseconds) ms"
+    $defaultMode = if ($companyConfig) { 'local' } elseif ($current -eq 'remote') { 'remote' } elseif ($currentLan) { 'lan' } else { 'local' }
+    Write-SetupLog "gateway preflight built-in settings: $($Clock.ElapsedMilliseconds) ms"
     $Clock.Restart()
-    [IO.File]::WriteAllText($phaseFile, 'detect')
+    [IO.File]::WriteAllText($phaseFile, 'loopback-health')
     $existing = $current -eq 'existing' -or (Find-PreflightLocalGateway $homePath $builtinPort)
+    Write-SetupLog "gateway preflight loopback health: $($Clock.ElapsedMilliseconds) ms"
+    $Clock.Restart()
+    [IO.File]::WriteAllText($phaseFile, 'firewall')
     $localDetail = if ($currentLan -or (Test-PreflightGatewayFirewall)) { 'firewall' } else { 'local' }
     $remoteDetail = if ($existing) { 'existing' } elseif ($current -eq 'remote') { 'remote' } else { 'new' }
     [IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'gateway-choice.txt'),
         [string[]]@($defaultMode, $localDetail, $remoteDetail), [Text.Encoding]::ASCII)
-    Write-SetupLog "gateway preflight local detection: $($Clock.ElapsedMilliseconds) ms"
+    Write-SetupLog "gateway preflight firewall: $($Clock.ElapsedMilliseconds) ms"
 }

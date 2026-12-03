@@ -28,7 +28,9 @@ XPStyle on
 !define NsisProgressMaximum 30000
 !define SetupProgressMaximum 120000
 !define NotifyOuterNext 0x408 ; NSIS WM_NOTIFY_OUTER_NEXT
-!define PreflightTimeoutMs 6000
+!define PreflightTimeoutMs 18000
+!define PreflightSlowPhaseMs 10000
+!define PreflightPhaseMs 6000
 !define SetupPowerShell '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1"'
 !define SetupRelease '-Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath"'
 !define SetupTarget '-SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE'
@@ -165,6 +167,7 @@ Var PreflightStarted
 Var PreflightBar
 Var PreflightStatus
 Var PreflightPhase
+Var PreflightPhaseStarted
 
 Function .onInit
   ${GetParameters} $R0
@@ -252,6 +255,8 @@ FunctionEnd
 Function StartGatewayPreflight
   System::Call 'kernel32::GetTickCount() i .s'
   Pop $PreflightStarted
+  StrCpy $PreflightPhase "startup"
+  StrCpy $PreflightPhaseStarted $PreflightStarted
   Call PrepareSetup
   File "${WINDOWS_SCRIPTS}\Get-OEPDesktopGatewayChoice.ps1"
   StrCpy $0 '${SetupPowerShell} ${SetupTarget} ${SetupGateway} -Log "$LogPath" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -PrepareGatewayPage $Repair'
@@ -294,10 +299,16 @@ Function PollGatewayPreflight
         FileClose $0
         ${If} $1 != $PreflightPhase
           StrCpy $PreflightPhase $1
-          ${If} $1 == "config"
+          System::Call 'kernel32::GetTickCount() i .r2'
+          StrCpy $PreflightPhaseStarted $2
+          ${If} $1 == "installed-version"
+          ${OrIf} $1 == "company-config"
+          ${OrIf} $1 == "saved-address"
+          ${OrIf} $1 == "builtin-settings"
             ${NSD_SetText} $PreflightStatus "$(PreflightConfig)"
             SendMessage $PreflightBar ${PBM_SETPOS} 33 0
-          ${ElseIf} $1 == "detect"
+          ${ElseIf} $1 == "loopback-health"
+          ${OrIf} $1 == "firewall"
             ${NSD_SetText} $PreflightStatus "$(PreflightGateway)"
             SendMessage $PreflightBar ${PBM_SETPOS} 66 0
           ${EndIf}
@@ -305,8 +316,15 @@ Function PollGatewayPreflight
       ${EndIf}
     ${EndIf}
     System::Call 'kernel32::GetTickCount() i .r0'
-    IntOp $0 $0 - $PreflightStarted
-    ${If} $0 < ${PreflightTimeoutMs}
+    IntOp $1 $0 - $PreflightStarted
+    IntOp $2 $0 - $PreflightPhaseStarted
+    StrCpy $3 ${PreflightPhaseMs}
+    ${If} $PreflightPhase == "startup"
+    ${OrIf} $PreflightPhase == "saved-address"
+      StrCpy $3 ${PreflightSlowPhaseMs}
+    ${EndIf}
+    ${If} $1 < ${PreflightTimeoutMs}
+    ${AndIf} $2 < $3
       Return
     ${EndIf}
     ; A slow configuration check must not hold the gateway choice indefinitely.
@@ -326,23 +344,7 @@ Function PollGatewayPreflight
   ${NSD_KillTimer} PollGatewayPreflight
   Call LogGatewayPreflight
   ${If} $0 == "timed out"
-    StrCpy $GatewayMode "remote"
-    !ifdef COMPANY_GATEWAY_CONFIG
-      ; The worker records a valid preset before probing other gateways.
-      ${If} ${FileExists} "$PLUGINSDIR\gateway-preset-mode.txt"
-        ClearErrors
-        FileOpen $0 "$PLUGINSDIR\gateway-preset-mode.txt" r
-        ${IfNot} ${Errors}
-          FileRead $0 $1
-          FileClose $0
-          ${If} $1 == "local"
-          ${OrIf} $1 == "lan"
-          ${OrIf} $1 == "remote"
-            StrCpy $GatewayMode $1
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
-    !endif
+    StrCpy $GatewayMode "local"
     StrCpy $GatewayLocalInfo "unknown"
     StrCpy $GatewayRemoteInfo "new"
   ${ElseIf} $0 != 0
@@ -371,7 +373,7 @@ Function LogGatewayPreflight
   FileOpen $2 "$LogPath" a
   ${IfNot} ${Errors}
     FileSeek $2 0 END
-    FileWrite $2 "gateway preflight wizard: $1 ms ($0)$\r$\n"
+    FileWrite $2 "gateway preflight wizard: $1 ms ($0, last phase: $PreflightPhase)$\r$\n"
     FileClose $2
   ${EndIf}
 FunctionEnd

@@ -243,6 +243,7 @@ try {
             throw 'Invalid gateway preflight arguments'
         }
         Write-SetupLog "OEP desktop setup preflight $([DateTime]::Now.ToString('s'))"
+        [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'gateway-phase.txt'), 'installed-version')
     }
     . "$PSScriptRoot/OEP-Maintenance.ps1"
     if (!$ExtractTo) {
