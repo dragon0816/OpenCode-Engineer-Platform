@@ -33,7 +33,7 @@ import { officeFile, renderOffice } from './office-preview.js';
 import { showBrowserHandoff } from './browser-handoff.js';
 import { bindBuilderReview } from './builder-review.js';
 import { bindBuildCards } from './build-plan.js';
-import { bindProjectTerminal, projectWriterStatus, stopProjectWriter } from './project-terminal.js';
+import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriterLabel } from './project-terminal.js';
 import { bindCommandBlocks } from './command-block.js';
 import { enteredMarker, routedEntry, visibleRouted, waitingRouted } from './routed-messages.js';
 
@@ -1383,7 +1383,7 @@ function updateProgress() {
   const text = elapsed === undefined ? (label ?? message('chat.waiting-for-a-message')) : message('chat.status-elapsed-seconds-s', { status: label, seconds: elapsed });
   if (progress.textContent !== resolveText(text)) setText(progress, text);
   progressWriter.hidden = !(blocker?.jobId || blocker?.kind === 'terminal' || blocker?.session);
-  if (!progressWriter.hidden) setText(progressWriter, blocker.jobId ? message('chat.stop-project-writer') :
+  if (!progressWriter.hidden) setText(progressWriter, blocker.jobId ? stopWriterLabel(blocker) :
     blocker.kind === 'terminal' ? message('chat.open-blocking-terminal') : message('chat.open-blocking-job'));
 }
 progressWriter.addEventListener('click', async () => {

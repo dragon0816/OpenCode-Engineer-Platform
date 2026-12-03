@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { rmSync, statSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { join, win32 } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from './errors.ts';
 import { writerJobArgs, type FolderHold, type ProjectWriterBlocker, type WriterJob } from '../runs/project-writer-jobs.ts';
@@ -24,6 +25,7 @@ const staleMs = 3_000;
  * and colours. These arrive as input but the owner typed nothing and they start nothing, so they never take the folder.
  */
 export const emulatorReplies = /^(?:\x1b\[[?>]?[\d;]*[Rcn]|\x1b\[[IO]|\x1b\]\d+;[^\x07\x1b]*(?:\x07|\x1b\\))+$/;
+const consoleHosts = new Set(['conhost.exe', 'openconsole.exe']);
 const inputLimit = 8192;
 const pasteFlag = 0x8000;
 const scrollbackBytes = 128 * 1024;
@@ -59,6 +61,10 @@ type Terminal = {
   pending: Buffer[];
   /** The processes in the Job, by PID and creation time, as last reported. Undefined until the first report. */
   members?: string[];
+  /** The file names of those processes, by the same key. */
+  names: Map<string, string>;
+  /** The last report could not be made: what the Job runs is not known. */
+  unknown: boolean;
   /** Every process reported before the first input: the terminal's own start (worker, console host, shell, profile). */
   startup: Set<string>;
   /** The processes that are not programs the owner ran. Fixed when the first input is passed on. */
@@ -183,7 +189,8 @@ export class ProjectTerminals {
     const id = randomUUID();
     const session: Terminal = { id, project, revision, owner, shell: shell as Shell,
       stop: new AbortController(), stopFile: join(this.root, '.terminal-stop-' + id), waiting: false,
-      hold: 'idle', conflict: false, pending: [], startup: new Set(), reportedAt: 0, inputAt: 0, outputAt: 0,
+      hold: 'idle', conflict: false, pending: [], names: new Map(), unknown: false,
+      startup: new Set(), reportedAt: 0, inputAt: 0, outputAt: 0,
       finished: Promise.resolve(), closing: false, ended: false, frames: [], bytes: 0, cursor: 0 };
     this.sessions.set(id, session);
     session.finished = withWriter(id, session.stop.signal, (path, secrets, job, folder) =>
@@ -210,7 +217,8 @@ export class ProjectTerminals {
   }
 
   private setWaiting(session: Terminal, waiting: boolean, blocker?: ProjectWriterBlocker) {
-    if (session.waiting === waiting && session.blocker?.jobId === blocker?.jobId) return;
+    if (session.waiting === waiting && session.blocker?.jobId === blocker?.jobId &&
+        session.blocker?.programs?.join('|') === blocker?.programs?.join('|')) return;
     session.waiting = waiting;
     session.blocker = waiting ? blocker : undefined;
     this.status(session);
@@ -219,7 +227,44 @@ export class ProjectTerminals {
   /** The programs in the Job: every reported process that is not part of the terminal's own start. */
   private programs(session: Terminal) {
     const { baseline, members } = session;
-    return baseline && members ? members.filter(member => !baseline.has(member)).length : 0;
+    return baseline && members ? members.filter(member => !baseline.has(member)) : [];
+  }
+
+  /** Whether the Job runs a program, as far as the last report tells. A Job that cannot be asked counts as running one. */
+  private busy(session: Terminal) {
+    return Boolean(session.baseline && (session.unknown || this.programs(session).length));
+  }
+
+  /**
+   * The file names of the programs, for the status of a writer that waits for this terminal. The console host Windows
+   * starts next to a console program says nothing to the owner, so it is named only when nothing else is.
+   */
+  private programNames(session: Terminal) {
+    if (session.ended || session.hold !== 'held') return [];
+    const names = [...new Set(this.programs(session).map(member => session.names.get(member)).filter((name): name is string => Boolean(name)))]
+      .sort((left, right) => left.localeCompare(right));
+    const programs = names.filter(name => !consoleHosts.has(name.toLowerCase()));
+    return (programs.length ? programs : names).slice(0, 8);
+  }
+
+  /**
+   * Ends the programs the owner ran in this terminal and keeps the shell: a build daemon or an agent left behind would
+   * otherwise hold the folder for minutes. Only processes the wrapper reported for this terminal's own Job are named,
+   * and the native code ends one only after Windows confirmed that it is that process and a member of the Job. True
+   * once a report made afterwards shows no program. The folder is then given back by the usual rule.
+   */
+  private async stopPrograms(session: Terminal) {
+    const { job } = session;
+    if (!job || !session.baseline) return false;
+    for (let attempt = 0; attempt < 3 && !session.ended; attempt++) {
+      // A process whose creation time is unknown cannot be identified, so it is never ended this way.
+      const targets = this.programs(session).filter(member => /^\d+:[1-9]\d*$/.test(member));
+      if (!targets.length) break;
+      await job.endProcesses(targets).catch(() => {});
+      const asked = Date.now();
+      while (!session.ended && session.reportedAt <= asked && Date.now() - asked < 3_000) await delay(50, undefined, { ref: false });
+    }
+    return !session.ended && !session.unknown && !this.programs(session).length && Date.now() - session.reportedAt < staleMs;
   }
 
   /** This terminal now is the folder's writer. The first time, what its Job holds so far becomes the baseline. */
@@ -272,8 +317,12 @@ export class ProjectTerminals {
   /** Takes or gives back the folder as the Job's programs and the terminal's activity change. */
   private settle(session: Terminal) {
     const { folder } = session;
-    if (!folder || session.ended || !session.members) return;
-    const programs = this.programs(session);
+    if (!folder || session.ended) return;
+    // While this terminal waits, the status names what the other writer runs now.
+    const other = session.waiting ? folder.other() : undefined;
+    if (other) this.setWaiting(session, true, other.blocker);
+    if (!session.members) return;
+    const programs = this.busy(session);
     if (session.hold === 'idle') {
       if (session.pending.length) void this.take(session);
       else if (programs) {
@@ -300,9 +349,14 @@ export class ProjectTerminals {
   private report(session: Terminal, line: string) {
     const at = line.indexOf(membersLine);
     if (at < 0) return;
-    session.members = line.slice(at + membersLine.length).trim().split(' ').filter(Boolean);
+    // Each entry is "PID:creation time:file name". "?" stands for a report that could not be made.
+    const entries = line.slice(at + membersLine.length).trim().split('|').filter(Boolean)
+      .map(entry => /^(\d+:\d+)(?::(.*))?$/.exec(entry));
+    session.unknown = !entries.length || entries.includes(null);
+    session.members = entries.flatMap(entry => entry ? [entry[1]] : []);
+    session.names = new Map(entries.flatMap(entry => entry?.[2] ? [[entry[1], entry[2]]] : []));
     session.reportedAt = Date.now();
-    // A process whose creation time is unknown ("?", or time 0) is never part of the baseline: it counts as a program.
+    // A process whose creation time is unknown (time 0) is never part of the baseline: it counts as a program.
     if (!session.baseline) for (const member of session.members) if (/^\d+:[1-9]\d*$/.test(member)) session.startup.add(member);
     this.settle(session);
   }
@@ -327,6 +381,7 @@ export class ProjectTerminals {
     session.child = child;
     session.job = job;
     job?.wrapper(child);
+    job?.programs({ names: () => this.programNames(session), stop: () => this.stopPrograms(session) });
     this.setWaiting(session, false);
     child.stdin.on('error', () => {});
     child.on('error', () => {});

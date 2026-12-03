@@ -386,7 +386,7 @@ function unstoppableJob(root: string) {
   const id = randomUUID();
   const permit = join(root, id + '.permit');
   writeFileSync(permit, '');
-  return { id, permit, stop: async () => false, wrapper: () => {} };
+  return { id, permit, stop: async () => false, wrapper: () => {}, programs: () => {}, endProcesses: async () => {} };
 }
 const gone = (pid: number) => {
   try { process.kill(pid, 0); return false; }

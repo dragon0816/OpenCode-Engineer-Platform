@@ -19,13 +19,31 @@ const permitForms = ['.permit', '.launch', revokedSuffix, '.json.tmp'];
 
 type Writer = { kind: typeof kinds[number]; project: string; session?: string };
 type Reservation = Writer & { id: string; folder: string; owner: string };
-export type ProjectWriterBlocker = { kind: Writer['kind']; project: string; jobId: string; session?: string };
+export type ProjectWriterBlocker = {
+  kind: Writer['kind']; project: string; jobId: string; session?: string;
+  /** The programs that keep the folder taken, by file name only. Present for a terminal that reports them. */
+  programs?: string[];
+};
+/** What a standby writer knows about the programs in its Job that are not the writer itself. */
+export type WriterPrograms = {
+  /** Their file names, without folders. */
+  names(): string[];
+  /** Ends them and keeps the writer. True once none is left. */
+  stop(): Promise<boolean>;
+};
 export type WriterJob = {
   id: string; permit: string;
   /** Asks the writer to end. True only on proof that it is gone and its folder released; false keeps the reservation. */
   stop(): Promise<boolean>;
   /** Names the wrapper process that owns the Job, so Stop can end it when Windows cannot be asked about the Job. */
   wrapper(child: ChildProcess): void;
+  /** Lets the writer say which programs hold the folder, and end only those (see ProjectWriterJobs.stopPrograms). */
+  programs(programs: WriterPrograms): void;
+  /**
+   * Ends single processes of this Job, each named as "PID:creation time". A process that is not that one, or not a
+   * member of this Job, is left alone.
+   */
+  endProcesses(processes: string[]): Promise<void>;
 };
 /**
  * How a standby writer (an interactive terminal) takes its folder and gives it back while its Job lives. The terminal
@@ -50,10 +68,13 @@ export type FolderHold = {
 type ObserveJob = (id: string, stop: boolean) => Promise<number>;
 /** Whether the process with this PID and start time is gone, ending its tree first when `stop` is set. */
 type WrapperGone = (pid: number, started: string, stop: boolean) => Promise<boolean>;
+/** Ends the listed processes ("PID:creation time") if they are members of the Job. */
+type EndProcesses = (id: string, processes: string[]) => Promise<void>;
 type Entry = {
   record: Reservation; live?: AbortController; checking?: Promise<boolean>; stopping?: Promise<boolean>;
   /** The wrapper process of a writer this adapter started; restored reservations have no process handle. */
   wrapper?: ChildProcess;
+  programs?: WriterPrograms;
 };
 
 const powershell = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -66,6 +87,19 @@ async function windowsMembers(id: string, stop: boolean) {
   });
   if (!/^\d+$/.test(stdout.trim())) throw new Error('Could not verify project writer membership');
   return Number(stdout.trim());
+}
+
+/**
+ * Ends single processes of a named Job. The native code identifies each one through the handle it ends it with and
+ * asks Windows whether it is a member of the Job (see EndWriterProcesses in project-terminal-job.cs).
+ */
+export async function endJobProcesses(id: string, processes: string[]) {
+  const listed = processes.filter(process => /^\d{1,10}:[1-9]\d{0,19}$/.test(process));
+  if (!listed.length) return;
+  await run(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', terminalScript, '-JobId', id, '-EndProcesses', listed.join(',')], {
+    windowsHide: true, timeout: 20_000, maxBuffer: 4096, env: powershellEnv(),
+  });
 }
 
 /**
@@ -120,14 +154,16 @@ export class ProjectWriterJobs {
   private readonly locks: ProjectLocks;
   private readonly members?: ObserveJob;
   private readonly wrapperGone: WrapperGone;
+  private readonly endProcesses: EndProcesses;
 
   constructor(root: string, locks: ProjectLocks,
     members: ObserveJob | undefined = process.platform === 'win32' ? windowsMembers : undefined,
-    wrapperGone: WrapperGone = windowsWrapperGone) {
+    wrapperGone: WrapperGone = windowsWrapperGone, endProcesses: EndProcesses = endJobProcesses) {
     this.root = join(root, 'project-writer-jobs');
     this.locks = locks;
     this.members = members;
     this.wrapperGone = wrapperGone;
+    this.endProcesses = endProcesses;
     if (!members) return;
     for (const file of existsSync(this.root) ? readdirSync(this.root) : []) {
       const id = file.slice(0, -5);
@@ -202,9 +238,13 @@ export class ProjectWriterJobs {
   has(id: string) { return this.entries.has(id); }
 
   blocker(owner: string) {
-    const writer = (owner.startsWith('writer:') ? this.entries.get(owner.slice('writer:'.length))?.record : undefined) ??
-      [...this.entries.values()].find(entry => entry.record.owner === owner)?.record;
-    if (writer) return { kind: writer.kind, project: writer.project, jobId: writer.id, session: writer.session } satisfies ProjectWriterBlocker;
+    const entry = (owner.startsWith('writer:') ? this.entries.get(owner.slice('writer:'.length)) : undefined) ??
+      [...this.entries.values()].find(entry => entry.record.owner === owner);
+    if (!entry) return;
+    const { record: writer } = entry;
+    const programs = entry.programs?.names() ?? [];
+    return { kind: writer.kind, project: writer.project, jobId: writer.id, session: writer.session,
+      ...(programs.length && { programs }) } satisfies ProjectWriterBlocker;
   }
 
   /** Writes the launch permit and the reservation record of a new Job. */
@@ -261,16 +301,22 @@ export class ProjectWriterJobs {
     signal.addEventListener('abort', stop, { once: true });
     try {
       signal.throwIfAborted();
-      return await operation({ id, permit: this.permit(id), stop: () => this.stop(id), wrapper: child => { entry.wrapper = child; } },
-        hold(this.lock(id)), AbortSignal.any([signal, controller.signal]));
+      return await operation(this.job(entry), hold(this.lock(id)), AbortSignal.any([signal, controller.signal]));
     } finally {
       signal.removeEventListener('abort', stop);
       entry.live = undefined;
+      entry.programs = undefined;
       // From here on the reservation follows the rule for every Job. It is taken before the check, so a Job that still
       // has processes never leaves the folder free in between.
       if (this.entries.has(id)) this.locks.recover(folder, this.lock(id));
       await this.check(entry, false).catch(() => false);
     }
+  }
+
+  private job(entry: Entry): WriterJob {
+    const { id } = entry.record;
+    return { id, permit: this.permit(id), stop: () => this.stop(id), wrapper: child => { entry.wrapper = child; },
+      programs: programs => { entry.programs = programs; }, endProcesses: processes => this.endProcesses(id, processes) };
   }
 
   async run<T>(folder: string, owner: string, writer: Writer, signal: AbortSignal,
@@ -287,8 +333,7 @@ export class ProjectWriterJobs {
     signal.addEventListener('abort', stop, { once: true });
     try {
       signal.throwIfAborted();
-      return await operation({ id, permit: this.permit(id), stop: () => this.stop(id), wrapper: child => { entry.wrapper = child; } },
-        AbortSignal.any([signal, controller.signal]));
+      return await operation(this.job(entry), AbortSignal.any([signal, controller.signal]));
     } finally {
       signal.removeEventListener('abort', stop);
       entry.live = undefined;
@@ -309,6 +354,18 @@ export class ProjectWriterJobs {
     });
     entry.live?.abort();
     return entry.stopping;
+  }
+
+  /**
+   * Ends only the programs a standby writer reports and keeps the writer: a terminal's programs, without its shell.
+   * True once none is left; the writer then gives the folder back by its own rule. False when this writer reports no
+   * programs or they could not be ended, so the caller can stop the whole writer instead.
+   */
+  async stopPrograms(id: string, project?: string) {
+    const entry = this.entries.get(id);
+    if (!entry) return true;
+    if (project !== undefined && project !== entry.record.project || !entry.programs) return false;
+    return entry.programs.stop().catch(() => false);
   }
 
   async stopProject(project: string) {

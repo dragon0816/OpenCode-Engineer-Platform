@@ -12,7 +12,10 @@ const call = (workspace, action, data = {}) => request(route(workspace) + action
 
 export function projectWriterStatus(blocker, fallback) {
   switch (blocker?.kind) {
-    case 'terminal': return message('chat.queued-project-terminal');
+    // A terminal names the programs that keep the folder, by file name.
+    case 'terminal': return blocker.programs?.length
+      ? message('chat.queued-project-terminal-programs', { names: blocker.programs.join(', ') })
+      : message('chat.queued-project-terminal');
     case 'helper': return message('chat.queued-project-helper');
     case 'command': return message('chat.queued-project-command');
     case 'job': return message('chat.queued-project-job');
@@ -20,8 +23,13 @@ export function projectWriterStatus(blocker, fallback) {
   }
 }
 
-export function stopProjectWriter({ project, jobId }) {
-  return request(`/api/agents/${project}/writer/${jobId}/stop`, { data: {} });
+/** With named programs the stop action ends only those and keeps the terminal; otherwise it stops the whole writer. */
+export function stopProjectWriter({ project, jobId, programs }) {
+  return request(`/api/agents/${project}/writer/${jobId}/stop`, { data: programs?.length ? { programs: true } : {} });
+}
+
+export function stopWriterLabel(blocker) {
+  return blocker?.programs?.length ? message('chat.stop-project-programs') : message('chat.stop-project-writer');
 }
 
 function theme(display) {
@@ -76,6 +84,7 @@ export function bindProjectTerminal(prompt, transferSelection) {
     copy.disabled = !active?.terminal.hasSelection();
     reconnect.hidden = !active?.disconnected;
     stopWriter.hidden = !active?.waiting || active.ended || !active.blocker?.jobId;
+    if (!stopWriter.hidden) setText(stopWriter, stopWriterLabel(active.blocker));
   }
 
   stopWriter.addEventListener('click', async () => {

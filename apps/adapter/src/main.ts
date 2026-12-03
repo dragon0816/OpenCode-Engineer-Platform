@@ -974,9 +974,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const [, project, id] = projectWriter;
       const input = await body(request, 1024);
-      if (Object.keys(input).length) throw new HttpError(400, 'invalid-json');
+      const { programs, ...rest } = input;
+      if (Object.keys(rest).length || programs !== undefined && programs !== true) throw new HttpError(400, 'invalid-json');
       if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
-      if (!await store.assistantProjects!.writerJobs.stop(id, project).catch(() => false)) {
+      const jobs = store.assistantProjects!.writerJobs;
+      // `programs` ends only the programs a terminal reports and keeps the terminal. When that cannot be done, the
+      // whole writer is stopped as before, so the stop action stays a way out.
+      if (!(programs && await jobs.stopPrograms(id, project)) && !await jobs.stop(id, project).catch(() => false)) {
         throw new HttpError(409, 'project-writer-stop-unverified');
       }
       return send(response, 200, {});

@@ -18,6 +18,10 @@ public sealed partial class PhaseZeroJob
     private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool WriteFile(IntPtr file, byte[] data, uint length, out uint written, IntPtr overlapped);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool member);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref uint size);
 
     // The line the wrapper of an interactive terminal writes to its error stream to name the processes in its Job.
     public const string MembersLine = "OEP-TERMINAL-MEMBERS";
@@ -85,6 +89,47 @@ public sealed partial class PhaseZeroJob
         });
     }
 
+    // Ends single processes of a writer Job and leaves the rest of the Job running: the programs an interactive terminal
+    // started, without its shell. `processes` lists them as "PID:creation time", separated by commas, as the wrapper
+    // reported them. A process is ended only through a handle that was first used to verify it: its creation time is the
+    // reported one, so it is not a later process that received the PID, and Windows confirms that it is a member of this
+    // named Job, so it is never a process OEP did not start. Returns how many were ended.
+    public static uint EndWriterProcesses(string writer, string processes)
+    {
+        const uint Query = 0x0004, Terminate = 0x0001, QueryLimitedInformation = 0x1000;
+        IntPtr handle = OpenJobObject(Query, false, WriterName(writer));
+        if (handle == IntPtr.Zero)
+        {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 2) return 0u;
+            throw new Win32Exception(error);
+        }
+        try
+        {
+            uint ended = 0;
+            foreach (string entry in processes.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string[] parts = entry.Split(':');
+                uint id;
+                long expected, created, exited, kernel, user;
+                if (parts.Length != 2 || !UInt32.TryParse(parts[0], out id) || !Int64.TryParse(parts[1], out expected) || expected <= 0)
+                    continue;
+                IntPtr process = OpenProcess(Terminate | QueryLimitedInformation, false, id);
+                if (process == IntPtr.Zero) continue;
+                try
+                {
+                    bool member;
+                    if (!GetProcessTimes(process, out created, out exited, out kernel, out user) || created != expected) continue;
+                    if (!IsProcessInJob(process, handle, out member) || !member) continue;
+                    if (TerminateProcess(process, 1)) ended++;
+                }
+                finally { CloseHandle(process); }
+            }
+            return ended;
+        }
+        finally { CloseHandle(handle); }
+    }
+
     private static uint WriterActiveMembers(IntPtr handle)
     {
         Accounting state;
@@ -135,9 +180,10 @@ public sealed partial class PhaseZeroJob
         }
     }
 
-    // The Job's live processes as "PID:creation time" pairs in ascending PID order. The creation time (a Windows file
-    // time) tells a process from a later one that received its PID. A process that cannot be asked is listed with time 0,
-    // which the adapter never takes for a process it already knows.
+    // The Job's live processes as "PID:creation time:image name" entries in ascending PID order, separated by "|" (no
+    // file name holds that character or a colon). The creation time (a Windows file time) tells a process from a later
+    // one that received its PID. A process that cannot be asked is listed with time 0, which the adapter never takes for
+    // a process it already knows. The name is the program's file name without its folder, empty when it is unknown.
     private string MemberIdentities()
     {
         const int ProcessIdList = 3, MoreData = 234, InvalidParameter = 87;
@@ -166,6 +212,7 @@ public sealed partial class PhaseZeroJob
                 foreach (uint id in ids)
                 {
                     long created = 0, exited, kernel, user;
+                    string name = "";
                     IntPtr process = OpenProcess(QueryLimitedInformation, false, id);
                     if (process == IntPtr.Zero)
                     {
@@ -174,11 +221,17 @@ public sealed partial class PhaseZeroJob
                     }
                     else
                     {
-                        try { if (!GetProcessTimes(process, out created, out exited, out kernel, out user)) created = 0; }
+                        try
+                        {
+                            if (!GetProcessTimes(process, out created, out exited, out kernel, out user)) created = 0;
+                            var image = new StringBuilder(1024);
+                            uint length = (uint)image.Capacity;
+                            if (QueryFullProcessImageName(process, 0, image, ref length)) name = Path.GetFileName(image.ToString());
+                        }
                         finally { CloseHandle(process); }
                     }
-                    if (members.Length > 0) members.Append(' ');
-                    members.Append(id).Append(':').Append(created);
+                    if (members.Length > 0) members.Append('|');
+                    members.Append(id).Append(':').Append(created).Append(':').Append(name);
                 }
                 return members.ToString();
             }
@@ -203,7 +256,7 @@ public sealed partial class PhaseZeroJob
             try { members = job.MemberIdentities(); }
             catch (Win32Exception) { members = "?"; }
             if (members == last && age.ElapsedMilliseconds < 1000) return;
-            byte[] line = Encoding.ASCII.GetBytes(MembersLine + " " + members + "\n");
+            byte[] line = Encoding.UTF8.GetBytes(MembersLine + " " + members + "\n");
             uint written;
             WriteFile(stream, line, (uint)line.Length, out written, IntPtr.Zero);
             last = members;
