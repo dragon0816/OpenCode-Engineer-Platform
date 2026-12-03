@@ -63,7 +63,7 @@ test('matching setup exits before opening the archive unless repairing or recove
 test('interactive setup collects the gateway mode in a native NSIS page before installing', () => {
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
   const script = readFileSync(setup, 'utf8');
-  assert.match(nsis, /Page custom ShowGatewayPreflight\s+Page custom ShowGatewayPage SaveGatewayChoice\s+!insertmacro MUI_PAGE_INSTFILES/);
+  assert.match(nsis, /Page custom ShowGatewayPreflight ConfirmGatewayInstall\s+!insertmacro MUI_PAGE_INSTFILES/);
   assert.equal([...nsis.matchAll(/NSD_CreateRadioButton/g)].length, 3);
   for (const mode of ['local', 'lan', 'remote']) assert.ok(nsis.includes(`StrCpy $GatewayMode "${mode}"`));
   assert.match(nsis, /\$1 -GatewayMode \$GatewayMode/);
@@ -258,7 +258,7 @@ for (const { config, saved, timedOut } of wizardScenarios) {
   });
 }
 
-test('gateway progress polls a cancellable worker and defers all archive work to the install section', () => {
+test('gateway preflight shows the choices without advancing and the Install action is required', () => {
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
   const functionBody = (name: string) => nsis.match(new RegExp('^Function ' + name + '\\r?\\n([\\s\\S]*?)^FunctionEnd$', 'm'))![1];
   const progressPage = functionBody('ShowGatewayPreflight');
@@ -267,11 +267,18 @@ test('gateway progress polls a cancellable worker and defers all archive work to
   assert.match(start, /-PrepareGatewayPage \$Repair/);
   assert.match(start, /CreateProcessW/);
   assert.match(functionBody('PollGatewayPreflight'), /WaitForSingleObject\(p \$PreflightProcess, i 0\)/);
+  assert.match(functionBody('PollGatewayPreflight'), /Call ShowGatewayChoices/);
+  assert.doesNotMatch(functionBody('PollGatewayPreflight'), /NotifyOuterNext|PostMessageW|InstallConfirmed/);
   assert.match(functionBody('LogGatewayPreflight'), /last phase: \$PreflightPhase/);
   assert.match(nsis, /!define MUI_CUSTOMFUNCTION_ABORT CancelGatewayPreflight/);
   assert.match(functionBody('CancelGatewayPreflight'), /TerminateProcess\(p \$PreflightProcess/);
-  assert.doesNotMatch([progressPage, start, ...['PollGatewayPreflight', 'PrepareSetup', 'ShowGatewayPage'].map(functionBody)].join('\n'),
+  assert.doesNotMatch([progressPage, start, ...['PollGatewayPreflight', 'PrepareSetup', 'ShowGatewayChoices'].map(functionBody)].join('\n'),
     /-Source|SetupRelease|release\.zip|ExtractSetupArchive|CheckInstalled|nsExec::|ExecWait/);
+  assert.match(progressPage, /GetDlgItem \$0 \$HWNDPARENT 1\s+EnableWindow \$0 0/);
+  assert.match(functionBody('ShowGatewayChoices'), /NSD_OnClick\} \$0 ClickGatewayInstall/);
+  assert.match(functionBody('ClickGatewayInstall'), /GetKeyState\(i 0x0D\)[\s\S]+?\$0 == 0[\s\S]+?InstallConfirmed 1[\s\S]+?NotifyOuterNext/);
+  assert.match(functionBody('ConfirmGatewayInstall'), /\$InstallConfirmed != 1\s+Abort/);
+  assert.match(nsis, /Section "-Install"\s+\$\{IfNot\} \$\{Silent\}\s+\$\{AndIf\} \$InstallConfirmed != 1\s+Call FailSetup/);
   assert.match(nsis, /Section "-Install"[\s\S]+?Call ExtractSetupArchive[\s\S]+?nsExec::ExecToLog .+SetupRelease/);
   assert.equal([...nsis.matchAll(/Call ExtractSetupArchive/g)].length, 1);
   assert.match(functionBody('PrepareSetup'), /\$\{If\} \$LogPath == ""[\s\S]+?OEP-setup-\$\{VERSION\}-\$0\.log/);

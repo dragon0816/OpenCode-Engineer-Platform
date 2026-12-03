@@ -64,8 +64,7 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchOEP
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
-Page custom ShowGatewayPreflight
-Page custom ShowGatewayPage SaveGatewayChoice
+Page custom ShowGatewayPreflight ConfirmGatewayInstall
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowSetupResult
 !insertmacro MUI_PAGE_FINISH
@@ -128,6 +127,8 @@ LangString PreflightConfig ${LANG_TRADCHINESE} "正在讀取目前的 Gateway �
 LangString PreflightConfig ${LANG_ENGLISH} "Reading the current gateway settings…"
 LangString PreflightGateway ${LANG_TRADCHINESE} "正在檢查是否已有 LLM Gateway…"
 LangString PreflightGateway ${LANG_ENGLISH} "Checking for an existing LLM gateway…"
+LangString GatewayInstall ${LANG_TRADCHINESE} "安裝"
+LangString GatewayInstall ${LANG_ENGLISH} "Install"
 LangString GatewaySubtitle ${LANG_TRADCHINESE} "選擇 OEP 使用的 Gateway。"
 LangString GatewaySubtitle ${LANG_ENGLISH} "Choose the gateway OEP will use."
 LangString GatewayLocal ${LANG_TRADCHINESE} "安裝內建 Gateway，僅供這台電腦使用"
@@ -164,6 +165,7 @@ Var GatewayRemoteRadio
 Var GatewayLocalInfo
 Var GatewayRemoteInfo
 Var GatewayPrepared
+Var InstallConfirmed
 Var PreflightProcess
 Var PreflightStarted
 Var PreflightBar
@@ -232,9 +234,7 @@ Function CheckInstalled
 FunctionEnd
 
 Function ShowGatewayPreflight
-  ${If} $GatewayPrepared == 1
-    Abort
-  ${EndIf}
+  StrCpy $InstallConfirmed 0
   !insertmacro MUI_HEADER_TEXT "$(PreflightTitle)" "$(GatewaySubtitle)"
   nsDialogs::Create 1018
   Pop $0
@@ -250,7 +250,11 @@ Function ShowGatewayPreflight
   EnableWindow $0 0
   GetDlgItem $0 $HWNDPARENT 3
   EnableWindow $0 0
-  ${NSD_CreateTimer} PollGatewayPreflight 100
+  ${If} $GatewayPrepared == 1
+    Call ShowGatewayChoices
+  ${Else}
+    ${NSD_CreateTimer} PollGatewayPreflight 100
+  ${EndIf}
   nsDialogs::Show
 FunctionEnd
 
@@ -377,11 +381,10 @@ Function PollGatewayPreflight
     ${TrimNewLines} $GatewayLocalInfo $GatewayLocalInfo
     ${TrimNewLines} $GatewayRemoteInfo $GatewayRemoteInfo
   ${Else}
-    StrCpy $SkipLaunch 1
+    Call FailSetup
   ${EndIf}
   StrCpy $GatewayPrepared 1
-  SendMessage $PreflightBar ${PBM_SETPOS} 100 0
-  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${NotifyOuterNext}, p 1, p 0)'
+  Call ShowGatewayChoices
 FunctionEnd
 
 Function LogGatewayPreflight
@@ -407,16 +410,10 @@ Function CancelGatewayPreflight
   ${EndIf}
 FunctionEnd
 
-Function ShowGatewayPage
-  ${If} $SkipLaunch == 1
-    Abort
-  ${EndIf}
+Function ShowGatewayChoices
   !insertmacro MUI_HEADER_TEXT "$(GatewayTitle)" "$(GatewaySubtitle)"
-  nsDialogs::Create 1018
-  Pop $0
-  ${If} $0 == error
-    Call FailSetup
-  ${EndIf}
+  ShowWindow $PreflightStatus ${SW_HIDE}
+  ShowWindow $PreflightBar ${SW_HIDE}
   ${NSD_CreateRadioButton} 0 0 100% 12u "$(GatewayLocal)"
   Pop $GatewayLocalRadio
   ${If} $GatewayLocalInfo != "local"
@@ -439,7 +436,7 @@ Function ShowGatewayPage
   ${Else}
     StrCpy $0 "$(GatewayRemoteNew)"
   ${EndIf}
-  ${NSD_CreateLabel} 12u 99u 92% 28u "$0"
+  ${NSD_CreateLabel} 12u 99u 92% 24u "$0"
   Pop $0
   ${If} $GatewayMode == "lan"
     ${NSD_Check} $GatewayLanRadio
@@ -448,9 +445,33 @@ Function ShowGatewayPage
   ${Else}
     ${NSD_Check} $GatewayLocalRadio
   ${EndIf}
+  ${NSD_CreateButton} 72% 124u 28% 15u "$(GatewayInstall)"
+  Pop $0
+  ${NSD_OnClick} $0 ClickGatewayInstall
   GetFunctionAddress $0 SaveGatewayChoice
   nsDialogs::OnBack $0
-  nsDialogs::Show
+  GetDlgItem $0 $HWNDPARENT 3
+  EnableWindow $0 1
+  System::Call 'user32::SetFocus(p $GatewayLocalRadio)'
+FunctionEnd
+
+Function ClickGatewayInstall
+  Pop $0
+  ; A dialog can synthesize BN_CLICKED for Return. Keep the native Next button disabled and ignore Return here.
+  System::Call 'user32::GetKeyState(i 0x0D) i .r0'
+  IntOp $0 $0 & 0x8000
+  ${If} $0 == 0
+  ${AndIf} $InstallConfirmed == 0
+    StrCpy $InstallConfirmed 1
+    System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${NotifyOuterNext}, p 1, p 0)'
+  ${EndIf}
+FunctionEnd
+
+Function ConfirmGatewayInstall
+  ${If} $InstallConfirmed != 1
+    Abort
+  ${EndIf}
+  Call SaveGatewayChoice
 FunctionEnd
 
 Function SaveGatewayChoice
@@ -474,6 +495,10 @@ Function FailSetup
 FunctionEnd
 
 Section "-Install"
+  ${IfNot} ${Silent}
+  ${AndIf} $InstallConfirmed != 1
+    Call FailSetup
+  ${EndIf}
   ${If} $SkipLaunch == 1
     StrCpy $0 0
     Goto done
