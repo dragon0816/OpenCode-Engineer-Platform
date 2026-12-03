@@ -473,7 +473,8 @@ test('with two terminals on one project, the assistant’s commands run after Ct
   // A command that reaches its time limit after it wrote a file says "timeout", returns what it printed, and tells the
   // assistant that files may have changed. It used to be reported as "terminal-stopped" with nothing else.
   await until(free, 15_000, 'the folder before the long command');
-  const limited = await assistant("require('node:fs').writeFileSync('limited.txt', 'written'); console.log('WROTE'); setInterval(() => {}, 1000)", 5);
+  // The time limit runs from the start of the wrapper, which takes seconds on a busy machine before the program starts.
+  const limited = await assistant("require('node:fs').writeFileSync('limited.txt', 'written'); console.log('WROTE'); setInterval(() => {}, 1000)", 15);
   assert.deepEqual([limited.error, limited.isError, limited.stopped, limited.note], ['terminal-timeout', true, true, terminalStoppedNote]);
   assert.match(limited.stdout, /WROTE/);
   assert.equal(readFileSync(join(directory, 'limited.txt'), 'utf8'), 'written');

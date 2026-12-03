@@ -105,7 +105,8 @@ test('the folder terminal runs in the project folder with a clean environment an
       AbortSignal.timeout(30_000), text => text, env), /terminal-command-refused|系統管理員/);
     // A command OEP ends at its time limit is reported as a timeout, with what it printed and the note that it may have
     // changed files. This one wrote a file before it hung (field report on 1.0.42: a failure was reported after a write).
-    const hung = await runTerminalFolder(root, parseTerminalCommand({ program: 'node', cwd: 'folder', timeoutSeconds: 5,
+    // The limit runs from the start of the wrapper, which takes seconds on a busy machine before the program starts.
+    const hung = await runTerminalFolder(root, parseTerminalCommand({ program: 'node', cwd: 'folder', timeoutSeconds: 15,
       args: ['-e', 'require("node:fs").writeFileSync("written.txt", "synthetic"); console.log("WROTE"); setInterval(() => {}, 1000)'] })!,
     AbortSignal.timeout(30_000), text => text, env);
     assert.deepEqual({ error: hung.error, isError: hung.isError, stopped: hung.stopped, note: hung.note },
