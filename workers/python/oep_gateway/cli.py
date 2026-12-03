@@ -104,15 +104,17 @@ def settings_from_file(path: str, previous: GatewaySettings) -> GatewaySettings:
     return GatewaySettings.from_json(merged)
 
 
-def import_token(paths: GatewayPaths, settings: GatewaySettings, file: str | None, name: str | None) -> None:
+def import_token(paths: GatewayPaths, settings: GatewaySettings, file: str | None, name: str | None) -> bool:
     if settings.secrets_file or not file or not name:
-        return
+        return False
     try:
         token = secrets_file.read(Path(file)).get(name)
     except (OSError, UnicodeError):
-        return
+        return False
     if token and not any(char.isspace() for char in token):
         secrets_file.set_value(paths.secrets, TOKEN_VARIABLE, token)
+        return True
+    return False
 
 
 def changed_settings(args: argparse.Namespace, current: GatewaySettings) -> GatewaySettings:
@@ -172,15 +174,23 @@ def run(args: argparse.Namespace) -> int:
             settings = replace(settings or previous, python=args.python)
         if settings is None and invalid:
             settings = previous
+        target = settings or previous
+        different_upstream = previous.upstream != target.upstream
+        discarded_token = False
+        if target.managed and not target.secrets_file and different_upstream:
+            # An orphaned credential has no established upstream. Clear it before publishing the new settings.
+            if secrets_file.read(paths.secrets).get(TOKEN_VARIABLE):
+                secrets_file.set_value(paths.secrets, TOKEN_VARIABLE, "")
+                discarded_token = True
         written = init_home(paths, settings, force=args.force, render=not args.settings_only)
         current = load_settings(paths)
-        if current.managed:
-            import_token(paths, current, args.upstream_token_file, args.upstream_token_name)
+        imported = current.managed and import_token(paths, current, args.upstream_token_file, args.upstream_token_name)
         generated = current.managed and current.allow_lan and secrets_file.ensure_master_key(current.secrets_path(paths))
         if current.managed:
             write_handoff(paths, current, args.version or "0.0.0")
         emit({"ok": True, "written": [path.name for path in written], "key_generated": generated,
-              "configured": current.configured, "upstream_changed": bool(previous.upstream and previous.upstream != current.upstream)})
+              "configured": current.configured,
+              "upstream_changed": different_upstream and bool(previous.upstream or discarded_token) and not imported})
         return 0
     if action == "set":
         current = load_settings(paths) if args.import_settings else repairable_settings(paths)[0]

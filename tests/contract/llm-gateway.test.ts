@@ -1132,7 +1132,7 @@ else console.log(args[1] === 'installer-ok' ? 'configured' : 'settings-failed');
 
 const bundledDesktop = process.env.OEP_TEST_DESKTOP_RELEASE && resolve(process.env.OEP_TEST_DESKTOP_RELEASE);
 
-test('desktop setup signs in on fresh install and reuses the bundled Gateway token on repair',
+test('desktop setup reuses an established token on repair and signs in again after losing its upstream settings',
   { skip: process.platform !== 'win32' || !bundledDesktop, timeout: 300_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'gw-'));
     const home = join(root, 'gw');
@@ -1240,7 +1240,7 @@ test('desktop setup signs in on fresh install and reuses the bundled Gateway tok
       const shell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       const run = promisify(execFile);
       const trace = join(root, 'trace.txt');
-      for (const broken of [false, true]) {
+      for (const [repair, broken] of [[false, false], [true, false], [true, true]]) {
         if (broken) {
           assert.equal((await control(['stop'])).json?.ok, true);
           writeFileSync(join(home, 'gateway.json'), '{\n  "models": ["obsolete"],\n}\n');
@@ -1256,8 +1256,8 @@ test('desktop setup signs in on fresh install and reuses the bundled Gateway tok
         assert.deepEqual(readFileSync(result, 'utf8').trim().split(/\r?\n/), ['ready', String(port), '2'], log + readFileSync(trace, 'utf8'));
         assert.match(log, new RegExp('gateway-step settings ok[\\s\\S]+gateway-step render ok[\\s\\S]+gateway-step sign-in ok' +
           '[\\s\\S]+gateway-step start ok[\\s\\S]+gateway-step models ok ' + port + ' 2[\\s\\S]+gateway-step apply ok'));
-        assert.equal(log.includes('Matching OEP release.'), broken);
-        assert.equal(signIns, 1);
+        assert.equal(log.includes('Matching OEP release.'), repair);
+        assert.equal(signIns, broken ? 2 : 1);
         const settings = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
         assert.deepEqual(settings.models, models.map(name => ({ name, upstream: name, note: '' })));
         assert.match(readFileSync(join(home, 'litellm-config.yaml'), 'utf8'), /model_name: preset-b/);
@@ -1272,7 +1272,7 @@ test('desktop setup signs in on fresh install and reuses the bundled Gateway tok
         });
         assert.equal(response.status, 200);
         assert.equal((await response.json()).choices[0].message.content, 'OK');
-        assert.equal(authorized, broken ? 2 : 1);
+        assert.equal(authorized, broken ? 3 : repair ? 2 : 1);
       }
     } finally {
       if (existsSync(join(runtime, 'python.exe'))) await control(['stop']).catch(() => undefined);
