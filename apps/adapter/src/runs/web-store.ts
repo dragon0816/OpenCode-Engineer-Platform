@@ -1280,6 +1280,10 @@ export class WebStore extends Ledger {
     });
   }
 
+  refreshBuiltinModelCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[], alias: string) {
+    this.transaction(() => this.replaceGatewayCatalog(catalog, builtIns, alias));
+  }
+
   private replaceGatewayCatalog(catalog: GatewayModelCatalog, builtIns: readonly string[], alias: string) {
     const { ids, defaultAlias } = this.modelSelection(builtIns);
     const selected = ids.filter((id) => catalog.ids.includes(id));

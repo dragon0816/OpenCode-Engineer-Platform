@@ -15,6 +15,15 @@
 - [x] 內建 Gateway 的連接埠探測改用 Windows TCP 狀態、連線檢查與 loopback 監聽。保留 4000 已占用時改用 4100–4199 的行為。
 - [x] 稽核 OEP/Electron 網路監聽及 1.0.42 安裝提權路徑。新增來源合約和連接埠探測回歸測試。 [決策紀錄](DECISIONS.md#2026-12-03-keep-oep-network-listeners-on-loopback)
 
+### 1.0.42 安裝程式與 Sales 筆記現場回報（2026-12-03）
+
+- [x] Sales 卡片保留對原始轉錄的連結。預算、競爭對手或日期的來源不清楚時，對應欄位留空，轉錄保留 `〔?〕`。 [決策紀錄](DECISIONS.md#2026-12-03-preserve-uncertain-sales-values-and-keep-oep-available-during-setup)
+- [x] 安裝精靈完成預檢後在原頁顯示 Gateway 選項，明確啟用「安裝」才開始。套件採較快的解碼方式，升級在停止 OEP 前暫存新版，並記錄解碼及各升級階段耗時。 [決策紀錄](DECISIONS.md#2026-12-03-preserve-uncertain-sales-values-and-keep-oep-available-during-setup)
+- [x] 安裝結束時提示公司模型服務尚未登入。模型提供者顯示登入狀態與「必要」標籤。內建 Gateway 就緒後，OEP 自動連線、刷新模型清單及檢查模型。 [決策紀錄](DECISIONS.md#2026-12-03-recover-the-company-gateway-in-the-running-app)
+- [x] Windows Gateway 使用系統的 `klist.exe` 檢查網域登入。內建 Gateway 因未登入而停止時，連線測試顯示登入問題及「登入並啟動」。安裝完成頁面與紀錄提供中英文的網域登入復原步驟。 [決策紀錄](DECISIONS.md#2026-12-03-diagnose-missing-windows-company-sign-in-credentials)
+- [x] 隔離 Windows 驗證包含原生安裝精靈的未確認前進事件、Sales Telegram 端對端、Gateway 網頁端對端，以及使用新 ZIP 的升級與回退。
+- [ ] 在公司電腦重跑啟動套件、Gateway 預檢及升級，依同一次 setup log 比對逾時階段和 OEP 中斷時間。
+
 ### 1.0.41 安裝程式與 Sales 筆記現場回報（2026-12-03）
 
 - [x] 安裝精靈優先預選已儲存的區域網路或遠端模式，其次採用有效的公司設定，再預設僅限本機。全新安裝的預檢逾時時預選僅限本機，並記錄逾時階段。
@@ -1429,3 +1438,14 @@ An independent review of the branch at `5294b9b` found nothing that blocks the r
 - [ ] Known limit: a loop that sleeps without printing between two runs of a program is not told from an idle shell (see the decision record).
 - [x] Gates on Windows with synthetic data (data folder `.phase0/td` inside the worktree): lint 946 files, typecheck, build, source scan 1,803 files with zero hits. `npm test` 782 of 784 passed, 1 skipped (the opt-in bundled desktop sign-in case) and 1 failed: the known llm-gateway-python "repair CLI bytecode" case. The routing, relay and Gateway contracts with the terminal and writer contracts (19 files) 252 of 254 passed, with the same skip and the same failure. Chromium routing, plan and archive (1 + 1 + 5), the project-terminal e2e (5), external helpers and helper installers (24 + 8), builder (15), release build and installation (1), and upgrade and rollback (7) against a fresh `dist/OEP-0.0.0-windows-x64.zip`. Installation and upgrade ran with `OEP_TEST_ISOLATED_INSTALL=1` because the installed OEP 1.0.42 was running on the test machine.
 - [ ] Not run in this round: the same as in the section above.
+## 2026-12-03 Resolve the 1.0.42 installer and Sales review findings
+
+[Decision record](DECISIONS.md#2026-12-03-bound-automatic-gateway-recovery-and-address-the-installer-review)
+
+- [x] Verify that a catalog listing a rejected alias alongside a healthy alias triggers one refresh and six completion probes over a simulated minute.
+- [x] Verify that the watcher uses one quick status per scheduled check, backs off in stopped and sign-in states, and wakes on an explicit sign-in request.
+- [x] Recover literal Sales values through whitespace and line wrapping while preserving explicit uncertainty and keeping project timelines separate from the meeting date.
+- [x] Require matching built-in process ownership and port before adopting a Gateway on the first launch.
+- [x] Resolve the native Windows ticket utility and verify that PowerShell blocks HTTP downgrades and redirects away from the configured host.
+- [x] Explain the wizard's Install action in both languages, describe local-only firewall behavior accurately, and align staging progress with inventory and publication.
+- [ ] Verify the new setup and Gateway behavior on the company PC using the next release.

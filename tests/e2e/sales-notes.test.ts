@@ -27,7 +27,7 @@ const vault = salesNotesVault.id;
 const caption = 'Customer: Sable Fern Optics / Date: 2026-03-17';
 const page1 = readFileSync('tests/fixtures/sales-notes/meeting-page-1.png');
 const page2 = readFileSync('tests/fixtures/sales-notes/meeting-page-2.png');
-const transcript = 'Lens alignment station. Budget is 480,000 TWD. Contact is Lina Vale. Rival: 〔?〕.';
+const transcript = 'Lens alignment station.\nBudget is 480,000 TWD.\nContact is Lina Vale.\nRival: 〔?〕.';
 const continued = ['應用：Lens alignment station', 'Budget: 480,000 TWD', '競爭對手：Rival Bench', '決策者：實驗室主管簽核',
   'Time：October pilot', '會議日期：2026-03-17', 'Contact: 〔?〕'].join('\n');
 const field = (value: string, evidence: string, confidence = 0.94) => ({ value, evidence, confidence });
@@ -43,6 +43,7 @@ test('installs Sales notes and processes photos, split albums and scoped correct
     assert.equal(model, alias);
     assert.match(messages[0].content, /Use 〔\?〕/);
     assert.match(messages[0].content, /Extract fields from prose too/);
+    assert.match(messages[0].content, /Budget: 3〔\?〕0 萬/);
     const [hint, ...photos] = messages[1].content;
     assert.equal(hint.type, 'text');
     assert.ok(photos.every(item => item.type === 'image_url'));

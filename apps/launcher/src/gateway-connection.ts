@@ -4,18 +4,19 @@ import { gatewayBuiltinSetupFile, gatewayRemoteSetupFile } from '../../../packag
 import { gatewaySetup, prepareLocalGateway } from '../../adapter/src/http/gateway-setup.ts';
 import { findBuiltinGateway, findGateway, isBuiltinHandoff, isLoopbackGateway, readGatewayKey, sameLocalGateway } from '../../adapter/src/llm-gateway/detect.ts';
 import type { GatewayHomes } from '../../adapter/src/llm-gateway/detect.ts';
+import type { BuiltinGateway } from '../../adapter/src/llm-gateway/control.ts';
 import { gatewayAliases, gatewayCredentialValues } from '../../adapter/src/opencode/gateway.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
 import type { WebStore } from '../../adapter/src/runs/web-store.ts';
 
 export async function startupGatewayConnection(data: string, store: WebStore, credentials: CredentialEnvironment,
-  preferStored: boolean, homes: GatewayHomes, fetchGateway = fetch) {
+  preferStored: boolean, homes: GatewayHomes, fetchGateway = fetch, gateway?: Pick<BuiltinGateway, 'quickStatus'> | null) {
   const previous = gatewayCredentialValues(preferStored ? credentials : undefined);
   if (existsSync(join(data, gatewayRemoteSetupFile))) return previous;
   const builtin = store.gatewayUsesBuiltin();
   const pending = join(data, gatewayBuiltinSetupFile);
   const selected = existsSync(pending);
-  const unconfigured = !previous.url && !preferStored && !store.gatewaySetupSkipped();
+  const unconfigured = !previous.url && !store.gatewayConnectionChanged() && !store.gatewaySetupSkipped();
   const previousAddress = previous.url ? URL.parse(previous.url) : null;
   const legacyAddress = previous.key && previousAddress && isLoopbackGateway(previousAddress) ? previousAddress.href : undefined;
   const setup = gatewaySetup(store, credentials, fetchGateway, previous);
@@ -24,15 +25,21 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
   const legacyBuiltin = !builtin && !selected && found?.keyFile && found.keyName && sameLocalGateway(legacyAddress, found) &&
     await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined) === previous.key;
   if (builtin || selected || unconfigured || legacyBuiltin) {
-    if (found) {
+    const view = found ? (await gateway?.quickStatus())?.view : undefined;
+    if (found && view?.state === 'serving' && view.ours && view.managed && !view.issue &&
+        Number(new URL(found.baseUrl).port) === view.port) {
       const result = await prepareLocalGateway(setup, found, fetchGateway, true);
       if (result.save) {
-        if (!builtin || selected || previous.key || previous.url !== result.connection.url) result.save();
+        const savedDefault = builtin ? store.defaultAlias() : undefined;
+        const alias = savedDefault && result.catalog.ids.includes(savedDefault) ? savedDefault : undefined;
+        if (!builtin || previous.key || previous.url !== result.connection.url) result.save(alias);
+        else store.refreshBuiltinModelCatalog(result.catalog, gatewayAliases, alias ?? result.catalog.ids[0]);
         if (selected) rmSync(pending, { force: true });
         return result.connection;
       }
     }
-    if (!builtin && await setup.hasWorkingConnection()) return previous;
+    const previousMatchesBuiltin = sameLocalGateway(previousAddress?.href, found);
+    if (!builtin && !previousMatchesBuiltin && await setup.hasWorkingConnection()) return previous;
     if (builtin && !selected) writeFileSync(pending, 'local');
     const defaultModel = store.defaultAlias() ?? gatewayAliases[0];
     // Older releases persisted a stopped gateway as active. Recover its saved remote connection when available.
@@ -45,16 +52,16 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
       }
     }
     let fallback: { url: string; key: string } | undefined;
-    await findGateway(homes.oep ? join(homes.oep, 'handoff.json') : '', homes, fetchGateway, false, async found => {
-      if (await isBuiltinHandoff(found, homes.oep)) return false;
-      const result = await prepareLocalGateway(setup, found, fetchGateway, false, selected || builtin ? defaultModel : undefined);
+    await findGateway(homes.oep ? join(homes.oep, 'handoff.json') : '', homes, fetchGateway, false, async candidate => {
+      if (sameLocalGateway(candidate.baseUrl, found) || await isBuiltinHandoff(candidate, homes.oep)) return false;
+      const result = await prepareLocalGateway(setup, candidate, fetchGateway, false, selected || builtin ? defaultModel : undefined);
       if (!result.save) return false;
       result.save();
       fallback = result.connection;
       return true;
     });
     if (fallback) return fallback;
-    if (builtin) return { url: undefined, key: undefined };
+    if (builtin || previousMatchesBuiltin) return { url: undefined, key: undefined };
   }
   return previous;
 }

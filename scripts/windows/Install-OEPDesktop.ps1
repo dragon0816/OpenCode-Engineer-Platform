@@ -54,14 +54,14 @@ $progressPhases = @{
     'gateway'       = @(3, 53, 53, 'Install or update the built-in LLM gateway', '安裝或更新內建 LLM Gateway')
     'inventory'     = @(4, 56, 63, 'Check the extracted file inventory and sizes', '核對解開的檔案清單及大小')
     'prepare-copy'  = @(4, 63, 63, 'Prepare the installation', '準備安裝')
-    'app-stopped'   = @(4, 63, 63, 'OEP is closed during the upgrade and will reopen.', '升級期間 OEP 已關閉，完成後會重新開啟。')
-    'installed'     = @(4, 63, 66, 'Check the file inventory and sizes of the previous version', '核對前一版的檔案清單及大小')
-    'repair-check'  = @(4, 63, 67, 'Check installed files for repair', '檢查需要修復的已安裝檔案')
-    'repair-copy'   = @(4, 67, 69, 'Stage files that need repair', '暫存需要修復的檔案')
+    'stage'         = @(4, 64, 64, 'Stage the new release', '暫存新版本')
+    'copy'          = @(4, 64, 66, 'Copy installation files', '複製安裝檔案')
+    'staged'        = @(4, 66, 67, 'Check copied file inventory and sizes', '核對複製的檔案清單及大小')
+    'app-stopped'   = @(4, 67, 67, 'OEP is closed during the upgrade and will reopen.', '升級期間 OEP 已關閉，完成後會重新開啟。')
+    'installed'     = @(4, 67, 69, 'Check the file inventory and sizes of the previous version', '核對前一版的檔案清單及大小')
+    'repair-check'  = @(4, 67, 68, 'Check installed files for repair', '檢查需要修復的已安裝檔案')
+    'repair-copy'   = @(4, 68, 69, 'Stage files that need repair', '暫存需要修復的檔案')
     'backup'        = @(5, 69, 69, 'Back up data', '備份資料')
-    'copy'          = @(5, 74, 84, 'Copy installation files', '複製安裝檔案')
-    'stage'         = @(5, 84, 84, 'Move the release into place', '移入發行檔案')
-    'staged'        = @(5, 84, 90, 'Check copied file inventory and sizes', '核對複製的檔案清單及大小')
     'publish'       = @(5, 91, 91, 'Publish the version folder', '發布版本目錄')
     'publish-copy'  = @(5, 91, 91, 'Copy the release into a new staging folder', '將發行檔案複製到新的暫存目錄')
     'publish-verify' = @(5, 91, 91, 'Check the new staging folder inventory and sizes', '核對新暫存目錄的檔案清單及大小')
@@ -75,7 +75,11 @@ $progressPhases = @{
     'already-installed' = @(6, 100, 100, 'OEP is already installed, nothing to do.', '已安裝相同版本的 OEP，無須再安裝。')
 }
 $script:setupPosition = 0
+$setupClock = [Diagnostics.Stopwatch]::StartNew()
 function Write-SetupLog([string]$Text) { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
+function Write-SetupTiming([string]$Phase, [long]$Started) {
+    Write-SetupLog "setup timing $Phase`: $($setupClock.ElapsedMilliseconds - $Started) ms"
+}
 function Write-SetupProgress([string]$Phase, [int]$Done = 0, [int]$Total = 0) {
     $step = $progressPhases[$Phase]
     if (!$step -or $Done -gt $Total) { return }
@@ -99,6 +103,7 @@ function Write-SetupProgress([string]$Phase, [int]$Done = 0, [int]$Total = 0) {
 }
 function Quote-SetupOEP([string]$Value) { "'" + $Value.Replace("'", "''") + "'" }
 function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
+    $started = $setupClock.ElapsedMilliseconds
     $path = Join-Path $payload "scripts\windows\$Script"
     $call = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & ' + (Quote-SetupOEP $path) + ' ' +
         (($Arguments | ForEach-Object { if ($_ -like '-*') { $_ } else { Quote-SetupOEP $_ } }) -join ' ') + '; exit $LASTEXITCODE'
@@ -117,10 +122,13 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         while ($null -ne ($line = $process.StandardOutput.ReadLine())) {
             if ($line -cmatch '^OEP-PROGRESS ([a-z-]+) ([0-9]{1,9}) ([0-9]{1,9})$') {
                 Write-SetupProgress $Matches[1] $Matches[2] $Matches[3]
+            } elseif ($line -cmatch '^OEP-TIMING (validate|stage|stop|previous-version|backup|publish|migration|verify-backup|reconcile-and-select) ([0-9]{1,12})$') {
+                Write-SetupLog "upgrade timing $($Matches[1]): $($Matches[2]) ms"
             } elseif ($line -ceq 'OEP-RESTART') {
                 $script:restartRequested = $true
+                $script:appStoppedAt = $setupClock.ElapsedMilliseconds
                 Write-SetupProgress 'app-stopped'
-            } elseif ($line -cnotlike 'OEP-PROGRESS *') {
+            } elseif ($line -cnotmatch '^OEP-(?:PROGRESS|TIMING) ') {
                 Write-SetupLog $line
             }
         }
@@ -128,7 +136,10 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         $errorText = $errors.GetAwaiter().GetResult()
         if ($errorText) { Write-SetupLog $errorText.TrimEnd() }
         $process.ExitCode
-    } finally { $process.Dispose() }
+    } finally {
+        $process.Dispose()
+        Write-SetupTiming 'maintenance-child' $started
+    }
 }
 function Read-SetupJson($Path) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
 
@@ -162,6 +173,7 @@ function Restart-SetupOEP {
         }
         Write-SetupProgress 'restart'
         Start-InstalledOEP
+        Write-SetupTiming 'app-stopped-to-reopen-request' $script:appStoppedAt
         Write-SetupLog 'restart requested through Explorer'
         return $true
     } catch {
@@ -171,6 +183,7 @@ function Restart-SetupOEP {
 }
 
 function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments, [string]$Fallback) {
+    $started = $setupClock.ElapsedMilliseconds
     $allowed = @('detected', 'pack-absent', 'pack-invalid', 'pack-hash-mismatch', 'pack-extract-failed',
         'installer-missing', 'installer-ok', 'sign-in-pending', 'health-failed', 'copy-failed', 'port-busy',
         'installer-other', 'installer-timeout', 'handoff-missing', 'handoff-invalid', 'key-unavailable',
@@ -189,9 +202,17 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
             if ($line -is [string] -and $line -cmatch '^firewall-removal-(removed|declined|failed|skipped|not-needed)(?: (rule-absent|rule-query-unavailable|silent-setup|defer-to-settings|uac-cancelled|command-unavailable|spawn-failed|timeout|helper-query-failed|helper-remove-failed|elevation-launch-failed|elevation-error-[0-9]{1,5}|helper-exit--?[0-9]{1,10}|verification-query-unavailable|rule-still-present))?$') {
                 Write-SetupLog "gateway $line"
                 if ($line -ceq 'firewall-removal-failed rule-query-unavailable') { $script:firewallQueryUnavailable = $true }
-            } elseif ($line -is [string] -and $line -cmatch '^gateway-step (runtime|stop|port|settings|render|autostart|sign-in|start|models) (ok|failed|missing|invalid)(?: ([0-9]{4,5}) ([0-9]{1,2})| (readiness-timeout|port-in-use|wrong-port|not-owned|process-stopped|status-unavailable))?$') {
+            } elseif ($line -is [string] -and $line -cmatch '^gateway-step (runtime|stop|port|settings|render|autostart|sign-in|start|models) (ok|failed|missing|invalid)(?: ([0-9]{4,5}) ([0-9]{1,2})| (readiness-timeout|port-in-use|wrong-port|not-owned|process-stopped|status-unavailable|no_kerberos_ticket|kerberos_rejected|no_token_issued|script_failed|unreadable_token|expired_token|not_windows|no_upstream|not_managed))?$') {
                 $script:gatewayProgress = $true
                 Write-SetupLog $line
+                if ($Matches[1] -ceq 'sign-in') {
+                    $script:gatewaySignInNeedsTicket = $Matches[2] -ceq 'failed' -and $Matches[5] -ceq 'no_kerberos_ticket'
+                    if ($script:gatewaySignInNeedsTicket) {
+                        $help = if ($zh) { 'Windows 目前沒有公司網域登入憑證。請連上公司網路或 VPN，按 Win+L 鎖定電腦，重新登入 Windows 後，再在 OEP 的「模型提供者」按「登入並啟動」。' }
+                            else { 'Windows has no company domain sign-in credentials. Connect to the company network or VPN, press Win+L to lock the PC, sign back in to Windows, then select Sign in and start in OEP LLM Provider settings.' }
+                        Write-SetupLog $help
+                    }
+                }
                 if ($Matches[2] -cne 'ok' -and $Matches[1] -cne 'autostart') {
                     $script:gatewaySetupFailure = "$($Matches[1])-$($Matches[2])"
                 } elseif ($Matches[1] -ceq 'models' -and $Matches[3] -and $Matches[4]) {
@@ -208,6 +229,11 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         }
     } catch { } # Gateway helpers report fixed codes only. Never relay their output or exceptions.
     Write-SetupLog "gateway $Stage $result"
+    if ($result -cin @('builtin-sign-in-pending', 'sign-in-pending') -and $script:gatewaySetupFailure -cne 'sign-in-failed') {
+        $script:gatewaySetupFailure = 'sign-in-failed'
+        Write-SetupLog 'gateway-step sign-in failed status-unavailable'
+    }
+    Write-SetupTiming "gateway-$Stage" $started
     $result
 }
 
@@ -343,7 +369,9 @@ try {
     $allowLan = 'keep'
     if ($SetupDirectory) {
         Write-SetupProgress 'prepare'
+        $started = $setupClock.ElapsedMilliseconds
         $choice = Read-GatewayChoice
+        Write-SetupTiming 'gateway-inspect' $started
         if (!$Silent -and $GatewayMode) {
             if (!$choice) { $choice = @{ defaultMode = 'local' } }
             $mode = $GatewayMode
@@ -412,14 +440,18 @@ try {
                         Write-SetupLog 'gateway apply already-attempted'
                         if ($localSelected -or $target -ceq 'existing') {
                             $stage = Invoke-GatewaySetup $installed 'select-local' @($DataRoot, $target) 'settings-failed'
+                            Write-SetupLog "gateway apply $stage"
                         }
                     } else {
                         $applyArgs = @($DataRoot, $prepared)
                         if ($target) { $applyArgs += $target }
                         $stage = Invoke-GatewaySetup $installed 'apply' $applyArgs 'settings-failed'
-                        [IO.File]::WriteAllText($handoffStatus, $stage)
                     }
+                } elseif ($prepared -and $script:gatewaySetupFailure) {
+                    $stage = if ($script:gatewaySetupFailure -ceq 'sign-in-failed') { 'sign-in-pending' } else { 'not-running' }
+                    Write-SetupLog "gateway apply $stage"
                 }
+                if ($stage) { [IO.File]::WriteAllText($handoffStatus, $stage) }
                 $connected = $stage -cin @('configured', 'select-model', 'existing-kept')
                 if ($script:gatewaySetupReady) {
                     Write-SetupLog $(if ($connected) { 'gateway-step apply ok' } else { 'gateway-step apply failed' })
@@ -430,7 +462,8 @@ try {
                 } elseif ($localSelected -or $mode -ceq 'remote') {
                     [IO.File]::Delete($remoteSetup)
                 }
-                if (($localSelected -or $target -ceq 'local') -and !$connected -and $builtin) {
+                if (($localSelected -or $target -ceq 'local') -and $builtin) {
+                    # The first launch verifies and adopts this explicit choice even if credential persistence failed in setup.
                     [IO.File]::WriteAllText($builtinSetup, 'local')
                 } elseif ($localSelected -or $mode -ceq 'remote') { [IO.File]::Delete($builtinSetup) }
                 if ($builtin) { [IO.File]::WriteAllText((Join-Path $DataRoot 'gateway-builtin.status'), $builtin) }
@@ -440,12 +473,15 @@ try {
             if ($script:gatewaySetupReady) { $script:gatewaySetupFailure = 'apply-failed' }
         }
     }
+    if ((Restart-SetupOEP) -and $code -eq 0 -and $InstallerLanguage) { $code = 11 }
+    $started = $setupClock.ElapsedMilliseconds
     Clear-OEPArtifact $payload -Directory
     $payload = $null
-    if ((Restart-SetupOEP) -and $code -eq 0 -and $InstallerLanguage) { $code = 11 }
+    Write-SetupTiming 'payload-cleanup' $started
     if ($code -in @(0,11)) {
         if ($GatewaySetupResultFile -and ($script:gatewaySetupFailure -or $script:gatewaySetupReady)) {
-            $result = if ($script:gatewaySetupFailure) { @($script:gatewaySetupFailure) } else { $script:gatewaySetupReady }
+            $result = if ($script:gatewaySetupFailure -ceq 'sign-in-failed' -and $script:gatewaySignInNeedsTicket) { @('sign-in-no-ticket') }
+                elseif ($script:gatewaySetupFailure) { @($script:gatewaySetupFailure) } else { $script:gatewaySetupReady }
             try { [IO.File]::WriteAllLines($GatewaySetupResultFile, [string[]]$result, [Text.Encoding]::ASCII) } catch { }
         }
         if ($builtinPort -and $builtinPort -ne 4000) {

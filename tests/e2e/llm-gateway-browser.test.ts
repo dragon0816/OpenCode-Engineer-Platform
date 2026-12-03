@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { BuiltinGateway } from '../../apps/adapter/src/llm-gateway/control.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
@@ -13,7 +14,9 @@ import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile } from '../../package
 import { chromium } from './chromium.ts';
 import { assertUiText } from './forbidden-shell-text.ts';
 import { selectLocale } from './gui-locales.ts';
+import { completion } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
+import { webAPI } from './web-api.ts';
 
 // Settings > Models > Built-in LLM gateway in both languages, with a fake gateway, firewall and clipboard: no real
 // gateway, scheduled task, firewall rule or clipboard is touched.
@@ -76,6 +79,9 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           await click('#open-settings');
           await click('#settings-nav [data-section=model]');
           await page.ready(shown('#llm-gateway-card') + " && document.querySelector('#llm-gateway-state').textContent !== ''");
+          assert.equal(await text('#provider-gateway-required'), '必要');
+          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required').title"), '公司 Gateway 為必要連線');
+          assert.equal(await page.evaluate("document.querySelector('#provider-gateway').closest('.provider-row').querySelector('[role=switch]')"), null);
           assert.equal(await text('#llm-gateway-title'), '內建 LLM Gateway');
           assert.equal(await text('#llm-gateway-state'), '運作中（連接埠 4000）');
           assert.equal(await text('#llm-gateway-token'), '公司登入憑證還有 21 天到期。');
@@ -117,6 +123,8 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           await page.ready("document.querySelector('#llm-gateway-title').textContent === 'Built-in LLM gateway'");
           await page.ready("document.querySelector('#llm-gateway-state').textContent === 'Running (port 4000)'");
           assert.equal(await text('#llm-gateway-token'), 'The company sign-in expires in 21 days.');
+          assert.equal(await text('#provider-gateway-required'), 'Required');
+          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required').title"), 'Company Gateway is required');
           assert.equal(await text('#llm-gateway-copy-key'), 'Copy key for another computer');
           await click('#llm-gateway-stop');
           await page.ready("document.querySelector('#llm-gateway-state').textContent === 'Stopped (port 4000)'");
@@ -214,7 +222,9 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
   let expired = false;
   let stale = false;
   let issue: Record<string, unknown> | null = null;
+  let refreshError: string | null = null;
   let listed = 0;
+  const listedModels: string[] = [...gatewayAliases];
   const calls: string[][] = [];
   const signIn = Promise.withResolvers<void>();
   const builtinGateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async (args) => {
@@ -223,9 +233,11 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     if (args[0] === 'sync') stale = false;
     if (args[0] === 'refresh-token') {
       if (!configured) return { code: 1, json: { ok: false, code: 'no_upstream' } };
+      if (refreshError && !args.includes('--restart')) return { code: 1, json: { ok: false, code: refreshError } };
       await signIn.promise;
       tokenPresent = true;
       expired = false;
+      refreshError = null;
       if (args.includes('--restart')) serving = true;
       issue = null;
       return { code: 0, json: { ok: true, code: 'renewed' } };
@@ -233,7 +245,8 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     if (args[0] === 'start' || args[0] === 'restart') { serving = true; issue = null; }
     return { code: 0, json: { ok: true, configured, port: 4105, state: serving ? 'serving' : 'stopped', ours: serving,
       issue: issue ?? (!configured ? { code: 'upstream-missing' } : !tokenPresent ? { code: 'token-missing' } : null),
-      config_stale: stale, token: { present: tokenPresent, expired, ...(tokenPresent && { days_left: 21 }) } } };
+      config_stale: stale, last_refresh_error: refreshError,
+      token: { present: tokenPresent, expired, ...(tokenPresent && { days_left: 21 }) } } };
   } });
   const page = await chromium(join(root, 'browser'));
   const handoff = Promise.withResolvers<string>();
@@ -250,7 +263,7 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     }
     if (url.pathname === '/v1/models') {
       listed++;
-      return Response.json({ object: 'list', data: gatewayAliases.map(id => ({ id })) });
+      return Response.json({ object: 'list', data: listedModels.map(id => ({ id })) });
     }
     if (url.pathname === '/v1/chat/completions') {
       return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
@@ -264,7 +277,9 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
   const settings = '#settings-gateway-sign-in';
   try {
     await page.command('Page.navigate', { url: await Promise.race([handoff.promise, opened.then(() => { throw new Error('The test launcher closed'); })]) });
+    const bootstrapInstance = "fetch('/api/bootstrap').then(res => res.json()).then(value => value.instance)";
     await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
+    const initialInstance = await page.evaluate(bootstrapInstance);
     await click('#open-chat');
     await page.ready(shown(chat) + ' && ' + textIs(chat + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
     assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
@@ -287,6 +302,10 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     await page.ready(shown(settings) + ' && ' + textIs(settings + ' button', 'Sign in and start'));
     await page.ready('!' + shown('#llm-gateway-upstream'));
     assert.equal(await page.evaluate(textIs(settings + ' p', 'The built-in LLM gateway needs an upstream sign-in.')), true);
+    await page.ready(textIs('#provider-gateway-status', 'Not signed in to the company service'));
+    await selectLocale(page, 'zh-TW');
+    await page.ready(textIs('#provider-gateway-status', '尚未登入公司服務') + ' && ' + textIs(settings + ' button', '登入並啟動'));
+    await selectLocale(page, 'en');
     assert.equal(await page.evaluate("Array.from(document.querySelector('#provider-gateway-detail .model-gateway .settings-actions').children, item => item.textContent.trim()).join()"), 'Edit connection');
     await click('#open-gateway-settings');
     await page.ready(shown('#gateway-editor-url'));
@@ -296,6 +315,7 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     await page.ready(textIs(settings + ' p', 'Signing in with Windows and starting the LLM Gateway…'));
     signIn.resolve();
     await page.ready("fetch('/api/bootstrap').then(res => res.json()).then(value => value.gatewayBuiltinActive === true)", 30_000);
+    assert.equal(await page.evaluate(bootstrapInstance), initialInstance);
     await page.ready('!' + shown(chat + ' button'));
     assert.ok(listed > 0);
     assert.equal(values.get(urlName), 'http://127.0.0.1:4105/v1');
@@ -351,12 +371,36 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     tokenPresent = expired = false;
     stale = true;
     await expectRecovery('The built-in LLM gateway needs an upstream sign-in.', 'Sign in and start');
+    const instance = await page.evaluate(bootstrapInstance);
+    listedModels.push('synthetic-new-company-model');
+    await click(settings + ' button');
+    await page.ready("Boolean(document.querySelector('#model-health [data-alias=synthetic-new-company-model]'))");
+    assert.equal(await page.evaluate(bootstrapInstance), instance);
+
+    serving = false;
+    issue = { code: 'token-missing' };
+    tokenPresent = expired = false;
+    stale = true;
+    await expectRecovery('The built-in LLM gateway needs an upstream sign-in.', 'Sign in and start');
     const since = calls.length;
     await click('#open-gateway-settings');
     await page.ready(shown('#gateway-editor-test') + ' && document.querySelector("#gateway-editor-test").disabled === false');
     await click('#gateway-editor-test');
     await page.ready(textIs('#gateway-editor-status', 'Connection test passed.'));
     assert.deepEqual(calls.slice(since).filter(([command]) => command !== 'status'), [['sync'], ['refresh-token'], ['start', '--wait', '30']]);
+
+    serving = tokenPresent = false;
+    refreshError = 'no_kerberos_ticket';
+    issue = { code: 'token-missing' };
+    const guidance = 'Windows has no company domain sign-in credentials. Connect to the company network or VPN, press Win+L to lock the PC, sign back in to Windows, then select Sign in and start.';
+    await click('#gateway-editor-test');
+    const editorSignIn = '#gateway-editor-sign-in';
+    await page.ready(textIs('#gateway-editor-status', guidance) + ' && ' + shown(editorSignIn));
+    await selectLocale(page, 'zh-TW');
+    await page.ready(textIs(editorSignIn, '登入並啟動') + ' && document.querySelector("#gateway-editor-status").textContent.includes("公司網域登入憑證")');
+    await click(editorSignIn);
+    await page.ready('!' + shown(editorSignIn));
+    assert.deepEqual(calls.filter(args => args[0] === 'refresh-token').at(-1), ['refresh-token', '--force', '--restart']);
   } finally {
     signIn.resolve();
     if (!done) await page.evaluate(`document.querySelector('#open-settings').click();
@@ -369,3 +413,97 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     await Promise.all([page.close(), opened]);
   }
 });
+
+for (const readyOnLaunch of [true, false]) {
+  test(`setup's keyless built-in gateway connects ${readyOnLaunch ? 'on first launch' : 'when it starts later with settings closed'}`,
+    { timeout: 60_000 }, async () => {
+      const root = dataDirectory();
+      const dataRoot = join(root, 'data');
+      const home = join(root, 'gateway');
+      mkdirSync(dataRoot);
+      mkdirSync(home);
+      writeFileSync(join(dataRoot, gatewayBuiltinSetupFile), 'local');
+      writeFileSync(join(home, 'gateway.json'), '{"port":4100}');
+      let model = 'synthetic-company-first';
+      let serving = readyOnLaunch;
+      let healthChecks = 0;
+      let replied = false;
+      const values = new Map<string, string>();
+      const paired = Promise.withResolvers<string>();
+      const shutdown = Promise.withResolvers<void>();
+      const builtinGateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async () => ({ code: 0,
+        json: { ok: true, managed: true, configured: true, port: 4100, state: serving ? 'serving' : 'stopped', ours: serving,
+          token: { present: true, expired: false }, issue: serving ? null : { code: 'not-running' } } }) });
+      const opened = launch({ dataRoot, builtinGateway, credentials: {
+        readCredentials: names => Object.fromEntries(names.map(name => [name, values.get(name)])),
+        writeCredential: (name, value) => { if (value === null) values.delete(name); else values.set(name, value); },
+      }, handoff: async url => { paired.resolve(url); }, async fetchGateway(input, init) {
+        const url = new URL(String(input));
+        assert.equal(url.origin, 'http://127.0.0.1:4100');
+        assert.equal(new Headers(init?.headers).get('authorization'), null);
+        if (!serving) return new Response(null, { status: 503 });
+        if (url.pathname.endsWith('/health/liveliness')) return new Response(null);
+        if (url.pathname === '/v1/models') return Response.json({ object: 'list', data: [{ id: model }] });
+        const body = JSON.parse(String(init?.body));
+        assert.equal(body.model, model);
+        if (body.stream) {
+          replied = true;
+          return completion(model, [{ role: 'assistant', content: 'Synthetic gateway reply' }], 'stop');
+        }
+        if (++healthChecks <= 2 || readyOnLaunch && !replied) return new Response(null, { status: 503 });
+        return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
+      } }).finally(() => shutdown.resolve());
+      const api = await webAPI(await Promise.race([paired.promise, opened.then(() => { throw new Error('The test launcher closed'); })]));
+      const read = async (path: string) => {
+        const response = await api.get(path);
+        assert.equal(response.status, 200);
+        return response.json();
+      };
+      const snapshot = () => read('/api/settings/model');
+      const waitForModel = async () => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          const value = await snapshot();
+          if (value.defaultAlias === model && value.aliases[0]?.healthy) return value;
+          await pause(200);
+        }
+        assert.fail('The built-in model did not become verified');
+      };
+      try {
+        const initial = await read('/api/bootstrap');
+        const before = await snapshot();
+        assert.equal(before.credentialsConfigured, readyOnLaunch);
+        if (readyOnLaunch) {
+          assert.deepEqual(before.choices, [model]);
+          assert.equal(before.aliases[0].healthy, false);
+          const session = await api.post('/api/sessions', { agent: 'inspector' });
+          assert.equal(session.status, 201);
+          const { id } = await session.json();
+          assert.equal((await api.post('/api/sessions/' + id + '/turns', {
+            id: randomUUID(), text: 'Reply to this synthetic readiness turn.', attachments: [], workbook: false,
+          })).status, 202);
+        }
+        serving = true;
+        const verified = await waitForModel();
+        assert.deepEqual(verified.choices, [model]);
+        assert.deepEqual(verified.selected, [model]);
+        if (readyOnLaunch) assert.equal(replied, true);
+        assert.equal((await read('/api/bootstrap')).instance, initial.instance);
+        assert.equal(values.get(gatewayCredentialNames[0]), 'http://127.0.0.1:4100/v1');
+        assert.equal(values.get(gatewayCredentialNames[1]), '');
+
+        model = 'synthetic-company-replacement';
+        const test = await api.post('/api/settings/model/gateway/test', { url: 'http://127.0.0.1:4100/v1' });
+        assert.equal(test.status, 200);
+        assert.deepEqual((await waitForModel()).choices, [model]);
+        model = 'synthetic-company-saved';
+        const saved = await api.post('/api/settings/model/gateway/save', { url: 'http://127.0.0.1:4100/v1' });
+        assert.equal(saved.status, 200);
+        assert.deepEqual((await waitForModel()).choices, [model]);
+        assert.equal((await read('/api/bootstrap')).instance, initial.instance);
+      } finally {
+        await api.post('/api/stop', {}).catch(() => {});
+        await Promise.race([shutdown.promise, pause(3_000)]);
+        await opened;
+      }
+    });
+}

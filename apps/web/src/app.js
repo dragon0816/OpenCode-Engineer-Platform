@@ -22,7 +22,7 @@ import { bindProductDocs } from './product-docs.js';
 import { bindDoctor } from './doctor.js';
 import { bindChatProposals } from './chat-proposals.js';
 import { bindSecretEntry } from './secret-entry.js';
-import { bindLlmGateway, gatewayIssueText } from './llm-gateway.js';
+import { bindLlmGateway } from './llm-gateway.js';
 import { bindGatewayDetect, bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   checkSavedGateway, reloadAfterRestart, searchFallbackText, searchIssueText } from './gateway-setup.js';
 import { bindExternalSettings, classificationControl, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
@@ -2984,6 +2984,16 @@ function modelDraftChanged() {
   if (!modelRetry) setText(modelStatus, '');
   modelControls();
 }
+let companySignInPending = false;
+function renderProviderGatewayStatus() {
+  if (!modelSettings) return;
+  const configured = modelSettings.credentialsConfigured;
+  const available = modelSettings.aliases.some(({ healthy }) => healthy);
+  const status = find('provider-gateway-status');
+  setText(status, companySignInPending ? message('providers.gateway-sign-in-pending') : !configured ? message('chat.credentials-missing') :
+    available ? message('providers.verified') : message('chat.check-failed'));
+  status.className = companySignInPending || !configured || !available ? 'provider-warning' : 'provider-ready';
+}
 function applyModel(value, draft) {
   modelSettings = value;
   gatewayConfigured = value.credentialsConfigured;
@@ -2992,12 +3002,7 @@ function applyModel(value, draft) {
   modelNoteEdits = new Map(Object.entries(draft?.notes ?? {}).filter(([id]) => value.choices.includes(id)));
   updateDefaultAliasOptions(draft?.alias ?? value.configuredDefaultAlias);
   setText(find('model-credentials'), value.credentialsConfigured ? message('chat.credentials-configured') : message('chat.credentials-missing'));
-  const configured = value.credentialsConfigured;
-  const available = value.aliases.some(({ healthy }) => healthy);
-  const gatewayStatus = find('provider-gateway-status');
-  setText(gatewayStatus, !configured ? message('chat.credentials-missing') :
-    available ? message('providers.verified') : message('chat.check-failed'));
-  gatewayStatus.className = !configured || !available ? 'provider-warning' : 'provider-ready';
+  renderProviderGatewayStatus();
   setText(find('model-discovery'), value.discoveredAt === null ? message('model.built-ins') :
     message('model.last-refresh', { date: formatDate(value.discoveredAt) }));
   setText(find('model-limit'), message('model.selection-limit', { max: value.maxSelected }));
@@ -3491,20 +3496,18 @@ async function loadMcpSettings() {
   } catch { setText(status, message('chat.could-not-check-the-connection-refresh-the')); }
 }
 
-const loadLlmGateway = bindLlmGateway(() => {
+const { load: loadLlmGateway, signIn: signInLlmGateway } = bindLlmGateway(() => {
   switchSettingsSection('model');
   selectProvider('gateway');
   showSettings();
   find('llm-gateway-upstream-url').focus();
-}, async () => {
-  const refreshed = await updateModel('refresh');
-  if (refreshed && modelSettings.restartRequired && modelSettings.canRestart) {
-    try {
-      void reloadAfterRestart(await request('/api/settings/model/restart', { data: { keepPairing: true } }));
-      return;
-    } catch (error) { setText(modelStatus, errorText(error)); }
-  }
-  await updateModel('recheck');
+}, (value) => {
+  if (modelBusy) return;
+  const draft = modelDirty() ? { alias: defaultAlias.value, selected: [...selectedModels], notes: Object.fromEntries(modelNoteEdits) } : undefined;
+  if (JSON.stringify(modelSettings) !== JSON.stringify(value)) applyModel(value, draft);
+}, (pending) => {
+  companySignInPending = pending;
+  renderProviderGatewayStatus();
 });
 const loadBrowserSearch = bindBrowserSearch();
 const loadGatewaySearch = bindGatewaySearch(loadBrowserSearch);
@@ -4611,11 +4614,11 @@ try {
   await voice.loadSettings();
   void voice.refresh(true);
   bindGatewaySetup(bootstrap.gatewaySetup, bootstrap.gatewayHandoffStage, bootstrap.gatewaySetupAddress, bootstrap.gatewayRemoteSetup,
-    bootstrap.gatewayBuiltinSetup);
-  bindGatewaySettings(openFeaturePreview, closeTab, gatewayIssueText, loadLlmGateway);
+    bootstrap.gatewayBuiltinSetup, signInLlmGateway);
+  bindGatewaySettings(openFeaturePreview, closeTab, loadLlmGateway, signInLlmGateway);
   if (bootstrap.gatewayBuiltinActive || bootstrap.gatewayBuiltinSetup) void loadLlmGateway();
   bindGatewayDetect('gateway-detect', 'gateway-status');
-  bindGatewayDetect('llm-gateway-use', 'llm-gateway-message', { builtin: true });
+  bindGatewayDetect('llm-gateway-use', 'llm-gateway-message', { builtin: true }, loadLlmGateway);
   plugins.connect();
   setText(connection, message('chat.connected'));
   setText(model, bootstrap.alias);

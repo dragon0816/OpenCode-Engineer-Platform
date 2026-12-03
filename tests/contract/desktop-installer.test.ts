@@ -63,7 +63,7 @@ test('matching setup exits before opening the archive unless repairing or recove
 test('interactive setup collects the gateway mode in a native NSIS page before installing', () => {
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
   const script = readFileSync(setup, 'utf8');
-  assert.match(nsis, /Page custom ShowGatewayPreflight\s+Page custom ShowGatewayPage SaveGatewayChoice\s+!insertmacro MUI_PAGE_INSTFILES/);
+  assert.match(nsis, /Page custom ShowGatewayPreflight ConfirmGatewayInstall\s+!insertmacro MUI_PAGE_INSTFILES/);
   assert.equal([...nsis.matchAll(/NSD_CreateRadioButton/g)].length, 3);
   for (const mode of ['local', 'lan', 'remote']) assert.ok(nsis.includes(`StrCpy $GatewayMode "${mode}"`));
   assert.match(nsis, /\$1 -GatewayMode \$GatewayMode/);
@@ -72,9 +72,8 @@ test('interactive setup collects the gateway mode in a native NSIS page before i
   for (const [language, file] of [['ENGLISH', 'en'], ['TRADCHINESE', 'zh-TW']]) {
     const locale = readFileSync(`apps/web/src/i18n/${file}.js`, 'utf8');
     const title = /'providers.title': "([^"]+)"/.exec(locale)![1];
-    for (const key of ['GatewayLocalFirewall', 'FirewallRemovalText']) {
-      assert.ok(nsis.split(/\r?\n/).find(line => line.startsWith(`LangString ${key} \${LANG_${language}}`))?.includes(title));
-    }
+    assert.ok(nsis.split(/\r?\n/).find(line => line.startsWith(`LangString FirewallRemovalText \${LANG_${language}}`))?.includes(title));
+    assert.match(nsis, new RegExp(`LangString GatewayInstallHint \\$\\{LANG_${language}\\} "[^"\\n]+"`));
   }
   assert.doesNotMatch(nsis, /模型供應商|Model Providers/);
   const finish = /Function ShowSetupResult\r?\n([\s\S]*?)FunctionEnd/.exec(nsis)![1];
@@ -258,7 +257,7 @@ for (const { config, saved, timedOut } of wizardScenarios) {
   });
 }
 
-test('gateway progress polls a cancellable worker and defers all archive work to the install section', () => {
+test('gateway preflight shows the choices without advancing and the Install action is required', () => {
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
   const functionBody = (name: string) => nsis.match(new RegExp('^Function ' + name + '\\r?\\n([\\s\\S]*?)^FunctionEnd$', 'm'))![1];
   const progressPage = functionBody('ShowGatewayPreflight');
@@ -267,15 +266,44 @@ test('gateway progress polls a cancellable worker and defers all archive work to
   assert.match(start, /-PrepareGatewayPage \$Repair/);
   assert.match(start, /CreateProcessW/);
   assert.match(functionBody('PollGatewayPreflight'), /WaitForSingleObject\(p \$PreflightProcess, i 0\)/);
+  assert.match(functionBody('PollGatewayPreflight'), /Call ShowGatewayChoices/);
+  assert.doesNotMatch(functionBody('PollGatewayPreflight'), /NotifyOuterNext|PostMessageW|InstallConfirmed/);
   assert.match(functionBody('LogGatewayPreflight'), /last phase: \$PreflightPhase/);
   assert.match(nsis, /!define MUI_CUSTOMFUNCTION_ABORT CancelGatewayPreflight/);
   assert.match(functionBody('CancelGatewayPreflight'), /TerminateProcess\(p \$PreflightProcess/);
-  assert.doesNotMatch([progressPage, start, ...['PollGatewayPreflight', 'PrepareSetup', 'ShowGatewayPage'].map(functionBody)].join('\n'),
+  assert.doesNotMatch([progressPage, start, ...['PollGatewayPreflight', 'PrepareSetup', 'ShowGatewayChoices'].map(functionBody)].join('\n'),
     /-Source|SetupRelease|release\.zip|ExtractSetupArchive|CheckInstalled|nsExec::|ExecWait/);
+  assert.match(progressPage, /GetDlgItem \$0 \$HWNDPARENT 1\s+EnableWindow \$0 0/);
+  assert.match(functionBody('ShowGatewayChoices'), /NSD_OnClick\} \$0 ClickGatewayInstall/);
+  assert.match(functionBody('ShowGatewayChoices'), /NSD_CreateLabel\} [^\n]+"\$\(GatewayInstallHint\)"/);
+  assert.match(functionBody('ShowGatewayChoices'), /NSD_CreateLabel\} [^\n]+"\$\(GatewayLocalDetail\)"/);
+  assert.doesNotMatch(functionBody('ShowGatewayChoices'), /GatewayLocalInfo|FirewallRemovalText/);
+  assert.match(functionBody('ClickGatewayInstall'), /GetKeyState\(i 0x0D\)[\s\S]+?\$0 == 0[\s\S]+?InstallConfirmed 1[\s\S]+?NotifyOuterNext/);
+  assert.match(functionBody('ConfirmGatewayInstall'), /\$InstallConfirmed != 1\s+Abort/);
+  assert.match(nsis, /Section "-Install"\s+\$\{IfNot\} \$\{Silent\}\s+\$\{AndIf\} \$InstallConfirmed != 1\s+Call FailSetup/);
   assert.match(nsis, /Section "-Install"[\s\S]+?Call ExtractSetupArchive[\s\S]+?nsExec::ExecToLog .+SetupRelease/);
   assert.equal([...nsis.matchAll(/Call ExtractSetupArchive/g)].length, 1);
   assert.match(functionBody('PrepareSetup'), /\$\{If\} \$LogPath == ""[\s\S]+?OEP-setup-\$\{VERSION\}-\$0\.log/);
   assert.doesNotMatch(nsis, /Delete "\$LogPath"/);
+});
+
+test('the installer progress range for staging advances from inventory through copying and verification', () => {
+  const script = readFileSync(setup, 'utf8');
+  const phases = new Map([...script.matchAll(/^\s*'([a-z-]+)'\s*=\s*@\(\d+, (\d+), (\d+),/gm)]
+    .map(([, name, start, end]) => [name, [Number(start), Number(end)]] as const));
+  for (const steps of [
+    ['inventory', 'prepare-copy', 'stage', 'copy', 'staged', 'publish'],
+    ['inventory', 'stage', 'copy', 'staged', 'app-stopped', 'installed', 'backup', 'publish'],
+    ['inventory', 'app-stopped', 'repair-check', 'repair-copy', 'backup', 'repair-apply'],
+  ]) {
+    let previous = 0;
+    for (const name of steps) {
+      const [start, end] = phases.get(name)!;
+      assert.ok(start >= previous && end >= start, name);
+      previous = end;
+    }
+  }
+  assert.ok(phases.get('copy')![0] > phases.get('inventory')![1]);
 });
 
 test('gateway preflight reads only local configuration and logs its phases without opening the package',
@@ -307,9 +335,9 @@ test('gateway preflight reads only local configuration and logs its phases witho
       writeFileSync(join(home, 'runtime', 'runtime.json'), '{}');
       writeFileSync(join(home, 'gateway.json'), JSON.stringify({ port: 4100, allow_lan: true }));
       await runPreflight('http://127.0.0.1:4100/v1');
-      assert.deepEqual(contents(), ['lan', 'firewall', 'new']);
+      assert.deepEqual(contents(), ['lan', 'local', 'new']);
       await runPreflight('http://127.0.0.1:4101/v1');
-      assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
+      assert.deepEqual(contents(), ['lan', 'local', 'existing']);
 
       await new Promise<void>(resolve => healthServer.listen(0, '127.0.0.1', resolve));
       const listener = healthServer.address();
@@ -319,11 +347,13 @@ test('gateway preflight reads only local configuration and logs its phases witho
       writeFileSync(join(aep, 'gateway.json'), JSON.stringify({ port: listener.port }));
       writeFileSync(join(aep, 'gateway.env'), '');
       await runPreflight();
-      assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
+      assert.deepEqual(contents(), ['lan', 'local', 'existing']);
       const log = readFileSync(fixture.log, 'utf8');
-      for (const phase of ['installed version', 'company config', 'saved address', 'built-in settings', 'loopback health', 'firewall']) {
+      for (const phase of ['installed version', 'company config', 'saved address', 'built-in settings', 'loopback health']) {
         assert.equal([...log.matchAll(new RegExp('gateway preflight ' + phase + ': \\d+ ms', 'g'))].length, 5);
       }
+      assert.match(log, /gateway preflight loopback probe: \d+ ms/);
+      assert.equal(log.match(/gateway preflight firewall: deferred to local setup/g)?.length, 5);
       assert.ok(!log.includes(remote));
       assert.doesNotMatch(log, /package (verify|extract):/);
       assert.ok(!existsSync(join(fixture.root, 'payload')));
@@ -339,7 +369,7 @@ test('gateway preflight reads only local configuration and logs its phases witho
       await runPreflight();
       assert.ok(!existsSync(state));
       await runPreflight('', ['-Repair']);
-      assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
+      assert.deepEqual(contents(), ['lan', 'local', 'existing']);
     } finally {
       healthServer.close();
       fixture.cleanup();
@@ -437,6 +467,25 @@ test('setup checks the ZIP SHA-256 before extraction and the extractor rejects a
     assert.deepEqual(readFileSync(join(output, filename)), contents);
     assert.deepEqual(readFileSync(join(output, unicodeFilename)), contents);
   } finally { fixture.cleanup(); }
+});
+
+test('an upgrade stages the incoming release while OEP is still available', () => {
+  const source = readFileSync('scripts/windows/Upgrade-OEP.ps1', 'utf8');
+  assert.match(source, /ShouldProcess\(\$target[\s\S]+Prepare-StagedReleaseOEP \$release \$stage[\s\S]+Stop-UpgradeLauncher \$InstallRoot \$current/);
+  assert.match(source, /Stop-UpgradeLauncher \$InstallRoot \$current[\s\S]+New-Backup \$DataRoot[\s\S]+Write-OEP \$journalPath \$journal[\s\S]+Publish-StagedReleaseOEP \$release \$target \$stage/);
+});
+
+test('setup displays bilingual sign-in recovery for the pending stage and only accepts fixed diagnostic codes', () => {
+  const nsis = readFileSync('scripts/release/desktop-installer.nsi', 'utf8');
+  const bootstrap = readFileSync(setup, 'utf8');
+  assert.match(nsis, /GatewaySignInFailed \$\{LANG_TRADCHINESE\}.*尚未登入.*模型提供者.*登入並啟動/);
+  assert.match(nsis, /GatewaySignInFailed \$\{LANG_ENGLISH\}.*not signed in.*LLM Provider.*Sign in and start/);
+  assert.match(nsis, /\$\{Case\} "sign-in-failed"\s+StrCpy \$1 "\$\(GatewaySignInFailed\)"/);
+  assert.match(nsis, /GatewaySignInNoTicket \$\{LANG_TRADCHINESE\}.*VPN.*Win\+L.*登入並啟動/);
+  assert.match(nsis, /GatewaySignInNoTicket \$\{LANG_ENGLISH\}.*VPN.*Win\+L.*Sign in and start/);
+  assert.match(nsis, /\$\{Case\} "sign-in-no-ticket"\s+StrCpy \$1 "\$\(GatewaySignInNoTicket\)"/);
+  assert.match(bootstrap, /-cmatch '\^gateway-step [^\r\n]*\bkerberos_rejected\b[^\r\n]*\$'/);
+  assert.match(bootstrap, /\$result -cin @\('builtin-sign-in-pending', 'sign-in-pending'\)[\s\S]*?\$script:gatewaySetupFailure = 'sign-in-failed'/);
 });
 
 test('ZIP fallback replaces partial tar output with files beyond the legacy Windows path limit', { skip: !windows }, () => {

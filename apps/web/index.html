@@ -43,6 +43,7 @@
       </fieldset>
       <p id="gateway-status" role="status"></p>
       <div class="settings-actions">
+        <button id="gateway-setup-sign-in" type="button" data-i18n="llmGateway.sign-in" hidden></button>
         <button id="gateway-save" type="button" class="button-primary" data-i18n="gateway.save" hidden></button>
         <button id="gateway-restart" type="button" class="button-primary" data-i18n="gateway.restart" hidden></button>
         <button id="gateway-skip" type="button" data-i18n="gateway.skip"></button>
@@ -254,11 +255,8 @@
                         <small id="provider-gateway-status" data-i18n="chat.checking"></small>
                       </span>
                     </button>
-                    <label>
-                      <input type="checkbox" role="switch" class="provider-toggle" checked disabled
-                        data-i18n-aria-label="providers.gateway-required" data-i18n-title="providers.gateway-required">
-                      <span data-i18n="ui.enable-choice"></span>
-                    </label>
+                    <span id="provider-gateway-required" class="runtime-badge" data-i18n="providers.required"
+                      data-i18n-title="providers.gateway-required"></span>
                   </div>
                 </nav>
               </div>
@@ -1392,6 +1390,7 @@
         </div>
         <p id="gateway-editor-status" role="status"></p>
         <div class="settings-actions">
+          <button id="gateway-editor-sign-in" type="button" data-i18n="llmGateway.sign-in" hidden></button>
           <button id="gateway-editor-test" type="submit" data-i18n="gateway.test"></button>
           <button id="gateway-editor-save" type="button" data-i18n="ui.save" disabled></button>
           <button id="gateway-editor-cancel" type="button" data-i18n="ui.cancel"></button>

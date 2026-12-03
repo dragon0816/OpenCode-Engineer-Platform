@@ -8,8 +8,7 @@
 
 Unicode true
 ManifestDPIAware true
-SetCompressor lzma
-SetCompressorDictSize 64
+SetCompressor zlib
 SetDatablockOptimize on
 SetDateSave off
 RequestExecutionLevel user
@@ -64,8 +63,7 @@ VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchOEP
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
-Page custom ShowGatewayPreflight
-Page custom ShowGatewayPage SaveGatewayChoice
+Page custom ShowGatewayPreflight ConfirmGatewayInstall
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowSetupResult
 !insertmacro MUI_PAGE_FINISH
@@ -100,8 +98,10 @@ LangString GatewaySettingsFailed ${LANG_TRADCHINESE} "LLM Gateway 無法寫入�
 LangString GatewaySettingsFailed ${LANG_ENGLISH} "LLM gateway setup could not write valid gateway.json settings."
 LangString GatewayRenderFailed ${LANG_TRADCHINESE} "LLM Gateway 無法產生模型服務設定。"
 LangString GatewayRenderFailed ${LANG_ENGLISH} "LLM gateway setup could not generate the model service configuration."
-LangString GatewaySignInFailed ${LANG_TRADCHINESE} "LLM Gateway 未能完成 Windows 上游登入。"
-LangString GatewaySignInFailed ${LANG_ENGLISH} "LLM gateway setup could not complete Windows sign-in to the upstream service."
+LangString GatewaySignInFailed ${LANG_TRADCHINESE} "公司模型服務尚未登入。請連上公司網路後，在 OEP 的「設定 → 模型提供者 → 公司 Gateway」按「登入並啟動」。"
+LangString GatewaySignInFailed ${LANG_ENGLISH} "You are not signed in to the company model service. Connect to the company network, then go to OEP Settings → LLM Provider → Company Gateway and select Sign in and start."
+LangString GatewaySignInNoTicket ${LANG_TRADCHINESE} "Windows 目前沒有公司網域登入憑證。請連上公司網路或 VPN，按 Win+L 鎖定電腦，重新登入 Windows 後，再在 OEP 的「模型提供者」按「登入並啟動」。"
+LangString GatewaySignInNoTicket ${LANG_ENGLISH} "Windows has no company domain sign-in credentials. Connect to the company network or VPN, press Win+L to lock the PC, sign back in to Windows, then select Sign in and start in OEP LLM Provider settings."
 LangString GatewayStartFailed ${LANG_TRADCHINESE} "LLM Gateway 未能啟動並接受連線。"
 LangString GatewayStartFailed ${LANG_ENGLISH} "The LLM gateway did not become ready."
 LangString GatewayModelsFailed ${LANG_TRADCHINESE} "LLM Gateway 未能驗證已設定的模型清單。"
@@ -112,8 +112,8 @@ LangString AppSection ${LANG_TRADCHINESE} "OEP 桌面版"
 LangString AppSection ${LANG_ENGLISH} "OEP desktop app"
 LangString DesktopSection ${LANG_TRADCHINESE} "建立桌面捷徑（首次安裝）"
 LangString DesktopSection ${LANG_ENGLISH} "Desktop shortcut (first installation)"
-LangString Extracting ${LANG_TRADCHINESE} "正在準備安裝檔案…"
-LangString Extracting ${LANG_ENGLISH} "Preparing the installation files…"
+LangString Extracting ${LANG_TRADCHINESE} "步驟 1/6：正在準備安裝套件…"
+LangString Extracting ${LANG_ENGLISH} "Step 1/6: Preparing the installation package…"
 LangString Installing ${LANG_TRADCHINESE} "正在驗證並安裝 OEP，可能需要幾分鐘…"
 LangString Installing ${LANG_ENGLISH} "Verifying and installing OEP. This can take a few minutes…"
 LangString Failed ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成，詳細資訊請見紀錄檔。$\r$\n$LogPath$\r$\n$\r$\n要現在開啟紀錄檔嗎？"
@@ -128,14 +128,16 @@ LangString PreflightConfig ${LANG_TRADCHINESE} "正在讀取目前的 Gateway �
 LangString PreflightConfig ${LANG_ENGLISH} "Reading the current gateway settings…"
 LangString PreflightGateway ${LANG_TRADCHINESE} "正在檢查是否已有 LLM Gateway…"
 LangString PreflightGateway ${LANG_ENGLISH} "Checking for an existing LLM gateway…"
+LangString GatewayInstall ${LANG_TRADCHINESE} "安裝"
+LangString GatewayInstall ${LANG_ENGLISH} "Install"
+LangString GatewayInstallHint ${LANG_TRADCHINESE} "按一下「安裝」，或選取按鈕後按空白鍵。"
+LangString GatewayInstallHint ${LANG_ENGLISH} "Click Install, or focus it and press Space."
 LangString GatewaySubtitle ${LANG_TRADCHINESE} "選擇 OEP 使用的 Gateway。"
 LangString GatewaySubtitle ${LANG_ENGLISH} "Choose the gateway OEP will use."
 LangString GatewayLocal ${LANG_TRADCHINESE} "安裝內建 Gateway，僅供這台電腦使用"
 LangString GatewayLocal ${LANG_ENGLISH} "Install the built-in gateway for this computer only"
 LangString GatewayLocalDetail ${LANG_TRADCHINESE} "無須系統管理員權限，也不會變更防火牆。"
 LangString GatewayLocalDetail ${LANG_ENGLISH} "No firewall changes or administrator approval needed."
-LangString GatewayLocalFirewall ${LANG_TRADCHINESE} "如有防火牆規則，可在「模型提供者」中移除。"
-LangString GatewayLocalFirewall ${LANG_ENGLISH} "You can remove any existing firewall rule in LLM Provider."
 LangString GatewayLan ${LANG_TRADCHINESE} "安裝內建 Gateway，並透過區域網路分享"
 LangString GatewayLan ${LANG_ENGLISH} "Install the built-in gateway and share it on the local network"
 LangString GatewayLanDetail ${LANG_TRADCHINESE} "Windows 會要求系統管理員核准，開放同一子網路的存取。其他電腦需要 Gateway 金鑰。若未核准，Gateway 僅供本機使用。"
@@ -164,12 +166,14 @@ Var GatewayRemoteRadio
 Var GatewayLocalInfo
 Var GatewayRemoteInfo
 Var GatewayPrepared
+Var InstallConfirmed
 Var PreflightProcess
 Var PreflightStarted
 Var PreflightBar
 Var PreflightStatus
 Var PreflightPhase
 Var PreflightPhaseStarted
+Var ArchiveStarted
 
 Function .onInit
   ${GetParameters} $R0
@@ -217,8 +221,19 @@ Function ExtractSetupArchive
   DetailPrint "$(Extracting)"
   SetOutPath "$PLUGINSDIR"
   SetDetailsPrint none
-  ; The published ZIP stores files without compression. Keep the payload LZMA-compressed in setup.
+  System::Call 'kernel32::GetTickCount() i .s'
+  Pop $ArchiveStarted
+  ; The published ZIP stores files without compression. Use zlib for a faster setup decode.
   File /oname=release.zip "${PAYLOAD}"
+  System::Call 'kernel32::GetTickCount() i .r1'
+  IntOp $1 $1 - $ArchiveStarted
+  ClearErrors
+  FileOpen $2 "$LogPath" a
+  ${IfNot} ${Errors}
+    FileSeek $2 0 END
+    FileWrite $2 "setup timing nsis-payload: $1 ms$\r$\n"
+    FileClose $2
+  ${EndIf}
   SetDetailsPrint both
 FunctionEnd
 
@@ -232,9 +247,7 @@ Function CheckInstalled
 FunctionEnd
 
 Function ShowGatewayPreflight
-  ${If} $GatewayPrepared == 1
-    Abort
-  ${EndIf}
+  StrCpy $InstallConfirmed 0
   !insertmacro MUI_HEADER_TEXT "$(PreflightTitle)" "$(GatewaySubtitle)"
   nsDialogs::Create 1018
   Pop $0
@@ -250,7 +263,11 @@ Function ShowGatewayPreflight
   EnableWindow $0 0
   GetDlgItem $0 $HWNDPARENT 3
   EnableWindow $0 0
-  ${NSD_CreateTimer} PollGatewayPreflight 100
+  ${If} $GatewayPrepared == 1
+    Call ShowGatewayChoices
+  ${Else}
+    ${NSD_CreateTimer} PollGatewayPreflight 100
+  ${EndIf}
   nsDialogs::Show
 FunctionEnd
 
@@ -311,7 +328,6 @@ Function PollGatewayPreflight
             ${NSD_SetText} $PreflightStatus "$(PreflightConfig)"
             SendMessage $PreflightBar ${PBM_SETPOS} 33 0
           ${ElseIf} $1 == "loopback-health"
-          ${OrIf} $1 == "firewall"
             ${NSD_SetText} $PreflightStatus "$(PreflightGateway)"
             SendMessage $PreflightBar ${PBM_SETPOS} 66 0
           ${EndIf}
@@ -358,7 +374,7 @@ Function PollGatewayPreflight
         FileClose $0
         ${If} $1 == "lan"
           StrCpy $GatewayMode $1
-          StrCpy $GatewayLocalInfo "firewall"
+          StrCpy $GatewayLocalInfo "deferred"
         ${ElseIf} $1 == "remote"
           StrCpy $GatewayMode $1
           StrCpy $GatewayRemoteInfo "remote"
@@ -377,11 +393,10 @@ Function PollGatewayPreflight
     ${TrimNewLines} $GatewayLocalInfo $GatewayLocalInfo
     ${TrimNewLines} $GatewayRemoteInfo $GatewayRemoteInfo
   ${Else}
-    StrCpy $SkipLaunch 1
+    Call FailSetup
   ${EndIf}
   StrCpy $GatewayPrepared 1
-  SendMessage $PreflightBar ${PBM_SETPOS} 100 0
-  System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${NotifyOuterNext}, p 1, p 0)'
+  Call ShowGatewayChoices
 FunctionEnd
 
 Function LogGatewayPreflight
@@ -407,24 +422,13 @@ Function CancelGatewayPreflight
   ${EndIf}
 FunctionEnd
 
-Function ShowGatewayPage
-  ${If} $SkipLaunch == 1
-    Abort
-  ${EndIf}
+Function ShowGatewayChoices
   !insertmacro MUI_HEADER_TEXT "$(GatewayTitle)" "$(GatewaySubtitle)"
-  nsDialogs::Create 1018
-  Pop $0
-  ${If} $0 == error
-    Call FailSetup
-  ${EndIf}
+  ShowWindow $PreflightStatus ${SW_HIDE}
+  ShowWindow $PreflightBar ${SW_HIDE}
   ${NSD_CreateRadioButton} 0 0 100% 12u "$(GatewayLocal)"
   Pop $GatewayLocalRadio
-  ${If} $GatewayLocalInfo != "local"
-    StrCpy $0 "$(GatewayLocalFirewall)"
-  ${Else}
-    StrCpy $0 "$(GatewayLocalDetail)"
-  ${EndIf}
-  ${NSD_CreateLabel} 12u 14u 92% 23u "$0"
+  ${NSD_CreateLabel} 12u 14u 92% 23u "$(GatewayLocalDetail)"
   Pop $0
   ${NSD_CreateRadioButton} 0 38u 100% 12u "$(GatewayLan)"
   Pop $GatewayLanRadio
@@ -439,7 +443,7 @@ Function ShowGatewayPage
   ${Else}
     StrCpy $0 "$(GatewayRemoteNew)"
   ${EndIf}
-  ${NSD_CreateLabel} 12u 99u 92% 28u "$0"
+  ${NSD_CreateLabel} 12u 99u 92% 24u "$0"
   Pop $0
   ${If} $GatewayMode == "lan"
     ${NSD_Check} $GatewayLanRadio
@@ -448,9 +452,35 @@ Function ShowGatewayPage
   ${Else}
     ${NSD_Check} $GatewayLocalRadio
   ${EndIf}
+  ${NSD_CreateLabel} 0 125u 70% 14u "$(GatewayInstallHint)"
+  Pop $0
+  ${NSD_CreateButton} 72% 124u 28% 15u "$(GatewayInstall)"
+  Pop $0
+  ${NSD_OnClick} $0 ClickGatewayInstall
   GetFunctionAddress $0 SaveGatewayChoice
   nsDialogs::OnBack $0
-  nsDialogs::Show
+  GetDlgItem $0 $HWNDPARENT 3
+  EnableWindow $0 1
+  System::Call 'user32::SetFocus(p $GatewayLocalRadio)'
+FunctionEnd
+
+Function ClickGatewayInstall
+  Pop $0
+  ; A dialog can synthesize BN_CLICKED for Return. Keep the native Next button disabled and ignore Return here.
+  System::Call 'user32::GetKeyState(i 0x0D) i .r0'
+  IntOp $0 $0 & 0x8000
+  ${If} $0 == 0
+  ${AndIf} $InstallConfirmed == 0
+    StrCpy $InstallConfirmed 1
+    System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${NotifyOuterNext}, p 1, p 0)'
+  ${EndIf}
+FunctionEnd
+
+Function ConfirmGatewayInstall
+  ${If} $InstallConfirmed != 1
+    Abort
+  ${EndIf}
+  Call SaveGatewayChoice
 FunctionEnd
 
 Function SaveGatewayChoice
@@ -474,6 +504,10 @@ Function FailSetup
 FunctionEnd
 
 Section "-Install"
+  ${IfNot} ${Silent}
+  ${AndIf} $InstallConfirmed != 1
+    Call FailSetup
+  ${EndIf}
   ${If} $SkipLaunch == 1
     StrCpy $0 0
     Goto done
@@ -624,6 +658,9 @@ Function ReadGatewaySetupResult
       ${Break}
     ${Case} "sign-in-failed"
       StrCpy $1 "$(GatewaySignInFailed)"
+      ${Break}
+    ${Case} "sign-in-no-ticket"
+      StrCpy $1 "$(GatewaySignInNoTicket)"
       ${Break}
     ${Case} "start-failed"
       StrCpy $1 "$(GatewayStartFailed)"

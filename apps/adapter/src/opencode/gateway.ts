@@ -204,9 +204,9 @@ export async function invalidModelResponse(response: Response) {
 
 /** `invalidModel` hears of a model the gateway says it does not serve, so OEP refreshes its model list instead of retrying. */
 export function gatewayPing(options: GatewayConnection, invalidModel?: (alias: string) => void) {
-  const { target } = gatewayEndpoint(options, 'chat/completions');
   return async (alias: string) => {
     try {
+      const { target } = gatewayEndpoint(options, 'chat/completions');
       const response = await (options.fetch ?? fetch)(target, {
         method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8_000),
         headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(options) },
@@ -367,19 +367,22 @@ export const relayIdleMs = 600_000;
 export async function startGateway(options: GatewayConnection & {
   alias: string; trace: (value: GatewayTrace) => void; web?: boolean; aliases?: readonly string[]; managed?: boolean; scoped?: boolean;
   additionalAlias?: (alias: string) => boolean;
+  upstream?: GatewayConnection;
   /** Tests only: a shorter idle limit. */
   relayLimits?: { idleMs: number };
   /** Called when the gateway answers that it does not serve a model (health ping or model request). */
   invalidModel?: (model: string) => void;
 }) {
   const { idleMs } = options.relayLimits ?? { idleMs: relayIdleMs };
-  const { target, markers } = gatewayEndpoint(options, 'chat/completions');
+  const upstreamConnection = options.upstream ?? options;
+  const markers = new Set(gatewayEndpoint(upstreamConnection, 'chat/completions').markers);
+  const upstreamKeys = new Set([upstreamConnection.key]);
   const key = randomBytes(32).toString('hex');
   // Secrets the owner enters in OEP during this run (secure secret entry) join the fixed markers at once.
   const added = new Set<string>();
   // Only credentials count for prefix withholding. The gateway URL and host are replaced when they appear whole, but
   // their prefixes ("h", "http", "1", "127.") are ordinary text and reveal nothing.
-  const credentials = () => [options.key, key, ...added];
+  const credentials = () => [...upstreamKeys, key, ...added];
   let redactSecrets = redactFields([...markers, key], credentials());
   /**
    * Text someone wrote, complete or cut off: transport markers are stripped, whole secrets are replaced, and an end that
@@ -396,7 +399,7 @@ export async function startGateway(options: GatewayConnection & {
   };
   const credential = Buffer.from(`Bearer ${key}`);
   const allowed = options.aliases ?? [options.alias];
-  const testModel = gatewayPing(options, options.invalidModel);
+  const testModel = gatewayPing(upstreamConnection, options.invalidModel);
   const ping = async (alias: string) => allowed.includes(alias) && testModel(alias);
   // Turns of different conversations run at the same time; a request belongs to the turn whose marker its latest
   // turn message carries (owner decision 2026-12-02).
@@ -547,9 +550,11 @@ export async function startGateway(options: GatewayConnection & {
             sentAt = Date.now();
             idleTimer = setTimeout(silence, idleMs);
             upstreamStatus = null;
-            upstream = await (options.fetch ?? fetch)(target, {
+            const connection = { ...upstreamConnection };
+            const { target } = gatewayEndpoint(connection, 'chat/completions');
+            upstream = await (connection.fetch ?? fetch)(target, {
               method: 'POST', redirect: 'manual', signal,
-              headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(options) },
+              headers: { 'content-type': 'application/json', ...gatewayAuthHeaders(connection) },
               body: prepared.payload,
             });
             upstreamStatus = upstream.status;
@@ -680,7 +685,7 @@ export async function startGateway(options: GatewayConnection & {
       status = abort.signal.aborted ? 499 : 502;
       error = abort.signal.aborted ? 'cancelled' :
         reason instanceof DOMException && reason.name === 'TimeoutError' ? 'timeout' :
-        upstreamStatus === null && localGatewayRestarting(options.url, reason) ? 'local-gateway-restarting' :
+        upstreamStatus === null && localGatewayRestarting(upstreamConnection.url, reason) ? 'local-gateway-restarting' :
         upstreamStatus === null ? 'transport' : 'invalid-completion';
     } finally {
       attempt?.finish(status === 200);
@@ -701,6 +706,11 @@ export async function startGateway(options: GatewayConnection & {
   });
   return {
     baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key, redact, addMarker, ping,
+    protectUpstream(connection: GatewayConnection) {
+      for (const marker of gatewayEndpoint(connection, 'chat/completions').markers) markers.add(marker);
+      upstreamKeys.add(connection.key);
+      redactSecrets = redactFields([...markers, key, ...added], credentials());
+    },
     requestCursor: () => requests,
     /** Adds a running turn and returns the function that ends it; without a turn, ends every turn. */
     setTurnBoundary: (value?: TurnBoundary) => {

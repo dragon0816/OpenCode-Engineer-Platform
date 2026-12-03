@@ -57,7 +57,7 @@ export function importKnowledgeRepository(path: string, folder: string, source?:
 }
 
 export async function startKnowledgeRuntime(profile: string, audit: string,
-  options: Pick<Parameters<typeof startGateway>[0], 'url' | 'key' | 'alias' | 'fetch' | 'additionalAlias' | 'invalidModel'> & { aliases: readonly string[] },
+  options: Pick<Parameters<typeof startGateway>[0], 'url' | 'key' | 'alias' | 'fetch' | 'upstream' | 'additionalAlias' | 'invalidModel'> & { aliases: readonly string[] },
   defaultAlias: () => string, modelSeat: ModelSeat) {
   const databaseRoot = dirname(profile);
   const path = join(databaseRoot, knowledgeFile);
@@ -75,14 +75,23 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
     relay = await startGateway({ ...options, web: true,
       trace: (row) => appendFileSync(join(audit, 'knowledge-gateway.jsonl'), JSON.stringify(row) + '\n') });
     const queryStore = reader = new KnowledgeStore(path, true);
-    const models = new Map(options.aliases.map((alias) => [alias, knowledgeModel(relay!, alias)]));
-    const benchmarks = new Map([...models].map(([alias, model]) => [alias,
-      new KnowledgeAsk(queryStore, (question, evidence, signal, repair) =>
-        modelSeat.run(() => model(question, evidence, signal, repair), signal))]));
-    const ask = () => benchmarks.get(defaultAlias())!;
+    const benchmarks = new Map<string, KnowledgeAsk>();
     // MCP asks already hold the OpenCode turn's model seat.
     const nested = new ModelSeat(1);
-    const scoped = new Map([...models].map(([alias, model]) => [alias, new KnowledgeAsk(queryStore, model)]));
+    const scoped = new Map<string, KnowledgeAsk>();
+    function updateModels() {
+      for (const alias of benchmarks.keys()) {
+        if (!options.aliases.includes(alias)) { benchmarks.delete(alias); scoped.delete(alias); }
+      }
+      for (const alias of options.aliases) {
+        if (benchmarks.has(alias)) continue;
+        const model = knowledgeModel(relay!, alias);
+        benchmarks.set(alias, new KnowledgeAsk(queryStore, (question, evidence, signal, repair) =>
+          modelSeat.run(() => model(question, evidence, signal, repair), signal)));
+        scoped.set(alias, new KnowledgeAsk(queryStore, model));
+      }
+    }
+    updateModels();
     const scopedAsk = async (input: AskRequest, signal: AbortSignal, resolve: () => AskScope | undefined, inTurn = false,
       beforeRequest?: () => void) => {
       const model = resolve()?.model;
@@ -109,10 +118,11 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
       }
       return { vault: input.vault, revision: publication.revision, snapshotHash: publication.hash, ...queryBi(snapshot, input) };
     };
-    return { get ask() { return ask(); }, scopedAsk, scopedBi, biBindings, benchmarks, reviewStore: store, overview: () => queryStore.overview(),
+    return { get ask() { return benchmarks.get(defaultAlias())!; }, scopedAsk, scopedBi, biBindings, benchmarks, updateModels,
+      protectUpstream: relay.protectUpstream, reviewStore: store, overview: () => queryStore.overview(),
       ocrVision: ocrVision(relay, modelSeat, options.aliases, defaultAlias),
       propose: (prompt: string, input: unknown, signal: AbortSignal, model = defaultAlias(), beforeRequest?: () => void, maxTokens?: number) =>
-        modelSeat.run(() => knowledgeCompletion(relay!, models.has(model) ? model : defaultAlias(), prompt, input, signal, beforeRequest, maxTokens), signal),
+        modelSeat.run(() => knowledgeCompletion(relay!, benchmarks.has(model) ? model : defaultAlias(), prompt, input, signal, beforeRequest, maxTokens), signal),
       workflowInTurn: (prompt: string, input: unknown, signal: AbortSignal, model: string, beforeRequest?: () => void, maxTokens?: number) =>
         nested.run(() => knowledgeCompletion(relay!, model, prompt, input, signal, beforeRequest, maxTokens), signal),
       close };

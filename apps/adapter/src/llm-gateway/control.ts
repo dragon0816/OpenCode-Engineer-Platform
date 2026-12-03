@@ -19,6 +19,7 @@ export const builtinGatewayStates = ['serving', 'starting', 'stopped', 'not-ours
 export type BuiltinGatewayState = typeof builtinGatewayStates[number];
 export type GatewayCliResult = { code: number | null; json?: Record<string, unknown> };
 export type GatewayCli = (args: string[]) => Promise<GatewayCliResult>;
+type QuickObservation = { raw?: Record<string, unknown>; view: BuiltinGatewayView; operation: number };
 
 /** Runs `oep_gateway_run.py --home <home> <args>` and parses the one JSON object it prints. */
 export function pythonGatewayCli(python: string, bootstrap: string, home: string, run: CommandRunner = runCommand): GatewayCli {
@@ -65,8 +66,9 @@ function gatewayIssue(status: Record<string, unknown>): BuiltinGatewayIssue | nu
 }
 
 const integer = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-const refreshErrors = new Set(['no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token',
-  'expired_token', 'not_windows', 'no_upstream', 'not_managed']);
+const refreshErrors = ['no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token',
+  'expired_token', 'not_windows', 'no_upstream', 'not_managed'] as const;
+export const gatewayRefreshError = (value: unknown) => refreshErrors.find(code => code === value);
 
 /** Maps `status` JSON (never containing values) to the card's view. */
 export function gatewayView(status: Record<string, unknown> | undefined, firewallRule: FirewallRuleState, installed: boolean,
@@ -82,8 +84,7 @@ export function gatewayView(status: Record<string, unknown> | undefined, firewal
   const state: BuiltinGatewayState = raw === 'serving' && !ours ? 'not-ours' : raw;
   const days = integer(token.days_left);
   const test = status.last_test as { at?: unknown; results?: { ok?: unknown }[] } | undefined;
-  const refreshError = typeof status.last_refresh_error === 'string' && refreshErrors.has(status.last_refresh_error)
-    ? status.last_refresh_error : null;
+  const refreshError = gatewayRefreshError(status.last_refresh_error) ?? null;
   return {
     installed, state, ours, managed: status.managed !== false, configured: status.configured === true,
     upstreamConfigured: status.upstream_configured === true || status.configured === true,
@@ -158,6 +159,17 @@ export class BuiltinGateway {
     const [result, rule] = await Promise.all([this.cli(['status']), this.firewall()]);
     this.last = gatewayView(result.json, rule, true);
     return this.snapshot()!;
+  }
+
+  /** The watch and recovery share one observation, without querying Task Scheduler or Windows Firewall. */
+  async quickStatus(): Promise<QuickObservation> {
+    const installed = this.installed();
+    const operation = this.operation;
+    const result = installed ? await this.cli?.(['status', '--quick']).catch(() => undefined) : undefined;
+    const view = gatewayView(result?.json, this.firewallCache?.state ?? 'unknown', installed);
+    if (installed && this.last) view.autostart = this.last.autostart;
+    if (operation === this.operation && !this.busy) this.last = view;
+    return { raw: result?.json, view, operation };
   }
 
   private async run(args: string[]) {
@@ -239,7 +251,7 @@ export class BuiltinGateway {
     this.misses = this.healthyChecks = this.recoveryAttempts = this.retryAt = 0;
   }
 
-  async checkRecovery(selected: () => boolean, clock = Date.now) {
+  async checkRecovery(selected: () => boolean, clock = Date.now, observation?: QuickObservation) {
     if (this.busy || this.checkingRecovery) return;
     if (!selected()) { this.resetRecovery(); return; }
     const home = this.home;
@@ -249,8 +261,9 @@ export class BuiltinGateway {
     this.checkingRecovery = true;
     const operation = this.operation;
     try {
-      const observed = (await this.cli(['status', '--quick']).catch(() => undefined))?.json;
-      if (!recover() || operation !== this.operation) return;
+      const quick = observation ?? await this.quickStatus();
+      if (!recover() || quick.operation !== operation || operation !== this.operation) return;
+      const observed = quick.raw;
       const issue = observed && gatewayIssue(observed)?.code;
       if (observed?.state === 'serving' && observed.ours === true && issue !== 'port-in-use') {
         this.recovery = undefined;
@@ -328,7 +341,7 @@ export class BuiltinGateway {
       const result = this.installed() && this.cli ? await this.cli(['refresh-token', '--force', '--restart']) : undefined;
       if (!result) throw new HttpError(409, 'llm-gateway-not-installed');
       const code = typeof result.json?.code === 'string' ? result.json.code : 'script_failed';
-      return { renewed: result.json?.ok === true, code: refreshErrors.has(code) || ['renewed', 'unchanged', 'not_due'].includes(code) ? code : 'script_failed',
+      return { renewed: result.json?.ok === true, code: gatewayRefreshError(code) ?? (['renewed', 'unchanged', 'not_due'].includes(code) ? code : 'script_failed'),
         status: await this.status() };
     });
   }

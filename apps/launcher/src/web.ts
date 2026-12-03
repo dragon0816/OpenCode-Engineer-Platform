@@ -111,7 +111,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
               (store.gatewayUsesBuiltin() || existsSync(join(data, gatewayBuiltinSetupFile)));
             await builtinGateway?.startOnLaunch(selected).catch(() => undefined);
           }
-          const gateway = await startupGatewayConnection(data, store, credentials, preferUserCredentials, homes, test?.fetchGateway)
+          const gateway = await startupGatewayConnection(data, store, credentials, preferUserCredentials, homes, test?.fetchGateway, builtinGateway)
             .catch(() => ({ url: undefined, key: undefined })); // Keep setup available if credential access fails.
           adoptUntrustedLocalMcp(store.customMcpServers(), definition => store.saveCustomMcp(definition));
           return { customMcp: store.customMcpServers(), gateway };

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { skillDiscovery } from '../../adapter/src/runs/capability-library.ts';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import type { startLoopbackMcp } from '../../adapter/src/opencode/loopback-mcp.ts';
@@ -59,14 +59,18 @@ export function readinessIssue(error: unknown): { reason: string; retry: boolean
   return { reason: 'unexpected-readiness-error', retry: false };
 }
 
-function config(relay: { baseURL: string; key: string }, aliases: readonly string[], web: boolean, mcp?: McpRegistration) {
+function modelConfig(aliases: readonly string[]) {
+  return { providers: { [providerID]: { models: Object.fromEntries(aliases.map(alias => [alias, {
+    modelID: alias, capabilities: { tools: true, input: ['text', 'image', 'pdf'], output: ['text'] },
+    limit: { context: 32_000, output: 2048 },
+  }])) } } };
+}
+
+function config(relay: { baseURL: string; key: string }, web: boolean, mcp?: McpRegistration) {
   const template = JSON.parse(readFileSync(atRepo('config/opencode.example.jsonc'), 'utf8'));
   const provider = template.providers[providerID];
   provider.settings = { baseURL: relay.baseURL, apiKey: relay.key };
-  provider.models = Object.fromEntries(aliases.map((alias) => [alias, {
-    modelID: alias, capabilities: { tools: true, input: ['text', 'image', 'pdf'], output: ['text'] },
-    limit: { context: 32_000, output: 2048 },
-  }]));
+  delete provider.models;
   // OEP bounds the history of every model request in its relay (history limits). OpenCode's own automatic compaction
   // sends a summary request that carries no OEP turn nonce, so the scoped relay refuses it (409) and the whole turn
   // fails, again on every retry. Long conversations therefore rely on the relay's history limit only.
@@ -132,6 +136,15 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
     };
     const temp = folder('temp');
     const workspace = folder('workspace');
+    const modelDirectory = folder('model-config');
+    const modelPath = join(modelDirectory, 'opencode.json');
+    const writeModels = (models: readonly string[]) => {
+      const pending = modelPath + '.tmp';
+      writeFileSync(pending, JSON.stringify(modelConfig(models)));
+      renameSync(pending, modelPath);
+    };
+    let configuredModels = [...aliases];
+    writeModels(configuredModels);
     const password = randomBytes(32).toString('hex');
     const port = await freePort();
     const redactLocal = redactFields([repo, root, profile ?? '', password, relay.key]);
@@ -143,7 +156,7 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
       ...baseEnv, HOME: profile ?? control, USERPROFILE: profile ?? control, APPDATA: persistent('roaming'), LOCALAPPDATA: persistent('local'), TEMP: temp, TMP: temp,
       XDG_CONFIG_HOME: persistent('config'), XDG_DATA_HOME: persistent('data'), XDG_CACHE_HOME: persistent('cache'), XDG_STATE_HOME: persistent('state'),
       OPENCODE_TEST_HOME: profile ?? control, OPENCODE_PASSWORD: password,
-      OPENCODE_CONFIG_CONTENT: config(relay, aliases, Boolean(profile), mcp),
+      OPENCODE_CONFIG_DIR: modelDirectory, OPENCODE_CONFIG_CONTENT: config(relay, Boolean(profile), mcp),
       OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1',
       OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_FLAGS: '-automations',
       OEP_JOB_EXE: exe, OEP_JOB_PORT: String(port), ...(testScope && { OEP_JOB_TEST_SCOPE: testScope }),
@@ -186,7 +199,19 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
       if (!job.alive()) throw await job.startupError();
       starting = false;
       job.finishStartup();
-      return { endpoint, control, version, pid, members, unauthorized, stop: job.stop, finished: job.finished };
+      return { endpoint, control, version, pid, members, unauthorized, stop: job.stop, finished: job.finished,
+        async reloadModels(models: readonly string[]) {
+          writeModels(models);
+          try {
+            await endpoint.reloadLocations();
+            configuredModels = [...models];
+          }
+          catch (error) {
+            writeModels(configuredModels);
+            await endpoint.reloadLocations().catch(() => {});
+            throw error;
+          }
+        } };
     } catch (error) {
       const failure = error instanceof StartupFailure ? error : await job.startupError(error);
       const report = failure instanceof StartupFailure ? failure.report : undefined;

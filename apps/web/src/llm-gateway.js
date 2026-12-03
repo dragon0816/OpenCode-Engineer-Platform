@@ -2,7 +2,6 @@
 // at /api/settings/llm-gateway. The key is copied on the server to this computer's clipboard and never reaches the page.
 import { errorText, request } from './api.js';
 import { joinText, message, setText } from './i18n.js';
-import { reloadAfterRestart } from './gateway-setup.js';
 
 const route = '/api/settings/llm-gateway';
 const refreshMessages = {
@@ -33,9 +32,14 @@ const recoveryMessages = { 'sign-in': message('llmGateway.auto-sign-in-failed'),
 const recoveryText = view => view?.recovery?.state === 'restarting' ? message('llmGateway.auto-restarting')
   : view?.recovery?.state === 'backoff' ? recoveryMessages[view.recovery.reason] : undefined;
 
+export const gatewayNeedsSignIn = view => Boolean(view?.managed && ['token-missing', 'token-expired'].includes(view.issue?.code));
+
 export function gatewayIssueText(view) {
   const { issue, port } = view;
   if (!issue) return stateMessages(port)[view.state];
+  if (gatewayNeedsSignIn(view) && ['no_kerberos_ticket', 'kerberos_rejected'].includes(view.refreshError)) {
+    return refreshMessages[view.refreshError];
+  }
   if (issue.code === 'config-invalid' && issue.line && issue.column) return message('llmGateway.issue-config-location', issue);
   if (issue.code === 'crashed') return joinText([message('llmGateway.issue-crashed'),
     crashMessages[issue.summary] ?? crashMessages['unexpected-exit']], ' ');
@@ -43,7 +47,7 @@ export function gatewayIssueText(view) {
   return issueMessages[issue.code];
 }
 
-export function bindLlmGateway(openUpstream, recheckModels) {
+export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
   const find = (id) => document.getElementById(id);
   const card = find('llm-gateway-card');
   const state = find('llm-gateway-state');
@@ -67,6 +71,8 @@ export function bindLlmGateway(openUpstream, recheckModels) {
   let view;
   let busy = false;
   let poll;
+  let pollState;
+  let pollAttempts = 0;
   let signInNote;
   let startingAfterSignIn = false;
   let applying = false;
@@ -87,6 +93,7 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     const managed = installed && view.managed;
     buttons.install.hidden = installed || !view?.installAvailable;
     const needed = recovery();
+    showCompanySignIn(Boolean(managed && (view.active || view.pending) && needed?.action === 'sign-in'));
     buttons.start.hidden = !managed || !view.configured || view.state !== 'stopped' || needed;
     buttons.stop.hidden = !view?.ours;
     buttons.test.hidden = !view || view.state === 'absent';
@@ -101,9 +108,9 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     credentials.hidden = Boolean(view?.active || view?.pending);
     for (const { location, notice, text, button } of signInNotices) {
       if (location === 'chat' && !view?.active && !view?.pending) { notice.hidden = true; continue; }
-      const automatic = recoveryText(view);
+      const automatic = view?.recovery?.state === 'backoff' && needed?.text === refreshMessages.no_kerberos_ticket ? undefined : recoveryText(view);
       notice.hidden = !needed && !automatic && !signInNote && !(view?.state === 'starting' && (view.active || view.pending));
-      setText(text, signInNote && needed && !busy ? joinText([needed.text, signInNote], ' ')
+      setText(text, signInNote && needed && !busy && needed.text !== signInNote ? joinText([needed.text, signInNote], ' ')
         : signInNote ?? automatic ?? needed?.text ?? (view?.state === 'starting' ? gatewayIssueText(view) : ''));
       if (needed) setText(button, recoveryLabels[needed.action]);
       button.hidden = !needed;
@@ -112,8 +119,6 @@ export function bindLlmGateway(openUpstream, recheckModels) {
   }
 
   function render(next) {
-    const wasStarting = view?.state === 'starting';
-    const hadIssue = Boolean(view?.issue);
     if (next?.issue && view?.state === 'serving') signInNote = undefined;
     view = next;
     card.hidden = !next?.available;
@@ -138,32 +143,42 @@ export function bindLlmGateway(openUpstream, recheckModels) {
       signInNote = next.state === 'serving' ? message('llmGateway.signed-in') : next.configured
         ? message('llmGateway.sign-in-start-failed') : message('llmGateway.refresh-no-upstream');
     }
-    if (next.state === 'serving' && !next.issue && (next.pending || next.needsReconnect)) void applyPending(next.needsReconnect);
-    else if (next.state === 'serving' && !next.issue && (signInFinished || next.active && (wasStarting || hadIssue))) void recheckModels();
-    if (next.active || next.pending || next.state === 'starting' && !card.closest('[hidden]')) {
-      poll = setTimeout(() => void load(), next.state === 'starting' ? 2000 : next.pending ? 5000 : 10000);
-    }
+    schedulePoll();
     update();
   }
 
-  async function applyPending(reconnect) {
+  function schedulePoll() {
+    clearTimeout(poll);
+    if (!view || !(view.active || view.pending || view.state === 'starting' && !card.closest('[hidden]'))) return;
+    const healthy = view.state === 'serving' && !view.issue && !view.pending && view.model?.aliases.some(model => model.healthy);
+    const status = healthy ? 'ready' : view.issue?.code ?? view.state;
+    if (status !== pollState) pollAttempts = 0;
+    pollState = status;
+    const delay = healthy ? 16_000 : Math.min(120_000, 2_000 * 2 ** Math.min(pollAttempts++, 6));
+    poll = setTimeout(() => void load(Boolean(view.active || view.pending)), delay);
+  }
+
+  async function refreshReady() {
     if (applying) return;
     applying = true;
     try {
-      const result = await request('/api/settings/model/gateway/detect', { data: reconnect ? { builtin: true } : { automatic: true } });
-      if (result.state === 'restarting') {
-        clearTimeout(poll);
-        await reloadAfterRestart(result, 'applied');
+      const result = await request('/api/settings/model/gateway/detect', { data: { builtin: true } });
+      if (result.state === 'connected') {
+        updateModels(result.model);
+        render({ ...view, active: true, pending: false, needsReconnect: false, model: result.model });
       }
     } catch { /* Active work or a failed probe leaves the selection pending for the next check. */ }
     finally { applying = false; }
   }
 
-  async function load() {
+  async function load(observed = false) {
     try {
-      const next = await request(route);
-      if (!busy) render(next);
-    } catch { if (!view) render(undefined); }
+      const next = await request(observed ? route + '/observed' : route);
+      if (!busy) {
+        if (next.model && !applying) updateModels(next.model);
+        render(next);
+      } else if (observed) schedulePoll();
+    } catch { if (!view) render(undefined); else if (observed) schedulePoll(); }
   }
 
   async function act(action, data = {}, done) {
@@ -188,6 +203,7 @@ export function bindLlmGateway(openUpstream, recheckModels) {
   async function signIn() {
     if (busy) return;
     busy = true;
+    pollAttempts = 0;
     signInNote = message('llmGateway.signing-in');
     update();
     try {
@@ -200,7 +216,9 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     finally {
       busy = false;
       update();
+      if ((view?.active || view?.pending) && view.state === 'serving' && !view.issue) void refreshReady();
     }
+    return { status: view, text: signInNote };
   }
 
   for (const { button } of signInNotices) button.addEventListener('click', () => {
@@ -252,5 +270,5 @@ export function bindLlmGateway(openUpstream, recheckModels) {
     signInNote = undefined;
     void act('upstream', { url: find('llm-gateway-upstream-url').value.trim(), models: find('llm-gateway-upstream-models').value });
   });
-  return load;
+  return { load, signIn };
 }

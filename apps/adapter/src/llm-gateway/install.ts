@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { GatewayBuiltinStage } from '../../../../packages/contracts/src/gateway-handoff.ts';
-import { pythonGatewayCli } from './control.ts';
+import { gatewayRefreshError, pythonGatewayCli } from './control.ts';
 import type { GatewayCli } from './control.ts';
 import type { GatewayHomes } from './detect.ts';
 import { findLocalGatewayUpstream } from './import-upstream.ts';
@@ -24,7 +24,8 @@ export type BuiltinInstallOptions = {
 type BuiltinSetupStep = 'runtime' | 'stop' | 'port' | 'settings' | 'render' | 'autostart' | 'sign-in' | 'start' | 'models';
 export type BuiltinSetupProgress = {
   step: BuiltinSetupStep; result: 'ok' | 'failed' | 'missing' | 'invalid'; port?: number; count?: number;
-  reason?: 'readiness-timeout' | 'port-in-use' | 'wrong-port' | 'not-owned' | 'process-stopped' | 'status-unavailable';
+  reason?: 'readiness-timeout' | 'port-in-use' | 'wrong-port' | 'not-owned' | 'process-stopped' | 'status-unavailable' |
+    NonNullable<ReturnType<typeof gatewayRefreshError>>;
 };
 
 /** Install the runtime and initialize the home before starting the gateway or registering it at logon. */
@@ -108,7 +109,11 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   if (!configured) return lan ?? (config === 'invalid' ? 'builtin-config-invalid' : 'builtin-needs-upstream');
   if ((await run(['sync']))?.ok !== true) { report('render', 'failed'); return lan ?? 'builtin-render-failed'; }
   report('render', 'ok');
-  if ((await run(['refresh-token', '--force']))?.ok !== true) { report('sign-in', 'failed'); return lan ?? 'builtin-sign-in-pending'; }
+  const signIn = await run(['refresh-token', '--force']);
+  if (signIn?.ok !== true) {
+    report('sign-in', 'failed', { reason: gatewayRefreshError(signIn?.code) ?? 'status-unavailable' });
+    return lan ?? 'builtin-sign-in-pending';
+  }
   report('sign-in', 'ok');
   const ready = (status: Record<string, unknown> | undefined) =>
     status?.ok === true && status.state === 'serving' && status.ours === true && status.port === port;
