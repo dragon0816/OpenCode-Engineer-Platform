@@ -15,7 +15,9 @@ const terminalScript = atRepo('scripts/windows/project-terminal.ps1');
 const run = promisify(execFile);
 const revokedSuffix = '.permit.revoked';
 /** The forms a launch permit takes on disk (unconsumed, consumed, revoked), and a record that was never completed. */
-const permitForms = ['.permit', '.launch', revokedSuffix, '.json.tmp'];
+const permitForms = ['.permit', '.launch', revokedSuffix, '.json.tmp', '.end', '.end.tmp'];
+/** The longest request a terminal's wrapper takes to end programs of its Job, in characters. The wrapper has the same number. */
+export const endRequestLimit = 4096;
 
 type Writer = { kind: typeof kinds[number]; project: string; session?: string };
 type Reservation = Writer & { id: string; folder: string; owner: string };
@@ -115,6 +117,14 @@ export async function windowsWrapperGone(pid: number, started: string, stop: boo
   return state === 'gone';
 }
 
+/** A writer Job was asked for by a caller that does not hold the project folder. Named so that the log says so. */
+export class WriterUnreserved extends Error {
+  constructor() {
+    super('Project writer has no folder reservation');
+    this.name = 'WriterUnreserved';
+  }
+}
+
 const running = (child: ChildProcess) => child.exitCode === null && child.signalCode === null;
 
 /** Ends a process this adapter started. Its handle identifies it, so a reused PID cannot be hit. */
@@ -195,6 +205,8 @@ export class ProjectWriterJobs {
   private launch(id: string) { return join(this.root, id + '.launch'); }
   /** The revoked permit: durable proof that this reservation's wrapper launched nothing and never can. */
   private revoked(id: string) { return join(this.root, id + revokedSuffix); }
+  /** A request to the Job's own wrapper to end single programs (see EndRequested in project-terminal-job.cs). */
+  private endRequest(id: string) { return join(this.root, id + '.end'); }
   private lock(id: string) { return 'writer:' + id; }
 
   private reserve(record: Reservation, live?: AbortController) {
@@ -232,7 +244,7 @@ export class ProjectWriterJobs {
   /** The record goes first. Proof of a revoked permit goes after it, so a crash in between cannot restore the lock. */
   private forget(id: string) {
     this.removeRecord(id);
-    for (const path of [this.permit(id), this.launch(id), this.revoked(id)]) this.remove(path);
+    for (const path of [this.permit(id), this.launch(id), this.revoked(id), this.endRequest(id), this.endRequest(id) + '.tmp']) this.remove(path);
   }
 
   has(id: string) { return this.entries.has(id); }
@@ -316,13 +328,50 @@ export class ProjectWriterJobs {
   private job(entry: Entry): WriterJob {
     const { id } = entry.record;
     return { id, permit: this.permit(id), stop: () => this.stop(id), wrapper: child => { entry.wrapper = child; },
-      programs: programs => { entry.programs = programs; }, endProcesses: processes => this.endProcesses(id, processes) };
+      programs: programs => { entry.programs = programs; }, endProcesses: processes => this.endInJob(entry, processes) };
+  }
+
+  /**
+   * Ends single programs of a Job. The Job's own wrapper is asked first: it already runs the native code and looks for
+   * a request ten times a second, so the programs end within a fraction of a second. Where it does not take the
+   * request (a wrapper that hangs), a new PowerShell process does the same, which takes seconds because it compiles the
+   * native code first. Both verify each process the same way: it is the reported one and a member of this Job.
+   */
+  private async endInJob(entry: Entry, processes: string[]) {
+    const { id } = entry.record;
+    const listed = processes.filter(process => /^\d{1,10}:[1-9]\d{0,19}$/.test(process));
+    if (!listed.length) return;
+    // A list the wrapper would not take (see EndRequestLimit in project-terminal-job.cs) goes the other way at once.
+    if (entry.wrapper && running(entry.wrapper) && listed.join(',').length <= endRequestLimit && await this.requestEnd(id, listed)) return;
+    await this.endProcesses(id, listed);
+  }
+
+  /** True once the wrapper took the request away. False when it did not, with the request withdrawn. */
+  private async requestEnd(id: string, listed: string[]) {
+    const request = this.endRequest(id);
+    try {
+      // Written whole and then renamed, so the wrapper never reads half a list.
+      writeFileSync(request + '.tmp', listed.join(','), { flush: true });
+      renameSync(request + '.tmp', request);
+    } catch {
+      this.remove(request + '.tmp');
+      return false;
+    }
+    for (const asked = Date.now(); Date.now() - asked < 1_500;) {
+      if (!existsSync(request)) return true;
+      await delay(25, undefined, { ref: false });
+    }
+    try { rmSync(request); }
+    catch { return !existsSync(request); }
+    return false;
   }
 
   async run<T>(folder: string, owner: string, writer: Writer, signal: AbortSignal,
     operation: (job: WriterJob | undefined, active: AbortSignal) => T | Promise<T>) {
     signal.throwIfAborted();
-    if (this.locks.holder(folder) !== owner) throw new Error('Project writer has no folder reservation');
+    // The caller must hold the folder. It need not be the first of its owners: a terminal whose program started by
+    // itself is recorded next to the writer that was already at work (see FolderHold.join).
+    if (!this.locks.holds(folder, owner)) throw new WriterUnreserved();
     if (!this.members) return operation(undefined, signal);
     const id = randomUUID();
     const record: Reservation = { ...writer, id, folder, owner };

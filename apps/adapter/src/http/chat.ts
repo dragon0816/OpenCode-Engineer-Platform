@@ -77,7 +77,7 @@ import { ocrOptions, sandboxOcr } from '../runs/document-recognition.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
 import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
-import { runTerminalFolder } from '../runs/terminal-folder.ts';
+import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
 import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
 import { toolUseGuidance } from '../opencode/tool-groups.ts';
@@ -125,6 +125,31 @@ const helperProcessHolder = 'helper-process:';
 
 /** The turn's message provably never left OEP (see submitOnce). */
 class SubmissionUnsent extends Error {}
+
+/**
+ * How long the owner's Stop waits for OpenCode before it closes the turn without its confirmation. An OpenCode that does
+ * not answer at all (a suspended process still accepts connections) must not hold the turn any longer than this.
+ */
+export const ownerStopWaitMs = 4_000;
+
+/**
+ * The owner's own Stop of a turn that is running. `asked` is aborted at the Stop and `limit` when OpenCode's time to
+ * confirm it is over. Every wait for OpenCode on the way from the Stop to the closed turn ends with `limit`.
+ */
+type OwnerStop = { asked: AbortController; limit: AbortController };
+
+/** Resolves with the operation's value, or with undefined once `limit` is aborted, whatever the operation does then. */
+function within<T>(limit: AbortSignal, operation: Promise<T>): Promise<T | undefined> {
+  if (limit.aborted) {
+    void operation.catch(() => {});
+    return Promise.resolve(undefined);
+  }
+  return new Promise((resolve, reject) => {
+    const over = () => resolve(undefined);
+    limit.addEventListener('abort', over, { once: true });
+    operation.then(resolve, reject).finally(() => limit.removeEventListener('abort', over));
+  });
+}
 
 function turnReply(data: Awaited<ReturnType<typeof latestMessages>>, submissionID: string) {
   const index = data.findIndex(({ id, type }) => id === submissionID && type === 'user');
@@ -335,7 +360,7 @@ export class ChatService {
   private readonly switching = new Set<string>();
   // Tool groups each conversation engaged (see tool-groups.ts), kept offered after their calls leave the history window.
   private readonly engagedGroups = new Map<string, Set<string>>();
-  private readonly executing = new Map<string, { stop: AbortController; done: Promise<void> }>();
+  private readonly executing = new Map<string, { stop: AbortController; done: Promise<void>; ownerStop: OwnerStop }>();
   private building?: { builder: Builder; sandbox: PythonSandbox; environments: PythonEnvironments };
   private secrets?: SecretDestinations;
   private readonly queued = new Map<string, QueueReason>();
@@ -1514,13 +1539,19 @@ export class ChatService {
       return 'cancelled';
     }
     const stop = new AbortController();
+    const ownerStop: OwnerStop = { asked: new AbortController(), limit: new AbortController() };
     const waiting = AbortSignal.any([this.stop.signal, signal, stop.signal]);
     let reconciling: 'interrupt' | 'outcome' | undefined;
+    let lateStop = false;
     const poolStatus = (queued: boolean) => this.markQueued(session, run.id, 'pool', queued);
     const done = (async () => {
       if (run.external) await this.executeExternal(session, run, input, waiting, start, poolStatus, channel, delegation);
-      else reconciling = await this.modelSeat.run(seat =>
-        this.execute(session, run, input, waiting, start, seat, channel, delegation, task, current), waiting, poolStatus);
+      else {
+        const next = await this.modelSeat.run(seat =>
+          this.execute(session, run, input, waiting, start, seat, channel, delegation, task, current, ownerStop), waiting, poolStatus);
+        if (next === 'late-stop') lateStop = true;
+        else reconciling = next;
+      }
       const latest = this.store.get(run.id);
       if (latest.state === 'indeterminate') {
         if (!latest.external || latest.external.helperJob && !this.helperStopped(latest)) this.modelSeat.hold(workId);
@@ -1528,7 +1559,7 @@ export class ChatService {
         if (reconciling) this.reconcileWhenIdle(workId, run, reconciling);
       }
     })();
-    this.executing.set(run.id, { stop, done });
+    this.executing.set(run.id, { stop, done, ownerStop });
     try { await done; }
     catch (error) {
       if (!waiting.aborted || this.stop.signal.aborted || signal.aborted) throw error;
@@ -1543,6 +1574,8 @@ export class ChatService {
       }
       this.notify(session.id);
     }
+    // The owner's Stop closed the turn before OpenCode confirmed it: OEP keeps asking in the background.
+    if (lateStop && this.stopUnsettled(this.store.get(run.id))) this.stopLate(session, this.store.get(run.id));
     // A turn that is being reconciled keeps its pending messages until the dispatcher records its outcome.
     if (!channel && !delegation && !task && !reconciling) this.releaseRouted(session, run.id);
     const state = this.store.get(run.id).state;
@@ -1886,6 +1919,26 @@ export class ChatService {
     await this.runtime.client.session.interrupt({ sessionID }, { signal: limit ? AbortSignal.any([call().signal, limit]) : call().signal });
   }
 
+  /**
+   * Asks OpenCode to stop a submission and waits until its session is seen idle. Resolves with what was seen, or with
+   * undefined when OpenCode did not confirm. A stop OEP asked for by itself gives every request its usual time. From
+   * the owner's Stop on, the whole wait ends with `ownerStop.limit`, also when a request never settles (a suspended
+   * OpenCode accepts the connection and never answers), and requests still on their way are given up.
+   */
+  private async confirmStop(sessionID: string, submissionID: string, ownerStop?: OwnerStop) {
+    // The owner's limit is already over (a submission in flight used it up): nothing is asked here. The late Stop asks
+    // at once instead (see stopLate), with its request registered so that the next turn waits for it.
+    if (ownerStop?.limit.signal.aborted) return;
+    const over = new AbortController();
+    const limit = ownerStop ? AbortSignal.any([ownerStop.limit.signal, over.signal]) : over.signal;
+    const asking = (async () => {
+      await this.stopSubmission(sessionID, submissionID, limit);
+      return await until(signal => this.turnSettlement(sessionID, submissionID, AbortSignal.any([signal, limit])), 5_000);
+    })().catch(() => undefined);
+    try { return await (ownerStop ? within(ownerStop.limit.signal, asking) : asking); }
+    finally { over.abort(); }
+  }
+
   async canResolveTurn(item: WorkLease, outcome: ResolvedOutcome, reason?: string) {
     if (!item.runId || !this.store.hasTurn(item.runId)) return outcome !== 'succeeded';
     const run = this.store.get(item.runId);
@@ -1984,11 +2037,25 @@ export class ChatService {
     if (!run) throw new HttpError(404, 'turn-not-found');
     const execution = this.executing.get(id);
     if (execution && active.has(run.state)) {
+      // The owner's Stop bounds every wait for OpenCode from here on (see OwnerStop), also when a stop OEP asked for
+      // by itself is already waiting for OpenCode's confirmation.
+      if (byOwner && !execution.ownerStop.asked.signal.aborted) {
+        execution.ownerStop.asked.abort();
+        setTimeout(() => execution.ownerStop.limit.abort(), ownerStopWaitMs).unref();
+      }
       execution.stop.abort();
       if (run.state === 'accepted') {
         this.store.change(id, 'cancelled', { finishedAt: Date.now() });
         this.notify(session.id);
-      } else await execution.done;
+      } else {
+        await execution.done;
+        // The turn can have become unconfirmed a moment before the Stop arrived. Stop still ends it.
+        const latest = this.store.get(id);
+        if (byOwner && latest.state === 'indeterminate' && !latest.external) {
+          const work = this.dispatcher.items.byRun(this.store.runStore, id);
+          if (!work || work.payload.kind === this.workKind) await this.stopUnconfirmed(session, latest);
+        }
+      }
     } else if (run.state === 'indeterminate' && run.external) {
       const job = run.external.helperJob;
       // The owner's Stop always closes the turn, so the messages waiting behind it run. Whether the folder is free is a
@@ -2045,11 +2112,12 @@ export class ChatService {
     let work = this.dispatcher.items.byRun(this.store.runStore, run.id);
     const watcher = work && this.reconciling.get(work.id);
     if (watcher) watcher.mode = 'interrupt';
-    const limit = AbortSignal.any([AbortSignal.timeout(4_000), this.stop.signal]);
-    const evidence = await (async () => {
+    const limit = AbortSignal.any([AbortSignal.timeout(ownerStopWaitMs), this.stop.signal]);
+    // The wait ends with the limit even if a request to OpenCode never settles.
+    const evidence = await within(limit, (async () => {
       await this.stopSubmission(run.sessionID!, run.submissionID!, limit);
-      return await until(signal => this.turnSettlement(run.sessionID!, run.submissionID!, AbortSignal.any([signal, limit])), 4_000);
-    })().catch(() => undefined);
+      return await until(signal => this.turnSettlement(run.sessionID!, run.submissionID!, AbortSignal.any([signal, limit])), ownerStopWaitMs);
+    })().catch(() => undefined));
     const confirmed = Boolean(evidence);
     if (this.stop.signal.aborted) return;
     if (work?.state === 'running') work = await this.dispatcher.wait(work.id);
@@ -2140,7 +2208,13 @@ export class ChatService {
       if (!pending.size && this.lateInterrupts.get(sessionID) === pending) this.lateInterrupts.delete(sessionID);
       return true;
     };
+    // One request goes out at once, before anything is awaited. The Stop's own time can have passed without a request
+    // (see confirmStop), and the message queued behind this turn starts now: two seconds later that turn is open and
+    // nothing more may be asked of the session, so the stopped turn would run on in OpenCode with the next message
+    // waiting behind it. The request is registered like every late Stop, so that turn submits only when it is over.
+    const first = interrupt().catch(() => false);
     const task = (async () => {
+      await first;
       let stopping = true;
       let checking = this.store.runStore === 'web';
       for (let idle = 0, absent = 0; (stopping || checking) && !signal.aborted;) {
@@ -2237,7 +2311,7 @@ export class ChatService {
    */
   private async execute(session: WebSession, run: RunRecord, input: Turn, cancelled: AbortSignal,
     start: () => void, seat: ModelSeatLease, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy,
-    current?: () => boolean) {
+    current?: () => boolean, ownerStop?: OwnerStop) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
     const cursor = this.runtime.gatewayCursor();
@@ -2255,6 +2329,7 @@ export class ChatService {
     let error: string | undefined;
     let sent = false;
     let submitted = false;
+    let reachedSubmission = false;
     let result: Partial<RunRecord> = {};
     let recheck: NodeJS.Timeout | undefined;
     let unsubscribe: (() => void) | undefined;
@@ -2756,12 +2831,16 @@ export class ChatService {
             }
             if (!binding || !projects) return { isError: true, error: 'terminal-project-unavailable' };
             try {
-              return await projects.writerJobs.run(binding.identity, writer,
+              const outcome = await projects.writerJobs.run(binding.identity, writer,
                 { kind: 'command', project: scope.agentID, session: session.id }, toolSignal,
                 (job, active) => runTerminalFolder(binding.path, command, active, this.runtime.redact, process.env, job));
+              // A command the turn's own stop ended has no reader. One that ended by itself is returned as it ended.
+              if (outcome.stopped) toolSignal.throwIfAborted();
+              return outcome;
             } catch (error) {
               toolSignal.throwIfAborted();
-              return { isError: true, error: error instanceof HttpError ? error.detail.code : 'terminal-stopped' };
+              // The real code is told and logged. Everything used to be reported as "terminal-stopped" here.
+              return terminalFailure(error);
             }
           }
           const sandbox = this.building?.sandbox;
@@ -2811,7 +2890,7 @@ export class ChatService {
             });
           } catch (error) {
             toolSignal.throwIfAborted();
-            return { isError: true, error: error instanceof HttpError ? error.detail.code : 'terminal-stopped' };
+            return terminalFailure(error);
           }
         });
         const custom = this.runtime.remoteMcp;
@@ -2933,9 +3012,12 @@ export class ChatService {
       update('running');
       sent = true;
       submitted = true;
+      reachedSubmission = true;
       this.recovering.add(run.id);
+      // A submission is not given up when the turn is stopped, so its admission is known. The owner's Stop still ends
+      // the wait for an OpenCode that does not answer.
       const admission = await submitOnce(client, { sessionID, id: run.submissionID!, text, files: parts.files,
-        ...(task?.eventSkill && { skills: [{ id: task.eventSkill }] }) });
+        ...(task?.eventSkill && { skills: [{ id: task.eventSkill }] }) }, ownerStop?.limit.signal);
       // The time spent on a submission that failed belongs to this phase too.
       clock.mark('submit');
       if (admission === 'unsent') {
@@ -3012,7 +3094,8 @@ export class ChatService {
         };
         let evidence = canInspect ? await inspect(AbortSignal.timeout(2_000)).catch(() => undefined) : undefined;
         if (!evidence) {
-          try { await client.session.interrupt({ sessionID }, call()); }
+          const asking = ownerStop ? AbortSignal.any([call().signal, ownerStop.limit.signal]) : call().signal;
+          try { await within(asking, client.session.interrupt({ sessionID }, { signal: asking })); }
           catch { /* The durable inbox and active status remain authoritative. */ }
           if (canInspect) evidence = await until(inspect, 5_000).catch(() => undefined);
         }
@@ -3029,18 +3112,34 @@ export class ChatService {
     }
     clearInterval(recheck);
     unsubscribe?.();
+    // The owner's Stop closed the turn without OpenCode's confirmation; OEP goes on asking in the background.
+    let lateStop = false;
+    let unsent = false;
     if (cancelled.aborted || stopped) {
       state = 'cancelled';
       error = stopped;
       result = interruptedReplies.length ? { partialReply: this.safeReply(interruptedReplies.join('\n\n')) } : {};
+      const byOwner = () => Boolean(ownerStop?.asked.signal.aborted) && !this.stop.signal.aborted;
       if (sent) {
-        try {
-          await this.stopSubmission(sessionID, run.submissionID!);
-          await until(signal => this.turnSettlement(sessionID, run.submissionID!, signal), 5_000);
-        } catch {
+        const evidence = await this.confirmStop(sessionID, run.submissionID!, ownerStop);
+        if (evidence) {
+          // OpenCode answers, idle, and its transcript does not hold the message: it was never received (see
+          // stopUnconfirmed). The closed turn says so and offers the message back.
+          unsent = byOwner() && evidence.absent === true && this.store.runStore === 'web' && !delegation && !task;
+          if (unsent) error = 'turn-stopped-not-sent';
+        } else if (byOwner()) {
+          // Stop is always a way out: the turn closes now, whatever OpenCode does (field report on 1.0.42: a suspended
+          // OpenCode kept the turn open for as long as it did not answer).
+          error = 'turn-stopped-unconfirmed';
+          lateStop = true;
+        } else {
           state = 'indeterminate';
           error = stopped ? `${stopped}正在核對上游狀態。` : '暫時無法確認這次處理是否已停止，正在核對。';
         }
+      } else if (byOwner() && !submitted && error === undefined && reachedSubmission && this.store.runStore === 'web' && !delegation && !task) {
+        // The Stop came while the message was being submitted, and no byte of it left OEP.
+        unsent = true;
+        error = 'turn-stopped-not-sent';
       }
     }
     // Builder drafts written before the owner stopped the turn, or before it failed, stay on disk. The run lists them so
@@ -3072,7 +3171,7 @@ export class ChatService {
         // the same time number their requests from the same counter, so the range can hold their requests in between
         // and is not a list of this turn's requests. `modelCalls` is that list. A turn that made no request has no range.
         const first = modelCalls.at(0), last = modelCalls.at(-1);
-        this.store.change(run.id, state, { ...result, ...(state === 'failed' && !submitted && { unsubmitted: true }),
+        this.store.change(run.id, state, { ...result, ...((state === 'failed' && !submitted || unsent) && { unsubmitted: true }),
           finishedAt: Date.now(), errors: error ? [error] : [],
           ...(first && last && { modelRequestRange: { after: first.request - 1, through: last.request } }), modelCalls, timing });
       }
@@ -3085,9 +3184,10 @@ export class ChatService {
       this.recovering.delete(run.id);
       this.notify(session.id);
     }
+    if (lateStop && state === 'cancelled') return 'late-stop' as const;
     if (state !== 'indeterminate' || task || delegation || this.stop.signal.aborted || this.store.runStore !== 'web') return;
-    if (cancelled.aborted || stopped) return 'interrupt';
-    if (!input.workbook && !workbookWritten) return 'outcome';
+    if (cancelled.aborted || stopped) return 'interrupt' as const;
+    if (!input.workbook && !workbookWritten) return 'outcome' as const;
   }
 
   download(session: WebSession, id: string) {

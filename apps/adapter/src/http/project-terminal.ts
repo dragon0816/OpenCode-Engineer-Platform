@@ -267,7 +267,8 @@ export class ProjectTerminals {
    * Ends the programs the owner ran in this terminal and keeps the shell: a build daemon or an agent left behind would
    * otherwise hold the folder for minutes. Only processes the wrapper reported for this terminal's own Job are named,
    * and the native code ends one only after Windows confirmed that it is that process and a member of the Job. True
-   * once a report made afterwards shows no program. The folder is then given back by the usual rule.
+   * once a report made afterwards shows no program. The folder is then given back as soon as that is confirmed (see
+   * releaseStopped), or by the usual rule where it cannot be.
    */
   private async stopPrograms(session: Terminal) {
     const { job } = session;
@@ -278,9 +279,43 @@ export class ProjectTerminals {
       if (!targets.length) break;
       await job.endProcesses(targets).catch(() => {});
       const asked = Date.now();
-      while (!session.ended && session.reportedAt <= asked && Date.now() - asked < 3_000) await delay(50, undefined, { ref: false });
+      while (!session.ended && session.reportedAt <= asked && Date.now() - asked < 3_000) await delay(25, undefined, { ref: false });
     }
-    return !session.ended && !session.unknown && !this.programs(session).length && Date.now() - session.reportedAt < staleMs;
+    const gone = !session.ended && !session.unknown && !this.programs(session).length && Date.now() - session.reportedAt < staleMs;
+    if (gone) await this.releaseStopped(session);
+    return gone;
+  }
+
+  /**
+   * After the owner ended this terminal's programs so that a waiting writer can go on (「停止這些程式」), the folder is
+   * given back as soon as that is verified, without the 2.5 s of quiet of the usual rule: the stop took 8.2 s to free
+   * the folder in the field. Verified means two things, both for at least the settle time. A second report, made that
+   * long after the one that showed the programs gone, shows none either, so a program the shell starts next in the same
+   * command line is seen. And the terminal has printed nothing for that long: a shell that goes on after the stop (a
+   * loop that runs the program again, the rest of a script) prints, while a shell that is done prints its prompt once
+   * and is quiet. Nothing is released while a program is alive, while the Job cannot be asked, while output keeps
+   * coming, or after input of the last moments, which could still start something: then the usual rule decides.
+   * A loop that sleeps without printing between two runs cannot be told from an idle shell this way (nor by the usual
+   * rule, once it sleeps longer than the quiet time); the program it starts next takes the folder as a start of its own.
+   */
+  private async releaseStopped(session: Terminal) {
+    const verified = session.reportedAt;
+    const asked = Date.now();
+    const settled = () => session.reportedAt - verified >= settleMs && Date.now() - session.outputAt >= settleMs;
+    while (!session.ended && !settled() && Date.now() - asked < 2_000) await delay(25, undefined, { ref: false });
+    const now = Date.now();
+    if (session.ended || session.hold !== 'held' || session.pending.length || session.unknown || this.programs(session).length ||
+        !settled() || now - session.reportedAt >= staleMs || now - session.inputAt < quietMs) return;
+    this.giveBack(session);
+  }
+
+  private giveBack(session: Terminal) {
+    session.folder?.release();
+    session.hold = 'idle';
+    if (session.conflict) {
+      session.conflict = false;
+      this.status(session);
+    }
   }
 
   /**
@@ -361,12 +396,7 @@ export class ProjectTerminals {
       const quiet = now - Math.max(session.inputAt, session.outputAt) >= quietMs;
       const current = session.reportedAt - session.inputAt >= settleMs && now - session.reportedAt < staleMs;
       if (programs || !quiet || !current) return;
-      folder.release();
-      session.hold = 'idle';
-      if (session.conflict) {
-        session.conflict = false;
-        this.status(session);
-      }
+      this.giveBack(session);
     }
   }
 
@@ -407,7 +437,8 @@ export class ProjectTerminals {
       session.stop.signal.throwIfAborted();
     } else if (folder) {
       session.folder = folder;
-      this.timer ??= setInterval(() => { for (const open of this.sessions.values()) this.settle(open); }, 250);
+      // Checked ten times a second, so a folder is given back within a moment of its quiet time being over.
+      this.timer ??= setInterval(() => { for (const open of this.sessions.values()) this.settle(open); }, 100);
       this.timer.unref();
     }
     const child = spawn(systemPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',

@@ -3,8 +3,8 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { endJobProcesses, ProjectWriterJobs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
@@ -12,6 +12,7 @@ import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 import { discoverTerminalShells, emulatorReplies, ProjectTerminals } from '../../apps/adapter/src/http/project-terminal.ts';
 import { allowedModelTool, brokerToolNames, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
+import { runTerminalFolder, terminalFolderEnvironment, terminalStoppedNote } from '../../apps/adapter/src/runs/terminal-folder.ts';
 
 const { commandIssue, commandShell, supportsCommandPaste } = await import(new URL('../../apps/web/src/shell-command.js', import.meta.url).href) as {
   commandIssue: (text: string) => string | undefined;
@@ -293,7 +294,7 @@ function openedTerminal(t: { after(run: () => unknown): void }, prefix: string, 
     }
     return Date.now() - started;
   };
-  return { locks, jobs, terminals, terminal, folder, project, until,
+  return { locks, jobs, terminals, terminal, folder, project, directory, until,
     type: (input: string) => terminals.input(project, 'owner', terminal.id, { text: input }),
     // A marker the shell prints but that never appears in the echo of the typed command.
     mark: (name: string) => ({ command: "[Console]::WriteLine('" + name + "-' + 'DONE')", printed: () => text.includes(name + '-DONE') }),
@@ -379,4 +380,159 @@ test('a terminal that ends while its Job still reports processes leaves the fold
   assert.equal(jobs.has(writer.slice('writer:'.length)), true, 'the Job is still recorded');
   assert.equal(locks.holder(folder), writer, 'the Job keeps its folder');
   assert.equal(locks.tryAcquire(folder, 'assistant'), false);
+});
+
+// Field report on 1.0.42 (P6). After a Ctrl+C round in a second terminal of a project, the assistant's commands in that
+// folder reported `terminal-stopped` four times in a row while the terminal was idle, and once the file had been written
+// although the tool reported failure. Every failure that was not one of OEP's own answers was reported under that code,
+// including a command that reached its time limit: ending a command in a writer Job aborts the Job's signal, and that
+// was read as "stopped". A command now reports how it ended, and 「停止這些程式」 frees the folder as soon as the
+// programs are verified gone (it took 8.2 s).
+test('with two terminals on one project, the assistant’s commands run after Ctrl+C in the second and report how they ended', {
+  skip: process.platform !== 'win32', timeout: 300_000,
+}, async t => {
+  const directory = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'tt-'));
+  const folder = 'physical-folder';
+  const project = 'synthetic-project';
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(directory, locks);
+  const terminals = new ProjectTerminals(directory);
+  t.after(async () => {
+    await terminals.close();
+    jobs.close();
+    for (let attempt = 0; ; attempt++) {
+      try { rmSync(directory, { recursive: true, force: true }); break; }
+      catch (error) {
+        if (attempt >= 50) throw error;
+        await delay(200);
+      }
+    }
+  });
+  const open = () => {
+    const terminal = terminals.open(project, 1, 'owner', { shell: 'powershell', cols: 200, rows: 50 },
+      (id, signal, launch) => jobs.standby(folder, 'terminal:' + project + ':' + id, { kind: 'terminal', project }, signal,
+        (job, hold) => launch(directory, {}, job, hold)));
+    const page = { text: '' };
+    const response = { writableLength: 0, destroyed: false, on: () => response, writeHead: () => response, flushHeaders: () => {},
+      write: (chunk: string) => {
+        for (const part of chunk.split('\n\n')) if (part.startsWith('data: ')) page.text += JSON.parse(part.slice(6)).data ?? '';
+        return true;
+      }, end: () => {}, destroy: () => {} };
+    terminals.stream(project, 'owner', terminal.id, { after: 0 }, response as unknown as ServerResponse);
+    return { id: terminal.id, type: (input: string) => terminals.input(project, 'owner', terminal.id, { text: input }),
+      prompt: () => /PS [^\r\n]*>/.test(page.text), printed: (marker: string) => page.text.includes(marker) };
+  };
+  const until = async (check: () => boolean, ms: number, what: string) => {
+    const started = Date.now();
+    while (!check()) {
+      if (Date.now() - started > ms) throw new Error('Timed out: ' + what);
+      await delay(25);
+    }
+    return Date.now() - started;
+  };
+  const free = () => locks.holder(folder) === undefined;
+  const env = { ...terminalFolderEnvironment(), PATH: dirname(process.execPath) };
+  // What the chat does for an assistant's command in the project folder: take the folder, then run it in a writer Job.
+  let commands = 0;
+  const assistant = (script: string, timeoutSeconds?: number) => {
+    const owner = 'job:synthetic-run:' + ++commands;
+    const signal = new AbortController().signal;
+    return locks.run(folder, owner, signal, () => jobs.run(folder, owner, { kind: 'command', project }, signal, (job, active) =>
+      runTerminalFolder(directory, { program: 'node', args: ['-e', script], files: [], highRisk: true, folder: true, timeoutSeconds },
+        active, text => text, env, job)));
+  };
+  const write = (name: string) => assistant("require('node:fs').writeFileSync('" + name + "', 'written'); console.log('WROTE')");
+
+  const first = open();
+  await until(first.prompt, 90_000, 'the prompt of the first terminal');
+  const second = open();
+  await until(second.prompt, 90_000, 'the prompt of the second terminal');
+  assert.equal(free(), true, 'two idle terminals hold nothing');
+
+  // A Ctrl+C round in the second terminal: the assistant's command waits behind the program and runs when it is over.
+  second.type('ping -n 120 127.0.0.1\r');
+  await delay(2_000);
+  assert.equal(free(), false);
+  const behind = write('behind.txt');
+  await delay(500);
+  second.type('\x03');
+  const interrupted = Date.now();
+  const waited = await behind;
+  assert.deepEqual([waited.exitCode, waited.error, waited.stdout.trim()], [0, undefined, 'WROTE']);
+  assert.equal(readFileSync(join(directory, 'behind.txt'), 'utf8'), 'written');
+  assert.ok(Date.now() - interrupted < 9_000, 'the command ran soon after Ctrl+C: ' + (Date.now() - interrupted) + ' ms');
+
+  // Both terminals are idle. Four commands in a row run and say what they did.
+  for (let index = 0; index < 4; index++) {
+    await until(free, 15_000, 'the folder before command ' + index);
+    const result = await write('idle-' + index + '.txt');
+    assert.deepEqual([result.exitCode, result.error, result.isError], [0, undefined, undefined], 'command ' + index);
+    assert.equal(readFileSync(join(directory, 'idle-' + index + '.txt'), 'utf8'), 'written');
+  }
+
+  // A command that reaches its time limit after it wrote a file says "timeout", returns what it printed, and tells the
+  // assistant that files may have changed. It used to be reported as "terminal-stopped" with nothing else.
+  await until(free, 15_000, 'the folder before the long command');
+  // The time limit runs from the start of the wrapper, which takes seconds on a busy machine before the program starts.
+  const limited = await assistant("require('node:fs').writeFileSync('limited.txt', 'written'); console.log('WROTE'); setInterval(() => {}, 1000)", 15);
+  assert.deepEqual([limited.error, limited.isError, limited.stopped, limited.note], ['terminal-timeout', true, true, terminalStoppedNote]);
+  assert.match(limited.stdout, /WROTE/);
+  assert.equal(readFileSync(join(directory, 'limited.txt'), 'utf8'), 'written');
+
+  // A program left behind in the second terminal holds the folder. 「停止這些程式」 ends it and the folder is free as
+  // soon as that is verified: the terminal's own wrapper ends the program, and no quiet time is waited for.
+  await until(free, 15_000, 'the folder before the background program');
+  second.type("Start-Process ping -ArgumentList '-n','600','127.0.0.1' -WindowStyle Hidden; [Console]::WriteLine('DAEMON-' + 'UP')\r");
+  await until(() => second.printed('DAEMON-UP'), 30_000, 'the background program');
+  const writer = locks.holder(folder)!;
+  assert.match(writer, /^writer:/);
+  await until(() => Boolean(jobs.blocker(writer)?.programs?.length), 5_000, 'the names of the programs');
+  // Later than the quiet time after the last input, so that only the stop decides.
+  await delay(3_000);
+  assert.equal(free(), false, 'the background program holds the folder');
+  const waiting = write('after-stop.txt');
+  const asked = Date.now();
+  assert.equal(await jobs.stopPrograms(writer.slice('writer:'.length), project), true);
+  const released = await until(() => !locks.holds(folder, writer), 5_000, 'the folder after the programs were ended');
+  assert.ok(Date.now() - asked < 3_000, 'the folder is free within about a second of the stop: ' + (Date.now() - asked) + ' ms (' + released + ' ms after it returned)');
+  assert.equal((await waiting).exitCode, 0);
+  assert.equal(terminals.list(project, 'owner').sessions.every(session => !session.ended), true, 'both terminals are still open');
+  second.type("[Console]::WriteLine('STILL-' + 'HERE')\r");
+  await until(() => second.printed('STILL-HERE'), 15_000, 'the shell of the second terminal');
+});
+
+// Review of the 1.0.42 field fixes. After 「停止這些程式」 the folder was given back as soon as a second report showed no
+// program, about 300 ms later, although the shell went on: a loop that runs the program again got its folder handed to
+// the assistant between two runs. A shell that still prints is not done, so the folder now stays with it.
+test('after its programs were stopped, a terminal that keeps printing keeps the folder', {
+  skip: process.platform !== 'win32', timeout: 240_000,
+}, async t => {
+  const { jobs, locks, terminals, terminal, folder, project, directory, type, until, free, prompt } = openedTerminal(t, 'ts-');
+  await until(prompt, 90_000, 'the first prompt');
+  // A program left behind, and a shell that goes on by itself and prints, as a loop does between two runs of a program.
+  type("Start-Process ping -ArgumentList '-n','600','127.0.0.1' -WindowStyle Hidden; " +
+    "while ($true) { [Console]::WriteLine('TICK-' + 'OUT'); Start-Sleep -Milliseconds 100 }\r");
+  await until(() => !free(), 10_000, 'the input to take the folder');
+  const writer = locks.holder(folder)!;
+  const id = writer.slice('writer:'.length);
+  await until(() => Boolean(jobs.blocker(writer)?.programs?.length), 15_000, 'the names of the programs');
+  // Later than the quiet time after the last input, so that the input is not what keeps the folder.
+  await delay(3_000);
+
+  // A request that is too long for the wrapper is left where it is, so the adapter does not take it for answered and
+  // ends the programs the other way.
+  const request = join(directory, 'project-writer-jobs', id + '.end');
+  writeFileSync(request, Array.from({ length: 400 }, (_, index) => (100_000 + index) + ':133800000000000000').join(','));
+  await delay(1_000);
+  assert.equal(existsSync(request), true, 'the wrapper took a request it cannot use');
+  rmSync(request);
+
+  assert.equal(await jobs.stopPrograms(id, project), true, 'the program is ended');
+  assert.equal(jobs.blocker(writer)?.programs, undefined);
+  await delay(2_500);
+  assert.equal(locks.holds(folder, writer), true, 'the folder was given back while the shell still prints');
+  // The loop ends, the shell prints its prompt and is quiet: the usual rule gives the folder back.
+  type('\x03');
+  await until(free, 10_000, 'the folder after the loop ended');
+  await terminals.closeSession(project, 'owner', terminal.id);
 });

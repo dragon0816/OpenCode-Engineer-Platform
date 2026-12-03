@@ -3541,6 +3541,7 @@ export default {
   'server.terminal-change-invalid': 'These project changes could not be submitted. Check the file names, types, and sizes.',
   'server.terminal-timeout': 'The command reached its time limit and was stopped.',
   'server.terminal-stopped': 'The command stopped before results were available.',
+  'server.terminal-failed': 'The command could not be run. OEP logged the reason code.',
   'builder.proof': "Test evidence",
   'builder.checks': "Static checks",
   'builder.passed': "Passed",

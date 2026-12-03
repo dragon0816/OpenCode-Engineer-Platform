@@ -1822,6 +1822,7 @@ document.addEventListener('keydown', (event) => {
 
 function select(id) {
   if (!closePanel(false)) return;
+  clearKeptNote();
   // Opening another conversation gives up one that is still being created or loaded; nothing typed is lost.
   leaveArrival();
   voice.cancel();
@@ -3972,10 +3973,27 @@ function keepTyped(arrival, id) {
   if (id !== undefined && current?.id === id) prompt.value = joinLines(prompt.value, typed);
   else if (takes(id)) {
     addDraft(id);
-    setText(find('command-toast'), arrival.held === 'message' ? message('chat.message-kept-as-draft') : message('chat.typed-kept-as-draft'));
+    showKeptNote(arrival.held === 'message' ? message('chat.message-kept-as-draft') : message('chat.typed-kept-as-draft'));
   } else if (origin && current?.id === origin.id) prompt.value = joinLines(prompt.value, typed);
   else if (takes(origin?.id)) addDraft(origin.id);
   else prompt.value = joinLines(prompt.value, typed);
+}
+
+/**
+ * The note that text was kept as the draft of a conversation the owner left is about the switch they just made. It is
+ * taken away when they open another conversation or send a message. It used to stay above the composer for good (field
+ * report on 1.0.42). A note that something else has put there since is left alone.
+ */
+let keptNote;
+function showKeptNote(text) {
+  keptNote = text;
+  setText(find('command-toast'), text);
+}
+function clearKeptNote() {
+  if (keptNote === undefined) return;
+  const toast = find('command-toast');
+  if (toast.textContent === resolveText(keptNote)) setText(toast, '');
+  keptNote = undefined;
 }
 
 /**
@@ -4386,6 +4404,7 @@ find('composer').addEventListener('submit', async (event) => {
   }
   const whileRunning = send.disabled && !sendWhileRunning.hidden && !sendWhileRunning.disabled;
   if ((send.disabled && !whileRunning) || !prompt.value.trim() || !current) return;
+  clearKeptNote();
   const context = current;
   const reference = replies.get(context.id);
   const projectInput = find('composer-project-files');

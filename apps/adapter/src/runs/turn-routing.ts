@@ -25,6 +25,11 @@ export class ProjectLocks {
     for (const owner of this.held.get(key)?.owners ?? []) if (owner !== except) return owner;
   }
 
+  /** Whether `owner` is one of the owners of `key`, wherever it stands among them. */
+  holds(key: string, owner: string) {
+    return this.held.get(key)?.owners.has(owner) ?? false;
+  }
+
   /** Restores ownership before admitting work after restart. Previously launched jobs may overlap. */
   recover(key: string, owner: string) {
     const entry = this.held.get(key);
@@ -65,7 +70,9 @@ export class ProjectLocks {
   }
 
   async run<T>(key: string, owner: string, signal: AbortSignal, operation: () => T | Promise<T>, queued?: (waiting: boolean) => void) {
-    const alreadyHeld = this.holder(key) === owner;
+    // By membership, not by being the first owner: a second writer recorded next to this one (a program that started
+    // in a terminal meanwhile) must not make a nested run give the folder back under the caller.
+    const alreadyHeld = this.holds(key, owner);
     await this.acquire(key, owner, signal, queued);
     try {
       signal.throwIfAborted();

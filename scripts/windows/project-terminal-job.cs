@@ -130,6 +130,32 @@ public sealed partial class PhaseZeroJob
         finally { CloseHandle(handle); }
     }
 
+    // The adapter asks this wrapper to end single programs of its Job by writing their list ("PID:creation time",
+    // separated by commas) to a file next to the launch permit. The wrapper already runs this code and looks every
+    // 100 ms, so the programs end at once; a new PowerShell process would first compile it. Each process is verified
+    // exactly as in EndWriterProcesses, so the file can name nothing but members of this Job. Taking the file away is the
+    // wrapper's answer: the adapter sees that the request was read. The next report shows what is left. A request that
+    // is longer than the adapter ever writes (EndRequestLimit, the same number on both sides) is left where it is, so
+    // the adapter does not take it for answered and ends the programs the other way.
+    private const int EndRequestLimit = 4096;
+
+    private static void EndRequested(string writer, string request)
+    {
+        string listed;
+        try
+        {
+            var file = new FileInfo(request);
+            if (!file.Exists || file.Length > EndRequestLimit) return;
+            listed = File.ReadAllText(request);
+            if (listed.Length > EndRequestLimit) return;
+            File.Delete(request);
+        }
+        catch (IOException) { return; }
+        catch (UnauthorizedAccessException) { return; }
+        try { EndWriterProcesses(writer, listed); }
+        catch (Win32Exception) { /* The report that follows still lists what could not be ended. */ }
+    }
+
     private static uint WriterActiveMembers(IntPtr handle)
     {
         Accounting state;
@@ -297,9 +323,12 @@ public sealed partial class PhaseZeroJob
             {
                 var exits = new WaitHandle[] { ownerExit, workerExit };
                 var report = reportMembers ? new MemberReport(job) : null;
+                // Only an interactive terminal takes requests to end single programs of its Job.
+                string endRequest = reportMembers && !String.IsNullOrEmpty(permit) ? Path.ChangeExtension(permit, ".end") : null;
                 int reason;
                 do
                 {
+                    if (endRequest != null) EndRequested(writer, endRequest);
                     if (report != null) report.Write();
                     reason = WaitHandle.WaitAny(exits, 100);
                 }

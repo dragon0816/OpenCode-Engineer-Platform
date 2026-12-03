@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { ocrFrameLimit, ocrMethods, type DocumentOcr } from '../bi/document-ocr.ts';
 import { HttpError } from '../http/errors.ts';
@@ -15,6 +16,7 @@ import { runPythonJob, terminalCaptureLimit } from '../plugins/python.ts';
 import type { ChangeFile } from './assistant-project-folders.ts';
 import { blockedExternalText } from './external-sources.ts';
 import type { PythonEnvironments } from './python-env.ts';
+import { TerminalFailure } from './terminal-folder.ts';
 import { batchWorkspaceChecks, checkDirectory } from './workspace.ts';
 
 export type SandboxLimits = { timeoutSeconds: number; memoryMiB: number; cpuRatePercent: number; outputMiB: number; outputFiles: number };
@@ -294,11 +296,26 @@ export class PythonSandbox {
       const stderr = clean(receipt.stderr);
       const proposal = receipt.exitCode === 0 && changes.length ? id : undefined;
       if (proposal) await options.propose!(proposal, changes, active);
-      renameSync(staging, target);
+      // The run's output files move to their place. Another program (antivirus, an indexer) can hold a new file for a
+      // moment, so the move is tried again. Once the command's project changes are made, a move that still fails only
+      // loses the downloadable files: the command is never reported as failed after its changes were written.
+      let kept = true;
+      for (let attempt = 0; ; attempt++) {
+        try { renameSync(staging, target); break; }
+        catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (attempt < 4 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) { await delay(150); continue; }
+          if (!proposal) throw error;
+          console.error('OEP terminal command kept no output files: ' + String(code ?? 'unknown').slice(0, 40));
+          kept = false;
+          break;
+        }
+      }
       return { run, stdout: stdout.slice(0, terminalOutputLimit).toWellFormed(), stderr: stderr.slice(0, terminalOutputLimit).toWellFormed(),
         exitCode: receipt.exitCode, truncated: receipt.truncated || Math.max(stdout.length, stderr.length) > terminalOutputLimit,
         ...(receipt.denied === true && { error: 'terminal-command-refused' }), ...(proposal && { proposal }),
-        files: files.map(file => ({ ...file, ref: `${run}/${file.path}` })), ...(receipt.exitCode !== 0 && { isError: true }) };
+        files: kept ? files.map(file => ({ ...file, ref: `${run}/${file.path}` })) : [], ...(!kept && { outputFilesUnavailable: true }),
+        ...(receipt.exitCode !== 0 && { isError: true }) };
     } catch (error) {
       if (deadline.aborted && !signal.aborted) throw new HttpError(408, 'terminal-timeout');
       signal.throwIfAborted();
@@ -306,7 +323,11 @@ export class PythonSandbox {
       if (error instanceof PluginError && error.code === 'isolation-unavailable') {
         throw new HttpError(503, options.git ? 'terminal-git-unavailable' : 'python-isolation-unavailable');
       }
-      throw new HttpError(422, 'terminal-stopped');
+      // The Job ended the worker (CPU time, memory, a crash): the command stopped. Anything else failed inside OEP and
+      // is reported as that, with its cause for the log (see terminalFailure).
+      if (error instanceof PluginError) throw new TerminalFailure('terminal-stopped', 'worker:' + error.code);
+      throw new TerminalFailure('terminal-failed', error instanceof Error
+        ? error.name + ((error as NodeJS.ErrnoException).code ? ':' + (error as NodeJS.ErrnoException).code : '') : typeof error);
     } finally {
       this.active--;
       rmSync(staging, { recursive: true, force: true });

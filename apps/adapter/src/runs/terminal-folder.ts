@@ -13,6 +13,36 @@ import { windowsArgument, windowsPowerShell } from './external-direct.ts';
 import { writerJobArgs, type WriterJob } from './project-writer-jobs.ts';
 
 export const terminalFolderOutputLimit = 8_000;
+/** Said to the assistant with the result of a command that OEP ended (its time limit, or a stop). */
+export const terminalStoppedNote = 'The command was ended before it finished. It ran in the project folder until then and may ' +
+  'already have changed files. Check the folder before you report a failure or run it again.';
+
+/**
+ * A terminal command that failed inside OEP, not in the program. `code` is what the assistant is told. `reason` is a
+ * fixed word or a system error code for the log, never a message, a path or a command line.
+ */
+export class TerminalFailure extends Error {
+  readonly code: 'terminal-failed' | 'terminal-stopped';
+  readonly reason: string;
+  constructor(code: 'terminal-failed' | 'terminal-stopped', reason: string) {
+    super(code);
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
+/**
+ * What the assistant is told when a terminal command throws, and what OEP writes to its log. Every failure that is not
+ * one of OEP's own answers used to be reported as "terminal-stopped", which hid the cause. The log line holds the code,
+ * the kind of error and a system error code, and no message text.
+ */
+export function terminalFailure(error: unknown, log: (line: string) => void = line => console.error(line)) {
+  const code = error instanceof HttpError ? error.detail.code : error instanceof TerminalFailure ? error.code : 'terminal-failed';
+  const kind = error instanceof TerminalFailure ? error.reason : error instanceof HttpError ? 'HttpError' : error instanceof Error
+    ? error.name +((error as NodeJS.ErrnoException).code ? ':' + String((error as NodeJS.ErrnoException).code).slice(0, 40) : '') : typeof error;
+  log('OEP terminal command failed: ' + code + ' (' + kind.replace(/[^\w:.-]/g, '').slice(0, 80) + ')');
+  return { isError: true as const, error: code };
+}
 const captureLimit = 64 * 1024;
 const passed = ['SystemRoot', 'windir', 'SystemDrive', 'ComSpec', 'PATH', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'HOMEDRIVE',
   'HOMEPATH', 'USERNAME', 'USERDOMAIN', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)',
@@ -42,8 +72,15 @@ export function resolveProgram(program: string, env: NodeJS.ProcessEnv) {
 /** Quoting for one cmd.exe argument: batch shims (npm.cmd and similar) can only start through cmd.exe. */
 const cmdArgument = (value: string) => '"' + value.replace(/"/g, '""') + '"';
 
+/**
+ * The result of a command in the project folder. `stopped` marks a command OEP ended: `error` says whether its time
+ * limit or a stop ended it, and `note` tells the assistant that it may have changed files before that.
+ */
+export type TerminalFolderResult = { stdout: string; stderr: string; exitCode: number; truncated: boolean; folder: true; isError?: true;
+  error?: 'terminal-timeout' | 'terminal-stopped'; stopped?: true; note?: string };
+
 export async function runTerminalFolder(folder: string, command: TerminalCommand, signal: AbortSignal,
-  redact: (text: string) => string, env: NodeJS.ProcessEnv = process.env, writerJob?: WriterJob) {
+  redact: (text: string) => string, env: NodeJS.ProcessEnv = process.env, writerJob?: WriterJob): Promise<TerminalFolderResult> {
   if (!command.folder) throw new HttpError(400, 'terminal-command-unavailable');
   if (refusedTerminalCommand(command.program, command.args)) throw new HttpError(403, 'terminal-command-refused');
   const environment = terminalFolderEnvironment(env);
@@ -78,25 +115,31 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   child.stderr!.setEncoding('utf8').on('data', capture(text => {
     if (stderr.length < captureLimit) stderr += text.slice(0, captureLimit - stderr.length); else truncated = true;
   }));
-  const stopTree = () => {
+  // Why OEP asked for the command to end, if it did. Its own time limit comes first: ending a command in a writer Job
+  // aborts the Job's signal too, and that used to turn every timeout into "stopped" (field report on 1.0.42).
+  let stopRequest: 'terminal-timeout' | 'terminal-stopped' | undefined;
+  const stopTree = (reason: NonNullable<typeof stopRequest>) => {
     if (child.pid === undefined || child.exitCode !== null) return;
+    stopRequest ??= reason;
     // The Job is ended first. The wrapper is ended as a last resort, so one that hangs before it creates its Job
     // cannot keep the command and its turn waiting.
     if (writerJob) void writerJob.stop().catch(() => false).finally(() => { if (child.exitCode === null) child.kill('SIGKILL'); });
     else if (stopFile) writeFileSync(stopFile, '');
     else child.kill('SIGKILL');
   };
-  let timedOut = false;
-  const deadline = setTimeout(() => { timedOut = true; stopTree(); }, timeoutSeconds * 1000);
-  signal.addEventListener('abort', stopTree, { once: true });
-  if (signal.aborted) stopTree();
+  const stopped = () => stopTree('terminal-stopped');
+  const deadline = setTimeout(() => stopTree('terminal-timeout'), timeoutSeconds * 1000);
+  signal.addEventListener('abort', stopped, { once: true });
+  if (signal.aborted) stopped();
   try {
     const exitCode = await new Promise<number>((resolve, reject) => {
-      child.once('error', () => reject(new HttpError(422, 'terminal-stopped')));
+      // The program could not be started at all. The system's error code says why; no message text is kept.
+      child.once('error', error => reject(new TerminalFailure('terminal-failed', 'spawn:' + ((error as NodeJS.ErrnoException).code ?? error.name))));
       child.once('close', code => resolve(code ?? -1));
     });
-    signal.throwIfAborted();
-    if (timedOut) throw new HttpError(408, 'terminal-timeout');
+    // A command that ended before OEP asked it to is reported as it ended, also when the turn or the Job was stopped a
+    // moment later: a result is never turned into a failure after the command did its work.
+    const ended = stopRequest;
     // Secrets never reach the model: known values are redacted and key or token shapes are masked.
     const clean = (text: string) => {
       // The token pattern includes the separator before a token; keep it so lines stay apart.
@@ -105,11 +148,14 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
       if (value.length > terminalFolderOutputLimit) truncated = true;
       return value.slice(0, terminalFolderOutputLimit).toWellFormed();
     };
-    return { stdout: clean(stdout), stderr: clean(stderr), exitCode, truncated, folder: true,
-      ...(exitCode !== 0 && { isError: true }) };
+    const output = { stdout: clean(stdout), stderr: clean(stderr), exitCode, truncated, folder: true as const };
+    // A command OEP ended ran in the owner's folder until then. What it printed is returned, and the result says that it
+    // may have changed files, so the assistant checks the folder instead of reporting that nothing happened.
+    if (ended) return { ...output, isError: true, error: ended, stopped: true, note: terminalStoppedNote };
+    return { ...output, ...(exitCode !== 0 && { isError: true as const }) };
   } finally {
     clearTimeout(deadline);
-    signal.removeEventListener('abort', stopTree);
+    signal.removeEventListener('abort', stopped);
     if (stopFile && jobDirectory) {
       rmSync(stopFile, { force: true });
       rmdirSync(jobDirectory);

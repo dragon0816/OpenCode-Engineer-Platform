@@ -3541,6 +3541,7 @@ export default {
   'server.terminal-change-invalid': '無法提出這些專案變更。請檢查檔名、類型及大小。',
   'server.terminal-timeout': '指令超過時間上限，已停止。',
   'server.terminal-stopped': '指令已停止，無法取得結果。',
+  'server.terminal-failed': '指令無法執行。OEP 已記錄原因代碼。',
   'builder.proof': "測試證明",
   'builder.checks': "靜態檢查",
   'builder.passed': "通過",

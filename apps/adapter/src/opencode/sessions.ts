@@ -1,5 +1,6 @@
 import type { OpenCodeClient, SessionPromptInput } from '@opencode/client';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
 import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { call, observeDelivery } from './client.ts';
@@ -89,16 +90,29 @@ export async function awaitBrokerReady(client: Pick<OpenCodeClient, 'mcp'>, dire
  * Submits a turn's message once. `unsent` means no byte of the submission left this process, so OpenCode cannot have
  * it and the turn is over as not sent. `indeterminate` means the request may have arrived: its outcome is reconciled
  * against OpenCode's inbox and transcript and the message is never sent again by OEP.
+ *
+ * `giveUp` ends the wait for OpenCode's answer early (the owner's Stop of the turn). The request is given up like one
+ * whose time ran out, and the same two answers apply: `unsent` if nothing was written, `indeterminate` otherwise.
  */
-export async function submitOnce(client: OpenCodeClient, input: SessionPromptInput & { id: string }) {
+export async function submitOnce(client: OpenCodeClient, input: SessionPromptInput & { id: string }, giveUp?: AbortSignal) {
   const { sessionID, id } = input;
-  const attempt = await observeDelivery(() => withReadyPeer(active => client.session.prompt(input, { signal: active }), call().signal));
+  const limit = () => giveUp ? AbortSignal.any([call().signal, giveUp]) : call().signal;
+  const over = new Promise<undefined>(resolve => {
+    if (giveUp?.aborted) resolve(undefined);
+    else giveUp?.addEventListener('abort', () => resolve(undefined), { once: true });
+  });
+  const submission = observeDelivery(() => withReadyPeer(active => client.session.prompt(input, { signal: active }), limit()));
+  // The request ends with `giveUp` and then says whether it was written. A request that does not even end then (a
+  // suspended OpenCode accepts the connection and answers nothing) must not outlast it: its admission is uncertain.
+  const attempt = await Promise.race([submission, over.then(() =>
+    Promise.race([submission, delay(250, { unsent: false as const }, { ref: false })]))]);
   if ('value' in attempt) {
     if (attempt.value.id === id && attempt.value.sessionID === sessionID) return 'accepted' as const;
   } else if (attempt.unsent) return 'unsent' as const;
+  if (giveUp?.aborted) return 'indeterminate' as const;
   // Otherwise the server might already have committed the admission before the response was lost.
   try {
-    const { inbox, messages } = await submissionCount(client, sessionID, id);
+    const { inbox, messages } = await submissionCount(client, sessionID, id, giveUp);
     if (messages === 1 || inbox === 1 && messages === 0) return 'reconciled' as const;
   } catch {
     // A later operator can reconcile the preserved upstream identifiers.

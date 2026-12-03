@@ -579,6 +579,7 @@ const messages = {
   'terminal-change-invalid': '無法提出這些專案變更。請檢查檔名、類型及大小。',
   'terminal-timeout': '指令超過時間上限，已停止。',
   'terminal-stopped': '指令已停止，無法取得結果。',
+  'terminal-failed': '指令無法執行。OEP 已記錄原因代碼。',
 };
 
 export type WebMessageCode = keyof typeof messages;
