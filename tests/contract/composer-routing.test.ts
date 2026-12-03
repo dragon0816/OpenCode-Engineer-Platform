@@ -341,6 +341,25 @@ test('opening another conversation while a new one is created keeps every draft 
   assert.equal(prompt.value, 'Typed for the new conversation');
 });
 
+test('a creation the owner switched away from gives callers no conversation to fill', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const { page, sandbox, prompt, drafts } = composerPage(() => created.promise);
+  drafts.set('other', { text: 'Draft of the other conversation' });
+  const creating = page.createAgentSession('main');
+  sandbox.select('other');
+  created.resolve({ id: 'created' });
+  assert.equal(await creating, undefined, 'a skill prompt or regenerated text must not replace the other draft');
+  assert.equal(sandbox.current?.id, 'other');
+  assert.equal(prompt.value, 'Draft of the other conversation');
+});
+
+test('a creation that lands returns the new conversation', async () => {
+  const { page, sandbox } = composerPage(async () => ({ id: 'created' }));
+  const session = await page.createAgentSession('main');
+  assert.equal((session as { id?: string } | undefined)?.id, 'created');
+  assert.equal(sandbox.current?.id, 'created');
+});
+
 test('a message held for a new conversation is kept as its draft when the owner opens another conversation first', async () => {
   const created = Promise.withResolvers<{ id: string }>();
   const { page, sandbox, prompt, drafts, turns, toasts, enter } = composerPage(() => created.promise);

@@ -3914,8 +3914,9 @@ async function createAgentSession(agentId) {
   if (find('chat-view').hidden) return;
   projectBusy = true;
   showError();
+  let opened;
   try {
-    await arriveIn(async () => {
+    opened = await arriveIn(async () => {
       const session = await request(sessionsPath(agentId, workspaceId), { data: {} });
       addSession(session, agentId, workspaceId);
       find('session-search').value = '';
@@ -3929,7 +3930,8 @@ async function createAgentSession(agentId) {
     renderSessions();
     if (current) prompt.focus();
   }
-  return current;
+  // The owner can switch to another conversation while this one is created; callers then get nothing to fill.
+  return opened !== undefined && current?.id === opened ? current : undefined;
 }
 
 function joinLines(...parts) {
