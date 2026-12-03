@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { ocrVision } from '../../apps/adapter/src/opencode/ocr-vision.ts';
 import { knowledgeCompletion } from '../../apps/adapter/src/opencode/knowledge-model.ts';
+import { prepareVisionPhoto, visionPhotoBudgetMs } from '../../apps/adapter/src/opencode/vision-photo.ts';
 import { syntheticPng } from '../fixtures/office-preview.ts';
 
 const relay = { baseURL: 'http://example.invalid/v1', key: 'synthetic-vision-key' };
@@ -14,6 +15,7 @@ test('workflow vision makes a smaller JPEG for a 1400px photo and leaves a small
   const large = syntheticPng(1050, 1400);
   const small = syntheticPng(280, 350);
   const original = Buffer.from(large);
+  const warn = t.mock.method(console, 'warn', () => {});
   const fetch = t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const [, first, second] = JSON.parse(String(init.body)).messages[1].content;
     assert.match(first.image_url.url, /^data:image\/jpeg;base64,/);
@@ -29,7 +31,24 @@ test('workflow vision makes a smaller JPEG for a 1400px photo and leaves a small
     new AbortController().signal, alias, false, () => {});
   assert.equal(result, 'synthetic transcript');
   assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(warn.mock.callCount(), 0);
   assert.deepEqual(large, original);
+});
+
+test('vision photo fallback logs only its reason and keeps the original image', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const signal = new AbortController().signal;
+  assert.ok(visionPhotoBudgetMs >= 20_000 && visionPhotoBudgetMs <= 30_000);
+  const unsupported = { bytes: Buffer.from('synthetic photo bytes'), mime: 'image/webp' };
+  assert.equal(await prepareVisionPhoto(unsupported, signal, visionPhotoBudgetMs), unsupported);
+  assert.deepEqual(warn.mock.calls.at(-1)?.arguments, ['vision-photo-fallback unsupported']);
+  if (process.platform === 'win32') {
+    const corrupt = { ...unsupported, mime: 'image/png' };
+    assert.equal(await prepareVisionPhoto(corrupt, signal, visionPhotoBudgetMs), corrupt);
+    assert.deepEqual(warn.mock.calls.at(-1)?.arguments, ['vision-photo-fallback error']);
+    assert.equal(await prepareVisionPhoto(corrupt, signal, 1), corrupt);
+    assert.deepEqual(warn.mock.calls.at(-1)?.arguments, ['vision-photo-fallback timeout']);
+  }
 });
 
 test('workflow vision gives the model 75 seconds and still honors its parent deadline', async t => {

@@ -8,7 +8,7 @@ try {
     try {
         $edge = [Math]::Max($image.Width, $image.Height)
         if ($edge -le 1280 -and $inputImage.Length -le 600KB) { return }
-        if ([long]$image.Width * $image.Height -gt 64000000) { return }
+        if ([long]$image.Width * $image.Height -gt 64000000) { exit 3 }
 
         # GDI+ exposes the EXIF tag without applying it to the pixels.
         if ($image.PropertyIdList -contains 274) {
