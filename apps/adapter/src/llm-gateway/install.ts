@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { GatewayBuiltinStage } from '../../../../packages/contracts/src/gateway-handoff.ts';
-import { gatewayRefreshError, pythonGatewayCli } from './control.ts';
+import { gatewayRefreshError, gatewayToken, gatewayTokenDue, gatewayTokenValid, pythonGatewayCli } from './control.ts';
 import type { GatewayCli } from './control.ts';
 import type { GatewayHomes } from './detect.ts';
 import { findLocalGatewayUpstream } from './import-upstream.ts';
@@ -45,7 +45,11 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   const runtime = join(home, 'runtime');
   const cli = options.cli ?? pythonGatewayCli(join(runtime, 'python.exe'), join(runtime, 'oep_gateway_run.py'), home);
   const run = async (args: string[]) => (await cli(args).catch(() => undefined))?.json;
-  const previous = options.existing ? await run(['status']) : undefined;
+  const previous = options.existing ? await run(['status', '--quick']) : undefined;
+  if (options.existing && previous?.ok !== true) {
+    report('settings', 'failed', { reason: 'status-unavailable' });
+    return 'builtin-refresh-failed';
+  }
   const wasRunning = previous?.ours === true && previous.state !== 'stopped';
   if (previous?.managed === false) { report('settings', 'failed'); return 'builtin-not-ours'; }
   if (wasRunning) {
@@ -78,6 +82,7 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   report('port', 'ok');
   const settingsFile = join(home, 'setup-settings.json');
   let configured = false;
+  let upstreamChanged = false;
   try {
     await mkdir(home, { recursive: true });
     const settings = preset ? gatewaySettingsJson(preset) : {};
@@ -87,6 +92,7 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
     const result = await run(args);
     if (result?.ok !== true) { report('settings', 'failed'); return 'builtin-config-invalid'; }
     configured = result.configured === true;
+    upstreamChanged = result.upstream_changed === true;
     report('settings', configured ? 'ok' : config === 'invalid' ? 'invalid' : 'missing');
   } catch { report('settings', 'failed'); return 'builtin-config-invalid'; }
   finally { await rm(settingsFile, { force: true }).catch(() => {}); }
@@ -107,20 +113,35 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   }
   if (!options.existing) report('autostart', (await run(['autostart', '--on']))?.ok === true ? 'ok' : 'failed');
   if (!configured) return lan ?? (config === 'invalid' ? 'builtin-config-invalid' : 'builtin-needs-upstream');
-  if ((await run(['sync']))?.ok !== true) { report('render', 'failed'); return lan ?? 'builtin-render-failed'; }
+  const synced = await run(['sync']);
+  if (synced?.ok !== true) { report('render', 'failed'); return lan ?? 'builtin-render-failed'; }
   report('render', 'ok');
-  const signIn = await run(['refresh-token', '--force']);
-  if (signIn?.ok !== true) {
-    report('sign-in', 'failed', { reason: gatewayRefreshError(signIn?.code) ?? 'status-unavailable' });
-    return lan ?? 'builtin-sign-in-pending';
+  if (upstreamChanged || gatewayTokenDue(synced)) {
+    const signIn = await run(upstreamChanged ? ['refresh-token', '--force'] : ['refresh-token']);
+    if (signIn?.ok !== true) {
+      const final = await run(['status', '--quick']);
+      // Another sign-in can finish while this setup is running. Use the credentials on disk.
+      if (upstreamChanged || !gatewayTokenValid(final ?? synced)) {
+        if (signIn?.ok === false || gatewayToken(final)?.present === false || gatewayToken(final)?.expired === true) {
+          report('sign-in', 'failed', { reason: gatewayRefreshError(signIn?.code) ?? 'status-unavailable' });
+          return lan ?? 'builtin-sign-in-pending';
+        }
+        report('start', 'failed', { reason: 'status-unavailable' });
+        return lan ?? 'builtin-start-failed';
+      }
+    }
   }
   report('sign-in', 'ok');
   const ready = (status: Record<string, unknown> | undefined) =>
     status?.ok === true && status.state === 'serving' && status.ours === true && status.port === port;
   let started = await run(['start', '--wait', '90']);
-  if (!ready(started)) started = await run(['status']) ?? started;
+  if (!ready(started)) started = await run(['status', '--quick']) ?? started;
   if (!ready(started)) {
     const issue = (started?.issue as { code?: unknown } | undefined)?.code;
+    if (issue === 'token-missing' || issue === 'token-expired') {
+      report('sign-in', 'failed', { reason: gatewayRefreshError(started?.last_refresh_error) });
+      return lan ?? 'builtin-sign-in-pending';
+    }
     const reason = !started ? 'status-unavailable' : started.port !== undefined && started.port !== port ? 'wrong-port'
       : issue === 'port-in-use' ? 'port-in-use' : started.state === 'serving' ? 'not-owned'
       : started.state === 'starting' ? 'readiness-timeout' : started.state === 'stopped' ? 'process-stopped' : 'status-unavailable';

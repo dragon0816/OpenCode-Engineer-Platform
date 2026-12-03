@@ -36,6 +36,10 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
     // The turn's own message is the last owner message OEP did not merge in (merged ones may arrive with any request).
     const own = text(messages.findLast(({ role, content }) => role === 'user' && !text(content).startsWith('[The owner sent'))?.content);
     const current = messages.findLastIndex(({ role, content }) => role === 'user' && !text(content).startsWith('[The owner sent'));
+    if (own.startsWith('SYNTHETIC_LAST_STEP')) {
+      reachedModel.resolve();
+      await release.promise;
+    }
     if (own.startsWith('SYNTHETIC_LONG_TASK') && !messages.slice(current).some(({ role }) => role === 'tool')) {
       reachedModel.resolve();
       await release.promise;
@@ -56,8 +60,10 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
         await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
         const labels = {
           'zh-TW': { merged: '已併入目前工作', forked: '已另開對話處理：', toFork: '改成另開', copy: '複製到草稿', send: '送出新訊息',
+            followUp: '目前工作已結束，改為下一輪執行',
             queued: '排在目前工作之後', mode: '送出方式', stopped: '已停止這次處理' },
           en: { merged: 'Merged into the current work', forked: 'Handled in a new conversation:', toFork: 'Open separately',
+            followUp: 'The current turn ended. This message was moved to the next turn.',
             copy: 'Copy to draft', send: 'Send message', queued: 'Runs after the current work', mode: 'How to send',
             stopped: 'This turn was stopped' },
         } as const;
@@ -286,6 +292,21 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
             })()`);
             assert.ok(ratio >= 4.5, 'top bar link button contrast in the ' + theme + ' theme: ' + ratio.toFixed(2));
           });
+
+          // A steer sent during the final step becomes a follow-up and keeps its label when the transcript takes over.
+          release = Promise.withResolvers<void>();
+          reachedModel = Promise.withResolvers<void>();
+          await send('SYNTHETIC_LAST_STEP ' + locale);
+          await reachedModel.promise;
+          const followUp = 'SYNTHETIC FOLLOW-UP ' + locale;
+          await send(followUp);
+          const followUpId = await routedId(followUp);
+          assert.equal(await page.evaluate(`${routedEntry(followUpId)}.querySelector('.routed-label').textContent`), label.merged);
+          release.resolve();
+          await page.ready(`[...document.querySelectorAll('#messages .message.user:not([data-routed])')].some(entry =>
+            entry.textContent.includes(${JSON.stringify(followUp)}) &&
+            entry.querySelector('.routed-label')?.textContent === ${JSON.stringify(label.followUp)})`, 90_000);
+          assert.equal(await page.evaluate(`!!document.querySelector('[data-routed-entered="${followUpId}"]')`), false);
 
           // Esc in the composer stops a running turn.
           release = Promise.withResolvers<void>();

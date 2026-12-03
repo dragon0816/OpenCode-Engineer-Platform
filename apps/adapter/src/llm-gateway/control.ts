@@ -18,13 +18,29 @@ import { builtinGatewayHome, gatewayUpstreamUrl, masterKeyName } from './setup-c
 export const builtinGatewayStates = ['serving', 'starting', 'stopped', 'not-ours', 'absent'] as const;
 export type BuiltinGatewayState = typeof builtinGatewayStates[number];
 export type GatewayCliResult = { code: number | null; json?: Record<string, unknown> };
-export type GatewayCli = (args: string[]) => Promise<GatewayCliResult>;
+export type GatewayCli = (args: string[], timeout?: number) => Promise<GatewayCliResult>;
 type QuickObservation = { raw?: Record<string, unknown>; view: BuiltinGatewayView; operation: number };
 
+export const gatewayToken = (status?: Record<string, unknown>) =>
+  status?.token as { present?: boolean; readable?: boolean; expired?: boolean; days_left?: number; expires_at?: string } | undefined;
+
+export function gatewayTokenValid(status?: Record<string, unknown>) {
+  const token = gatewayToken(status);
+  return token?.present === true && token.readable === true && token.expired === false &&
+    (token.expires_at === undefined || Date.parse(token.expires_at) > Date.now());
+}
+
+export function gatewayTokenDue(status?: Record<string, unknown>) {
+  const daysLeft = gatewayToken(status)?.days_left;
+  // Match the renewal window in token_refresh.py. The CLI makes the final decision using the unrounded expiry.
+  return !gatewayTokenValid(status) || typeof daysLeft !== 'number' || !Number.isFinite(daysLeft) || daysLeft <= 7;
+}
+
 /** Runs `oep_gateway_run.py --home <home> <args>` and parses the one JSON object it prints. */
-export function pythonGatewayCli(python: string, bootstrap: string, home: string, run: CommandRunner = runCommand): GatewayCli {
-  return async (args) => {
-    const { code, stdout } = await run([python, '-I', '-B', bootstrap, '--home', home, ...args]);
+export function pythonGatewayCli(python: string, bootstrap: string, home: string, run?: CommandRunner): GatewayCli {
+  return async (args, timeout) => {
+    const command = [python, '-I', '-B', bootstrap, '--home', home, ...args];
+    const { code, stdout } = await (run ? run(command) : runCommand(command, timeout));
     const line = stdout.trim().split(/\r?\n/).at(-1) ?? '';
     try {
       const json = JSON.parse(line) as unknown;
@@ -42,6 +58,7 @@ export type BuiltinGatewayView = {
   tokenDays: number | null; tokenExpired: boolean; tokenPresent: boolean; refreshError: string | null;
   allowLan: boolean; firewallRule: FirewallRuleState; autostart: boolean; lastTest: { ok: boolean; at: string } | null;
   issue: BuiltinGatewayIssue | null;
+  configStale?: true;
   recovery?: GatewayRecovery;
 };
 
@@ -88,6 +105,7 @@ export function gatewayView(status: Record<string, unknown> | undefined, firewal
   return {
     installed, state, ours, managed: status.managed !== false, configured: status.configured === true,
     upstreamConfigured: status.upstream_configured === true || status.configured === true,
+    ...(status.config_stale === true && { configStale: true }),
     port: integer(status.port) ?? 4000, tokenDays: days === undefined ? null : Math.max(0, Math.floor(days)),
     tokenExpired: token.expired === true, tokenPresent: token.present === true, refreshError,
     allowLan: status.allow_lan === true, firewallRule,
@@ -125,6 +143,7 @@ export class BuiltinGateway {
   private healthyChecks = 0;
   private recoveryAttempts = 0;
   private retryAt = 0;
+  private renewAt = 0;
   private stoppedByOwner = false;
 
   constructor(options: BuiltinGatewayOptions = {}) {
@@ -162,10 +181,10 @@ export class BuiltinGateway {
   }
 
   /** The watch and recovery share one observation, without querying Task Scheduler or Windows Firewall. */
-  async quickStatus(): Promise<QuickObservation> {
+  async quickStatus(timeout?: number): Promise<QuickObservation> {
     const installed = this.installed();
     const operation = this.operation;
-    const result = installed ? await this.cli?.(['status', '--quick']).catch(() => undefined) : undefined;
+    const result = installed ? await this.cli?.(['status', '--quick'], timeout).catch(() => undefined) : undefined;
     const view = gatewayView(result?.json, this.firewallCache?.state ?? 'unknown', installed);
     if (installed && this.last) view.autostart = this.last.autostart;
     if (operation === this.operation && !this.busy) this.last = view;
@@ -210,7 +229,7 @@ export class BuiltinGateway {
     recovery, observed }: { restart?: boolean; refreshMissing?: boolean; onLaunch?: boolean;
     recovery?: () => boolean; observed?: Record<string, unknown> } = {}): Promise<RecoveryFailure | undefined> {
     if (!this.installed() || !this.cli) return;
-    const json = observed ?? (await this.cli(['status'])).json;
+    const json = observed ?? (await this.cli(onLaunch ? ['status', '--quick'] : ['status'])).json;
     if (!json || json.ok !== true || json.managed === false) return;
     const diagnosis = gatewayIssue(json);
     const issue = diagnosis?.code;
@@ -269,6 +288,14 @@ export class BuiltinGateway {
         this.recovery = undefined;
         this.misses = 0;
         if (++this.healthyChecks >= 2) this.resetRecovery();
+        const now = clock();
+        if (observed.ok === true && observed.managed !== false && observed.configured === true &&
+            typeof gatewayToken(observed)?.readable === 'boolean' && gatewayTokenDue(observed) && now >= this.renewAt) {
+          // A failed Windows sign-in leaves a still-valid token in use. Retry periodically while the app is running.
+          this.renewAt = now + 15 * 60_000;
+          const cli = this.cli;
+          await this.exclusive(() => cli(['refresh-token', '--restart'])).catch(() => undefined);
+        }
         return;
       }
       this.healthyChecks = 0;

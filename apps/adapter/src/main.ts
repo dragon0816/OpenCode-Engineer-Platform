@@ -3159,26 +3159,33 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const gatewayWatch = new AbortController();
   const gatewaySelected = () => !gatewayWatch.signal.aborted && !remoteSetup && !builtinInstalling &&
     (store.gatewayUsesBuiltin() || builtinSetupPending());
-  let readyObserved = false;
+  let readyObserved = store.gatewayUsesBuiltin() && !builtinSetupPending() && runtime.credentialsConfigured && runtime.modelsCurrent === true;
   let recoveredReply = false;
   let watchingGateway: Promise<void> | undefined;
   const hasHealthyModel = () => runtime.aliasHealth().some(model => model.healthy);
   const watchGateway = () => {
     if (!builtinGateway || !gatewaySelected() || watchingGateway || !gatewaySchedule.due()) return;
+    const startedAt = performance.now();
     const version = gatewayWakeVersion;
+    const connecting = !readyObserved;
     const settle = (state: Parameters<typeof gatewaySchedule.settled>[0]) => {
       if (version === gatewayWakeVersion) gatewaySchedule.settled(state);
     };
     watchingGateway = (async () => {
-      const observation = await builtinGateway.quickStatus();
+      const observation = await builtinGateway.quickStatus(5_000);
+      const checkedAt = performance.now();
       const { view: status } = observation;
-      await builtinGateway.checkRecovery(() => gatewaySelected() && store.gatewayUsesBuiltin(), Date.now, observation);
+      const recover = () => gatewaySelected() && store.gatewayUsesBuiltin();
+      // Restart and sign-in are allowed to take much longer than one observation. Keep looking for readiness meanwhile.
+      void builtinGateway.checkRecovery(recover, Date.now, observation).catch(() => {});
       if (!gatewaySelected() || version !== gatewayWakeVersion) return;
       if (status.state !== 'serving' || !status.ours || !status.managed || status.issue) {
         readyObserved = false;
         recoveredReply = false;
         settle(status.state === 'starting' ? 'starting' :
-          ['token-missing', 'token-expired'].includes(status.issue?.code ?? '') ? 'sign-in' : 'stopped');
+          ['token-missing', 'token-expired'].includes(status.issue?.code ?? '') ? 'sign-in' :
+            status.installed && (builtinSetupPending() || status.configured && status.tokenPresent && !status.tokenExpired)
+              ? 'connecting' : 'stopped');
         return;
       }
       const address = gateway?.state().url;
@@ -3188,6 +3195,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         readyObserved = Boolean(found && gatewaySelected() && await connectReadyBuiltin(found, status));
       } else await runtime.checkAliases(true);
       const healthy = readyObserved && hasHealthyModel();
+      if (connecting || healthy && recoveredReply) console.log(JSON.stringify({ event: 'builtin-gateway-connection',
+        statusMs: Math.round(checkedAt - startedAt), connectMs: Math.round(performance.now() - checkedAt), healthy }));
       if (healthy) recoveredReply = false;
       settle(healthy ? 'ready' : 'checking-models');
     })().catch(() => settle('checking-models')).finally(() => { watchingGateway = undefined; });
@@ -3200,10 +3209,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   });
   const gatewayWatchTimer = builtinGateway && setInterval(watchGateway, 2_000);
   gatewayWatchTimer?.unref();
+  watchGateway();
   return {
     pairURL: () => auth.pairURL(),
     workbenchURL: () => auth.workbenchURL(),
     listener,
+    checkGatewayNow() { wakeGatewayWatch(); watchGateway(); },
     desktopAttention: () => attention.desktop(),
     /** Name → value of one project's secrets, for that project's owner terminal sessions. Never sent to a browser. */
     projectSecretEnvironment: (projectId: string) => projectEnvSecrets.environment(projectId),

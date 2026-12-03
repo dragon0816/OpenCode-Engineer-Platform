@@ -52,6 +52,15 @@ export function waitingRouted(routed) {
   return (routed ?? []).filter((item) => item.editable).sort((left, right) => left.queuePosition - right.queuePosition);
 }
 
+export const steerFollowUp = (item) => item.state === 'follow-up' && item.decision === 'merge';
+
+export function steerFollowUpLabel() {
+  const status = element('p', '', 'routed-status');
+  status.setAttribute('role', 'status');
+  status.append(element('span', message('routed.steer-follow-up'), 'routed-label'));
+  return status;
+}
+
 /** The timeline marker where a merged message entered the running work. */
 export function enteredMarker(item) {
   const marker = element('p', '', 'routed-entered');
@@ -93,6 +102,9 @@ export function routedEntry(item, { open, reroute, copy, readOnly, busy }) {
     status.append(label);
   } else if (item.state === 'failed') {
     setText(label, item.decision === 'fork' ? message('routed.fork-failed') : message('routed.follow-up-failed'));
+    status.append(label);
+  } else if (steerFollowUp(item)) {
+    setText(label, message('routed.steer-follow-up'));
     status.append(label);
   } else if (item.decision === 'merge') {
     setText(label, message('routed.merged'));

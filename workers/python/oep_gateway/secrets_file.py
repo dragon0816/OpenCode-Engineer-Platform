@@ -123,7 +123,10 @@ def token_info(token: str | None) -> TokenInfo:
         return TokenInfo(present=True)
     if not isinstance(expiry, int | float) or isinstance(expiry, bool):
         return TokenInfo(present=True)
-    return TokenInfo(present=True, readable=True, expires_at=datetime.fromtimestamp(expiry, UTC))
+    try:
+        return TokenInfo(present=True, readable=True, expires_at=datetime.fromtimestamp(expiry, UTC))
+    except (OSError, OverflowError, ValueError):
+        return TokenInfo(present=True)
 
 
 def new_master_key() -> str:

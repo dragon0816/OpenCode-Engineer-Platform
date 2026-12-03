@@ -49,7 +49,7 @@ type SyntheticGateway = Omit<Parameters<typeof startGateway>[0], 'trace' | 'web'
   searxng?: LocalSearxng;
 };
 
-type WebRuntime = { gateway?: GatewayConnection; isolatedJob?: boolean; startupSignal?: AbortSignal };
+type WebRuntime = { gateway?: GatewayConnection; gatewayCatalog?: GatewayModelCatalog; isolatedJob?: boolean; startupSignal?: AbortSignal };
 
 export async function startRuntime(root: string, synthetic?: SyntheticGateway, profile?: string, customMcp: readonly CustomMcp[] = [],
   web?: WebRuntime) {
@@ -79,9 +79,9 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   let catalogStale = false;
   const invalidModel = (name: string) => { if (health.rejected(name)) catalogStale = true; };
   const quickAliases = () => !catalogStale && modelCatalog ? modelCatalog.ids : [];
-  async function refreshModels(store: WebStore) {
+  async function refreshModels(store: WebStore, initialCatalog?: GatewayModelCatalog) {
     if (!credentialsConfigured) return false;
-    const catalog = await discoverGatewayModels(settings);
+    const catalog = initialCatalog ?? await discoverGatewayModels(settings);
     if (!catalog) return false;
     modelCatalog = catalog;
     catalogStale = false;
@@ -102,7 +102,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   if (profile) {
     const store = new WebStore(join(dirname(profile), 'web.sqlite'));
     try {
-      await refreshModels(store);
+      await refreshModels(store, web?.gatewayCatalog);
       if (store.defaultAlias() === undefined && !builtInAliases.includes(alias)) throw new Error('Model alias is not approved');
       const selection = store.modelSelection(builtInAliases, alias);
       aliases = selection.ids;

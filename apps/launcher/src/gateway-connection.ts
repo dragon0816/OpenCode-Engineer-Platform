@@ -4,6 +4,7 @@ import { gatewayBuiltinSetupFile, gatewayRemoteSetupFile } from '../../../packag
 import { gatewaySetup, prepareLocalGateway } from '../../adapter/src/http/gateway-setup.ts';
 import { findBuiltinGateway, findGateway, isBuiltinHandoff, isLoopbackGateway, readGatewayKey, sameLocalGateway } from '../../adapter/src/llm-gateway/detect.ts';
 import type { GatewayHomes } from '../../adapter/src/llm-gateway/detect.ts';
+import { gatewayTokenValid } from '../../adapter/src/llm-gateway/control.ts';
 import type { BuiltinGateway } from '../../adapter/src/llm-gateway/control.ts';
 import { gatewayAliases, gatewayCredentialValues } from '../../adapter/src/opencode/gateway.ts';
 import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-credentials.ts';
@@ -25,7 +26,8 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
   const legacyBuiltin = !builtin && !selected && found?.keyFile && found.keyName && sameLocalGateway(legacyAddress, found) &&
     await readGatewayKey(found.keyFile, found.keyName).catch(() => undefined) === previous.key;
   if (builtin || selected || unconfigured || legacyBuiltin) {
-    const view = found ? (await gateway?.quickStatus())?.view : undefined;
+    const observation = found ? await gateway?.quickStatus() : undefined;
+    const view = observation?.view;
     if (found && view?.state === 'serving' && view.ours && view.managed && !view.issue &&
         Number(new URL(found.baseUrl).port) === view.port) {
       const result = await prepareLocalGateway(setup, found, fetchGateway, true);
@@ -35,8 +37,15 @@ export async function startupGatewayConnection(data: string, store: WebStore, cr
         if (!builtin || previous.key || previous.url !== result.connection.url) result.save(alias);
         else store.refreshBuiltinModelCatalog(result.catalog, gatewayAliases, alias ?? result.catalog.ids[0]);
         if (selected) rmSync(pending, { force: true });
-        return result.connection;
+        return { ...result.connection, catalog: result.catalog };
       }
+    }
+    // A selected and configured Built-in Gateway may still be starting at logon. Let the watcher adopt it
+    // when it serves its own catalog, leaving any saved alternative available for an explicit switch.
+    if ((builtin || selected || legacyBuiltin) && view?.installed &&
+        (observation?.raw?.ok !== true || view.managed && view.configured && gatewayTokenValid(observation.raw))) {
+      if (!selected) writeFileSync(pending, 'local');
+      return { url: undefined, key: undefined };
     }
     const previousMatchesBuiltin = sameLocalGateway(previousAddress?.href, found);
     if (!builtin && !previousMatchesBuiltin && await setup.hasWorkingConnection()) return previous;

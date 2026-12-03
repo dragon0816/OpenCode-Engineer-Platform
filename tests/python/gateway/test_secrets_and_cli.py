@@ -53,6 +53,7 @@ class TokenFile(HomeCase):
         self.assertNotIn("eyJ", json.dumps(shown))
         self.assertTrue(secrets_file.token_info(fake_jwt(-5)).expired())
         self.assertFalse(secrets_file.token_info("not-a-jwt").readable)
+        self.assertFalse(secrets_file.token_info(fake_jwt(10**20)).readable)
 
 
 class CommandLine(HomeCase):
@@ -61,6 +62,26 @@ class CommandLine(HomeCase):
         data = settings(**changes).to_json()
         path.write_text(json.dumps(data), encoding="utf-8")
         return str(path)
+
+    def test_init_rejects_a_leftover_token_without_an_established_upstream(self) -> None:
+        fixture_token = fake_jwt(27 * 86400)
+        fresh_token = fake_jwt(30 * 86400)
+        import_file = self.home / "import.env"
+        secrets_file.set_value(import_file, "FIXTURE_TOKEN", fresh_token)
+        for damaged in (False, True):
+            with self.subTest(damaged=damaged):
+                self.paths.settings.unlink(missing_ok=True)
+                if damaged:
+                    self.paths.settings.write_text("{", encoding="utf-8")
+                secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fixture_token)
+                flags = ["--upstream-token-file", str(import_file), "--upstream-token-name", "FIXTURE_TOKEN"] if damaged else []
+                code, result, output = run_cli("--home", str(self.home), "init", "--force",
+                                               "--settings-json", self.settings_file(), *flags)
+                self.assertEqual(code, 0)
+                self.assertEqual(result["upstream_changed"], not damaged)
+                self.assertEqual(secrets_file.read(self.paths.secrets)[TOKEN_VARIABLE], fresh_token if damaged else "")
+                self.assertNotIn(fixture_token, output)
+                self.assertNotIn(fresh_token, output)
 
     def test_init_reinstall_preserves_key_and_prints_no_values(self) -> None:
         code, first, text = run_cli("--home", str(self.home), "init", "--settings-json", self.settings_file(allow_lan=True),

@@ -190,6 +190,49 @@ test('first launch verifies the built-in gateway without its legacy key and can 
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test('first launch waits for a selected Gateway with a valid token instead of saving another connection', async () => {
+  const root = scratch();
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const home = join(root, 'gateway');
+    mkdirSync(home);
+    writeFileSync(join(home, 'gateway.json'), '{"port":4105}');
+    const pending = join(root, gatewayBuiltinSetupFile);
+    writeFileSync(pending, 'local');
+    const remote = 'https://saved-gateway.example.invalid/v1';
+    const [urlName] = gatewayCredentialNames;
+    const [remoteName] = savedRemoteGatewayNames;
+    const values = new Map<string, string>([[urlName, remote], [remoteName, remote]]);
+    const credentials = {
+      readCredentials: (names: string[]) => Object.fromEntries(names.map(name => [name, values.get(name)])),
+      writeCredential: (name: string, value: string | null) => { if (value === null) values.delete(name); else values.set(name, value); },
+    };
+    let serving = false;
+    let available = true;
+    const gateway = new BuiltinGateway({ home, cli: async () => available ? { code: 0, json: { ok: true, port: 4105,
+      state: serving ? 'serving' : 'stopped', ours: serving, managed: true, configured: true,
+      token: { present: true, readable: true, expired: false, days_left: 27 } } } : { code: null } });
+    const url = 'http://127.0.0.1:4105/v1';
+    const connect = () => startupGatewayConnection(root, store, credentials, true, { oep: home }, async input => {
+      assert.equal(new URL(String(input)).origin, 'http://127.0.0.1:4105', 'startup must avoid saved or detected alternatives');
+      return Response.json({ object: 'list', data: [{ id: 'fixture-chat' }] });
+    }, gateway);
+    assert.equal((await connect()).url, undefined);
+    assert.equal(values.get(urlName), remote);
+    serving = true;
+    assert.equal((await connect()).url, url);
+    assert.equal(store.gatewayUsesBuiltin(), true);
+    serving = false;
+    assert.equal((await connect()).url, undefined);
+    available = false;
+    assert.equal((await connect()).url, undefined);
+    assert.equal(values.get(urlName), url);
+    assert.equal(values.get(remoteName), remote);
+    assert.equal(store.gatewayUsesBuiltin(), true);
+    assert.equal(existsSync(pending), true);
+  } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test('first launch will not adopt a listener without matching built-in ownership', async () => {
   const home = scratch();
   const store = new WebStore(join(home, 'web.sqlite'));
@@ -238,10 +281,10 @@ test('launch and connection tests synchronize valid gateway settings and try mis
   } });
   try {
     await gateway.startOnLaunch();
-    assert.deepEqual(calls.splice(0), [['status'], ['sync'], ['refresh-token']]);
+    assert.deepEqual(calls.splice(0), [['status', '--quick'], ['sync'], ['refresh-token']]);
     token = { present: true, expired: true };
     await gateway.startOnLaunch();
-    assert.deepEqual(calls.splice(0), [['status']]);
+    assert.deepEqual(calls.splice(0), [['status', '--quick']]);
     issue = { code: 'config-invalid', line: 3, column: 1 };
     assert.deepEqual((await gateway.prepareConnection()).issue, issue);
     assert.deepEqual(calls.splice(0), [['status'], ['status']]);
@@ -255,7 +298,7 @@ test('launch and connection tests synchronize valid gateway settings and try mis
     assert.equal((await gateway.test(true)).passed, true);
     assert.deepEqual(calls.splice(0), [['status'], ['sync'], ['restart', '--wait', '30'], ['status'], ['test'], ['status']]);
     await gateway.startOnLaunch();
-    assert.deepEqual(calls, [['status']]);
+    assert.deepEqual(calls, [['status', '--quick']]);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -477,6 +520,104 @@ test('setup reports a fixed reason when company sign-in is pending', async () =>
         reason: code === 'kerberos_rejected' ? code : 'status-unavailable' });
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('setup stops before changing an existing Gateway when its status is unavailable', async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, {});
+    const home = join(root, 'home');
+    const calls: unknown[] = [];
+    const gateway = new BuiltinGateway({ home, cli: async (args, timeout) => {
+      calls.push([args, timeout]);
+      return { code: null };
+    } });
+    mkdirSync(home);
+    writeFileSync(join(home, 'gateway.json'), '{}');
+    await gateway.quickStatus(5_000);
+    assert.equal(await installBuiltinGateway({ source, home, version: '1.0.44', existing: true, allowLan: false,
+      cli: async (args, timeout) => { calls.push([args, timeout]); return { code: null }; },
+      installRuntime: async () => assert.fail('Setup must preserve the existing runtime when status is unknown'),
+    }), 'builtin-refresh-failed');
+    assert.deepEqual(calls, [[['status', '--quick'], 5_000], [['status', '--quick'], undefined]]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('upgrading with a sidecar preserves a valid token and verifies the restarted gateway', async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, {});
+    const home = join(root, 'home');
+    mkdirSync(home);
+    writeFileSync(join(home, 'gateway.json'), '{"port":4100}');
+    writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
+    const token = { present: true, readable: true, expired: false, days_left: 27 };
+    const calls: string[] = [];
+    const progress: unknown[] = [];
+    const cli: GatewayCli = async ([command]) => {
+      calls.push(command);
+      return { code: 0, json: { ok: true, configured: true, state: 'serving', ours: true, port: 4100, count: 2, token } };
+    };
+    assert.equal(await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.44', existing: true, allowLan: false,
+      cli, installRuntime: async () => 'current', portAvailable: async port => port === 4100,
+      onProgress: step => progress.push(step) }), 'builtin-installed');
+    assert.deepEqual(calls, ['status', 'stop', 'init', 'sync', 'start', 'verify-models']);
+    assert.deepEqual(progress.slice(-3), [{ step: 'sign-in', result: 'ok' }, { step: 'start', result: 'ok' },
+      { step: 'models', result: 'ok', port: 4100, count: 2 }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('setup renews a due or unreadable token without force and can start with a still-valid token', async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, {});
+    const home = join(root, 'home');
+    writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
+    for (const readable of [true, false]) {
+      const calls: string[][] = [];
+      const cli: GatewayCli = async args => {
+        calls.push(args);
+        if (args[0] === 'refresh-token') return { code: 1, json: { ok: false, code: 'no_kerberos_ticket' } };
+        return { code: 0, json: { ok: true, configured: true, state: 'serving', ours: true, port: 4100, count: 2,
+          token: { present: true, readable, expired: false, days_left: readable ? 0.5 : null } } };
+      };
+      assert.equal(await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.44', allowLan: false, cli,
+        installRuntime: async () => 'current', portAvailable: async port => port === 4100 }),
+      readable ? 'builtin-installed' : 'builtin-sign-in-pending');
+      const attempt = calls.find(([command]) => command === 'refresh-token');
+      assert.deepEqual(attempt, ['refresh-token']);
+      assert.equal(calls.some(([command]) => command === 'start'), readable);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the watcher renews a serving owned Gateway when due and paces further attempts', async () => {
+  const home = scratch();
+  try {
+    writeFileSync(join(home, 'gateway.json'), '{}');
+    let now = 0;
+    let days_left = 8;
+    const attempts: number[] = [];
+    const cli: GatewayCli = async args => {
+      if (args[0] === 'refresh-token') {
+        assert.deepEqual(args, ['refresh-token', '--restart']);
+        attempts.push(now);
+        return { code: 1, json: { ok: false, code: 'no_kerberos_ticket' } };
+      }
+      return { code: 0, json: { ok: true, state: 'serving', ours: true, managed: true, configured: true,
+        token: { present: true, readable: true, expired: false, days_left } } };
+    };
+    const gateway = new BuiltinGateway({ home, cli });
+    const tick = () => gateway.checkRecovery(() => true, () => now);
+    await tick();
+    days_left = 7;
+    await tick();
+    now = 16_000;
+    await tick();
+    now = 900_000;
+    await tick();
+    assert.deepEqual(attempts, [0, 900_000]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 test('setup rechecks a late owned gateway on its saved port before applying its models', async () => {
@@ -991,7 +1132,7 @@ else console.log(args[1] === 'installer-ok' ? 'configured' : 'settings-failed');
 
 const bundledDesktop = process.env.OEP_TEST_DESKTOP_RELEASE && resolve(process.env.OEP_TEST_DESKTOP_RELEASE);
 
-test('desktop setup signs in and selects the bundled gateway on fresh install and same-version repair',
+test('desktop setup reuses an established token on repair and signs in again after losing its upstream settings',
   { skip: process.platform !== 'win32' || !bundledDesktop, timeout: 300_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'gw-'));
     const home = join(root, 'gw');
@@ -1099,7 +1240,7 @@ test('desktop setup signs in and selects the bundled gateway on fresh install an
       const shell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       const run = promisify(execFile);
       const trace = join(root, 'trace.txt');
-      for (const broken of [false, true]) {
+      for (const [repair, broken] of [[false, false], [true, false], [true, true]]) {
         if (broken) {
           assert.equal((await control(['stop'])).json?.ok, true);
           writeFileSync(join(home, 'gateway.json'), '{\n  "models": ["obsolete"],\n}\n');
@@ -1115,7 +1256,7 @@ test('desktop setup signs in and selects the bundled gateway on fresh install an
         assert.deepEqual(readFileSync(result, 'utf8').trim().split(/\r?\n/), ['ready', String(port), '2'], log + readFileSync(trace, 'utf8'));
         assert.match(log, new RegExp('gateway-step settings ok[\\s\\S]+gateway-step render ok[\\s\\S]+gateway-step sign-in ok' +
           '[\\s\\S]+gateway-step start ok[\\s\\S]+gateway-step models ok ' + port + ' 2[\\s\\S]+gateway-step apply ok'));
-        assert.equal(log.includes('Matching OEP release.'), broken);
+        assert.equal(log.includes('Matching OEP release.'), repair);
         assert.equal(signIns, broken ? 2 : 1);
         const settings = JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8'));
         assert.deepEqual(settings.models, models.map(name => ({ name, upstream: name, note: '' })));
@@ -1131,7 +1272,7 @@ test('desktop setup signs in and selects the bundled gateway on fresh install an
         });
         assert.equal(response.status, 200);
         assert.equal((await response.json()).choices[0].message.content, 'OK');
-        assert.equal(authorized, broken ? 2 : 1);
+        assert.equal(authorized, broken ? 3 : repair ? 2 : 1);
       }
     } finally {
       if (existsSync(join(runtime, 'python.exe'))) await control(['stop']).catch(() => undefined);
