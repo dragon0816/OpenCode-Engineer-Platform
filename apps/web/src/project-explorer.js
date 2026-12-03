@@ -462,10 +462,11 @@ export function openProjectExplorer(preview, entry, openPreview, openFiles) {
     }
   }
 
+  let watchRequest;
   let reconnect;
-  async function watch() {
+  async function watch(signal) {
     try {
-      const response = await send({ action: 'watch', path: '' }, preview.signal, true);
+      const response = await send({ action: 'watch', path: '', hideNoise: hideNoise.checked }, signal, true);
       let pending = '';
       for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
         pending += chunk;
@@ -476,11 +477,23 @@ export function openProjectExplorer(preview, entry, openPreview, openFiles) {
         }
       }
     } catch (error) {
-      if (preview.signal.aborted) return;
-      if (!listings.has('')) void reload();
-      if (error.status && error.status < 500) return;
+      if (signal.aborted) return;
+      if (error.status && error.status < 500) {
+        if (!listings.has('')) void reload();
+        return;
+      }
     }
-    if (!preview.signal.aborted) reconnect = setTimeout(watch, 1000);
+    if (signal.aborted) return;
+    // Reconnect after a failed native watcher. The list still refreshes while the watcher is unavailable.
+    void reload();
+    reconnect = setTimeout(() => void watch(signal), 4000);
+  }
+
+  function restartWatch() {
+    clearTimeout(reconnect);
+    watchRequest?.abort();
+    watchRequest = new AbortController();
+    void watch(AbortSignal.any([preview.signal, watchRequest.signal]));
   }
   preview.signal.addEventListener('abort', () => clearTimeout(reconnect), { once: true });
   hideNoise.addEventListener('change', () => {
@@ -488,8 +501,9 @@ export function openProjectExplorer(preview, entry, openPreview, openFiles) {
     directoryRequests.abort();
     listings.clear();
     void reload();
+    restartWatch();
   });
   setText(status, message('ui.loading'));
-  void watch();
+  restartWatch();
   return reload;
 }

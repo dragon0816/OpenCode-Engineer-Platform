@@ -8,6 +8,7 @@ import { ModelSeat } from '../opencode/model-seat.ts';
 
 export type GitMark = 'A' | 'M' | 'D' | 'U';
 export const projectNoise = new Set(['__pycache__', '.pytest_cache', 'node_modules', '.git']);
+export const explorerNoise = new Set([...projectNoise, '.venv', 'venv', 'dist', 'build']);
 export const projectDiffBytes = 512 * 1024;
 export const projectPathKey = (path: string) => path.normalize('NFC').toLowerCase();
 const gitInterval = 750;
@@ -65,7 +66,7 @@ export function rollUpGitChanges(files: Map<string, GitMark>) {
   }
   for (const [path, gitMark] of files) {
     const parts = path.split('/');
-    const visibleChange = !parts.some(part => projectNoise.has(part.toLowerCase()));
+    const visibleChange = !parts.some(part => explorerNoise.has(part.toLowerCase()));
     for (let i = 0; i < parts.length; i++) {
       const file = i === parts.length - 1;
       add(parts.slice(0, i).join('/'), { path: parts.slice(0, i + 1).join('/'),

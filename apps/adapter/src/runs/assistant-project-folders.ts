@@ -17,9 +17,9 @@ import { localHostId, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
 import { workspaceTask } from './workspace-task.ts';
 import { terminalGitSnapshot } from './terminal-git.ts';
-import { diffSide, projectDiffBytes, projectGitBase, projectGitStatus, ProjectGitCache, projectNoise,
+import { diffSide, explorerNoise, projectDiffBytes, projectGitBase, projectGitStatus, ProjectGitCache, projectNoise,
   type DiffSide, type GitMark } from './project-file-git.ts';
-import { ProjectFileWatch } from './project-file-watch.ts';
+import { ProjectFileWatch, type ProjectFileListener } from './project-file-watch.ts';
 import { blockedExternalName, blockedExternalText } from './external-sources.ts';
 
 type ProjectMode = 'review' | 'direct';
@@ -900,7 +900,7 @@ export class ProjectFolders {
     return cache.get();
   }
 
-  async watchFiles(agent: string, revision: number, signal: AbortSignal, notify: () => void) {
+  async watchFiles(agent: string, revision: number, signal: AbortSignal, listener: ProjectFileListener) {
     const binding = this.get(agent);
     if (!binding || binding.revision !== revision) throw conflict();
     const root = await workspaceTask('checkProjectPreview', [binding, this.root, this.requireGrant(binding), ''], signal);
@@ -908,13 +908,14 @@ export class ProjectFolders {
     this.requireBinding(agent, binding);
     const scope = this.fileScope(agent, binding);
     let watch = this.fileWatches.get(scope);
+    const invalidate = () => this.fileCaches.get(scope)?.invalidate();
     if (!watch) {
-      const invalidate = () => this.fileCaches.get(scope)?.invalidate();
-      watch = new ProjectFileWatch(root, invalidate, () => this.fileWatches.delete(scope));
+      try { watch = new ProjectFileWatch(root, invalidate, () => this.fileWatches.delete(scope)); }
+      catch { throw new HttpError(503, 'unavailable'); }
       this.fileWatches.set(scope, watch);
-      invalidate();
     }
-    return watch.add(notify);
+    invalidate();
+    return watch.add(listener);
   }
 
   async fileDiff(agent: string, revision: number, path: string, signal: AbortSignal) {
@@ -977,7 +978,7 @@ export class ProjectFolders {
     this.audit('project-folder-view-list:' + agent);
     const entries = new Map<string, ExplorerEntry>();
     for (const entry of result.entries) {
-      if (input.hideNoise && noise.has(entry.name.toLowerCase())) continue;
+      if (input.hideNoise && explorerNoise.has(entry.name.toLowerCase())) continue;
       const path = input.path ? input.path + '/' + entry.name : entry.name;
       entries.set(pathKey(path), { ...entry, path });
     }
@@ -999,7 +1000,7 @@ export class ProjectFolders {
       const name = posix.basename(path);
       if (entry?.kind === 'file') entry.marker = change.added ? 'new' : 'modified';
       else if (!entry && change.added && !change.deleted && change.state === 'pending' &&
-          !(input.hideNoise && noise.has(name.toLowerCase()))) {
+          !(input.hideNoise && explorerNoise.has(name.toLowerCase()))) {
         entries.set(key, { name, path, kind: 'file', marker: 'new', pending: true });
       }
     }

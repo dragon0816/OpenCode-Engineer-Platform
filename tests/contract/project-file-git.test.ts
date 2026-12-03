@@ -130,18 +130,19 @@ test('the recursive watcher debounces writes, ignores cache churn and closes aft
     emitted.on('fs-event', callback);
     return Object.assign(emitted, { close: () => { closes++; emitted.removeAllListeners('fs-event'); } });
   }) as typeof watch;
-  const watcher = new ProjectFileWatch('synthetic', () => invalidations++, () => empty++, 25, makeWatch);
-  const removeFirst = watcher.add(() => notice++);
-  const removeSecond = watcher.add(() => notice++);
+  const watcher = new ProjectFileWatch('synthetic', () => invalidations++, () => empty++, { quietMs: 25, makeWatch });
+  const listener = () => ({ hideNoise: true, changed: () => notice++, failed: () => assert.fail('Unexpected watcher failure') });
+  const removeFirst = watcher.add(listener());
+  const removeSecond = watcher.add(listener());
   for (const name of ['one.txt', 'nested\\two.txt', 'node_modules\\cache', '.git\\objects\\tmp',
     '__pycache__/module.pyc', '.pytest_cache/temp']) emitted.emit('fs-event', 'change', name);
   assert.equal(notice, 0);
   await delay(60);
   assert.equal(invalidations, 1);
   assert.equal(notice, 2);
-  assert.equal(relevantProjectEvent('.git\\index'), true);
-  assert.equal(relevantProjectEvent('.git\\refs\\heads\\main'), true);
-  assert.equal(relevantProjectEvent(null), true);
+  assert.equal(relevantProjectEvent('.git\\index', true), true);
+  assert.equal(relevantProjectEvent('.git\\refs\\heads\\main', true), true);
+  assert.equal(relevantProjectEvent(null, true), true);
   removeFirst();
   assert.equal(closes, 0);
   emitted.emit('fs-event', 'rename', 'different.txt');
@@ -150,4 +151,45 @@ test('the recursive watcher debounces writes, ignores cache churn and closes aft
   assert.equal(closes, 1);
   assert.equal(empty, 1);
   assert.equal(invalidations, 1);
+});
+
+test('watcher failure closes each stream and a replacement can batch a continuous event storm', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let onEvent: (event: string, path: string) => void;
+  const emitted = new EventEmitter();
+  let closed = 0;
+  let released = 0;
+  let failures = 0;
+  let hidden = 0;
+  let visible = 0;
+  const makeWatch = ((_root: string, _options: object, callback: typeof onEvent) => {
+    onEvent = callback;
+    return Object.assign(emitted, { close: () => closed++ });
+  }) as unknown as typeof watch;
+  const open = () => new ProjectFileWatch('synthetic', () => {}, () => released++, { makeWatch });
+  const filtered = { hideNoise: true, changed: () => hidden++, failed: () => failures++ };
+  const unfiltered = { hideNoise: false, changed: () => visible++, failed: () => failures++ };
+  const old = open();
+  old.add(filtered);
+  old.add(unfiltered);
+  onEvent!('change', 'one.txt');
+  emitted.emit('error', new Error('Synthetic watch lost'));
+  assert.deepEqual([closed, released, failures, hidden, visible], [1, 1, 2, 0, 0]);
+
+  const replacement = open();
+  const closeFiltered = replacement.add(filtered);
+  const closeUnfiltered = replacement.add(unfiltered);
+  for (let i = 0; i < 25; i++) {
+    for (const folder of ['.venv', 'venv', 'dist', 'build', '__pycache__']) onEvent!('change', folder + '/output');
+    if (i < 24) t.mock.timers.tick(100);
+  }
+  assert.deepEqual([hidden, visible], [0, 0]);
+  t.mock.timers.tick(100);
+  assert.deepEqual([hidden, visible], [0, 1]);
+  onEvent!('change', 'one.txt');
+  t.mock.timers.tick(350);
+  assert.deepEqual([hidden, visible], [1, 2]);
+  closeFiltered();
+  closeUnfiltered();
+  assert.deepEqual([closed, released, failures], [2, 2, 2]);
 });

@@ -1331,9 +1331,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof relativePath !== 'string' ||
           relativePath.length > 1024) throw new HttpError(400, 'project-view-path');
       if (action === 'watch') {
-        if (relativePath || Object.keys(rest).length) throw new HttpError(400, 'project-view-path');
+        const { hideNoise = true, ...extra } = rest;
+        if (relativePath || typeof hideNoise !== 'boolean' || Object.keys(extra).length) throw new HttpError(400, 'project-view-path');
         currentPairing();
-        const stop = await folders.watchFiles(assistant, revision, signal, () => events.projectChanged(response));
+        const stop = await folders.watchFiles(assistant, revision, signal, {
+          hideNoise, changed: () => events.projectChanged(response), failed: () => response.end(),
+        });
         events.addProject(response, () => auth.stillPaired(csrf) && activeProject() &&
           folders.get(assistant)?.revision === revision, stop);
         return;

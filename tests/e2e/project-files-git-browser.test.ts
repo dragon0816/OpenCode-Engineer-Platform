@@ -25,6 +25,7 @@ test('Chromium refreshes project files after terminal and external writes and sh
   const oldText = 'return old_value\n' + middle + '\nprint(old_value)\n';
   const newText = 'return new_value\n' + middle + '\nprint(new_value)\n';
   mkdirSync(join(root, 'retired'));
+  mkdirSync(join(root, 'dist'));
   writeFileSync(join(root, '.gitignore'), '*.ignored\n');
   writeFileSync(join(root, 'retired/deleted.txt'), 'Deleted line one\nDeleted line two\n');
   writeFileSync(join(root, 'clean.txt'), 'Clean file\n');
@@ -93,6 +94,15 @@ test('Chromium refreshes project files after terminal and external writes and sh
       })()`);
       assert.equal(await page.evaluate("document.querySelector('#refresh-project-files, .project-explorer-toolbar button')"), null);
       await wait('.project-explorer-toolbar input[type="checkbox"]');
+      const hideNoise = '.project-explorer-toolbar input';
+      assert.equal(await page.evaluate(query(treeRow('dist'))), null);
+      await click(hideNoise);
+      await wait(treeRow('dist'));
+      await click(treeRow('dist'));
+      writeFileSync(join(root, 'dist/generated.txt'), 'Synthetic generated file\n');
+      await wait(marks('dist/generated.txt', 'U'));
+      await click(hideNoise);
+      await page.ready('!' + query(treeRow('dist')));
       await wait(marks(file, 'M'));
       await wait(marks('added.txt', 'A'));
       await wait(marks('retired', 'folder'));
