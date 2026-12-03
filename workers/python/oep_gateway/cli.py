@@ -180,7 +180,7 @@ def run(args: argparse.Namespace) -> int:
         if current.managed:
             write_handoff(paths, current, args.version or "0.0.0")
         emit({"ok": True, "written": [path.name for path in written], "key_generated": generated,
-              "configured": current.configured})
+              "configured": current.configured, "upstream_changed": bool(previous.upstream and previous.upstream != current.upstream)})
         return 0
     if action == "set":
         current = load_settings(paths) if args.import_settings else repairable_settings(paths)[0]
@@ -216,7 +216,8 @@ def run(args: argparse.Namespace) -> int:
         if settings.allow_lan:
             secrets_file.ensure_master_key(settings.secrets_path(paths))
         read_launch_config(paths, settings)
-        emit({"ok": True})
+        token = secrets_file.token_info(secrets_file.read(settings.secrets_path(paths)).get(TOKEN_VARIABLE))
+        emit({"ok": True, "token": token.to_json()})
         return 0
     if action == "verify-models":
         result = control.verify_models(paths)

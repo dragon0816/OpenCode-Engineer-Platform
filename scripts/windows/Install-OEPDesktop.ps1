@@ -9,7 +9,6 @@ param(
     [switch]$CheckOnly,
     [switch]$LaunchInstalled,
     [string]$SetupDirectory,
-    [switch]$PrepareGatewayPage,
     [switch]$DesktopShortcut,
     [switch]$Silent,
     [switch]$Repair,
@@ -229,10 +228,6 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         }
     } catch { } # Gateway helpers report fixed codes only. Never relay their output or exceptions.
     Write-SetupLog "gateway $Stage $result"
-    if ($result -cin @('builtin-sign-in-pending', 'sign-in-pending') -and $script:gatewaySetupFailure -cne 'sign-in-failed') {
-        $script:gatewaySetupFailure = 'sign-in-failed'
-        Write-SetupLog 'gateway-step sign-in failed status-unavailable'
-    }
     Write-SetupTiming "gateway-$Stage" $started
     $result
 }
@@ -263,15 +258,7 @@ function Read-BuiltinGatewayPort {
 
 $payload = $null
 $writeSummary = !$LaunchInstalled
-$preflightClock = if ($PrepareGatewayPage) { [Diagnostics.Stopwatch]::StartNew() }
 try {
-    if ($PrepareGatewayPage) {
-        if ($Source -or $ExtractTo -or $Silent -or $CheckOnly -or $LaunchInstalled) {
-            throw 'Invalid gateway preflight arguments'
-        }
-        Write-SetupLog "OEP desktop setup preflight $([DateTime]::Now.ToString('s'))"
-        [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'gateway-phase.txt'), 'installed-version')
-    }
     . "$PSScriptRoot/OEP-Maintenance.ps1"
     if (!$ExtractTo) {
         $InstallRoot = Root-OEP $InstallRoot
@@ -282,9 +269,6 @@ try {
         $pointer = Join-Path $InstallRoot 'current.json'
         if ($LaunchInstalled) { Start-InstalledOEP; exit 0 }
         $alreadyInstalled = Test-SetupAlreadyInstalled
-        if ($PrepareGatewayPage) {
-            Write-SetupLog "gateway preflight installed version: $($preflightClock.ElapsedMilliseconds) ms"
-        }
         if ($alreadyInstalled -and !$SetupDirectory) {
             Write-SetupProgress 'already-installed'
             Write-SetupLog 'exit 0'
@@ -294,13 +278,6 @@ try {
     $gatewayConfigDirectory = $SetupDirectory
     if ($EmbeddedGatewayConfig -and $SetupDirectory -and ![IO.File]::Exists((Join-Path $SetupDirectory 'oep-gateway.json'))) {
         $gatewayConfigDirectory = $PSScriptRoot
-    }
-    if ($PrepareGatewayPage) {
-        $preflightClock.Restart()
-        . "$PSScriptRoot/Get-OEPDesktopGatewayChoice.ps1"
-        Write-PreflightGatewayChoice $preflightClock
-        $writeSummary = $false
-        exit 0
     }
     if ($CheckOnly) { $writeSummary = $false; exit 10 }
     Write-SetupLog "OEP desktop setup $([DateTime]::Now.ToString('s'))"

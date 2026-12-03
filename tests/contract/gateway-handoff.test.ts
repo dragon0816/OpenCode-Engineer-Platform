@@ -541,7 +541,7 @@ else throw new Error('Unexpected Gateway write');
         if (unknownRule) {
           assert.match(setupLog, /gateway firewall-removal-failed rule-query-unavailable\r?\ngateway install-builtin builtin-sign-in-pending/);
           assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');
-          assert.equal(readFileSync(join(dir, 'gateway-setup-result.txt'), 'utf8').trim(), 'sign-in-failed');
+          assert.equal(existsSync(join(dir, 'gateway-setup-result.txt')), false, 'a generic stage does not establish a sign-in failure');
         } else if (chooseLocal) {
           assert.match(setupLog, /gateway firewall-removal-skipped defer-to-settings\r?\ngateway install-builtin builtin-firewall-removal-pending/);
           assert.equal(readFileSync(firewallPending, 'utf8'), 'pending');

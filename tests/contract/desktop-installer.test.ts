@@ -13,6 +13,7 @@ import { requireTestDataDir } from '../test-data-guard.ts';
 const windows = process.platform === 'win32';
 const powershell = windows ? join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe') : '';
 const setup = resolve('scripts/windows/Install-OEPDesktop.ps1');
+const gatewayChoiceScript = 'Get-OEPDesktopGatewayChoice.ps1';
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 function setupFixture() {
@@ -28,7 +29,8 @@ function setupFixture() {
     OEP_DATA_DIR: data, LOCALAPPDATA: root, TEMP: root, TMP: root };
   const run = (args: string[], status = 0, script = setup, cwd?: string) => {
     const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Log', log,
-      '-InstallRoot', install, '-DataRoot', data, ...args], { encoding: 'utf8', timeout: 30_000, env, cwd });
+      ...(!script.endsWith(gatewayChoiceScript) ? ['-InstallRoot', install] : []), '-DataRoot', data, ...args],
+    { encoding: 'utf8', timeout: 30_000, env, cwd });
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stdout + result.stderr + (existsSync(log) ? readFileSync(log, 'utf8') : ''));
     return result.stdout;
@@ -82,7 +84,7 @@ test('interactive setup collects the gateway mode in a native NSIS page before i
   assert.doesNotMatch(finish, /\$\\r\$\\n\$\\r\$\\n/);
   assert.match(nsis, /Function FailSetup\s+MessageBox [\s\S]+?SetErrorLevel 1\s+Quit\s+FunctionEnd/);
   assert.match(nsis, /!ifdef COMPANY_GATEWAY_CONFIG\s+\$\{If\} \$ExtractTo == ""\s+File \/oname=oep-gateway\.json "\$\{COMPANY_GATEWAY_CONFIG\}"/);
-  assert.match(nsis, /\$\{SetupTarget\} \$\{SetupGateway\} -Log .+ -PrepareGatewayPage/);
+  assert.match(nsis, /-File "\$PLUGINSDIR\\Get-OEPDesktopGatewayChoice\.ps1" -SetupDirectory .+ \$\{SetupGateway\} -Log/);
   assert.match(nsis, /\$\{SetupTarget\} \$\{SetupGateway\} -ProgressWindow/);
 });
 
@@ -139,6 +141,7 @@ test('company preflight honors config mode and a real sidecar overrides the embe
     mkdirSync(privateDir);
     mkdirSync(sidecarDir);
     const script = join(privateDir, 'Install-OEPDesktop.ps1');
+    const preflight = join(privateDir, gatewayChoiceScript);
     copyFileSync(setup, script);
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(privateDir, 'OEP-Maintenance.ps1'));
     copyFileSync(resolve('scripts/windows/Get-OEPDesktopGatewayChoice.ps1'), join(privateDir, 'Get-OEPDesktopGatewayChoice.ps1'));
@@ -177,8 +180,9 @@ if (action === 'inspect') {
     writeFileSync(archive, payload);
     const args = ['-ManifestSha256', sha256(manifestBytes), '-ReleaseVersion', version, '-SetupDirectory', sidecarDir, '-EmbeddedGatewayConfig'];
     const installArgs = [...args, '-Source', archive, '-PackageSha256', sha256(payload)];
+    const preflightArgs = ['-SetupDirectory', sidecarDir, '-EmbeddedGatewayConfig'];
     const check = (mode: string, upstream: string, model: string) => {
-      fixture.run([...args, '-PrepareGatewayPage'], 0, script);
+      fixture.run(preflightArgs, 0, preflight);
       assert.equal(readFileSync(join(privateDir, 'gateway-choice.txt'), 'utf8').split(/\r?\n/)[0], mode);
       assert.ok(!existsSync(join(privateDir, 'payload')));
       fixture.run([...installArgs, '-GatewayMode', mode], 0, script);
@@ -195,7 +199,7 @@ if (action === 'inspect') {
     fixture.run([...installArgs, '-Silent'], 0, script);
     assert.match(readFileSync(fixture.log, 'utf8'), /gateway choice lan/);
     writeFileSync(join(sidecarDir, 'oep-gateway.json'), JSON.stringify({ ...override, mode: 'remote' }));
-    fixture.run([...args, '-PrepareGatewayPage'], 0, script);
+    fixture.run(preflightArgs, 0, preflight);
     assert.equal(readFileSync(join(privateDir, 'gateway-choice.txt'), 'utf8').split(/\r?\n/)[0], 'remote');
   } finally { fixture.cleanup(); }
 });
@@ -218,8 +222,8 @@ for (const { config, saved, timedOut } of wizardScenarios) {
       }
       if (config !== 'no') writeFileSync(join(config === 'sidecar' ? sidecar : fixture.root, 'oep-gateway.json'),
         JSON.stringify({ ...companyConfig, mode: timedOut ? 'lan' : undefined }));
-      const script = join(fixture.root, 'Install-OEPDesktop.ps1');
-      const args = ['-PrepareGatewayPage', '-SetupDirectory', sidecar, ...(config === 'embedded' ? ['-EmbeddedGatewayConfig'] : [])];
+      const script = join(fixture.root, gatewayChoiceScript);
+      const args = ['-SetupDirectory', sidecar, ...(config === 'embedded' ? ['-EmbeddedGatewayConfig'] : [])];
       Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: saved === 'remote' ? 'https://saved-gateway.example.invalid/v1' : '' });
       if (saved) writeFileSync(join(fixture.install, 'current.json'), '{"version":"0.9.0"}');
       if (saved === 'lan') {
@@ -231,15 +235,16 @@ for (const { config, saved, timedOut } of wizardScenarios) {
 
       // Apply the native wizard's timeout contract independently of the worker's eventual selection.
       const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
-      const timeout = /Call LogGatewayPreflight\s+\$\{If\} \$0 == "timed out"([\s\S]*?)\$\{ElseIf\} \$0 != 0/.exec(nsis)![1];
+      const timeout = /Call AppendGatewayPreflightLog\s+\$\{If\} \$0 == "timed out"([\s\S]*?)\$\{ElseIf\} \$0 != 0/.exec(nsis)![1];
       assert.match(nsis, /\$\{ElseIf\} \$\{FileExists\} "\$PLUGINSDIR\\gateway-choice\.txt"[\s\S]*?FileRead \$0 \$GatewayMode/);
       if (timedOut) {
         const worker = join(fixture.root, 'Get-OEPDesktopGatewayChoice.ps1');
-        const checkpoint = saved ? '    $existing = $current' : '    $address = ConvertTo-PreflightGatewayUri';
+        const checkpoint = saved ? "    $existing = Invoke-PreflightPhase 'loopback-health'" : '    $current = Invoke-PreflightPhase';
+        assert.ok(readFileSync(worker, 'utf8').includes(checkpoint));
         const source = readFileSync(worker, 'utf8').replace(checkpoint, '    Start-Sleep -Seconds 60\n' + checkpoint);
         writeFileSync(worker, source);
         const stopped = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
-          '-Log', fixture.log, '-InstallRoot', fixture.install, '-DataRoot', fixture.data, ...args],
+          '-Log', fixture.log, '-DataRoot', fixture.data, ...args],
         { env: fixture.env, timeout: 2500, windowsHide: true });
         assert.equal((stopped.error as NodeJS.ErrnoException)?.code, 'ETIMEDOUT');
         assert.ok(!existsSync(join(fixture.root, 'gateway-choice.txt')));
@@ -263,7 +268,8 @@ test('gateway preflight shows the choices without advancing and the Install acti
   const progressPage = functionBody('ShowGatewayPreflight');
   assert.match(progressPage, /NSD_CreateProgressBar[\s\S]+?NSD_CreateTimer\} PollGatewayPreflight 100[\s\S]+?nsDialogs::Show/);
   const start = functionBody('StartGatewayPreflight');
-  assert.match(start, /-PrepareGatewayPage \$Repair/);
+  assert.match(start, /-File "\$PLUGINSDIR\\Get-OEPDesktopGatewayChoice\.ps1"/);
+  assert.doesNotMatch(start, /PrepareSetup|Maintenance\.ps1|Install-OEPDesktop\.ps1/);
   assert.match(start, /CreateProcessW/);
   assert.match(functionBody('PollGatewayPreflight'), /WaitForSingleObject\(p \$PreflightProcess, i 0\)/);
   assert.match(functionBody('PollGatewayPreflight'), /Call ShowGatewayChoices/);
@@ -274,16 +280,16 @@ test('gateway preflight shows the choices without advancing and the Install acti
   assert.doesNotMatch([progressPage, start, ...['PollGatewayPreflight', 'PrepareSetup', 'ShowGatewayChoices'].map(functionBody)].join('\n'),
     /-Source|SetupRelease|release\.zip|ExtractSetupArchive|CheckInstalled|nsExec::|ExecWait/);
   assert.match(progressPage, /GetDlgItem \$0 \$HWNDPARENT 1\s+EnableWindow \$0 0/);
-  assert.match(functionBody('ShowGatewayChoices'), /NSD_OnClick\} \$0 ClickGatewayInstall/);
+  assert.match(functionBody('ShowGatewayChoices'), /NSD_OnClick\} \$GatewayInstallButton ClickGatewayInstall/);
   assert.match(functionBody('ShowGatewayChoices'), /NSD_CreateLabel\} [^\n]+"\$\(GatewayInstallHint\)"/);
   assert.match(functionBody('ShowGatewayChoices'), /NSD_CreateLabel\} [^\n]+"\$\(GatewayLocalDetail\)"/);
   assert.doesNotMatch(functionBody('ShowGatewayChoices'), /GatewayLocalInfo|FirewallRemovalText/);
-  assert.match(functionBody('ClickGatewayInstall'), /GetKeyState\(i 0x0D\)[\s\S]+?\$0 == 0[\s\S]+?InstallConfirmed 1[\s\S]+?NotifyOuterNext/);
+  assert.match(functionBody('ClickGatewayInstall'), /GetKeyState\(i 0x0D\)[\s\S]+?GetFocus\(\)[\s\S]+?\$1 != \$GatewayInstallButton\s+Return[\s\S]+?InstallConfirmed 1[\s\S]+?NotifyOuterNext/);
   assert.match(functionBody('ConfirmGatewayInstall'), /\$InstallConfirmed != 1\s+Abort/);
   assert.match(nsis, /Section "-Install"\s+\$\{IfNot\} \$\{Silent\}\s+\$\{AndIf\} \$InstallConfirmed != 1\s+Call FailSetup/);
   assert.match(nsis, /Section "-Install"[\s\S]+?Call ExtractSetupArchive[\s\S]+?nsExec::ExecToLog .+SetupRelease/);
   assert.equal([...nsis.matchAll(/Call ExtractSetupArchive/g)].length, 1);
-  assert.match(functionBody('PrepareSetup'), /\$\{If\} \$LogPath == ""[\s\S]+?OEP-setup-\$\{VERSION\}-\$0\.log/);
+  assert.match(functionBody('SetupLogPath'), /\$\{If\} \$LogPath == ""[\s\S]+?OEP-setup-\$\{VERSION\}-\$0\.log/);
   assert.doesNotMatch(nsis, /Delete "\$LogPath"/);
 });
 
@@ -309,7 +315,7 @@ test('the installer progress range for staging advances from inventory through c
 test('gateway preflight reads only local configuration and logs its phases without opening the package',
   { skip: !windows, timeout: 30_000 }, async () => {
     const fixture = setupFixture();
-    const script = join(fixture.root, 'Install-OEPDesktop.ps1');
+    const script = join(fixture.root, gatewayChoiceScript);
     const state = join(fixture.root, 'gateway-choice.txt');
     const home = join(fixture.root, 'oep-gateway');
     const contents = () => readFileSync(state, 'utf8').trim().split(/\r?\n/);
@@ -321,10 +327,10 @@ test('gateway preflight reads only local configuration and logs its phases witho
       }
       writeFileSync(join(fixture.root, 'release.zip'), 'invalid synthetic package');
       const digest = sha256(Buffer.from('synthetic gateway preflight manifest'));
-      const runPreflight = async (address = '', flags: string[] = []) => {
-        await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-File', script, '-PrepareGatewayPage',
-          '-Log', fixture.log, '-InstallRoot', fixture.install, '-DataRoot', fixture.data, '-ReleaseVersion', '7.8.9',
-          '-ManifestSha256', digest, ...flags], { env: { ...fixture.env, OEP_LITELLM_BASE_URL: address }, timeout: 8_000 });
+      const runPreflight = async (address = '') => {
+        await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-File', script,
+          '-Log', fixture.log, '-DataRoot', fixture.data, '-SetupDirectory', fixture.root],
+        { env: { ...fixture.env, OEP_LITELLM_BASE_URL: address }, timeout: 8_000 });
       };
       await runPreflight();
       assert.deepEqual(contents(), ['local', 'local', 'new']);
@@ -349,11 +355,13 @@ test('gateway preflight reads only local configuration and logs its phases witho
       await runPreflight();
       assert.deepEqual(contents(), ['lan', 'local', 'existing']);
       const log = readFileSync(fixture.log, 'utf8');
-      for (const phase of ['installed version', 'company config', 'saved address', 'built-in settings', 'loopback health']) {
-        assert.equal([...log.matchAll(new RegExp('gateway preflight ' + phase + ': \\d+ ms', 'g'))].length, 5);
+      for (const phase of ['company-config', 'saved-address', 'builtin-settings', 'loopback-health', 'write-choice']) {
+        for (const event of ['start', 'end: \\d+ ms']) {
+          assert.equal([...log.matchAll(new RegExp('gateway preflight ' + phase + ' ' + event, 'g'))].length, 5);
+        }
       }
-      assert.match(log, /gateway preflight loopback probe: \d+ ms/);
-      assert.equal(log.match(/gateway preflight firewall: deferred to local setup/g)?.length, 5);
+      assert.match(log, /gateway preflight loopback-probe start/);
+      assert.match(log, /gateway preflight loopback-probe end: \d+ ms/);
       assert.ok(!log.includes(remote));
       assert.doesNotMatch(log, /package (verify|extract):/);
       assert.ok(!existsSync(join(fixture.root, 'payload')));
@@ -365,10 +373,8 @@ test('gateway preflight reads only local configuration and logs its phases witho
       assert.match(combinedLog.slice(log.length), /OEP desktop setup/);
 
       rmSync(state);
-      writeFileSync(join(fixture.install, 'current.json'), JSON.stringify({ version: '7.8.9', manifestSha256: digest }));
+      writeFileSync(join(fixture.install, 'current.json'), 'invalid pointer deliberately ignored by preflight');
       await runPreflight();
-      assert.ok(!existsSync(state));
-      await runPreflight('', ['-Repair']);
       assert.deepEqual(contents(), ['lan', 'local', 'existing']);
     } finally {
       healthServer.close();
@@ -485,7 +491,7 @@ test('setup displays bilingual sign-in recovery for the pending stage and only a
   assert.match(nsis, /GatewaySignInNoTicket \$\{LANG_ENGLISH\}.*VPN.*Win\+L.*Sign in and start/);
   assert.match(nsis, /\$\{Case\} "sign-in-no-ticket"\s+StrCpy \$1 "\$\(GatewaySignInNoTicket\)"/);
   assert.match(bootstrap, /-cmatch '\^gateway-step [^\r\n]*\bkerberos_rejected\b[^\r\n]*\$'/);
-  assert.match(bootstrap, /\$result -cin @\('builtin-sign-in-pending', 'sign-in-pending'\)[\s\S]*?\$script:gatewaySetupFailure = 'sign-in-failed'/);
+  assert.doesNotMatch(bootstrap, /\$result -cin @\('builtin-sign-in-pending', 'sign-in-pending'\)/);
 });
 
 test('ZIP fallback replaces partial tar output with files beyond the legacy Windows path limit', { skip: !windows }, () => {

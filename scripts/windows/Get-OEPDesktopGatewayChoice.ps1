@@ -1,9 +1,28 @@
-# Read only the state that the native setup page displays. The verified release's
-# gateway-handoff tool does the full discovery again if setup proceeds.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Log,
+    [Parameter(Mandatory)][string]$SetupDirectory,
+    [string]$DataRoot = $(if ($env:OEP_DATA_DIR) { $env:OEP_DATA_DIR } else { "$env:LOCALAPPDATA\OEP" }),
+    [switch]$EmbeddedGatewayConfig
+)
+# Read only the state displayed on the native setup page. The verified release reads it again before applying a choice.
+$ErrorActionPreference = 'Stop'
+$utf8 = [Text.UTF8Encoding]::new($false)
+$phaseFile = Join-Path $PSScriptRoot 'gateway-phase.txt'
+$clock = [Diagnostics.Stopwatch]::StartNew()
+function Write-SetupLog([string]$Text) { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
+function Invoke-PreflightPhase([string]$Name, [scriptblock]$Work) {
+    $started = $clock.ElapsedMilliseconds
+    [IO.File]::WriteAllText($phaseFile, $Name)
+    Write-SetupLog "gateway preflight $Name start"
+    try { & $Work }
+    finally { Write-SetupLog "gateway preflight $Name end: $($clock.ElapsedMilliseconds - $started) ms" }
+}
+
 function Read-PreflightJson([string]$Path) {
     try {
         $file = [IO.FileInfo]::new($Path)
-        if ($file.Exists -and $file.Length -le 65536) { Read-SetupJson $Path }
+        if ($file.Exists -and $file.Length -le 65536) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
     } catch { }
 }
 
@@ -27,9 +46,8 @@ function Read-PreflightGatewayAddress {
     $hasDatabase = [IO.File]::Exists($database)
     if ($address -and !$hasDatabase) { return $address }
     try {
-        Write-SetupLog 'gateway preflight saved address helper: starting'
-        $helperClock = [Diagnostics.Stopwatch]::StartNew()
-        Add-Type -TypeDefinition @'
+        Invoke-PreflightPhase 'saved-address-helper' {
+            Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -85,15 +103,14 @@ public static class OepSetupGatewayAddress {
     }
 }
 '@
-        Write-SetupLog "gateway preflight saved address helper: $($helperClock.ElapsedMilliseconds) ms"
-        $helperClock.Restart()
-        if ($address -and ![OepSetupGatewayAddress]::PrefersStored($database)) { return $address }
-        $saved = [OepSetupGatewayAddress]::Read()
-        if ($null -ne $saved) { return $saved }
+        }
+        return Invoke-PreflightPhase 'saved-address-lookup' {
+            if ($address -and ![OepSetupGatewayAddress]::PrefersStored($database)) { return $address }
+            $saved = [OepSetupGatewayAddress]::Read()
+            if ($null -ne $saved) { return $saved }
+            [Environment]::GetEnvironmentVariable('OEP_LITELLM_BASE_URL', 'User')
+        }
     } catch { if ($address) { return $address } }
-    finally {
-        if ($helperClock) { Write-SetupLog "gateway preflight saved address lookup: $($helperClock.ElapsedMilliseconds) ms" }
-    }
     [Environment]::GetEnvironmentVariable('OEP_LITELLM_BASE_URL', 'User')
 }
 
@@ -138,9 +155,7 @@ function Find-PreflightLocalGateway([string]$OepHome, [int]$BuiltinPort) {
     }
     foreach ($candidate in ($candidates | Select-Object -Unique)) {
         if ($candidate.Scheme -eq 'http' -and $candidate.Port -eq $BuiltinPort) { continue }
-        $probeClock = [Diagnostics.Stopwatch]::StartNew()
-        $healthy = Test-PreflightGatewayHealth $candidate
-        Write-SetupLog "gateway preflight loopback probe: $($probeClock.ElapsedMilliseconds) ms"
+        $healthy = Invoke-PreflightPhase 'loopback-probe' { Test-PreflightGatewayHealth $candidate }
         if ($healthy) { return $true }
     }
     $false
@@ -173,45 +188,51 @@ function Test-PreflightCompanyConfig($Config) {
     'defaultModel' -cnotin $keys -or ($Config.defaultModel -is [string] -and $names.Contains($Config.defaultModel))
 }
 
-function Write-PreflightGatewayChoice([Diagnostics.Stopwatch]$Clock) {
-    $phaseFile = Join-Path $PSScriptRoot 'gateway-phase.txt'
-    [IO.File]::WriteAllText($phaseFile, 'company-config')
-    $companyMode = $null
-    if ($gatewayConfigDirectory) {
-        $config = Read-PreflightJson (Join-Path $gatewayConfigDirectory 'oep-gateway.json')
-        if (Test-PreflightCompanyConfig $config) { $companyMode = $config.mode }
+try {
+    $companyMode = Invoke-PreflightPhase 'company-config' {
+        $configPath = Join-Path $SetupDirectory 'oep-gateway.json'
+        if ($EmbeddedGatewayConfig -and ![IO.File]::Exists($configPath)) { $configPath = Join-Path $PSScriptRoot 'oep-gateway.json' }
+        $config = Read-PreflightJson $configPath
+        if (Test-PreflightCompanyConfig $config) { $config.mode }
     }
-    Write-SetupLog "gateway preflight company config: $($Clock.ElapsedMilliseconds) ms"
-    $Clock.Restart()
-    [IO.File]::WriteAllText($phaseFile, 'saved-address')
-    $address = ConvertTo-PreflightGatewayUri (Read-PreflightGatewayAddress)
-    Write-SetupLog "gateway preflight saved address: $($Clock.ElapsedMilliseconds) ms"
-    $Clock.Restart()
-    [IO.File]::WriteAllText($phaseFile, 'builtin-settings')
-    $customHome = ([string]$env:OEP_GATEWAY_HOME).Trim()
-    $homePath = if ($customHome -and $env:OEP_TEST_ISOLATED_INSTALL -ne '1') { $customHome }
-        else { Join-Path $env:LOCALAPPDATA 'oep-gateway' }
-    $builtin = Read-PreflightJson (Join-Path $homePath 'gateway.json')
-    $builtinPort = if ($builtin) { Get-PreflightGatewayPort $builtin }
-    $installed = $builtin -and [IO.File]::Exists((Join-Path $homePath 'runtime\runtime.json'))
-    $current = if ($address) {
-        if (!(Test-PreflightLoopback $address)) { 'remote' }
-        elseif ($installed -and $address.Scheme -eq 'http' -and $address.Port -eq $builtinPort) { 'local' }
-        else { 'existing' }
+    $builtin = Invoke-PreflightPhase 'builtin-settings' {
+        $customHome = ([string]$env:OEP_GATEWAY_HOME).Trim()
+        $homePath = if ($customHome -and $env:OEP_TEST_ISOLATED_INSTALL -ne '1') { $customHome }
+            else { Join-Path $env:LOCALAPPDATA 'oep-gateway' }
+        $settings = Read-PreflightJson (Join-Path $homePath 'gateway.json')
+        $installed = $settings -and [IO.File]::Exists((Join-Path $homePath 'runtime\runtime.json'))
+        @{
+            home = $homePath
+            port = $(if ($settings) { Get-PreflightGatewayPort $settings })
+            installed = $installed
+            allowLan = $installed -and $settings.allow_lan -is [bool] -and $settings.allow_lan
+        }
     }
-    $currentLan = $installed -and $builtin.allow_lan -is [bool] -and $builtin.allow_lan
-    $savedMode = if ($current -eq 'remote') { 'remote' } elseif ($currentLan) { 'lan' }
-    $defaultMode = if ($savedMode) { $savedMode } elseif ($companyMode) { $companyMode } else { 'local' }
-    if ($savedMode) { [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'gateway-saved-mode.txt'), $savedMode) }
-    Write-SetupLog "gateway preflight built-in settings: $($Clock.ElapsedMilliseconds) ms"
-    $Clock.Restart()
-    [IO.File]::WriteAllText($phaseFile, 'loopback-health')
-    $existing = $current -eq 'existing' -or (Find-PreflightLocalGateway $homePath $builtinPort)
-    Write-SetupLog "gateway preflight loopback health: $($Clock.ElapsedMilliseconds) ms"
+    $savedModeFile = Join-Path $PSScriptRoot 'gateway-saved-mode.txt'
+    if ($builtin.allowLan) { [IO.File]::WriteAllText($savedModeFile, 'lan') }
+    $current = Invoke-PreflightPhase 'saved-address' {
+        $address = ConvertTo-PreflightGatewayUri (Read-PreflightGatewayAddress)
+        if ($address) {
+            if (!(Test-PreflightLoopback $address)) {
+                [IO.File]::WriteAllText($savedModeFile, 'remote')
+                'remote'
+            } elseif ($builtin.installed -and $address.Scheme -eq 'http' -and $address.Port -eq $builtin.port) { 'local' }
+            else { 'existing' }
+        }
+    }
+    $defaultMode = if ($current -eq 'remote') { 'remote' } elseif ($builtin.allowLan) { 'lan' }
+        elseif ($companyMode) { $companyMode } else { 'local' }
+    $existing = Invoke-PreflightPhase 'loopback-health' {
+        $current -eq 'existing' -or ($current -ne 'remote' -and (Find-PreflightLocalGateway $builtin.home $builtin.port))
+    }
     # The rules collection can block in Windows policy providers. Setup queries it with a deadline only when applying local mode.
     $localDetail = if ($env:OEP_TEST_ISOLATED_INSTALL -eq '1') { 'local' } else { 'deferred' }
     $remoteDetail = if ($existing) { 'existing' } elseif ($current -eq 'remote') { 'remote' } else { 'new' }
-    [IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'gateway-choice.txt'),
-        [string[]]@($defaultMode, $localDetail, $remoteDetail), [Text.Encoding]::ASCII)
-    Write-SetupLog 'gateway preflight firewall: deferred to local setup'
+    Invoke-PreflightPhase 'write-choice' {
+        [IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'gateway-choice.txt'),
+            [string[]]@($defaultMode, $localDetail, $remoteDetail), [Text.Encoding]::ASCII)
+    }
+} catch {
+    Write-SetupLog 'gateway preflight worker failed'
+    exit 1
 }
