@@ -112,7 +112,9 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
           if (startBuiltin) {
             startBuiltin = false;
             const status = builtinGateway?.snapshot();
-            if (status?.state !== 'serving' || status.issue) void builtinGateway?.startOnLaunch(selected).catch(() => undefined);
+            if (status?.state !== 'serving' || status.issue || status.configStale) {
+              void builtinGateway?.startOnLaunch(selected).catch(() => undefined);
+            }
           }
           adoptUntrustedLocalMcp(store.customMcpServers(), definition => store.saveCustomMcp(definition));
           return { customMcp: store.customMcpServers(), gateway };

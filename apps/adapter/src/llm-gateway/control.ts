@@ -58,6 +58,7 @@ export type BuiltinGatewayView = {
   tokenDays: number | null; tokenExpired: boolean; tokenPresent: boolean; refreshError: string | null;
   allowLan: boolean; firewallRule: FirewallRuleState; autostart: boolean; lastTest: { ok: boolean; at: string } | null;
   issue: BuiltinGatewayIssue | null;
+  configStale?: true;
   recovery?: GatewayRecovery;
 };
 
@@ -104,6 +105,7 @@ export function gatewayView(status: Record<string, unknown> | undefined, firewal
   return {
     installed, state, ours, managed: status.managed !== false, configured: status.configured === true,
     upstreamConfigured: status.upstream_configured === true || status.configured === true,
+    ...(status.config_stale === true && { configStale: true }),
     port: integer(status.port) ?? 4000, tokenDays: days === undefined ? null : Math.max(0, Math.floor(days)),
     tokenExpired: token.expired === true, tokenPresent: token.present === true, refreshError,
     allowLan: status.allow_lan === true, firewallRule,

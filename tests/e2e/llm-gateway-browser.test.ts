@@ -426,14 +426,21 @@ for (const readyOnLaunch of [true, false]) {
       writeFileSync(join(home, 'gateway.json'), '{"port":4100}');
       let model = 'synthetic-company-first';
       let serving = readyOnLaunch;
+      let staleConfig = readyOnLaunch;
+      const startupReload: string[] = [];
       let healthChecks = 0;
       let replied = false;
       const values = new Map<string, string>();
       const paired = Promise.withResolvers<string>();
       const shutdown = Promise.withResolvers<void>();
-      const builtinGateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async () => ({ code: 0,
-        json: { ok: true, managed: true, configured: true, port: 4100, state: serving ? 'serving' : 'stopped', ours: serving,
-          token: { present: true, expired: false }, issue: serving ? null : { code: 'not-running' } } }) });
+      const builtinGateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async ([command]) => {
+        if (command === 'sync' || command === 'restart') startupReload.push(command);
+        if (command === 'restart') staleConfig = false;
+        return { code: 0, json: { ok: true, managed: true, configured: true, port: 4100,
+          state: serving ? 'serving' : 'stopped', ours: serving, config_stale: staleConfig,
+          token: { present: true, readable: true, expired: false, days_left: 27 },
+          issue: serving ? null : { code: 'not-running' } } };
+      } });
       const opened = launch({ dataRoot, builtinGateway, credentials: {
         readCredentials: names => Object.fromEntries(names.map(name => [name, values.get(name)])),
         writeCredential: (name, value) => { if (value === null) values.delete(name); else values.set(name, value); },
@@ -500,7 +507,10 @@ for (const readyOnLaunch of [true, false]) {
         }
         assert.deepEqual(verified.choices, [model]);
         assert.deepEqual(verified.selected, [model]);
-        if (readyOnLaunch) assert.equal(replied, true);
+        if (readyOnLaunch) {
+          assert.equal(replied, true);
+          assert.deepEqual(startupReload, ['sync', 'restart']);
+        }
         assert.equal((await read('/api/bootstrap')).instance, initial.instance);
         assert.equal(values.get(gatewayCredentialNames[0]), 'http://127.0.0.1:4100/v1');
         assert.equal(values.get(gatewayCredentialNames[1]), '');
