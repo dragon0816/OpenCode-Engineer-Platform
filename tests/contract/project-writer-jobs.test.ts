@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { parseTerminalCommand } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { runHelperProcess, windowsArgument, windowsPowerShell } from '../../apps/adapter/src/runs/external-direct.ts';
 import { processCreated, windowsProcess } from '../../apps/adapter/src/runs/process-identity.ts';
-import { ProjectWriterJobs, windowsWrapperGone, writerJobArgs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
+import { endRequestLimit, ProjectWriterJobs, windowsWrapperGone, writerJobArgs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
 import { runTerminalFolder, terminalFolderEnvironment } from '../../apps/adapter/src/runs/terminal-folder.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 
@@ -753,4 +753,46 @@ test('a writer that holds the folder next to another one keeps it through a nest
     await assert.rejects(async () => jobs.run('physical-folder', 'nobody', { kind: 'command', project: 'synthetic-project' }, signal, () => 'ran'),
       { name: 'WriterUnreserved' });
   } finally { jobs.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+// Review of the 1.0.42 field fixes: the wrapper took a request that was too long for it and ended nothing, and the
+// adapter read the missing file as its answer. Both sides now use one limit, and the wrapper leaves what it cannot use.
+test('programs are ended through the wrapper’s request file, and the other way when the list is too long or not taken', { timeout: 30_000 }, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'writer-end-request-'));
+  const ended: string[][] = [];
+  const jobs = new ProjectWriterJobs(root, new ProjectLocks(), async () => 0, async () => true,
+    async (_id, processes) => { ended.push(processes); });
+  t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
+  // A wrapper that runs, as far as the adapter can tell.
+  const wrapper = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: () => true }) as unknown as ChildProcess;
+  await jobs.standby('synthetic-folder', 'terminal:synthetic', { kind: 'terminal', project: 'synthetic-project' },
+    new AbortController().signal, async job => {
+      job!.wrapper(wrapper);
+      const request = join(root, 'project-writer-jobs', job!.id + '.end');
+      // Longer than the wrapper takes: no request is written and nothing waits for an answer.
+      const long = Array.from({ length: 400 }, (_, index) => (100_000 + index) + ':133800000000000000');
+      assert.ok(long.join(',').length > endRequestLimit);
+      let started = Date.now();
+      await job!.endProcesses(long);
+      assert.ok(Date.now() - started < 1_000, 'a long list does not wait for the wrapper');
+      assert.deepEqual(ended, [long]);
+      assert.equal(existsSync(request), false);
+      // The wrapper takes a request: it is the one that ends the programs.
+      let taken = '';
+      const taking = setInterval(() => {
+        if (!existsSync(request)) return;
+        taken = readFileSync(request, 'utf8');
+        rmSync(request);
+      }, 10);
+      await job!.endProcesses(['4242:133800000000000001', 'not-a-process']);
+      clearInterval(taking);
+      assert.equal(taken, '4242:133800000000000001');
+      assert.equal(ended.length, 1);
+      // The wrapper does not take the request: it is withdrawn and the programs are ended the other way.
+      started = Date.now();
+      await job!.endProcesses(['4243:133800000000000002']);
+      assert.ok(Date.now() - started >= 1_400, 'the wrapper gets its time to answer');
+      assert.deepEqual(ended[1], ['4243:133800000000000002']);
+      assert.equal(existsSync(request), false, 'a request that was not taken is withdrawn');
+    });
 });

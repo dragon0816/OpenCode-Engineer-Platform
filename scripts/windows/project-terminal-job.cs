@@ -134,19 +134,24 @@ public sealed partial class PhaseZeroJob
     // separated by commas) to a file next to the launch permit. The wrapper already runs this code and looks every
     // 100 ms, so the programs end at once; a new PowerShell process would first compile it. Each process is verified
     // exactly as in EndWriterProcesses, so the file can name nothing but members of this Job. Taking the file away is the
-    // wrapper's answer: the adapter sees that the request was read. The next report shows what is left.
+    // wrapper's answer: the adapter sees that the request was read. The next report shows what is left. A request that
+    // is longer than the adapter ever writes (EndRequestLimit, the same number on both sides) is left where it is, so
+    // the adapter does not take it for answered and ends the programs the other way.
+    private const int EndRequestLimit = 4096;
+
     private static void EndRequested(string writer, string request)
     {
         string listed;
         try
         {
-            if (!File.Exists(request)) return;
+            var file = new FileInfo(request);
+            if (!file.Exists || file.Length > EndRequestLimit) return;
             listed = File.ReadAllText(request);
+            if (listed.Length > EndRequestLimit) return;
             File.Delete(request);
         }
         catch (IOException) { return; }
         catch (UnauthorizedAccessException) { return; }
-        if (listed.Length > 4096) return;
         try { EndWriterProcesses(writer, listed); }
         catch (Win32Exception) { /* The report that follows still lists what could not be ended. */ }
     }

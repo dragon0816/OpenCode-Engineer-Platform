@@ -16,6 +16,8 @@ const run = promisify(execFile);
 const revokedSuffix = '.permit.revoked';
 /** The forms a launch permit takes on disk (unconsumed, consumed, revoked), and a record that was never completed. */
 const permitForms = ['.permit', '.launch', revokedSuffix, '.json.tmp', '.end', '.end.tmp'];
+/** The longest request a terminal's wrapper takes to end programs of its Job, in characters. The wrapper has the same number. */
+export const endRequestLimit = 4096;
 
 type Writer = { kind: typeof kinds[number]; project: string; session?: string };
 type Reservation = Writer & { id: string; folder: string; owner: string };
@@ -339,7 +341,8 @@ export class ProjectWriterJobs {
     const { id } = entry.record;
     const listed = processes.filter(process => /^\d{1,10}:[1-9]\d{0,19}$/.test(process));
     if (!listed.length) return;
-    if (entry.wrapper && running(entry.wrapper) && await this.requestEnd(id, listed)) return;
+    // A list the wrapper would not take (see EndRequestLimit in project-terminal-job.cs) goes the other way at once.
+    if (entry.wrapper && running(entry.wrapper) && listed.join(',').length <= endRequestLimit && await this.requestEnd(id, listed)) return;
     await this.endProcesses(id, listed);
   }
 
