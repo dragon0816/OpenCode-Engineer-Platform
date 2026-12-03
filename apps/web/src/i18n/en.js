@@ -83,6 +83,7 @@ export default {
   'providers.gateway': "Company Gateway",
   'providers.gateway-sign-in-pending': "Not signed in to the company service",
   'providers.gateway-required': "Company Gateway is required",
+  'providers.required': "Required",
   'providers.enable-provider': "Enable {name}",
   'providers.verified': "Verified",
   'providers.recheck': "Recheck all",

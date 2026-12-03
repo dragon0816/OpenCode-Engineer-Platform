@@ -83,6 +83,7 @@ export default {
   'providers.gateway': "公司 Gateway",
   'providers.gateway-sign-in-pending': "尚未登入公司服務",
   'providers.gateway-required': "公司 Gateway 為必要連線",
+  'providers.required': "必要",
   'providers.enable-provider': "啟用 {name}",
   'providers.verified': "已驗證",
   'providers.recheck': "全部重新檢查",
