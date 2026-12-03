@@ -73,6 +73,7 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
   let poll;
   let pollState;
   let pollAttempts = 0;
+  let pollFastUntil = Date.now() + 90_000;
   let signInNote;
   let startingAfterSignIn = false;
   let applying = false;
@@ -156,7 +157,7 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
     pollState = status;
     const connecting = view.state === 'starting' || view.state === 'serving' ||
       view.pending && !['token-missing', 'token-expired'].includes(view.issue?.code);
-    const limit = connecting ? 8_000 : 120_000;
+    const limit = connecting && Date.now() < pollFastUntil ? 8_000 : 120_000;
     const delay = healthy ? 16_000 : Math.min(limit, 2_000 * 2 ** Math.min(pollAttempts++, 6));
     poll = setTimeout(() => void load(Boolean(view.active || view.pending)), delay);
   }
@@ -207,6 +208,7 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
     if (busy) return;
     busy = true;
     pollAttempts = 0;
+    pollFastUntil = Date.now() + 90_000;
     signInNote = message('llmGateway.signing-in');
     update();
     try {
