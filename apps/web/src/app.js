@@ -174,9 +174,10 @@ function showContinue(latest) {
   continueBar.dataset.drafts = drafts.map(({ name, build }) => `${name} (build ${build})`).join(', ');
 }
 
+// A turn OEP is still checking (indeterminate) can be stopped like a running one: Stop is always a way out.
 function runningID(context) {
   const latest = context?.state?.runs.at(-1);
-  return context?.pendingID ?? (activeStates.has(latest?.state) && (latest.state !== 'indeterminate' || latest.external) ? latest.id : undefined);
+  return context?.pendingID ?? (activeStates.has(latest?.state) ? latest.id : undefined);
 }
 
 function setControls() {
@@ -558,6 +559,18 @@ function render(context) {
       }
       else content.append(node('p', item.text));
       entry.append(content);
+      if (item.unsent) {
+        // OpenCode never received this message. The owner can take it back into the composer; nothing is resent.
+        entry.dataset.unsent = item.runId;
+        const note = node('p', undefined, 'message-unsent');
+        note.append(node('span', message('chat.message-not-sent')));
+        if (!readOnly) {
+          const restore = sessionButton(message('routed.restore-to-draft'), () => void restoreUnsent(context, item.runId));
+          restore.dataset.unsentAction = 'restore';
+          note.append(restore);
+        }
+        entry.append(note);
+      }
       for (const tool of item.tools ?? []) {
         if (tool.searchIssue || tool.searchFallback) {
           const notice = node('p', joinText([
@@ -572,7 +585,7 @@ function render(context) {
         const buildCard = buildCards.render(tool, readOnly);
         if (buildCard) entry.append(buildCard);
       }
-      if (!readOnly) {
+      if (!readOnly && !item.unsent) {
         entry.append(messageActions(context, item, (reference) => {
           replies.set(id, reference);
           renderReply();
@@ -629,7 +642,9 @@ function render(context) {
   updateProgress();
   // Refreshes can carry an older turn error after a newer request has failed.
   if (!context.requestError) {
-    const detail = state.stateErrorDetail ?? latest?.errorDetail;
+    // The turn's own note that OpenCode cannot be reached says more than the general one: checking goes on, Stop ends it.
+    const detail = (latest?.errorDetail?.code === 'turn-opencode-unreachable' ? latest.errorDetail : undefined) ??
+      state.stateErrorDetail ?? latest?.errorDetail;
     showError(detail ? serverText(detail) : state.stateError || latest?.error);
   }
   showContinue(latest);
@@ -4222,6 +4237,23 @@ async function finishRecall(context) {
     context.rerouting = false;
     if (current === context && context.state) render(context);
     refresh(context);
+  }
+}
+
+async function restoreUnsent(context, runId) {
+  if (context.rerouting || context.recall?.pending || stopped) return;
+  context.rerouting = true;
+  try {
+    const draft = await request(`${context.path}/unsent-turn`, { data: { id: runId } });
+    if (current === context) {
+      insertRoutedDraft(context, draft);
+      saveRecallComposer(context);
+    }
+  } catch (error) {
+    if (current === context) { context.requestError = true; showError(error); }
+  } finally {
+    context.rerouting = false;
+    if (current === context && context.state) render(context);
   }
 }
 

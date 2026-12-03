@@ -2,7 +2,7 @@ import type { OpenCodeClient, SessionPromptInput } from '@opencode/client';
 import { randomBytes } from 'node:crypto';
 import { transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
 import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
-import { call } from './client.ts';
+import { call, observeDelivery } from './client.ts';
 import { providerID } from './gateway.ts';
 import { submissionCount } from './reconcile.ts';
 import { brokerMcpName, nativeContractPermissions } from './permissions.ts';
@@ -85,14 +85,18 @@ export async function awaitBrokerReady(client: Pick<OpenCodeClient, 'mcp'>, dire
   });
 }
 
+/**
+ * Submits a turn's message once. `unsent` means no byte of the submission left this process, so OpenCode cannot have
+ * it and the turn is over as not sent. `indeterminate` means the request may have arrived: its outcome is reconciled
+ * against OpenCode's inbox and transcript and the message is never sent again by OEP.
+ */
 export async function submitOnce(client: OpenCodeClient, input: SessionPromptInput & { id: string }) {
   const { sessionID, id } = input;
-  try {
-    const response = await withReadyPeer(active => client.session.prompt(input, { signal: active }), call().signal);
-    if (response.id === id && response.sessionID === sessionID) return 'accepted' as const;
-  } catch {
-    // The server might already have committed the admission before the response was lost.
-  }
+  const attempt = await observeDelivery(() => withReadyPeer(active => client.session.prompt(input, { signal: active }), call().signal));
+  if ('value' in attempt) {
+    if (attempt.value.id === id && attempt.value.sessionID === sessionID) return 'accepted' as const;
+  } else if (attempt.unsent) return 'unsent' as const;
+  // Otherwise the server might already have committed the admission before the response was lost.
   try {
     const { inbox, messages } = await submissionCount(client, sessionID, id);
     if (messages === 1 || inbox === 1 && messages === 0) return 'reconciled' as const;

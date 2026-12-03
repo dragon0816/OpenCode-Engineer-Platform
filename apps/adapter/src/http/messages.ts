@@ -509,6 +509,10 @@ const messages = {
   'turn-restarted': "OEP 在確認這次處理前重新啟動。原訊息未自動重送。",
   'turn-service-stopped': "OEP 在這次處理完成前停止。",
   'turn-stop-unconfirmed': "暫時無法確認這次處理是否已停止，正在核對。",
+  'turn-already-sent': "這則訊息已送出，無法還原到草稿。",
+  'turn-not-sent': "OpenCode 沒有收到這則訊息，訊息未送出。可以還原到草稿後再送一次。",
+  'turn-opencode-unreachable': "目前連不上 OpenCode，無法核對這則訊息是否送達。連上後會繼續核對；也可以按「停止處理」結束這次處理。",
+  'turn-stopped-unconfirmed': "已停止這次處理。OpenCode 尚未確認已停止，OEP 會繼續要求它停止。",
   // Turns no longer stop at a time limit (owner decision 2026-12-01); these describe turns recorded by 1.0.25 and earlier.
   'turn-time-limit': "已停止：達到回合時限。",
   'turn-time-limit-reconciling': "已達回合時限。正在核對是否已停止。",

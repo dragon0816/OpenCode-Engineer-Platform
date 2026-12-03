@@ -2992,6 +2992,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (typeof input.id !== 'string' || !uuid.test(input.id)) throw new HttpError(400, 'invalid-turn-id');
       send(response, 200, await chat.cancel(session, input.id));
     }
+    else if (method === 'POST' && resource === 'unsent-turn') {
+      const input = await body(request, 1024);
+      if (typeof input.id !== 'string' || !uuid.test(input.id)) throw new HttpError(400, 'invalid-turn-id');
+      send(response, 200, chat.unsentDraft(session, input.id));
+    }
     else throw new HttpError(404, 'route-not-found');
   }
 

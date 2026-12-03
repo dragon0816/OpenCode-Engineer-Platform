@@ -92,11 +92,16 @@ export class Dispatcher {
     return cancelled;
   }
 
-  async resolve(id: string, leaseId: string, outcome: ResolvedOutcome, reason: 'owner-resolved' | 'runtime-reconciled' | 'runtime-submission-absent' = 'owner-resolved') {
+  /**
+   * Records the outcome of indeterminate work. The handler confirms it against its own evidence first (`canResolve`).
+   * `evidence: false` is for a decision that needs none, such as the owner ending a turn as cancelled.
+   */
+  async resolve(id: string, leaseId: string, outcome: ResolvedOutcome,
+    reason: 'owner-resolved' | 'runtime-reconciled' | 'runtime-submission-absent' = 'owner-resolved', evidence = true) {
     const item = this.items.get(id);
     if (item?.state !== 'indeterminate' || item.leaseId !== leaseId) return false;
     const handler = this.handlers.get(item.payload.kind);
-    if (handler?.canResolve && !await handler.canResolve({ ...item, leaseId }, outcome, reason)) return false;
+    if (evidence && handler?.canResolve && !await handler.canResolve({ ...item, leaseId }, outcome, reason)) return false;
     if (!(handler?.resolve?.({ ...item, leaseId }, outcome, reason) ?? this.items.resolve(id, leaseId, outcome, reason))) return false;
     handler?.resolved?.({ ...item, leaseId, reasonCode: reason }, outcome);
     this.notify(id);

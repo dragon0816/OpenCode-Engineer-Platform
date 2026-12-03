@@ -1,4 +1,5 @@
 import { OpenCode } from '@opencode/client';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -8,6 +9,21 @@ import { ProbeTransportError } from '../../../../scripts/phase0/probe-http.ts';
 export type Endpoint = ReturnType<typeof openCodeEndpoint>;
 export const call = () => ({ signal: AbortSignal.timeout(8_000) });
 const run = promisify(execFile);
+
+type Delivery = { attempted: boolean; sent: boolean };
+const deliveries = new AsyncLocalStorage<Delivery>();
+
+/**
+ * Runs a request and reports whether any byte of it can have reached OpenCode. `unsent` is true only when the checked
+ * transport of {@link openCodeEndpoint} handled the request and every attempt ended before it wrote the request to a
+ * connection: the listener or peer check failed, the connection was refused, or the deadline came first. A client
+ * without that transport (a test double) never reports `unsent`, so its failures stay uncertain.
+ */
+export async function observeDelivery<T>(operation: () => Promise<T>): Promise<{ value: T } | { unsent: boolean }> {
+  const delivery: Delivery = { attempted: false, sent: false };
+  try { return { value: await deliveries.run(delivery, operation) }; }
+  catch { return { unsent: delivery.attempted && !delivery.sent }; }
+}
 
 export class StartupListenerTableError extends ProbeTransportError {
   readonly reason: 'listener-table-timeout' | 'listener-table-failed';
@@ -42,8 +58,17 @@ export function openCodeEndpoint(port: number, pid: number, password: string, al
   const guarded = ownerCheckedFetch(url, ownsListener, async (peer, signal) => {
     const connections = await table(signal);
     return alive() && ownsWindowsPeer(connections, pid, peer);
-  }, undefined, () => starting() ? 5_000 : 750, { idleMs: 4_000 });
-  const client = OpenCode.make({ baseUrl: url, fetch: guarded, headers: { authorization } });
+  }, () => {
+    // Called immediately before the request is written to its checked connection.
+    const delivery = deliveries.getStore();
+    if (delivery) delivery.sent = true;
+  }, () => starting() ? 5_000 : 750, { idleMs: 4_000 });
+  const observed: typeof fetch = (input, init) => {
+    const delivery = deliveries.getStore();
+    if (delivery) delivery.attempted = true;
+    return guarded(input, init);
+  };
+  const client = OpenCode.make({ baseUrl: url, fetch: observed, headers: { authorization } });
   return {
     client, listeners, prewarm: guarded.prewarm,
     request: (path: '/api/info' | '/api/event', signal: AbortSignal, authenticated = true) =>
