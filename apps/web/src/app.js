@@ -149,6 +149,8 @@ function updateNotes(context, messageID) {
   renderNotes(context, sessionAgent(context.id)?.state === 'archived');
 }
 let current;
+// A conversation that is being created or opened (see arriveIn). The composer already belongs to it.
+let arriving;
 let uploadBusy = false;
 let sending = false;
 let stopped = false;
@@ -183,7 +185,8 @@ function setControls() {
   const unavailableExternal = Boolean(assistant && assistant.modelSource !== 'gateway' &&
     !externalModels.some(({ provider, available }) => provider === assistant.modelSource && available));
   const inactive = assistant?.state === 'archived';
-  const cancellable = !stopped && Boolean(runningID(current));
+  // While a conversation is being opened, the composer is no longer the previous conversation's: no Stop for its turn.
+  const cancellable = !arriving && !stopped && Boolean(runningID(current));
   send.hidden = cancellable;
   cancelTurn.hidden = !cancellable;
   cancelTurn.disabled = !cancellable || Boolean(current?.cancelling);
@@ -211,7 +214,8 @@ function setControls() {
   const blocked = !current ? true : (!gatewayConfigured && (assistant?.modelSource ?? 'gateway') === 'gateway') ||
     uploadBusy || sending || stopped || inactive || unavailableExternal || Boolean(current.pendingID || current.aliasUpdating || current.recall?.pending);
   const busy = Boolean(current) && activeStates.has(current.state?.runs.at(-1)?.state);
-  send.disabled = !current ? !canStartMainSession() || !gatewayConfigured || uploadBusy || sending || stopped : blocked || busy;
+  send.disabled = arriving ? stopped || arriving.held
+    : !current ? !canStartMainSession() || !gatewayConfigured || uploadBusy || sending || stopped : blocked || busy;
   sendWhileRunning.hidden = !cancellable || !busy;
   sendWhileRunning.disabled = blocked || !busy;
   sendMode.hidden = runningHint.hidden = sendWhileRunning.hidden;
@@ -759,8 +763,12 @@ async function syncForkSessions(context) {
 }
 
 async function openRoutedSession(id) {
-  if (!knownSessions.has(id) && current) await syncForkSessions(current);
-  if (knownSessions.has(id)) select(id);
+  if (knownSessions.has(id)) { select(id); return; }
+  const origin = current;
+  if (origin) await arriveIn(async () => {
+    await syncForkSessions(origin);
+    return knownSessions.has(id) ? id : undefined;
+  });
 }
 
 async function rerouteMessage(context, id, to) {
@@ -1340,7 +1348,15 @@ function renderDiffChoices(context) {
 }
 
 function updateProgress() {
-  if (!current || stopped) return;
+  if (stopped) return;
+  if (arriving) {
+    const text = joinText([arriving.fresh ? message('chat.creating-conversation') : message('chat.loading-session'),
+      arriving.held && message('chat.message-waits-for-conversation')].filter(Boolean));
+    if (progress.textContent !== resolveText(text)) setText(progress, text);
+    progressWriter.hidden = true;
+    return;
+  }
+  if (!current) return;
   const latest = current.state?.runs.at(-1);
   const startedAt = current.pendingAt ?? (activeStates.has(latest?.state) ? latest.createdAt : undefined);
   const elapsed = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : undefined;
@@ -3823,6 +3839,47 @@ async function removeSession(session, opener) {
   } catch (error) { showError(error); }
 }
 
+/**
+ * Opens a conversation that needs a request first: a new one, or one this page has not listed yet. `open` resolves the
+ * conversation to select. From the click on, the composer belongs to that conversation. The conversation being left
+ * keeps the draft it had, what the owner types meanwhile arrives in the opened conversation, and a message sent
+ * meanwhile waits and is sent there (see the composer's submit). Without this, a message sent while the request ran
+ * went to the conversation being left. Resolves the opened conversation, or nothing when it could not be opened.
+ */
+async function arriveIn(open, fresh = false) {
+  const origin = current;
+  // With no conversation open, the text in the composer is already meant for the one being opened and stays.
+  const left = origin ? prompt.value : '';
+  const arrival = { fresh, held: false, done: Promise.withResolvers() };
+  prompt.value = origin ? '' : prompt.value;
+  arriving = arrival;
+  setControls();
+  updateProgress();
+  let opened;
+  let typed;
+  const joined = (...parts) => parts.filter(Boolean).join('\n');
+  try {
+    const id = await open();
+    if (id !== undefined && !stopped) {
+      if (current === origin) {
+        typed = prompt.value;
+        // select() saves the composer as the draft of the conversation being left.
+        prompt.value = left;
+      }
+      select(id);
+      if (current?.id === id) opened = id;
+    }
+  } finally {
+    if (opened !== undefined) prompt.value = joined(prompt.value, typed);
+    else if (current === origin) prompt.value = joined(left, typed ?? prompt.value);
+    if (arriving === arrival) arriving = undefined;
+    arrival.done.resolve(opened);
+    setControls();
+    updateProgress();
+  }
+  return opened;
+}
+
 async function createAgentSession(agentId) {
   const workspaceId = assistantEntries.find(({ id }) => id === agentId)?.workspaces.find(({ isDefault }) => isDefault)?.id;
   if (projectBusy || stopped || !workspaceId || !agentEditor.leave()) return;
@@ -3831,10 +3888,12 @@ async function createAgentSession(agentId) {
   projectBusy = true;
   showError();
   try {
-    const session = await request(sessionsPath(agentId, workspaceId), { data: {} });
-    addSession(session, agentId, workspaceId);
-    find('session-search').value = '';
-    select(session.id);
+    await arriveIn(async () => {
+      const session = await request(sessionsPath(agentId, workspaceId), { data: {} });
+      addSession(session, agentId, workspaceId);
+      find('session-search').value = '';
+      return session.id;
+    }, true);
     if (narrowNavigation.matches) setSidebar(false);
   } catch (error) { showError(error); }
   finally {
@@ -4033,7 +4092,9 @@ const executeCommand = bindCommands(prompt, find('slash-palette'), find('command
 prompt.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.shiftKey || composing(event)) return;
   event.preventDefault();
-  if (!send.disabled) find('composer').requestSubmit(send);
+  // Enter during the opening of a conversation is kept: the submit waits for that conversation.
+  if (arriving) find('composer').requestSubmit();
+  else if (!send.disabled) find('composer').requestSubmit(send);
   else if (!sendWhileRunning.hidden && !sendWhileRunning.disabled) find('composer').requestSubmit(sendWhileRunning);
 });
 // Keys while a turn runs, as in Codex: Esc stops the turn (pending merged messages then run next), Tab sends the typed
@@ -4192,16 +4253,30 @@ document.addEventListener('keydown', (event) => {
 find('composer').addEventListener('submit', async (event) => {
   event.preventDefault();
   if (prompt.value.startsWith('/')) { await executeCommand(); return; }
-  const whileRunning = send.disabled && !sendWhileRunning.hidden && !sendWhileRunning.disabled;
-  if ((send.disabled && !whileRunning) || !prompt.value.trim()) return;
-  if (!current) {
-    // First message with no session open: start a Main session, then send the typed text in it.
-    const text = prompt.value;
-    if (!await createAgentSession('main')) return;
-    prompt.value = text;
-    setControls();
-    if (send.disabled) return;
+  if (!current && !arriving) {
+    // First message with no session open: start a Main session. The message waits for it like any other message
+    // sent while a conversation is being created.
+    if (send.disabled || !prompt.value.trim()) return;
+    void createAgentSession('main');
+    if (!arriving) return;
   }
+  if (arriving) {
+    // Sent while a conversation is being created or opened: the message waits and goes to that conversation, never
+    // to the one being left. Nothing is sent when the conversation could not be opened; the text stays in the composer.
+    const arrival = arriving;
+    if (arrival.held || !prompt.value.trim()) return;
+    arrival.held = true;
+    prompt.readOnly = true;
+    setControls();
+    updateProgress();
+    let opened;
+    try { opened = await arrival.done.promise; }
+    finally { prompt.readOnly = false; }
+    if (opened === undefined || current?.id !== opened || arriving) return;
+    setControls();
+  }
+  const whileRunning = send.disabled && !sendWhileRunning.hidden && !sendWhileRunning.disabled;
+  if ((send.disabled && !whileRunning) || !prompt.value.trim() || !current) return;
   const context = current;
   const reference = replies.get(context.id);
   const projectInput = find('composer-project-files');

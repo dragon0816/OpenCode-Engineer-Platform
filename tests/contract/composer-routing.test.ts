@@ -97,7 +97,7 @@ test('a recalled draft preserves its send ID when reloaded after server admissio
     const hooks = {} as { submit?: () => Promise<void> };
     const noOp = () => {};
     const page = runInNewContext(recall + submit + '\n({ saveRecallComposer })', {
-      prompt, current: context, send: { disabled: running }, sendWhileRunning: { hidden: !running }, sendMode: { value: 'queue' },
+      prompt, current: context, arriving: undefined, send: { disabled: running }, sendWhileRunning: { hidden: !running }, sendMode: { value: 'queue' },
       defaultBusyInputMode: 'merge', submitted: new Map(), replies: new Map(), drafts: new Map(), knownSessions: new Map(), crypto,
       find: (id: string) => id === 'composer' ? { addEventListener: (_event: string, fn: (event: object) => Promise<void>) => {
         hooks.submit = () => fn({ preventDefault: noOp });
@@ -139,7 +139,7 @@ test('Tab transmits queue explicitly even if the displayed default also queues',
     requestSubmit: () => { sendDraft = onSubmit({ preventDefault: noOp }); },
   };
   runInNewContext(source.slice(start, end) + submit, {
-    current: context, prompt, crypto, send: { disabled: true }, sendWhileRunning: { hidden: false, disabled: false },
+    current: context, arriving: undefined, prompt, crypto, send: { disabled: true }, sendWhileRunning: { hidden: false, disabled: false },
     sendMode: { value: 'queue' }, defaultBusyInputMode: 'queue', stopped: false, submitted: new Map(), replies: new Map(),
     drafts: new Map(), sending: false, setControls: noOp, showError: noOp, renderReply: noOp, refresh: noOp,
     updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp,
@@ -173,7 +173,7 @@ test('Enter leaves an unchanged cached default to the server', async () => {
     requestSubmit: () => { sendDraft = onSubmit({ preventDefault: noOp }); },
   };
   runInNewContext(source.slice(start, end) + submit, {
-    current: context, prompt, crypto, send: { disabled: true }, sendWhileRunning: { hidden: false, disabled: false },
+    current: context, arriving: undefined, prompt, crypto, send: { disabled: true }, sendWhileRunning: { hidden: false, disabled: false },
     sendMode: { value: '' }, defaultBusyInputMode: 'interrupt', stopped: false, submitted: new Map(), replies: new Map(),
     drafts: new Map(), sending: false, setControls: noOp, showError: noOp, renderReply: noOp, refresh: noOp,
     updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp,
@@ -183,4 +183,127 @@ test('Enter leaves an unchanged cached default to the server', async () => {
   for (const handler of keyHandlers) handler({ key: 'Enter', preventDefault: noOp });
   await sendDraft;
   assert.equal(sent[0]?.route, undefined);
+});
+
+// Field report on 1.0.41 (P4): Enter 418 ms after 「新對話」 posted the turn to the previous conversation, because the new
+// one was selected only when its request returned 3.3 s later.
+function composerPage(createSession: () => Promise<{ id: string }>) {
+  const opening = slice('/**\n * Opens a conversation that needs a request first', 'const attachOptions');
+  const keyHandlers: ((event: object) => void)[] = [];
+  const drafts = new Map<string, { text: string }>();
+  const turns: { route: string; text: string }[] = [];
+  const errors: unknown[] = [];
+  const noOp = () => {};
+  const prompt = { value: '', readOnly: false, focus: noOp,
+    addEventListener: (_event: string, handler: typeof keyHandlers[number]) => keyHandlers.push(handler) };
+  const send = { disabled: false };
+  let pending: Promise<void> | undefined;
+  let onSubmit: (event: object) => Promise<void>;
+  const composer = {
+    addEventListener: (_event: string, handler: typeof onSubmit) => { onSubmit = handler; },
+    requestSubmit: () => { pending = onSubmit({ preventDefault: noOp }); },
+  };
+  const conversation = (id: string, running = false) => ({ id, path: '/sessions/' + id, selected: new Map(), draftUploads: new Set(),
+    state: { runs: running ? [{ id: 'running-turn', state: 'running' }] : [], routed: [] } });
+  const sandbox = {
+    current: conversation('previous', true) as ReturnType<typeof conversation> | undefined, arriving: undefined as { held: boolean } | undefined,
+    prompt, send, sendWhileRunning: { hidden: false, disabled: false }, sendMode: { value: '' }, cancelTurn: { hidden: true, disabled: true },
+    crypto, stopped: false, projectBusy: false, sending: false, submitted: new Map(), replies: new Map(), drafts, knownSessions: new Map(),
+    assistantEntries: [{ id: 'main', workspaces: [{ id: 'workspace', isDefault: true }] }], agentEditor: { leave: () => true },
+    narrowNavigation: { matches: false }, sessionsPath: () => '/sessions', addSession: noOp, renderAgents: noOp, renderSessions: noOp,
+    renderReply: noOp, refresh: noOp, updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp,
+    showError: (error: unknown) => { if (error) errors.push(error); }, RequestError: Error,
+    // As in the page: while a conversation is opened the send button belongs to it; the previous one is busy.
+    setControls: () => { send.disabled = sandbox.arriving ? sandbox.arriving.held : Boolean(sandbox.current?.state.runs.length); },
+    // As in the page: the composer is saved as the draft of the conversation being left and the opened one's is loaded.
+    select: (id: string) => {
+      if (sandbox.current) drafts.set(sandbox.current.id, { text: prompt.value });
+      sandbox.current = conversation(id);
+      prompt.value = drafts.get(id)?.text ?? '';
+    },
+    find: (id: string) => id === 'composer' ? composer : { hidden: id !== 'chat-view', value: '', click: noOp, closest: () => null },
+    request: async (route: string, { data }: { data: { text?: string } }) => {
+      if (route === '/sessions') return createSession();
+      turns.push({ route, text: data.text! });
+      return {};
+    },
+  };
+  sandbox.setControls();
+  const page = runInNewContext(opening + source.slice(start, end) + submit + '\n({ createAgentSession })', sandbox) as
+    { createAgentSession: (agent: string) => Promise<unknown> };
+  return { page, sandbox, prompt, send, drafts, turns, errors,
+    enter: () => { for (const handler of keyHandlers) handler({ key: 'Enter', preventDefault: noOp }); return pending; } };
+}
+
+test('a message sent while a new conversation is being created waits and goes to the new conversation', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const { page, sandbox, prompt, send, drafts, turns, enter } = composerPage(() => created.promise);
+  prompt.value = 'Draft of the previous conversation';
+  const creating = page.createAgentSession('main');
+  // From the click on, the composer is the new conversation's: empty, and sending is possible although the previous turn runs.
+  assert.equal(prompt.value, '');
+  assert.equal(send.disabled, false);
+  assert.ok(sandbox.arriving);
+  prompt.value = 'Message for the new conversation';
+  const sent = enter();
+  assert.ok(sent, 'Enter is kept, not dropped');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(turns, [], 'nothing is posted to the previous conversation');
+  assert.equal(prompt.readOnly, true);
+  assert.equal(send.disabled, true, 'a second Enter cannot send the same text twice');
+  await enter();
+  assert.deepEqual(turns, []);
+  created.resolve({ id: 'created' });
+  await Promise.all([creating, sent]);
+  assert.deepEqual(turns, [{ route: '/sessions/created/turns', text: 'Message for the new conversation' }]);
+  assert.equal(sandbox.current?.id, 'created');
+  assert.equal(prompt.readOnly, false);
+  assert.equal(prompt.value, '');
+  assert.equal(drafts.get('previous')?.text, 'Draft of the previous conversation');
+  assert.equal(sandbox.arriving, undefined);
+});
+
+test('text typed while a new conversation is being created arrives in it unsent', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const { page, sandbox, prompt, drafts, turns } = composerPage(() => created.promise);
+  prompt.value = 'Draft of the previous conversation';
+  const creating = page.createAgentSession('main');
+  prompt.value = 'Typed during creation';
+  created.resolve({ id: 'created' });
+  await creating;
+  assert.equal(sandbox.current?.id, 'created');
+  assert.equal(prompt.value, 'Typed during creation');
+  assert.equal(drafts.get('previous')?.text, 'Draft of the previous conversation');
+  assert.deepEqual(turns, []);
+});
+
+test('a message held for a conversation that could not be created is not sent anywhere', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const { page, sandbox, prompt, turns, errors, enter } = composerPage(() => created.promise);
+  prompt.value = 'Draft of the previous conversation';
+  const creating = page.createAgentSession('main');
+  prompt.value = 'Message for the new conversation';
+  const sent = enter();
+  const failure = new Error('Synthetic creation failure');
+  created.reject(failure);
+  await Promise.all([creating, sent]);
+  assert.deepEqual(turns, []);
+  assert.equal(sandbox.current?.id, 'previous');
+  assert.equal(prompt.readOnly, false);
+  assert.equal(prompt.value, 'Draft of the previous conversation\nMessage for the new conversation');
+  assert.deepEqual(errors, [failure]);
+  assert.equal(sandbox.arriving, undefined);
+});
+
+test('the first message with no conversation open creates one and is sent there', async () => {
+  const created = Promise.withResolvers<{ id: string }>();
+  const { sandbox, prompt, turns, enter } = composerPage(() => created.promise);
+  sandbox.current = undefined;
+  sandbox.setControls();
+  prompt.value = 'First message';
+  const sent = enter();
+  assert.equal(prompt.value, 'First message', 'the text stays visible while the conversation is created');
+  created.resolve({ id: 'created' });
+  await sent;
+  assert.deepEqual(turns, [{ route: '/sessions/created/turns', text: 'First message' }]);
 });
