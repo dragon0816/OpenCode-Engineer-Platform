@@ -202,7 +202,7 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
             if ($line -is [string] -and $line -cmatch '^firewall-removal-(removed|declined|failed|skipped|not-needed)(?: (rule-absent|rule-query-unavailable|silent-setup|defer-to-settings|uac-cancelled|command-unavailable|spawn-failed|timeout|helper-query-failed|helper-remove-failed|elevation-launch-failed|elevation-error-[0-9]{1,5}|helper-exit--?[0-9]{1,10}|verification-query-unavailable|rule-still-present))?$') {
                 Write-SetupLog "gateway $line"
                 if ($line -ceq 'firewall-removal-failed rule-query-unavailable') { $script:firewallQueryUnavailable = $true }
-            } elseif ($line -is [string] -and $line -cmatch '^gateway-step (runtime|stop|port|settings|render|autostart|sign-in|start|models) (ok|failed|missing|invalid)(?: ([0-9]{4,5}) ([0-9]{1,2})| (readiness-timeout|port-in-use|wrong-port|not-owned|process-stopped|status-unavailable))?$') {
+            } elseif ($line -is [string] -and $line -cmatch '^gateway-step (runtime|stop|port|settings|render|autostart|sign-in|start|models) (ok|failed|missing|invalid)(?: ([0-9]{4,5}) ([0-9]{1,2})| (readiness-timeout|port-in-use|wrong-port|not-owned|process-stopped|status-unavailable|no_kerberos_ticket|kerberos_rejected|no_token_issued|script_failed|unreadable_token|expired_token|not_windows|no_upstream|not_managed))?$') {
                 $script:gatewayProgress = $true
                 Write-SetupLog $line
                 if ($Matches[2] -cne 'ok' -and $Matches[1] -cne 'autostart') {
@@ -221,6 +221,10 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         }
     } catch { } # Gateway helpers report fixed codes only. Never relay their output or exceptions.
     Write-SetupLog "gateway $Stage $result"
+    if ($result -cin @('builtin-sign-in-pending', 'sign-in-pending') -and $script:gatewaySetupFailure -cne 'sign-in-failed') {
+        $script:gatewaySetupFailure = 'sign-in-failed'
+        Write-SetupLog 'gateway-step sign-in failed status-unavailable'
+    }
     Write-SetupTiming "gateway-$Stage" $started
     $result
 }

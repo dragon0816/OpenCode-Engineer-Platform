@@ -358,6 +358,27 @@ function setupCli(home: string, calls: string[][]): GatewayCli {
   };
 }
 
+test('setup reports a fixed reason when company sign-in is pending', async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, {});
+    const home = join(root, 'home');
+    writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
+    for (const code of ['kerberos_rejected', 'https://fixture.example.invalid/private']) {
+      const progress: unknown[] = [];
+      const result = await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.43', allowLan: false,
+        installRuntime: async () => 'installed', portAvailable: async () => true,
+        cli: async ([command]) => command === 'refresh-token'
+          ? { code: 1, json: { ok: false, code, detail: 'synthetic private diagnostic' } }
+          : { code: 0, json: { ok: true, configured: true } },
+        onProgress: step => progress.push(step) });
+      assert.equal(result, 'builtin-sign-in-pending');
+      assert.deepEqual(progress.at(-1), { step: 'sign-in', result: 'failed',
+        reason: code === 'kerberos_rejected' ? code : 'status-unavailable' });
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('setup rechecks a late owned gateway on its saved port before applying its models', async () => {
   const root = scratch();
   try {

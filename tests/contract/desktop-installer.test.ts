@@ -454,6 +454,16 @@ test('an upgrade stages the incoming release while OEP is still available', () =
   assert.match(source, /Stop-UpgradeLauncher \$InstallRoot \$current[\s\S]+New-Backup \$DataRoot[\s\S]+Write-OEP \$journalPath \$journal[\s\S]+Publish-StagedReleaseOEP \$release \$target \$stage/);
 });
 
+test('setup displays bilingual sign-in recovery for the pending stage and only accepts fixed diagnostic codes', () => {
+  const nsis = readFileSync('scripts/release/desktop-installer.nsi', 'utf8');
+  const bootstrap = readFileSync(setup, 'utf8');
+  assert.match(nsis, /GatewaySignInFailed \$\{LANG_TRADCHINESE\}.*尚未登入.*模型提供者.*登入並啟動/);
+  assert.match(nsis, /GatewaySignInFailed \$\{LANG_ENGLISH\}.*not signed in.*LLM Provider.*Sign in and start/);
+  assert.match(nsis, /\$\{Case\} "sign-in-failed"\s+StrCpy \$1 "\$\(GatewaySignInFailed\)"/);
+  assert.match(bootstrap, /-cmatch '\^gateway-step [^\r\n]*\bkerberos_rejected\b[^\r\n]*\$'/);
+  assert.match(bootstrap, /\$result -cin @\('builtin-sign-in-pending', 'sign-in-pending'\)[\s\S]*?\$script:gatewaySetupFailure = 'sign-in-failed'/);
+});
+
 test('ZIP fallback replaces partial tar output with files beyond the legacy Windows path limit', { skip: !windows }, () => {
   const fixture = setupFixture();
   try {
