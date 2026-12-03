@@ -411,6 +411,26 @@ test('firewall removal reports absence, UAC cancellation, command errors and fai
   }
 });
 
+test('local-only gateway installation logs an existing rule and defers removal without elevation', async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, {});
+    const home = join(root, 'home');
+    writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
+    const reports: unknown[] = [];
+    const commands: string[][] = [];
+    const stage = await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.42', allowLan: false,
+      cli: setupCli(home, []), installRuntime: async () => 'installed', portAvailable: async () => true,
+      firewall: async argv => { commands.push(argv); return { code: 0, stdout: 'present' }; },
+      onFirewallRemoval: (...args) => reports.push(args) });
+    assert.equal(stage, 'builtin-firewall-removal-pending');
+    assert.deepEqual(reports, [['skipped', 'defer-to-settings']]);
+    assert.equal(commands.length, 1);
+    assert.match(commands[0].at(-1)!, /Get-NetFirewallRule/);
+    assert.equal(JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8')).allow_lan, false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('the selected built-in gateway restarts after two misses, refreshes sign-in and backs off on failed attempts', { timeout: 5_000 }, async () => {
   const home = scratch();
   try {
