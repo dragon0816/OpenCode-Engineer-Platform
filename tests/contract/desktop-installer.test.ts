@@ -3,7 +3,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -69,8 +69,17 @@ test('interactive setup collects the gateway mode in a native NSIS page before i
   assert.match(nsis, /\$1 -GatewayMode \$GatewayMode/);
   assert.doesNotMatch(script, /Windows\.Forms|ShowDialog/);
   assert.match(nsis, /\$\(FirewallRemovalText\)/);
+  for (const [language, file] of [['ENGLISH', 'en'], ['TRADCHINESE', 'zh-TW']]) {
+    const locale = readFileSync(`apps/web/src/i18n/${file}.js`, 'utf8');
+    const title = /'providers.title': "([^"]+)"/.exec(locale)![1];
+    for (const key of ['GatewayLocalFirewall', 'FirewallRemovalText']) {
+      assert.ok(nsis.split(/\r?\n/).find(line => line.startsWith(`LangString ${key} \${LANG_${language}}`))?.includes(title));
+    }
+  }
+  assert.doesNotMatch(nsis, /模型供應商|Model Providers/);
   const finish = /Function ShowSetupResult\r?\n([\s\S]*?)FunctionEnd/.exec(nsis)![1];
   assert.match(finish, /Call ReadGatewaySetupResult[\s\S]*StrCpy \$0 "\$\(InstalledText\)"/);
+  assert.match(finish, /\$1 == "unknown"\s+StrCpy .+\$\(FirewallUnknownText\)/);
   assert.doesNotMatch(finish, /\$\\r\$\\n\$\\r\$\\n/);
   assert.match(nsis, /Function FailSetup\s+MessageBox [\s\S]+?SetErrorLevel 1\s+Quit\s+FunctionEnd/);
   assert.match(nsis, /!ifdef COMPANY_GATEWAY_CONFIG\s+\$\{If\} \$ExtractTo == ""\s+File \/oname=oep-gateway\.json "\$\{COMPANY_GATEWAY_CONFIG\}"/);
@@ -84,16 +93,27 @@ const companyConfig = {
 };
 
 test('desktop build rejects invalid, repository and linked repository company config paths before packaging', () => {
-  const base = requireTestDataDir();
+  const base = resolve('.phase0');
   mkdirSync(base, { recursive: true });
   const root = mkdtempSync(join(base, 'company-build-'));
   try {
+    // A disposable repository tests both sides of the build's boundary with all fixture data under the test root.
+    const checkout = join(root, 'checkout');
+    for (const name of ['scripts/release/build-desktop.mjs', 'scripts/release/desktop.mjs', 'scripts/release/desktop-icon.mjs',
+      'apps/adapter/src/llm-gateway/setup-config.ts', 'config/runtime.pin.json', 'package.json']) {
+      const file = join(checkout, name);
+      mkdirSync(dirname(file), { recursive: true });
+      copyFileSync(name, file);
+    }
+    const git = spawnSync('git', ['init', '--quiet', '--template='], { cwd: checkout, encoding: 'utf8' });
+    assert.ifError(git.error);
+    assert.equal(git.status, 0, git.stderr);
     const input = join(root, 'invalid.json');
     writeFileSync(input, '{"upstreamUrl":"https://chat.example.invalid/api",');
     const output = join(root, 'output');
     const run = (args: string[], configPath?: string) => {
       const env = { ...process.env, npm_execpath: 'fixture-npm', OEP_COMPANY_GATEWAY_CONFIG: configPath };
-      const result = spawnSync(process.execPath, ['scripts/release/build-desktop.mjs', '0.0.0', output, ...args],
+      const result = spawnSync(process.execPath, [join(checkout, 'scripts/release/build-desktop.mjs'), '0.0.0', output, ...args],
         { env, encoding: 'utf8', timeout: 15_000 });
       assert.ifError(result.error);
       assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -105,14 +125,14 @@ test('desktop build rejects invalid, repository and linked repository company co
     writeFileSync(input, JSON.stringify({ ...companyConfig, models: [] }));
     assert.match(run(['--company-config', input]), /Invalid company gateway config/);
     assert.match(run(['--company-config', 'package.json'], input), /Use an absolute path/);
-    assert.match(run(['--company-config', resolve('package.json')]), /must be outside the repository and its worktrees/);
+    assert.match(run(['--company-config', join(checkout, 'package.json')]), /must be outside the repository and its worktrees/);
     const link = join(root, 'repo-link');
-    symlinkSync(resolve('.'), link, windows ? 'junction' : 'dir');
+    symlinkSync(checkout, link, windows ? 'junction' : 'dir');
     assert.match(run(['--company-config', join(link, 'package.json')]), /must be outside the repository and its worktrees/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('company preflight selects the embedded mode and a real sidecar overrides its mode and upstream', { skip: !windows }, () => {
+test('company preflight honors config mode and a real sidecar overrides the embedded upstream', { skip: !windows }, () => {
   const fixture = setupFixture();
   try {
     const privateDir = join(fixture.root, 'setup-private');
@@ -123,8 +143,7 @@ test('company preflight selects the embedded mode and a real sidecar overrides i
     copyFileSync(setup, script);
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(privateDir, 'OEP-Maintenance.ps1'));
     copyFileSync(resolve('scripts/windows/Get-OEPDesktopGatewayChoice.ps1'), join(privateDir, 'Get-OEPDesktopGatewayChoice.ps1'));
-    const currentAddress = 'https://existing-gateway.example.invalid/v1';
-    Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: currentAddress });
+    Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: '' });
     writeFileSync(join(privateDir, 'oep-gateway.json'), JSON.stringify(companyConfig));
     const files = {
       'OEP.exe': readFileSync(process.execPath),
@@ -162,7 +181,6 @@ if (action === 'inspect') {
     const check = (mode: string, upstream: string, model: string) => {
       fixture.run([...args, '-PrepareGatewayPage'], 0, script);
       assert.equal(readFileSync(join(privateDir, 'gateway-choice.txt'), 'utf8').split(/\r?\n/)[0], mode);
-      assert.equal(readFileSync(join(privateDir, 'gateway-preset-mode.txt'), 'utf8'), mode);
       assert.ok(!existsSync(join(privateDir, 'payload')));
       fixture.run([...installArgs, '-GatewayMode', mode], 0, script);
       const settings = JSON.parse(readFileSync(join(fixture.data, 'settings.json'), 'utf8'));
@@ -177,8 +195,68 @@ if (action === 'inspect') {
     check('lan', override.upstreamUrl, override.models[0]);
     fixture.run([...installArgs, '-Silent'], 0, script);
     assert.match(readFileSync(fixture.log, 'utf8'), /gateway choice lan/);
+    writeFileSync(join(sidecarDir, 'oep-gateway.json'), JSON.stringify({ ...override, mode: 'remote' }));
+    fixture.run([...args, '-PrepareGatewayPage'], 0, script);
+    assert.equal(readFileSync(join(privateDir, 'gateway-choice.txt'), 'utf8').split(/\r?\n/)[0], 'remote');
   } finally { fixture.cleanup(); }
 });
+
+const wizardScenarios = [
+  { config: 'embedded', saved: '', timedOut: false }, { config: 'embedded', saved: '', timedOut: true },
+  { config: 'sidecar', saved: '', timedOut: false }, { config: 'sidecar', saved: '', timedOut: true },
+  { config: 'no', saved: '', timedOut: false }, { config: 'no', saved: '', timedOut: true },
+  { config: 'sidecar', saved: 'lan', timedOut: false }, { config: 'sidecar', saved: 'remote', timedOut: false },
+  { config: 'sidecar', saved: 'lan', timedOut: true }, { config: 'sidecar', saved: 'remote', timedOut: true },
+];
+for (const { config, saved, timedOut } of wizardScenarios) {
+  test(`gateway wizard defaults with ${config} config, ${saved || 'no'} saved mode and ${timedOut ? 'a timeout' : 'a completed preflight'}`, { skip: !windows }, () => {
+    const fixture = setupFixture();
+    try {
+      const sidecar = join(fixture.root, 'setup-exe');
+      mkdirSync(sidecar);
+      for (const name of ['Install-OEPDesktop.ps1', 'OEP-Maintenance.ps1', 'Get-OEPDesktopGatewayChoice.ps1']) {
+        copyFileSync(resolve('scripts/windows', name), join(fixture.root, name));
+      }
+      if (config !== 'no') writeFileSync(join(config === 'sidecar' ? sidecar : fixture.root, 'oep-gateway.json'),
+        JSON.stringify({ ...companyConfig, mode: timedOut ? 'lan' : undefined }));
+      const script = join(fixture.root, 'Install-OEPDesktop.ps1');
+      const args = ['-PrepareGatewayPage', '-SetupDirectory', sidecar, ...(config === 'embedded' ? ['-EmbeddedGatewayConfig'] : [])];
+      Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: saved === 'remote' ? 'https://saved-gateway.example.invalid/v1' : '' });
+      if (saved) writeFileSync(join(fixture.install, 'current.json'), '{"version":"0.9.0"}');
+      if (saved === 'lan') {
+        const home = join(fixture.root, 'oep-gateway');
+        mkdirSync(join(home, 'runtime'), { recursive: true });
+        writeFileSync(join(home, 'runtime', 'runtime.json'), '{}');
+        writeFileSync(join(home, 'gateway.json'), '{"allow_lan":true}');
+      }
+
+      // Apply the native wizard's timeout contract independently of the worker's eventual selection.
+      const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+      const timeout = /Call LogGatewayPreflight\s+\$\{If\} \$0 == "timed out"([\s\S]*?)\$\{ElseIf\} \$0 != 0/.exec(nsis)![1];
+      assert.match(nsis, /\$\{ElseIf\} \$\{FileExists\} "\$PLUGINSDIR\\gateway-choice\.txt"[\s\S]*?FileRead \$0 \$GatewayMode/);
+      if (timedOut) {
+        const worker = join(fixture.root, 'Get-OEPDesktopGatewayChoice.ps1');
+        const checkpoint = saved ? '    $existing = $current' : '    $address = ConvertTo-PreflightGatewayUri';
+        const source = readFileSync(worker, 'utf8').replace(checkpoint, '    Start-Sleep -Seconds 60\n' + checkpoint);
+        writeFileSync(worker, source);
+        const stopped = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+          '-Log', fixture.log, '-InstallRoot', fixture.install, '-DataRoot', fixture.data, ...args],
+        { env: fixture.env, timeout: 2500, windowsHide: true });
+        assert.equal((stopped.error as NodeJS.ErrnoException)?.code, 'ETIMEDOUT');
+        assert.ok(!existsSync(join(fixture.root, 'gateway-choice.txt')));
+        const savedFile = join(fixture.root, 'gateway-saved-mode.txt');
+        if (saved) assert.equal(readFileSync(savedFile, 'utf8'), saved);
+        else assert.ok(!existsSync(savedFile));
+        assert.deepEqual(timeout.match(/StrCpy \$GatewayMode "([^"]+)"/g), ['StrCpy $GatewayMode "local"']);
+        assert.match(timeout, /gateway-saved-mode\.txt[\s\S]*?\$1 == "lan"[\s\S]*?\$1 == "remote"/);
+        assert.doesNotMatch(timeout, /gateway-choice\.txt|COMPANY_GATEWAY_CONFIG/);
+      } else {
+        fixture.run(args, 0, script);
+        assert.equal(readFileSync(join(fixture.root, 'gateway-choice.txt'), 'utf8').split(/\r?\n/)[0], saved || 'local');
+      }
+    } finally { fixture.cleanup(); }
+  });
+}
 
 test('gateway progress polls a cancellable worker and defers all archive work to the install section', () => {
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
@@ -189,6 +267,7 @@ test('gateway progress polls a cancellable worker and defers all archive work to
   assert.match(start, /-PrepareGatewayPage \$Repair/);
   assert.match(start, /CreateProcessW/);
   assert.match(functionBody('PollGatewayPreflight'), /WaitForSingleObject\(p \$PreflightProcess, i 0\)/);
+  assert.match(functionBody('LogGatewayPreflight'), /last phase: \$PreflightPhase/);
   assert.match(nsis, /!define MUI_CUSTOMFUNCTION_ABORT CancelGatewayPreflight/);
   assert.match(functionBody('CancelGatewayPreflight'), /TerminateProcess\(p \$PreflightProcess/);
   assert.doesNotMatch([progressPage, start, ...['PollGatewayPreflight', 'PrepareSetup', 'ShowGatewayPage'].map(functionBody)].join('\n'),
@@ -242,7 +321,7 @@ test('gateway preflight reads only local configuration and logs its phases witho
       await runPreflight();
       assert.deepEqual(contents(), ['lan', 'firewall', 'existing']);
       const log = readFileSync(fixture.log, 'utf8');
-      for (const phase of ['installed version', 'configuration', 'local detection']) {
+      for (const phase of ['installed version', 'company config', 'saved address', 'built-in settings', 'loopback health', 'firewall']) {
         assert.equal([...log.matchAll(new RegExp('gateway preflight ' + phase + ': \\d+ ms', 'g'))].length, 5);
       }
       assert.ok(!log.includes(remote));

@@ -28,7 +28,9 @@ XPStyle on
 !define NsisProgressMaximum 30000
 !define SetupProgressMaximum 120000
 !define NotifyOuterNext 0x408 ; NSIS WM_NOTIFY_OUTER_NEXT
-!define PreflightTimeoutMs 6000
+!define PreflightTimeoutMs 18000
+!define PreflightSlowPhaseMs 10000
+!define PreflightPhaseMs 6000
 !define SetupPowerShell '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1"'
 !define SetupRelease '-Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath"'
 !define SetupTarget '-SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE'
@@ -78,8 +80,10 @@ LangString InstalledText ${LANG_TRADCHINESE} "OEP 已安裝。"
 LangString InstalledText ${LANG_ENGLISH} "OEP is installed."
 LangString LanDeclinedText ${LANG_TRADCHINESE} "OEP 已安裝。未取得 Windows 系統管理員核准，LLM Gateway 已設為僅供這台電腦使用。"
 LangString LanDeclinedText ${LANG_ENGLISH} "OEP is installed. Windows administrator approval was declined, so the LLM gateway was set up for this computer only."
-LangString FirewallRemovalText ${LANG_TRADCHINESE} "可在模型提供者設定中重試移除 Gateway 的防火牆規則。"
-LangString FirewallRemovalText ${LANG_ENGLISH} "Retry firewall rule removal in Model Providers."
+LangString FirewallRemovalText ${LANG_TRADCHINESE} "可在「模型提供者」中移除 Gateway 的防火牆規則。"
+LangString FirewallRemovalText ${LANG_ENGLISH} "You can remove the Gateway firewall rule in LLM Provider."
+LangString FirewallUnknownText ${LANG_TRADCHINESE} "安裝程式無法確認 Gateway 的防火牆規則是否存在。可在 Windows 防火牆中檢查。"
+LangString FirewallUnknownText ${LANG_ENGLISH} "Setup could not determine if the Gateway firewall rule exists. You can check in Windows Firewall."
 LangString GatewayPortText ${LANG_TRADCHINESE} "內建 LLM Gateway 連接埠 $GatewayPort"
 LangString GatewayPortText ${LANG_ENGLISH} "Built-in LLM gateway port $GatewayPort"
 LangString GatewayReadyText ${LANG_TRADCHINESE} "LLM Gateway 已在連接埠 $GatewayPort 就緒，提供 $GatewayModelCount 個模型。"
@@ -130,8 +134,8 @@ LangString GatewayLocal ${LANG_TRADCHINESE} "安裝內建 Gateway，僅供這台
 LangString GatewayLocal ${LANG_ENGLISH} "Install the built-in gateway for this computer only"
 LangString GatewayLocalDetail ${LANG_TRADCHINESE} "無須系統管理員權限，也不會變更防火牆。"
 LangString GatewayLocalDetail ${LANG_ENGLISH} "No firewall changes or administrator approval needed."
-LangString GatewayLocalFirewall ${LANG_TRADCHINESE} "Windows 可能會要求系統管理員核准，以移除防火牆規則。"
-LangString GatewayLocalFirewall ${LANG_ENGLISH} "Windows may ask for administrator approval to remove the firewall rule."
+LangString GatewayLocalFirewall ${LANG_TRADCHINESE} "如有防火牆規則，可在「模型提供者」中移除。"
+LangString GatewayLocalFirewall ${LANG_ENGLISH} "You can remove any existing firewall rule in LLM Provider."
 LangString GatewayLan ${LANG_TRADCHINESE} "安裝內建 Gateway，並透過區域網路分享"
 LangString GatewayLan ${LANG_ENGLISH} "Install the built-in gateway and share it on the local network"
 LangString GatewayLanDetail ${LANG_TRADCHINESE} "Windows 會要求系統管理員核准，開放同一子網路的存取。其他電腦需要 Gateway 金鑰。若未核准，Gateway 僅供本機使用。"
@@ -165,6 +169,7 @@ Var PreflightStarted
 Var PreflightBar
 Var PreflightStatus
 Var PreflightPhase
+Var PreflightPhaseStarted
 
 Function .onInit
   ${GetParameters} $R0
@@ -252,7 +257,10 @@ FunctionEnd
 Function StartGatewayPreflight
   System::Call 'kernel32::GetTickCount() i .s'
   Pop $PreflightStarted
+  StrCpy $PreflightPhase "startup"
+  StrCpy $PreflightPhaseStarted $PreflightStarted
   Call PrepareSetup
+  Delete "$PLUGINSDIR\gateway-saved-mode.txt"
   File "${WINDOWS_SCRIPTS}\Get-OEPDesktopGatewayChoice.ps1"
   StrCpy $0 '${SetupPowerShell} ${SetupTarget} ${SetupGateway} -Log "$LogPath" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -PrepareGatewayPage $Repair'
   ; setup.exe is x86. STARTUPINFOW is 68 bytes, and PROCESS_INFORMATION is 16 bytes.
@@ -294,10 +302,16 @@ Function PollGatewayPreflight
         FileClose $0
         ${If} $1 != $PreflightPhase
           StrCpy $PreflightPhase $1
-          ${If} $1 == "config"
+          System::Call 'kernel32::GetTickCount() i .r2'
+          StrCpy $PreflightPhaseStarted $2
+          ${If} $1 == "installed-version"
+          ${OrIf} $1 == "company-config"
+          ${OrIf} $1 == "saved-address"
+          ${OrIf} $1 == "builtin-settings"
             ${NSD_SetText} $PreflightStatus "$(PreflightConfig)"
             SendMessage $PreflightBar ${PBM_SETPOS} 33 0
-          ${ElseIf} $1 == "detect"
+          ${ElseIf} $1 == "loopback-health"
+          ${OrIf} $1 == "firewall"
             ${NSD_SetText} $PreflightStatus "$(PreflightGateway)"
             SendMessage $PreflightBar ${PBM_SETPOS} 66 0
           ${EndIf}
@@ -305,8 +319,15 @@ Function PollGatewayPreflight
       ${EndIf}
     ${EndIf}
     System::Call 'kernel32::GetTickCount() i .r0'
-    IntOp $0 $0 - $PreflightStarted
-    ${If} $0 < ${PreflightTimeoutMs}
+    IntOp $1 $0 - $PreflightStarted
+    IntOp $2 $0 - $PreflightPhaseStarted
+    StrCpy $3 ${PreflightPhaseMs}
+    ${If} $PreflightPhase == "startup"
+    ${OrIf} $PreflightPhase == "saved-address"
+      StrCpy $3 ${PreflightSlowPhaseMs}
+    ${EndIf}
+    ${If} $1 < ${PreflightTimeoutMs}
+    ${AndIf} $2 < $3
       Return
     ${EndIf}
     ; A slow configuration check must not hold the gateway choice indefinitely.
@@ -326,25 +347,24 @@ Function PollGatewayPreflight
   ${NSD_KillTimer} PollGatewayPreflight
   Call LogGatewayPreflight
   ${If} $0 == "timed out"
-    StrCpy $GatewayMode "remote"
-    !ifdef COMPANY_GATEWAY_CONFIG
-      ; The worker records a valid preset before probing other gateways.
-      ${If} ${FileExists} "$PLUGINSDIR\gateway-preset-mode.txt"
-        ClearErrors
-        FileOpen $0 "$PLUGINSDIR\gateway-preset-mode.txt" r
-        ${IfNot} ${Errors}
-          FileRead $0 $1
-          FileClose $0
-          ${If} $1 == "local"
-          ${OrIf} $1 == "lan"
-          ${OrIf} $1 == "remote"
-            StrCpy $GatewayMode $1
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
-    !endif
+    StrCpy $GatewayMode "local"
     StrCpy $GatewayLocalInfo "unknown"
     StrCpy $GatewayRemoteInfo "new"
+    ${If} ${FileExists} "$PLUGINSDIR\gateway-saved-mode.txt"
+      ClearErrors
+      FileOpen $0 "$PLUGINSDIR\gateway-saved-mode.txt" r
+      ${IfNot} ${Errors}
+        FileRead $0 $1
+        FileClose $0
+        ${If} $1 == "lan"
+          StrCpy $GatewayMode $1
+          StrCpy $GatewayLocalInfo "firewall"
+        ${ElseIf} $1 == "remote"
+          StrCpy $GatewayMode $1
+          StrCpy $GatewayRemoteInfo "remote"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
   ${ElseIf} $0 != 0
     Call FailSetup
   ${ElseIf} ${FileExists} "$PLUGINSDIR\gateway-choice.txt"
@@ -371,7 +391,7 @@ Function LogGatewayPreflight
   FileOpen $2 "$LogPath" a
   ${IfNot} ${Errors}
     FileSeek $2 0 END
-    FileWrite $2 "gateway preflight wizard: $1 ms ($0)$\r$\n"
+    FileWrite $2 "gateway preflight wizard: $1 ms ($0, last phase: $PreflightPhase)$\r$\n"
     FileClose $2
   ${EndIf}
 FunctionEnd
@@ -548,7 +568,17 @@ Function ShowSetupResult
     StrCpy $0 "$0$\r$\n$(GatewayPortText)"
   ${EndIf}
   ${If} ${FileExists} "$PLUGINSDIR\gateway-firewall-pending.txt"
-    StrCpy $0 "$0$\r$\n$(FirewallRemovalText)"
+    ClearErrors
+    FileOpen $2 "$PLUGINSDIR\gateway-firewall-pending.txt" r
+    ${IfNot} ${Errors}
+      FileRead $2 $1
+      FileClose $2
+      ${If} $1 == "unknown"
+        StrCpy $0 "$0$\r$\n$(FirewallUnknownText)"
+      ${ElseIf} $1 == "pending"
+        StrCpy $0 "$0$\r$\n$(FirewallRemovalText)"
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
   ${NSD_SetText} $mui.FinishPage.Text $0
 FunctionEnd

@@ -15,6 +15,7 @@ export const elevationDeclined = 1223;
 export type LanAction = 'add' | 'remove';
 export type LanOutcome = 'ok' | 'declined' | 'failed';
 export type FirewallRemoval = 'removed' | 'declined' | 'failed' | 'skipped' | 'not-needed';
+export type FirewallRemovalPolicy = 'prompt' | 'silent-setup' | 'defer-to-settings';
 export type FirewallRemovalReport = (removal: FirewallRemoval, reason?: string) => void;
 export const firewallRuleStates = ['present', 'disabled', 'absent', 'unknown'] as const;
 export type FirewallRuleState = typeof firewallRuleStates[number];
@@ -90,12 +91,12 @@ export async function firewallRuleState(run: CommandRunner = runCommand): Promis
   } catch { return 'unknown'; }
 }
 
-export async function removeGatewayFirewallRule(rule: FirewallRuleState, port: number, helper: string, silent: boolean,
+export async function removeGatewayFirewallRule(rule: FirewallRuleState, port: number, helper: string, policy: FirewallRemovalPolicy,
   run: CommandRunner = runCommand, report?: FirewallRemovalReport): Promise<FirewallRemoval> {
   const finish = (outcome: FirewallRemoval, reason?: string) => { report?.(outcome, reason); return outcome; };
   if (rule === 'absent') return finish('not-needed', 'rule-absent');
   if (rule === 'unknown') return finish('failed', 'rule-query-unavailable');
-  if (silent) return finish('skipped', 'silent-setup');
+  if (policy !== 'prompt') return finish('skipped', policy);
   let result: CommandResult;
   try { result = await run(firewallElevationCommand('remove', port, helper)); }
   catch { return finish('failed', 'command-unavailable'); }
@@ -109,6 +110,8 @@ export async function removeGatewayFirewallRule(rule: FirewallRuleState, port: n
   const after = await firewallRuleState(run);
   return after === 'absent' ? finish('removed') : finish('failed', after === 'unknown' ? 'verification-query-unavailable' : 'rule-still-present');
 }
+
+export const querySetupFirewall: CommandRunner = argv => runCommand(argv, 5_000);
 
 /** Runs a command without a window, keeping only its standard output (never relayed to logs). */
 export function runCommand(argv: string[], timeout = 180_000, input?: string): Promise<CommandResult> {

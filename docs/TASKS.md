@@ -10,6 +10,13 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 1.0.41 安裝程式與 Sales 筆記現場回報（2026-12-03）
+
+- [x] 安裝精靈優先預選已儲存的區域網路或遠端模式，其次採用有效的公司設定，再預設僅限本機。全新安裝的預檢逾時時預選僅限本機，並記錄逾時階段。
+- [x] 安裝程式查到防火牆規則時，引導使用者到「模型提供者」移除。若無法確認規則是否存在，引導使用者到 Windows 防火牆檢查。
+- [x] Sales 筆記依明確標題擷取有效值，辨別會議日期與專案時程，並略過缺值標記與公司網址。視覺處理在 75 秒內保留最多 25 秒調整照片，記錄回退原因，並保留原始照片及 〔?〕。 [決策紀錄](DECISIONS.md#2026-12-03-preserve-gateway-choices-and-tighten-sales-notes-review-fixes)
+- [x] 合成驗證涵蓋 60 項桌面合約、11 項工作流程測試及 Telegram Sales 筆記端對端。完整測試與隔離重跑合計 733 項通過、1 項略過。
+
 ### Telegram Sales 筆記 / Telegram Sales meeting notes（2026-12-02）
 
 - [x] 新增可安裝的 Sales 筆記工作流程。從已授權 Telegram 收件、重建原意、保存來源與卡片、回覆摘要，並依回覆更正指定卡片。 [決策紀錄 / Decision](DECISIONS.md#2026-12-02-save-telegram-meeting-photos-in-sales-notes)

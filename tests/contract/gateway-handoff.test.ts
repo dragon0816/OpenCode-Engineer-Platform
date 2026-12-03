@@ -452,8 +452,11 @@ if (action === 'inspect') {
   console.log(JSON.stringify(await inspectGatewayChoice(setup, join(setup, 'handoff.json'),
     process.env.FIXTURE_REMOTE, {}, health)));
 } else if (action === 'install-builtin') {
-  if (process.env.FIXTURE_REMOTE) {
-    console.log('firewall-removal-declined');
+  if (process.env.FIXTURE_UNKNOWN_RULE === '1') {
+    console.log('firewall-removal-failed rule-query-unavailable');
+    console.log('builtin-sign-in-pending');
+  } else if (process.env.FIXTURE_REMOTE) {
+    console.log('firewall-removal-skipped defer-to-settings');
     console.log('builtin-firewall-removal-pending');
   } else console.log('builtin-sign-in-pending');
 }
@@ -468,7 +471,7 @@ else throw new Error('Unexpected Gateway write');
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(root, 'OEP-Maintenance.ps1'));
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 
-    for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'silent-preset', 'silent-keep',
+    for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'unknown-rule', 'silent-preset', 'silent-keep',
       'existing-local', 'existing-lan', 'existing-adopt'] as const) {
       await t.test(scenario, async () => {
         const dir = join(root, scenario);
@@ -476,7 +479,8 @@ else throw new Error('Unexpected Gateway write');
         const data = join(dir, 'data');
         const log = join(dir, 'setup.log');
         const silent = scenario.startsWith('silent');
-        const chooseLocal = scenario === 'choose-local';
+        const unknownRule = scenario === 'unknown-rule';
+        const chooseLocal = scenario === 'choose-local' || unknownRule;
         const adoptOther = scenario.startsWith('existing-');
         const hasRemote = scenario === 'keep-remote' || scenario === 'silent-keep' || chooseLocal;
         const remote = hasRemote ? 'https://gateway.example.invalid:8443/private/path' : '';
@@ -504,7 +508,7 @@ else throw new Error('Unexpected Gateway write');
           '-ProgressWindow', '0', '-GatewayFirewallPendingFile', firewallPending, ...(silent ? ['-Silent'] : [])];
         const options = {
           env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: dir, OEP_DATA_DIR: data, FIXTURE_REMOTE: remote,
-            FIXTURE_OTHER: adoptOther ? '1' : '0' },
+            FIXTURE_OTHER: adoptOther ? '1' : '0', FIXTURE_UNKNOWN_RULE: unknownRule ? '1' : '0' },
           encoding: 'utf16le' as const, windowsHide: true, cwd: root, timeout: 30_000,
         };
         const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || scenario === 'existing-local' ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
@@ -518,8 +522,11 @@ else throw new Error('Unexpected Gateway write');
         assert.match(setupLog, new RegExp('gateway choice ' + mode));
         assert.match(setupLog, hasRemote ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
         assert.ok(![setupLog, stdout, stderr].some(output => output.includes('gateway.example.invalid')));
-        if (chooseLocal) {
-          assert.match(setupLog, /gateway firewall-removal-declined\r?\ngateway install-builtin builtin-firewall-removal-pending/);
+        if (unknownRule) {
+          assert.match(setupLog, /gateway firewall-removal-failed rule-query-unavailable\r?\ngateway install-builtin builtin-sign-in-pending/);
+          assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');
+        } else if (chooseLocal) {
+          assert.match(setupLog, /gateway firewall-removal-skipped defer-to-settings\r?\ngateway install-builtin builtin-firewall-removal-pending/);
           assert.equal(readFileSync(firewallPending, 'utf8'), 'pending');
         } else assert.equal(existsSync(firewallPending), false);
         const freshBuiltin = scenario === 'existing-local' || scenario === 'existing-lan';

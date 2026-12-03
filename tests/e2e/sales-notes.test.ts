@@ -28,7 +28,8 @@ const caption = 'Customer: Sable Fern Optics / Date: 2026-03-17';
 const page1 = readFileSync('tests/fixtures/sales-notes/meeting-page-1.png');
 const page2 = readFileSync('tests/fixtures/sales-notes/meeting-page-2.png');
 const transcript = 'Lens alignment station. Budget is 480,000 TWD. Contact is Lina Vale. Rival: 〔?〕.';
-const continued = transcript + '\nLab lead signs off. Pilot in October.';
+const continued = ['應用：Lens alignment station', 'Budget: 480,000 TWD', '競爭對手：Rival Bench', '決策者：實驗室主管簽核',
+  'Time：October pilot', '會議日期：2026-03-17', 'Contact: 〔?〕'].join('\n');
 const field = (value: string, evidence: string, confidence = 0.94) => ({ value, evidence, confidence });
 type WirePart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
 
@@ -41,6 +42,7 @@ test('installs Sales notes and processes photos, split albums and scoped correct
       messages: [{ content: string }, { content: WirePart[] }] };
     assert.equal(model, alias);
     assert.match(messages[0].content, /Use 〔\?〕/);
+    assert.match(messages[0].content, /Extract fields from prose too/);
     const [hint, ...photos] = messages[1].content;
     assert.equal(hint.type, 'text');
     assert.ok(photos.every(item => item.type === 'image_url'));
@@ -54,7 +56,7 @@ test('installs Sales notes and processes photos, split albums and scoped correct
       Contact: field('Lina Vale', 'Contact is Lina Vale.'), Competitor: field('Imagined Optics', 'Imagined Optics'),
       ...(input === caption && { 'Customer/company': field('Sable Fern Optics', 'Customer: Sable Fern Optics'),
         Date: field('2026-03-17', 'Date: 2026-03-17') }),
-      ...(photos.length === 2 && { Decision: field('Lab lead signs off', 'Lab lead signs off.'), Time: field('October', 'Pilot in October.') }),
+      ...(photos.length === 2 && { Time: field('October pilot', 'Time：October pilot') }),
     } });
     return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
   };
@@ -190,9 +192,14 @@ test('installs Sales notes and processes photos, split albums and scoped correct
   const albumSnapshot = knowledge.reviewStore.snapshot(vault)!;
   assert.equal(albumSnapshot.cards.length, 2);
   const second = albumSnapshot.cards.find(card => card.id !== first.id)!;
+  assert.deepEqual(second.fields, { Application: 'Lens alignment station', Budget: '480,000 TWD',
+    Competitor: 'Rival Bench', Decision: '實驗室主管簽核', Time: 'October pilot', 'Customer/company': 'Sable Fern Optics',
+    Contact: null, Date: '2026-03-17', 'Source note': second.fields['Source note'] });
   const albumEntries = unzipSync(new Uint8Array(await (await api.get(String(second.fields['Source note']))).arrayBuffer()));
   assert.deepEqual(Buffer.from(albumEntries['photo-2.png']), page2);
-  assert.deepEqual(JSON.parse(Buffer.from(albumEntries['note.json']).toString()).metadata.messageIds, [3, 4]);
+  const albumNote = JSON.parse(Buffer.from(albumEntries['note.json']).toString());
+  assert.deepEqual(albumNote.metadata.messageIds, [3, 4]);
+  assert.match(albumNote.text, /Contact: 〔\?〕/);
   assert.equal(calls[2].input, caption);
   assert.equal(calls[2].photos.length, 2);
 
