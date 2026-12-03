@@ -278,6 +278,8 @@ export class ChatService {
   private readonly unreachable = new Set<string>();
   /** What the closed record of a turn the owner stopped says: nothing, or that OpenCode has not confirmed the stop. */
   private readonly ownerStops = new Map<string, { errors: string[]; unsubmitted?: true }>();
+  /** Late Stops on their way to OpenCode, by OpenCode session. A new turn of that session waits for them (see stopLate). */
+  private readonly lateInterrupts = new Map<string, Promise<void>>();
   /** Background requests that keep asking OpenCode to stop a turn the owner closed without its confirmation. */
   private readonly lateStops = new Set<Promise<void>>();
   private readonly externalSnapshots = new Map<string, Awaited<ReturnType<typeof externalTurnSnapshot>>>();
@@ -2098,8 +2100,10 @@ export class ChatService {
    *
    * Stopping: OpenCode is asked to stop that submission until it is seen idle twice. The inbox entry of the submission
    * is cancelled by its own ID at any time. The session itself is interrupted only while no other turn of the
-   * conversation is open, because an interrupt stops whatever the session is doing. A leftover turn cannot use the
-   * model or OEP's tools either way.
+   * conversation is open, because OpenCode offers no interrupt for one message: it stops whatever the session is doing.
+   * The request can take seconds to arrive, so the check and the request are one step: a turn that is already open keeps
+   * the interrupt from being sent, and a turn that opens afterwards submits its message only when the request is over
+   * (see lateInterrupts and execute). A leftover turn cannot use the model or OEP's tools either way.
    *
    * Whether the message arrived: OpenCode's inbox and transcript are read every two seconds. Three readings in a row
    * without the message mean it never arrived (the same proof as for a turn that was not stopped, see
@@ -2111,6 +2115,15 @@ export class ChatService {
     const sessionID = run.sessionID!, submissionID = run.submissionID!;
     const otherTurn = () => this.store.turns(session.id).some(other => other.id !== run.id &&
       (active.has(other.state) || other.state === 'indeterminate'));
+    const interrupt = async () => {
+      // No await between the check and the registration of the request.
+      if (otherTurn()) return false;
+      const request = this.runtime.client.session.interrupt({ sessionID }, call()).then(() => {}, () => {});
+      this.lateInterrupts.set(sessionID, request);
+      await request;
+      if (this.lateInterrupts.get(sessionID) === request) this.lateInterrupts.delete(sessionID);
+      return true;
+    };
     const task = (async () => {
       let stopping = true;
       let checking = this.store.runStore === 'web';
@@ -2138,8 +2151,7 @@ export class ChatService {
         if (evidence || signal.aborted) continue;
         await this.cancelInboxSubmission(sessionID, submissionID).catch(() => {});
         // With another turn open the session belongs to that turn: nothing more is asked of it.
-        if (otherTurn()) stopping = false;
-        else await this.runtime.client.session.interrupt({ sessionID }, call()).catch(() => {});
+        if (!await interrupt()) stopping = false;
       }
       // Nothing is being asked of OpenCode any more, so the closed turn no longer says that OEP keeps asking.
       if (!signal.aborted && this.stopUnsettled(this.store.get(run.id))) {
@@ -2896,6 +2908,9 @@ export class ChatService {
       });
       boundarySet = true;
       const text = input.text + marker + additional + nonceMarker(nonce);
+      // A late Stop of an earlier turn of this conversation may be on its way to OpenCode. It stops whatever the session
+      // is doing, so this turn's message is submitted only once that request is over (see stopLate).
+      await this.lateInterrupts.get(sessionID);
       clock.mark('prompt');
       start();
       update('running');
