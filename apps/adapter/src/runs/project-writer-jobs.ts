@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { windowsProcess } from './process-identity.ts';
 import type { ProjectLocks } from './turn-routing.ts';
+import { helperArgument, jobHelper, jobHelperFailed } from './windows-job-helper.ts';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const kinds = ['helper', 'terminal', 'command'] as const;
@@ -25,6 +26,11 @@ export type ProjectWriterBlocker = {
   kind: Writer['kind']; project: string; jobId: string; session?: string;
   /** The programs that keep the folder taken, by file name only. Present for a terminal that reports them. */
   programs?: string[];
+  /**
+   * A terminal keeps the folder without a program of its own in its Job: the shell itself is at work (a loop that
+   * prints, a long built-in command). The stop action then interrupts the shell's command, as Ctrl+C does.
+   */
+  shell?: true;
 };
 /** What a standby writer knows about the programs in its Job that are not the writer itself. */
 export type WriterPrograms = {
@@ -32,6 +38,8 @@ export type WriterPrograms = {
   names(): string[];
   /** Ends them and keeps the writer. True once none is left. */
   stop(): Promise<boolean>;
+  /** Interrupts what the writer's shell itself is doing and keeps the writer. True once it has given the folder back. */
+  interrupt(): Promise<boolean>;
 };
 export type WriterJob = {
   id: string; permit: string;
@@ -39,6 +47,11 @@ export type WriterJob = {
   stop(): Promise<boolean>;
   /** Names the wrapper process that owns the Job, so Stop can end it when Windows cannot be asked about the Job. */
   wrapper(child: ChildProcess): void;
+  /**
+   * Whether the wrapper has consumed the launch permit: it has started, loaded its code and is starting the writer's
+   * program now. A command's time limit runs from here, so the wrapper's own start is not taken from it.
+   */
+  launched(): boolean;
   /** Lets the writer say which programs hold the folder, and end only those (see ProjectWriterJobs.stopPrograms). */
   programs(programs: WriterPrograms): void;
   /**
@@ -82,11 +95,39 @@ type Entry = {
 const powershell = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const powershellEnv = () => ({ SystemRoot: process.env.SystemRoot || 'C:\\Windows', TEMP: process.env.TEMP, TMP: process.env.TMP });
 
-async function windowsMembers(id: string, stop: boolean) {
-  const { stdout } = await run(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-    '-File', terminalScript, '-JobId', id, ...(stop ? ['-Terminate'] : [])], {
-    windowsHide: true, timeout: 20_000, maxBuffer: 4096, env: powershellEnv(),
-  });
+/** Starts a program and returns what it printed; rejects as `execFile` does. */
+type StartProgram = (file: string, args: string[], options: object) => Promise<{ stdout: string }>;
+
+/**
+ * Asks the native code about a named Job: through the Job helper program, which starts in a fraction of a second, or
+ * through Windows PowerShell where that program is not available (it compiles the same code first, which takes seconds).
+ *
+ * The program has two answers: exit code 0 with its output, and exit code 1 for "cannot tell". Exit code 1 and a
+ * question that ran into its time limit stay unanswered, so the folder stays reserved. Everything else is not an answer
+ * of the program at all: it could not be started, Windows or antivirus ended it after its start (an NTSTATUS code such
+ * as 0xC0000005, which arrives as a number above 0xC0000000 or as a negative one), or it left with a code it never
+ * returns. The program is then given up for this process and the same question is asked through PowerShell. Both
+ * questions are safe to ask twice, and when PowerShell cannot answer either, the question stays unanswered.
+ */
+export async function askJob(helper: string | undefined, helperArgs: string[], scriptArgs: string[],
+  start: StartProgram = run, failed: () => void = jobHelperFailed) {
+  const options = { windowsHide: true, timeout: 20_000, maxBuffer: 4096, env: powershellEnv() } as const;
+  if (helper) {
+    try { return (await start(helper, helperArgs, options)).stdout; }
+    catch (error) {
+      const { code, killed } = error as { code?: unknown; killed?: boolean };
+      if (code === 1 || killed) throw error;
+      failed();
+    }
+  }
+  return (await start(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-File', terminalScript, ...scriptArgs], options)).stdout;
+}
+
+const observe = async (helperArgs: string[], scriptArgs: string[]) => askJob(await jobHelper(), helperArgs, scriptArgs);
+
+export async function windowsMembers(id: string, stop: boolean) {
+  const stdout = await observe(['members', id, ...(stop ? ['terminate'] : [])], ['-JobId', id, ...(stop ? ['-Terminate'] : [])]);
   if (!/^\d+$/.test(stdout.trim())) throw new Error('Could not verify project writer membership');
   return Number(stdout.trim());
 }
@@ -98,10 +139,7 @@ async function windowsMembers(id: string, stop: boolean) {
 export async function endJobProcesses(id: string, processes: string[]) {
   const listed = processes.filter(process => /^\d{1,10}:[1-9]\d{0,19}$/.test(process));
   if (!listed.length) return;
-  await run(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-    '-File', terminalScript, '-JobId', id, '-EndProcesses', listed.join(',')], {
-    windowsHide: true, timeout: 20_000, maxBuffer: 4096, env: powershellEnv(),
-  });
+  await observe(['end', id, listed.join(',')], ['-JobId', id, '-EndProcesses', listed.join(',')]);
 }
 
 /**
@@ -136,6 +174,29 @@ async function endProcess(child: ChildProcess) {
 }
 
 export const writerJobArgs = (job?: WriterJob) => job ? ['-WriterJob', job.id, '-LaunchPermit', job.permit] : [];
+
+const powershellArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', terminalScript];
+
+/**
+ * How to start the wrapper that runs one command in a Job in the current directory: the Job helper program when
+ * `helper` names it, Windows PowerShell with the wrapper script otherwise. Both run the same native code.
+ */
+export function commandWrapper(helper: string | undefined, env: NodeJS.ProcessEnv, executable: string, line: string, stopFile?: string, job?: WriterJob) {
+  const encoded = Buffer.from(line).toString('base64');
+  if (helper) return { file: helper, args: ['command', executable, encoded, String(process.pid), helperArgument(stopFile),
+    helperArgument(job?.id), helperArgument(job?.permit)] };
+  return { file: join(env.SystemRoot || process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    args: [...powershellArgs, '-Executable', executable, '-CommandLine', encoded, '-OwnerProcess', String(process.pid),
+      ...(stopFile ? ['-StopFile', stopFile] : []), ...writerJobArgs(job)] };
+}
+
+/** The same for the wrapper of an interactive terminal, which starts `node` with the terminal's worker script. */
+export function terminalWrapper(helper: string | undefined, env: NodeJS.ProcessEnv, node: string, stopFile?: string, job?: WriterJob) {
+  if (helper) return { file: helper, args: ['terminal', node, atRepo('scripts/windows/project-terminal-worker.mjs'), String(process.pid),
+    helperArgument(job ? undefined : stopFile), helperArgument(job?.id), helperArgument(job?.permit)] };
+  return { file: join(env.SystemRoot || process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    args: [...powershellArgs, '-Node', node, '-OwnerProcess', String(process.pid), ...(job ? writerJobArgs(job) : stopFile ? ['-StopFile', stopFile] : [])] };
+}
 
 /**
  * A persisted Job retains the folder after the in-memory reservation or the process wrapper goes away.
@@ -249,14 +310,14 @@ export class ProjectWriterJobs {
 
   has(id: string) { return this.entries.has(id); }
 
-  blocker(owner: string) {
+  blocker(owner: string): ProjectWriterBlocker | undefined {
     const entry = (owner.startsWith('writer:') ? this.entries.get(owner.slice('writer:'.length)) : undefined) ??
       [...this.entries.values()].find(entry => entry.record.owner === owner);
     if (!entry) return;
     const { record: writer } = entry;
     const programs = entry.programs?.names() ?? [];
     return { kind: writer.kind, project: writer.project, jobId: writer.id, session: writer.session,
-      ...(programs.length && { programs }) } satisfies ProjectWriterBlocker;
+      ...(programs.length ? { programs } : entry.programs && { shell: true as const }) };
   }
 
   /** Writes the launch permit and the reservation record of a new Job. */
@@ -328,6 +389,7 @@ export class ProjectWriterJobs {
   private job(entry: Entry): WriterJob {
     const { id } = entry.record;
     return { id, permit: this.permit(id), stop: () => this.stop(id), wrapper: child => { entry.wrapper = child; },
+      launched: () => existsSync(this.launch(id)),
       programs: programs => { entry.programs = programs; }, endProcesses: processes => this.endInJob(entry, processes) };
   }
 
@@ -415,6 +477,18 @@ export class ProjectWriterJobs {
     if (!entry) return true;
     if (project !== undefined && project !== entry.record.project || !entry.programs) return false;
     return entry.programs.stop().catch(() => false);
+  }
+
+  /**
+   * Interrupts the command a standby writer's shell is running by itself and keeps the writer: Ctrl+C in a terminal
+   * whose loop keeps printing. True once the writer has given the folder back. False when this writer cannot be
+   * interrupted or went on, so the caller can stop the whole writer instead.
+   */
+  async interruptWriter(id: string, project?: string) {
+    const entry = this.entries.get(id);
+    if (!entry) return true;
+    if (project !== undefined && project !== entry.record.project || !entry.programs) return false;
+    return entry.programs.interrupt().catch(() => false);
   }
 
   async stopProject(project: string) {

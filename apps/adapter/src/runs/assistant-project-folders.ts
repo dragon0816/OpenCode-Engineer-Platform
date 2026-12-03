@@ -11,7 +11,8 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { DelegationError, type Classification } from './delegation-ledger.ts';
 import { previewFile, withProjectPreview, type ProjectPreview } from './project-preview.ts';
-import { batchWorkspaceChecks, checkDirectory, inspectWorkspaceDirectory, openWorkspaceFile, sameFileMetadata, scopedPath } from './workspace.ts';
+import { batchWorkspaceChecks, checkDirectory, inspectWorkspaceDirectory, openWorkspaceFile, sameFileMetadata, scopedPath,
+  WorkspaceFileChanged } from './workspace.ts';
 import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { localHostId, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
@@ -236,12 +237,70 @@ export function readProjectInputs(binding: Binding, dataRoot: string, grant: Gra
   return readSelectedProjectFiles(checkedProject(binding, dataRoot, grant, check), names, check);
 }
 
-function readSelectedProjectFiles(root: string, names: readonly string[], check: () => void) {
+/** How often a project file is read when another program changes it during the read, and the pause in between. */
+const readAttempts = 4;
+const readPauseMs = 150;
+const pause = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+/**
+ * Reads files of the project folder for the assistant. The folder is the owner's working folder: a terminal, an editor
+ * or a build may write a file at the moment it is read. The pinned read refuses a file that changes under it, which
+ * keeps what the assistant receives consistent. That refusal, and a file that does not exist, used to reach the
+ * assistant as "project-folder-invalid" ("select a supported project folder"), once in the field report on 1.0.43
+ * during repeated writes next to two terminals. Now:
+ * - a file that changed during the read, or that another program holds, is read again after a short pause;
+ * - if it still changes after the last attempt, the answer is "project-file-busy";
+ * - a file that is not there is "file-not-found";
+ * - a file Windows does not let OEP read is "project-file-denied". Windows also answers "access denied" for a file that
+ *   is being deleted or replaced at that moment, so a denial is tried again only when the file is not what it was just
+ *   before the attempt. A file that is the same and still denied is denied, not busy.
+ * Everything else is reported as before.
+ */
+export function readSelectedProjectFiles(root: string, names: readonly string[], check: () => void,
+  open: (root: string, name: string, maximum: number) => { data: Buffer } = openWorkspaceFile, wait: (ms: number) => void = pause) {
   return names.map(name => {
     check();
-    projectPath(root, name);
-    return [name, openWorkspaceFile(root, name, fileLimit).data] as const;
+    const path = projectPath(root, name);
+    // What the file is right now: empty when it is not there, undefined when Windows cannot be asked.
+    const state = () => {
+      try {
+        const entry = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+        return entry ? [entry.ino, entry.size, entry.mtimeNs].join(':') : '';
+      } catch { return undefined; }
+    };
+    for (let attempt = 1; ; attempt++) {
+      const before = state();
+      try { return [name, open(root, name, fileLimit).data] as const; }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        const after = state();
+        const present = after !== '';
+        const denied = code === 'EPERM' || code === 'EACCES';
+        const changing = error instanceof WorkspaceFileChanged || code === 'EBUSY' || denied && after !== before;
+        // A program that replaces a file removes it for a moment, so one more look is taken before "not found".
+        if ((changing || !present) && attempt < (present ? readAttempts : 2)) {
+          check();
+          wait(readPauseMs);
+          continue;
+        }
+        if (!present) throw new HttpError(404, 'file-not-found');
+        if (changing) throw new HttpError(409, 'project-file-busy');
+        if (denied) throw new HttpError(403, 'project-file-denied');
+        throw error;
+      }
+    }
   });
+}
+
+/**
+ * What the assistant is told when a project file could not be read, and what OEP writes to its log: the code and the
+ * kind of error, never a path or a message. Every failure used to be "project-folder-invalid".
+ */
+export function projectReadFailure(error: unknown, log: (line: string) => void = line => console.error(line)) {
+  const code = error instanceof HttpError ? error.detail.code : 'project-folder-invalid';
+  const kind = error instanceof HttpError ? 'HttpError' : error instanceof Error ? error.name : typeof error;
+  log('OEP project file read failed: ' + code + ' (' + kind.replace(/[^\w:.-]/g, '').slice(0, 80) + ')');
+  return { isError: true as const, error: code };
 }
 
 // The project folder an external helper works on by default: at most this many files, depth-first in name order.

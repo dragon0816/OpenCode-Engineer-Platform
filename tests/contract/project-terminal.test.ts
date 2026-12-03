@@ -13,6 +13,10 @@ import { discoverTerminalShells, emulatorReplies, ProjectTerminals } from '../..
 import { allowedModelTool, brokerToolNames, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFolderEnvironment, terminalStoppedNote } from '../../apps/adapter/src/runs/terminal-folder.ts';
+import { jobHelper } from '../../apps/adapter/src/runs/windows-job-helper.ts';
+
+// The request that opens a terminal waits for the Job helper program before it calls `open`; so do these tests.
+await jobHelper();
 
 const { commandIssue, commandShell, supportsCommandPaste } = await import(new URL('../../apps/web/src/shell-command.js', import.meta.url).href) as {
   commandIssue: (text: string) => string | undefined;
@@ -535,4 +539,40 @@ test('after its programs were stopped, a terminal that keeps printing keeps the 
   type('\x03');
   await until(free, 10_000, 'the folder after the loop ended');
   await terminals.closeSession(project, 'owner', terminal.id);
+});
+
+// Field report on 1.0.43: a loop that prints held the folder, which is right, but the waiting status offered no action
+// that fits. Nothing in the Job can be ended then: the shell itself is at work. The stop action now interrupts the
+// shell's command the way Ctrl+C does, keeps the terminal, and the folder comes back by the usual rule.
+test('the stop action interrupts a shell that keeps printing, keeps the terminal, and can still stop the terminal', {
+  skip: process.platform !== 'win32', timeout: 240_000,
+}, async t => {
+  const { jobs, locks, terminals, terminal, folder, project, type, until, free, prompt } = openedTerminal(t, 'ti-');
+  await until(prompt, 90_000, 'the first prompt');
+  const session = () => terminals.list(project, 'owner').sessions[0];
+  type("while ($true) { [Console]::WriteLine('TICK-' + 'OUT'); Start-Sleep -Milliseconds 300 }\r");
+  await until(() => !free(), 10_000, 'the input to take the folder');
+  const writer = locks.holder(folder)!;
+  const id = writer.slice('writer:'.length);
+  // Later than the quiet time after the input: only the printing keeps the folder now.
+  await delay(3_500);
+  assert.equal(locks.holds(folder, writer), true, 'a shell that prints keeps the folder');
+  // The waiting status names no program and says that the shell's own command can be interrupted.
+  assert.deepEqual([jobs.blocker(writer)?.programs, jobs.blocker(writer)?.shell], [undefined, true]);
+  const asked = Date.now();
+  assert.equal(await jobs.interruptWriter(id, project), true, 'the loop was interrupted');
+  const took = Date.now() - asked;
+  assert.ok(took >= 2_000 && took < 5_000, 'the folder came back after the quiet time, not before: ' + took + ' ms');
+  assert.equal(free(), true);
+  assert.equal(session().ended, false, 'the terminal is still open');
+
+  // A command that does not end on Ctrl+C keeps the folder: the action says so, and stopping the terminal is the way out.
+  type("[Console]::TreatControlCAsInput = $true; while ($true) { [Console]::WriteLine('TICK-' + 'DEAF'); Start-Sleep -Milliseconds 300 }\r");
+  await until(() => !free(), 10_000, 'the second loop to take the folder');
+  await delay(1_000);
+  assert.equal(await jobs.interruptWriter(id, project), false, 'the loop went on');
+  assert.equal(locks.holds(folder, writer), true, 'a shell that goes on printing keeps the folder');
+  assert.equal(await jobs.stop(id, project), true);
+  await until(free, 10_000, 'the folder after the terminal was stopped');
+  await until(() => terminals.list(project, 'owner').sessions[0]?.ended !== false, 10_000, 'the terminal to end');
 });

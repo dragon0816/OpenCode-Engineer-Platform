@@ -12,6 +12,14 @@ export class WorkspacePathError extends Error {
   constructor(message = 'Workspace file is missing, unsafe, or changed') { super(message); }
 }
 
+/**
+ * The file was a plain file when the read began and was not the same one when it ended: another program wrote or
+ * replaced it meanwhile. Nothing is unsafe about the path, so a caller may read again.
+ */
+export class WorkspaceFileChanged extends WorkspacePathError {
+  constructor() { super('Workspace file changed while it was read'); }
+}
+
 const unsafe = () => new WorkspacePathError();
 const relativeName = /^[a-z\d][a-z\d._-]*(?:\/[a-z\d][a-z\d._-]*)*$/i;
 const pythonPayloadName = /^[a-z\d_][a-z\d._-]*(?:\/[a-z\d_][a-z\d._-]*)*$/i;
@@ -144,15 +152,16 @@ function readWorkspaceFile(path: string, maximum: number, expected?: ExpectedIde
   try {
     const verify = () => {
       const opened = fstatSync(fd, { bigint: true });
-      if (!opened.isFile() || opened.nlink !== 1n || !same(before, metadata(opened)) ||
-          !same(before, metadata(inspectPath(path, false)))) throw unsafe();
+      if (!opened.isFile() || opened.nlink !== 1n) throw unsafe();
+      if (!same(before, metadata(opened)) || !same(before, metadata(inspectPath(path, false)))) throw new WorkspaceFileChanged();
     };
     verify();
     const data = Buffer.alloc(before.bytes);
     let offset = 0;
     while (offset < data.length) {
       const length = readSync(fd, data, offset, data.length - offset, offset);
-      if (!length) throw unsafe();
+      // The file became shorter than it was when the read began.
+      if (!length) throw new WorkspaceFileChanged();
       offset += length;
     }
     verify();

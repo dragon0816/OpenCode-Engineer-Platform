@@ -7,8 +7,9 @@ import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts
 import { allowedModelTool, builderToolNames, pythonTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { parseTerminalCommand, readOnlyGit, refusedTerminalCommand, terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
-import { resolveProgram, runTerminalFolder, TerminalFailure, terminalFailure, terminalFolderEnvironment, terminalStoppedNote } from '../../apps/adapter/src/runs/terminal-folder.ts';
+import { cmdShellLine, resolveProgram, runTerminalFolder, TerminalFailure, terminalFailure, terminalFolderEnvironment, terminalStoppedNote } from '../../apps/adapter/src/runs/terminal-folder.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
+import { ProjectWriterJobs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
 
 test('terminal accepts only bounded argv for allowed Python and read-only Git commands', () => {
   const literal = ['-c', 'import sys; print(sys.argv[1:])', '|', '&', '>', 'quote" and slash\\', ''];
@@ -71,6 +72,21 @@ test('terminal runs normal programs in the project folder without a code, but ne
   for (const [program, args] of [['npm', ['test']], ['git', ['status']], ['pwsh', ['-NoProfile', '-File', 'build.ps1']],
     ['python', ['-m', 'pytest', '-q']], ['node', ['-e', 'console.log("index")']]] as const) {
     assert.equal(refusedTerminalCommand(program, args), false, program + ' ' + args.join(' '));
+  }
+  // Review of the 1.0.43 terminal fixes: the same refusals hold one level down, for the programs a `cmd /c` line starts.
+  for (const args of [['/c', 'runas', '/user:Administrator', 'cmd'], ['/c', 'runas /user:Administrator cmd'],
+    ['/d', '/s', '/c', 'echo hi & sudo whoami'], ['/C', '"C:\\Tools\\gsudo.exe" npm i'], ['/c', 'dir && PsExec64.exe -s cmd'],
+    ['/k', 'powershell -enc SQBFAFgA'], ['/c', 'powershell', '-EncodedCommand', 'SQBFAFgA'], ['/c', 'pwsh.exe -NoProfile -e SQBFAFgA'],
+    ['/c', 'start', '/b', 'psexec', '-s', 'cmd'], ['/c', 'start "title" /wait runas /user:x y'], ['/c', '@call sudo npm i'],
+    ['/c', 'cmd /c runas /user:x y'], ['/c', 'cmd.exe /d /c "powershell -enc SQBFAFgA"'], ['/c', '(echo a) & (gsudo b)']] as const) {
+    assert.equal(refusedTerminalCommand('cmd', args), true, 'cmd ' + args.join(' '));
+    assert.equal(refusedTerminalCommand('CMD.EXE', args), true, 'CMD.EXE ' + args.join(' '));
+  }
+  // A word among a command's arguments is not a program, and the ordinary uses of cmd.exe stay as they were.
+  for (const args of [['/c', 'echo', 'sudo'], ['/c', 'echo runas is a word'], ['/c', 'dir', '/s'], ['/c', 'type runas.txt & echo done'],
+    ['/c', 'powershell', '-NoProfile', '-Command', 'Get-Date'], ['/c', 'npm run build && node -e "1"'], ['/c', 'start /b node server.js'],
+    ['/c', 'git commit -m "sudo is mentioned" -e'], ['/q']] as const) {
+    assert.equal(refusedTerminalCommand('cmd', args), false, 'cmd ' + args.join(' '));
   }
 });
 
@@ -164,4 +180,72 @@ test('a folder terminal releases the writer only after its detached child is gon
   });
   assert.equal((await commandDone).exitCode, 0);
   await nextWriter;
+});
+
+test('cmd.exe as the program gets its switches as written and its command inside one pair of quotes', () => {
+  const cmd = 'C:\\Windows\\System32\\cmd.exe';
+  // One argument after /c is the command as the caller wrote it.
+  assert.equal(cmdShellLine(cmd, ['/c', 'echo one & echo "two words"']), '"C:\\Windows\\System32\\cmd.exe" /s /c "echo one & echo "two words""');
+  assert.equal(cmdShellLine(cmd, ['/D', '/S', '/C', 'dir "C:\\Program Files"']), '"C:\\Windows\\System32\\cmd.exe" /D /s /C "dir "C:\\Program Files""');
+  // Several arguments are words. A word with a space, a quote or an operator character stays one argument; an operator
+  // given as a word of its own stays an operator.
+  assert.equal(cmdShellLine(cmd, ['/d', '/c', 'tool', 'a b', 'c&d', 'e"f', '', '&&', 'echo', 'done', '>', 'out.txt', '2>&1']),
+    '"C:\\Windows\\System32\\cmd.exe" /d /s /c "tool "a b" "c&d" "e""f" "" && echo done > out.txt 2>&1"');
+  assert.equal(cmdShellLine(cmd, ['/q']), '"C:\\Windows\\System32\\cmd.exe" /q');
+});
+
+test('the assistant can run cmd.exe with spaces, quotes and & in its arguments', { skip: process.platform !== 'win32' }, async t => {
+  const root = mkdtempSync(join(resolve('.phase0/tmp'), 'tf-cmd-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { ...terminalFolderEnvironment(), PATH: [dirname(process.execPath), join(process.env.SystemRoot!, 'System32')].join(';') };
+  const run = (args: string[]) => runTerminalFolder(root, parseTerminalCommand({ program: 'cmd', cwd: 'folder', args })!,
+    AbortSignal.timeout(30_000), text => text, env);
+  // The field failure: every argument was quoted the usual way and cmd.exe looked for a program called `"echo hi`.
+  const plain = await run(['/d', '/s', '/c', 'echo hi']);
+  assert.deepEqual([plain.stdout.trim(), plain.exitCode], ['hi', 0]);
+  // A command line as one argument: `&` separates two commands and the quotes reach the program as written.
+  const line = await run(['/c', 'echo one & echo "two words"']);
+  assert.deepEqual(line.stdout.trim().split(/\s*\r?\n/), ['one', '"two words"']);
+  // Words: each argument reaches the program whole, also with a space, an `&` or a quote inside.
+  const print = 'console.log(JSON.stringify(process.argv.slice(1)))';
+  const words = await run(['/d', '/c', 'node', '-e', print, 'a b', 'c&d', 'e"f', 'plain']);
+  assert.deepEqual([JSON.parse(words.stdout), words.exitCode], [['a b', 'c&d', 'e"f', 'plain'], 0]);
+  // Operators as words of their own: two commands, and a redirection into a file whose name has a space.
+  const chained = await run(['/c', 'node', '-e', print, 'x & y', '>', 'out file.txt', '&&', 'echo', 'written']);
+  assert.equal(chained.stdout.trim(), 'written');
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'out file.txt'), 'utf8')), ['x & y']);
+  const failed = await run(['/c', 'exit', '/b', '5']);
+  assert.deepEqual([failed.exitCode, failed.isError], [5, true]);
+});
+
+test('a command’s time limit runs from the start of the command, not from the start of its wrapper', {
+  skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
+  const root = mkdtempSync(join(resolve('.phase0/tmp'), 'tf-limit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const env = { ...terminalFolderEnvironment(), PATH: dirname(process.execPath) };
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(join(root, 'data'), locks);
+  t.after(() => jobs.close());
+  const folder = join(root, 'project');
+  mkdirSync(folder);
+  const command = parseTerminalCommand({ program: 'node', cwd: 'folder', timeoutSeconds: 5,
+    args: ['-e', 'setTimeout(() => console.log("DONE"), 7000)'] })!;
+  // The limit follows the wrapper's word that the program has started. Here that word comes six seconds late, as from
+  // a wrapper that first starts Windows PowerShell and compiles (the company PC of the field report on 1.0.43, where a
+  // command with a short limit was ended before it ran). Counted from the start of the wrapper, five seconds would
+  // end this command before it prints.
+  const slow = await locks.run(folder, 'assistant', AbortSignal.timeout(40_000), () =>
+    jobs.run(folder, 'assistant', { kind: 'command', project: 'synthetic' }, AbortSignal.timeout(40_000), (job, active) => {
+      const started = Date.now();
+      return runTerminalFolder(folder, command, active, text => text, env, { ...job!, launched: () => Date.now() - started >= 6_000 && job!.launched() });
+    }));
+  assert.deepEqual([slow.stdout.trim(), slow.exitCode, slow.error], ['DONE', 0, undefined]);
+  // The limit itself still ends a command that runs longer than it may.
+  const hung = parseTerminalCommand({ program: 'node', cwd: 'folder', timeoutSeconds: 5, args: ['-e', 'console.log("UP"); setInterval(() => {}, 1000)'] })!;
+  const began = Date.now();
+  const limited = await locks.run(folder, 'assistant', AbortSignal.timeout(40_000), () =>
+    jobs.run(folder, 'assistant', { kind: 'command', project: 'synthetic' }, AbortSignal.timeout(40_000),
+      (job, active) => runTerminalFolder(folder, hung, active, text => text, env, job)));
+  assert.deepEqual([limited.error, limited.stopped, limited.stdout.trim()], ['terminal-timeout', true, 'UP']);
+  assert.ok(Date.now() - began < 12_000, 'the command was ended at its limit');
 });

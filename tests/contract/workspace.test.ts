@@ -10,7 +10,7 @@ import type { WebMessageCode } from '../../apps/adapter/src/http/messages.ts';
 import { AttachmentService, convertWorkbook } from '../../apps/adapter/src/runs/attachments.ts';
 import { failRun, finishWorkbook, verifyWorkbookReceipt } from '../../apps/adapter/src/runs/excel.ts';
 import { Ledger } from '../../apps/adapter/src/runs/ledger.ts';
-import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile, scopedPath } from '../../apps/adapter/src/runs/workspace.ts';
+import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile, scopedPath, WorkspaceFileChanged, WorkspacePathError } from '../../apps/adapter/src/runs/workspace.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { publishWorkbook } from '../../apps/adapter/src/runs/web-workbook.ts';
 import { runFiles, workbookInput } from '../../apps/adapter/src/runs/controlled-files.ts';
@@ -93,7 +93,10 @@ test('workspace opens by identity and refuses traversal, UNC, ADS, reparse paths
   }) as typeof open;
   syncBuiltinESMExports();
   try {
-    assert.throws(() => openWorkspaceFile(inside, 'file.txt', 20, identity), /unsafe/);
+    // The file behind the handle is not the one that was identified. The read refuses it, and names it as a change
+    // during the read (still a WorkspacePathError), so a caller may read again; every attempt is checked the same way.
+    assert.throws(() => openWorkspaceFile(inside, 'file.txt', 20, identity),
+      (error: unknown) => error instanceof WorkspaceFileChanged && error instanceof WorkspacePathError);
     assert.equal(attempted, true);
   } finally {
     fs.openSync = open;

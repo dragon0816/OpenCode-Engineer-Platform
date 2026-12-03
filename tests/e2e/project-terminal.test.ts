@@ -201,6 +201,28 @@ test('the paired Chromium project terminal preserves output and copies selection
             // The held input reaches the shell once the program is gone, and the first terminal is still open.
             await browser.ready(`${screen}.some(line => /^PS .*> ?x$/.test(line))`, 30_000);
             assert.equal(await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length"), 2);
+            // A loop that prints keeps the folder with no program of its own in the Job (field report on 1.0.43: the
+            // waiting status offered no fitting action). The waiting terminal offers to stop the shell's own command.
+            // The second terminal took the folder with the `x` that just reached its shell and keeps it for the quiet time.
+            // Typing into the first one before that is over would make it wait, and a waiting terminal takes no keys.
+            await new Promise(resolve => setTimeout(resolve, 3_500));
+            await click('#terminal-tabs > button:first-child');
+            await browser.ready(`${screen}.some(line => line.startsWith('PS '))`);
+            assert.equal(await browser.evaluate(get('#terminal-status') + '.textContent.includes("Waiting")'), false);
+            await type("while ($true) { [Console]::WriteLine('LOOP-' + 'TICK'); Start-Sleep -Milliseconds 300 }");
+            await enter();
+            await browser.ready(`${screen}.some(line => line.includes('LOOP-TICK'))`, 30_000);
+            await click('#terminal-tabs > button:last-child');
+            await browser.ready(`${screen}.some(line => /^PS .*> ?x$/.test(line))`);
+            await type('y');
+            await browser.ready("document.querySelector('#terminal-status').textContent === 'Waiting for the command in the terminal to finish'", 30_000);
+            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.textContent'), 'Stop the command in the terminal');
+            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.hidden'), false);
+            await click('#terminal-stop-writer');
+            await browser.ready("document.querySelector('#terminal-stop-writer').hidden", 30_000);
+            // The loop is over, the held input reaches the second shell, and the first terminal is still open.
+            await browser.ready(`${screen}.some(line => /^PS .*> ?xy$/.test(line))`, 30_000);
+            assert.equal(await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length"), 2);
             await click('#terminal-close');
             await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 1");
             await click('#terminal-close');

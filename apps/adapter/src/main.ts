@@ -82,6 +82,7 @@ import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
 import { GitReferences, gitReferenceKey, parseGitReference } from './runs/git-references.ts';
 import { isHttpsRepo, ProjectGit, projectCredential } from './runs/project-repository.ts';
+import { jobHelper } from './runs/windows-job-helper.ts';
 import { publicReference } from './runs/local-references.ts';
 import { pickLocalReference, type ReferencePicker } from './runs/reference-picker.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './runs/workspace.ts';
@@ -576,6 +577,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await terminals.closeProject(id);
     } });
   const terminals = new ProjectTerminals(root);
+  // The Job helper program is checked and, the first time, built now, in the background, so the first command or
+  // terminal does not wait for it. Only the adapter does this: the check starts Windows PowerShell once.
+  void jobHelper();
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
     const binding = store.assistantProjects?.view(id);
@@ -1003,13 +1007,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const [, project, id] = projectWriter;
       const input = await body(request, 1024);
-      const { programs, ...rest } = input;
-      if (Object.keys(rest).length || programs !== undefined && programs !== true) throw new HttpError(400, 'invalid-json');
+      const { programs, interrupt, ...rest } = input;
+      if (Object.keys(rest).length || programs !== undefined && programs !== true ||
+          interrupt !== undefined && interrupt !== true || programs && interrupt) throw new HttpError(400, 'invalid-json');
       if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
       const jobs = store.assistantProjects!.writerJobs;
-      // `programs` ends only the programs a terminal reports and keeps the terminal. When that cannot be done, the
-      // whole writer is stopped as before, so the stop action stays a way out.
-      if (!(programs && await jobs.stopPrograms(id, project)) && !await jobs.stop(id, project).catch(() => false)) {
+      // `programs` ends only the programs a terminal reports and keeps the terminal. `interrupt` sends Ctrl+C to a
+      // terminal whose shell itself keeps the folder. When neither frees the folder, the whole writer is stopped as
+      // before, so the stop action stays a way out.
+      const kept = programs ? await jobs.stopPrograms(id, project) : interrupt ? await jobs.interruptWriter(id, project) : false;
+      if (!kept && !await jobs.stop(id, project).catch(() => false)) {
         throw new HttpError(409, 'project-writer-stop-unverified');
       }
       return send(response, 200, {});
@@ -1026,6 +1033,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const folders = store.assistantProjects!;
         const identity = folders.get(project)!.identity;
         folders.terminalDirectory(project, binding.revision);
+        // The terminal's wrapper starts in the same step as `open`. The Job helper program it uses is ready long before
+        // the first terminal is opened; right after the very first start of a new version this waits for its build.
+        await jobHelper();
         // An open terminal is not the folder's writer. It takes the folder while it runs something (see ProjectTerminals).
         return send(response, 201, terminals.open(project, binding.revision, csrf, input, async (id, signal, launch) => {
           if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
