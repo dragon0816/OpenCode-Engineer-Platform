@@ -20,6 +20,7 @@
 - [x] Sales 卡片保留對原始轉錄的連結。預算、競爭對手或日期的來源不清楚時，對應欄位留空，轉錄保留 `〔?〕`。 [決策紀錄](DECISIONS.md#2026-12-03-preserve-uncertain-sales-values-and-keep-oep-available-during-setup)
 - [x] 安裝精靈完成預檢後在原頁顯示 Gateway 選項，明確啟用「安裝」才開始。套件採較快的解碼方式，升級在停止 OEP 前暫存新版，並記錄解碼及各升級階段耗時。 [決策紀錄](DECISIONS.md#2026-12-03-preserve-uncertain-sales-values-and-keep-oep-available-during-setup)
 - [x] 安裝結束時提示公司模型服務尚未登入。模型提供者顯示登入狀態與「必要」標籤。內建 Gateway 就緒後，OEP 自動連線、刷新模型清單及檢查模型。 [決策紀錄](DECISIONS.md#2026-12-03-recover-the-company-gateway-in-the-running-app)
+- [x] Windows Gateway 使用系統的 `klist.exe` 檢查網域登入。內建 Gateway 因未登入而停止時，連線測試顯示登入問題及「登入並啟動」。安裝完成頁面與紀錄提供中英文的網域登入復原步驟。 [決策紀錄](DECISIONS.md#2026-12-03-diagnose-missing-windows-company-sign-in-credentials)
 - [x] 隔離 Windows 驗證包含原生安裝精靈的未確認前進事件、Sales Telegram 端對端、Gateway 網頁端對端，以及使用新 ZIP 的升級與回退。
 - [ ] 在公司電腦重跑啟動套件、Gateway 預檢及升級，依同一次 setup log 比對逾時階段和 OEP 中斷時間。
 
