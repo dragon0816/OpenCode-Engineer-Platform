@@ -391,6 +391,9 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
         assert.equal(await page.evaluate('window.syntheticTurnRoutes.length'), routesAtSwitch, 'the held message is sent nowhere');
         await page.evaluate(`document.querySelector('[data-session="${commanded}"]').click()`);
         await page.ready(`${active} === ${JSON.stringify(commanded)}`);
+        // Field report on 1.0.42: the note stayed above the composer after the owner had opened other conversations.
+        assert.equal(await page.evaluate("document.querySelector('#command-toast').textContent"), '',
+          'the note is taken away when another conversation is opened');
         assert.equal(await page.evaluate("document.querySelector('#prompt').value"), 'SYNTHETIC OLD DRAFT', 'the left conversation keeps its draft');
         await page.evaluate("document.querySelector('#prompt').value = ''");
         const fresh = await page.evaluate<string>(`[...document.querySelectorAll('[data-session]')].map(entry => entry.dataset.session)

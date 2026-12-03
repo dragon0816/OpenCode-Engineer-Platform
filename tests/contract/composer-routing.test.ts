@@ -103,7 +103,7 @@ test('a recalled draft preserves its send ID when reloaded after server admissio
         hooks.submit = () => fn({ preventDefault: noOp });
       } } : projectInput,
       RequestError: Error, setControls: noOp, showError: noOp, sending: false, updateAttachmentCount: noOp, renderReply: noOp,
-      updateProgress: noOp, refresh: noOp, stopped: false,
+      updateProgress: noOp, refresh: noOp, stopped: false, clearKeptNote: noOp,
       request: async (_route: string, { data }: { data: { id: string; text: string } }) => {
         requests.push(data);
         return requests.length === 1 ? firstResponse.promise : { routed: { id: data.id } };
@@ -142,7 +142,7 @@ test('Tab transmits queue explicitly even if the displayed default also queues',
     current: context, arriving: undefined, prompt, crypto, send: { disabled: true }, sendWhileRunning: { hidden: false, disabled: false },
     sendMode: { value: 'queue' }, defaultBusyInputMode: 'queue', stopped: false, submitted: new Map(), replies: new Map(),
     drafts: new Map(), sending: false, setControls: noOp, showError: noOp, renderReply: noOp, refresh: noOp,
-    updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp,
+    updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp, clearKeptNote: noOp,
     find: (id: string) => id === 'composer' ? composer : { hidden: true, value: '', closest: () => null },
     request: async (_url: string, { data }: { data: { route?: string } }) => { sent.push(data); return {}; },
   });
@@ -176,7 +176,7 @@ test('Enter leaves an unchanged cached default to the server', async () => {
     current: context, arriving: undefined, prompt, crypto, send: { disabled: true }, sendWhileRunning: { hidden: false, disabled: false },
     sendMode: { value: '' }, defaultBusyInputMode: 'interrupt', stopped: false, submitted: new Map(), replies: new Map(),
     drafts: new Map(), sending: false, setControls: noOp, showError: noOp, renderReply: noOp, refresh: noOp,
-    updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp,
+    updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp, clearKeptNote: noOp,
     find: (id: string) => id === 'composer' ? composer : { hidden: true, value: '', closest: () => null },
     request: async (_url: string, { data }: { data: { route?: string } }) => { sent.push(data); return {}; },
   });
@@ -198,6 +198,8 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
     addEventListener: (_event: string, handler: typeof keyHandlers[number]) => keyHandlers.push(handler) };
   const send = { disabled: false };
   const toasts: string[] = [];
+  // The note above the composer, as the page shows it.
+  const toast = { textContent: '' };
   let pending: Promise<void> | undefined;
   let onSubmit: (event: object) => Promise<void>;
   const composer = {
@@ -214,7 +216,8 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
     assistantEntries: [{ id: 'main', workspaces: [{ id: 'workspace', isDefault: true }] }], agentEditor: { leave: () => true },
     narrowNavigation: { matches: false }, sessionsPath: () => '/sessions', renderAgents: noOp, renderSessions: noOp,
     addSession: (session: { id: string }) => { sandbox.knownSessions.set(session.id, session); },
-    readRecall: () => null, message: (key: string) => key, setText: (_target: object, key: string) => { toasts.push(key); },
+    readRecall: () => null, message: (key: string) => key, resolveText: (key: string) => key,
+    setText: (target: { textContent?: string }, key: string) => { target.textContent = key; toasts.push(key); },
     renderReply: noOp, refresh: noOp, updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp,
     showError: (error: unknown) => { if (error) errors.push(error); }, RequestError: Error,
     // As in the page: while a conversation is opened the send button belongs to it; the previous one is busy.
@@ -222,12 +225,14 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
     // As in the page: a conversation still being opened is given up, the composer is saved as the draft of the
     // conversation being left and the opened one's is loaded.
     select: (id: string) => {
+      page.clearKeptNote();
       page.leaveArrival();
       if (sandbox.current) drafts.set(sandbox.current.id, { text: prompt.value });
       sandbox.current = conversation(id);
       prompt.value = drafts.get(id)?.text ?? '';
     },
-    find: (id: string) => id === 'composer' ? composer : { hidden: id !== 'chat-view', value: '', click: noOp, closest: () => null },
+    find: (id: string) => id === 'composer' ? composer : id === 'command-toast' ? toast :
+      { hidden: id !== 'chat-view', value: '', click: noOp, closest: () => null },
     request: async (route: string, { data }: { data: { text?: string } }) => {
       if (route === '/sessions') return createSession();
       turns.push({ route, text: data.text! });
@@ -235,9 +240,10 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
     },
   };
   sandbox.setControls();
-  const page = runInNewContext(opening + source.slice(start, end) + submit + '\n({ createAgentSession, leaveArrival, heldForArrival })', sandbox) as
-    { createAgentSession: (agent: string) => Promise<unknown>; leaveArrival: () => void; heldForArrival: (kind?: string) => Promise<boolean> };
-  return { page, sandbox, prompt, send, drafts, turns, errors, toasts,
+  const page = runInNewContext(opening + source.slice(start, end) + submit + '\n({ createAgentSession, leaveArrival, heldForArrival, clearKeptNote })', sandbox) as
+    { createAgentSession: (agent: string) => Promise<unknown>; leaveArrival: () => void; heldForArrival: (kind?: string) => Promise<boolean>;
+      clearKeptNote: () => void };
+  return { page, sandbox, prompt, send, drafts, turns, errors, toasts, toast,
     enter: () => { for (const handler of keyHandlers) handler({ key: 'Enter', preventDefault: noOp }); return pending; } };
 }
 
@@ -339,6 +345,36 @@ test('opening another conversation while a new one is created keeps every draft 
   assert.deepEqual(turns, []);
   sandbox.select('created');
   assert.equal(prompt.value, 'Typed for the new conversation');
+});
+
+// Field report on 1.0.42: the note 「你輸入的內容已保留為剛才開啟中對話的草稿。」 stayed above the composer after the owner
+// had opened other conversations.
+test('the note that text was kept as a draft is taken away at the next switch or send', async () => {
+  const kept = async () => {
+    const created = Promise.withResolvers<{ id: string }>();
+    const opened = composerPage(() => created.promise);
+    const creating = opened.page.createAgentSession('main');
+    opened.prompt.value = 'Typed for the new conversation';
+    opened.sandbox.select('other');
+    created.resolve({ id: 'created' });
+    await creating;
+    assert.equal(opened.toast.textContent, 'chat.typed-kept-as-draft');
+    return opened;
+  };
+  const switched = await kept();
+  switched.sandbox.select('previous');
+  assert.equal(switched.toast.textContent, '', 'opening another conversation takes the note away');
+  const sent = await kept();
+  sent.sandbox.setControls();
+  sent.prompt.value = 'Next message';
+  await sent.enter();
+  assert.deepEqual(sent.turns, [{ route: '/sessions/other/turns', text: 'Next message' }]);
+  assert.equal(sent.toast.textContent, '', 'sending a message takes the note away');
+  // A note that something else has put there since is not the kept-draft note any more and stays.
+  const replaced = await kept();
+  replaced.toast.textContent = 'chat.session-deleted';
+  replaced.sandbox.select('previous');
+  assert.equal(replaced.toast.textContent, 'chat.session-deleted');
 });
 
 test('a creation the owner switched away from gives callers no conversation to fill', async () => {
