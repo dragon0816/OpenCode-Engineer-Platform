@@ -1404,3 +1404,15 @@ An independent review of the branch above found ten problems. F1 blocked the rel
 - [ ] Owner's check on the company PC with the next build: send a command from the chat into a new terminal and let the assistant write a file after it ended; start a build that leaves a daemon and use 「停止這些程式」; click another conversation right after 「新對話」; Stop a turn during an outage and restore its message.
 - [x] Gates on Windows with synthetic data (data folder `.phase0/td` inside the worktree), at `93ec63e`: lint 941 files, typecheck, build, source scan 1,798 files with zero hits. `npm test` 746 of 749 passed, 1 skipped (the opt-in bundled desktop sign-in case) and 2 failed. Both failures are the known ones of a data folder inside the worktree: desktop-installer "company config paths" and llm-gateway-python "repair CLI bytecode". The routing, relay and Gateway contracts with the terminal and writer contracts 238 of 240 passed, with the same skip and the same bytecode failure. Chromium routing, plan and archive (1 + 1 + 5), the project-terminal e2e (5), external helpers and helper installers (24 + 8), builder (15), release build and installation (1), and upgrade and rollback (7) against a fresh `dist/OEP-0.0.0-windows-x64.zip`.
 - [ ] Not run in this round: the installed-application walk-through, a live run against a real Gateway and real OpenCode outage, the desktop ZIP (`build:desktop`), and Git Bash and Command Prompt terminals with real processes (the real-process tests use PowerShell).
+
+## 2026-12-03 Resolve the 1.0.42 installer and Sales review findings
+
+[Decision record](DECISIONS.md#2026-12-03-bound-automatic-gateway-recovery-and-address-the-installer-review)
+
+- [x] Verify that a catalog listing a rejected alias alongside a healthy alias triggers one refresh and six completion probes over a simulated minute.
+- [x] Verify that the watcher uses one quick status per scheduled check, backs off in stopped and sign-in states, and wakes on an explicit sign-in request.
+- [x] Recover literal Sales values through whitespace and line wrapping while preserving explicit uncertainty and keeping project timelines separate from the meeting date.
+- [x] Require matching built-in process ownership and port before adopting a Gateway on the first launch.
+- [x] Resolve the native Windows ticket utility and verify that PowerShell blocks HTTP downgrades and redirects away from the configured host.
+- [x] Explain the wizard's Install action in both languages, describe local-only firewall behavior accurately, and align staging progress with inventory and publication.
+- [ ] Verify the new setup and Gateway behavior on the company PC using the next release.
