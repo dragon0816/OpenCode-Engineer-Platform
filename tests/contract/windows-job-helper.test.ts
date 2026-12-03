@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { commandWrapper, windowsMembers } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
+import { jobHelper, jobHelperKey, prepareJobHelper, verifiedJobHelper } from '../../apps/adapter/src/runs/windows-job-helper.ts';
+
+const run = promisify(execFile);
+const windows = { skip: process.platform !== 'win32', timeout: 180_000 };
+const scratch = (name: string) => mkdtempSync(join(resolve('.phase0/tmp'), name));
+
+/** Runs one command through a wrapper and returns what it printed, its exit code and how long the whole run took. */
+async function wrapped(helper: string | undefined, cwd: string, script: string) {
+  const line = `"${process.execPath}" -e "${script}"`;
+  const { file, args } = commandWrapper(helper, process.env, process.execPath, line);
+  const started = performance.now();
+  const child = spawn(file, args, { cwd, windowsHide: true, env: { SystemRoot: process.env.SystemRoot, PATH: dirname(process.execPath) } });
+  let stdout = '';
+  child.stdout.setEncoding('utf8').on('data', (text: string) => { stdout += text; });
+  child.stdin.end();
+  const [code] = await once(child, 'close') as [number];
+  return { stdout: stdout.trim(), code, ms: performance.now() - started };
+}
+
+test('the Job helper is named by its sources, so a changed source is another build', () => {
+  const key = jobHelperKey();
+  assert.match(key, /^[a-f\d]{64}$/);
+  assert.equal(jobHelperKey(), key);
+  const changed = jobHelperKey(path => path.endsWith('helper-process-job.cs') ? Buffer.from('changed') : readFileSync(path));
+  assert.notEqual(changed, key);
+});
+
+test('the Job helper is built once, kept in a folder only the owner can write, and built again when its bytes or record differ', windows, async t => {
+  const data = scratch('jh-');
+  t.after(() => rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const first = await prepareJobHelper(data);
+  assert.ok(first.path, 'the program was built: ' + first.reason);
+  const folder = dirname(first.path);
+  assert.equal(dirname(folder), join(data, 'job-helper'));
+  assert.deepEqual(readdirSync(folder).sort(), ['manifest.json', 'oep-job-helper.exe']);
+  assert.equal(verifiedJobHelper(folder, jobHelperKey()), first.path);
+  assert.equal((await run(first.path, ['probe'])).stdout.trim(), 'OEP-JOB-HELPER 1');
+
+  // Only the owner, SYSTEM and Administrators hold rights on the folder and on what is in it, and none is inherited
+  // from the data folder above: no other user can replace the program.
+  const owner = /"(S-1-[\d-]+)"\s*$/.exec((await run('whoami.exe', ['/user', '/fo', 'csv', '/nh'])).stdout.trim())![1];
+  for (const path of [join(data, 'job-helper'), folder, first.path]) {
+    const { stdout } = await run('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      '(Get-Acl -LiteralPath $env:OEP_TEST_PATH).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value + " " + [int]$_.FileSystemRights }; ' +
+      '"protected " + (Get-Acl -LiteralPath $env:OEP_TEST_PATH).AreAccessRulesProtected'],
+    { env: { SystemRoot: process.env.SystemRoot, OEP_TEST_PATH: path }, windowsHide: true });
+    const lines = stdout.trim().split(/\r?\n/).map(line => line.trim());
+    const rules = lines.filter(line => line.startsWith('S-1-')).map(line => line.split(' ')[0]).sort();
+    assert.deepEqual(rules, ['S-1-5-18', 'S-1-5-32-544', owner].sort(), 'only these three hold rights on ' + path);
+    if (path === join(data, 'job-helper')) assert.ok(lines.includes('protected True'), 'the cache folder inherits no rules');
+  }
+
+  // A second start finds the same program and does not build again.
+  const built = statSync(first.path).mtimeMs;
+  const second = await prepareJobHelper(data);
+  assert.equal(second.path, first.path);
+  assert.equal(statSync(first.path).mtimeMs, built);
+
+  // Bytes that are not the recorded ones are never started: the build is removed and made again.
+  writeFileSync(first.path, Buffer.concat([readFileSync(first.path), Buffer.from('tampered')]));
+  assert.equal(verifiedJobHelper(folder, jobHelperKey()), undefined);
+  const rebuilt = await prepareJobHelper(data);
+  assert.equal(rebuilt.path, first.path);
+  assert.equal(verifiedJobHelper(folder, jobHelperKey()), first.path);
+  assert.equal((await run(first.path, ['probe'])).stdout.trim(), 'OEP-JOB-HELPER 1');
+
+  // A record for other sources (an older OEP's build under this name) is not accepted either.
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ key: 'other', sha256: 'other' }));
+  assert.equal(verifiedJobHelper(folder, jobHelperKey()), undefined);
+  assert.equal((await prepareJobHelper(data)).path, first.path);
+  assert.equal(JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')).key, jobHelperKey());
+});
+
+test('a command through the Job helper costs well under a second, and Windows PowerShell gives the same result', windows, async t => {
+  const helper = await jobHelper();
+  assert.ok(helper, 'the Job helper is available on this machine');
+  const root = scratch('jh-run-');
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const script = 'console.log(process.cwd().toLowerCase()); process.exit(7)';
+  const direct = await wrapped(helper, root, script);
+  assert.deepEqual([direct.stdout, direct.code], [root.toLowerCase(), 7]);
+  // The field report measured 8 to 12 seconds per command with two PowerShell starts. Five runs, the median counts.
+  const times: number[] = [];
+  for (let round = 0; round < 5; round++) times.push((await wrapped(helper, root, '0')).ms);
+  const median = times.toSorted((a, b) => a - b)[2];
+  assert.ok(median < 1_000, 'a command in a Job took ' + Math.round(median) + ' ms with the helper');
+  // Asking Windows about a Job (the check after every command, and every second while a folder is reserved).
+  const asked = performance.now();
+  assert.equal(await windowsMembers(randomUUID(), false), 0);
+  assert.ok(performance.now() - asked < 1_000, 'the Job check took ' + Math.round(performance.now() - asked) + ' ms');
+  // The other way, for a machine where the program cannot be built or started.
+  const fallback = await wrapped(undefined, root, script);
+  assert.deepEqual([fallback.stdout, fallback.code], [direct.stdout, 7]);
+});

@@ -3,28 +3,70 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
+// The entry point of the Job helper program. OEP compiles these sources once into a program it keeps (see
+// windows-job-helper.ts) and starts that program for every Job operation. Starting Windows PowerShell and compiling the
+// same sources with Add-Type for each operation took seconds per command on a slow computer (field report on 1.0.43).
+// The PowerShell wrappers next to these sources run the same code where the program cannot be built or started.
+//
+//   probe                                                          prints ProbeLine: the program can be started here
+//   members <job> [terminate]                                      prints the number of processes in a writer Job
+//   end <job> <processes>                                          ends single processes of a writer Job
+//   command <executable> <line> <owner> <stop> <writer> <permit>   runs a command in a Job, in the current directory
+//   terminal <node> <worker> <owner> <stop> <writer> <permit>      runs an interactive terminal's worker in a Job
+//   helper <executable> <line> <directory> [<owner> <writer> <permit>]   runs an external helper CLI
+//
+// <line> is a command line as UTF-8 in Base64. "-" stands for an argument that is not given.
 public static class HelperProcessJob
 {
+    public const string ProbeLine = "OEP-JOB-HELPER 1";
+
+    private static string Given(string value) { return value == "-" ? null : value; }
+
+    private static string Line(string encoded) { return Encoding.UTF8.GetString(Convert.FromBase64String(encoded)); }
+
     public static int Main(string[] args)
     {
+        string mode = args.Length == 0 ? "" : args[0];
         try
         {
-            if (args.Length != 3 && args.Length != 6) return 251;
-            string commandLine = Encoding.UTF8.GetString(Convert.FromBase64String(args[1]));
-            if (args.Length == 6)
+            if (mode == "probe" && args.Length == 1)
             {
-                int exit = PhaseZeroJob.RunTerminalProcess(args[0], commandLine, args[2], Int32.Parse(args[3]), null,
-                    args[4], args[5]);
+                Console.Out.Write(ProbeLine + "\n");
+                return 0;
+            }
+            if (mode == "members" && (args.Length == 2 || args.Length == 3 && args[2] == "terminate"))
+            {
+                Console.Out.Write(PhaseZeroJob.WriterMembers(args[1], args.Length == 3) + "\n");
+                return 0;
+            }
+            if (mode == "end" && args.Length == 3)
+            {
+                Console.Out.Write(PhaseZeroJob.EndWriterProcesses(args[1], args[2]) + "\n");
+                return 0;
+            }
+            if (mode == "command" && args.Length == 7)
+                return PhaseZeroJob.RunTerminalProcess(args[1], Line(args[2]), Environment.CurrentDirectory, Int32.Parse(args[3]),
+                    Given(args[4]), Given(args[5]), Given(args[6]));
+            if (mode == "terminal" && args.Length == 7)
+                return PhaseZeroJob.RunTerminalWorker(args[1], args[2], Environment.CurrentDirectory, Int32.Parse(args[3]),
+                    Given(args[4]), Given(args[5]), Given(args[6]));
+            if (mode != "helper" || args.Length != 4 && args.Length != 7) return mode == "helper" ? 251 : 1;
+            string commandLine = Line(args[2]);
+            if (args.Length == 7)
+            {
+                int exit = PhaseZeroJob.RunTerminalProcess(args[1], commandLine, args[3], Int32.Parse(args[4]), null,
+                    args[5], args[6]);
                 return (int)Math.Min(unchecked((uint)exit), 249);
             }
             using (var job = new PhaseZeroJob())
             {
-                uint code = job.RunInherited(args[0], commandLine, args[2]);
+                uint code = job.RunInherited(args[1], commandLine, args[3]);
                 var state = job.TerminateAndWait(10000);
                 return state.Item2 == 0 ? (int)Math.Min(code, 249) : 250;
             }
         }
-        catch { return 251; }
+        // The same answers as the PowerShell wrappers: 251 from a helper run that could not start, 1 from the others.
+        catch { return mode == "helper" ? 251 : 1; }
     }
 }
 

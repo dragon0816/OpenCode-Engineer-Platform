@@ -13,6 +13,10 @@ import { discoverTerminalShells, emulatorReplies, ProjectTerminals } from '../..
 import { allowedModelTool, brokerToolNames, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFolderEnvironment, terminalStoppedNote } from '../../apps/adapter/src/runs/terminal-folder.ts';
+import { jobHelper } from '../../apps/adapter/src/runs/windows-job-helper.ts';
+
+// The request that opens a terminal waits for the Job helper program before it calls `open`; so do these tests.
+await jobHelper();
 
 const { commandIssue, commandShell, supportsCommandPaste } = await import(new URL('../../apps/web/src/shell-command.js', import.meta.url).href) as {
   commandIssue: (text: string) => string | undefined;

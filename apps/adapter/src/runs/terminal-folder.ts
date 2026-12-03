@@ -5,12 +5,12 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, extname, isAbsolute, join } from 'node:path';
-import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { refusedTerminalCommand, type TerminalCommand } from '../opencode/terminal-tools.ts';
 import { blockedExternalText } from './external-sources.ts';
-import { windowsArgument, windowsPowerShell } from './external-direct.ts';
-import { writerJobArgs, type WriterJob } from './project-writer-jobs.ts';
+import { windowsArgument } from './external-direct.ts';
+import { commandWrapper, type WriterJob } from './project-writer-jobs.ts';
+import { jobHelper, jobHelperFailed } from './windows-job-helper.ts';
 
 export const terminalFolderOutputLimit = 8_000;
 /** Said to the assistant with the result of a command that OEP ended (its time limit, or a stop). */
@@ -71,7 +71,6 @@ export function resolveProgram(program: string, env: NodeJS.ProcessEnv) {
 
 /** Quoting for one cmd.exe argument: batch shims (npm.cmd and similar) can only start through cmd.exe. */
 const cmdArgument = (value: string) => '"' + value.replace(/"/g, '""') + '"';
-
 /**
  * The result of a command in the project folder. `stopped` marks a command OEP ended: `error` says whether its time
  * limit or a stop ended it, and `note` tells the assistant that it may have changed files before that.
@@ -97,11 +96,20 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   const stopFile = jobDirectory && join(jobDirectory, 'stop');
   const line = batch ? [windowsArgument(program), ...argv].join(' ') : [program, ...argv].map(windowsArgument).join(' ');
   const options = { cwd: folder, env: environment, windowsHide: true, shell: false } as const;
-  const child = windows
-    ? spawn(windowsPowerShell(environment), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', atRepo('scripts/windows/project-terminal.ps1'), '-Executable', program, '-CommandLine', Buffer.from(line).toString('base64'),
-      '-OwnerProcess', String(process.pid), ...(stopFile ? ['-StopFile', stopFile] : []), ...writerJobArgs(writerJob)], options)
-    : spawn(program, argv, options);
+  const wrapped = (helper?: string) => {
+    const wrapper = commandWrapper(helper, environment, program, line, stopFile, writerJob);
+    return spawn(wrapper.file, wrapper.args, options);
+  };
+  const helper = windows ? await jobHelper() : undefined;
+  signal.throwIfAborted();
+  let child = windows ? wrapped(helper) : spawn(program, argv, options);
+  if (helper && child.pid === undefined) {
+    // The helper program could not be started (removed or blocked since it was verified). Nothing ran and the launch
+    // permit is untouched, so the same command starts through PowerShell.
+    child.on('error', () => {});
+    jobHelperFailed();
+    child = wrapped();
+  }
   writerJob?.wrapper(child);
   child.stdin.on('error', () => {});
   child.stdin.end();

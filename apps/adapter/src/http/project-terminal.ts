@@ -4,9 +4,9 @@ import { rmSync, statSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { join, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from './errors.ts';
-import { writerJobArgs, type FolderHold, type ProjectWriterBlocker, type WriterJob } from '../runs/project-writer-jobs.ts';
+import { terminalWrapper, type FolderHold, type ProjectWriterBlocker, type WriterJob } from '../runs/project-writer-jobs.ts';
+import { jobHelperFailed, jobHelperNow } from '../runs/windows-job-helper.ts';
 
 /** The line the wrapper writes to its error stream to name the processes in the terminal's Job (project-terminal-job.cs). */
 const membersLine = 'OEP-TERMINAL-MEMBERS ';
@@ -441,11 +441,23 @@ export class ProjectTerminals {
       this.timer ??= setInterval(() => { for (const open of this.sessions.values()) this.settle(open); }, 100);
       this.timer.unref();
     }
-    const child = spawn(systemPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', atRepo('scripts/windows/project-terminal.ps1'), '-Node', process.execPath, '-OwnerProcess', String(process.pid),
-      ...(job ? writerJobArgs(job) : ['-StopFile', session.stopFile])],
-    { cwd: path, windowsHide: true, env: { ...withSecrets(shellEnvironment(), secrets), OEP_TERMINAL_SHELL: executable,
-      OEP_TERMINAL_COLS: String(cols), OEP_TERMINAL_ROWS: String(rows), ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } });
+    const options = { cwd: path, windowsHide: true, env: { ...withSecrets(shellEnvironment(), secrets), OEP_TERMINAL_SHELL: executable,
+      OEP_TERMINAL_COLS: String(cols), OEP_TERMINAL_ROWS: String(rows), ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } };
+    const wrapped = (helper?: string) => {
+      const wrapper = terminalWrapper(helper, process.env, process.execPath, session.stopFile, job);
+      return spawn(wrapper.file, wrapper.args, options);
+    };
+    // The Job helper program starts the worker at once. Windows PowerShell, which compiles the same code first, is the
+    // other way where that program is not available or cannot be started. The program is not waited for here: the
+    // worker must exist when `open` returns, because input can follow at once (the request that opens a terminal waits
+    // for the program before it calls `open`).
+    const helper = jobHelperNow();
+    let child = wrapped(helper);
+    if (helper && child.pid === undefined) {
+      child.on('error', () => {});
+      jobHelperFailed();
+      child = wrapped();
+    }
     session.child = child;
     session.job = job;
     job?.wrapper(child);

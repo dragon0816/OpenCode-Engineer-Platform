@@ -82,6 +82,7 @@ import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
 import { GitReferences, gitReferenceKey, parseGitReference } from './runs/git-references.ts';
 import { isHttpsRepo, ProjectGit, projectCredential } from './runs/project-repository.ts';
+import { jobHelper } from './runs/windows-job-helper.ts';
 import { publicReference } from './runs/local-references.ts';
 import { pickLocalReference, type ReferencePicker } from './runs/reference-picker.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './runs/workspace.ts';
@@ -1026,6 +1027,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const folders = store.assistantProjects!;
         const identity = folders.get(project)!.identity;
         folders.terminalDirectory(project, binding.revision);
+        // The terminal's wrapper starts in the same step as `open`. The Job helper program it uses is ready long before
+        // the first terminal is opened; right after the very first start of a new version this waits for its build.
+        await jobHelper();
         // An open terminal is not the folder's writer. It takes the folder while it runs something (see ProjectTerminals).
         return send(response, 201, terminals.open(project, binding.revision, csrf, input, async (id, signal, launch) => {
           if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
