@@ -18,14 +18,14 @@ import { builtinGatewayHome, gatewayUpstreamUrl, masterKeyName } from './setup-c
 export const builtinGatewayStates = ['serving', 'starting', 'stopped', 'not-ours', 'absent'] as const;
 export type BuiltinGatewayState = typeof builtinGatewayStates[number];
 export type GatewayCliResult = { code: number | null; json?: Record<string, unknown> };
-export type GatewayCli = (args: string[]) => Promise<GatewayCliResult>;
+export type GatewayCli = (args: string[], timeout?: number) => Promise<GatewayCliResult>;
 type QuickObservation = { raw?: Record<string, unknown>; view: BuiltinGatewayView; operation: number };
 
 /** Runs `oep_gateway_run.py --home <home> <args>` and parses the one JSON object it prints. */
 export function pythonGatewayCli(python: string, bootstrap: string, home: string, run?: CommandRunner): GatewayCli {
-  return async (args) => {
+  return async (args, timeout) => {
     const command = [python, '-I', '-B', bootstrap, '--home', home, ...args];
-    const { code, stdout } = await (run ? run(command) : runCommand(command, args[0] === 'status' && args[1] === '--quick' ? 5_000 : undefined));
+    const { code, stdout } = await (run ? run(command) : runCommand(command, timeout));
     const line = stdout.trim().split(/\r?\n/).at(-1) ?? '';
     try {
       const json = JSON.parse(line) as unknown;
@@ -163,10 +163,10 @@ export class BuiltinGateway {
   }
 
   /** The watch and recovery share one observation, without querying Task Scheduler or Windows Firewall. */
-  async quickStatus(): Promise<QuickObservation> {
+  async quickStatus(timeout?: number): Promise<QuickObservation> {
     const installed = this.installed();
     const operation = this.operation;
-    const result = installed ? await this.cli?.(['status', '--quick']).catch(() => undefined) : undefined;
+    const result = installed ? await this.cli?.(['status', '--quick'], timeout).catch(() => undefined) : undefined;
     const view = gatewayView(result?.json, this.firewallCache?.state ?? 'unknown', installed);
     if (installed && this.last) view.autostart = this.last.autostart;
     if (operation === this.operation && !this.busy) this.last = view;

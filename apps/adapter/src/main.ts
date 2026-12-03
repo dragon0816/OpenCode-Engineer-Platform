@@ -3162,7 +3162,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (version === gatewayWakeVersion) gatewaySchedule.settled(state);
     };
     watchingGateway = (async () => {
-      const observation = await builtinGateway.quickStatus();
+      const observation = await builtinGateway.quickStatus(5_000);
       const checkedAt = performance.now();
       const { view: status } = observation;
       const recover = () => gatewaySelected() && store.gatewayUsesBuiltin();

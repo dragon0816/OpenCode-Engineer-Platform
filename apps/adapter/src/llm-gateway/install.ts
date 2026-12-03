@@ -46,6 +46,10 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   const cli = options.cli ?? pythonGatewayCli(join(runtime, 'python.exe'), join(runtime, 'oep_gateway_run.py'), home);
   const run = async (args: string[]) => (await cli(args).catch(() => undefined))?.json;
   const previous = options.existing ? await run(['status', '--quick']) : undefined;
+  if (options.existing && previous?.ok !== true) {
+    report('settings', 'failed', { reason: 'status-unavailable' });
+    return 'builtin-refresh-failed';
+  }
   const wasRunning = previous?.ours === true && previous.state !== 'stopped';
   if (previous?.managed === false) { report('settings', 'failed'); return 'builtin-not-ours'; }
   if (wasRunning) {

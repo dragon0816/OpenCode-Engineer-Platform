@@ -479,6 +479,27 @@ test('setup reports a fixed reason when company sign-in is pending', async () =>
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('setup stops before changing an existing Gateway when its status is unavailable', async () => {
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, {});
+    const home = join(root, 'home');
+    const calls: unknown[] = [];
+    const gateway = new BuiltinGateway({ home, cli: async (args, timeout) => {
+      calls.push([args, timeout]);
+      return { code: null };
+    } });
+    mkdirSync(home);
+    writeFileSync(join(home, 'gateway.json'), '{}');
+    await gateway.quickStatus(5_000);
+    assert.equal(await installBuiltinGateway({ source, home, version: '1.0.44', existing: true, allowLan: false,
+      cli: async (args, timeout) => { calls.push([args, timeout]); return { code: null }; },
+      installRuntime: async () => assert.fail('Setup must preserve the existing runtime when status is unknown'),
+    }), 'builtin-refresh-failed');
+    assert.deepEqual(calls, [[['status', '--quick'], 5_000], [['status', '--quick'], undefined]]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('upgrading with a sidecar preserves a valid token and verifies the restarted gateway', async () => {
   const root = scratch();
   try {
