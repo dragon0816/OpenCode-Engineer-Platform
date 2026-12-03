@@ -2,7 +2,15 @@
 
 更新 2026-12-03 晚上（Asia/Taipei）。舊內容見 `git log -p docs/HANDOFF.md`。
 
-## 最新：1.0.43
+## 最新：1.0.44
+
+- main = `4e451c5`（未 push）：合併 `t3/fix-1043-terminal`（Fable：Job 輔助程式 `oep-job-helper.exe` 只編譯一次並驗證資料夾權限與雜湊，失敗退回 PowerShell；時間上限從指令真正開始算；印字迴圈提供「停止終端機中的指令」；cmd.exe 引號；讀檔重試與 `project-file-busy`/`project-file-denied`；`cmd /c` 套用既有拒絕清單）與 `t3/fix-1043-installer-gateway`（Codex：精靈第 2 頁競態、preflight 分段計時、沿用有效 token 且剩 7 天內才更新、gateway 啟動前不改接其他 gateway、啟動即檢查、助手模型設定套用到既有對話、steer 轉為下一輪的標籤、工作台在對話載入完才顯示助手與專案按鈕）。兩條線都經 Opus 審查並修完。
+- 驗證：`npm test` 817 項中 811 過、1 略過、5 失敗（4 項單獨重跑通過＝負載；1 項是測試資料放在 `C:\` 下使 Job 輔助程式的私有檢查不過，放 repo 內 `.phase0/` 即過）；打包後 e2e：助手專案 1、多訊息 1、封存 5、終端機 5、專案檔案 1、外部幫手 24、Sales 1、升級與回復 7 全過；scan 0 筆。e2e 一律把 `OEP_DATA_DIR` 放 repo 內 `.phase0/`。
+- 公開版 SHA-256 `edea8d3892a80b4418b6f9735598c35beced1793b31e0ab5447daace64e5b64a`（OEP-share）；公司版 `5ac1d38b13dfdcff86aa8589b926a6e3b8bd3c09e40ce451ff7d0a7ddd68cf0c`（只在 `OEP-ops\company`）。1.0.43 移到 `OEP-ops\archive\share-1.0.43`。
+- TP401555 驗收進行中。
+- 公司 LiteLLM（qual）評估：連得上，但帳號沒有模型權限、使用者不能自建 key，需管理員發 `sk-` key 後才能繼續（證據在 TP401555 `Downloads\OEP-test\company-litellm\`）。
+
+## 1.0.43 紀錄
 
 - main = `3e30c7e`（未 push）：合併 `t3/no-firewall-prompt`（連接埠檢查不再對外開放，避免 Windows 防火牆詢問）、`t3/fix-1042-field`（Fable：Stop 在 OpenCode 無回應時 4 秒內結束、終端機逾時／停止結果、「停止這些程式」加輸出安靜條件、草稿提示會清除）、`t3/fix-1042-installer-sales`（Codex：Sales 不確定字留空、安裝精靈只由 Install 鍵開始、安裝提速、gateway 晚啟動自動接上與模型清單刷新、監看節流、Kerberos 用系統 klist、首啟動需 `ours`）、`t3/project-files-git-diff`（Codex：專案檔案自動更新、Git 顏色與字母、差異檢視；git 設定以 GIT_CONFIG_* 環境變數傳遞）。每條線都經 Opus 獨立審查，阻擋項已修。
 - 驗證：`npm test` 807/808（1 項需手動開啟的略過，0 失敗），scan 1,812 檔 0 筆；打包後 e2e：多訊息 1、封存 5、終端機 5、專案檔案 1、外部幫手 24、Sales 1、升級與回復 7 全過；助手專案 e2e 需把 `OEP_DATA_DIR` 放在 repo 內 `.phase0/`（放在 repo 外會因 workflow 隔離不可用而失敗），放 repo 內通過。
