@@ -381,7 +381,7 @@ export function readProjectGit(binding: Binding, dataRoot: string, grant: Grant,
 
 type ExplorerList = { path: string; hideNoise: boolean };
 type ExplorerEntry = { name: string; path: string; kind: 'directory' | 'file'; marker?: 'new' | 'modified'; pending?: boolean;
-  gitMark?: GitMark | 'folder'; removed?: true };
+  gitMark?: GitMark | 'folder'; removed?: true; version?: string };
 
 export function checkProjectPreview(binding: Binding, dataRoot: string, grant: Grant, path: string, check: () => void) {
   if (path) {
@@ -393,7 +393,7 @@ export function checkProjectPreview(binding: Binding, dataRoot: string, grant: G
 
 export function exploreProjectFolder(binding: Binding, dataRoot: string, grant: Grant, input: ExplorerList, check: () => void) {
   const root = checkProjectPreview(binding, dataRoot, grant, input.path, check);
-  let result: { kind: 'directory'; truncated: boolean; entries: Pick<ExplorerEntry, 'name' | 'kind'>[] };
+  let result: { kind: 'directory'; truncated: boolean; entries: Pick<ExplorerEntry, 'name' | 'kind' | 'version'>[] };
   try { result = JSON.parse(worker(['explore', root, binding.identity], JSON.stringify(input))); }
   catch { throw new HttpError(404, 'file-unreadable'); }
   check();

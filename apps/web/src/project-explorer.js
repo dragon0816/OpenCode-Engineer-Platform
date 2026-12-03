@@ -220,7 +220,7 @@ function fileContents(body, result, file, read, open, signal) {
   }
 }
 
-export function openProjectExplorer(preview, entry, openPreview, openFiles) {
+export function openProjectExplorer(preview, entry, openPreview, openFiles, projectSignal) {
   const endpoint = '/api/agents/' + entry.id + '/project-files';
   const send = (data, signal, raw = false) => request(endpoint, { data: { ...data, revision: entry.projectFolder.revision }, signal, raw });
   const toolbar = element('div', null, 'project-explorer-toolbar');
@@ -427,32 +427,36 @@ export function openProjectExplorer(preview, entry, openPreview, openFiles) {
   }
 
   async function reload() {
-    if (preview.signal.aborted) return;
+    if (projectSignal.aborted) return;
     if (refreshing) { queued = true; return; }
     refreshing = true;
     directoryRequests.abort();
     directoryRequests = new AbortController();
-    const signal = AbortSignal.any([preview.signal, directoryRequests.signal]);
+    const signal = AbortSignal.any([projectSignal, directoryRequests.signal]);
     try {
       const parent = path => path.slice(0, Math.max(0, path.lastIndexOf('/')));
-      const visited = new Set(['', ...expanded, ...[...openFiles.keys()].map(parent)]);
+      const visited = new Set(preview.signal.aborted ? [] : ['', ...expanded]);
+      for (const path of openFiles.keys()) visited.add(parent(path));
       const results = await Promise.allSettled([...visited].map(path => requestDirectory(path, signal)));
       if (signal.aborted) return;
-      const [root] = results;
-      if (root.status === 'rejected') throw root.reason;
       [...visited].forEach((path, i) => {
         const result = results[i];
         if (result.status === 'fulfilled') listings.set(path, result.value);
         else { listings.delete(path); expanded.delete(path); }
       });
-      draw();
-      setText(status, root.value.truncated ? message('project.directory-limit') :
-        root.value.entries.length ? '' : message('project.directory-empty'));
+      if (!preview.signal.aborted) {
+        const [root] = results;
+        if (root.status === 'rejected') throw root.reason;
+        draw();
+        setText(status, root.value.truncated ? message('project.directory-limit') :
+          root.value.entries.length ? '' : message('project.directory-empty'));
+      }
       for (const [path, state] of openFiles) {
         const current = listings.get(parent(path))?.entries.find(file => file.path === path && file.kind === 'file');
         const old = state.file;
-        state.file = current ?? { ...old, gitMark: undefined, removed: undefined };
-        if (state.tab.isActive()) void state.render(old.removed === state.file.removed && old.gitMark === state.file.gitMark);
+        state.file = current ?? { ...old, gitMark: undefined, removed: undefined, version: undefined, pending: undefined };
+        const changed = ['version', 'removed', 'gitMark', 'pending'].some(key => old[key] !== state.file[key]);
+        if (state.tab.isActive()) void state.render(!changed);
       }
     } catch (error) {
       if (!signal.aborted) setText(status, errorText(error));
@@ -493,9 +497,9 @@ export function openProjectExplorer(preview, entry, openPreview, openFiles) {
     clearTimeout(reconnect);
     watchRequest?.abort();
     watchRequest = new AbortController();
-    void watch(AbortSignal.any([preview.signal, watchRequest.signal]));
+    void watch(AbortSignal.any([projectSignal, watchRequest.signal]));
   }
-  preview.signal.addEventListener('abort', () => clearTimeout(reconnect), { once: true });
+  projectSignal.addEventListener('abort', () => clearTimeout(reconnect), { once: true });
   hideNoise.addEventListener('change', () => {
     localStorage.setItem(preference, String(hideNoise.checked));
     directoryRequests.abort();

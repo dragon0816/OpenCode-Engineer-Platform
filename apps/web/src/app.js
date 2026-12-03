@@ -1559,6 +1559,9 @@ panelSplitter.addEventListener('keydown', (event) => {
 });
 
 const panelTabs = new Map();
+const projectFileTabs = new Map();
+const projectFileTab = key => key === 'project-explorer' || key.startsWith('project-file:');
+let projectExplorerEvents;
 const panelSections = { files: message('ui.files'), work: message('ui.work'), diff: message('ui.change-comparison'), notes: message('ui.notes') };
 const closeFiles = find('close-files');
 const panelTabStrip = find('panel-tabs');
@@ -1660,7 +1663,7 @@ function openFeaturePreview(key, title, opener, onClose) {
   }
   const abort = new AbortController();
   const panel = node('div', undefined, 'knowledge feature-preview');
-  if (key === 'project-explorer' || key.startsWith('project-file:')) panel.classList.add('project-view');
+  if (projectFileTab(key)) panel.classList.add('project-view');
   const heading = node('h2', title);
   heading.toggleAttribute('data-ui-content', typeof title === 'string');
   const body = node('div', undefined, 'preview-body');
@@ -1697,6 +1700,7 @@ function removeTab(key) {
   item.remove();
   dispose?.();
   panelTabs.delete(key);
+  if (projectFileTab(key) && ![...panelTabs.keys()].some(projectFileTab)) projectExplorerEvents?.abort();
 }
 
 function visibleOpener(opener) {
@@ -1745,9 +1749,8 @@ function closePanel(restoreFocus = true) {
 }
 
 let explorerScope;
-const projectFileTabs = new Map();
 function closeProjectFiles(restoreFocus) {
-  const keys = [...panelTabs.keys()].filter(key => key === 'project-explorer' || key.startsWith('project-file:'));
+  const keys = [...panelTabs.keys()].filter(projectFileTab);
   if (!keys.length) return;
   if (keys.length === panelTabs.size) {
     closePanel(false);
@@ -1779,8 +1782,10 @@ projectFilesToggle.addEventListener('click', () => {
   }
   if (!explorerScope) return;
   const entry = sessionAgent(current?.id);
+  projectExplorerEvents?.abort();
+  projectExplorerEvents = new AbortController();
   const preview = openFeaturePreview('project-explorer', message('project.files'), projectFilesToggle);
-  preview.refresh = openProjectExplorer(preview, entry, openFeaturePreview, projectFileTabs);
+  preview.refresh = openProjectExplorer(preview, entry, openFeaturePreview, projectFileTabs, projectExplorerEvents.signal);
 });
 
 for (const [key, id] of [['files', 'toggle-files'], ['work', 'open-work'], ['diff', 'open-diff'], ['notes', 'open-notes']]) {

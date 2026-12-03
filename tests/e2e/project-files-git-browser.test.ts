@@ -133,6 +133,25 @@ test('Chromium refreshes project files after terminal and external writes and sh
       await page.ready('!' + query(treeRow('outside-program.txt')));
       assert.equal(await page.evaluate(query('[data-project-path="retired"]') + '.getAttribute("aria-expanded")'), 'true');
 
+      // Changing an already modified file must refresh its open contents even with the tree tab closed.
+      await openFile(file);
+      await wait(panel + ' .project-source');
+      await page.evaluate(`[...document.querySelectorAll('#panel-tabs [role=tab]')].find(tab =>
+        ['Project files', '專案檔案'].includes(tab.textContent)).parentElement.querySelector('.close-tab').click()`);
+      const liveText = newText.replaceAll('new_value', 'live_value');
+      writeFileSync(join(root, file), liveText);
+      await page.ready(query(panel + ' .project-source') + '?.textContent === ' + JSON.stringify(liveText));
+      await click(diffToggle);
+      await page.ready(query(added + ' mark') + '?.textContent === "live_value"');
+      writeFileSync(join(root, file), newText);
+      await page.ready(query(added + ' mark') + '?.textContent === "new_value"');
+      await click(diffToggle);
+      await wait(panel + ' .project-source');
+      await click('#toggle-project-files');
+      await wait(treeRow('retired'));
+      await click(treeRow('retired'));
+      await wait(marks('retired/deleted.txt', 'D'));
+
       const labels = { en: { diff: 'Diff', context: '8 unmodified lines' }, 'zh-TW': { diff: '差異', context: '8 行未變更' } };
       for (const [locale, label] of Object.entries(labels)) {
         await page.evaluate(`import('/i18n.js').then(({ setLocale }) => setLocale(${JSON.stringify(locale)}))`);

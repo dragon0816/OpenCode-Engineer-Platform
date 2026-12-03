@@ -190,7 +190,10 @@ def explore(root, expected_inode, request):
                     kind = "file"
                 else:
                     continue
-                entries.append({"name": name, "kind": kind})
+                item = {"name": name, "kind": kind}
+                if kind == "file":
+                    item["version"] = f"{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+                entries.append(item)
         return {"kind": "directory", "entries": entries, "truncated": truncated}
 
 
