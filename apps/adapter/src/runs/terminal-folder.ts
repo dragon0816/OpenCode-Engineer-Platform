@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, extname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, extname, isAbsolute, join } from 'node:path';
 import { HttpError } from '../http/errors.ts';
 import { refusedTerminalCommand, type TerminalCommand } from '../opencode/terminal-tools.ts';
 import { blockedExternalText } from './external-sources.ts';
@@ -71,6 +71,30 @@ export function resolveProgram(program: string, env: NodeJS.ProcessEnv) {
 
 /** Quoting for one cmd.exe argument: batch shims (npm.cmd and similar) can only start through cmd.exe. */
 const cmdArgument = (value: string) => '"' + value.replace(/"/g, '""') + '"';
+/** A cmd.exe operator given as an argument of its own: a command separator, a pipe, a group or a redirection. */
+const cmdOperator = /^(?:&&?|\|\|?|[()]|\d?(?:>>?|<)(?:&\d|[^\s"&|<>^()]*))$/;
+/** One word of a cmd.exe command. It is quoted only when cmd.exe would otherwise split it or read an operator in it. */
+const cmdWord = (value: string) => cmdOperator.test(value) || /^[^\s"&|<>^()]+$/.test(value) ? value : cmdArgument(value);
+
+/**
+ * The command line for cmd.exe itself as the program (`cmd /c ...`). cmd.exe does not read its command line the way
+ * other programs do: it takes everything after /c as text, and a backslash before a quote means nothing to it. Quoting
+ * every argument the usual way gave it `"/c" "echo hi"`, which it read as a program called `"echo hi` (field report on
+ * 1.0.43). So the switches go as they are, and the command goes after `/s /c` inside one pair of quotes: with /s
+ * cmd.exe removes exactly that pair and runs the rest as written.
+ * - One argument after /c is the command as the caller wrote it, operators and quotes included.
+ * - Several arguments are the words of the command. A word with spaces, quotes or operator characters is quoted, so
+ *   `a & b` stays one argument; an operator given as a word of its own (`&`, `&&`, `|`, `>`, `2>&1`, `>file`) stays one.
+ */
+export function cmdShellLine(comspec: string, args: readonly string[]) {
+  const at = args.findIndex(arg => /^\/[ck]$/i.test(arg));
+  if (at < 0) return [windowsArgument(comspec), ...args.map(cmdWord)].join(' ');
+  const switches = args.slice(0, at).filter(arg => !/^\/s$/i.test(arg));
+  const words = args.slice(at + 1);
+  const command = words.length === 1 ? words[0] : words.map(cmdWord).join(' ');
+  return [windowsArgument(comspec), ...switches.map(cmdWord), '/s', args[at], '"' + command + '"'].join(' ');
+}
+
 /**
  * How long the wrapper is given to start the command before the command's time limit begins anyway. The limit belongs
  * to the command, so the wrapper's own start is not taken from it; this only keeps a wrapper that never starts anything
@@ -101,7 +125,9 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
   const windows = process.platform === 'win32';
   const jobDirectory = windows && !writerJob ? mkdtempSync(join(tmpdir(), 'oep-folder-job-')) : undefined;
   const stopFile = jobDirectory && join(jobDirectory, 'stop');
-  const line = batch ? [windowsArgument(program), ...argv].join(' ') : [program, ...argv].map(windowsArgument).join(' ');
+  const line = batch ? [windowsArgument(program), ...argv].join(' ')
+    : basename(executable).toLowerCase() === 'cmd.exe' ? cmdShellLine(executable, command.args)
+      : [program, ...argv].map(windowsArgument).join(' ');
   const options = { cwd: folder, env: environment, windowsHide: true, shell: false } as const;
   const wrapped = (helper?: string) => {
     const wrapper = commandWrapper(helper, environment, program, line, stopFile, writerJob);
