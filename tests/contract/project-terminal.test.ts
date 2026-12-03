@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -294,7 +294,7 @@ function openedTerminal(t: { after(run: () => unknown): void }, prefix: string, 
     }
     return Date.now() - started;
   };
-  return { locks, jobs, terminals, terminal, folder, project, until,
+  return { locks, jobs, terminals, terminal, folder, project, directory, until,
     type: (input: string) => terminals.input(project, 'owner', terminal.id, { text: input }),
     // A marker the shell prints but that never appears in the echo of the typed command.
     mark: (name: string) => ({ command: "[Console]::WriteLine('" + name + "-' + 'DONE')", printed: () => text.includes(name + '-DONE') }),
@@ -498,4 +498,40 @@ test('with two terminals on one project, the assistant’s commands run after Ct
   assert.equal(terminals.list(project, 'owner').sessions.every(session => !session.ended), true, 'both terminals are still open');
   second.type("[Console]::WriteLine('STILL-' + 'HERE')\r");
   await until(() => second.printed('STILL-HERE'), 15_000, 'the shell of the second terminal');
+});
+
+// Review of the 1.0.42 field fixes. After 「停止這些程式」 the folder was given back as soon as a second report showed no
+// program, about 300 ms later, although the shell went on: a loop that runs the program again got its folder handed to
+// the assistant between two runs. A shell that still prints is not done, so the folder now stays with it.
+test('after its programs were stopped, a terminal that keeps printing keeps the folder', {
+  skip: process.platform !== 'win32', timeout: 240_000,
+}, async t => {
+  const { jobs, locks, terminals, terminal, folder, project, directory, type, until, free, prompt } = openedTerminal(t, 'ts-');
+  await until(prompt, 90_000, 'the first prompt');
+  // A program left behind, and a shell that goes on by itself and prints, as a loop does between two runs of a program.
+  type("Start-Process ping -ArgumentList '-n','600','127.0.0.1' -WindowStyle Hidden; " +
+    "while ($true) { [Console]::WriteLine('TICK-' + 'OUT'); Start-Sleep -Milliseconds 100 }\r");
+  await until(() => !free(), 10_000, 'the input to take the folder');
+  const writer = locks.holder(folder)!;
+  const id = writer.slice('writer:'.length);
+  await until(() => Boolean(jobs.blocker(writer)?.programs?.length), 15_000, 'the names of the programs');
+  // Later than the quiet time after the last input, so that the input is not what keeps the folder.
+  await delay(3_000);
+
+  // A request that is too long for the wrapper is left where it is, so the adapter does not take it for answered and
+  // ends the programs the other way.
+  const request = join(directory, 'project-writer-jobs', id + '.end');
+  writeFileSync(request, Array.from({ length: 400 }, (_, index) => (100_000 + index) + ':133800000000000000').join(','));
+  await delay(1_000);
+  assert.equal(existsSync(request), true, 'the wrapper took a request it cannot use');
+  rmSync(request);
+
+  assert.equal(await jobs.stopPrograms(id, project), true, 'the program is ended');
+  assert.equal(jobs.blocker(writer)?.programs, undefined);
+  await delay(2_500);
+  assert.equal(locks.holds(folder, writer), true, 'the folder was given back while the shell still prints');
+  // The loop ends, the shell prints its prompt and is quiet: the usual rule gives the folder back.
+  type('\x03');
+  await until(free, 10_000, 'the folder after the loop ended');
+  await terminals.closeSession(project, 'owner', terminal.id);
 });

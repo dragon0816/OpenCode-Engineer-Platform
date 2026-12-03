@@ -287,19 +287,24 @@ export class ProjectTerminals {
 
   /**
    * After the owner ended this terminal's programs so that a waiting writer can go on (「停止這些程式」), the folder is
-   * given back as soon as that is verified, without the quiet time of the usual rule: the stop took 8.2 s to free the
-   * folder in the field. Verified means that a second report, made at least the settle time after the one that showed
-   * the programs gone, shows none either, so a program the shell starts next in the same command line is seen. Nothing
-   * is released while a program is alive, while the Job cannot be asked, or after input of the last moments, which
-   * could still start something: then the usual rule decides.
+   * given back as soon as that is verified, without the 2.5 s of quiet of the usual rule: the stop took 8.2 s to free
+   * the folder in the field. Verified means two things, both for at least the settle time. A second report, made that
+   * long after the one that showed the programs gone, shows none either, so a program the shell starts next in the same
+   * command line is seen. And the terminal has printed nothing for that long: a shell that goes on after the stop (a
+   * loop that runs the program again, the rest of a script) prints, while a shell that is done prints its prompt once
+   * and is quiet. Nothing is released while a program is alive, while the Job cannot be asked, while output keeps
+   * coming, or after input of the last moments, which could still start something: then the usual rule decides.
+   * A loop that sleeps without printing between two runs cannot be told from an idle shell this way (nor by the usual
+   * rule, once it sleeps longer than the quiet time); the program it starts next takes the folder as a start of its own.
    */
   private async releaseStopped(session: Terminal) {
     const verified = session.reportedAt;
     const asked = Date.now();
-    while (!session.ended && session.reportedAt - verified < settleMs && Date.now() - asked < 2_000) await delay(25, undefined, { ref: false });
+    const settled = () => session.reportedAt - verified >= settleMs && Date.now() - session.outputAt >= settleMs;
+    while (!session.ended && !settled() && Date.now() - asked < 2_000) await delay(25, undefined, { ref: false });
     const now = Date.now();
     if (session.ended || session.hold !== 'held' || session.pending.length || session.unknown || this.programs(session).length ||
-        session.reportedAt - verified < settleMs || now - session.reportedAt >= staleMs || now - session.inputAt < quietMs) return;
+        !settled() || now - session.reportedAt >= staleMs || now - session.inputAt < quietMs) return;
     this.giveBack(session);
   }
 
