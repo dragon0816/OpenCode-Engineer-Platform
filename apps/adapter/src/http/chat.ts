@@ -2945,9 +2945,12 @@ export class ChatService {
     }
     try {
       if (this.store.get(run.id).state !== 'cancelled') {
+        // The range covers this turn's own model requests. Other conversations' turns run at the same time and number
+        // their requests from the same counter, so a range from this turn's start to its end would include theirs.
+        const first = modelCalls.at(0), last = modelCalls.at(-1);
         this.store.change(run.id, state, { ...result, ...(state === 'failed' && !submitted && { unsubmitted: true }),
           finishedAt: Date.now(), errors: error ? [error] : [],
-          modelRequestRange: { after: cursor, through: this.runtime.gatewayCursor() }, modelCalls, timing });
+          ...(first && last && { modelRequestRange: { after: first.request - 1, through: last.request } }), modelCalls, timing });
       }
       appendFileSync(this.audit, `${JSON.stringify({ runID: run.id, sessionID, submissionID: run.submissionID, alias: run.alias,
         state, error, elapsedMs: Date.now() - run.createdAt, modelCalls, timing, artifact: result.artifact })}\n`);
