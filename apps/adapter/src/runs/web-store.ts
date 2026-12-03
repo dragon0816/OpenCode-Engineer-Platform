@@ -17,7 +17,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
@@ -243,6 +243,7 @@ export class WebStore extends Ledger {
         if (version < hostGrantsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/035_host_grants.sql'), 'utf8'));
         if (version < terminalProjectChangesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/036_terminal_project_changes.sql'), 'utf8'));
         if (!telegram && version < routedMessagesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/037_routed_messages.sql'), 'utf8'));
+        if (version < sessionModelUpdatesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/038_session_model_updates.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -277,6 +278,7 @@ export class WebStore extends Ledger {
           AttentionStore.verify(db);
           HostGrants.verify(db);
           RoutedMessages.verify(db);
+          db.prepare('SELECT session_id, revision, alias FROM web_session_model_updates LIMIT 0');
         }
       },
     });
@@ -701,6 +703,12 @@ export class WebStore extends Ledger {
       if (settings.avatar !== undefined) this.db.prepare('UPDATE agents SET avatar=?,avatar_mime=? WHERE id=?')
         .run(settings.avatar?.bytes ?? null, settings.avatar?.mime ?? null, id);
       this.saveAgentBindings(id, settings);
+      if (settings.modelSource === 'gateway' && agent.modelSource !== 'gateway') {
+        this.db.prepare(`INSERT INTO web_session_model_updates (session_id, revision, alias)
+          SELECT session_id, ?, ? FROM session_ownership WHERE agent_id=?
+          ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision, alias=excluded.alias`)
+          .run(revision + 1, settings.defaultModel === undefined ? agent.defaultModel : settings.defaultModel, id);
+      }
       if (id === 'main') {
         this.writePreferences(name, intro, instructions);
         if (settings.avatar !== undefined) this.writeAppearanceAvatar(settings.avatar);
@@ -1339,9 +1347,19 @@ export class WebStore extends Ledger {
     for (const [id, note] of edits) write.run(id, note);
   }
 
-  saveSessionAlias(id: string, alias: string) {
+  pendingSessionModel(id: string) {
+    if (this.telegram) return;
+    return this.db.prepare('SELECT revision, alias FROM web_session_model_updates WHERE session_id=?').get(id) as
+      { revision: number; alias: string | null } | undefined;
+  }
+
+  saveSessionAlias(id: string, alias: string, clearUpdate: boolean | number = false) {
     this.transaction(() => {
       this.db.prepare('UPDATE web_sessions SET alias = ? WHERE id = ?').run(alias, id);
+      if (!this.telegram && clearUpdate !== false) {
+        this.db.prepare('DELETE FROM web_session_model_updates WHERE session_id=? AND (? IS NULL OR revision=?)')
+          .run(id, clearUpdate === true ? null : clearUpdate, clearUpdate === true ? null : clearUpdate);
+      }
       this.auditSettings('session-model');
     });
   }

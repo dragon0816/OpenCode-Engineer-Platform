@@ -947,11 +947,13 @@ export class ChatService {
   modelSwitchPending(id: string) { return this.switching.has(id); }
 
 
-  private async applyModel<T>(session: WebSession, alias: string, complete: () => T) {
+  private async applyModel<T>(session: WebSession, alias: string, complete: () => T, clearUpdate?: boolean | number) {
     this.switching.add(session.id);
     try {
-      await this.runtime.client.session.switchModel({ sessionID: session.upstreamID, model: { id: alias, providerID } }, call());
-      this.store.saveSessionAlias(session.id, alias);
+      if (alias !== session.alias || clearUpdate === true) {
+        await this.runtime.client.session.switchModel({ sessionID: session.upstreamID, model: { id: alias, providerID } }, call());
+      }
+      this.store.saveSessionAlias(session.id, alias, clearUpdate);
       session.alias = alias;
       this.notify(session.id);
       return complete();
@@ -964,7 +966,7 @@ export class ChatService {
     if (this.switching.has(session.id) || latest && !['verified', 'failed', 'cancelled'].includes(latest.state)) {
       throw new HttpError(409, 'model-change-busy');
     }
-    return this.applyModel(session, alias, () => publicSession(session));
+    return this.applyModel(session, alias, () => publicSession(session), true);
   }
 
   async submit(session: WebSession, input: Turn, reply?: { id: string; text: string }, channel?: Destination,
@@ -1029,7 +1031,10 @@ export class ChatService {
       } catch (error) { throw error instanceof DelegationError ? externalError(error) : error; }
     }
     if (input.externalConfirmation || input.projectFiles?.length) throw new HttpError(409, 'external-settings-changed');
-    const modelFallback = this.runtime.aliases.includes(session.alias) ? undefined : this.runtime.alias;
+    const pendingModel = this.store.pendingSessionModel(session.id);
+    const requestedModel = pendingModel && (pendingModel.alias ?? this.runtime.alias);
+    const selectedModel = requestedModel && this.runtime.aliases.includes(requestedModel) ? requestedModel : undefined;
+    const modelFallback = !selectedModel && !this.runtime.aliases.includes(session.alias) ? this.runtime.alias : undefined;
     const accept = () => {
       signal.throwIfAborted();
       if (this.store.hasTurn(input.id)) throw new HttpError(409, 'message-id-unavailable');
@@ -1039,7 +1044,8 @@ export class ChatService {
       try { return this.acceptTurn(session, input, hash, reply, channel, lease, undefined, onAccept); }
       catch (error) { this.pairedTurns.delete(input.id); throw error; }
     };
-    const run = modelFallback ? await this.applyModel(session, modelFallback, accept) : accept();
+    const run = selectedModel ? await this.applyModel(session, selectedModel, accept, pendingModel?.revision)
+      : modelFallback ? await this.applyModel(session, modelFallback, accept) : accept();
     if (lease) {
       await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);
       return { ...publicRun(this.store.get(run.id)), ...(modelFallback && { modelFallback }) };

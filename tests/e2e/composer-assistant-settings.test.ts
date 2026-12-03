@@ -4,10 +4,14 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
+import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { chromium } from './chromium.ts';
 import { dataDirectory } from './test-data.ts';
+import { completion, type WireRequest } from './synthetic-completion.ts';
 import { webAPI } from './web-api.ts';
 
 test('the composer gear opens settings for the current session assistant in both locales and layouts', async t => {
@@ -145,4 +149,95 @@ test('the composer gear opens settings for the current session assistant in both
       }
     } finally { await page.close(); }
   } finally { await adapter.close(); }
+});
+
+test('saving a project assistant switches the existing chat from Claude Code to m1 and back', { timeout: 150_000 }, async t => {
+  const root = dataDirectory();
+  const workspace = guardedFixtureDirectory('oep-model-settings-');
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  mkdirSync(join(root, 'runtime'));
+  const aliases = ['m0', 'm1'];
+  const gatewayTurns: string[] = [];
+  const runtime = await startRuntime(join(root, 'runtime'), {
+    url: 'http://gateway.example.invalid/v1', key: randomUUID(), alias: aliases[0], aliases, isolatedJob: true, fetch: async (target, init) => {
+      const path = new URL(String(target)).pathname;
+      if (path === '/v1/models') return Response.json({ object: 'list', data: aliases.map(id => ({ id })) });
+      if (path.endsWith('/model/info')) return new Response(null, { status: 404 });
+      const { model, stream } = JSON.parse(String(init?.body)) as WireRequest & { stream?: boolean };
+      if (!stream) return Response.json({ choices: [{ message: { content: 'OEP-READY' } }] });
+      gatewayTurns.push(model);
+      return completion(model, [{ role: 'assistant', content: 'Synthetic gateway reply' }], 'stop');
+    },
+  }, join(root, 'profile'));
+  const helper = memoryHelper(root);
+  try {
+    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, {
+      executor: helper.executor, intakeFixture: () => ({ installation: 'detected', login: 'signedIn', version: '1.2.3' }),
+    });
+    try {
+      const api = await webAPI(app.pairURL());
+      const json = async (response: Response, status = 200) => {
+        const result = await response.json();
+        assert.equal(response.status, status, JSON.stringify(result));
+        return result;
+      };
+      const settings = '/api/settings/external-helpers';
+      const provider = 'claude_code';
+      const helpers = await json(await api.get(settings));
+      const { revision } = helpers.find((entry: { provider: string }) => entry.provider === provider);
+      await json(await api.post(settings, { provider, revision, enabled: true }));
+      await json(await api.post(settings + '/recheck', { provider }));
+      const choices = await json(await api.get('/api/agents'));
+      const { agent } = await json(await api.post('/api/agents', { revision: choices.revision, name: 'Synthetic git143',
+        modelSource: provider, projectFolder: { path: workspace, classification: 'unclassified', confirm: true } }), 201);
+      const agentRoute = '/api/agents/' + agent.id;
+      const page = await chromium(join(root, 'browser'));
+      try {
+        const project = `[data-project-agent="${agent.id}"] .project-rail-open`;
+        const active = "document.querySelector('[aria-current=true][data-session]')?.dataset.session";
+        const select = "document.querySelector('#agent-model')";
+        const click = (selector: string) => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+        await page.command('Page.navigate', { url: app.pairURL() });
+        await page.ready(`document.querySelector(${JSON.stringify(project)}) && !location.hash`);
+        await click(project);
+        await page.ready(`${active} && !document.querySelector('#composer-agent-settings').disabled`, 30_000);
+        const session = await page.evaluate<string>(active);
+        const route = agentRoute + '/workspaces/' + agent.workspaces.find((entry: { isDefault: boolean }) => entry.isDefault).id +
+          '/sessions/' + session;
+        await click('#composer-agent-settings');
+        await page.ready(select);
+        await click('#agent-tab-model');
+        assert.equal(await page.evaluate(select + '.value'), 'external:claude_code');
+        const save = async (value: string, source: string) => {
+          await page.evaluate(`(() => { const select = ${select}; select.value = ${JSON.stringify(value)};
+            select.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+          await click('#save-assistant');
+          await page.ready(`!document.querySelector('#save-assistant')?.disabled && ${select}?.value === ${JSON.stringify(value)}`);
+          await until(async () => {
+            const detail = await json(await api.get(agentRoute));
+            return detail.agent.modelSource === source && detail.agent.defaultModel === 'm1' || undefined;
+          }, 12_000);
+        };
+        const send = async (text: string) => {
+          const id = randomUUID();
+          await json(await api.post(route + '/turns', { id, text, attachments: [], workbook: false }), 202);
+          return await until(async () => {
+            const state = await json(await api.get(route + '/state'));
+            const run = state.runs.find((entry: { id: string }) => entry.id === id);
+            return run && ['failed', 'cancelled', 'verified', 'indeterminate'].includes(run.state) ? run : undefined;
+          }, 30_000);
+        };
+
+        await save('m1', 'gateway');
+        assert.equal((await send('Synthetic message for Gateway')).state, 'verified');
+        assert.deepEqual(gatewayTurns, ['m1']);
+        assert.equal(helper.launched.length, 0);
+        await save('external:claude_code', provider);
+        assert.equal((await send('Synthetic message for Claude Code')).state, 'verified');
+        assert.deepEqual(gatewayTurns, ['m1']);
+        assert.equal(helper.launched.length, 1);
+        assert.equal(await page.evaluate(active), session);
+      } finally { await page.close(); }
+    } finally { await app.close(); }
+  } finally { await runtime.stop(); }
 });
