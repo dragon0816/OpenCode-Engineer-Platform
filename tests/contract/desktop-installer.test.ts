@@ -262,6 +262,28 @@ for (const { config, saved, timedOut } of wizardScenarios) {
   });
 }
 
+test('a failed saved-address lookup does not report LAN before remote precedence is known', { skip: !windows }, () => {
+  const fixture = setupFixture();
+  try {
+    const home = join(fixture.root, 'oep-gateway');
+    mkdirSync(join(home, 'runtime'), { recursive: true });
+    writeFileSync(join(home, 'runtime', 'runtime.json'), '{}');
+    writeFileSync(join(home, 'gateway.json'), '{"allow_lan":true}');
+    const remote = 'https://remote.example.invalid/v1';
+    Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: remote });
+    const worker = join(fixture.root, gatewayChoiceScript);
+    const original = readFileSync(resolve('scripts/windows', gatewayChoiceScript), 'utf8');
+    const lookup = '        $address = ConvertTo-PreflightGatewayUri (Read-PreflightGatewayAddress)';
+    assert.ok(original.includes(lookup));
+    writeFileSync(worker, original.replace(lookup, "        throw 'Synthetic saved-address failure'"));
+    fixture.run(['-SetupDirectory', fixture.root], 1, worker);
+    assert.ok(!existsSync(join(fixture.root, 'gateway-saved-mode.txt')));
+    writeFileSync(worker, original);
+    fixture.run(['-SetupDirectory', fixture.root], 0, worker);
+    assert.equal(readFileSync(join(fixture.root, 'gateway-saved-mode.txt'), 'utf8'), 'remote');
+  } finally { fixture.cleanup(); }
+});
+
 test('gateway preflight shows the choices without advancing and the Install action is required', () => {
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
   const functionBody = (name: string) => nsis.match(new RegExp('^Function ' + name + '\\r?\\n([\\s\\S]*?)^FunctionEnd$', 'm'))![1];

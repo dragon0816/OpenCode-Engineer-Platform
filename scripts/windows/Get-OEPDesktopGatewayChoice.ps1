@@ -208,20 +208,17 @@ try {
             allowLan = $installed -and $settings.allow_lan -is [bool] -and $settings.allow_lan
         }
     }
-    $savedModeFile = Join-Path $PSScriptRoot 'gateway-saved-mode.txt'
-    if ($builtin.allowLan) { [IO.File]::WriteAllText($savedModeFile, 'lan') }
     $current = Invoke-PreflightPhase 'saved-address' {
         $address = ConvertTo-PreflightGatewayUri (Read-PreflightGatewayAddress)
         if ($address) {
-            if (!(Test-PreflightLoopback $address)) {
-                [IO.File]::WriteAllText($savedModeFile, 'remote')
-                'remote'
-            } elseif ($builtin.installed -and $address.Scheme -eq 'http' -and $address.Port -eq $builtin.port) { 'local' }
+            if (!(Test-PreflightLoopback $address)) { 'remote' }
+            elseif ($builtin.installed -and $address.Scheme -eq 'http' -and $address.Port -eq $builtin.port) { 'local' }
             else { 'existing' }
         }
     }
-    $defaultMode = if ($current -eq 'remote') { 'remote' } elseif ($builtin.allowLan) { 'lan' }
-        elseif ($companyMode) { $companyMode } else { 'local' }
+    $savedMode = if ($current -eq 'remote') { 'remote' } elseif ($builtin.allowLan) { 'lan' }
+    if ($savedMode) { [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'gateway-saved-mode.txt'), $savedMode) }
+    $defaultMode = if ($savedMode) { $savedMode } elseif ($companyMode) { $companyMode } else { 'local' }
     $existing = Invoke-PreflightPhase 'loopback-health' {
         $current -eq 'existing' -or ($current -ne 'remote' -and (Find-PreflightLocalGateway $builtin.home $builtin.port))
     }
