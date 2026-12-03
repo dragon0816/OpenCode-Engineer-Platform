@@ -3640,6 +3640,7 @@ export default {
   'ui.send-while-running': "Send message",
   'ui.send-while-running-help': "By default, send this message to the running turn at its next step.",
   'routed.merged': "Merged into the current work",
+  'routed.steer-follow-up': "The current turn ended. This message was moved to the next turn.",
   'routed.merged-pending': "(read at its next step)",
   'routed.forked': "Handled in a new conversation:",
   'routed.forking': "Opening a new conversation…",

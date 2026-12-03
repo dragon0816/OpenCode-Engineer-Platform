@@ -36,7 +36,7 @@ import { bindBuilderReview } from './builder-review.js';
 import { bindBuildCards } from './build-plan.js';
 import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriterLabel } from './project-terminal.js';
 import { bindCommandBlocks } from './command-block.js';
-import { enteredMarker, routedEntry, visibleRouted, waitingRouted } from './routed-messages.js';
+import { enteredMarker, routedEntry, steerFollowUp, steerFollowUpLabel, visibleRouted, waitingRouted } from './routed-messages.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -517,6 +517,7 @@ function render(context) {
     const assistant = sessionAgent(id);
     const terminal = projectTerminal.commands(assistant, () => current === context && !stopped);
     const routed = visibleRouted(state.routed, transcript).sort((left, right) => left.createdAt - right.createdAt);
+    const redirectedSteers = new Set((state.routed ?? []).filter(steerFollowUp).map(item => item.runId));
     let routedIndex = 0;
     const appendRouted = (through) => {
       while (routedIndex < routed.length && routed[routedIndex].createdAt <= through) {
@@ -560,6 +561,7 @@ function render(context) {
       }
       else content.append(node('p', item.text));
       entry.append(content);
+      if (item.role === 'user' && redirectedSteers.has(item.runId)) entry.append(steerFollowUpLabel());
       if (item.unsent) {
         // OpenCode never received this message. The owner can take it back into the composer; nothing is resent.
         entry.dataset.unsent = item.runId;

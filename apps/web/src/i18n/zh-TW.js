@@ -3640,6 +3640,7 @@ export default {
   'ui.send-while-running': "送出新訊息",
   'ui.send-while-running-help': "預設會在下一個步驟把訊息插入目前工作。",
   'routed.merged': "已併入目前工作",
+  'routed.steer-follow-up': "目前工作已結束，改為下一輪執行",
   'routed.merged-pending': "（將在下一步讀取）",
   'routed.forked': "已另開對話處理：",
   'routed.forking': "正在另開對話…",
