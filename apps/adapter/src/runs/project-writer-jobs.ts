@@ -236,8 +236,6 @@ export class ProjectWriterJobs {
     this.wrapperGone = wrapperGone;
     this.endProcesses = endProcesses;
     if (!members) return;
-    // Built or verified now, in the background, so the first command does not wait for it.
-    if (members === windowsMembers) void jobHelper();
     for (const file of existsSync(this.root) ? readdirSync(this.root) : []) {
       const id = file.slice(0, -5);
       if (!file.endsWith('.json') || !uuid.test(id)) continue;

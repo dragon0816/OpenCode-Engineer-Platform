@@ -577,6 +577,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await terminals.closeProject(id);
     } });
   const terminals = new ProjectTerminals(root);
+  // The Job helper program is checked and, the first time, built now, in the background, so the first command or
+  // terminal does not wait for it. Only the adapter does this: the check starts Windows PowerShell once.
+  void jobHelper();
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
     const binding = store.assistantProjects?.view(id);
