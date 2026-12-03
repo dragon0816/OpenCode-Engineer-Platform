@@ -23,6 +23,11 @@
 - [x] Windows Gateway 使用系統的 `klist.exe` 檢查網域登入。內建 Gateway 因未登入而停止時，連線測試顯示登入問題及「登入並啟動」。安裝完成頁面與紀錄提供中英文的網域登入復原步驟。 [決策紀錄](DECISIONS.md#2026-12-03-diagnose-missing-windows-company-sign-in-credentials)
 - [x] 隔離 Windows 驗證包含原生安裝精靈的未確認前進事件、Sales Telegram 端對端、Gateway 網頁端對端，以及使用新 ZIP 的升級與回退。
 - [ ] 在公司電腦重跑啟動套件、Gateway 預檢及升級，依同一次 setup log 比對逾時階段和 OEP 中斷時間。
+### 專案檔案即時更新及 Git 差異（2026-12-03）
+
+- [x] 自動更新檔案樹，移除「重新整理」，保留隱藏快取選項。顯示 Git 狀態、變更資料夾及已刪除的路徑。 [決策紀錄](DECISIONS.md#2026-12-03-refresh-project-files-and-show-git-changes)
+- [x] 檔案分頁和「變更對照」共用文字差異呈現。合成專案驗證終端機和外部程式寫入、忽略規則、提交後清除刪除標記，以及兩種語言和主題。截圖位於 `.phase0/project-files-git/`。
+- [x] 差異回歸涵蓋新增空檔案、非 UTF-8 文字、二進位檔案，以及只變更換行符號的檔案。
 
 ### 1.0.41 安裝程式與 Sales 筆記現場回報（2026-12-03）
 

@@ -3,6 +3,7 @@ import { htmlFile, renderHTML } from './document-preview.js';
 import { getLocale, message, setAttribute, setText } from './i18n.js';
 import { appendMarkdown } from './markdown.js';
 import { officeFile, renderOffice } from './office-preview.js';
+import { renderProjectDiff } from './project-diff.js';
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -26,6 +27,10 @@ const icons = {
   image: 'M3 4h18v16H3zM3 16l5-5 5 5 3-3 5 5M15 9h2',
 };
 const markerLabels = { new: message('project.marker-new'), modified: message('project.marker-modified') };
+const gitLabels = {
+  A: message('project.git-added'), M: message('project.git-modified'), D: message('project.git-deleted'),
+  U: message('project.git-untracked'), folder: message('project.git-folder'),
+};
 
 function icon({ kind, name }) {
   const extension = name.split('.').at(-1).toLowerCase();
@@ -215,9 +220,9 @@ function fileContents(body, result, file, read, open, signal) {
   }
 }
 
-export function openProjectExplorer(preview, entry, openPreview) {
+export function openProjectExplorer(preview, entry, openPreview, openFiles, projectSignal) {
   const endpoint = '/api/agents/' + entry.id + '/project-files';
-  const send = (data, signal) => request(endpoint, { data: { ...data, revision: entry.projectFolder.revision }, signal });
+  const send = (data, signal, raw = false) => request(endpoint, { data: { ...data, revision: entry.projectFolder.revision }, signal, raw });
   const toolbar = element('div', null, 'project-explorer-toolbar');
   const status = element('p', null, 'project-tree-status');
   status.setAttribute('role', 'status');
@@ -230,12 +235,12 @@ export function openProjectExplorer(preview, entry, openPreview) {
   hideNoise.checked = localStorage.getItem(preference) !== 'false';
   const hideLabel = element('label', null, 'agent-checkbox');
   hideLabel.append(hideNoise, element('span', message('project.hide-noise')));
-  const refresh = button(message('project.refresh'), () => reload());
-  refresh.id = 'refresh-project-files';
-  toolbar.append(refresh, hideLabel);
+  toolbar.append(hideLabel);
   preview.body.append(toolbar, status, tree);
-  let directoryRequests;
+  let directoryRequests = new AbortController();
   let activePath = '';
+  let refreshing = false;
+  let queued = false;
   const listings = new Map();
   const expanded = new Set();
 
@@ -252,26 +257,63 @@ export function openProjectExplorer(preview, entry, openPreview) {
     const tab = openPreview('project-file:' + file.path, file.name, opener);
     tab.heading.title = file.path;
     if (tab.onActivate) return;
+    const controls = element('div', null, 'project-diff-controls');
+    const content = element('div', null, 'project-file-content');
+    let showingDiff = false;
+    let diffKey;
+    const toggleDiff = button(message('project.diff'), () => {
+      showingDiff = !showingDiff;
+      void render();
+    });
+    toggleDiff.className = 'project-diff-toggle';
+    controls.append(toggleDiff);
+    tab.body.replaceChildren(controls, content);
+    const state = { file, tab, render };
+    openFiles.set(file.path, state);
+    tab.signal.addEventListener('abort', () => openFiles.delete(file.path), { once: true });
     let loading;
-    tab.onActivate = async () => {
+
+    async function render(refresh = false) {
+      const file = state.file;
+      controls.hidden = !file.gitMark;
+      showingDiff &&= Boolean(file.gitMark);
+      toggleDiff.setAttribute('aria-pressed', String(showingDiff));
+      tab.heading.hidden = showingDiff;
+      if (refresh && !showingDiff) return;
       loading?.abort();
       loading = new AbortController();
       const signal = AbortSignal.any([loading.signal, tab.signal]);
-      setText(tab.body, message('ui.loading'));
+      if (!refresh) {
+        diffKey = undefined;
+        setText(content, message('ui.loading'));
+      }
       try {
+        if (showingDiff) {
+          const result = await send({ action: 'diff', path: file.path }, signal);
+          if (signal.aborted) return;
+          const key = JSON.stringify(result);
+          if (key !== diffKey) content.replaceChildren(renderProjectDiff(file.path, result));
+          diffKey = key;
+          return;
+        }
+        if (file.removed) {
+          setText(content, message('project.file-deleted'));
+          return;
+        }
         const read = path => send({ action: 'read', path }, signal);
         const open = () => send({ action: 'open', path: file.path }, signal);
         if (officeFile(file.name)) {
-          await officeContents(tab.body, () => send({ action: 'render', path: file.path }, signal), open, signal);
+          await officeContents(content, () => send({ action: 'render', path: file.path }, signal), open, signal);
           return;
         }
         const result = await read(file.path);
-        if (!signal.aborted) fileContents(tab.body, result, file, read, () => send({ action: 'open', path: file.path }, signal), signal);
+        if (!signal.aborted) fileContents(content, result, file, read, open, signal);
       } catch (error) {
-        if (!signal.aborted) setText(tab.body, file.pending && error.status === 404 ? message('project.file-pending') : errorText(error));
+        if (!signal.aborted) setText(content, file.pending && error.status === 404 ? message('project.file-pending') : errorText(error));
       }
-    };
-    void tab.onActivate();
+    }
+    tab.onActivate = render;
+    void render();
   }
 
   function draw() {
@@ -294,10 +336,10 @@ export function openProjectExplorer(preview, entry, openPreview) {
     const item = element('li', null, 'project-tree-item');
     item.setAttribute('role', 'treeitem');
     item.setAttribute('aria-level', String(level));
-    setAttribute(item, 'aria-label', file.marker ? message('project.marked-file', {
-      name: file.name, marker: markerLabels[file.marker],
-    }) : file.name);
+    const markerLabel = gitLabels[file.gitMark] ?? markerLabels[file.marker];
+    setAttribute(item, 'aria-label', markerLabel ? message('project.marked-file', { name: file.name, marker: markerLabel }) : file.name);
     item.dataset.projectPath = file.path;
+    item.dataset.featureFocus = 'project-tree:' + file.path;
     item.tabIndex = -1;
     if (directory) item.setAttribute('aria-expanded', String(open));
     const line = element('span', null, 'project-tree-line');
@@ -306,11 +348,13 @@ export function openProjectExplorer(preview, entry, openPreview) {
     const name = element('span', file.name, 'project-tree-name');
     name.title = file.name;
     line.append(chevron, icon(file), name);
-    if (file.marker) {
-      const marker = element('span', file.marker === 'new' ? 'U' : '●', 'project-file-marker');
-      marker.dataset.marker = file.marker;
+    if (file.gitMark || file.marker) {
+      if (file.gitMark) line.dataset.git = file.gitMark;
+      const symbol = file.gitMark === 'folder' ? '●' : file.gitMark ?? (file.marker === 'new' ? 'U' : '●');
+      const marker = element('span', symbol, 'project-file-marker');
+      if (file.marker) marker.dataset.marker = file.marker;
       marker.setAttribute('aria-hidden', 'true');
-      setAttribute(marker, 'title', markerLabels[file.marker]);
+      setAttribute(marker, 'title', markerLabel);
       line.append(marker);
     }
     item.append(line);
@@ -354,11 +398,14 @@ export function openProjectExplorer(preview, entry, openPreview) {
     return item;
   }
 
+  function requestDirectory(path, signal) {
+    return send({ action: 'list', path, hideNoise: hideNoise.checked }, signal);
+  }
+
   async function load(path) {
     const signal = AbortSignal.any([preview.signal, directoryRequests.signal]);
-    setText(status, message('ui.loading'));
     try {
-      const result = await send({ action: 'list', path, hideNoise: hideNoise.checked }, signal);
+      const result = await requestDirectory(path, signal);
       if (signal.aborted) return;
       listings.set(path, result);
       draw();
@@ -379,19 +426,88 @@ export function openProjectExplorer(preview, entry, openPreview) {
     if (!listings.has(path)) void load(path);
   }
 
-  function reload() {
-    directoryRequests?.abort();
+  async function reload() {
+    if (projectSignal.aborted) return;
+    if (refreshing) { queued = true; return; }
+    refreshing = true;
+    directoryRequests.abort();
     directoryRequests = new AbortController();
-    listings.clear();
-    expanded.clear();
-    draw();
-    void load('');
+    const signal = AbortSignal.any([projectSignal, directoryRequests.signal]);
+    try {
+      const parent = path => path.slice(0, Math.max(0, path.lastIndexOf('/')));
+      const visited = new Set(preview.signal.aborted ? [] : ['', ...expanded]);
+      for (const path of openFiles.keys()) visited.add(parent(path));
+      const results = await Promise.allSettled([...visited].map(path => requestDirectory(path, signal)));
+      if (signal.aborted) return;
+      [...visited].forEach((path, i) => {
+        const result = results[i];
+        if (result.status === 'fulfilled') listings.set(path, result.value);
+        else { listings.delete(path); expanded.delete(path); }
+      });
+      if (!preview.signal.aborted) {
+        const [root] = results;
+        if (root.status === 'rejected') throw root.reason;
+        draw();
+        setText(status, root.value.truncated ? message('project.directory-limit') :
+          root.value.entries.length ? '' : message('project.directory-empty'));
+      }
+      for (const [path, state] of openFiles) {
+        const current = listings.get(parent(path))?.entries.find(file => file.path === path && file.kind === 'file');
+        const old = state.file;
+        state.file = current ?? { ...old, gitMark: undefined, removed: undefined, version: undefined, pending: undefined };
+        const changed = ['version', 'removed', 'gitMark', 'pending'].some(key => old[key] !== state.file[key]);
+        if (state.tab.isActive()) void state.render(!changed);
+      }
+    } catch (error) {
+      if (!signal.aborted) setText(status, errorText(error));
+    } finally {
+      refreshing = false;
+      if (queued) { queued = false; void reload(); }
+    }
   }
 
+  let watchRequest;
+  let reconnect;
+  async function watch(signal) {
+    try {
+      const response = await send({ action: 'watch', path: '', hideNoise: hideNoise.checked }, signal, true);
+      let pending = '';
+      for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+        pending += chunk;
+        let end;
+        while ((end = pending.indexOf('\n\n')) !== -1) {
+          if (pending.startsWith('data: ')) void reload();
+          pending = pending.slice(end + 2);
+        }
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.status && error.status < 500) {
+        if (!listings.has('')) void reload();
+        return;
+      }
+    }
+    if (signal.aborted) return;
+    // Reconnect after a failed native watcher. The list still refreshes while the watcher is unavailable.
+    void reload();
+    reconnect = setTimeout(() => void watch(signal), 4000);
+  }
+
+  function restartWatch() {
+    clearTimeout(reconnect);
+    watchRequest?.abort();
+    watchRequest = new AbortController();
+    void watch(AbortSignal.any([projectSignal, watchRequest.signal]));
+  }
+  projectSignal.addEventListener('abort', () => clearTimeout(reconnect), { once: true });
   hideNoise.addEventListener('change', () => {
     localStorage.setItem(preference, String(hideNoise.checked));
-    reload();
+    directoryRequests.abort();
+    listings.clear();
+    void reload();
+    restartWatch();
   });
-  reload();
+  setText(status, message('ui.loading'));
+  restartWatch();
   return reload;
 }

@@ -21,6 +21,7 @@ const toolNames = new Set(['write', 'edit', 'read']);
 
 export class WebEvents {
   private readonly subscribers = new Map<ServerResponse, string>();
+  private readonly projectSubscribers = new Map<ServerResponse, () => boolean>();
   private readonly harness = new Map<string, (event: HarnessActivity) => void>();
   private readonly history = new Map<string, Map<string, ActivityCard>>();
   private readonly stop = new AbortController();
@@ -30,6 +31,10 @@ export class WebEvents {
   constructor(upstream: Endpoint, publicSessionID: (upstream: string) => string | undefined) {
     this.heartbeats = setInterval(() => {
       for (const response of this.subscribers.keys()) this.write(response, ': heartbeat\n\n');
+      for (const [response, valid] of this.projectSubscribers) {
+        if (valid()) this.write(response, ': heartbeat\n\n');
+        else response.end();
+      }
     }, 10_000);
     this.heartbeats.unref();
     this.work = this.subscribe(upstream, publicSessionID);
@@ -45,6 +50,20 @@ export class WebEvents {
     this.subscribers.set(response, sessionID);
     response.once('close', () => this.subscribers.delete(response));
     this.write(response, 'retry: 500\nevent: activity\ndata: {"kind":"refresh"}\n\n');
+  }
+
+  addProject(response: ServerResponse, valid: () => boolean, stop: () => void) {
+    if (this.stop.signal.aborted || response.destroyed || !valid()) { stop(); response.end(); return; }
+    this.projectSubscribers.set(response, valid);
+    response.once('close', () => { this.projectSubscribers.delete(response); stop(); });
+    response.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+    this.projectChanged(response);
+  }
+
+  projectChanged(response: ServerResponse) {
+    const valid = this.projectSubscribers.get(response);
+    if (valid?.()) this.write(response, 'data: {}\n\n');
+    else if (valid) response.end();
   }
 
   notify(sessionID?: string, kind = 'refresh', tool?: string) {
@@ -77,6 +96,7 @@ export class WebEvents {
     this.stop.abort();
     clearInterval(this.heartbeats);
     for (const response of this.subscribers.keys()) response.end();
+    for (const response of this.projectSubscribers.keys()) response.end();
     await this.work;
   }
 

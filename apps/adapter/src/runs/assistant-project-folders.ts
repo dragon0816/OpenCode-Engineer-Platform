@@ -3,6 +3,7 @@ import { ProjectWriterJobs } from './project-writer-jobs.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
+import { buffer } from 'node:stream/consumers';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -16,6 +17,9 @@ import { localHostId, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
 import { workspaceTask } from './workspace-task.ts';
 import { terminalGitSnapshot } from './terminal-git.ts';
+import { diffSide, explorerNoise, projectDiffBytes, projectGitBase, projectGitStatus, ProjectGitCache, projectNoise,
+  type DiffSide, type GitMark } from './project-file-git.ts';
+import { ProjectFileWatch, type ProjectFileListener } from './project-file-watch.ts';
 import { blockedExternalName, blockedExternalText } from './external-sources.ts';
 
 type ProjectMode = 'review' | 'direct';
@@ -41,7 +45,7 @@ type PendingHelperDraft = { draft: HelperDraft; files: ProjectFile[] };
 
 const fileLimit = 512 * 1024;
 const changeLimit = 2 * 1024 * 1024;
-const noise = new Set(['__pycache__', '.pytest_cache', 'node_modules', '.git']);
+const noise = projectNoise;
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const invalid = () => new HttpError(400, 'project-folder-invalid');
 const conflict = () => new HttpError(409, 'project-folder-conflict');
@@ -376,7 +380,8 @@ export function readProjectGit(binding: Binding, dataRoot: string, grant: Grant,
 }
 
 type ExplorerList = { path: string; hideNoise: boolean };
-type ExplorerEntry = { name: string; path: string; kind: 'directory' | 'file'; marker?: 'new' | 'modified'; pending?: boolean };
+type ExplorerEntry = { name: string; path: string; kind: 'directory' | 'file'; marker?: 'new' | 'modified'; pending?: boolean;
+  gitMark?: GitMark | 'folder'; removed?: true; version?: string };
 
 export function checkProjectPreview(binding: Binding, dataRoot: string, grant: Grant, path: string, check: () => void) {
   if (path) {
@@ -388,7 +393,7 @@ export function checkProjectPreview(binding: Binding, dataRoot: string, grant: G
 
 export function exploreProjectFolder(binding: Binding, dataRoot: string, grant: Grant, input: ExplorerList, check: () => void) {
   const root = checkProjectPreview(binding, dataRoot, grant, input.path, check);
-  let result: { kind: 'directory'; truncated: boolean; entries: Pick<ExplorerEntry, 'name' | 'kind'>[] };
+  let result: { kind: 'directory'; truncated: boolean; entries: Pick<ExplorerEntry, 'name' | 'kind' | 'version'>[] };
   try { result = JSON.parse(worker(['explore', root, binding.identity], JSON.stringify(input))); }
   catch { throw new HttpError(404, 'file-unreadable'); }
   check();
@@ -466,6 +471,8 @@ export class ProjectFolders {
   git?: Pick<ProjectGit, 'checkoutRemote'>;
   private readonly releasing = new Map<string, Promise<void>>();
   private readonly closed = new AbortController();
+  private readonly fileCaches = new Map<string, ProjectGitCache>();
+  private readonly fileWatches = new Map<string, ProjectFileWatch>();
   private releaseQueued = false;
 
   constructor(db: DatabaseSync, root: string, transaction: <T>(operation: () => T) => T, audit: (event: string) => void) {
@@ -722,7 +729,14 @@ export class ProjectFolders {
     });
   }
 
-  close() { this.closed.abort(); this.writerJobs.close(); }
+  close() {
+    this.closed.abort();
+    this.writerJobs.close();
+    for (const watch of this.fileWatches.values()) watch.close();
+    for (const cache of this.fileCaches.values()) cache.close();
+    this.fileWatches.clear();
+    this.fileCaches.clear();
+  }
 
   private busy(identity: string) {
     return Boolean(this.db.prepare("SELECT 1 FROM assistant_project_changes WHERE binding_identity=? AND state IN ('applying','reverting') LIMIT 1").get(identity));
@@ -849,7 +863,7 @@ export class ProjectFolders {
   }
 
   async preview<T>(agent: string, revision: number, path: string, signal: AbortSignal,
-    read: (file: ProjectPreview) => Promise<T>, action: 'read' | 'open' = 'read') {
+    read: (file: ProjectPreview) => Promise<T>, action: 'read' | 'open' | 'diff' = 'read') {
     const binding = this.get(agent);
     if (!binding || binding.revision !== revision) throw conflict();
     const root = await workspaceTask('checkProjectPreview', [binding, this.root, this.requireGrant(binding), path], signal);
@@ -867,16 +881,104 @@ export class ProjectFolders {
     return this.preview(agent, revision, path, signal, file => previewFile(path, file));
   }
 
+  private fileScope(agent: string, binding: Binding) {
+    return JSON.stringify([agent, binding.revision, binding.identity]);
+  }
+
+  private gitStatus(scope: string, root: string) {
+    let cache = this.fileCaches.get(scope);
+    if (cache) this.fileCaches.delete(scope);
+    else cache = new ProjectGitCache(signal => projectGitStatus(root, signal));
+    this.fileCaches.set(scope, cache);
+    if (this.fileCaches.size > 24) {
+      const oldest = [...this.fileCaches.keys()].find(key => key !== scope && !this.fileWatches.has(key));
+      if (oldest) {
+        this.fileCaches.get(oldest)?.close();
+        this.fileCaches.delete(oldest);
+      }
+    }
+    return cache.get();
+  }
+
+  async watchFiles(agent: string, revision: number, signal: AbortSignal, listener: ProjectFileListener) {
+    const binding = this.get(agent);
+    if (!binding || binding.revision !== revision) throw conflict();
+    const root = await workspaceTask('checkProjectPreview', [binding, this.root, this.requireGrant(binding), ''], signal);
+    signal.throwIfAborted();
+    this.requireBinding(agent, binding);
+    const scope = this.fileScope(agent, binding);
+    let watch = this.fileWatches.get(scope);
+    const invalidate = () => this.fileCaches.get(scope)?.invalidate();
+    if (!watch) {
+      try { watch = new ProjectFileWatch(root, invalidate, () => this.fileWatches.delete(scope)); }
+      catch { throw new HttpError(503, 'unavailable'); }
+      this.fileWatches.set(scope, watch);
+    }
+    invalidate();
+    return watch.add(listener);
+  }
+
+  async fileDiff(agent: string, revision: number, path: string, signal: AbortSignal) {
+    const binding = this.get(agent);
+    if (!binding || binding.revision !== revision) throw conflict();
+    const root = await workspaceTask('checkProjectPreview', [binding, this.root, this.requireGrant(binding), path], signal);
+    const status = await this.gitStatus(this.fileScope(agent, binding), root);
+    signal.throwIfAborted();
+    this.requireBinding(agent, binding);
+    const parent = posix.dirname(path);
+    const entry = status?.directories.get(pathKey(parent === '.' ? '' : parent))?.get(pathKey(path));
+    if (!entry || entry.kind !== 'file') return { kind: 'unavailable' };
+    const empty: DiffSide = { kind: 'text', text: '' };
+    const before = entry.gitMark === 'A' || entry.gitMark === 'U' ? empty : await projectGitBase(root, status?.head, entry.path, signal);
+    if (before.kind !== 'text') {
+      signal.throwIfAborted();
+      this.requireBinding(agent, binding);
+      return before;
+    }
+    let after: DiffSide = empty;
+    if (entry.gitMark !== 'D') {
+      try {
+        after = await this.preview(agent, revision, path, signal, async file => {
+          if (file.bytes > projectDiffBytes) return { kind: 'large' };
+          const data = await buffer(file.read(0, file.bytes));
+          await file.complete();
+          return diffSide(data);
+        }, 'diff');
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status !== 404) throw error;
+        after = { kind: 'unavailable' };
+      }
+    }
+    signal.throwIfAborted();
+    this.requireBinding(agent, binding);
+    if (entry.gitMark === 'D') this.audit('project-folder-view-diff:' + agent);
+    return after.kind === 'text' ? { kind: 'diff', before: before.text, after: after.text } : after;
+  }
+
   async explore(agent: string, revision: number, input: ExplorerList, signal: AbortSignal) {
     const binding = this.get(agent);
     if (!binding || binding.revision !== revision) throw conflict();
-    const result = await workspaceTask('exploreProjectFolder', [binding, this.root, this.requireGrant(binding), input], signal);
+    const scope = this.fileScope(agent, binding);
+    const basic = { kind: 'directory' as const, truncated: false, entries: [] };
+    let readError: HttpError | undefined;
+    const result = await workspaceTask('exploreProjectFolder', [binding, this.root, this.requireGrant(binding), input], signal)
+      .catch(error => {
+        if (!(error instanceof HttpError) || error.status !== 404 || !input.path ||
+            lstatSync(scopedPath(binding.path, input.path, 'project-preview'), { throwIfNoEntry: false })) throw error;
+        readError = error;
+        return basic;
+      });
     signal.throwIfAborted();
     this.requireBinding(agent, binding);
+    const git = await this.gitStatus(scope, binding.path);
+    signal.throwIfAborted();
+    this.requireBinding(agent, binding);
+    const gitEntries = git?.directories.get(pathKey(input.path));
+    if (readError && ![...gitEntries?.values() ?? []].some(entry => entry.removed)) throw readError;
     this.audit('project-folder-view-list:' + agent);
     const entries = new Map<string, ExplorerEntry>();
     for (const entry of result.entries) {
-      if (input.hideNoise && noise.has(entry.name.toLowerCase())) continue;
+      if (input.hideNoise && explorerNoise.has(entry.name.toLowerCase())) continue;
       const path = input.path ? input.path + '/' + entry.name : entry.name;
       entries.set(pathKey(path), { ...entry, path });
     }
@@ -898,13 +1000,23 @@ export class ProjectFolders {
       const name = posix.basename(path);
       if (entry?.kind === 'file') entry.marker = change.added ? 'new' : 'modified';
       else if (!entry && change.added && !change.deleted && change.state === 'pending' &&
-          !(input.hideNoise && noise.has(name.toLowerCase()))) {
+          !(input.hideNoise && explorerNoise.has(name.toLowerCase()))) {
         entries.set(key, { name, path, kind: 'file', marker: 'new', pending: true });
+      }
+    }
+    let truncated = result.truncated;
+    for (const [key, { path, kind, gitMark, removed, visibleChange }] of gitEntries ?? []) {
+      if (input.hideNoise && !visibleChange) continue;
+      const entry = entries.get(key);
+      if (entry?.kind === kind) entry.gitMark = gitMark;
+      else if (!entry && removed) {
+        if (entries.size < 2000) entries.set(key, { path, name: posix.basename(path), kind, gitMark, removed });
+        else truncated = true;
       }
     }
     const sorted = [...entries.values()].sort((a, b) =>
       Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name));
-    return { ...result, entries: sorted };
+    return { ...result, truncated, entries: sorted };
   }
 
   list(agent: string) {
@@ -936,8 +1048,9 @@ export class ProjectFolders {
       const decode = (item: Image | null) => {
         if (!item) return null;
         const bytes = Buffer.from(item.content, 'base64');
-        try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-        catch { return { bytes: bytes.length, sha256: item.sha256 }; }
+        const side = diffSide(bytes);
+        return side.kind === 'text' ? side.text :
+          { bytes: bytes.length, sha256: item.sha256, ...(side.kind === 'encoding' && { encoding: true }) };
       };
       return { path, before: decode(before), after: decode(after) };
     });

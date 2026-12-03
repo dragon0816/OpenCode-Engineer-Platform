@@ -167,6 +167,7 @@ const assets = new Map([
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
+  ['/project-diff.js', ['src/project-diff.js', 'text/javascript; charset=utf-8']],
   ['/project-highlight.js', ['vendor/project-highlight.js', 'text/javascript; charset=utf-8']],
   ['/project-terminal.js', ['src/project-terminal.js', 'text/javascript; charset=utf-8']],
   ['/command-block.js', ['src/command-block.js', 'text/javascript; charset=utf-8']],
@@ -1331,7 +1332,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (projectFiles || projectContent) {
       const assistant = (projectFiles ?? projectContent)![1];
-      if (!store.agents().some(({ id, role, state }) => id === assistant && role === 'specialist' && state === 'active')) {
+      const activeProject = () => store.agents().some(({ id, role, state }) =>
+        id === assistant && role === 'specialist' && state === 'active');
+      if (!activeProject()) {
         throw new HttpError(404, 'agent-not-found');
       }
       const currentPairing = () => {
@@ -1355,11 +1358,29 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { action, path: relativePath, revision, ...rest } = await body(request, 8192);
       if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof relativePath !== 'string' ||
           relativePath.length > 1024) throw new HttpError(400, 'project-view-path');
-      if (action !== 'list' && action !== 'read' && action !== 'open' && action !== 'render' || (action === 'list' ?
-        typeof rest.hideNoise !== 'boolean' || Object.keys(rest).length !== 1 : !relativePath || Object.keys(rest).length)) {
+      if (action === 'watch') {
+        const { hideNoise = true, ...extra } = rest;
+        if (relativePath || typeof hideNoise !== 'boolean' || Object.keys(extra).length) throw new HttpError(400, 'project-view-path');
+        currentPairing();
+        const stop = await folders.watchFiles(assistant, revision, signal, {
+          hideNoise, changed: () => events.projectChanged(response), failed: () => response.end(),
+        });
+        events.addProject(response, () => auth.stillPaired(csrf) && activeProject() &&
+          folders.get(assistant)?.revision === revision, stop);
+        return;
+      }
+      if (action !== 'list' && action !== 'read' && action !== 'open' && action !== 'render' && action !== 'diff' ||
+          (action === 'list' ? typeof rest.hideNoise !== 'boolean' || Object.keys(rest).length !== 1 :
+            !relativePath || Object.keys(rest).length)) {
         throw new HttpError(400, 'project-view-path');
       }
       currentPairing();
+      if (action === 'diff') {
+        const result = await folders.fileDiff(assistant, revision, relativePath, signal);
+        currentPairing();
+        if (!response.destroyed) send(response, 200, result);
+        return;
+      }
       if (action === 'render') {
         if (!officePreviewKind(relativePath)) throw new HttpError(415, 'office-preview-format');
         const data = await folders.preview(assistant, revision, relativePath, signal, async file => {
