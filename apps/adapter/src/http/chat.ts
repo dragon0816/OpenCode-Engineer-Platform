@@ -3051,8 +3051,9 @@ export class ChatService {
     }
     try {
       if (this.store.get(run.id).state !== 'cancelled') {
-        // The range covers this turn's own model requests. Other conversations' turns run at the same time and number
-        // their requests from the same counter, so a range from this turn's start to its end would include theirs.
+        // From this turn's first model request to its last, by the relay's request counter. Conversations that run at
+        // the same time number their requests from the same counter, so the range can hold their requests in between
+        // and is not a list of this turn's requests. `modelCalls` is that list. A turn that made no request has no range.
         const first = modelCalls.at(0), last = modelCalls.at(-1);
         this.store.change(run.id, state, { ...result, ...(state === 'failed' && !submitted && { unsubmitted: true }),
           finishedAt: Date.now(), errors: error ? [error] : [],
