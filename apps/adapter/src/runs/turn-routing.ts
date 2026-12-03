@@ -20,7 +20,10 @@ export class ProjectLocks {
     owner: string; resolve: () => void; notify: () => void;
   }[] }>();
 
-  holder(key: string) { return this.held.get(key)?.owners.values().next().value; }
+  /** The owner that holds `key`, or with `except` the first owner other than that one. */
+  holder(key: string, except?: string) {
+    for (const owner of this.held.get(key)?.owners ?? []) if (owner !== except) return owner;
+  }
 
   /** Restores ownership before admitting work after restart. Previously launched jobs may overlap. */
   recover(key: string, owner: string) {

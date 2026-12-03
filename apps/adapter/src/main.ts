@@ -993,20 +993,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const folders = store.assistantProjects!;
         const identity = folders.get(project)!.identity;
         folders.terminalDirectory(project, binding.revision);
-        return send(response, 201, terminals.open(project, binding.revision, csrf, input, (id, signal, launch, waiting) => {
-          const owner = `terminal:${project}:${id}`;
-          return folders.withWriter(project, owner, signal, () => {
-            if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
-            if (terminalBinding(project)?.revision !== binding.revision) throw new HttpError(404, 'terminal-unbound');
-            const path = folders.terminalDirectory(project, binding.revision);
-            let secrets: Record<string, string>;
-            try { secrets = projectEnvSecrets.environment(project); } catch { secrets = {}; }
-            return folders.writerJobs.run(identity, owner, { kind: 'terminal', project }, signal,
-              job => launch(path, secrets, job));
-          }, queued => {
-            const holder = queued && folders.writers.holder(identity);
-            waiting(queued, holder ? folders.writerJobs.blocker(holder) : undefined);
-          });
+        // An open terminal is not the folder's writer. It takes the folder while it runs something (see ProjectTerminals).
+        return send(response, 201, terminals.open(project, binding.revision, csrf, input, async (id, signal, launch) => {
+          if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+          if (terminalBinding(project)?.revision !== binding.revision) throw new HttpError(404, 'terminal-unbound');
+          const path = folders.terminalDirectory(project, binding.revision);
+          let secrets: Record<string, string>;
+          try { secrets = projectEnvSecrets.environment(project); } catch { secrets = {}; }
+          await folders.writerJobs.standby(identity, `terminal:${project}:${id}`, { kind: 'terminal', project }, signal,
+            (job, hold) => launch(path, secrets, job, hold));
         }));
       }
       if (operation === 'stream') return terminals.stream(project, csrf, id, input, response);

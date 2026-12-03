@@ -27,6 +27,25 @@ export type WriterJob = {
   /** Names the wrapper process that owns the Job, so Stop can end it when Windows cannot be asked about the Job. */
   wrapper(child: ChildProcess): void;
 };
+/**
+ * How a standby writer (an interactive terminal) takes its folder and gives it back while its Job lives. The terminal
+ * decides when: it sees the processes in its Job (see ProjectTerminals).
+ */
+export type FolderHold = {
+  /** Takes the folder now if no other writer holds it. */
+  tryTake(): boolean;
+  /** Resolves once this writer holds the folder. `waiting` is told while another writer holds it. */
+  take(signal: AbortSignal, waiting?: (waiting: boolean) => void): Promise<void>;
+  /**
+   * Records this writer next to the one that holds the folder: a program started in the terminal while another writer
+   * was at work. The folder then stays taken until both are done.
+   */
+  join(): void;
+  /** Gives the folder back. */
+  release(): void;
+  /** The other writer that holds the folder now: its Job when it has one, an empty object otherwise. */
+  other(): { blocker?: ProjectWriterBlocker } | undefined;
+};
 /** Counts the Job's processes, ending them first when `stop` is set. Throws when Windows cannot be asked. */
 type ObserveJob = (id: string, stop: boolean) => Promise<number>;
 /** Whether the process with this PID and start time is gone, ending its tree first when `stop` is set. */
@@ -91,6 +110,8 @@ export const writerJobArgs = (job?: WriterJob) => job ? ['-WriterJob', job.id, '
  * writer to be ended first and then applies the same rule. It never releases a folder by itself. While the reservation
  * stands, the next writer's status names this writer and offers the stop action, which can be repeated; passive checks
  * repeat every second as well. That is the way out.
+ *
+ * An interactive terminal is the one writer whose Job does not hold the folder for as long as it exists (see standby).
  */
 export class ProjectWriterJobs {
   private readonly entries = new Map<string, Entry>();
@@ -186,13 +207,9 @@ export class ProjectWriterJobs {
     if (writer) return { kind: writer.kind, project: writer.project, jobId: writer.id, session: writer.session } satisfies ProjectWriterBlocker;
   }
 
-  async run<T>(folder: string, owner: string, writer: Writer, signal: AbortSignal,
-    operation: (job: WriterJob | undefined, active: AbortSignal) => T | Promise<T>) {
-    signal.throwIfAborted();
-    if (this.locks.holder(folder) !== owner) throw new Error('Project writer has no folder reservation');
-    if (!this.members) return operation(undefined, signal);
-    const id = randomUUID();
-    const record: Reservation = { ...writer, id, folder, owner };
+  /** Writes the launch permit and the reservation record of a new Job. */
+  private journal(record: Reservation) {
+    const { id } = record;
     const pending = this.file(id) + '.tmp';
     mkdirSync(this.root, { recursive: true });
     // The permit is written before the record, so a record always has its permit in one of three forms: unconsumed,
@@ -206,6 +223,64 @@ export class ProjectWriterJobs {
       for (const path of [pending, this.permit(id)]) this.remove(path);
       throw error;
     }
+  }
+
+  /**
+   * Runs the Job of an interactive terminal. The Job lives as long as the terminal, but an idle shell is not a writer:
+   * the folder is held only between a take (or join) and a release of `hold`, which the terminal calls as programs
+   * start and end in its Job. The record and its launch permit exist for the whole run. So after a restart of OEP the
+   * folder is reserved until Windows reports the Job empty, whatever the terminal was doing, and the stop action of a
+   * waiting writer ends this Job like any other. When the operation is over, the folder is reserved until the same
+   * proof as for every Job (see the class comment): nothing watches the Job's processes any more.
+   */
+  async standby<T>(folder: string, owner: string, writer: Writer, signal: AbortSignal,
+    operation: (job: WriterJob | undefined, hold: FolderHold, active: AbortSignal) => T | Promise<T>) {
+    signal.throwIfAborted();
+    const hold = (name: string): FolderHold => ({
+      tryTake: () => this.locks.tryAcquire(folder, name),
+      take: (active, waiting) => this.locks.acquire(folder, name, active, waiting),
+      join: () => this.locks.recover(folder, name),
+      release: () => this.locks.release(name),
+      other: () => {
+        const holder = this.locks.holder(folder, name);
+        return holder === undefined ? undefined : { blocker: this.blocker(holder) };
+      },
+    });
+    // Without Jobs nothing can be observed: the caller holds the folder under its own name for the whole run.
+    if (!this.members) {
+      try { return await operation(undefined, hold(owner), signal); }
+      finally { this.locks.release(owner); }
+    }
+    const id = randomUUID();
+    const record: Reservation = { ...writer, id, folder, owner };
+    this.journal(record);
+    const controller = new AbortController();
+    const entry: Entry = { record, live: controller };
+    this.entries.set(id, entry);
+    const stop = () => { void this.stop(id).catch(() => {}); };
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      return await operation({ id, permit: this.permit(id), stop: () => this.stop(id), wrapper: child => { entry.wrapper = child; } },
+        hold(this.lock(id)), AbortSignal.any([signal, controller.signal]));
+    } finally {
+      signal.removeEventListener('abort', stop);
+      entry.live = undefined;
+      // From here on the reservation follows the rule for every Job. It is taken before the check, so a Job that still
+      // has processes never leaves the folder free in between.
+      if (this.entries.has(id)) this.locks.recover(folder, this.lock(id));
+      await this.check(entry, false).catch(() => false);
+    }
+  }
+
+  async run<T>(folder: string, owner: string, writer: Writer, signal: AbortSignal,
+    operation: (job: WriterJob | undefined, active: AbortSignal) => T | Promise<T>) {
+    signal.throwIfAborted();
+    if (this.locks.holder(folder) !== owner) throw new Error('Project writer has no folder reservation');
+    if (!this.members) return operation(undefined, signal);
+    const id = randomUUID();
+    const record: Reservation = { ...writer, id, folder, owner };
+    this.journal(record);
     const controller = new AbortController();
     const entry: Entry = this.reserve(record, controller);
     const stop = () => { void this.stop(id).catch(() => {}); };

@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ServerResponse } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ProjectWriterJobs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
-import { discoverTerminalShells, ProjectTerminals } from '../../apps/adapter/src/http/project-terminal.ts';
+import { discoverTerminalShells, emulatorReplies, ProjectTerminals } from '../../apps/adapter/src/http/project-terminal.ts';
 import { allowedModelTool, brokerToolNames, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 
@@ -81,7 +84,19 @@ test('the agent broker and every origin lack an owner terminal tool', () => {
 });
 
 
-test('an interactive terminal waits for the physical folder writer and can be closed before launch', {
+test('answers the terminal emulator sends by itself are told from the owner’s input', () => {
+  // Cursor position, device attributes, status, focus and colour reports. Opening a tab sends some of them, and they
+  // must not make the terminal the folder's writer.
+  for (const reply of ['\x1b[1;1R', '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[0n', '\x1b[I', '\x1b[O',
+    '\x1b]11;rgb:0000/0000/0000\x1b\\', '\x1b]10;rgb:ffff/ffff/ffff\x07', '\x1b[24;80R\x1b[?1;2c']) {
+    assert.equal(emulatorReplies.test(reply), true, JSON.stringify(reply));
+  }
+  for (const typed of ['a', '\r', '\x03', '\x1b[A', '\x1b', '\x1b[1;1Rdir\r', 'dir\r\x1b[1;1R', '']) {
+    assert.equal(emulatorReplies.test(typed), false, JSON.stringify(typed));
+  }
+});
+
+test('on a host without Jobs a terminal waits for the folder, holds it for its session and can be closed before launch', {
   skip: process.platform !== 'win32',
 }, async t => {
   const directory = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'terminal-lock-'));
@@ -91,11 +106,14 @@ test('an interactive terminal waits for the physical folder writer and can be cl
   const signal = new AbortController().signal;
   await locks.acquire('physical-folder', 'apply', signal);
   let launched = false;
+  // Without a Job nothing can be observed, so the terminal takes the folder before its shell starts.
   const terminal = terminals.open('synthetic-project', 1, 'owner', { shell: 'powershell', cols: 80, rows: 20 },
-    (id, signal, launch, waiting) => locks.run('physical-folder', id, signal, () => {
-      launched = true;
-      return launch(directory, {});
-    }, waiting));
+    (id, signal, launch) => launch(directory, {}, undefined, {
+      tryTake: () => locks.tryAcquire('physical-folder', id),
+      take: async (active, waiting) => { await locks.acquire('physical-folder', id, active, waiting); launched = true; },
+      join: () => locks.recover('physical-folder', id), release: () => locks.release(id),
+      other: () => locks.holder('physical-folder', id) === undefined ? undefined : {},
+    }));
   assert.equal(terminal.waiting, true);
   assert.equal(terminals.list('synthetic-project', 'owner').sessions[0]?.waiting, true);
   assert.equal(launched, false);
@@ -104,4 +122,131 @@ test('an interactive terminal waits for the physical folder writer and can be cl
   locks.release('apply');
   assert.equal(locks.holder('physical-folder'), undefined);
   assert.equal(launched, false);
+});
+
+// Field report on 1.0.41 (P6): an open terminal held its project folder from the moment its tab opened until it was
+// closed, although `ping` had long ended, and an assistant's file write waited more than 288 s behind the idle prompt.
+test('an open terminal holds its project folder only while it runs a program', {
+  skip: process.platform !== 'win32', timeout: 240_000,
+}, async t => {
+  const directory = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'tw-'));
+  const folder = 'physical-folder';
+  const project = 'synthetic-project';
+  const locks = new ProjectLocks();
+  const jobs = new ProjectWriterJobs(directory, locks);
+  const terminals = new ProjectTerminals(directory);
+  t.after(async () => { await terminals.close(); jobs.close(); rmSync(directory, { recursive: true, force: true }); });
+  const stop = new AbortController();
+  const terminal = terminals.open(project, 1, 'owner', { shell: 'powershell', cols: 200, rows: 50 },
+    (id, signal, launch) => jobs.standby(folder, 'terminal:' + project + ':' + id, { kind: 'terminal', project }, signal,
+      (job, hold) => launch(directory, {}, job, hold)));
+  // The terminal's output and status frames, as its page receives them.
+  const frames: { data?: string; waiting?: boolean; conflict?: boolean; ended?: boolean }[] = [];
+  let text = '';
+  const response = { writableLength: 0, destroyed: false, on: () => response, writeHead: () => response, flushHeaders: () => {},
+    write: (chunk: string) => {
+      for (const part of chunk.split('\n\n')) {
+        if (!part.startsWith('data: ')) continue;
+        const frame = JSON.parse(part.slice(6));
+        frames.push(frame);
+        if (frame.data) text += frame.data;
+      }
+      return true;
+    }, end: () => {}, destroy: () => {} };
+  terminals.stream(project, 'owner', terminal.id, { after: 0 }, response as unknown as ServerResponse);
+  const until = async (check: () => boolean, ms: number, what: string) => {
+    const started = Date.now();
+    while (!check()) {
+      if (Date.now() - started > ms) throw new Error('Timed out: ' + what + '\n' + text.slice(-600));
+      await delay(50);
+    }
+    return Date.now() - started;
+  };
+  const type = (input: string) => terminals.input(project, 'owner', terminal.id, { text: input });
+  // A marker the shell prints but that never appears in the echo of the typed command.
+  const mark = (name: string) => ({ command: "[Console]::WriteLine('" + name + "-' + 'DONE')", printed: () => text.includes(name + '-DONE') });
+  const free = () => locks.holder(folder) === undefined;
+  const session = () => terminals.list(project, 'owner').sessions[0];
+
+  // The tab is open and the shell shows its prompt: nothing holds the folder and another writer takes it at once.
+  await until(() => /PS [^\r\n]*>/.test(text), 60_000, 'the first prompt');
+  assert.equal(free(), true, 'an idle shell does not hold the folder');
+  assert.equal(session().waiting, false);
+  assert.equal(locks.tryAcquire(folder, 'assistant'), true);
+  locks.release('assistant');
+  await delay(1_500);
+  assert.equal(free(), true);
+
+  // A command that ends by itself. The folder is taken before the input reaches the shell and freed soon after the end.
+  const natural = mark('NATURAL');
+  type('ping -n 3 127.0.0.1 > $null; ' + natural.command + '\r');
+  assert.equal(free(), false, 'input takes the folder before the shell sees it');
+  const writer = locks.holder(folder)!;
+  assert.match(writer, /^writer:/);
+  await delay(1_000);
+  assert.equal(natural.printed(), false);
+  assert.equal(locks.tryAcquire(folder, 'assistant'), false, 'the running program keeps the folder');
+  await until(natural.printed, 30_000, 'ping to end');
+  const released = await until(free, 5_000, 'the folder after a natural end');
+  assert.ok(released < 3_000, 'freed within a couple of seconds: ' + released + ' ms');
+
+  // A program left in the background keeps the folder after the prompt returned, until it ends.
+  const background = mark('BACKGROUND');
+  type("Start-Process ping -ArgumentList '-n','7','127.0.0.1' -WindowStyle Hidden; " + background.command + '\r');
+  await until(background.printed, 30_000, 'the prompt after starting a background program');
+  await delay(2_500);
+  assert.equal(free(), false, 'a background child is still a program of this terminal');
+  await until(free, 20_000, 'the folder after the background program ended');
+
+  // Ctrl+C ends a long program, and the folder is free within a couple of seconds.
+  type('ping -n 120 127.0.0.1\r');
+  await delay(2_000);
+  assert.equal(free(), false);
+  type('\x03');
+  const interrupted = await until(free, 6_000, 'the folder after Ctrl+C');
+  assert.ok(interrupted < 3_500, 'freed within a couple of seconds of Ctrl+C: ' + interrupted + ' ms');
+
+  // While another writer holds the folder, input waits (the terminal says so) and runs when that writer is done.
+  await locks.acquire(folder, 'assistant', stop.signal);
+  const blocked = mark('BLOCKED');
+  type(blocked.command + '\r');
+  await until(() => session().waiting, 5_000, 'the waiting status');
+  assert.ok(frames.some(frame => frame.waiting === true));
+  await delay(1_200);
+  assert.equal(blocked.printed(), false, 'nothing runs while the other writer is at work');
+  assert.equal(locks.holder(folder), 'assistant');
+  locks.release('assistant');
+  await until(blocked.printed, 15_000, 'the held input to run');
+  assert.equal(session().waiting, false);
+  await until(free, 6_000, 'the folder after the held command');
+
+  // A program that starts by itself while another writer is at work cannot be held back: both are recorded as writers.
+  const delayed = mark('DELAYED');
+  type('Start-Sleep -Seconds 5; ping -n 5 127.0.0.1 > $null; ' + delayed.command + '\r');
+  await until(free, 4_000, 'the folder while the shell only sleeps');
+  assert.equal(locks.tryAcquire(folder, 'assistant'), true);
+  await until(() => locks.holder(folder, 'assistant') === writer, 15_000, 'the delayed program to be recorded as a writer');
+  assert.equal(session().waiting, false);
+  await until(() => frames.some(frame => frame.conflict === true), 3_000, 'the conflict notice');
+  await until(delayed.printed, 30_000, 'the delayed program to end');
+  await until(() => locks.holder(folder, 'assistant') === undefined, 6_000, 'the terminal to leave the folder');
+  assert.equal(frames.at(-1)?.conflict, false);
+  assert.equal(locks.holder(folder), 'assistant');
+  locks.release('assistant');
+
+  // A restarted adapter finds the Job's record: it reserves the folder while the Job has processes, idle or not, and
+  // frees it on proof that the Job is empty.
+  const restartedLocks = new ProjectLocks();
+  const restarted = new ProjectWriterJobs(directory, restartedLocks);
+  t.after(() => restarted.close());
+  assert.equal(restartedLocks.holder(folder), writer);
+  await delay(4_000);
+  assert.equal(restartedLocks.holder(folder), writer, 'a live Job keeps its folder after a restart');
+  assert.equal(free(), true, 'the running adapter still treats the idle terminal as no writer');
+
+  // Closing the terminal ends its Job. Nothing holds the folder afterwards, here or in the restarted adapter.
+  await terminals.closeSession(project, 'owner', terminal.id);
+  assert.equal(jobs.has(writer.slice('writer:'.length)), false);
+  assert.equal(free(), true);
+  await until(() => restartedLocks.holder(folder) === undefined, 30_000, 'the restarted adapter to free the folder');
 });

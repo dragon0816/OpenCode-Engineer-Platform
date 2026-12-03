@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -11,6 +12,15 @@ public sealed partial class PhaseZeroJob
 {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr OpenJobObject(uint access, bool inheritHandle, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint process);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool WriteFile(IntPtr file, byte[] data, uint length, out uint written, IntPtr overlapped);
+
+    // The line the wrapper of an interactive terminal writes to its error stream to name the processes in its Job.
+    public const string MembersLine = "OEP-TERMINAL-MEMBERS";
 
     private static string WriterName(string writer)
     {
@@ -125,15 +135,99 @@ public sealed partial class PhaseZeroJob
         }
     }
 
+    // The Job's live processes as "PID:creation time" pairs in ascending PID order. The creation time (a Windows file
+    // time) tells a process from a later one that received its PID. A process that cannot be asked is listed with time 0,
+    // which the adapter never takes for a process it already knows.
+    private string MemberIdentities()
+    {
+        const int ProcessIdList = 3, MoreData = 234, InvalidParameter = 87;
+        const uint QueryLimitedInformation = 0x1000;
+        int capacity = 64;
+        for (;;)
+        {
+            int size = 8 + capacity * IntPtr.Size;
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (!QueryInformationJobObject(job, ProcessIdList, buffer, (uint)size, IntPtr.Zero))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error != MoreData) throw new Win32Exception(error);
+                    capacity = Math.Max(capacity * 2, Marshal.ReadInt32(buffer) + 16);
+                    continue;
+                }
+                int assigned = Marshal.ReadInt32(buffer), listed = Marshal.ReadInt32(buffer, 4);
+                if (listed < assigned) { capacity = assigned + 16; continue; }
+                var ids = new List<uint>();
+                for (int index = 0; index < listed; index++)
+                    ids.Add(unchecked((uint)Marshal.ReadIntPtr(buffer, 8 + index * IntPtr.Size).ToInt64()));
+                ids.Sort();
+                var members = new StringBuilder();
+                foreach (uint id in ids)
+                {
+                    long created = 0, exited, kernel, user;
+                    IntPtr process = OpenProcess(QueryLimitedInformation, false, id);
+                    if (process == IntPtr.Zero)
+                    {
+                        // The process ended after the list was read.
+                        if (Marshal.GetLastWin32Error() == InvalidParameter) continue;
+                    }
+                    else
+                    {
+                        try { if (!GetProcessTimes(process, out created, out exited, out kernel, out user)) created = 0; }
+                        finally { CloseHandle(process); }
+                    }
+                    if (members.Length > 0) members.Append(' ');
+                    members.Append(id).Append(':').Append(created);
+                }
+                return members.ToString();
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+    }
+
+    // Reports the Job's processes on the wrapper's error stream when they change, and once a second otherwise so the
+    // adapter can tell a current report from a stale one. "?" stands for a report that could not be made.
+    private sealed class MemberReport
+    {
+        private readonly PhaseZeroJob job;
+        private readonly IntPtr stream = GetStdHandle(-12);
+        private readonly Stopwatch age = Stopwatch.StartNew();
+        private string last;
+
+        public MemberReport(PhaseZeroJob job) { this.job = job; }
+
+        public void Write()
+        {
+            string members;
+            try { members = job.MemberIdentities(); }
+            catch (Win32Exception) { members = "?"; }
+            if (members == last && age.ElapsedMilliseconds < 1000) return;
+            byte[] line = Encoding.ASCII.GetBytes(MembersLine + " " + members + "\n");
+            uint written;
+            WriteFile(stream, line, (uint)line.Length, out written, IntPtr.Zero);
+            last = members;
+            age.Restart();
+        }
+    }
+
     public static int RunTerminalWorker(string executable, string script, string folder, int ownerProcess, string stopFile,
         string writer, string permit)
     {
-        return RunTerminalProcess(executable, "\"" + executable + "\" \"" + script + "\"", folder, ownerProcess, stopFile,
-            writer, permit) == 0 ? 0 : 1;
+        // Only an interactive terminal in a writer Job reports its processes: the adapter holds the project folder for it
+        // while the Job runs more than the idle shell.
+        return RunTerminal(executable, "\"" + executable + "\" \"" + script + "\"", folder, ownerProcess, stopFile,
+            writer, permit, !String.IsNullOrEmpty(writer)) == 0 ? 0 : 1;
     }
 
     public static int RunTerminalProcess(string executable, string commandLine, string folder, int ownerProcess, string stopFile,
         string writer, string permit)
+    {
+        return RunTerminal(executable, commandLine, folder, ownerProcess, stopFile, writer, permit, false);
+    }
+
+    private static int RunTerminal(string executable, string commandLine, string folder, int ownerProcess, string stopFile,
+        string writer, string permit, bool reportMembers)
     {
         using (var owner = Process.GetProcessById(ownerProcess))
         using (var ownerExit = new EventWaitHandle(false, EventResetMode.ManualReset))
@@ -149,8 +243,13 @@ public sealed partial class PhaseZeroJob
             try
             {
                 var exits = new WaitHandle[] { ownerExit, workerExit };
+                var report = reportMembers ? new MemberReport(job) : null;
                 int reason;
-                do { reason = WaitHandle.WaitAny(exits, 100); }
+                do
+                {
+                    if (report != null) report.Write();
+                    reason = WaitHandle.WaitAny(exits, 100);
+                }
                 while (reason == WaitHandle.WaitTimeout && !File.Exists(stopFile));
                 uint code;
                 return reason == 1 && GetExitCodeProcess(worker.Process, out code) ? unchecked((int)code) : 1;

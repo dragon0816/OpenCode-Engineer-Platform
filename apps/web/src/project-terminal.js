@@ -121,7 +121,9 @@ export function bindProjectTerminal(prompt, transferSelection) {
             session.waiting = event.waiting;
             session.blocker = event.blocker;
             session.terminal.options.disableStdin = event.waiting;
-            session.notice = event.waiting ? projectWriterStatus(event.blocker, message('server.terminal-waiting-writer')) : undefined;
+            // Input waits while another writer holds the folder. A program that started by itself meanwhile is named.
+            session.notice = event.waiting ? projectWriterStatus(event.blocker, message('server.terminal-waiting-writer'))
+              : event.conflict ? message('terminal.writer-conflict') : undefined;
             if (!event.waiting) session.ready.resolve(true);
             if (active === session) { showStatus(session.notice); controls(); }
           }

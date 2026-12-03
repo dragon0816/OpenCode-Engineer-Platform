@@ -139,14 +139,14 @@ test('the paired Chromium project terminal preserves output and copies selection
           assert.ok(Number.isSafeInteger(pid) && pid > 0 && alive(pid));
           pids.add(pid);
           if (locale === 'en' && width === 1440) {
+            // An open terminal whose shell is idle does not hold the folder: a second terminal gets its own prompt.
             await click('#terminal-new');
-            await browser.ready("document.querySelector('#terminal-status').textContent.includes('Waiting for the program in the terminal to finish')");
-            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.textContent'), 'Stop');
-            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.hidden'), false);
-            assert.equal(await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length"), 2);
+            await browser.ready(`document.querySelectorAll('#terminal-tabs > button').length === 2 && ${screen}.some(line => line.startsWith('PS '))`);
+            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.hidden'), true);
+            assert.equal(await browser.evaluate(get('#terminal-status') + '.textContent.includes("Waiting")'), false);
             await click('#terminal-close');
             await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 1");
-            assert.ok(alive(pid), 'closing the waiter leaves the active shell running');
+            assert.ok(alive(pid), 'closing the second terminal leaves the first shell running');
           }
           await toggle();
           await visible('#composer');
@@ -177,13 +177,28 @@ test('the paired Chromium project terminal preserves output and copies selection
           await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 0");
           await until(async () => !alive(pid) || undefined);
           if (locale === 'en' && width === 1440) {
+            const type = async (text: string) => {
+              await browser.evaluate("document.querySelector('.terminal-display:not([hidden]) .xterm-helper-textarea').focus()");
+              await browser.command('Input.insertText', { text });
+            };
             await click('#terminal-new');
             await browser.ready(`${screen}.some(line => line.startsWith('PS '))`);
+            // The first terminal runs a program, so it is the folder's writer until the program ends.
+            await type('ping -n 300 127.0.0.1');
+            await enter();
+            await browser.ready(`${screen}.some(line => line.includes('127.0.0.1') && !line.includes('ping'))`);
             await click('#terminal-new');
-            await visible('#terminal-stop-writer');
+            await browser.ready(`document.querySelectorAll('#terminal-tabs > button').length === 2 && ${screen}.some(line => line.startsWith('PS '))`);
+            // Input in the second terminal waits for that program, and the terminal offers to stop it.
+            await type('x');
+            await browser.ready("document.querySelector('#terminal-status').textContent.includes('Waiting for the program in the terminal to finish')");
+            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.textContent'), 'Stop');
+            assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.hidden'), false);
+            assert.equal(await browser.evaluate(`${screen}.some(line => /^PS .*> ?x$/.test(line))`), false);
             await click('#terminal-stop-writer');
-            await browser.ready(`${screen}.some(line => line.startsWith('PS '))`);
             await browser.ready("document.querySelector('#terminal-stop-writer').hidden");
+            // The held input reaches the shell once the other writer is gone.
+            await browser.ready(`${screen}.some(line => /^PS .*> ?x$/.test(line))`);
             await click('#terminal-close');
             await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 1");
             await click('#terminal-close');
