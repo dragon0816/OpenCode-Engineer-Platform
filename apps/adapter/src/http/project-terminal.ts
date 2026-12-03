@@ -267,7 +267,8 @@ export class ProjectTerminals {
    * Ends the programs the owner ran in this terminal and keeps the shell: a build daemon or an agent left behind would
    * otherwise hold the folder for minutes. Only processes the wrapper reported for this terminal's own Job are named,
    * and the native code ends one only after Windows confirmed that it is that process and a member of the Job. True
-   * once a report made afterwards shows no program. The folder is then given back by the usual rule.
+   * once a report made afterwards shows no program. The folder is then given back as soon as that is confirmed (see
+   * releaseStopped), or by the usual rule where it cannot be.
    */
   private async stopPrograms(session: Terminal) {
     const { job } = session;
