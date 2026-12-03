@@ -16,6 +16,8 @@ test('workflow vision makes a smaller JPEG for a 1400px photo and leaves a small
   const small = syntheticPng(280, 350);
   const original = Buffer.from(large);
   const warn = t.mock.method(console, 'warn', () => {});
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const deadlines = t.mock.method(AbortSignal, 'timeout', (ms: number) => timeout(ms));
   const fetch = t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     const [, first, second] = JSON.parse(String(init.body)).messages[1].content;
     assert.match(first.image_url.url, /^data:image\/jpeg;base64,/);
@@ -32,6 +34,8 @@ test('workflow vision makes a smaller JPEG for a 1400px photo and leaves a small
   assert.equal(result, 'synthetic transcript');
   assert.equal(fetch.mock.callCount(), 1);
   assert.equal(warn.mock.callCount(), 0);
+  const budget = deadlines.mock.calls[0].arguments[0];
+  assert.ok(budget < 75_000 && budget >= 75_000 - visionPhotoBudgetMs);
   assert.deepEqual(large, original);
 });
 
@@ -48,6 +52,9 @@ test('vision photo fallback logs only its reason and keeps the original image', 
     assert.deepEqual(warn.mock.calls.at(-1)?.arguments, ['vision-photo-fallback error']);
     assert.equal(await prepareVisionPhoto(corrupt, signal, 1), corrupt);
     assert.deepEqual(warn.mock.calls.at(-1)?.arguments, ['vision-photo-fallback timeout']);
+    const oversize = { bytes: syntheticPng(8001, 8000), mime: 'image/png' };
+    assert.equal(await prepareVisionPhoto(oversize, signal, visionPhotoBudgetMs), oversize);
+    assert.deepEqual(warn.mock.calls.at(-1)?.arguments, ['vision-photo-fallback oversize']);
   }
 });
 
