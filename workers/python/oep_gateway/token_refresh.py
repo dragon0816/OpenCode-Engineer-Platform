@@ -6,8 +6,8 @@ sign-in service answers the OIDC authorisation request with
 already holds a Kerberos ticket from logon, so `UseDefaultCredentials`
 completes the handshake silently: no password is stored, no browser is driven.
 
-Needs a live Kerberos ticket (`klist` shows krbtgt/...): off the domain or
-over a VPN without one it fails, and says so.
+When Windows klist is available, check for a live Kerberos ticket before
+contacting the upstream. Otherwise let the Negotiate handshake decide.
 
 The service address is the scheme and host of the configured upstream. There
 is no default: without an upstream the refresh reports `no_upstream`.
@@ -62,8 +62,11 @@ SCRIPT_FAILURES = {
 REFRESH_SCRIPT = r"""
 param([Parameter(Mandatory = $true)][string]$Base, [Parameter(Mandatory = $true)][string]$SignIn)
 $ErrorActionPreference = 'Stop'
-$klist = (klist 2>&1 | Out-String)
-if ($klist -notmatch 'krbtgt/') { [Console]::Error.WriteLine('no Kerberos ticket'); exit 10 }
+$klist = "$env:SystemRoot\System32\klist.exe"
+if (Test-Path -LiteralPath $klist -PathType Leaf) {
+    $tickets = (& $klist 2>&1 | Out-String)
+    if ($tickets -notmatch 'krbtgt/') { [Console]::Error.WriteLine('no Kerberos ticket'); exit 10 }
+}
 Add-Type -AssemblyName System.Net.Http
 $jar = New-Object System.Net.CookieContainer
 $handler = New-Object System.Net.Http.HttpClientHandler

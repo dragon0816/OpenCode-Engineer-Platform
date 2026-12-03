@@ -328,6 +328,26 @@ class TokenRefresh(HomeCase):
         self.assertIn("AllowAutoRedirect = $false", script)
         self.assertIn("for ($hop = 1; $hop -le 10; $hop++)", script)
 
+    def test_script_uses_only_windows_klist(self) -> None:
+        script = token_refresh.REFRESH_SCRIPT
+        self.assertIn(r'$klist = "$env:SystemRoot\System32\klist.exe"', script)
+        self.assertIn('if (Test-Path -LiteralPath $klist -PathType Leaf)', script)
+        self.assertIn('$tickets = (& $klist 2>&1 | Out-String)', script)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows PowerShell')
+    def test_missing_windows_klist_reaches_handshake_without_running_path_klist(self) -> None:
+        shadow = self.home / 'klist.cmd'
+        shadow.write_text('@echo PATH klist ran\n', encoding='ascii')
+        script = token_refresh.REFRESH_SCRIPT.replace(
+            'Add-Type -AssemblyName System.Net.Http', "[Console]::WriteLine('handshake'); exit 0", 1)
+        command = f"$env:SystemRoot = {token_refresh.quoted(str(self.home))}; " \
+                  f"& {{ {script} }} -Base 'https://fixture.example.invalid' -SignIn '/login'"
+        result = subprocess.run([token_refresh.powershell_executable(), *SWITCHES, '-Command', command],
+                                capture_output=True, text=True, timeout=15,
+                                env={**os.environ, 'PATH': str(self.home) + os.pathsep + os.environ.get('PATH', '')})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'handshake')
+
 
 class Autostart(HomeCase):
     def test_task_registration_is_per_user_without_elevation(self) -> None:
