@@ -852,6 +852,7 @@ async function verifyExplorer(db: WebStore) {
   await click(toggle);
   await wait(item('new.txt') + ' [data-marker=new]');
   assert.equal(await page.evaluate("document.querySelector('[data-marker=new]').textContent"), 'U');
+  assert.equal(await page.evaluate("document.querySelector('[data-marker=new]').closest('.project-tree-line').hasAttribute('data-git')"), false);
   await click(projectRow + ' summary');
   await wait(projectRow + ' .project-rail-changes');
   await click(projectRow + ' .project-rail-changes');

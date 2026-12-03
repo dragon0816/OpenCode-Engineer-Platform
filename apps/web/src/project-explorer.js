@@ -350,7 +350,7 @@ export function openProjectExplorer(preview, entry, openPreview, openFiles) {
     line.append(chevron, icon(file), name);
     if (file.gitMark || file.marker) {
       if (file.gitMark) line.dataset.git = file.gitMark;
-      const symbol = file.gitMark && file.gitMark !== 'folder' ? file.gitMark : '●';
+      const symbol = file.gitMark === 'folder' ? '●' : file.gitMark ?? (file.marker === 'new' ? 'U' : '●');
       const marker = element('span', symbol, 'project-file-marker');
       if (file.marker) marker.dataset.marker = file.marker;
       marker.setAttribute('aria-hidden', 'true');
