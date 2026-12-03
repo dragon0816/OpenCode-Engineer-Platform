@@ -86,6 +86,7 @@ test('Sales notes leave placeholder values empty and preserve explicit budget st
     assert.equal(analyzeSalesNote(evidence, { Budget: { value, evidence, confidence: 1 } }).fields.Budget, null, value);
   }
   assert.equal(analyzeSalesNote('Budget: 待定，採購下週回覆').fields.Budget, '待定，採購下週回覆');
+  assert.equal(analyzeSalesNote('Budget: 未提及\nBudget: 480,000 TWD').fields.Budget, '480,000 TWD');
 });
 
 test('Sales notes distinguish meeting headers, speaker names and URLs from sales fields', () => {
@@ -96,10 +97,12 @@ test('Sales notes distinguish meeting headers, speaker names and URLs from sales
   assert.equal(analysis.fields['Customer/company'], null);
   assert.equal(analyzeSalesNote(text, undefined, ['Time']).fields.Time, null);
   assert.equal(analyzeSalesNote('日期：2026-11-26\n會議時間：14:00\n專案時程：十二月試產').fields.Date, '2026-11-26');
+  assert.equal(analyzeSalesNote('時間：Q4-Q1 試產').fields.Date, null);
   assert.equal(analyzeSalesNote('專案時程：十二月試產').fields.Time, '十二月試產');
   const url = 'https://customer.example.invalid/';
   const evidence = `Customer/company: ${url}`;
   assert.equal(analyzeSalesNote(evidence, { 'Customer/company': { value: url, evidence, confidence: 1 } }).fields['Customer/company'], null);
+  assert.equal(analyzeSalesNote(`客戶／公司：「${url}」`).fields['Customer/company'], null);
   assert.equal(analyzeSalesNote('客戶／公司：Sable Fern Optics').fields['Customer/company'], 'Sable Fern Optics');
   assert.equal(salesFieldAliases.get('客戶'), 'Customer/company');
   assert.equal(salesFieldAliases.get('company'), 'Customer/company');

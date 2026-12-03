@@ -50,12 +50,13 @@ const normalizeLabel = (value: string) => normalize(value).normalize('NFKC').toL
 const unclear = /〔\?〕|�/;
 const placeholders = new Set(['', 'null', 'none', 'n/a', 'na', '未提及', '無', '没有', '沒有', '不明', '未知',
   '待補', '待定', 'tbd', 'unknown', 'not mentioned']);
+const meetingTimestamp = /^(?:\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}|(?:上午\s*|下午\s*)?\d{1,2}:\d{2}\b)/u;
 
 function noteValue(value: unknown, name: string): value is string {
   if (!clean(value, 1000) || unclear.test(value)) return false;
   const normalized = normalizeLabel(value).replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, '');
   return !placeholders.has(normalized) && (name !== 'Customer/company' ||
-    !/^(?:[a-z][a-z\d+.-]*:\/\/|\/\/|www\.)/i.test(value.trim().replace(/^[\s<([{*`"']+/u, '')));
+    !/^(?:[a-z][a-z\d+.-]*:\/\/|\/\/|www\.)/i.test(value.normalize('NFKC').replace(/^[\s\p{Ps}\p{Pi}<*`"']+/u, '')));
 }
 
 function labeledNoteFields(transcript: string, aliases: ReadonlyMap<string, string>) {
@@ -67,13 +68,13 @@ function labeledNoteFields(transcript: string, aliases: ReadonlyMap<string, stri
     const label = normalizeLabel(match[1]);
     if (label === '時間' || label === '會議時間') {
       // Meeting-minute headers can supply Date when there is no explicit date.
-      if (label === '會議時間' || /\d\s*[-/:年月日]/u.test(match[2].normalize('NFKC'))) {
+      if (noteValue(match[2], 'Date') && (label === '會議時間' || meetingTimestamp.test(normalizeLabel(match[2])))) {
         meetingTimes.push({ value: match[2], evidence });
       }
       continue;
     }
     const name = aliases.get(label);
-    if (!name) continue;
+    if (!name || !noteValue(match[2], name)) continue;
     const entries = fields.get(name) ?? [];
     entries.push({ value: match[2], evidence });
     fields.set(name, entries);
@@ -118,8 +119,7 @@ export function workflowNoteResult(result: string, names: string[], caption: str
     }
     const entries = labeled?.get(name);
     const first = entries?.[0];
-    if (fields[name] === null && first && noteValue(first.value, name) &&
-        entries?.every(entry => normalize(entry.value) === normalize(first.value))) {
+    if (fields[name] === null && first && entries.every(entry => normalize(entry.value) === normalize(first.value))) {
       fields[name] = first.value;
       provenance[name] = { source, basis: 'transcript', evidence: first.evidence };
     }
