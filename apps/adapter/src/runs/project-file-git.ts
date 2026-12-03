@@ -109,13 +109,18 @@ function gitOnPath(program: string) {
 function gitCommand(root: string, metadata: string, executable: string, signal: AbortSignal) {
   const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
     'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'XDG_CONFIG_HOME', 'TEMP', 'TMP'].map(key => [key, process.env[key]]));
-  return (args: string[], maxBuffer = maxGitOutput, config: string[] = []) =>
-    run(executable, ['--no-pager', '--no-optional-locks', '--no-replace-objects', '--literal-pathspecs',
-      '--git-dir=' + metadata, '--work-tree=' + root, '-c', 'core.fsmonitor=false',
-      '-c', 'core.untrackedCache=false', ...config, ...args], {
-      env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
+  return (args: string[], maxBuffer = maxGitOutput, filters: [string, string][] = []) => {
+    const config = [['core.fsmonitor', 'false'], ['core.untrackedCache', 'false'], ...filters];
+    // Git splits -c at the first "=". Its indexed environment can represent that character in a subsection name.
+    const overrides = Object.fromEntries(config.flatMap(([key, value], i) =>
+      [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]]));
+    return run(executable, ['--no-pager', '--no-optional-locks', '--no-replace-objects', '--literal-pathspecs',
+      '--git-dir=' + metadata, '--work-tree=' + root, ...args], {
+      env: { ...env, ...overrides, GIT_CONFIG_COUNT: String(config.length),
+        GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
       windowsHide: true, encoding: 'buffer', timeout: 3500, maxBuffer, signal,
     }).then(({ stdout }) => stdout);
+  };
 }
 
 export async function projectGitStatus(root: string, signal: AbortSignal, executable = 'git'): Promise<GitSnapshot | undefined> {
@@ -125,10 +130,17 @@ export async function projectGitStatus(root: string, signal: AbortSignal, execut
   const git = gitCommand(root, metadata, command, signal);
   try {
     // Status can normalize a working file via a custom clean or process filter. Suppress those commands.
-    const configured = await git(['config', '-z', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process|required)$'])
+    const configured = await git(['config', '-z', '--name-only', '--get-regexp', '^filter\\.'], 8192)
       .catch(error => { if (error.code !== 1) throw error; return Buffer.alloc(0); });
-    const filters = [...new Set(configured.toString().split('\0').filter(Boolean))].flatMap(key =>
-      ['-c', key + (key.endsWith('.required') ? '=false' : '=')]);
+    const drivers = new Set<string>();
+    for (const key of new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(configured).split('\0').filter(Boolean)) {
+      const driver = /^(filter\.[^\x00-\x1f\x7f]+)\.[a-z][a-z0-9-]*$/.exec(key)?.[1];
+      if (!driver) return;
+      drivers.add(driver);
+    }
+    const filters = [...drivers].flatMap<[string, string]>(driver => [
+      [driver + '.clean', ''], [driver + '.smudge', ''], [driver + '.process', ''], [driver + '.required', 'false'],
+    ]);
     const [status, candidate] = await Promise.all([
       git(['status', '--porcelain=v2', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=all'], maxGitOutput, filters),
       git(['rev-parse', '--verify', '-q', 'HEAD'], 1024).catch(error => {

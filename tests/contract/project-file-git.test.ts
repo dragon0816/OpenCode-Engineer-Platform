@@ -84,6 +84,23 @@ test('Git marks the working tree against HEAD, respects ignore rules and reads t
   assert.deepEqual(diffSide(Buffer.from('合成')), { kind: 'text', text: '合成' });
 });
 
+test('Git status disables required filter drivers whose names contain equals signs', async t => {
+  mkdirSync(resolve('.phase0/tmp'), { recursive: true });
+  const root = mkdtempSync(resolve('.phase0/tmp/project-git-override-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = syntheticProjectGit(root);
+  writeFileSync(join(root, '.gitattributes'), 'sample.txt filter=synthetic=fixture\n');
+  writeFileSync(join(root, 'sample.txt'), 'original\n');
+  git('add', '.');
+  git('commit', '-qm', 'Commit fixture');
+  for (const action of ['clean', 'smudge', 'process']) {
+    git('config', 'filter.synthetic=fixture.' + action, 'oep-synthetic-nonexistent-filter');
+  }
+  git('config', 'filter.synthetic=fixture.required', 'true');
+  writeFileSync(join(root, 'sample.txt'), 'modified\n');
+  assert.equal((await projectGitStatus(root, AbortSignal.timeout(20_000)))?.files.get('sample.txt'), 'M');
+});
+
 test('cache shares scans and waits for the rate limit after a mutation', async () => {
   let reads = 0;
   const cache = new ProjectGitCache(async () => {
