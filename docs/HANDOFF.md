@@ -1,8 +1,16 @@
 # OEP 交接
 
-更新 2026-12-03 下午（Asia/Taipei）。舊內容見 `git log -p docs/HANDOFF.md`。
+更新 2026-12-03 晚上（Asia/Taipei）。舊內容見 `git log -p docs/HANDOFF.md`。
 
-## 最新：1.0.42
+## 最新：1.0.43
+
+- main = `3e30c7e`（未 push）：合併 `t3/no-firewall-prompt`（連接埠檢查不再對外開放，避免 Windows 防火牆詢問）、`t3/fix-1042-field`（Fable：Stop 在 OpenCode 無回應時 4 秒內結束、終端機逾時／停止結果、「停止這些程式」加輸出安靜條件、草稿提示會清除）、`t3/fix-1042-installer-sales`（Codex：Sales 不確定字留空、安裝精靈只由 Install 鍵開始、安裝提速、gateway 晚啟動自動接上與模型清單刷新、監看節流、Kerberos 用系統 klist、首啟動需 `ours`）、`t3/project-files-git-diff`（Codex：專案檔案自動更新、Git 顏色與字母、差異檢視；git 設定以 GIT_CONFIG_* 環境變數傳遞）。每條線都經 Opus 獨立審查，阻擋項已修。
+- 驗證：`npm test` 807/808（1 項需手動開啟的略過，0 失敗），scan 1,812 檔 0 筆；打包後 e2e：多訊息 1、封存 5、終端機 5、專案檔案 1、外部幫手 24、Sales 1、升級與回復 7 全過；助手專案 e2e 需把 `OEP_DATA_DIR` 放在 repo 內 `.phase0/`（放在 repo 外會因 workflow 隔離不可用而失敗），放 repo 內通過。
+- 公開版 SHA-256 `8b5bc7d4a4bd24367774f99e04cc1529b2523ba3ebf4b96628ceb17b7e531db1`（450 MB，OEP-share）；公司版 `bb28af87392b7030e5bf1baec1e48c5676c9652c85a9bb4b47a4270e9c653708`（只在 `OEP-ops\company`）。1.0.42 移到 `OEP-ops\archive\share-1.0.42`。
+- TP401555 驗收進行中（Claude Opus，Codex 在 TP401555 的 ChatGPT 登入過期）。
+- 未決：瀏覽器 OIDC 登入備援需公司 IT 確認是否支援；知識庫儀表板外掛的 BI 卡轉換、審核回流、下載鈕待排程。
+
+## 1.0.42 紀錄
 
 - main = `94f3352`（未 push）：合併 `t3/fix-1041-field-routing-2`（Fable：P4 送錯對話、P5 卡在核對、P6 終端機寫入鎖、停止鈕對比、P9 計時列，加上 Opus 審查 F1–F10）與 `t3/fix-1041-installer-sales-2`（Codex：安裝預設選項、UAC 等待、Sales 照片逾時與卡片欄位），再補兩個審查小修正（建立途中切換不回傳對話、等待所有晚到的停止）。
 - 驗證：`npm test` 769/770（1 項需手動開啟的略過）、scan 1,801 檔 0 筆；打包後多訊息 1、封存 5、終端機 5、外部幫手 24、Sales 筆記 1、升級與回復 7 全過（`OEP_DATA_DIR=C:\oep-td-1042`，`OEP_TEST_RELEASE=dist/OEP-1.0.42-windows-x64-desktop.zip`）。
