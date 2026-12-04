@@ -66,3 +66,15 @@ export function downloadAllowed(url: string, origin: string | undefined) {
   // A blob: URL carries the origin of the page that created it.
   return sameOrigin(url, origin) || parse(url)?.protocol === 'data:';
 }
+
+export interface KeyInput { type: string; key: string; code?: string; control: boolean; meta: boolean; alt: boolean }
+
+// Ctrl with + or =, -, 0 on the main keys or the number pad, whether or not Shift is held. The menu's
+// zoom accelerators alone miss Ctrl+= (the unshifted plus key) and the number pad on Windows.
+export function zoomShortcut(input: KeyInput): 'in' | 'out' | 'reset' | undefined {
+  if (input.type !== 'keyDown' || input.alt || !(input.control || input.meta)) return undefined;
+  if (['+', '=', 'Add'].includes(input.key) || input.code === 'NumpadAdd' || input.code === 'Equal') return 'in';
+  if (['-', '_', 'Subtract'].includes(input.key) || input.code === 'NumpadSubtract' || input.code === 'Minus') return 'out';
+  if (input.key === '0' || input.code === 'Numpad0' || input.code === 'Digit0') return 'reset';
+  return undefined;
+}

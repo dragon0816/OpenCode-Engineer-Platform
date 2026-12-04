@@ -45,6 +45,9 @@ declare module 'electron' {
     on(event: 'will-attach-webview', listener: (event: Event) => void): this;
     on(event: 'did-create-window', listener: (window: BrowserWindow) => void): this;
     on(event: 'render-process-gone', listener: Listener<unknown[]>): this;
+    on(event: 'before-input-event', listener: (event: Event, input: { type: string; key: string; code: string; control: boolean; meta: boolean; alt: boolean; shift: boolean }) => void): this;
+    getZoomLevel(): number;
+    setZoomLevel(level: number): void;
     setWindowOpenHandler(handler: (details: { url: string }) => WindowOpenHandlerResponse): void;
   }
 

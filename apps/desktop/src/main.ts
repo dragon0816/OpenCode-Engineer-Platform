@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DesktopAttention } from './attention.ts';
 import { badgePng } from './badge.ts';
 import { desktopOptions } from './options.ts';
-import { downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, sameOrigin } from './policy.ts';
+import { downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, sameOrigin, zoomShortcut } from './policy.ts';
 import { ServiceProcess } from './service.ts';
 import { DesktopShell } from './shell.ts';
 import { desktopText, folderDialogTitle } from './text.ts';
@@ -99,6 +99,14 @@ function start() {
       event.preventDefault();
     });
     contents.on('will-attach-webview', (event) => event.preventDefault());
+    // Page zoom from the keyboard, within Chromium's usual range of zoom levels.
+    contents.on('before-input-event', (event, input) => {
+      const zoom = zoomShortcut(input);
+      if (!zoom) return;
+      event.preventDefault();
+      const level = zoom === 'reset' ? 0 : contents.getZoomLevel() + (zoom === 'in' ? 0.5 : -0.5);
+      contents.setZoomLevel(Math.min(5, Math.max(-3, level)));
+    });
     contents.setWindowOpenHandler(({ url }) => {
       // Same-origin pages, such as a standalone preview, open in another sandboxed OEP window.
       if (sameOrigin(url, origin)) {

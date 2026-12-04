@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { desktopOptions } from '../../apps/desktop/src/options.ts';
 import {
-  downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, serviceOrigin,
+  downloadAllowed, externalURL, navigationDecision, permissionAllowed, permissionCheckAllowed, serviceOrigin, zoomShortcut,
 } from '../../apps/desktop/src/policy.ts';
 import { ServiceProcess, type ChildLike } from '../../apps/desktop/src/service.ts';
 import { DesktopShell, type ShellDeps, type WindowLike } from '../../apps/desktop/src/shell.ts';
@@ -468,4 +468,21 @@ test('the taskbar overlay is a 32×32 PNG with the count, capped at 9+', () => {
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [32, 32]);
   assert.notDeepEqual(badgePng(3), badgePng(4));
   assert.deepEqual(badgePng(12), badgePng(99));
+});
+
+test('keyboard zoom accepts Ctrl with plus, equals, minus, zero and the number pad', () => {
+  const key = (key: string, code: string, extra: Partial<{ type: string; control: boolean; meta: boolean; alt: boolean }> = {}) =>
+    zoomShortcut({ type: 'keyDown', key, code, control: true, meta: false, alt: false, ...extra });
+  assert.equal(key('=', 'Equal'), 'in');
+  assert.equal(key('+', 'Equal'), 'in');
+  assert.equal(key('+', 'NumpadAdd'), 'in');
+  assert.equal(key('-', 'Minus'), 'out');
+  assert.equal(key('-', 'NumpadSubtract'), 'out');
+  assert.equal(key('0', 'Digit0'), 'reset');
+  assert.equal(key('0', 'Numpad0'), 'reset');
+  assert.equal(key('=', 'Equal', { control: false, meta: true }), 'in');
+  assert.equal(key('=', 'Equal', { control: false }), undefined);
+  assert.equal(key('=', 'Equal', { alt: true }), undefined);
+  assert.equal(key('=', 'Equal', { type: 'keyUp' }), undefined);
+  assert.equal(key('a', 'KeyA'), undefined);
 });
