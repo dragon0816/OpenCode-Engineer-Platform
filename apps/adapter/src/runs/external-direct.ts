@@ -167,7 +167,7 @@ const shellEscape = (value: string) => value.replace(shellMeta, '^$1');
 // launcher passes %* on, where it is read again, so each argument is quoted and its special characters escaped twice.
 export function helperCommand(file: string, args: string[], environment: NodeJS.ProcessEnv) {
   if (/\.ps1$/i.test(file)) {
-    args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file, ...args];
+    args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', file, ...args];
     file = windowsPowerShell(environment);
   }
   if (/\.(?:cmd|bat)$/i.test(file)) {
@@ -208,7 +208,7 @@ function startProcess({ file, args, cwd, environment, job, jobRunner, onJob, wri
       child.on('error', () => {});
       jobHelperFailed();
     }
-    return spawn(windowsPowerShell(environment), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', jobScript,
+    return spawn(windowsPowerShell(environment), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', jobScript,
       '-Executable', command.file, '-CommandLine', encoded, '-Directory', cwd,
       ...(writerJob ? ['-OwnerProcess', String(process.pid), ...writerJobArgs(writerJob)] : [])], options);
   }

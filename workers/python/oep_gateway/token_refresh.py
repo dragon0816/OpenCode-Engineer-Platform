@@ -8,6 +8,7 @@ result before updating the token file and keeping its previous version.
 
 from __future__ import annotations
 
+import locale
 import os
 import re
 import subprocess
@@ -80,7 +81,8 @@ def run_powershell(arguments: Sequence[str], timeout: float) -> subprocess.Compl
     return subprocess.run(
         list(arguments),
         capture_output=True,
-        text=True,
+        encoding=locale.getencoding(),
+        errors="replace",
         timeout=timeout,
         stdin=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -119,7 +121,7 @@ def check_ticket(runner: Runner) -> int:
             result = runner([str(executable)], 15.0)
             if security_blocked(code=result.returncode, error=result.stderr + result.stdout):
                 raise PermissionError(13, "Access denied")
-            if result.returncode == 0 and "krbtgt/" not in result.stdout.lower():
+            if result.returncode == 0 and "krbtgt/" not in result.stdout.replace("\0", "").lower():
                 return EXIT_NO_TICKET
             break
     return 0

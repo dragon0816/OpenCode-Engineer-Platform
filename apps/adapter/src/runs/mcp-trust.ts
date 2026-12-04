@@ -19,7 +19,7 @@ export function mcpExecutableIdentity(path: string) {
 export const readMcpFingerprint: ReadMcpFingerprint = (path) => {
   const identity = mcpExecutableIdentity(path);
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const output = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/Get-OEPMcpFingerprint.ps1'), path],
+  const output = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/Get-OEPMcpFingerprint.ps1'), path],
     { windowsHide: true, encoding: 'utf8', timeout: 10_000, maxBuffer: 16 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PSModulePath: join(powershell, '..', 'Modules') } });
   const fingerprint = JSON.parse(output) as McpFingerprint;

@@ -120,7 +120,7 @@ export async function askJob(helper: string | undefined, helperArgs: string[], s
       failed();
     }
   }
-  return (await start(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+  return (await start(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
     '-File', terminalScript, ...scriptArgs], options)).stdout;
 }
 
@@ -175,7 +175,7 @@ async function endProcess(child: ChildProcess) {
 
 export const writerJobArgs = (job?: WriterJob) => job ? ['-WriterJob', job.id, '-LaunchPermit', job.permit] : [];
 
-const powershellArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', terminalScript];
+const powershellArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', terminalScript];
 
 /**
  * How to start the wrapper that runs one command in a Job in the current directory: the Job helper program when

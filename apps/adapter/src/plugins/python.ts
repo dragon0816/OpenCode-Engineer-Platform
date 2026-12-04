@@ -103,7 +103,7 @@ type RPC = (method: string, params: Record<string, unknown>) => Promise<unknown>
 const frameLimit = 256 * 1024;
 const maxCalls = 512;
 const powershell = () => join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
-const argumentsToJob = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+const argumentsToJob = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
   '-File', atRepo('scripts/windows/plugin-job.ps1')];
 const jobEnvironment = (scratch: string, instance: string) => ({
   SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,

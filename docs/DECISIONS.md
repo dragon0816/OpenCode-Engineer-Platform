@@ -3194,3 +3194,10 @@ Branch `t3/fix-1043-terminal`, on top of the entry above. An independent review 
 
 - Startup rendered assistant rows before the session lists returned. A New Project click in that interval was ignored because the button was still disabled, and the initial conversation selection could close an assistant settings panel opened in the same interval. Delaying the session API reproduced the Project dialog timeout on both `ebefe1e` and the review branch after the Gateway startup changes.
 - The workbench now renders the assistant rows and enables project creation in the same startup step, after it reads the session lists. Chromium holds those responses to verify the order and then runs the existing project and assistant flows with a synthetic Gateway. A startup contract verifies that a configured remote connection makes zero built-in Gateway status calls while the built-in Gateway is unselected.
+
+## 2026-12-04 Remove encoded Windows shell launches
+
+- Built-in Gateway refresh uses pywin32 SSPI over HTTPS on the configured origin. It keeps the Windows ticket pre-check, follows redirects individually and stores only a validated root-scope token cookie. The installed file-based PowerShell fallback is reserved for environments without pywin32.
+- Windows releases bundle the WinHTTP and Job helpers with runtime hash checks. The existing Authenticode hook can sign them before manifest generation. Windows source checkouts and older releases retain their existing fallback paths using shipped scripts with RemoteSigned.
+- Startup, Gateway Settings and setup distinguish a Windows process launch block from a missing Kerberos ticket. Failure codes reach the logs without exposing authentication data. English and Traditional Chinese text give the owner a next step.
+- The [Windows shell launch inventory](validation/2026-12-04-windows-shell-inventory.md) records each trigger, flag set, remaining compilation and build-time signing option.

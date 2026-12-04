@@ -372,7 +372,7 @@ function Publish-OEPUninstallEntry($Target, $InstallRoot, $DataRoot) {
 }
 function Get-OEPLaunch($Target, $DataRoot) {
     $start = Join-Path $Target 'scripts/windows/Start-OEP.ps1'
-    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$start"" -DataRoot ""$DataRoot"""
+    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File ""$start"" -DataRoot ""$DataRoot"""
     $launcher = WindowsPowerShell-OEP
     $taskArguments = $null
     $desktop = Join-Path $Target 'OEP.exe'

@@ -13,7 +13,7 @@ function invoke(language: OcrLanguage | 'probe', signal: AbortSignal, image?: Bu
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const child = execFile(join(SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
-      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File',
       atRepo('scripts/windows/bi-ocr.ps1'), language,
     ], { env: { SystemRoot, WINDIR }, signal, timeout: 8_000, maxBuffer: 512 * 1024, windowsHide: true }, (error, stdout) => {
       if (signal.aborted) return reject(signal.reason);

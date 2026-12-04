@@ -7,6 +7,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
+import { atRepo } from '../../../launcher/src/paths.ts';
+
 const run = promisify(execFile);
 
 /** `created` is the token {@link processCreated} returned for the process when OEP started it. */
@@ -19,6 +21,12 @@ const powershell = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32
 const powershellOptions = () => ({ windowsHide: true, timeout: 30_000, maxBuffer: 4096,
   env: { SystemRoot: process.env.SystemRoot || 'C:\\Windows', TEMP: process.env.TEMP, TMP: process.env.TMP } });
 
+function readWindowsProcess(pid: number, created?: string, stop = false) {
+  return run(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+    '-File', atRepo('scripts/windows/Get-OEPProcessIdentity.ps1'), '-ProcessId', String(pid),
+    ...(created ? ['-Created', created] : []), ...(stop ? ['-Stop'] : [])], powershellOptions());
+}
+
 /**
  * The creation time the system reports for the process with this PID, as an opaque token that is only compared for
  * equality; undefined when there is no such process. Throws when it cannot be told.
@@ -27,9 +35,7 @@ export async function processCreated(pid: number) {
   if (!validPid(pid)) throw new Error('Invalid process ID');
   if (process.platform === 'win32') {
     // A Windows file time: 100 ns steps, exactly as the kernel recorded it.
-    const { stdout } = await run(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-      `$found = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($found) { $found.StartTime.ToFileTimeUtc() } else { 'none' }`],
-    powershellOptions());
+    const { stdout } = await readWindowsProcess(pid);
     const answer = stdout.trim();
     if (answer === 'none') return undefined;
     if (!/^\d{1,20}$/.test(answer)) throw new Error('Could not read the process creation time');
@@ -81,20 +87,7 @@ export async function recordedProcess({ pid, created }: RecordedProcess, read: C
  */
 export async function windowsProcess(pid: number, created: string, stop: boolean): Promise<ProcessState> {
   if (!validPid(pid) || !/^\d{1,20}$/.test(created)) throw new Error('Invalid process identity');
-  const script = [
-    `$found = Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
-    `if (-not $found) { 'gone'; exit 0 }`,
-    `$handle = $null`,
-    `try { $handle = $found.Handle } catch { }`,
-    `if (-not $handle) { if (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { 'unknown' } else { 'gone' }; exit 0 }`,
-    `if ($found.StartTime.ToFileTimeUtc() -ne ${created}) { 'gone'; exit 0 }`,
-    ...(stop ? [
-      `Stop-Process -InputObject $found -Force -ErrorAction SilentlyContinue`,
-      `$null = Wait-Process -InputObject $found -Timeout 10 -ErrorAction SilentlyContinue`,
-    ] : []),
-    `if ($found.HasExited) { 'gone' } else { 'running' }`,
-  ].join('; ');
-  const { stdout } = await run(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], powershellOptions());
+  const { stdout } = await readWindowsProcess(pid, created, stop);
   const answer = stdout.trim();
   if (answer !== 'gone' && answer !== 'running' && answer !== 'unknown') throw new Error('Could not verify the process');
   return answer;

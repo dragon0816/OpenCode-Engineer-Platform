@@ -11,7 +11,7 @@ export const pickLocalReference: ReferencePicker = (kind, locale, signal, purpos
   const windows = process.env.SystemRoot;
   if (process.platform !== 'win32' || !windows) { reject(new HttpError(503, 'reference-picker-unavailable')); return; }
   execFile(join(windows, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/Pick-OEPLocalReference.ps1'),
+    ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/Pick-OEPLocalReference.ps1'),
       '-Kind', kind, '-Locale', locale, ...(purpose ? ['-Purpose', purpose] : [])],
     { timeout: 120_000, maxBuffer: 512 * 1024, windowsHide: true, signal,
       env: { SystemRoot: windows, WINDIR: windows, TEMP: process.env.TEMP, TMP: process.env.TMP } }, (error, output) => {

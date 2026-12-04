@@ -110,7 +110,7 @@ test('command lines keep every argument intact through .cmd launchers', () => {
   assert.equal(shim.args[3], '"C:\\Users\\A^ B\\npm\\codex.cmd ^^^"a^^^&b^^^""');
   const script = helperCommand('C:\\Tools A\\gemini.ps1', ['--version'], { SystemRoot: 'C:\\Windows' });
   assert.equal(script.file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
-  assert.deepEqual(script.args, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Tools A\\gemini.ps1', '--version']);
+  assert.deepEqual(script.args, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', 'C:\\Tools A\\gemini.ps1', '--version']);
 });
 
 test('a fake CLI found on PATH runs directly as the owner in the work folder, with no isolation in its status',
