@@ -502,6 +502,9 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
   let foreignId: string;
   const source = 'Synthetic evidence establishes amber.';
   const output = 'Synthetic explicit export';
+  // Code in a delegated answer reaches the orchestrator as written (1.0.44 field report: a division was masked as a path).
+  const codeReply = ['Synthetic verified reply', '```python', 'def c_to_f(c):', '    return c * 9.0 / 5.0 + 32.0', '```',
+    'See https://example.com/docs/formula'].join('\n');
   const release = Promise.withResolvers<void>();
   const waiting = new Set<string>();
   const requests: { task: string; model: string; tools: string[] }[] = [];
@@ -529,7 +532,7 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
       const text = JSON.stringify(request.messages[user]?.content);
       const results = request.messages.slice(user + 1).filter(({ role }) => role === 'tool');
       const task = /Main fixture (\w+)/.exec(text)?.[1];
-      const reply = () => completion(request.model, [{ role: 'assistant', content: 'Synthetic verified reply' }], 'stop');
+      const reply = (content = 'Synthetic verified reply') => completion(request.model, [{ role: 'assistant', content }], 'stop');
       const tool = (name: string, args: Record<string, unknown>) =>
         completion(request.model, toolCall(0, `call_synthetic_${results.length}`, name, args), 'tool_calls');
       if (task) {
@@ -556,7 +559,7 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
         return tool(writeFileTool, { name: 'report.txt', content: output });
       }
       if (child === 'model' && !results.length || child === 'tool' && results.length < 2) return tool(statusTool, {});
-      return reply();
+      return reply(child === 'second' ? codeReply : undefined);
     },
   }, profile);
   let web: Awaited<ReturnType<typeof startAdapter>> | undefined;
@@ -617,6 +620,7 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     release.resolve();
     const all = await Promise.all([result(first), result(other)]);
     assert.ok(all.every(({ status }) => status === 'succeeded'));
+    assert.equal(all[1].summary, codeReply);
     const a = await detail(first);
     const b = await detail(other);
     assert.notEqual(a.childRunId, b.childRunId);
@@ -628,7 +632,8 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     assert.deepEqual(requests.map(({ task, model }) => [task, model]),
       [['first', otherModel], ['first', otherModel], ['first', otherModel], ['second', alias]]);
     assert.ok(requests.every(({ tools }) => !tools.includes(delegateTool) && !tools.includes(listSpecialistsTool)));
-    assert.match(readResults[0], /Tool authorization unavailable/);
+    // A refused read is reported to the model as a failed tool call (it continues the turn); the file's bytes never reach it.
+    assert.match(readResults[0], /tool-execution-failed/);
     assert.doesNotMatch(readResults[0], /Synthetic private bytes/);
     const [file] = all[0].files;
     assert.deepEqual({ ...file, fileId: undefined }, { fileId: undefined, name: 'report.txt', bytes: Buffer.byteLength(output),
