@@ -985,9 +985,16 @@ export class ChatService {
 
   async submit(session: WebSession, input: Turn, reply?: { id: string; text: string }, channel?: Destination,
     lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000), pair?: Pairing, onAccept?: (run: RunRecord) => void): Promise<SubmitResult> {
-    if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
     const hash = createHash('sha256').update(JSON.stringify({ ...input, externalConfirmation: undefined })).digest('hex');
     const existing = this.store.turn(session.id, input.id);
+    // A message OEP already has is answered with what it has, also while the conversation's model is being changed: the
+    // page sends a message again when its first send got no answer, and that copy must not be told "model changing".
+    if (existing && existing.hash === hash && !(lease && existing.run.state === 'accepted')) return publicRun(existing.run);
+    if (!existing && !channel && !lease && !onAccept && this.store.runStore === 'web') {
+      const earlier = this.store.routedMessages().get(input.id);
+      if (earlier && earlier.sessionId === session.id && earlier.hash === hash) return this.routedResult(earlier);
+    }
+    if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
     if (existing) {
       if (existing.hash !== hash) throw new HttpError(409, 'message-id-in-use');
       if (lease && existing.run.state === 'accepted') {

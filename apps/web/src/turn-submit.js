@@ -17,12 +17,15 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * - `turn-pending` (the previous turn is still being reconciled): sent again every second, up to `pendingAttempts`.
  * - `message-id-unavailable` right after a resend: the first copy may be creating the turn at that moment, so the
  *   message is sent once more and OEP then answers with that turn.
+ * - `model-changing` after a resend: the first copy may be applying the conversation's model before it creates the
+ *   turn; asked again every half second, up to eight times.
  * Every other answer is thrown as it is. `stopped` ends the attempts when the page is closing.
  */
 export async function submitWithResend(send, { wait = pause, stopped = () => false, pendingAttempts = 30, delays = resendDelays } = {}) {
   let pending = 0;
   let resent = 0;
   let raced = false;
+  let switching = 0;
   for (;;) {
     try { return await send(); }
     catch (error) {
@@ -36,6 +39,13 @@ export async function submitWithResend(send, { wait = pause, stopped = () => fal
       if (resent && !raced && error.status === 409 && code === 'message-id-unavailable') {
         raced = true;
         await wait(300);
+        continue;
+      }
+      // After a resend, "the model is being changed" can be the first copy itself: it applies the conversation's model
+      // before it creates the turn. The message is asked again until that copy is done, a few seconds at most.
+      if (resent && error.status === 409 && code === 'model-changing' && switching < 8) {
+        switching++;
+        await wait(500);
         continue;
       }
       if (error.status !== 409 || code !== 'turn-pending' || ++pending >= pendingAttempts) throw error;

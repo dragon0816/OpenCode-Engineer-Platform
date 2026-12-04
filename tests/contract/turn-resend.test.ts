@@ -68,6 +68,19 @@ test('an answer of OEP is not sent again, except the two that mean "ask again"',
   await assert.rejects(submitWithResend(twice.send, { wait: twice.wait }));
   assert.equal(twice.count(), 3);
 
+  // After a resend, "the model is being changed" can be the first copy applying the conversation's model before it
+  // creates the turn: asked again until that copy is done (review of 9a90d4f). Without a resend before it, that answer
+  // is about another request and is shown as before.
+  const switching = sender([reset(), answer(409, 'model-changing'), answer(409, 'model-changing'), answer(409, 'model-changing')]);
+  assert.deepEqual(await submitWithResend(switching.send, { wait: switching.wait }), { id: 'run', state: 'accepted' });
+  assert.deepEqual(switching.waits, [resendDelays[0], 500, 500, 500]);
+  const changing = sender([answer(409, 'model-changing')]);
+  await assert.rejects(submitWithResend(changing.send, { wait: changing.wait }));
+  assert.equal(changing.count(), 1);
+  const never = sender([reset(), ...Array.from({ length: 20 }, () => answer(409, 'model-changing'))]);
+  await assert.rejects(submitWithResend(never.send, { wait: never.wait }));
+  assert.equal(never.count(), 10, 'the first send, and eight more after the resend');
+
   // A page that is closing stops asking.
   const closing = sender([reset(), reset()]);
   await assert.rejects(submitWithResend(closing.send, { wait: closing.wait, stopped: () => true }), TypeError);

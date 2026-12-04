@@ -235,6 +235,15 @@ test('a message sent again with the same ID is the same turn, and another messag
   assert.equal(steps.filter(entry => entry.turn === first.text).length, 2, 'the model saw the message in one turn only');
   const refused = (code: string) => (error: unknown) => (error as { detail?: { code?: string } }).detail?.code === code;
   await assert.rejects(chat.submit(session, { ...first, text: 'Another synthetic message' }), refused('message-id-in-use'));
+  // Review of 9a90d4f: a copy that arrives while the conversation's model is being changed was told "model changing"
+  // although OEP already had the message. A message OEP has is answered with what it has; a new one still waits.
+  const switching = (chat as unknown as { switching: Set<string> }).switching;
+  switching.add(session.id);
+  try {
+    const during = await chat.submit(session, { ...first });
+    assert.deepEqual([during.id, during.state], [first.id, 'verified']);
+    await assert.rejects(chat.submit(session, turn('A new synthetic message')), refused('model-changing'));
+  } finally { switching.delete(session.id); }
   // The same ID in another conversation is not that conversation's message.
   const other = await chat.create('inspector');
   await assert.rejects(chat.submit(other, { ...first }), refused('message-id-unavailable'));
