@@ -3379,6 +3379,7 @@ export class ChatService {
         },
         toolGuidance: [workflowGuidance, toolUseGuidance({ knowledge: allowedModelTool(scope.permissions, knowledgeTool),
           web: [webSearchTool, webReadTool, searxngTool].some(name => allowedModelTool(scope.permissions, name)) })].filter(Boolean).join('\n\n'),
+        helpForText: text => this.help?.uiGuidance(text) ?? '',
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential, knowledgeGuidance !== ''),
         scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue, reject: attempt?.reject,

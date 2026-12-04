@@ -1,0 +1,26 @@
+---
+id: telegram-intake
+title:
+  en: "Review Telegram intake and notification delivery"
+  zh-TW: "查看 Telegram 收件與通知投遞"
+tags: ["Telegram", "inbox", "notifications", "BI intake", "收件", "通知", "重送"]
+applies-to: ">=1.0.48"
+ui-anchors: ["ui:feature-jobs-inbox", "ui:feature-jobs-source", "ui:feature-jobs-delivery"]
+ui-paths: [["ui.schedules-jobs","ui.more","jobs.telegram-intake"],["jobs.save-intake-settings"],["jobs.submit-for-review"],["jobs.notification-history"]]
+---
+
+## en
+
+Open {{path:1}} to check the two bot configuration states and locate a BI intake item. Filter by status and check the matching count, then open an item. Use the advanced intake settings to select a domain, approved source or target Knowledge Base when appropriate, then choose **{{path:2}}**.
+
+In an item’s details, check its status and expand the advanced source, target and reason fields. Download the source when you need to inspect it. If more information is needed, enter the supplementary text and choose **{{path:3}}**.
+
+Open {{path:4}} to see bot and notification counts by status, unconfirmed deliveries and attempt counts. Use the advanced identifier and failed intake timestamp to find the affected item. When manually resending an unconfirmed notification, check the duplicate-delivery confirmation.
+
+## zh-TW
+
+開啟 {{path:1}} 檢查兩個機器人的設定狀態及找出 BI 收件。可依狀態篩選、查看符合筆數，再開啟單筆。需要調整領域、核准來源或目標知識庫時，使用進階收件設定並按 **{{path:2}}**。
+
+在單筆詳情查看收件狀態，並展開進階的來源、目標與原因。需要檢查原始內容時可下載來源。需要補件時輸入文字，再按 **{{path:3}}**。
+
+開啟 {{path:4}} 查看機器人、各狀態的通知筆數、需核對的通知及嘗試次數。可用進階代號與失敗收件時間定位。手動重送需核對的通知時，請核對可能重複投遞的確認訊息。

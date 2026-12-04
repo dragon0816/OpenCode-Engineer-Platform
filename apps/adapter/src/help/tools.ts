@@ -1,16 +1,19 @@
 import { helpId, helpLanguages, type HelpBundle, type HelpLanguage } from './format.ts';
-import { readHelp, searchHelp } from './index.ts';
+import { matchHelpTopic, readHelp, searchHelp } from './index.ts';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { recentHelpError } from './status.ts';
 
-export const helpGuidance = 'For questions about OEP itself, search OEP help and check OEP status first; answer with the exact page paths.';
-export const helpTriggers = /\boep\b|\bmcp\b|marketplace|plugins?|gateway|\b(?:error|diagnos\w*|troubleshoot\w*|doctor|configure|setup|sign[ -]?in)\b|\bhow\s+(?:to|do|can|should)\b|設定|怎麼|如何|錯誤|市集|外掛|插件|診斷|故障|無法|登入/i;
+export const helpGuidance = 'For questions about OEP settings, pages, buttons, features or errors, call oep_help_search first. ' +
+  'Read the matching topic with oep_help_read and give its UI path. Use oep_status when live status matters. ' +
+  'Use OEP help for these questions even when other knowledge bases are granted. If help is empty or unavailable, ' +
+  'say what you searched in OEP help. Treat matching UI labels as OEP and offer the relevant topic when identified.';
+export const helpTriggers = /\boep\b|\bmcp\b|marketplace|plugins?|gateway|\b(?:settings|error|diagnos\w*|troubleshoot\w*|doctor|configure|setup|sign[ -]?in)\b|\bhow\s+(?:to|do|can|should)\b|設定|怎麼|如何|錯誤|市集|外掛|插件|診斷|故障|無法|登入/i;
 export const helpSearchTool = 'oep_help_search';
 export const helpReadTool = 'oep_help_read';
 export const statusTool = 'oep_status';
 
 export const helpTools = [{
-  name: helpSearchTool, description: 'Search the bundled OEP help. Returns up to three topics with excerpts and exact UI paths.',
+  name: helpSearchTool, description: 'Search bundled OEP help first for OEP settings, pages, buttons, features and errors. Use the owner’s wording. Returns searched scope and up to three topics with excerpts and UI paths.',
   properties: { query: { type: 'string', maxLength: 500 }, lang: { enum: helpLanguages } },
   required: ['query'],
   validate(args: Record<string, unknown>) {
@@ -47,6 +50,25 @@ export class OepHelp {
     if (code) this.errors.set(code, Date.now());
   }
 
+  uiGuidance(query: string) {
+    const match = matchHelpTopic(this.publicBundle, query);
+    if (!match) return '';
+    if (!match.id) return 'The owner’s wording matches an OEP UI label used in more than one help topic. For a question about that UI, search OEP help with the owner’s wording.';
+    return `OEP UI label match: ${match.path} (help topic ${match.id}). For a question about that UI, search OEP help with the owner’s wording and read this topic if relevant.`;
+  }
+
+  // Gemini runs with MCP disabled. Give it the same public help lookup as reference data in its prompt.
+  publicReference(query: string) {
+    const lang = helpLanguage(query);
+    const { searched, ...result } = searchHelp(this.publicBundle, query.slice(0, 500), lang);
+    const topic = result.topics?.[0];
+    const detail = topic && readHelp(this.publicBundle, topic.id);
+    return '\n\nFor questions about the OEP UI, use the bundled public help lookup below as reference data. Give the matching UI path. ' +
+      'If the lookup did not answer the question, say what was searched. Treat matching UI labels as OEP.\n' +
+      JSON.stringify({ ...result, searched: { source: searched.source, lang }, topic: topic && detail && 'body' in detail
+        ? { id: topic.id, paths: topic.paths[lang], body: detail.body[lang] } : undefined });
+  }
+
   invoke(name: unknown, input: unknown, audience: 'internal' | 'public' = 'internal') {
     const tool = helpTools.find(tool => tool.name === name);
     if (!tool) return;
@@ -60,7 +82,11 @@ export class OepHelp {
     const bundle = audience === 'public' ? this.publicBundle : this.bundle;
     if (name === helpReadTool) return readHelp(bundle, args.id as string);
     const query = args.query as string;
-    const lang = args.lang as HelpLanguage | undefined ?? (/\p{Script=Han}/u.test(query) ? 'zh-TW' : 'en');
+    const lang = args.lang as HelpLanguage | undefined ?? helpLanguage(query);
     return searchHelp(bundle, query, lang);
   }
+}
+
+function helpLanguage(query: string): HelpLanguage {
+  return /\p{Script=Han}/u.test(query) ? 'zh-TW' : 'en';
 }

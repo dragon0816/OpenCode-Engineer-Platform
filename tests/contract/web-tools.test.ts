@@ -456,6 +456,6 @@ test('an assistant with granted knowledge asks it before searching the web and c
   assert.match(guidance, /"id":"synthetic-rf","title":"Synthetic RF notes","kind":"bi","about":"Synthetic tester options","edition":"本機・未發布/);
   assert.doesNotMatch(knowledgeFirst([{ id: 'synthetic-rf', title: 'Synthetic RF notes' }], false), /oep_web_search/);
   // The system web guidance agrees: with knowledge, web search is the fallback for domain questions.
-  assert.match(webGuidance(true, true, true, false, true), /^This assistant has granted knowledge bases: for a question they may cover, ask oep_knowledge_ask first and use oep_web_search only when/);
+  assert.match(webGuidance(true, true, true, false, true), /^For domain questions covered by the granted knowledge bases, ask oep_knowledge_ask first\./);
   assert.doesNotMatch(webGuidance(true, true, true, false), /granted knowledge bases/);
 });

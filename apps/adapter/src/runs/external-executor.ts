@@ -11,7 +11,7 @@ import type { ExternalTiming } from './external-timing.ts';
 import type { WorkingCopy } from './external-turn-copy.ts';
 import type { WriterJob } from './project-writer-jobs.ts';
 import { claudeHelpArgs, codexHelpArgs, startHelperHelp } from '../help/helper-mcp.ts';
-import { helpTriggers, type OepHelp } from '../help/tools.ts';
+import type { OepHelp } from '../help/tools.ts';
 
 type Copy = WorkspaceTask['stageCopy']['result']['staged'];
 export type CliReceipt = {
@@ -251,11 +251,12 @@ export class ExternalExecutor {
       if (copyResult.status === 'rejected') throw copyResult.reason;
       const copy = copyResult.value;
       const cli = cliResult.value;
-      help = this.#help && helpTriggers.test(Buffer.from(snapshot.content).toString('utf8'))
-        ? await startHelperHelp(this.#help, provider, this.#root, signal, copy.work.root) : undefined;
+      help = this.#help && await startHelperHelp(this.#help, provider, this.#root, signal, copy.work.root,
+        Buffer.from(snapshot.content).toString('utf8'));
       const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, this.status(provider).version, help?.args);
       let launchedAt: number | undefined;
-      receipt = await cli.run(args, { ...copy, helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async guardedJob => {
+      receipt = await cli.run(args, { ...copy, prompt: copy.prompt + (help?.prompt ?? ''),
+        helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async guardedJob => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
@@ -330,10 +331,11 @@ export class ExternalExecutor {
       const { work, inputs, scratch, prompt } = copy.staged;
       check();
       // A BI conversion runs with the helper's sandbox on and its search off, and gets no MCP server of any kind.
-      help = this.#help && limits.purpose !== 'bi-conversion' && helpTriggers.test(Buffer.from(snapshot.content).toString('utf8'))
-        ? await startHelperHelp(this.#help, provider, this.#root, signal, work.root) : undefined;
+      help = this.#help && limits.purpose !== 'bi-conversion'
+        ? await startHelperHelp(this.#help, provider, this.#root, signal, work.root, Buffer.from(snapshot.content).toString('utf8')) : undefined;
       const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version, help?.args, limits.purpose);
-      const receipt = await candidate.run(args, { work, inputs, scratch, prompt, helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async () => {
+      const receipt = await candidate.run(args, { work, inputs, scratch, prompt: prompt + (help?.prompt ?? ''),
+        helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async () => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }

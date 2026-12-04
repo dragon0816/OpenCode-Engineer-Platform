@@ -3,7 +3,7 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startLoopbackMcp } from '../opencode/loopback-mcp.ts';
 import type { Provider } from '../runs/external-ledger.ts';
-import { helpGuidance, helpTools, type OepHelp } from './tools.ts';
+import { helpGuidance, helpTools, helpTriggers, type OepHelp } from './tools.ts';
 import { stageCursorHelp } from './cursor-profile.ts';
 import { createHelperHelpDirectory } from './helper-directories.ts';
 
@@ -20,9 +20,23 @@ export function claudeHelpArgs(file: string, settings: string) {
   return ['--strict-mcp-config', '--mcp-config', file, '--settings', settings, '--append-system-prompt', helpGuidance];
 }
 
-export async function startHelperHelp(help: OepHelp, provider: Provider, root: string, signal: AbortSignal, work?: string) {
-  if (!help.bundle || provider === 'gemini_cli') return;
+type HelperHelp = {
+  args: string[];
+  environment: Record<string, string>;
+  prepare?: string[];
+  prompt?: string;
+  close: () => Promise<void>;
+};
+
+export async function startHelperHelp(help: OepHelp, provider: Provider, root: string, signal: AbortSignal,
+  work?: string, query?: string): Promise<HelperHelp | undefined> {
+  if (!help.bundle) return;
   signal.throwIfAborted();
+  const match = query && help.uiGuidance(query);
+  if (query !== undefined && !match && !helpTriggers.test(query)) return;
+  if (provider === 'gemini_cli') {
+    return query ? { args: [], environment: {}, prompt: help.publicReference(query), close: async () => {} } : undefined;
+  }
   const bridge = await startLoopbackMcp({
     name: serverName, instructions: helpGuidance, timeout: 8000,
     tools: helpTools.map(({ name, description, properties, required }) => ({ name, description,
@@ -77,7 +91,7 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
         args = [];
       }
     }
-    return { args, environment, prepare, close };
+    return { args, environment, prepare, prompt: match ? '\n\n' + match : undefined, close };
   } catch (error) {
     await close();
     throw error;

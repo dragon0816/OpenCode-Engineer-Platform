@@ -13,6 +13,7 @@ export type HelpTopic = {
   category: typeof helpCategories[number];
   edition: 'public' | 'company';
   paths: Record<HelpLanguage, string[]>;
+  anchors?: string[];
   body: HelpText;
   terms: Record<HelpLanguage, [string, number][]>;
 };

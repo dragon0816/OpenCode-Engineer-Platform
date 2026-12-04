@@ -1,0 +1,26 @@
+---
+id: knowledge-build
+title:
+  en: "Build BI cards or Wiki articles from a source"
+  zh-TW: "從來源建立 BI 卡片或 Wiki 文章"
+tags: ["knowledge build", "BI cards", "Wiki", "draft", "proposal", "草稿", "建置", "卡片", "提案"]
+applies-to: ">=1.0.48"
+ui-anchors: ["ui:feature-build-source", "ui:feature-build-format", "ui:feature-build-card", "ui:feature-build-submit"]
+ui-paths: [["ui.knowledge-base","ui.build"],["ui.build","ui.advanced"],["review.submit-for-review"]]
+---
+
+## en
+
+Use {{path:1}} to turn source material into a draft BI card or Wiki article. Enter or select the Knowledge Base identifier, load an existing base if needed, and select a file or paste text. Load the source into the draft. Open source text in Details to select a quote without changing the source.
+
+In the relevant source section under {{path:2}}, use the schema version and required fields when setting up a schema and draft template. If you already have candidate JSON, use the JSON review submission where available. For BI card changes, add or select a card, choose the applicable action, and fill the title and fields. Attach a quote by adopting the selected source text.
+
+Choose **{{path:3}}** and check the status before opening the submitted draft. When you need a model proposal, supply instructions and use the proposal action. Inspect the proposal tab in Details before using its contents.
+
+## zh-TW
+
+使用 {{path:1}} 將來源整理成 BI 卡片或 Wiki 文章草稿。輸入或選擇知識庫代號，視需要載入既有知識庫，並選檔或貼上文字。將來源載入草稿。可在附加資料開啟唯讀來源，選取引用文字。
+
+在對應來源區的 {{path:2}}，依結構版本及必要欄位安裝 Schema 並建立草稿範本。若已有候選 JSON，可使用該區提供的 JSON 送審。要變更 BI 卡片，可新增或選擇卡片、指定適用的動作，並填寫標題和欄位。選取來源文字後可採用為引文。
+
+按 **{{path:3}}**，查看狀態再開啟送審草稿。需要模型產生提案時，提供說明並使用提案功能。在附加資料的提案分頁檢查內容後再使用。

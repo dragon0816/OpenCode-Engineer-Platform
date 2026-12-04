@@ -13,13 +13,17 @@ import { selectLocale } from './gui-locales.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
 
-test('Chromium asks the Gateway assistant how to configure MCP and receives bundled help', { timeout: 240_000 }, async context => {
+test('Chromium receives bundled help for MCP and Settings → Integrations', { timeout: 240_000 }, async context => {
   const root = mkdtempSync(join(dataDirectory(), 'help-browser-'));
   const launch = join(root, 'launch');
   const profile = join(root, 'profile');
   mkdirSync(launch);
   mkdirSync(profile);
-  const question = 'MCP 要怎麼設定？';
+  const questions = [
+    { text: 'MCP 要怎麼設定？', topic: 'mcp', path: '能力 → MCP → 新增伺服器' },
+    { text: '在設定中的整合是幹嘛用的，為什麼跟atlas有關', topic: 'settings-integrations', path: '設定 → 整合' },
+  ];
+  const release = '1.0.48';
   const alias = 'synthetic-help';
   const calls = new Set<string>();
   const failures: unknown[] = [];
@@ -47,26 +51,36 @@ test('Chromium asks the Gateway assistant how to configure MCP and receives bund
             return completion(model, [{ role: 'assistant', content: 'Hello from OEP.' }], 'stop');
           }
           assert.equal(guidesHelp, true);
-          assert.ok(messages.some(({ role, content }) => role === 'user' && JSON.stringify(content).includes(question)));
+          const current = messages.findLastIndex(({ role }) => role === 'user');
+          const question = questions.find(({ text }) => JSON.stringify(messages[current]?.content).includes(text));
+          assert.ok(question);
+          if (question.topic === 'settings-integrations') {
+            assert.ok(messages.some(({ role, content }) => role === 'system' && String(content)
+              .includes('OEP UI label match: 設定 → 整合 (help topic settings-integrations)')));
+          }
           schemas ??= tools.filter(tool => names.includes(tool.function?.name ?? ''));
           for (const name of names) assert.ok(tools.some(tool => tool.function?.name === name), name);
-          const results = messages.filter(({ role }) => role === 'tool');
+          const results = messages.slice(current + 1).filter(({ role }) => role === 'tool');
           const call = (name: string, args: object) => {
             calls.add(name);
             return completion(model, toolCall(0, 'synthetic_help_' + results.length, name, args), 'tool_calls');
           };
-          if (!results.length) return call(helpSearchTool, { query: question, lang: 'zh-TW' });
+          if (!results.length) return call(helpSearchTool, { query: question.text, lang: 'zh-TW' });
           const result = JSON.parse(String(results.at(-1)!.content));
           if (results.length === 1) {
-            assert.equal(result.release, '1.0.44');
-            assert.equal(result.topics[0].id, 'mcp');
+            assert.equal(result.release, release);
+            assert.equal(result.topics[0].id, question.topic);
             return call(helpReadTool, { id: result.topics[0].id });
           }
           if (results.length === 2) {
-            assert.match(result.body['zh-TW'], /能力 → MCP → 新增伺服器/);
+            assert.ok(result.body['zh-TW'].includes(question.path));
+            if (question.topic === 'settings-integrations') {
+              assert.match(result.body['zh-TW'], /外部網站.*網址/);
+              return completion(model, [{ role: 'assistant', content: `在「${question.path}」設定 Atlas 網址。Atlas 是在新分頁開啟的選用外部網站捷徑。` }], 'stop');
+            }
             return call(statusTool, {});
           }
-          assert.equal(result.version, '1.0.44');
+          assert.equal(result.version, release);
           const topic = JSON.parse(String(results[1].content));
           return completion(model, [{ role: 'assistant', content: '請開啟「' + topic.paths['zh-TW'][0] + '」。' }], 'stop');
         } catch (error) {
@@ -76,7 +90,7 @@ test('Chromium asks the Gateway assistant how to configure MCP and receives bund
       },
     }, profile);
     adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
-      { help: buildHelp('1.0.44'), version: '1.0.44', builtinGateway: null });
+      { help: buildHelp(release), version: release, builtinGateway: null });
     page = await chromium(join(root, 'chromium'));
     await page.command('Page.navigate', { url: adapter.pairURL() });
     await page.ready("document.querySelector('#new-session')?.disabled === false && location.hash === ''");
@@ -88,10 +102,12 @@ test('Chromium asks the Gateway assistant how to configure MCP and receives bund
     await submit('Hello there.');
     await page.ready("[...document.querySelectorAll('.message.assistant')].some(x => x.textContent.includes('Hello from OEP.'))")
       .catch(error => { assert.deepEqual(failures, []); throw error; });
-    await page.ready("!document.querySelector('#prompt').disabled && !document.querySelector('#send').disabled");
-    await submit(question);
-    await page.ready("[...document.querySelectorAll('.message.assistant')].some(x => x.textContent.includes('能力 → MCP → 新增伺服器'))", 60_000)
-      .catch(error => { assert.deepEqual(failures, []); throw error; });
+    for (const question of questions) {
+      await page.ready("!document.querySelector('#prompt').disabled && !document.querySelector('#send').disabled");
+      await submit(question.text);
+      await page.ready(`Array.from(document.querySelectorAll('.message.assistant')).some(x => x.textContent.includes(${JSON.stringify(question.path)}))`, 60_000)
+        .catch(error => { assert.deepEqual(failures, []); throw error; });
+    }
     assert.deepEqual(failures, []);
     assert.deepEqual(calls, new Set(names));
     assert.ok(plainRequest && schemas);

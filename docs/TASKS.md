@@ -1601,6 +1601,14 @@ An independent review of the branch at `ba5638c` found nothing that blocks the r
 - [x] Cover drift, all eight question types in both languages, status redaction, edition separation, the three helper configurations and a synthetic Chromium Gateway turn.
 - [ ] Add real organization content outside this repository and validate the signed-in providers on the field machine.
 
+## 2026-12-05 Cover the OEP GUI and route product questions to help
+
+[Decision record](DECISIONS.md#2026-12-05-use-bundled-help-first-for-oep-ui-questions)
+
+- [x] Add 19 bilingual help topics and map all 76 unique GUI anchors across 83 layout rows to public help. Document the optional Atlas shortcut under Settings → Integrations.
+- [x] Use localized UI labels to surface relevant help across Gateway assistants and helper turns. Report the search scope when no topic answers the question.
+- [x] Add a contract for GUI coverage and replay the Integrations question in both languages. Exercise the Atlas answer in the existing Chromium help test.
+
 ## 2026-12-04 Fix the 1.0.44 field findings in chat and delegation (branch `t3/fix-1044-chat-delegation`)
 
 [Decision record](DECISIONS.md#2026-12-04-field-fixes-for-1044-a-helper-says-why-it-failed-a-message-survives-a-reset-a-result-is-told-once-and-only-real-paths-are-masked) · [Proposal for multi-provider orchestration](design/PROPOSAL_MULTI_PROVIDER_ORCHESTRATION.md)

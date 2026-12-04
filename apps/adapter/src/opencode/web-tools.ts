@@ -99,7 +99,7 @@ export const webConfidential = 'Web lookup is blocked because this conversation 
 
 export function webGuidance(read: boolean, search: boolean, searchEnabled: boolean, confidential: boolean, knowledge = false) {
   // With granted knowledge bases, domain questions go to them first; the web is for what they cannot answer (1.0.38 report).
-  const knowledgeFirst = knowledge && search ? 'This assistant has granted knowledge bases: for a question they may cover, ask oep_knowledge_ask first and use oep_web_search only when the knowledge base has no answer, the question needs current information, or the owner asks for the web. ' : '';
+  const knowledgeFirst = knowledge && search ? 'For domain questions covered by the granted knowledge bases, ask oep_knowledge_ask first. Use oep_web_search when they have no answer, current information is needed, or the owner asks for the web. Use OEP help first for questions about OEP itself. ' : '';
   const guidance = search ?
     knowledgeFirst + 'For current information (such as weather, latest, or this week) and explicit online lookups, call oep_web_search first. Include the place, date, or recency filter where relevant. Refine the query if the results do not cover the question. If searchFallback is present and the lookup succeeded, say which searchEngine supplied the results.' :
     'For current information that requires search, explain the limitation in one sentence: ' + (confidential ? webConfidential :
