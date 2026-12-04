@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,6 +27,8 @@ test('backup skips cache trees before visiting them and captures SQLite WAL data
     }
     const note = Buffer.alloc(2 * 1024 * 1024 + 17, 9);
     writeFileSync(join(data, 'note.bin'), note);
+    const modified = new Date('2020-04-12T05:06:07Z');
+    utimesSync(join(data, 'note.bin'), modified, modified);
     using writer = new DatabaseSync(join(data, 'runs.sqlite'));
     writer.exec('PRAGMA journal_mode = WAL; CREATE TABLE fixture (id INTEGER); INSERT INTO fixture VALUES (1);');
     const copied = join(root, 'backup');
@@ -36,6 +38,7 @@ test('backup skips cache trees before visiting them and captures SQLite WAL data
     const report = JSON.parse(result.stdout);
     assert.deepEqual(report.inventory.map(({ path }: { path: string }) => path), ['note.bin', 'runs.sqlite']);
     assert.deepEqual(report.inventory[0], { path: 'note.bin', size: note.length, sha256: createHash('sha256').update(note).digest('hex') });
+    assert.equal(statSync(join(copied, 'note.bin')).mtimeMs, modified.getTime());
     assert.deepEqual(readFileSync(join(copied, 'note.bin')), note);
     using restored = new DatabaseSync(join(copied, 'runs.sqlite'), { readOnly: true });
     assert.equal(restored.prepare('SELECT id FROM fixture').get()?.id, 1);

@@ -1,7 +1,7 @@
 // Must stay the first import: later modules resolve release files when they load.
 import './release-root.mjs';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, lstatSync } from 'node:fs';
+import { createReadStream, createWriteStream, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, lstatSync, utimesSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
@@ -162,6 +162,7 @@ function excluded(name) {
 async function fileDigest(path, output) {
   let size = 0;
   const hash = createHash('sha256');
+  const timestamps = output ? lstatSync(path) : undefined;
   const input = createReadStream(path, { highWaterMark: 1024 * 1024 });
   if (output) {
     const hashAndCopy = new Transform({
@@ -172,6 +173,7 @@ async function fileDigest(path, output) {
       },
     });
     await pipeline(input, hashAndCopy, createWriteStream(output, { flags: 'wx' }));
+    utimesSync(output, timestamps.atime, timestamps.mtime);
   } else {
     for await (const bytes of input) {
       size += bytes.length;
