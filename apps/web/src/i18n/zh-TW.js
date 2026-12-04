@@ -2226,7 +2226,7 @@ export default {
   'project.memory-markdown': '專案文件 Markdown',
   'project.memory-updated': '已更新專案文件：{changes}',
   'project.memory-skipped': '略過 {count} 項操作',
-  'project.memory-limited': '部分更新達到文件大小上限',
+  'project.memory-limited': '部分更新受限，以保留既有內容或符合文件大小上限',
   'project.memory-partial': '這是大型文件的預覽。請在專案資料夾開啟檔案以編輯。',
   'project.memory-source-reference': '來源對話 {id}',
   'project.memory-saved': '已儲存專案文件。',

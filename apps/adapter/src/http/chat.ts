@@ -93,7 +93,7 @@ import { type BusyInputMode, type RouteReason } from '../runs/turn-routing.ts';
 import type { RoutedMessage } from '../runs/routed-messages.ts';
 import { deliveryProven } from '../opencode/merged-messages.ts';
 import { ProjectMemory, projectCommandFingerprint } from '../runs/project-memory.ts';
-import { isProjectTestCommand, progressSummary, projectDocumentsTool, projectMemoryLimits } from '../runs/project-memory-format.ts';
+import { isProjectTestCommand, progressSummary, projectDocumentsTool } from '../runs/project-memory-format.ts';
 import { reservedDocumentPath } from '../runs/project-document-paths.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
@@ -558,16 +558,15 @@ export class ChatService {
       if (!owner || !activeAgents.has(owner.agentID)) continue;
       for (const run of this.store.turns(session.id)) {
         const memory = run.projectMemory;
-        if (!memory || !run.finishedAt || run.unsubmitted || run.projectMemoryUpdate ||
+        if (!memory || !run.finishedAt || run.unsubmitted || run.projectMemoryUpdate || run.projectMemorySettled ||
             !memory.helperOutcome && (run.state !== 'verified' || !memory.operations?.length && !progressSummary(memory.evidence))) continue;
         candidates.push({ session, run });
       }
-      candidates.sort((a, b) => (b.run.finishedAt ?? 0) - (a.run.finishedAt ?? 0));
-      candidates.length = Math.min(candidates.length, projectMemoryLimits.receipts);
       await background();
       if (this.stop.signal.aborted) return;
     }
-    for (const { session, run } of candidates.reverse()) {
+    candidates.sort((a, b) => a.run.finishedAt! - b.run.finishedAt!);
+    for (const { session, run } of candidates) {
       if (this.stop.signal.aborted) return;
       await this.saveProjectMemory(session, run);
       await background();
@@ -1749,14 +1748,18 @@ export class ChatService {
   private saveProjectMemory(session: WebSession, run: RunRecord) {
     const memory = this.projectMemory;
     const owner = this.store.sessionOwner(session);
-    if (!memory || !owner || !run.projectMemory || run.projectMemoryUpdate ||
+    if (!memory || !owner || !run.projectMemory || !run.finishedAt || run.projectMemoryUpdate || run.projectMemorySettled ||
         run.state !== 'verified' && !run.projectMemory.helperOutcome) return;
     const existing = this.memoryWrites.get(run.id);
     if (existing) return existing;
+    if (!memory.hasBinding(owner.agentID, run.projectMemory)) {
+      this.store.markProjectMemoryUpdate(run.id, undefined);
+      return;
+    }
     const saving = memory.record(owner.agentID, session.id, run, this.stop.signal).then(update => {
-      if (!update) return;
-      this.store.markProjectMemoryUpdate(run.id, { revision: update.revision, changes: update.changes });
-      this.notify(session.id);
+      if (this.stop.signal.aborted) return;
+      this.store.markProjectMemoryUpdate(run.id, update ? { revision: update.revision, changes: update.changes } : undefined);
+      if (update) this.notify(session.id);
     }).catch(error => {
       memory.noteWriteFailure(run.projectMemory!.identity, error);
     }).finally(() => this.memoryWrites.delete(run.id));

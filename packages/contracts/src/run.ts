@@ -117,6 +117,8 @@ export type RunRecord = {
     helperOutcome?: 'completed' | 'failed' | 'cancelled';
   };
   projectMemoryUpdate?: { revision: string; changes: { tasks?: number; decisions?: number; handoff?: true; plan?: true; architecture?: true; requirements?: true; skipped?: number; limited?: true } };
+  /** Project document settlement ended without an update to display. */
+  projectMemorySettled?: true;
   /** The owner took the unsent message back into the composer; the value names the request that did. */
   restored?: string;
   /** Builder drafts this turn wrote before the owner stopped it or it failed; they stay available to continue. */

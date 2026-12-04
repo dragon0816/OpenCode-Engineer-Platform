@@ -5,7 +5,7 @@ export const validDocumentRoot = (root: unknown): root is string => root === def
 
 export function reservedDocumentPath(path: string, roots: readonly string[] = [defaultDocumentRoot]) {
   const normalized = path.replaceAll('\\', '/').toLowerCase();
-  if (/(?:^|\/)\.oep(?:\/|$)/.test(normalized)) return true;
+  if (/(?:^|\/)\.oep(?:\/|$)/.test(normalized) || /^docs\/history(?:\/|$)/.test(normalized)) return true;
   return roots.some(root => {
     if (!normalized.startsWith(root + '/')) return false;
     const tail = normalized.slice(root.length + 1);

@@ -2226,7 +2226,7 @@ export default {
   'project.memory-markdown': 'Project document Markdown',
   'project.memory-updated': 'Project documents updated: {changes}',
   'project.memory-skipped': '{count} operations skipped',
-  'project.memory-limited': 'Some updates reached the document size limit',
+  'project.memory-limited': 'Updates were limited to preserve existing content or fit document limits',
   'project.memory-partial': 'Showing a preview of this large document. Open the file in the project folder to edit it.',
   'project.memory-source-reference': 'Source conversation {id}',
   'project.memory-saved': 'Project document saved.',

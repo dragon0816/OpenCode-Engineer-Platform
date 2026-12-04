@@ -6,7 +6,7 @@ import type { WorkspaceRequest, WorkspaceTask, WorkspaceTaskReply } from './work
 
 const workspaceWorkers = new ModelSeat(8);
 const idle: Worker[] = [];
-const reuse = new Set<keyof WorkspaceTask>(['helperProject', 'stageHelperTurn', 'collectHelperTurn']);
+const reuse = new Set<keyof WorkspaceTask>(['helperProject', 'stageHelperTurn', 'collectHelperTurn', 'projectMemoryFile', 'projectMemoryGit']);
 export class UnverifiedWorkspaceCleanup extends Error {}
 
 export function workspaceTask<K extends keyof WorkspaceTask>(operation: K,
@@ -21,7 +21,10 @@ async function executeWorkspaceTask<K extends keyof WorkspaceTask>(operation: K,
   signal.throwIfAborted();
   // Let the worker finish the current bounded Windows call and verify cleanup or rollback before returning.
   const cancellation = new Int32Array(new SharedArrayBuffer(4));
-  const cancel = () => Atomics.store(cancellation, 0, 1);
+  const cancel = () => {
+    Atomics.store(cancellation, 0, 1);
+    Atomics.notify(cancellation, 0);
+  };
   const request: WorkspaceRequest = { operation, args, cancellation };
   const reusable = reuse.has(operation);
   let worker = reusable ? idle.pop() : undefined;

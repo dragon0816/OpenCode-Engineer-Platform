@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { createInterface } from 'node:readline/promises';
 import { test, type TestContext } from 'node:test';
 import { ProjectMemory } from '../../apps/adapter/src/runs/project-memory.ts';
+import { memoryTransaction } from '../../apps/adapter/src/runs/project-memory-transaction.ts';
+import { oepPython } from '../../apps/launcher/src/paths.ts';
 import { walkProjectFolder } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { fileReadArgs } from '../../apps/adapter/src/runs/controlled-files.ts';
 import { checkedCopyPath } from '../../apps/adapter/src/runs/external-copy.ts';
 import { defaultDocumentRoot, reservedDocumentPath } from '../../apps/adapter/src/runs/project-document-paths.ts';
-import { decisionBlock, decisions, emptyDocument, markdownDocument, parseDocsOperation, projectMemoryLimits,
+import { decisionBlock, decisions, emptyDocument, markdownDocument, memoryHash, parseDocsOperation, projectMemoryLimits,
   taskLine, validateDocument } from '../../apps/adapter/src/runs/project-memory-format.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 import type { RunRecord } from '../../packages/contracts/src/run.ts';
@@ -48,6 +53,38 @@ async function verified(memory: ProjectMemory, options: { evidence?: NonNullable
   return { id: randomUUID(), state: 'verified', createdAt: options.time ?? time, finishedAt: options.time ?? time,
     workspace: '', mode: 'web-chat', errors: [], retries: 0, projectMemory: { ...capture,
       evidence: options.evidence ?? { applied: 0, staged: 1, commands: 0 }, operations: options.operations } };
+}
+
+async function withLockedFile(path: string, action: () => Promise<void>, exclusive = false) {
+  const script = exclusive ? `
+import ctypes as c, sys
+from ctypes import wintypes as w
+win = c.WinDLL('kernel32', use_last_error=True)
+win.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
+win.CreateFileW.restype = w.HANDLE
+handle = win.CreateFileW(sys.argv[1], 0x80000000, 0, None, 3, 0, None)
+if handle == c.c_void_p(-1).value:
+    raise c.WinError(c.get_last_error())
+print('locked', flush=True)
+sys.stdin.read()
+win.CloseHandle(w.HANDLE(handle))
+` : `
+import sys
+with open(sys.argv[1], 'rb'):
+    print('locked', flush=True)
+    sys.stdin.read()
+`;
+  const child = spawn(oepPython(), ['-I', '-B', '-c', script, path], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  const exit = once(child, 'close');
+  const output = createInterface({ input: child.stdout });
+  try {
+    assert.equal((await output[Symbol.asyncIterator]().next()).value, 'locked');
+    await action();
+  } finally {
+    output.close();
+    child.stdin.end();
+    assert.equal((await exit)[0], 0);
+  }
 }
 
 test('document validation uses UTF-8 limits and common secret sanitization', () => {
@@ -101,6 +138,79 @@ test('project documents share physical binding identity, exclude Git paths, reje
     binding.revision++;
     assert.equal((await memory.read('one')).markdown, emptyDocument('HANDOFF'));
     await assert.rejects(memory.record('one', randomUUID(), run, blankSignal));
+  });
+
+test('Windows sharing violations preserve the journal and settle a decision once after the lock is released',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { memory, path, binding } = fixture(t);
+    const owned = join(path, '.oep');
+    mkdirSync(owned);
+    const handoff = join(owned, 'HANDOFF.md');
+    const journal = join(owned, 'transaction.json');
+    const original = '# Handoff\r\n\r\nRotate the secret: see vault runbook, Cafe\u0301';
+    writeFileSync(handoff, original);
+    const before = await memory.read('one');
+    const saved = original + '\r\n\r\nOwner follow-up\r\n';
+    await withLockedFile(handoff, async () => {
+      await assert.rejects(memory.save('one', 'HANDOFF', before.revision, saved, blankSignal), code('project-memory-unavailable'));
+      assert.equal(readFileSync(handoff, 'utf8'), original);
+      assert.match(readFileSync(journal, 'utf8'), /Owner follow-up/);
+      assert.doesNotMatch(readFileSync(journal, 'utf8'), /vault runbook/);
+    });
+    assert.equal((await memory.read('one')).markdown, saved);
+    assert.deepEqual(readFileSync(handoff), Buffer.from(saved));
+    assert.equal(readFileSync(journal, 'utf8'), '');
+    writeFileSync(handoff, original);
+
+    const start = await memory.read('one', 'DECISIONS');
+    const session = randomUUID();
+    const decision = { action: 'decision', revision: start.revision, id: 'once', title: 'Once', decision: 'Continue', reason: 'Verified', alternatives: 'Pause' };
+    const run = await verified(memory, { operations: [decision], evidence: { applied: 1, staged: 0, commands: 0 } });
+    await withLockedFile(handoff, async () => {
+      await assert.rejects(memory.record('one', session, run, blankSignal), code('project-memory-unavailable'));
+      assert.equal(readFileSync(handoff, 'utf8'), original);
+      assert.equal(existsSync(join(owned, 'documents.json')), false);
+      assert.match(readFileSync(journal, 'utf8'), /Latest verification/);
+    });
+    const update = await memory.record('one', session, run, blankSignal);
+    assert.equal(update?.changes.decisions, 1);
+    assert.deepEqual(await memory.record('one', session, run, blankSignal), update);
+    assert.equal(readFileSync(journal, 'utf8'), '');
+    assert.deepEqual(readFileSync(handoff).subarray(0, Buffer.byteLength(original)), Buffer.from(original));
+    assert.deepEqual(decisions((await memory.read('one', 'DECISIONS')).markdown).map(row => row.id), ['once']);
+
+    await withLockedFile(join(owned, 'documents.json'), async () => {
+      await assert.rejects(memory.read('one'), code('project-memory-unavailable'));
+    }, true);
+    await withLockedFile(join(owned, 'DECISIONS.md'), async () => {
+      await assert.rejects(memoryTransaction(binding, worker => worker.file('.oep/DECISIONS.md',
+        { operation: 'contains', id: 'once', maximum: projectMemoryLimits.file })), code('project-memory-unavailable'));
+    }, true);
+    assert.equal((await memory.read('one')).sessions[0].session, session);
+    assert.ok(readdirSync(owned).every(name => !name.includes('.corrupt-')));
+
+    writeFileSync(handoff, original);
+    writeFileSync(journal, JSON.stringify([{ path: '.oep/HANDOFF.md', maximum: projectMemoryLimits.file, before: memoryHash(original),
+      after: memoryHash(saved), patch: [[0, 2], saved.split('\r\n').slice(2).join('\r\n')] }]));
+    assert.equal((await memory.read('one')).markdown, saved);
+    assert.equal(readFileSync(journal, 'utf8'), '');
+    assert.ok(readdirSync(owned).every(name => !name.includes('.corrupt-')));
+  });
+
+test('Git timeout defers exclusion maintenance while project documents stay writable',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { memory, path } = fixture(t);
+    const { revision } = await memory.read('one');
+    const timeout = projectMemoryLimits.gitTimeout;
+    const markdown = '# Handoff\n\nSynthetic note during a Git timeout.\n';
+    try {
+      projectMemoryLimits.gitTimeout = 1;
+      assert.equal((await memory.save('one', 'HANDOFF', revision, markdown, blankSignal)).markdown, markdown);
+      assert.throws(() => git(path, 'check-ignore', '.oep/HANDOFF.md'));
+    } finally { projectMemoryLimits.gitTimeout = timeout; }
+    const current = await memory.read('one');
+    assert.equal((await memory.save('one', 'HANDOFF', current.revision, markdown + '\nAnother note.\n', blankSignal)).issue, undefined);
+    assert.match(git(path, 'check-ignore', '.oep/HANDOFF.md'), /\.oep\/HANDOFF\.md/);
   });
 
 test('docs mode preserves tracked owner files and repository guidance and records settled helper outcomes without transcripts',
@@ -229,8 +339,8 @@ test('verified turns archive every summary, cap Handoff and the diff ring, and l
 test('settled project-memory transactions let the adapter event loop keep ticking',
   { skip: process.platform !== 'win32' }, async t => {
     const { memory } = fixture(t);
-    const run = await verified(memory);
     const interval = 20;
+    const delay = monitorEventLoopDelay({ resolution: interval });
     let prior = performance.now(), maximumDrift = 0, ticks = 0;
     const timer = setInterval(() => {
       const now = performance.now();
@@ -238,12 +348,21 @@ test('settled project-memory transactions let the adapter event loop keep tickin
       prior = now;
       ticks++;
     }, interval);
+    delay.enable();
     try {
-      const update = await memory.record('one', randomUUID(), run, blankSignal);
-      assert.equal(update?.changes.handoff, true);
+      for (let index = 0; index < 10; index++) {
+        const run = await verified(memory, { time: time + index });
+        const update = await memory.record('one', randomUUID(), run, blankSignal);
+        assert.equal(update?.changes.handoff, true);
+      }
       assert.ok(ticks > 0, 'The timer must run before the transaction settles');
       assert.ok(maximumDrift < 350, 'Maximum timer drift was ' + maximumDrift + ' ms');
-    } finally { clearInterval(timer); }
+    } finally {
+      delay.disable();
+      clearInterval(timer);
+      t.diagnostic(`10 settlements, event-loop delay p99 ${(delay.percentile(99) / 1e6).toFixed(1)} ms, ` +
+        `max ${(delay.max / 1e6).toFixed(1)} ms, maximum timer drift ${maximumDrift.toFixed(1)} ms`);
+    }
   });
 
 test('automatic and owner edits preserve existing CRLF, NFD, and credential-related task wording',
@@ -253,7 +372,7 @@ test('automatic and owner edits preserve existing CRLF, NFD, and credential-rela
     mkdirSync(join(path, 'docs'));
     const file = join(path, 'docs/TASKS.md');
     const owner = '# Existing tracker\r\n\r\n- [ ] WORK-1: Rotate the secret: see vault runbook\r\n' +
-      '- [ ] WORK-2: Document Bearer tokens flow\r\n- [ ] WORK-3: Cafe\u0301\r\n';
+      '- [ ] WORK-2: Document Bearer tokens flow\r\n- [ ] WORK-3: Cafe\u0301\r\n- [ ] WORK-4: Verify the public notes\r\n';
     writeFileSync(file, owner);
     git(path, 'add', '--', 'docs/TASKS.md');
     const run = await verified(memory);
@@ -266,9 +385,15 @@ test('automatic and owner edits preserve existing CRLF, NFD, and credential-rela
     assert.equal(readFileSync(file, 'utf8').slice(0, owner.length), owner);
     const operation = await memory.operation('one', run.projectMemory!, { action: 'task', revision: (await memory.read('one', 'TASKS')).revision,
       id: 'work-1', status: 'doing', text: 'Updated by assistant' });
-    const stale = await verified(memory, { operations: [operation], time: time + 2 });
-    await assert.rejects(memory.record('one', randomUUID(), stale, blankSignal), code('project-memory-owner-content'));
-    assert.equal(readFileSync(file, 'utf8').slice(0, owner.length), owner);
+    const allowed = { ...operation, id: 'work-4', text: 'Verified by assistant' };
+    const stale = await verified(memory, { operations: [operation, allowed], time: time + 2 });
+    const session = randomUUID();
+    const settled = await memory.record('one', session, stale, blankSignal);
+    assert.deepEqual(settled?.changes, { skipped: 1, limited: true, tasks: 2, handoff: true });
+    assert.deepEqual(await memory.record('one', session, stale, blankSignal), settled);
+    assert.match(readFileSync(file, 'utf8'), /\[work-4\] \[doing\].*Verified by assistant/);
+    assert.match(readFileSync(file, 'utf8'), /- \[ \] WORK-1: Rotate the secret: see vault runbook\r\n/);
+    assert.match(readFileSync(file, 'utf8'), /- \[ \] WORK-3: Cafe\u0301\r\n/);
 
     await memory.configure('one', (await memory.read('one')).revision, '.oep', blankSignal);
     const own = join(path, '.oep/TASKS.md');
@@ -289,7 +414,8 @@ test('large docs prioritize open tasks and newest decisions and append updates w
     mkdirSync(join(path, 'docs'));
     const filler = 'Closed background detail\n'.repeat(15_000);
     const bodies = {
-      TASKS: '# Owner tasks\n' + filler + '- [ ] WORK-9: Open work after the completed backlog\n',
+      TASKS: '# Owner tasks\n- [ ] WORK-8: Open work before the backlog\n- [ ] Review the synthetic draft\n' + filler +
+        '- [x] Review the synthetic draft\n- [ ] WORK-9: Open work after the completed backlog\n',
       DECISIONS: '# Owner decisions\n\n## Old decision\n' + filler + '\n## Newest owner decision\nConfirmed\n',
       HANDOFF: '# Owner handoff\n\nStart with this handoff.\n' + filler,
     };
@@ -299,7 +425,8 @@ test('large docs prioritize open tasks and newest decisions and append updates w
     assert.match(first!.projection, /Start with this handoff/);
     assert.match(first!.projection, /Newest owner decision/);
     assert.doesNotMatch(first!.projection, /Old decision/);
-    assert.equal((await memory.read('one', 'TASKS')).items[0].id, 'work-9');
+    const { items } = await memory.read('one', 'TASKS');
+    assert.deepEqual(items.map(row => row.id).sort(), ['work-8', 'work-9']);
     const decision = await memory.read('one', 'DECISIONS');
     const append = await memory.operation('one', first!.capture, { action: 'decision', title: 'New synthetic decision',
       id: 'new', decision: 'Proceed', reason: 'Check append', alternatives: 'Wait', revision: decision.revision });
@@ -314,9 +441,38 @@ test('large docs prioritize open tasks and newest decisions and append updates w
       assert.ok(final.length > text.length);
     }
     assert.equal((await memory.read('one')).warning, 'project-memory-appended');
+    const tasksFile = join(path, 'docs/TASKS.md');
+    const handoffFile = join(path, 'docs/HANDOFF.md');
+    const initialHandoff = readFileSync(handoffFile, 'utf8');
+    const sameSession = randomUUID();
+    const close = async (at: number) => {
+      const { revision } = await memory.read('one', 'TASKS');
+      const operations = [9, 8].map(id => ({ action: 'task', revision, id: `work-${id}`, status: 'done', text: `Finished work ${id}` }));
+      const turn = await verified(memory, { time: at, operations, evidence: { applied: 0, staged: 0, commands: 0, tests: 1 } });
+      return memory.record('one', sameSession, turn, blankSignal);
+    };
+    assert.equal((await close(time + 100))?.changes.tasks, 2);
+    assert.ok((await memory.read('one', 'TASKS')).items.every(row => row.id !== 'work-8' && row.id !== 'work-9'));
+    const closed = readFileSync(tasksFile, 'utf8');
+    assert.match(closed, /^# Owner tasks\n- \[work-8\] \[done\]/);
+    assert.match(closed.slice(-projectMemoryLimits.file), /- \[ \] WORK-9: Open work after the completed backlog\n[\s\S]*\[work-9\] \[done\]/);
+    for (let index = 1; index <= 3; index++) assert.equal((await close(time + 100 + index))?.changes.tasks, undefined);
+    assert.equal(readFileSync(tasksFile, 'utf8'), closed);
+    const tail = readFileSync(handoffFile, 'utf8').slice(initialHandoff.length);
+    assert.equal(tail.split('\n').filter(Boolean).length, 4);
+    assert.doesNotMatch(tail, /^## /m);
+    const current = (await memory.capture('one', true))!.projection;
+    assert.match(current, /Latest verification\n.*Passed 1 project test commands/);
+    assert.match(current, /Recent sessions\n.*Staged 1 change proposals/);
+    assert.match(current, new RegExp(sameSession));
     writeFileSync(join(path, '.oep', 'owner-note.md'), 'Owner-tracked file');
     git(path, 'add', '.oep/owner-note.md');
     assert.equal((await memory.read('one')).issue, undefined);
+    await memory.configure('one', (await memory.read('one')).revision, '.oep', blankSignal);
+    assert.equal(reservedDocumentPath('docs/history/2026-01.md'), true);
+    assert.match(git(path, 'check-ignore', 'docs/history/2026-01.md'), /docs\/history/);
+    assert.equal(walkProjectFolder(path, projectMemoryLimits.docsScan, () => {}).files.some(([name]) => name.startsWith('docs/history/')), false);
+    assert.deepEqual(await memory.readReference('one', 'docs/history'), { files: ['docs/history/2026-01.md'] });
   });
 
 test('decision text corrections append dated notes and queued operations rebase or report a skip',
@@ -331,12 +487,15 @@ test('decision text corrections append dated notes and queued operations rebase 
     const queued = await memory.operation('one', capture, typed);
     const duplicate = await memory.operation('one', capture, { ...typed, id: 'first' });
     const corrected = await memory.save('one', 'DECISIONS', snapshot.revision, snapshot.markdown.replace('Initial reason', 'Corrected reason'), blankSignal);
-    assert.match(corrected.markdown, /Corrected reason[\s\S]+### \d{4}-\d{2}-\d{2} · 修正 \/ Correction/);
+    assert.match(corrected.markdown, /Reason: Initial reason[\s\S]+### \d{4}-\d{2}-\d{2} · 修正 \/ Correction[\s\S]+> Reason: Corrected reason/);
     const run = await verified(memory, { evidence: { applied: 0, staged: 0, commands: 0 }, operations: [queued, duplicate] });
     const update = await memory.record('one', randomUUID(), run, blankSignal);
     assert.equal(update?.changes.decisions, 1);
     assert.equal(update?.changes.skipped, 1);
     assert.match((await memory.read('one', 'DECISIONS')).markdown, /Corrected reason[\s\S]+Second decision/);
+    const projection = (await memory.capture('one', true))!.projection;
+    assert.match(projection, /First decision/);
+    assert.doesNotMatch(projection, /Correction/);
   });
 
 test('corrupt document state is quarantined and rebuilt once from surviving Markdown',

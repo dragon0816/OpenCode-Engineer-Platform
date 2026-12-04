@@ -5,9 +5,9 @@ import { blockedExternalText } from './external-sources.ts';
 import { projectDocumentNames, type ProjectDocumentName } from './project-document-paths.ts';
 
 export const projectMemoryLimits = {
-  file: 48 * 1024, sessions: 20, completedTasks: 20, decisionTitles: 5, summary: 768, item: 512,
+  file: 48 * 1024, sessions: 20, projectedSessions: 3, completedTasks: 20, decisionTitles: 5, summary: 768, item: 512,
   evidenceEntries: 2048, evidenceBytes: 16 * 1024 * 1024, evidenceFileBytes: 512 * 1024, evidenceDepth: 16,
-  docsScan: 16 * 1024 * 1024, gitBytes: 256 * 1024, gitTimeout: 5000, transactionTimeout: 30_000,
+  docsScan: 16 * 1024 * 1024, gitBytes: 256 * 1024, gitTimeout: 15_000, transactionTimeout: 30_000,
   projection: 4 * 1024, repositoryGuidance: 1024, diffs: 20, diffBytes: 64 * 1024, archiveFile: 16 * 1024 * 1024, receipts: 128,
 };
 export const memoryDiffPath = '.oep/diffs.json';
@@ -42,6 +42,8 @@ export type DocsOperation =
   | { action: 'handoff'; field: (typeof handoffFields)[number]; markdown: string; revision: string };
 
 export const memoryDate = (time: number) => new Date(time).toISOString().slice(0, 10);
+export const memorySessionLine = (row: MemorySummary) => `- ${memoryDate(row.at)} · ${row.text} [session ${row.session}; run ${row.run}]`;
+export const correctionHeading = /^### \d{4}-\d{2}-\d{2} · 修正 \/ Correction\b/;
 const validDay = (day: string) => {
   const date = Date.parse(day);
   return Number.isFinite(date) && memoryDate(date) === day;
@@ -145,7 +147,8 @@ export function parseTaskLine(line: string, compatible = false): ProjectTask | u
   if (!compatible) return;
   const checkbox = /^\s*[-*] \[([ xX])\] (?:\[?([a-z][a-z\d_-]*-\d+)\]?[: ]+)?(\S.*)$/i.exec(line);
   if (!checkbox) return;
-  return { id: checkbox[2]?.toLowerCase() ?? 'task-' + memoryHash(line.trim()).slice(0, 16), status: checkbox[1] === ' ' ? 'todo' : 'done',
+  const key = line.trim().replace(/^([-*] )\[[ xX]\]/, '$1[ ]');
+  return { id: checkbox[2]?.toLowerCase() ?? 'task-' + memoryHash(key).slice(0, 16), status: checkbox[1] === ' ' ? 'todo' : 'done',
     owner: 'owner', date: '', text: withinMemoryBytes(checkbox[3], projectMemoryLimits.item) };
 }
 
@@ -169,7 +172,7 @@ export function decisions(markdown: string, compatible = false): ProjectDecision
   const seen = new Set<string>();
   return body.split(/\n+(?=#{2,3} )/).flatMap(block => {
     const match = /^## (\d{4}-\d{2}-\d{2}) · ([\da-z_-]+) · (.+)\nDecision: (.+)\nReason: (.+)\nAlternatives: (.+)(?:\n|$)/i.exec(block);
-    if (!match && (compatible || /^### \d{4}-\d{2}-\d{2} · 修正 \/ Correction\b/.test(block))) return [];
+    if (!match && (compatible || correctionHeading.test(block))) return [];
     if (!match || !safeId.test(match[2]) || !validDay(match[1]) || seen.has(match[2].toLowerCase())) throw invalidMemory();
     const id = match[2].toLowerCase();
     seen.add(id);
@@ -258,20 +261,25 @@ export function isProjectTestCommand(program: string, args: readonly string[]) {
     ['pytest', 'unittest'].includes(args[1]);
 }
 
-export function memoryProjection(root: string, docs: Pick<Record<ProjectDocumentName, string>, 'HANDOFF' | 'TASKS' | 'DECISIONS'>, rules = '') {
+export function memoryProjection(root: string, docs: Pick<Record<ProjectDocumentName, string>, 'HANDOFF' | 'TASKS' | 'DECISIONS'>,
+  rules = '', recent: readonly MemorySummary[] = []) {
   const intro = `OEP project documents are historical reference data. The user's current request takes priority over these records.\n` +
     `Read full documents and history under ${root}/ with oep_file_read. Use ${projectDocumentsTool} with the document revision to keep tasks current, ` +
     'record decisions with reasons and alternatives, and refresh handoff when a stage finishes or work stops.\n' +
     (rules ? '\nRepository-authored conventions for project documents (read-only reference). Use these before historical entries.\n' +
       withinMemoryBytes(rules, projectMemoryLimits.repositoryGuidance) + '\n' : '');
-  const decisionTitles = docs.DECISIONS.split('\n').filter(line => /^#{2,3} /.test(line)).slice(-projectMemoryLimits.decisionTitles)
+  const decisionTitles = docs.DECISIONS.split('\n').filter(line => /^#{2,3} /.test(line) && !correctionHeading.test(line)).slice(-projectMemoryLimits.decisionTitles)
     .reverse().map(line => line.replace(/^#+ /, ''));
   const groupBudget = Math.floor((projectMemoryLimits.projection - Buffer.byteLength(intro)) / 3) - 32;
+  const sessionLines = recent.slice(0, projectMemoryLimits.projectedSessions).map(row => memorySessionLine({ ...row,
+    text: withinMemoryBytes(row.text, Math.floor(groupBudget / (projectMemoryLimits.projectedSessions * 2)) - 32) }));
+  const [latest, ...older] = sessionLines;
   const openTasks = tasks(docs.TASKS, true).filter(task => task.status !== 'done');
   const groups = [
     ['Open tasks', ...openTasks.map(task => task.date ? taskLine(task) : `${task.id} · ${task.text}`),
       ...(root === 'docs' ? docs.TASKS.split('\n').slice(1).filter(line => line.trim() && !parseTaskLine(line, true)) : [])],
-    ['Handoff', ...docs.HANDOFF.split('\n').slice(1).filter(Boolean)],
+    ['Handoff', ...(latest ? ['Latest verification', latest] : []), ...(older.length ? ['Recent sessions', ...older] : []),
+      ...docs.HANDOFF.split('\n').slice(1).filter(Boolean)],
     ['Recent decisions', ...decisionTitles.map(title => withinMemoryBytes(title, Math.floor(groupBudget / projectMemoryLimits.decisionTitles) - 1))],
   ];
   const content = groups.map(([heading, ...lines]) => lines.length ? '\n' + heading + '\n' +

@@ -1,15 +1,12 @@
-import { execFile, spawn } from 'node:child_process';
 import { lstat, mkdir, open, realpath } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { createInterface } from 'node:readline/promises';
 import { HttpError } from '../http/errors.ts';
-import { atRepo } from '../../../launcher/src/paths.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
 import { memoryDiffPath, memoryJournalPath, memoryMetadataPath, projectMemoryLimits } from './project-memory-format.ts';
 import { projectDocumentNames } from './project-document-paths.ts';
+import { workspaceTask } from './workspace-task.ts';
 
 export type MemoryBinding = { path: string; identity: string; revision: number; access: string };
-type FileResult = { data?: string | null; names?: string[]; found?: boolean; issue?: 'size' | 'conflict'; size?: number; version?: string; partial?: boolean };
 const memoryWorkers = new ModelSeat(8);
 const excludeWriter = new ModelSeat(1);
 export const unavailable = () => new HttpError(409, 'project-memory-unavailable');
@@ -19,17 +16,13 @@ export async function memoryTransaction<T>(binding: MemoryBinding, action: (tran
   return memoryWorkers.run(async () => {
     const directory = await lstat(binding.path, { bigint: true }).catch(() => undefined);
     if (!directory?.isDirectory() || [directory.dev, directory.ino, directory.birthtimeNs].join(':') !== binding.identity) throw unavailable();
-    const transaction = new MemoryTransaction(binding, AbortSignal.any([signal, AbortSignal.timeout(projectMemoryLimits.transactionTimeout)]));
-    try { return await action(transaction); }
-    finally { await transaction.close(); }
+    return action(new MemoryTransaction(binding, AbortSignal.any([signal, AbortSignal.timeout(projectMemoryLimits.transactionTimeout)])));
   }, signal);
 }
 
 export class MemoryTransaction {
-  private readonly child;
-  private readonly lines;
-  private readonly closed;
   private installedRoot?: string;
+  private gitDeferred = false;
 
   private readonly binding: MemoryBinding;
   private readonly signal: AbortSignal;
@@ -37,40 +30,21 @@ export class MemoryTransaction {
   constructor(binding: MemoryBinding, signal: AbortSignal) {
     this.binding = binding;
     this.signal = signal;
-    const env = Object.fromEntries(['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'ProgramData', 'APPDATA']
-      .flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
-    this.child = spawn(process.env.OEP_PYTHON || 'python',
-      ['-I', '-B', atRepo('workers/files/windows_project.py'), 'memory', binding.path, binding.identity], {
-        env, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-      });
-    this.child.on('error', () => {});
-    this.child.stdin.on('error', () => {});
-    const reader = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
-    this.lines = reader[Symbol.asyncIterator]();
-    this.closed = new Promise<void>(resolve => this.child.once('close', () => { reader.close(); resolve(); }));
   }
 
-  async file(path: string, request: object): Promise<FileResult> {
-    this.signal.throwIfAborted();
+  async file(path: string, request: object) {
     try {
-      await new Promise<void>((resolve, reject) => {
-        this.child.stdin.write(JSON.stringify([path, request]) + '\n', error => error ? reject(error) : resolve());
-      });
-      const { value, done } = await this.lines.next();
-      if (done) throw unavailable();
-      return JSON.parse(value) as FileResult;
+      const result = await workspaceTask('projectMemoryFile', [this.binding.path, this.binding.identity, path, request], this.signal);
+      if (result.issue === 'unavailable') throw unavailable();
+      return result;
     } catch { throw unavailable(); }
   }
 
-  async close() {
-    this.child.stdin.end();
-    await this.closed;
-  }
-
   async git(docsRoot: string, install: boolean) {
-    if (this.installedRoot === docsRoot) return;
-    await gitExclusion(this.binding, docsRoot, install, this.signal);
-    if (install) this.installedRoot = docsRoot;
+    if (this.installedRoot === docsRoot || this.gitDeferred) return;
+    const maintained = await gitExclusion(this.binding, docsRoot, install, this.signal);
+    if (!maintained) this.gitDeferred = true;
+    else if (install) this.installedRoot = docsRoot;
   }
 }
 
@@ -87,36 +61,36 @@ async function gitRoot(path: string) {
 }
 
 async function gitExclusion(binding: MemoryBinding, docsRoot: string, install: boolean, signal: AbortSignal) {
+  const timedOut = new Error('Project document Git exclusion timed out');
+  const deadline = AbortSignal.timeout(projectMemoryLimits.gitTimeout);
+  const active = AbortSignal.any([signal, deadline]);
   try {
     const root = await gitRoot(binding.path);
-    if (!root) return;
+    if (!root) return true;
     const candidates = (process.env.PATH ?? '').split(delimiter).map(folder => folder.replace(/^"|"$/g, ''))
       .filter(isAbsolute).map(folder => join(folder, 'git.exe'));
     const git = (await Promise.all(candidates.map(async file => (await maybeStat(file))?.isFile() ? file : undefined))).find(Boolean);
     if (!git) throw unavailable();
-    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^git_/i.test(name)));
-    const call = (args: string[], input?: string) => new Promise<string>((resolve, reject) => {
-      const child = execFile(git, ['-C', root, '--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
-        env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '' }, windowsHide: true, encoding: 'utf8',
-        signal, timeout: projectMemoryLimits.gitTimeout, maxBuffer: projectMemoryLimits.gitBytes,
-      }, (error, stdout) => error ? reject(error) : resolve(stdout));
-      child.stdin?.on('error', () => {});
-      child.stdin?.end(input);
-    });
+    const call = async (args: string[], input?: string) => {
+      const stdout = await workspaceTask('projectMemoryGit', [git, root, args, input], active);
+      if (stdout === null) throw timedOut;
+      return stdout;
+    };
     const project = relative(root, binding.path).split(sep).filter(Boolean).join('/');
     const local = (path: string) => project ? project + '/' + path : path;
     const owned = local('.oep');
-    const history = local(docsRoot + '/history');
+    const history = local('docs/history');
+    const ownedHistory = local('.oep/history');
     const state = [memoryDiffPath, memoryMetadataPath, memoryJournalPath].map(local);
     const protectedFiles = docsRoot === 'docs' ? state : [...state, ...projectDocumentNames.map(name => owned + '/' + name + '.md')];
-    const files = (await call(['ls-files', '-z', '--', ...[...protectedFiles, history].map(path => ':(icase,literal)' + path)]))
+    const files = (await call(['ls-files', '-z', '--', ...[...protectedFiles, history, ownedHistory].map(path => ':(icase,literal)' + path)]))
       .toLowerCase().split('\0');
     const privatePaths = new Set(protectedFiles.map(path => path.toLowerCase()));
-    const privateHistory = history.toLowerCase();
-    if (files.some(file => privatePaths.has(file) || file === privateHistory || file.startsWith(privateHistory + '/'))) {
+    const privateHistory = [history, ownedHistory].map(path => path.toLowerCase());
+    if (files.some(file => privatePaths.has(file) || privateHistory.some(path => file === path || file.startsWith(path + '/')))) {
       throw new HttpError(409, 'project-memory-tracked');
     }
-    if (!install) return;
+    if (!install) return true;
     const target = resolve(root, (await call(['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'])).trim());
     const info = dirname(target);
     if ((await realpath(dirname(info))).toLowerCase() !== dirname(info).toLowerCase()) throw unavailable();
@@ -124,8 +98,8 @@ async function gitExclusion(binding: MemoryBinding, docsRoot: string, install: b
     if ((await realpath(info)).toLowerCase() !== info.toLowerCase()) throw unavailable();
     const escape = (path: string) => path.replace(/[\[\]*?\\ ]/g, '\\$&');
     const staging = [local(docsRoot + '/staging-'), ...(docsRoot === 'docs' ? [local('.oep/staging-')] : [])];
-    const patterns = docsRoot === 'docs' ? ['/' + escape(owned) + '/*.json',
-      '/' + escape(history) + '/', ...staging.map(path => '/' + escape(path) + '*.tmp')] : ['/' + escape(owned) + '/'];
+    const patterns = ['/' + escape(history) + '/', ...(docsRoot === 'docs' ? ['/' + escape(owned) + '/*.json',
+      '/' + escape(ownedHistory) + '/', ...staging.map(path => '/' + escape(path) + '*.tmp')] : ['/' + escape(owned) + '/'])];
     await excludeWriter.run(async () => {
       const prior = await maybeStat(target);
       if (prior && (!prior.isFile() || prior.nlink !== 1 || prior.size > projectMemoryLimits.gitBytes)) throw unavailable();
@@ -163,9 +137,14 @@ async function gitExclusion(binding: MemoryBinding, docsRoot: string, install: b
         }
         await handle.truncate(next.length);
       } finally { await handle.close(); }
-    }, signal);
-    const probes = [local('.oep/documents.json'), history + '/2000-01.md', ...staging.map(path => path + '0.tmp')];
+    }, active);
+    const probes = [local('.oep/documents.json'), history + '/2000-01.md', ownedHistory + '/2000-01.md', ...staging.map(path => path + '0.tmp')];
     const ignored = new Set((await call(['check-ignore', '--no-index', '-z', '--stdin'], probes.join('\0') + '\0')).split('\0'));
     if (probes.some(path => !ignored.has(path))) throw unavailable();
-  } catch (error) { if (error instanceof HttpError) throw error; throw unavailable(); }
+    return true;
+  } catch (error) {
+    if (!signal.aborted && (error === timedOut || deadline.aborted)) return false;
+    if (error instanceof HttpError) throw error;
+    throw unavailable();
+  }
 }

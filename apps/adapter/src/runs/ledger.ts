@@ -148,10 +148,11 @@ export class Ledger {
     });
   }
 
-  markProjectMemoryUpdate(id: string, update: NonNullable<RunRecord['projectMemoryUpdate']>) {
+  markProjectMemoryUpdate(id: string, update: RunRecord['projectMemoryUpdate']) {
     const run = this.get(id);
-    if (!run.projectMemory || run.projectMemoryUpdate || run.state !== 'verified' && !run.projectMemory.helperOutcome) return;
-    run.projectMemoryUpdate = update;
+    if (!run.projectMemory || run.projectMemoryUpdate || run.projectMemorySettled) return;
+    if (update) run.projectMemoryUpdate = update;
+    else run.projectMemorySettled = true;
     this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(run), id);
   }
 

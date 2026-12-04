@@ -1737,3 +1737,14 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Reserve only the active documentation root alongside private OEP state. Filter mixed sandbox proposals and support undo of changes applied before a root switch.
 - [x] Record dated decision corrections, include project-bound Telegram and specialist turns, rebase queued operations, recover damaged state and retain the source conversation reference in continuation drafts.
 - [x] Pass Windows verification with fixtures under .phase0. Lint, typecheck and build passed, and the scan found zero hits. The full contract suite passed 922 cases with four workers and one opt-in desktop sign-in case skipped. Project Documents passed three consecutive Chromium runs in both locales. Builder chat passed 1 test and project terminal passed 5.
+
+## 2026-12-05 Fix the project document settlement re-review findings
+
+[Decision record](DECISIONS.md#2026-12-05-recover-interrupted-project-document-updates)
+
+- [x] Propagate Windows sharing violations, preserve the journal and owner bytes, and confirm replay writes one decision and one receipt without quarantining state.
+- [x] Keep large handoffs compact, project the current verification, resolve the latest task statuses, and settle safe operations when an owner line prevents an edit.
+- [x] Reuse the workspace workers, retire terminal replay candidates, report skipped terminal paths, preserve history through a root switch, retain original decisions, and defer Git maintenance on timeout.
+- [x] Wait for the broker, composer and persisted document update in Chromium. Pass Project Documents three consecutive times in both locales, builder chat once, and all five project terminal cases.
+- [x] Run lint, typecheck, build and source scan on Windows. The scan found zero hits. Across the full run and targeted reruns, 924 contracts passed and the opt-in desktop sign-in case was skipped. The reference and host-grant fixtures used separate source and data folders under `.phase0/`.
+- [x] Measure ten settlements with a 20 ms event-loop monitor. The 99th percentile and maximum were both 34.8 ms, and the maximum timer drift was 14.9 ms during the focused contract run.

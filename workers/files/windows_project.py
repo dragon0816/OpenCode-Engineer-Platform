@@ -4,6 +4,7 @@ import base64
 import ctypes as c
 from ctypes import wintypes as w
 from contextlib import ExitStack, contextmanager
+from datetime import date
 import hashlib
 import json
 import ntpath
@@ -139,6 +140,70 @@ def memory_version(info):
     return ':'.join(map(str, (info.volume, inode(info), info.modified.dwHighDateTime, info.modified.dwLowDateTime)))
 
 
+task_lines = re.compile(rb'[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$')
+typed_task = re.compile(r'^- \[([\da-z_-]{1,80})\] \[(todo|doing|done|blocked)\] \[([\da-z_-]{1,80})\] '
+                        r'\[(\d{4}-\d{2}-\d{2})\] \[(-|[\da-f-]{36})\] (\S.*)$', re.I | re.ASCII)
+checkbox_task = re.compile(r'^\s*[-*] \[([ xX])\] (?:\[?([a-z][a-z\d_-]*-\d+)\]?[: ]+)?(\S.*)$', re.I)
+
+
+def task_status(line, item_limit):
+    text = line.decode('utf-8', 'replace')
+    typed = typed_task.fullmatch(text) if len(line) <= item_limit else None
+    if typed and typed[1][0].isalnum() and typed[3][0].isalnum():
+        try:
+            date.fromisoformat(typed[4])
+            return typed[1].lower(), typed[2].lower()
+        except ValueError:
+            pass
+    checkbox = checkbox_task.fullmatch(text)
+    if checkbox:
+        stable = re.sub(r'^([-*] )\[[ xX]\]', r'\1[ ]', text.strip())
+        key = checkbox[2].lower() if checkbox[2] else 'task-' + hashlib.sha256(stable.encode('utf-8')).hexdigest()[:16]
+        return key, 'todo' if checkbox[1] == ' ' else 'done'
+
+
+def memory_tasks(handle, size, maximum, request, head, target=None):
+    scan = request['scan']
+    item_limit = request['item']
+    ranges = [(0, size)] if size <= scan else [(0, scan // 2), (size - scan // 2, scan // 2)]
+    rows = {}
+    for start, length in ranges:
+        check(seek(handle, start, None, 0))
+        block = read_chunk(handle, c.create_string_buffer(length), length)
+        for match in task_lines.finditer(block):
+            if start and match.start() == 0 or start + length < size and match.end() == length:
+                continue
+            line = match[0].rstrip(b'\r\n')
+            task = task_status(line, item_limit)
+            if task and (target is None or task[0] == target):
+                key, status = task
+                rows.pop(key, None)
+                rows[key] = (status, line, start + match.end() <= maximum)
+    if target is not None:
+        if target not in rows:
+            return {'issue': 'size'} if size > scan else {'data': None}
+        _, line, editable = rows[target]
+        if len(line) > maximum:
+            return {'issue': 'size'}
+        return {'data': base64.b64encode(line).decode('ascii'), 'editable': editable and size <= scan}
+    heading, _, rest = head.partition(b'\n')
+    heading = heading[:maximum // 8].decode('utf-8', 'ignore').encode('utf-8')
+    sample = bytearray(heading + b'\n')
+    # Keep the most recent open rows first. Superseded rows never re-enter through the head notes.
+    selected = []
+    occupied = len(sample)
+    for done in (False, True):
+        for status, line, _ in reversed(rows.values()):
+            if (status == 'done') == done and occupied + len(line) < maximum:
+                selected.append(line)
+                occupied += len(line) + 1
+    sample.extend(b''.join(line + b'\n' for line in reversed(selected)))
+    for line in rest.splitlines():
+        if not task_status(line, item_limit) and len(sample) + len(line) < maximum:
+            sample.extend(line + b'\n')
+    return sample
+
+
 def memory_sample(handle, size, maximum, request):
     mode = request['sample']
     buffer = c.create_string_buffer(maximum)
@@ -149,28 +214,7 @@ def memory_sample(handle, size, maximum, request):
     head = head.rpartition(b'\n')[0] + b'\n' if b'\n' in head else head
     if mode != 'tasks':
         return head
-    # Scan in bounded chunks for open checkboxes and typed tasks, even after a large completed section.
-    check(seek(handle, 0, None, 0))
-    open_task = re.compile(rb'^\s*[-*] \[ \] |^- \[[\w-]+\] \[(?:todo|doing|blocked)\] ', re.I)
-    rows, pending = bytearray(), b''
-    heading, _, rest = head.partition(b'\n')
-    heading = heading[:maximum // 8].decode('utf-8', 'ignore').encode('utf-8')
-    limit = max(0, maximum - len(heading) - 2)
-    left = min(size, request['scan'])
-    while left and len(rows) < limit:
-        length = min(left, maximum)
-        lines = (pending + read_chunk(handle, buffer, length)).split(b'\n')
-        left -= length
-        pending = lines.pop() if left else b''
-        for line in lines:
-            if open_task.match(line) and len(rows) + len(line) < limit:
-                rows.extend(line + b'\n')
-        if len(pending) > maximum:
-            pending = b''
-    remaining = max(0, limit - len(rows))
-    head_notes = b'\n'.join(line for line in rest.splitlines() if not open_task.match(line))
-    return heading + b'\n' + rows + head_notes[:remaining].rpartition(b'\n')[0] + b'\n'
-
+    return memory_tasks(handle, size, maximum, request, head)
 
 
 def memory_append(handle, info, size, request, data):
@@ -266,13 +310,19 @@ def project_memory(root, expected, relative, request):
                         prefix = data[-(len(token) + 32):]
                         left -= length
                     return {'found': False}
+                if operation == 'task':
+                    target = request['id']
+                    if not relative.endswith('/TASKS.md') or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', target):
+                        raise ValueError('Invalid task lookup')
+                    result = memory_tasks(original, size, maximum, request, b'', target)
+                    return {**result, 'version': memory_version(info)}
                 if operation == 'read' and request.get('sample') and size > maximum:
                     sample = memory_sample(original, size, maximum, request)
                     return {'data': base64.b64encode(sample).decode('ascii'), 'size': size, 'version': memory_version(info), 'partial': True}
                 if size > maximum:
                     return {'issue': 'size'}
                 before = read_chunk(original, c.create_string_buffer(min(maximum, size)), size)
-            if operation == 'read':
+            if operation in ('read', 'task'):
                 return ({'data': None} if before is None else
                         {'data': base64.b64encode(before).decode('ascii'), 'size': size, 'version': memory_version(info)})
             if operation == 'contains':
@@ -299,7 +349,7 @@ def project_memory(root, expected, relative, request):
             publish_relative(parent, directory, name, data, check_current, replace=original is not None)
             return {}
         except FileNotFoundError:
-            if operation == 'read':
+            if operation in ('read', 'task'):
                 return {'data': None}
             if operation == 'list':
                 return {'names': []}
@@ -507,6 +557,16 @@ def verify_permissions(path, identity, grant):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ['memory']:
+            for line in sys.stdin.buffer:
+                path, identity, relative, request = json.loads(line)
+                try:
+                    fixed_ntfs(path)
+                    result = project_memory(path, project_inode(identity), relative, request)
+                except (OSError, ValueError):
+                    result = {'issue': 'unavailable'}
+                print(json.dumps(result), flush=True)
+            sys.exit(0)
         action, path, identity, *rest = sys.argv[1:]
         fixed_ntfs(path)
         if action == "validate" and not rest:
@@ -523,15 +583,6 @@ if __name__ == "__main__":
             print(json.dumps(explore(path, project_inode(identity), json.load(sys.stdin))))
         elif action == "preview" and len(rest) == 1:
             preview(path, project_inode(identity), rest[0])
-        elif action == 'memory' and not rest:
-            expected = project_inode(identity)
-            for line in sys.stdin.buffer:
-                relative, request = json.loads(line)
-                try:
-                    result = project_memory(path, expected, relative, request)
-                except (OSError, ValueError):
-                    result = {'issue': 'unavailable'}
-                print(json.dumps(result), flush=True)
         else:
             sys.exit(1)
     except (OSError, ValueError, subprocess.SubprocessError):

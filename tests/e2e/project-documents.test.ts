@@ -9,10 +9,11 @@ import { readFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { projectDocumentsTool } from '../../apps/adapter/src/runs/project-memory-format.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { chromium } from './chromium.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
-import { webAPI } from './web-api.ts';
+import { waitForFixtureBroker, webAPI } from './web-api.ts';
 
 const json = async <T>(response: Response, status = 200): Promise<T> => {
   const body = await response.json();
@@ -71,9 +72,11 @@ test('project documents settle, compare, preserve a conflicted draft and continu
           mkdirSync(project);
           execFileSync('git', ['init', '-q', project], { windowsHide: true, stdio: 'ignore' });
           const { revision } = await json<{ revision: number }>(await api.get('/api/agents'));
-          const { agent } = await json<{ agent: { id: string } }>(await api.post('/api/agents', { revision,
+          const { agent } = await json<{ agent: { id: string; workspaces: { id: string; isDefault: boolean }[] } }>(await api.post('/api/agents', { revision,
             name: 'Synthetic document project ' + locale, projectFolder: { path: project, classification: 'unclassified', confirm: true } }), 201);
           const path = `/api/agents/${agent.id}/project-documents`;
+          const sessions = `/api/agents/${agent.id}/workspaces/${agent.workspaces.find(workspace => workspace.isDefault)!.id}/sessions`;
+          const waitForBroker = (session: string) => waitForFixtureBroker(runtime.client, join(data, 'agents', agent.id, 'model-work', session));
           const page = await chromium(join(data, locale));
           try {
             const [name, ...cookie] = api.cookie.split('=');
@@ -94,15 +97,20 @@ test('project documents settle, compare, preserve a conflicted draft and continu
             await click(row + ' .project-rail-open');
             await page.ready("!document.querySelector('#prompt')?.disabled && localStorage.getItem('oep.activeSession')");
             const origin = await page.evaluate<string>("localStorage.getItem('oep.activeSession')");
+            await waitForBroker(origin);
             await fill('#prompt', 'Finish synthetic part one and leave part two open.');
+            await page.ready("document.querySelector('#send')?.disabled === false");
             await page.evaluate("document.querySelector('#composer').requestSubmit(document.querySelector('#send'))");
-            await page.ready("!!document.querySelector('[data-project-memory-update]') || document.querySelector('#messages')?.textContent.includes('Fixture tool catalog')",
-              90_000).catch(async cause => {
+            await until(async signal => {
+              const state = await json<{ runs: { id: string; state: string }[];
+                projectMemoryUpdates: { run: string; changes: { tasks?: number } }[] }>(await api.get(`${sessions}/${origin}/state`, signal));
+              const update = state.projectMemoryUpdates?.find(update => state.runs.some(run => run.id === update.run && run.state === 'verified'));
+              if (update) return update;
+            }, 55_000).catch(async cause => {
               const transcript = await page.evaluate<string>("document.querySelector('#messages')?.textContent ?? ''");
-              throw new Error('Project documents did not settle in Chromium: ' + transcript, { cause });
+              throw new Error('The verified turn did not settle its project documents: ' + transcript, { cause });
             });
-            assert.equal(await page.evaluate<boolean>("!!document.querySelector('[data-project-memory-update]')"), true,
-              await page.evaluate<string>("document.querySelector('#messages').textContent"));
+            await ready('[data-project-memory-update]');
             const notice = await page.evaluate<string>(query('[data-project-memory-update]') + '.textContent');
             assert.match(notice, locale === 'en' ? /Project documents updated: Tasks 2/ : /已更新專案文件：任務 2/);
             assert.match(readFileSync(join(project, '.oep/TASKS.md'), 'utf8'), /\[finished\] \[done\]/);
@@ -129,8 +137,10 @@ test('project documents settle, compare, preserve a conflicted draft and continu
             await page.ready(`${query('#prompt')}?.value.startsWith('Continue synthetic part two') && ${query('#prompt')}?.value.includes(${JSON.stringify(origin)})`);
             const continued = await page.evaluate<string>("localStorage.getItem('oep.activeSession')");
             assert.notEqual(continued, origin);
+            await waitForBroker(continued);
+            await page.ready("document.querySelector('#send')?.disabled === false");
             await page.evaluate("document.querySelector('#composer').requestSubmit(document.querySelector('#send'))");
-            await page.ready("document.querySelector('#messages')?.textContent.includes('Synthetic continuation answer.')", 90_000);
+            await page.ready("document.querySelector('#messages')?.textContent.includes('Synthetic continuation answer.')", 55_000);
             assert.ok(seen.some(text => text.includes('Continue synthetic part two') && text.includes('historical reference data')));
             assert.ok(seen.every(text => !text.includes(key)));
             if (width === 390) await click('#toggle-sidebar');

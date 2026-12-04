@@ -3533,3 +3533,11 @@ Branch `t3/orchestration-phase1-fixes`, on top of the entry above (`763c805`). A
 - A GUI decision correction retains the entry and its place and adds a dated correction note. Assistants append decisions. Turn settlement retries queued typed edits against the current document, reports skipped operations and preserves handoff progress under task size pressure. Damaged state is quarantined and reconstructed from surviving Markdown.
 - Verified project-bound Telegram and internal specialist turns use the same writer. A scheduled task runs under its declared capabilities and does not participate in interactive project memory. Read-only bindings can read memory.
 - Continuing a task pre-fills the new draft with the task and its source conversation reference.
+
+## 2026-12-05 Recover interrupted project document updates
+
+- File access errors propagate to the caller. An interrupted update leaves its journal in place until the document writes and receipt succeed. Replay references the original bytes of an unterminated owner line and also recognizes that line in an older journal. Malformed state can still be quarantined.
+- Large repository handoffs append one session line per settlement. The state file keeps the full recent list and supplies the latest verification and recent sessions for the first prompt. The task reader resolves the latest row for each task ID. It updates a row in the readable head in place or appends a status change after the backlog.
+- Automated settlement skips an edit that would remove sensitive owner content, records the skipped operation, and writes the rest. The decision editor keeps the original entry and puts the revised wording in a dated correction beneath it. Recent decision titles omit corrections.
+- A reusable workspace worker runs the Windows file helper and starts Git asynchronously. Git exclusion maintenance has a 15-second budget and retries on a later write after a timeout. `docs/history/` stays in place and remains private after a root switch, so existing history references keep their targets.
+- Startup replay marks runs that finish without a new receipt and visits pending runs in finish order. The terminal tool result identifies each skipped project document path and points to the document update tool.

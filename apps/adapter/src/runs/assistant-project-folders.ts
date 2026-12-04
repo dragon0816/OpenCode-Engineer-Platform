@@ -314,7 +314,7 @@ type ProjectFileScan = { name: string; identity: FileIdentity; data?: Buffer };
  * output folder, secret-bearing names and contents, links, and files over the per-file limit are left out and
  * counted; reading stops at the file count or byte budget.
  */
-function projectFolderCandidates(root: string, check: () => void) {
+function projectFolderCandidates(root: string, check: () => void, documentRoots?: readonly string[]) {
   const candidates: string[] = [];
   let skipped = 0;
   let visited = 0;
@@ -328,7 +328,8 @@ function projectFolderCandidates(root: string, check: () => void) {
       check();
       if (++visited > 20_000) { skipped++; return; }
       const name = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (noise.has(entry.name.toLowerCase()) || /^output$/i.test(name) || blockedExternalName.test(name)) continue;
+      if (noise.has(entry.name.toLowerCase()) || /^output$/i.test(name) || blockedExternalName.test(name) ||
+          reservedDocumentPath(name, documentRoots)) continue;
       if (entry.isDirectory() && !entry.isSymbolicLink()) {
         if (depth < 16) visit(name, depth + 1);
         else skipped++;
@@ -432,7 +433,7 @@ export function readHelperProject(binding: BindingWithDocuments, dataRoot: strin
   }
   const pendingMs = performance.now() - pendingStarted;
   if (selected.some(path => reservedDocumentPath(path, binding.documentRoots))) throw new DelegationError('external-secret', 'project file');
-  const names = selected.length ? selected : projectFolderCandidates(root, check).candidates.filter(path => !reservedDocumentPath(path, binding.documentRoots));
+  const names = selected.length ? selected : projectFolderCandidates(root, check, binding.documentRoots).candidates;
   const { files } = scanHelperFiles(root, names.filter(path => !overlay.has(pathKey(path))), budget, Boolean(selected.length), cached, check,
     pending.length ? undefined : { identity: binding.identity, grant });
   return { files, drafts, pendingMs, overlay: [...overlay.values()].flatMap(({ path, data }) => data ? [[path, data] as const] : []) };
