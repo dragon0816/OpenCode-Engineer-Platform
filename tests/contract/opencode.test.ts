@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { OpenCodeClient } from '@opencode/client';
 import { brokerMcpName } from '../../apps/adapter/src/opencode/permissions.ts';
-import { awaitBrokerReady, latestMessages, settledSubmissionCount, submitOnce, withReadyPeer } from '../../apps/adapter/src/opencode/sessions.ts';
+import { awaitBrokerReady, createSession, latestMessages, settledSubmissionCount, submitOnce, withReadyPeer } from '../../apps/adapter/src/opencode/sessions.ts';
 import { waitForOutcome } from '../../apps/adapter/src/opencode/reconcile.ts';
 import { PeerOwnershipTimeout } from '../../scripts/phase0/probe-listeners.ts';
 import { ProbeTransportError } from '../../scripts/phase0/probe-http.ts';
@@ -91,6 +91,40 @@ test('cold MCP startup reconnects a socket that failed verification before sendi
   let permissionUpdates = 0;
   await withReadyPeer(async () => { permissionUpdates++; }, AbortSignal.timeout(500));
   assert.equal(permissionUpdates, 1);
+});
+
+test('a session is created again only after a peer check that ended before any request byte', async () => {
+  const profile = { agent: 'inspector', location: { directory: 'workspace' }, model: { id: 'contract-model', providerID: 'oep-relay' } };
+  const missedPeer = () => Object.assign(new Error('transport'), {
+    name: 'ClientError', reason: 'Transport', cause: new PeerOwnershipTimeout(),
+  });
+  let attempts = 0;
+  const busy = { session: { create: async () => {
+    // Two delegations that start together each check a new connection; one check runs past its time.
+    if (++attempts === 1) throw missedPeer();
+    return { ...profile, id: 'ses_created' };
+  } } } as unknown as OpenCodeClient;
+  assert.equal(await createSession(busy, 'workspace', 'inspector', 'contract-model'), 'ses_created');
+  assert.equal(attempts, 2);
+
+  // A request that may have reached OpenCode is never sent again: a second session would be left behind.
+  let sent = 0;
+  const lost = { session: { create: async () => {
+    sent++;
+    throw Object.assign(new Error('transport'), { name: 'ClientError', reason: 'Transport', cause: new ProbeTransportError() });
+  } } } as unknown as OpenCodeClient;
+  await assert.rejects(createSession(lost, 'workspace', 'inspector', 'contract-model'), { name: 'ClientError' });
+  assert.equal(sent, 1);
+
+  // The caller's stop ends the wait for a peer that never verifies.
+  const stop = new AbortController();
+  let checks = 0;
+  const never = { session: { create: async () => {
+    if (++checks === 2) stop.abort(new Error('stopped'));
+    throw missedPeer();
+  } } } as unknown as OpenCodeClient;
+  await assert.rejects(createSession(never, 'workspace', 'inspector', 'contract-model', undefined, stop.signal), /stopped/);
+  assert.equal(checks, 2);
 });
 
 test('turn cancellation aborts both in-flight submission checks', async (t) => {

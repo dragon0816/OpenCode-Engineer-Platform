@@ -18,6 +18,7 @@ import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { processCreated } from '../../apps/adapter/src/runs/process-identity.ts';
 import { ProjectWriterJobs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { PeerOwnershipTimeout } from '../../scripts/phase0/probe-listeners.ts';
 import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
 
 type Message = { id: string; type: 'user' | 'assistant'; text?: string; time: { created: number };
@@ -540,6 +541,37 @@ test('an interrupt retries a Stop request that never reached OpenCode', { timeou
   await running(session, replacement.text);
   assert.equal(attempts, 2);
   assert.deepEqual(prompts.map(({ text }) => text), [original.text, replacement.text]);
+});
+
+test('the owner’s Stop is sent again when its connection’s peer check ran out of time, and the turn ends as stopped', { timeout: 20_000 }, async t => {
+  const { chat, store, runtime, gate, running, turn } = await harness(t);
+  const session = await chat.create('inspector');
+  const input = turn('Synthetic task stopped on a busy computer');
+  t.after(gate(input.text));
+  // The checked connection raises this before it writes any request byte: OpenCode never received the request.
+  const missedPeer = () => Object.assign(new Error('transport'), { name: 'ClientError', reason: 'Transport', cause: new PeerOwnershipTimeout() });
+  const { interrupt, active } = runtime.client.session;
+  const inbox = runtime.client.session.inbox.list;
+  let stops = 0, reads = 0, inboxReads = 0;
+  runtime.client.session.interrupt = async request => {
+    if (++stops === 1) throw missedPeer();
+    await interrupt(request);
+  };
+  await chat.submit(session, input);
+  await running(session, input.text);
+  // The reads that confirm the stop each need a connection of their own; one of each misses its check once.
+  runtime.client.session.active = async options => {
+    if (++reads === 1) throw missedPeer();
+    return active(options);
+  };
+  runtime.client.session.inbox.list = async () => {
+    if (++inboxReads === 1) throw missedPeer();
+    return inbox();
+  };
+  assert.equal((await chat.cancel(session, input.id)).state, 'cancelled');
+  assert.equal(store.get(input.id).state, 'cancelled');
+  assert.equal(stops, 2, 'the Stop that was never sent goes out once more');
+  assert.ok(reads >= 2 && inboxReads >= 2);
 });
 
 test('correcting a fork during session creation revokes its admission before the original turn consumes it', async t => {

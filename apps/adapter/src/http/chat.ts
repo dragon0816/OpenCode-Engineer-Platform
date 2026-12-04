@@ -1666,18 +1666,20 @@ export class ChatService {
 
   private async turnSettlement(sessionID: string, submissionID: string, stop?: AbortSignal) {
     const { client } = this.runtime;
-    const options = () => ({ signal: stop ? AbortSignal.any([call().signal, stop]) : call().signal });
-    const [active, inbox, permissions, session, data] = await Promise.all([
-      client.session.active(options()), client.session.inbox.list({ sessionID }, options()), client.permission.list({ sessionID }, options()),
-      client.session.get({ sessionID }, options()), latestMessages(client, sessionID, submissionID, stop),
+    // Several reads at once can each need a new connection, whose peer check can miss its time on a busy computer.
+    // Nothing was sent then, so the read is asked again instead of leaving a stopped or finished turn unconfirmed.
+    const read = <T>(operation: (options: { signal: AbortSignal }) => Promise<T>) =>
+      withReadyPeer(signal => operation({ signal }), stop ? AbortSignal.any([call().signal, stop]) : call().signal);
+    const idle = () => Promise.all([read(options => client.session.active(options)),
+      read(options => client.session.inbox.list({ sessionID }, options)), read(options => client.permission.list({ sessionID }, options))]);
+    const [[active, inbox, permissions], session, data] = await Promise.all([
+      idle(), read(options => client.session.get({ sessionID }, options)), latestMessages(client, sessionID, submissionID, stop),
     ]);
     if (session.id !== sessionID || active[sessionID] || inbox.length || permissions.length) return;
     // A submission may have left the inbox while the first transcript read was in flight.
     const reply = turnReply(data, submissionID) ??
       turnReply(await latestMessages(client, sessionID, submissionID, stop), submissionID);
-    const [activeAfter, inboxAfter, permissionsAfter] = await Promise.all([
-      client.session.active(options()), client.session.inbox.list({ sessionID }, options()), client.permission.list({ sessionID }, options()),
-    ]);
+    const [activeAfter, inboxAfter, permissionsAfter] = await idle();
     if (activeAfter[sessionID] || inboxAfter.length || permissionsAfter.length) return;
     return { succeeded: Boolean(reply?.final || session.outcome === 'succeeded' && reply?.answer),
       settled: Boolean(reply && session.outcome), absent: !reply };
@@ -1986,16 +1988,24 @@ export class ChatService {
 
   private async cancelInboxSubmission(sessionID: string, submissionID: string, limit?: AbortSignal) {
     const { client } = this.runtime;
-    const options = () => ({ signal: limit ? AbortSignal.any([call().signal, limit]) : call().signal });
-    const inbox = await client.session.inbox.list({ sessionID }, options());
+    const inbox = await this.stopRequest(signal => client.session.inbox.list({ sessionID }, { signal }), limit);
     if (inbox.some(({ id, type }) => id === submissionID && type === 'user')) {
-      await client.session.inbox.cancel({ sessionID, inboxID: submissionID }, options());
+      await this.stopRequest(signal => client.session.inbox.cancel({ sessionID, inboxID: submissionID }, { signal }), limit);
     }
+  }
+
+  /**
+   * A request of a Stop, sent again when its connection's peer check ran out of time (a busy computer). That is before
+   * any request byte, so OpenCode never received the Stop; giving up there would leave the model running. The request
+   * still ends with its usual time and with `limit`.
+   */
+  private stopRequest<T>(operation: (signal: AbortSignal) => Promise<T>, limit?: AbortSignal) {
+    return withReadyPeer(operation, limit ? AbortSignal.any([call().signal, limit]) : call().signal);
   }
 
   private async stopSubmission(sessionID: string, submissionID: string, limit?: AbortSignal) {
     await this.cancelInboxSubmission(sessionID, submissionID, limit);
-    await this.runtime.client.session.interrupt({ sessionID }, { signal: limit ? AbortSignal.any([call().signal, limit]) : call().signal });
+    await this.stopRequest(signal => this.runtime.client.session.interrupt({ sessionID }, { signal }), limit);
   }
 
   /**
@@ -2278,7 +2288,7 @@ export class ChatService {
     const interrupt = async () => {
       // No await between the check and the registration of the request.
       if (otherTurn()) return false;
-      const request = this.runtime.client.session.interrupt({ sessionID }, call()).then(() => {}, () => {});
+      const request = this.stopRequest(signal => this.runtime.client.session.interrupt({ sessionID }, { signal })).then(() => {}, () => {});
       const pending = this.lateInterrupts.get(sessionID) ?? new Set<Promise<void>>();
       pending.add(request);
       this.lateInterrupts.set(sessionID, pending);
@@ -3207,7 +3217,7 @@ export class ChatService {
         let evidence = canInspect ? await inspect(AbortSignal.timeout(2_000)).catch(() => undefined) : undefined;
         if (!evidence) {
           const asking = ownerStop ? AbortSignal.any([call().signal, ownerStop.limit.signal]) : call().signal;
-          try { await within(asking, client.session.interrupt({ sessionID }, { signal: asking })); }
+          try { await within(asking, withReadyPeer(active => client.session.interrupt({ sessionID }, { signal: active }), asking)); }
           catch { /* The durable inbox and active status remain authoritative. */ }
           if (canInspect) evidence = await until(inspect, 5_000).catch(() => undefined);
         }
