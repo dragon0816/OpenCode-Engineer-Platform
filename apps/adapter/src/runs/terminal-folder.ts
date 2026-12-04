@@ -129,20 +129,13 @@ export async function runTerminalFolder(folder: string, command: TerminalCommand
     : basename(executable).toLowerCase() === 'cmd.exe' ? cmdShellLine(executable, command.args)
       : [program, ...argv].map(windowsArgument).join(' ');
   const options = { cwd: folder, env: environment, windowsHide: true, shell: false } as const;
-  const wrapped = (helper?: string) => {
-    const wrapper = commandWrapper(helper, environment, program, line, stopFile, writerJob);
-    return spawn(wrapper.file, wrapper.args, options);
-  };
-  const helper = windows ? await jobHelper() : undefined;
+  const helper = await jobHelper();
   signal.throwIfAborted();
-  let child = windows ? wrapped(helper) : spawn(program, argv, options);
-  if (helper && child.pid === undefined) {
-    // The helper program could not be started (removed or blocked since it was verified). Nothing ran and the launch
-    // permit is untouched, so the same command starts through PowerShell.
-    child.on('error', () => {});
-    jobHelperFailed();
-    child = wrapped();
-  }
+  const wrapper = helper && commandWrapper(helper, program, line, stopFile, writerJob);
+  const child = wrapper ? spawn(wrapper.file, wrapper.args, options) : spawn(program, argv, options);
+  // The Job helper could not be started (its Python is blocked or missing). Nothing ran and the launch permit is
+  // untouched; the command fails as one that could not be started, and the log says why.
+  if (wrapper && child.pid === undefined) jobHelperFailed();
   writerJob?.wrapper(child);
   child.stdin.on('error', () => {});
   child.stdin.end();

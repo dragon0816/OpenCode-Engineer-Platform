@@ -1,27 +1,27 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { commandWrapper, windowsMembers } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
-import { helperState, jobHelper, jobHelperKey, prepareJobHelper, verifiedJobHelper } from '../../apps/adapter/src/runs/windows-job-helper.ts';
+import { processCreated } from '../../apps/adapter/src/runs/process-identity.ts';
+import { commandWrapper, endJobProcesses, windowsMembers, type WriterJob } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
+import { checkJobHelper, jobHelperNow } from '../../apps/adapter/src/runs/windows-job-helper.ts';
 
 const run = promisify(execFile);
 const windows = { skip: process.platform !== 'win32', timeout: 180_000 };
 const scratch = (name: string) => mkdtempSync(join(resolve('.phase0/tmp'), name));
-// Windows' own tools by their full paths: under Git Bash the bare names find GNU tools of the same name.
-const system32 = (...parts: string[]) => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...parts);
-const whoami = system32('whoami.exe');
-const windowsPowerShell = system32('WindowsPowerShell', 'v1.0', 'powershell.exe');
+const helper = jobHelperNow()!;
+const ask = (...args: string[]) => run(helper.file, [...helper.args, ...args], { windowsHide: true, timeout: 30_000 });
+const alive = (child: ChildProcess) => child.exitCode === null && child.signalCode === null;
 
-/** Runs one command through a wrapper and returns what it printed, its exit code and how long the whole run took. */
-async function wrapped(helper: string | undefined, cwd: string, script: string) {
+/** Runs one command through the wrapper and returns what it printed, its exit code and how long the whole run took. */
+async function wrapped(cwd: string, script: string) {
   const line = `"${process.execPath}" -e "${script}"`;
-  const { file, args } = commandWrapper(helper, process.env, process.execPath, line);
+  const { file, args } = commandWrapper(helper, process.execPath, line);
   const started = performance.now();
   const child = spawn(file, args, { cwd, windowsHide: true, env: { SystemRoot: process.env.SystemRoot, PATH: dirname(process.execPath) } });
   let stdout = '';
@@ -31,99 +31,55 @@ async function wrapped(helper: string | undefined, cwd: string, script: string) 
   return { stdout: stdout.trim(), code, ms: performance.now() - started };
 }
 
-test('the Job helper is named by its sources, so a changed source is another build', () => {
-  const key = jobHelperKey();
-  assert.match(key, /^[a-f\d]{64}$/);
-  assert.equal(jobHelperKey(), key);
-  const changed = jobHelperKey(path => path.endsWith('helper-process-job.cs') ? Buffer.from('changed') : readFileSync(path));
-  assert.notEqual(changed, key);
-});
+/** A writer Job as the registry hands it to a wrapper: an identifier and a launch permit on disk. */
+function writer(root: string) {
+  const id = randomUUID();
+  const permit = join(root, id + '.permit');
+  writeFileSync(permit, '');
+  return { id, permit } as WriterJob;
+}
 
-test('plugin recovery and CLI wrappers can use an existing Job assembly without compiling', windows, async t => {
-  const root = scratch('job-assembly-');
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const assembly = await prepareJobHelper(root);
-  assert.ok(assembly.path, assembly.reason);
-  const command = '"' + process.execPath + '" -e "console.log(12345)"';
-  for (const [script, args, expected] of [
-    ['plugin-job.ps1', '', ''],
-    ['helper-process-job.ps1', '-Executable $env:OEP_TEST_EXE -CommandLine $env:OEP_TEST_LINE -Directory $env:TMP', '12345'],
-  ]) {
-    const { stdout }: { stdout: string } = await run(windowsPowerShell, ['-NoProfile', '-NonInteractive', '-Command',
-      "function Add-Type { throw 'runtime compilation requested' }; & $env:OEP_TEST_SCRIPT " + args],
-    { encoding: 'utf8', windowsHide: true, timeout: 30_000, env: { SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root,
-      OEP_JOB_ASSEMBLY: assembly.path, OEP_PLUGIN_RECOVER: '1', OEP_PLUGIN_INSTANCE: randomUUID().replaceAll('-', ''),
-      OEP_TEST_SCRIPT: resolve('scripts/windows', script), OEP_TEST_EXE: process.execPath,
-      OEP_TEST_LINE: Buffer.from(command).toString('base64') } });
-    assert.equal(stdout.trim(), expected);
+/** Starts a program that prints its PID and then idles, in the writer's Job. */
+async function idleInJob(job: WriterJob) {
+  const line = `"${process.execPath}" -e "console.log(process.pid); setInterval(() => {}, 1000)"`;
+  const { file, args } = commandWrapper(helper, process.execPath, line, undefined, job);
+  const wrapper = spawn(file, args, { windowsHide: true, env: { SystemRoot: process.env.SystemRoot } });
+  wrapper.stdin.end();
+  const [text] = await Promise.race([once(wrapper.stdout, 'data'), once(wrapper, 'exit').then(() => { throw new Error('The wrapper ended first'); })]);
+  return { wrapper, pid: Number(String(text).trim()) };
+}
+
+test('the Job helper answers on the Python OEP carries and compiles nothing', windows, async () => {
+  assert.equal((await ask('probe')).stdout.trim(), 'OEP-JOB-HELPER 1');
+  assert.equal(await checkJobHelper(), true);
+  assert.match(helper.file, /python(?:\.exe)?$/i);
+  assert.deepEqual(helper.args.slice(0, 3), ['-I', '-S', '-B']);
+  const source = readFileSync(helper.args[3], 'utf8');
+  assert.doesNotMatch(source, /Add-Type|csc\.exe|subprocess|ctypes\.CDLL/);
+  // Unknown modes and malformed calls are "cannot tell" (1), or "could not start" (251) for a helper run.
+  for (const [args, code] of [[['members'], 1], [['members', 'not-a-uuid'], 1], [['end', randomUUID()], 1], [['nothing'], 1], [['helper'], 251],
+    [['command', process.execPath, '!!', String(process.pid), '-', '-', '-'], 1]] as const) {
+    await assert.rejects(ask(...args), (error: { code?: number }) => error.code === code, args.join(' '));
   }
 });
 
-test('the Job helper is built once, kept in a folder only the owner can write, and built again when its bytes or record differ', windows, async t => {
-  const data = scratch('jh-');
-  t.after(() => rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
-  const first = await prepareJobHelper(data);
-  assert.ok(first.path, 'the program was built: ' + first.reason);
-  const folder = dirname(first.path);
-  assert.equal(dirname(folder), join(data, 'job-helper'));
-  assert.deepEqual(readdirSync(folder).sort(), ['manifest.json', 'oep-job-helper.exe']);
-  assert.equal(verifiedJobHelper(folder, jobHelperKey()), first.path);
-  assert.equal((await run(first.path, ['probe'])).stdout.trim(), 'OEP-JOB-HELPER 1');
-
-  // Only the owner, SYSTEM and Administrators hold rights on the folder and on what is in it, and none is inherited
-  // from the data folder above: no other user can replace the program.
-  const owner = /"(S-1-[\d-]+)"\s*$/.exec((await run(whoami, ['/user', '/fo', 'csv', '/nh'])).stdout.trim())![1];
-  for (const path of [join(data, 'job-helper'), folder, first.path]) {
-    const { stdout } = await run(windowsPowerShell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-      '(Get-Acl -LiteralPath $env:OEP_TEST_PATH).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value + " " + [int]$_.FileSystemRights }; ' +
-      '"protected " + (Get-Acl -LiteralPath $env:OEP_TEST_PATH).AreAccessRulesProtected'],
-    { env: { SystemRoot: process.env.SystemRoot, OEP_TEST_PATH: path }, windowsHide: true });
-    const lines = stdout.trim().split(/\r?\n/).map(line => line.trim());
-    const rules = lines.filter(line => line.startsWith('S-1-')).map(line => line.split(' ')[0]).sort();
-    assert.deepEqual(rules, ['S-1-5-18', 'S-1-5-32-544', owner].sort(), 'only these three hold rights on ' + path);
-    if (path === join(data, 'job-helper')) assert.ok(lines.includes('protected True'), 'the cache folder inherits no rules');
-  }
-
-  // A second start finds the same program and does not build again.
-  const built = statSync(first.path).mtimeMs;
-  const second = await prepareJobHelper(data);
-  assert.equal(second.path, first.path);
-  assert.equal(statSync(first.path).mtimeMs, built);
-
-  // Bytes that are not the recorded ones are never started: the build is removed and made again.
-  writeFileSync(first.path, Buffer.concat([readFileSync(first.path), Buffer.from('tampered')]));
-  assert.equal(verifiedJobHelper(folder, jobHelperKey()), undefined);
-  const rebuilt = await prepareJobHelper(data);
-  assert.equal(rebuilt.path, first.path);
-  assert.equal(verifiedJobHelper(folder, jobHelperKey()), first.path);
-  assert.equal((await run(first.path, ['probe'])).stdout.trim(), 'OEP-JOB-HELPER 1');
-
-  // A record for other sources (an older OEP's build under this name) is not accepted either.
-  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ key: 'other', sha256: 'other' }));
-  assert.equal(verifiedJobHelper(folder, jobHelperKey()), undefined);
-  assert.equal((await prepareJobHelper(data)).path, first.path);
-  assert.equal(JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')).key, jobHelperKey());
-});
-
-test('a command through the Job helper costs well under a second, and Windows PowerShell gives the same result', windows, async t => {
-  const helper = await jobHelper();
-  assert.ok(helper, 'the Job helper is available on this machine');
+test('a command through the Job helper runs in the folder, returns its exit code and costs well under a second', windows, async t => {
   const root = scratch('jh-run-');
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
-  const script = 'console.log(process.cwd().toLowerCase()); process.exit(7)';
-  const direct = await wrapped(helper, root, script);
+  const direct = await wrapped(root, 'console.log(process.cwd().toLowerCase()); process.exit(7)');
   assert.deepEqual([direct.stdout, direct.code], [root.toLowerCase(), 7]);
-  // The other way, for a machine where the program cannot be built or started.
-  const fallback = await wrapped(undefined, root, script);
-  assert.deepEqual([fallback.stdout, fallback.code], [direct.stdout, 7]);
-  // The field report measured 8 to 12 seconds per command with two PowerShell starts. Five runs, the median counts.
-  // The target is one second. When this test runs next to fifty others, a second says nothing about the helper, so the
-  // budget is then half of what the PowerShell way took at the same moment (it is about a fifteenth on a quiet machine).
-  const budget = Math.max(1_000, fallback.ms / 2);
+  // A program ended by Windows keeps its 32-bit status as the wrapper's own exit code.
+  assert.equal((await wrapped(root, 'process.exit(3221225786)')).code, 3221225786);
+  // The field report on 1.0.43 measured 8 to 12 seconds per command with two PowerShell starts that compiled C#. The
+  // program that replaced them took 0.09 s and was quarantined by antivirus. The target for the Python helper is one
+  // second per command; five runs, the median counts. Next to fifty other tests a second says nothing, so a plain
+  // start of the same Python at the same moment is the measure then.
+  const started = performance.now();
+  await ask('probe');
+  const budget = Math.max(1_000, (performance.now() - started) * 4);
   const times: number[] = [];
-  for (let round = 0; round < 5; round++) times.push((await wrapped(helper, root, '0')).ms);
+  for (let round = 0; round < 5; round++) times.push((await wrapped(root, '0')).ms);
   const median = times.toSorted((a, b) => a - b)[2];
-  assert.ok(median < budget, 'a command in a Job took ' + Math.round(median) + ' ms with the helper; PowerShell took ' + Math.round(fallback.ms));
   // Asking Windows about a Job (the check after every command, and every second while a folder is reserved).
   const checks: number[] = [];
   for (let round = 0; round < 5; round++) {
@@ -132,51 +88,106 @@ test('a command through the Job helper costs well under a second, and Windows Po
     checks.push(performance.now() - asked);
   }
   const check = checks.toSorted((a, b) => a - b)[2];
-  assert.ok(check < budget, 'the Job check took ' + Math.round(check) + ' ms; PowerShell took ' + Math.round(fallback.ms) + ' for a command');
+  t.diagnostic('command in a Job, median of 5: ' + Math.round(median) + ' ms; Job check, median of 5: ' + Math.round(check) + ' ms');
+  assert.ok(median < budget, 'a command in a Job took ' + Math.round(median) + ' ms');
+  assert.ok(check < budget, 'the Job check took ' + Math.round(check) + ' ms');
 });
 
-// Review of the 1.0.43 terminal fixes: while a first build hung, every Job operation waited the full twenty seconds for
-// it again before it used PowerShell.
-test('a preparation that hangs is waited for once, a failed one is not tried again, and changed bytes are not started', async t => {
-  const folder = scratch('jh-state-');
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const lines: string[] = [];
-  const log = (line: string) => { lines.push(line); };
-  type Result = { path?: string; sha256?: string; reason?: string };
-  let calls = 0;
-  let settle!: (result: Result) => void;
-  const hung = helperState(() => { calls++; return new Promise<Result>(resolve => { settle = resolve; }); }, 300, log);
-  // The first caller waits, for the given time and no longer.
-  let started = performance.now();
-  assert.equal(await hung.get(), undefined);
-  assert.ok(performance.now() - started >= 250, 'the first caller waited for the preparation');
-  // Later callers are told at once, and the preparation is not started again.
-  started = performance.now();
-  for (let round = 0; round < 5; round++) assert.equal(await hung.get(), undefined);
-  assert.ok(performance.now() - started < 150, 'later callers did not wait again: ' + Math.round(performance.now() - started) + ' ms');
-  assert.deepEqual([hung.now(), calls, lines.length], [undefined, 1, 0]);
-  // Once it has settled, the program is used.
-  const path = join(folder, 'program.bin');
-  writeFileSync(path, 'synthetic program');
-  settle({ path, sha256: createHash('sha256').update('synthetic program').digest('hex') });
-  await delay(20);
-  assert.deepEqual([await hung.get(), hung.now(), calls], [path, path, 1]);
-  // Bytes that are no longer the verified ones are not started, and the process stops using the program.
-  writeFileSync(path, 'replaced');
-  assert.deepEqual([await hung.get(), hung.now()], [undefined, undefined]);
-  writeFileSync(path, 'synthetic program');
-  assert.equal(await hung.get(), undefined, 'a program that was given up stays given up in this process');
-  assert.deepEqual(lines, ['OEP job helper is not used: changed. Windows PowerShell runs the Job operations instead.']);
+test('the wrapper consumes its permit by renaming it and names itself, and without a permit nothing starts', windows, async t => {
+  const root = scratch('jh-permit-');
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  const marker = join(root, 'ran.txt');
+  const launch = async (job: WriterJob) => {
+    const line = `"${process.execPath}" -e "require('node:fs').writeFileSync(process.argv[1], 'ran')" "${marker}"`;
+    const { file, args } = commandWrapper(helper, process.execPath, line, undefined, job);
+    const child = spawn(file, args, { windowsHide: true, stdio: 'ignore', env: { SystemRoot: process.env.SystemRoot } });
+    return (await once(child, 'exit'))[0] as number;
+  };
+  const consumed = writer(root);
+  assert.equal(await launch(consumed), 0);
+  assert.equal(readFileSync(marker, 'utf8'), 'ran');
+  assert.equal(existsSync(consumed.permit), false, 'the permit was consumed');
+  // "PID creation time" of the wrapper, as Windows recorded it: a later process with that PID has another time.
+  assert.match(readFileSync(consumed.permit.replace(/\.permit$/, '.launch'), 'utf8'), /^\d+ 1\d{17}$/);
+  assert.equal(await windowsMembers(consumed.id, false), 0, 'the Job is gone with its wrapper');
 
-  // A build that failed is known for the rest of the process: one attempt, one log line, no waiting.
-  lines.length = 0;
-  calls = 0;
-  const broken = helperState(async () => { calls++; return { reason: 'build' }; }, 300, log);
-  started = performance.now();
-  for (let round = 0; round < 5; round++) assert.equal(await broken.get(), undefined);
-  assert.ok(performance.now() - started < 150);
-  assert.deepEqual([calls, lines], [1, ['OEP job helper is not used: build. Windows PowerShell runs the Job operations instead.']]);
-  const thrown = helperState(() => { calls++; return Promise.reject(new Error('synthetic')); }, 300, log);
-  assert.deepEqual([await thrown.get(), await thrown.get(), calls], [undefined, undefined, 2]);
-  assert.match(lines[1], /not used: error\./);
+  rmSync(marker);
+  // The adapter revoked the permit first (the same rename): the wrapper starts nothing and leaves no Job behind.
+  const revoked = writer(root);
+  renameSync(revoked.permit, revoked.permit + '.revoked');
+  assert.equal(await launch(revoked), 1);
+  assert.equal(existsSync(marker), false, 'nothing ran without the permit');
+  assert.equal(existsSync(revoked.permit.replace(/\.permit$/, '.launch')), false);
+  // A permit is good for one start.
+  assert.equal(await launch(consumed), 1);
+  assert.equal(existsSync(marker), false);
+  // An identifier that is no UUID never becomes part of an object name.
+  const forged = { ...writer(root), id: 'x\\..\\OEP.Writer' } as WriterJob;
+  assert.equal(await launch(forged), 1);
+  assert.equal(existsSync(forged.permit), true, 'its permit was not touched');
+  assert.equal(existsSync(marker), false);
+});
+
+test('only a verified member of the Job is ended: the reported creation time and Windows’ own membership both count', windows, async t => {
+  const root = scratch('jh-end-');
+  const job = writer(root);
+  const { wrapper, pid } = await idleInJob(job);
+  const outsider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(async () => {
+    outsider.kill();
+    if (alive(wrapper)) { wrapper.kill(); await once(wrapper, 'exit'); }
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  await once(outsider, 'spawn');
+  const [created, foreign] = [await processCreated(pid), await processCreated(outsider.pid!)];
+  assert.match(created ?? '', /^1\d{17}$/);
+  assert.ok(await windowsMembers(job.id, false) >= 1, 'Windows reports the program in the named Job');
+  const ended = async (processes: string) => Number((await ask('end', job.id, processes)).stdout.trim());
+
+  // Another process that has the PID now would have another creation time: it is left alone.
+  assert.equal(await ended(pid + ':' + (BigInt(created!) + 1n)), 0);
+  // A process OEP did not start is no member of the Job, whatever the request says about it.
+  assert.equal(await ended(outsider.pid + ':' + foreign), 0);
+  await endJobProcesses(job.id, [outsider.pid + ':' + foreign]);
+  // Requests that name nothing are ignored, also next to a valid one that names an outsider.
+  assert.equal(await ended(['x:1', pid + ':0', pid + ':-1', ':', outsider.pid + ':' + foreign].join(',')), 0);
+  await delay(200);
+  assert.deepEqual([alive(wrapper), alive(outsider)], [true, true]);
+  assert.doesNotThrow(() => process.kill(pid, 0), 'the program in the Job is still running');
+
+  // The member itself, by its own creation time, is ended, and with it the command the wrapper ran.
+  assert.equal(await ended(pid + ':' + created), 1);
+  const [code] = alive(wrapper) ? await once(wrapper, 'exit') : [wrapper.exitCode];
+  assert.equal(code, 1);
+  assert.equal(await windowsMembers(job.id, false), 0);
+  assert.equal(alive(outsider), true, 'the outsider was never touched');
+});
+
+test('a Job that outlives a question is counted, and ending it ends every member and nothing else', windows, async t => {
+  const root = scratch('jh-members-');
+  const job = writer(root);
+  const other = writer(root);
+  const first = await idleInJob(job);
+  const second = await idleInJob(other);
+  t.after(async () => {
+    for (const { wrapper } of [first, second]) if (alive(wrapper)) { wrapper.kill(); await once(wrapper, 'exit'); }
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  });
+  assert.equal(await windowsMembers(randomUUID(), true), 0, 'a Job that does not exist has no members');
+  assert.ok(await windowsMembers(job.id, false) >= 1);
+  // Counting changes nothing.
+  assert.doesNotThrow(() => process.kill(first.pid, 0));
+  assert.equal(await windowsMembers(job.id, true), 0, 'the Job was ended and is empty');
+  const [code] = alive(first.wrapper) ? await once(first.wrapper, 'exit') : [first.wrapper.exitCode];
+  assert.equal(code, 1);
+  assert.throws(() => process.kill(first.pid, 0));
+  // The other writer's Job is another Job.
+  assert.ok(await windowsMembers(other.id, false) >= 1);
+  assert.doesNotThrow(() => process.kill(second.pid, 0));
+  // A wrapper that ends takes its Job with it: Windows ends the members when the Job's last handle closes.
+  second.wrapper.kill();
+  await once(second.wrapper, 'exit');
+  for (let waited = 0; waited < 50 && await windowsMembers(other.id, false); waited++) await delay(100);
+  assert.equal(await windowsMembers(other.id, false), 0);
+  assert.throws(() => process.kill(second.pid, 0));
 });
