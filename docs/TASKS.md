@@ -16,6 +16,8 @@
 - [x] 發行檔預先建置 WinHTTP 與 Windows Job 輔助程式，執行前核對雜湊。背景工作不再使用編碼命令或 Bypass。
 - [x] 在設定、啟動與安裝紀錄中區分安全軟體阻擋與缺少 Kerberos 票證，並提供英文及繁體中文訊息。 [啟動清單](validation/2026-12-04-windows-shell-inventory.md)
 - [ ] 在受影響的公司電腦重跑安裝及即時網域登入，確認 SONAR 判定與網域驗證。
+- [x] 登入重新導向改為可跟隨到同一上層網域（上游主機名稱最後兩段）下的身分識別服務主機，每個主機各自執行 Negotiate；新增 `redirect_blocked` 與 `negotiate_not_offered` 錯誤碼（hotfix `t3/hotfix-signin-redirect`）。 [決策紀錄](DECISIONS.md#2026-12-04-follow-gateway-sign-in-redirects-to-the-sibling-identity-provider)
+- [ ] 在公司電腦以含此修正的版本執行 `refresh-token --force`，確認 `klist` 出現身分識別服務主機的 `HTTP/` 票證且 token 續期成功。
 - [ ] 將背景使用的 Windows 憑證與資料夾 ACL 輔助程式移至發行時建置的元件（`Invoke-OEPMcpCredentials.ps1`、`Invoke-OEPProjectSecrets.ps1`、`project-folder-acl.ps1`）。
 
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
