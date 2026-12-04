@@ -206,6 +206,8 @@ const messages = {
   'plugin-event-state': '事件狀態已變更。請重新整理信箱。',
   'plugin-runtime-input': '外掛輸入無效或超出大小限制。',
   'plugin-runtime-busy': '外掛工作已達上限，請在工作結束後再試。',
+  'bi-project-binding': '請先開啟 BI 編輯專案，再套用變更。',
+  'bi-project-stale': '開啟此專案後，BI 領域設定已變更。',
   'plugin-runtime-failed': 'OEP 無法完成外掛操作。',
   'external-invalid-input': "請檢查外部幫手輸入。",
   'external-confidential': "機密來源不可交辦給外部幫手。",

@@ -141,8 +141,10 @@ export async function recoverPythonJobs(root: string) {
 }
 
 export function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, input: unknown, signal: AbortSignal,
-  ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit, workerEnvironment?: Readonly<Record<string, string>>) {
-  const payload = new Map(plugin.manifest.files.map(({ path }) => ['payload/' + path, plugin.payload.get('payload/' + path)!]));
+  ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit, workerEnvironment?: Readonly<Record<string, string>>,
+  convertFiles?: ReadonlyMap<string, Uint8Array>) {
+  const payload = new Map<string, Uint8Array>(plugin.manifest.files.map(({ path }) => ['payload/' + path, plugin.payload.get('payload/' + path)!]));
+  for (const [name, bytes] of convertFiles ?? []) payload.set('payload/owner-convert/' + name, bytes);
   return runPythonJob(root, payload, worker, input, signal, ready, rpc, resultLimit, ocrFrameLimit, undefined, undefined,
     { workerEnvironment, outbound: Boolean(plugin.manifest.permissions.outboundHosts) });
 }

@@ -4,12 +4,15 @@ import { ocrFrameLimit, ocrMethods } from './document-ocr.ts';
 import type { DocumentOcr, OcrProvenance } from './document-ocr.ts';
 import type { OcrLine } from './windows-ocr.ts';
 import type { BiSchemaTemplate } from '../../../../packages/knowledge/src/bi/schema-template.ts';
+import type { ConvertManifest } from './convert-bundle.ts';
 
-export type Segment = { locator: string; text: string; title?: string; ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
+export type Segment = { locator: string; text: string; title?: string; anchor?: string; empty?: boolean;
+  ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
 export type PageStatus = { locator: string; status: 'text-layer' | 'local' | 'model' | 'failed'; ocr?: OcrProvenance; warning?: string };
 export type Projection = { sha256: string; title: string; segments: Segment[]; pages?: PageStatus[]; htmlVersion?: string; removedBlocks?: number;
   images?: { asset: string; urls: string[]; chart: boolean; embedded?: { mime: string; base64: string } }[];
-  assets?: Record<string, string>; imageSources?: { asset: string; urls: string[] }[] };
+  assets?: Record<string, string>; imageSources?: { asset: string; urls: string[] }[]; bundle?: ConvertManifest; sourceMarkdown?: string };
+export type CustomConvert = { files: ReadonlyMap<string, Uint8Array>; projection: Buffer };
 export type Chunk = { id: string; text: string }[];
 export type Plan = { prompt: string; chunks: Chunk[] };
 export type SchemaStructure = { id: string; version: string; fields: string[]; domains?: unknown; template?: BiSchemaTemplate };
@@ -26,7 +29,8 @@ export function documentResult<T>(value: unknown): T {
   throw new DocumentWorkerError(payload?.error && workerIssues.has(payload.error) ? payload.error : 'invalid');
 }
 
-export async function documentWorker<T>(args: string[], input: Buffer, parent: AbortSignal, recognize?: DocumentOcr) {
+export async function documentWorker<T>(args: string[], input: Buffer, parent: AbortSignal, recognize?: DocumentOcr, custom?: CustomConvert) {
+  if (custom) throw new DocumentWorkerError('invalid');
   const signal = AbortSignal.any([parent, AbortSignal.timeout(recognize ? 600_000 : 10_000)]);
   signal.throwIfAborted();
   const worker = spawn(process.env.OEP_PYTHON || 'python', ['-I', '-B', atRepo('workers/bi/worker.py'), ...args], {

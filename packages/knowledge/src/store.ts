@@ -33,9 +33,10 @@ export const conversionReviewVersion = 6;
 export const knowledgeIntroductionVersion = 7;
 export const biWorkingDeletionVersion = 8;
 export const gitEditionsVersion = 9;
-export const knowledgeSchemaVersion = gitEditionsVersion;
+export const conversionArtifactsVersion = 10;
+export const knowledgeSchemaVersion = conversionArtifactsVersion;
 
-type ConversionRevision = { revision: number; markdown: string | null; actor: string; at: string };
+type ConversionRevision = { revision: number; markdown: string | null; actor: string; at: string; artifact?: string | null };
 type SourceRevision = { source: string; revision: number };
 export type ConversionDependency = SourceRevision | SourceRevision[];
 export type BiWorkingDeletion = { kind: 'run' | 'candidate' | 'card' | 'source'; id: string; name: string; fingerprint?: string };
@@ -197,12 +198,17 @@ export class KnowledgeStore {
             ) STRICT;
             PRAGMA user_version=${gitEditionsVersion};`);
           }
+          if (version < conversionArtifactsVersion) {
+            this.db.exec(`ALTER TABLE bi_conversion_revisions ADD COLUMN artifact TEXT;
+              PRAGMA user_version=${conversionArtifactsVersion};`);
+          }
         });
       }
       if (readOnly && version >= importedKnowledgeVersion) verifyPublishedImports(this.db);
       if (readOnly && version >= cardReviewVersion) verifyCardDecisions(this.db);
       const currentVersion = this.version(readOnly);
       if (currentVersion >= conversionReviewVersion) verifyConversionReviews(this.db);
+      if (currentVersion >= conversionArtifactsVersion) this.db.prepare('SELECT artifact FROM bi_conversion_revisions LIMIT 0');
       if (currentVersion >= knowledgeIntroductionVersion) {
         this.db.prepare('SELECT vault, introduction, owner_edited FROM knowledge_introductions LIMIT 0');
       }
@@ -230,21 +236,24 @@ export class KnowledgeStore {
   }
 
   conversionRevision(source: string, revision?: number): ConversionRevision | undefined {
+    const artifact = this.version(true) >= conversionArtifactsVersion ? ',artifact' : '';
     return (revision === undefined ?
-      this.db.prepare('SELECT revision,markdown,actor,at FROM bi_conversion_revisions WHERE source=? ORDER BY revision DESC LIMIT 1').get(source) :
-      this.db.prepare('SELECT revision,markdown,actor,at FROM bi_conversion_revisions WHERE source=? AND revision=?').get(source, revision)
+      this.db.prepare(`SELECT revision,markdown,actor,at${artifact} FROM bi_conversion_revisions WHERE source=? ORDER BY revision DESC LIMIT 1`).get(source) :
+      this.db.prepare(`SELECT revision,markdown,actor,at${artifact} FROM bi_conversion_revisions WHERE source=? AND revision=?`).get(source, revision)
     ) as ConversionRevision | undefined;
   }
 
-  reviseConversion(source: string, expected: unknown, markdown: string | null, reviews: Iterable<string>) {
+  reviseConversion(source: string, expected: unknown, markdown: string | null, reviews: Iterable<string>, artifact?: string) {
     return this.transaction(() => {
       const current = this.conversionRevision(source);
       const revision = current?.revision ?? 0;
       if (expected !== revision) throw new Error('BI conversion changed');
-      if ((current?.markdown ?? null) === markdown) return current;
+      const nextArtifact = artifact ?? current?.artifact ?? null;
+      if ((current?.markdown ?? null) === markdown && (current?.artifact ?? null) === nextArtifact) return current;
       const actor = 'local-owner';
       const at = new Date().toISOString();
-      this.db.prepare('INSERT INTO bi_conversion_revisions VALUES (?,?,?,?,?)').run(source, revision + 1, markdown, actor, at);
+      this.db.prepare('INSERT INTO bi_conversion_revisions (source,revision,markdown,actor,at,artifact) VALUES (?,?,?,?,?,?)')
+        .run(source, revision + 1, markdown, actor, at, nextArtifact);
       const invalidate = this.db.prepare(`INSERT OR IGNORE INTO stale_bi_reviews
         SELECT id FROM reviews WHERE id=? AND publication IS NULL AND status IN ('pending','approved')`);
       const inherited = this.db.prepare(`INSERT OR IGNORE INTO stale_bi_reviews
@@ -259,7 +268,7 @@ export class KnowledgeStore {
           inherited.run(id, prefix, prefix);
         }
       }
-      return { revision: revision + 1, markdown, actor, at };
+      return { revision: revision + 1, markdown, actor, at, artifact: nextArtifact };
     });
   }
 

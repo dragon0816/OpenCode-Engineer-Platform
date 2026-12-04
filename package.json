@@ -18,6 +18,7 @@
     "test:e2e:scheduled-tasks": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/scheduled-tasks.test.ts",
     "test:bi-extraction": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/bi-extraction.test.ts",
     "test:bi-ocr": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/bi-ocr.test.ts tests/e2e/document-ocr.test.ts",
+    "test:bi-quality": "node --disable-warning=ExperimentalWarning --test tests/quality/bi-conversion.test.ts",
     "test:e2e:bi-plugin": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/bi-plugin.test.ts",
     "test:bi-parity": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-name-pattern=\"runs BI stage|schedules BI Telegram\" tests/e2e/bi-plugin.test.ts",
     "test:plugins": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/contract/plugins.test.ts tests/contract/plugin-events.test.ts tests/e2e/plugins.test.ts tests/e2e/plugin-runtime.test.ts tests/e2e/plugin-knowledge.test.ts",

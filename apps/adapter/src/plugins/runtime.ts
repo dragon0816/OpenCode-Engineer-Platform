@@ -8,12 +8,11 @@ import { readApprovedLink } from '../../../../packages/knowledge/src/bi/link-int
 import { sourceUploadLimit } from '../../../../packages/knowledge/src/ingest.ts';
 import { sensitiveKnowledgeKey, sensitiveKnowledgeText } from '../../../../packages/knowledge/src/portable.ts';
 import type { Runtime } from '../../../launcher/src/runtime.ts';
-import type { AssistModel } from '../bi/assist.ts';
 import { biDocumentFile, type DocumentExtraction, type DocumentInput } from '../bi/document-extraction.ts';
 import { ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
 import type { DocumentOcr } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
-import { documentResult } from '../bi/document-worker.ts';
+import { documentResult, type CustomConvert, type documentWorker } from '../bi/document-worker.ts';
 import { SourceBatch, sourceFolder, type BatchConverter, type PickedRoot } from '../bi/source-batch.ts';
 import { workingRepositoryLimit } from '../bi/working-repository.ts';
 import { HttpError } from '../http/errors.ts';
@@ -34,7 +33,7 @@ import { PluginError, requirePlugin } from './zip.ts';
 
 type Grant = { id: string; page: string; owner: string; generation: string; plugin: VerifiedPlugin; expires: number;
   sources: Map<string, Source>; stop: AbortController; picks?: Map<string, PickedRoot[]> };
-type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes']; assistModel: AssistModel;
+type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes'];
   inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown;
     state(value: unknown): unknown; resume(vault: string): unknown } };
 type Source = { id: string; name: string; sha256: string; confidential: boolean; bytes: Buffer; mime?: string };
@@ -252,7 +251,7 @@ export class PluginRuntime {
 
   private launch(grant: Grant, worker: VerifiedPlugin['manifest']['components']['pythonWorkers'][number], input: unknown,
     sources: Map<string, Source>, parent?: AbortSignal, resultLimit?: number, recognize?: DocumentOcr, dashboardRead?: true,
-    intake?: { progress: (percent: number) => void; beforeRequest?: () => void }) {
+    intake?: { progress: (percent: number) => void; beforeRequest?: () => void }, convertFiles?: ReadonlyMap<string, Uint8Array>) {
     const active = [...this.jobs.values()].filter(({ update }) => !terminal(update.state));
     requirePlugin(active.length < 3 && !active.some(job => job.plugin === grant.id && job.dashboardRead === dashboardRead), 'runtime-busy');
     if (this.jobs.size >= 32) {
@@ -284,7 +283,7 @@ export class PluginRuntime {
         }
         requirePlugin(!documentJob || method === 'sources.read', 'runtime-forbidden');
         return this.call(grant, method, params, job);
-      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize ? ocrFrameLimit : undefined, environment);
+      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize ? ocrFrameLimit : undefined, environment, convertFiles);
     }).then(async (result) => {
       this.active(grant);
       signal.throwIfAborted();
@@ -381,7 +380,9 @@ export class PluginRuntime {
     requirePlugin(this.bi && grant.id === biPlugin && grant.page === biPage && worker &&
       permissions.operations.includes('review.submit') && permissions.operations.includes('publish.request') &&
       permissions.modelBroker === 'approved-gateway' && permissions.sourceBroker === 'approved-sources', 'runtime-forbidden');
-    const run = async <T>([operation, ...args]: string[], bytes: Buffer, parent: AbortSignal, recognize?: DocumentOcr) => {
+    const bundles = gte(grant.plugin.manifest.version, '1.7.0');
+    const run: typeof documentWorker = async <T>([operation, ...args]: string[], bytes: Buffer, parent: AbortSignal,
+      recognize?: DocumentOcr, custom?: CustomConvert) => {
       this.active(grant);
       parent.throwIfAborted();
       const inputHash = sha256(bytes);
@@ -392,11 +393,18 @@ export class PluginRuntime {
         return documentResult<T>(this.schemaProjection.result);
       }
       const source = { id: randomUUID(), sha256: inputHash, bytes, name: operation, confidential: false };
+      const sources = new Map([[source.id, source]]);
+      if (custom) {
+        requirePlugin(bundles && operation === 'convert-custom', 'runtime-forbidden');
+        const extra = { id: randomUUID(), sha256: sha256(custom.projection), bytes: custom.projection, name: 'projection', confidential: false };
+        sources.set(extra.id, extra);
+        args.push(extra.id);
+      }
       const resultLimit = operation === 'worktree' ? workingRepositoryLimit : operation === 'schema' ? 2 * 1024 * 1024 : undefined;
       // Preview analytics only reads a bounded snapshot. It has its own slot so
       // the live Verify panel cannot block a conversion, schema import or ingest.
-      const job = this.launch(grant, worker, { operation, args, source: source.id }, new Map([[source.id, source]]), parent, resultLimit,
-        recognize, operation === 'dashboard' ? true : undefined);
+      const job = this.launch(grant, worker, { operation, args, source: source.id }, sources, parent, resultLimit,
+        recognize, operation === 'dashboard' ? true : undefined, undefined, custom?.files);
       try {
         await job.done;
         parent.throwIfAborted();
@@ -406,7 +414,7 @@ export class PluginRuntime {
         return result;
       } finally { this.jobs.delete(job.update.id); }
     };
-    return { ...this.bi, run };
+    return { ...this.bi, run, bundles };
   }
 
   scheduledAvailable() {
@@ -426,25 +434,42 @@ export class PluginRuntime {
     const { plugin, generation } = this.registry.active(biPlugin, active.digest);
     const grant: Grant = { id: biPlugin, page: biPage, owner: 'scheduled-bi-inbox', plugin, generation, expires: Date.now(),
       sources: new Map(), stop: new AbortController() };
-    const { extraction, run } = this.biAccess(grant);
+    const { extraction, run, bundles } = this.biAccess(grant);
     return extraction.runScheduled(input, vault, { id: reviewId, provenance, pluginVersion: active.version },
-      { worker: run, signal, inbox }, () => this.active(grant));
+      { worker: run, signal, inbox, bundles }, () => this.active(grant));
   }
 
   private async build(grant: Grant, method: string, params: Record<string, unknown>, client?: AbortSignal) {
-    const { extraction, picker, inbox, modelNotes, run, assistModel } = this.biAccess(grant);
+    const { extraction, picker, inbox, modelNotes, run, bundles } = this.biAccess(grant);
     const { signal } = grant.stop;
     signal.throwIfAborted();
-    const aiAssist = gte(grant.plugin.manifest.version, '1.6.0');
+    const candidateRepair = gte(grant.plugin.manifest.version, '1.6.0');
     switch (method) {
-      case 'bi.assist': {
-        requirePlugin(aiAssist, 'runtime-forbidden');
-        return extraction.assistSettings(text(params.action, 12), params, assistModel, grant.owner, run, signal,
-          () => this.active(grant));
-      }
       case 'bi.catalog': {
         const aliases = [...this.knowledge!.benchmarks.keys()];
-        return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases), aiAssist };
+        return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases), candidateRepair, bundles };
+      }
+      case 'bi.convertoptions':
+      case 'bi.configureconversion':
+      case 'bi.importconverter': {
+        requirePlugin(bundles, 'runtime-forbidden');
+        if (method === 'bi.convertoptions') return extraction.conversionOptions(params.schema, params.domain);
+        if (method === 'bi.configureconversion') return extraction.configureConversion(params.schema, params.domain, params.choice);
+        if (params.source !== undefined) {
+          const source = grant.sources.get(id(params.source));
+          requirePlugin(source && /\.zip$/i.test(source.name), 'runtime-input');
+          const result = extraction.importConverter(params.schema, params.domain, source.bytes);
+          grant.sources.delete(source.id);
+          return result;
+        }
+        const [path] = await picker('folder', params.locale === 'en' ? 'en' : 'zh-TW', signal, 'bi-sources');
+        this.active(grant);
+        return path ? extraction.importConverter(params.schema, params.domain, path) : { cancelled: true };
+      }
+      case 'bi.projectsettings': {
+        requirePlugin(bundles, 'runtime-forbidden');
+        return extraction.projectSettings(params.schema, params.domain, params.action, grant.owner,
+          params.locale === 'en' ? 'en' : 'zh-TW', run, signal);
       }
       case 'bi.configure': return extraction.configure(params.schema, params.stage, params.value, [...this.knowledge!.benchmarks.keys()], params.domain);
       case 'bi.questions': return extraction.questionSets(text(params.schema, 64),
@@ -502,7 +527,8 @@ export class PluginRuntime {
               { file: { name: input.ref, size } }), 'runtime-forbidden');
             const access = this.biAccess(current);
             return extraction.start(input, schema, allowModel,
-              { worker: access.run, signal: AbortSignal.any([current.stop.signal, batchSignal]), title, mode: 'step', domain, packDomain });
+              { worker: access.run, signal: AbortSignal.any([current.stop.signal, batchSignal]), title, mode: 'step', domain, packDomain,
+                bundles: access.bundles, choices: params.choices });
           },
         };
         const batch = new SourceBatch(roots, converter, this.batchStop.signal);
@@ -578,7 +604,8 @@ export class PluginRuntime {
         const title = params.title === undefined ? undefined : text(params.title, 100);
         const ocr = parseOcr(params.ocr);
         requirePlugin(params.ocr === undefined || ocr, 'runtime-input');
-        const options = { worker: run, signal, title, mode, ocr, domain: params.domain, packDomain: params.packDomain } as const;
+        const options = { worker: run, signal, title, mode, ocr, domain: params.domain, packDomain: params.packDomain,
+          bundles, choices: params.choices } as const;
         if (params.url !== undefined) {
           requirePlugin(params.source === undefined, 'runtime-input');
           const url = text(params.url, 2048);
@@ -600,6 +627,8 @@ export class PluginRuntime {
       case 'bi.ratebenchmark':
       case 'bi.sourcedomain':
       case 'bi.reconvert':
+      case 'bi.compareconversion':
+      case 'bi.decidetrial':
       case 'bi.candidatepassage':
       case 'bi.proposecandidate':
       case 'bi.renamecandidate':
@@ -620,12 +649,14 @@ export class PluginRuntime {
         if (method === 'bi.assigndomain') return extraction.overrideDomain(key, params.candidate, params.domain);
         if (method === 'bi.candidatepassage') return extraction.candidatePassage(key, params.segment, params.conversion);
         if (method === 'bi.proposecandidate') {
-          requirePlugin(aiAssist, 'runtime-forbidden');
+          requirePlugin(candidateRepair, 'runtime-forbidden');
           return extraction.proposeCandidateRepair(key, params, client ? AbortSignal.any([signal, client]) : signal,
             () => this.active(grant));
         }
         if (method === 'bi.renamecandidate') return extraction.repairCandidateName(key, params, run, signal);
         if (method === 'bi.conversionmarkdown') return extraction.conversionMarkdown(key);
+        if (method === 'bi.compareconversion') return extraction.compareConversion(key);
+        if (method === 'bi.decidetrial') return extraction.decideTrial(key, params.decision);
         if (method === 'bi.conversionasset') return extraction.conversionAsset(key, params.asset);
         if (method === 'bi.originalhtml') return extraction.originalHTML(key);
         if (method === 'bi.reviseconversion') return extraction.reviseConversion(key, params.revision, params.markdown);
@@ -644,7 +675,8 @@ export class PluginRuntime {
           requirePlugin(params.source === undefined || source, 'runtime-forbidden');
           // A file converted from a folder is named by its path inside the folder; the owner re-chooses the file itself.
           const ref = source && status.source.ref.split('/').pop() === source.name ? status.source.ref : source?.name;
-          const result = extraction.reconvert(key, source && { ref: ref!, bytes: source.bytes }, { worker: run, signal });
+          const result = extraction.reconvert(key, source && { ref: ref!, bytes: source.bytes },
+            { worker: run, signal, bundles, choices: params.choices });
           if (source) grant.sources.delete(source.id);
           return result;
         }

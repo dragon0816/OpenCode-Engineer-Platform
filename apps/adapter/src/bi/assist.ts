@@ -63,7 +63,7 @@ function evidence(snapshot?: Snapshot) {
   return (snapshot?.passages ?? []).filter(({ sourceId, text, sha256: digest }) => sources.has(sourceId) && sha256(text) === digest);
 }
 
-function verifiedQuotes(draft: PipelineSettings['testing'], snapshot?: Snapshot) {
+export function verifiedQuotes(draft: PipelineSettings['testing'], snapshot?: Snapshot) {
   const passages = evidence(snapshot);
   if (draft.questions.some(({ expect, must }) =>
     (expect !== null && !passages.some(({ text }) => text.includes(expect))) ||
@@ -167,7 +167,7 @@ function questionProposal(value: Record<string, unknown>, draft: Extract<AssistD
   return { stage: 'testing', settings: next };
 }
 
-function dashboardProposal(value: Record<string, unknown>, context: Context): AssistDraft {
+export function dashboardProposal(value: Record<string, unknown>, context: Pick<Context, 'available' | 'imported'>): Extract<AssistDraft, { stage: 'dashboard' }> {
   try {
     keys(value, ['views', 'analyses', 'definitions']);
     if (!Array.isArray(value.definitions) || value.definitions.length > 8) throw new Error('Invalid Dashboard definitions');

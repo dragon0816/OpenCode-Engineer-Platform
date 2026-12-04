@@ -200,7 +200,7 @@ const assets = new Map([
   ['/knowledge-export.js', ['src/knowledge-export.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-git.js', ['src/knowledge-git.js', 'text/javascript; charset=utf-8']],
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
-  ['/bi-ai-assist.js', ['src/bi-ai-assist.js', 'text/javascript; charset=utf-8']],
+  ['/bi-convert.js', ['src/bi-convert.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],
   ['/bi-publication.js', ['src/bi-publication.js', 'text/javascript; charset=utf-8']],
   ['/bi-candidate.js', ['src/bi-candidate.js', 'text/javascript; charset=utf-8']],
@@ -543,12 +543,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const externalSources = new ExternalSources(store, chat, root, knowledgeStore);
   const external = new ExternalDelegations(store, dispatcher, externalSources, (id) => events.notify(id, 'delegation'), externalOptions,
     (id, directory, digest) => delegations.exportExternalChanges(id, directory, digest), runtime.redact);
+  if (extraction) extraction.conversionAssistant = external.biConversion();
   pluginRuntime = new PluginRuntime(plugins, pluginRoot, runtime.knowledge, (sessionId, source, hash) => {
     const session = sessions.get(sessionId);
     if (!session || store.sessionOwner(session)?.origin !== 'web') throw new HttpError(404, 'plugin-not-installed');
     return externalSources.pluginFile(session, source, hash);
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
-    modelNotes: (aliases) => store.modelNotes(aliases), assistModel: external.biModel(runtime.redact) }, intake, mailbox,
+    modelNotes: (aliases) => store.modelNotes(aliases) }, intake, mailbox,
     { knowledge: pluginKnowledge, readCredentials: pluginOptions?.pluginCredentials, request: pluginOptions?.pluginNetwork,
       markSecret, redact: runtime.redact });
   mailbox.runWorker = pluginRuntime.runEvent.bind(pluginRuntime);
@@ -576,6 +577,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       await terminals.closeProject(id);
     } });
+  if (extraction) extraction.authoringProject = {
+    create: async (name, classification, owner, locale) => {
+      const { path } = management.previewProjectFolder({ name, assistantName: name, locale });
+      const { agent } = await management.create({ name, revision: management.list().revision, replyLocale: locale,
+        projectFolder: { mode: 'review', classification }, projectCreation: { name, locale, expectedPath: path } }, owner);
+      return { id: agent.id, path: agent.projectFolder!.path };
+    },
+    path: id => store.agents().some(agent => agent.id === id && agent.state === 'active') ? store.assistantProjects?.get(id)?.path : undefined,
+    withWriter: (id, owner, signal, action) => store.assistantProjects!.withWriter(id, owner, signal, action),
+  };
   const terminals = new ProjectTerminals(root);
   // The Job helper program is checked and, the first time, built now, in the background, so the first command or
   // terminal does not wait for it. Only the adapter does this: the check starts Windows PowerShell once.
