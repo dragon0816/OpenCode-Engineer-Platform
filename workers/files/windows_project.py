@@ -141,23 +141,31 @@ def memory_version(info):
 
 
 task_lines = re.compile(rb'[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$')
+# Match the whitespace and line terminators used by the TypeScript task parser.
+task_space = r'[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]'
+task_text = rf'((?!{task_space})[^\r\n\u2028\u2029]+)'
+task_trim = re.compile(rf'^{task_space}+|{task_space}+$')
+task_session = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 typed_task = re.compile(r'^- \[([\da-z_-]{1,80})\] \[(todo|doing|done|blocked)\] \[([\da-z_-]{1,80})\] '
-                        r'\[(\d{4}-\d{2}-\d{2})\] \[(-|[\da-f-]{36})\] (\S.*)$', re.I | re.ASCII)
-checkbox_task = re.compile(r'^\s*[-*] \[([ xX])\] (?:\[?([a-z][a-z\d_-]*-\d+)\]?[: ]+)?(\S.*)$', re.I)
+                        rf'\[(\d{{4}}-\d{{2}}-\d{{2}})\] \[([\da-f-]+)\] {task_text}$', re.I | re.ASCII)
+checkbox_task = re.compile(rf'^{task_space}*[-*] \[([ xX])\] (?:\[?([a-z][a-z\d_-]*-\d+)\]?[: ]+)?{task_text}$',
+                           re.I | re.ASCII)
 
 
 def task_status(line, item_limit):
     text = line.decode('utf-8', 'replace')
     typed = typed_task.fullmatch(text) if len(line) <= item_limit else None
-    if typed and typed[1][0].isalnum() and typed[3][0].isalnum():
+    if (typed and typed[1][0].isalnum() and typed[3][0].isalnum()
+            and (typed[5] == '-' or task_session.fullmatch(typed[5]))):
         try:
-            date.fromisoformat(typed[4])
+            # Python dates start at year 1. Leap year 2000 has the same calendar as ISO year 0000.
+            date.fromisoformat('2000' + typed[4][4:] if typed[4].startswith('0000-') else typed[4])
             return typed[1].lower(), typed[2].lower()
         except ValueError:
             pass
     checkbox = checkbox_task.fullmatch(text)
     if checkbox:
-        stable = re.sub(r'^([-*] )\[[ xX]\]', r'\1[ ]', text.strip())
+        stable = re.sub(r'^([-*] )\[[ xX]\]', r'\1[ ]', task_trim.sub('', text))
         key = checkbox[2].lower() if checkbox[2] else 'task-' + hashlib.sha256(stable.encode('utf-8')).hexdigest()[:16]
         return key, 'todo' if checkbox[1] == ' ' else 'done'
 

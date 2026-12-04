@@ -12,12 +12,12 @@ import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { ProjectMemory } from '../../apps/adapter/src/runs/project-memory.ts';
 import { projectMemoryGit } from '../../apps/adapter/src/runs/project-memory-worker.ts';
 import { memoryTransaction } from '../../apps/adapter/src/runs/project-memory-transaction.ts';
-import { oepPython } from '../../apps/launcher/src/paths.ts';
+import { atRepo, oepPython } from '../../apps/launcher/src/paths.ts';
 import { walkProjectFolder } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { fileReadArgs } from '../../apps/adapter/src/runs/controlled-files.ts';
 import { checkedCopyPath } from '../../apps/adapter/src/runs/external-copy.ts';
 import { defaultDocumentRoot, docsHistoryRoot, reservedDocumentPath } from '../../apps/adapter/src/runs/project-document-paths.ts';
-import { decisionBlock, decisions, emptyDocument, markdownDocument, memoryHash, parseDocsOperation, projectMemoryLimits,
+import { decisionBlock, decisions, emptyDocument, markdownDocument, memoryHash, parseDocsOperation, parseTaskLine, projectMemoryLimits,
   taskLine, validateDocument } from '../../apps/adapter/src/runs/project-memory-format.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -111,6 +111,45 @@ test('document validation uses UTF-8 limits and common secret sanitization', () 
   assert.equal(reservedDocumentPath('docs/history/x.md'), false);
   assert.equal(reservedDocumentPath('DOCS\\History', [docsHistoryRoot]), true);
   assert.throws(() => checkedCopyPath('x', '.oep/history/2026-01.md'));
+});
+
+test('TypeScript and the Windows task scanner agree on unusual task lines', { skip: process.platform !== 'win32' }, () => {
+  const session = '41e87937-9e93-4776-bbe8-c2a85833d923';
+  const typed = (field: string, text = 'Synthetic task', day = '2024-02-29') =>
+    `- [WORK-1] [doing] [owner] [${day}] [${field}] ${text}`;
+  const fallback = (text: string) => 'task-' + memoryHash('- [ ] ' + text).slice(0, 16);
+  const rows = [
+    { line: typed(session), key: ['work-1', 'doing'] },
+    { line: typed('-', 'Synthetic task', '0000-02-29'), key: ['work-1', 'doing'] },
+    { line: typed(session.toUpperCase()), key: null },
+    { line: typed('a'.repeat(36)), key: null },
+    { line: typed('-'.repeat(36)), key: null },
+    { line: typed(session, 'Synthetic task', '2025-02-29'), key: null },
+    { line: typed(session, '界'.repeat(200)), key: null },
+    { line: typed(session, '\ufeffSynthetic task'), key: null },
+    { line: typed(session, 'Before\u2028after'), key: null },
+    { line: '- [ ] Before\u2029after', key: null },
+    { line: '\u2028\u2029* [X] WORK-2: Unicode indent', key: ['work-2', 'done'] },
+    { line: '\ufeff- [x] Anonymous task\u00a0', key: [fallback('Anonymous task'), 'done'] },
+    { line: '- [ ] K-2: Unicode letter', key: [fallback('K-2: Unicode letter'), 'todo'] },
+    { line: '- [ ] WORK-２: Unicode digit', key: [fallback('WORK-２: Unicode digit'), 'todo'] },
+    { line: '\u0085- [ ] WORK-3: Non-JavaScript whitespace', key: null },
+  ];
+  const script = `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from windows_project import task_status
+print(json.dumps([task_status(line.encode('utf-8'), int(sys.argv[2])) for line in json.load(sys.stdin)]))
+`;
+  const parsed = execFileSync(oepPython(), ['-I', '-B', '-c', script, atRepo('workers/files'), String(projectMemoryLimits.item)], {
+    input: JSON.stringify(rows.map(({ line }) => line)), encoding: 'utf8', windowsHide: true,
+  });
+  const expected = rows.map(({ key }) => key);
+  assert.deepEqual(JSON.parse(parsed), expected);
+  assert.deepEqual(rows.map(({ line }) => {
+    const task = parseTaskLine(line, true);
+    return task ? [task.id, task.status] : null;
+  }), expected);
 });
 
 test('project documents share physical binding identity, exclude Git paths, reject tracked files and leave interrupted staging alone',

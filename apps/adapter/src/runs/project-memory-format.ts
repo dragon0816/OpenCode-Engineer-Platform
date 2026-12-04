@@ -49,7 +49,7 @@ const validDay = (day: string) => {
   return Number.isFinite(date) && memoryDate(date) === day;
 };
 const safeId = /^[a-z\d][a-z\d_-]{0,79}$/i;
-const uuid = /^[a-f\d-]{36}$/;
+const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
 const titles: Record<ProjectDocumentName, string> = {
   HANDOFF: 'Handoff', TASKS: 'Tasks', DECISIONS: 'Decisions', PLAN: 'Plan', ARCHITECTURE: 'Architecture', REQUIREMENTS: 'Requirements',
 };
