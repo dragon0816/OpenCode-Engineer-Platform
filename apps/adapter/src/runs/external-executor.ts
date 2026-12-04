@@ -29,7 +29,7 @@ export type HelperCli = {
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>> &
-    { helpEnvironment?: Record<string, string> }, signal: AbortSignal,
+    { helpEnvironment?: Record<string, string>; helpPrepare?: string[] }, signal: AbortSignal,
     release: (guardedJob?: boolean) => void | Promise<void>, timeoutMs?: number, streaming?: {
       stdout?: ReturnType<typeof cliTextStream>;
       onJob?: HelperProcessStarted;
@@ -162,10 +162,10 @@ export class ExternalExecutor {
       if (copyResult.status === 'rejected') throw copyResult.reason;
       const copy = copyResult.value;
       const cli = cliResult.value;
-      help = this.#help && await startHelperHelp(this.#help, provider, this.#root, signal);
+      help = this.#help && await startHelperHelp(this.#help, provider, this.#root, signal, copy.work.root);
       const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, this.status(provider).version, help?.args);
       let launchedAt: number | undefined;
-      receipt = await cli.run(args, { ...copy, helpEnvironment: help?.environment }, signal, async guardedJob => {
+      receipt = await cli.run(args, { ...copy, helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async guardedJob => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
@@ -184,6 +184,7 @@ export class ExternalExecutor {
       });
       if (launchedAt !== undefined && timing.values.cliMs === undefined) timing.add('cliMs', performance.now() - launchedAt);
       stopped(receipt);
+      await help?.close();
       signal.throwIfAborted();
       if (receipt.reason === 'external-cli-start-failed' || receipt.exit !== 0) this.#ready.delete(provider);
       if (receipt.reason) throw new DelegationError(receipt.reason);
@@ -237,9 +238,9 @@ export class ExternalExecutor {
       run = copy.run;
       const { work, inputs, scratch, prompt } = copy.staged;
       check();
-      help = this.#help && await startHelperHelp(this.#help, provider, this.#root, signal);
+      help = this.#help && await startHelperHelp(this.#help, provider, this.#root, signal, work.root);
       const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version, help?.args);
-      const receipt = await candidate.run(args, { work, inputs, scratch, prompt, helpEnvironment: help?.environment }, signal, async () => {
+      const receipt = await candidate.run(args, { work, inputs, scratch, prompt, helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async () => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
@@ -250,6 +251,7 @@ export class ExternalExecutor {
       }, limits.timeoutMs);
       stopped(receipt);
       zero = true;
+      await help?.close();
       audit('external-job-stopped', receipt.members);
       check();
       if (receipt.reason) throw new DelegationError(receipt.reason);

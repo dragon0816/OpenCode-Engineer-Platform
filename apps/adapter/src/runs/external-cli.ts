@@ -87,7 +87,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
     cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools];
   if (provider === 'cursor_agent') {
     if (operation === 'login') return ['status', '--format', 'json'];
-    return ['--print', '--output-format', 'json', '--sandbox', 'disabled'];
+    return ['--print', '--output-format', 'json', ...(help ?? ['--sandbox', 'disabled'])];
   }
   if (provider === 'codex_cli') {
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];

@@ -12,6 +12,7 @@ import { loginOutput, type LoginRelay } from './external-login.ts';
 import { writerJobArgs, type WriterJob } from './project-writer-jobs.ts';
 import { jobHelper, jobHelperFailed } from './windows-job-helper.ts';
 import { stageClaudeHelpProfile } from '../help/claude-profile.ts';
+import { cursorHelpCommands } from '../help/cursor-profile.ts';
 
 // The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
 const helperRunMaxMs = 1_800_000;
@@ -458,9 +459,23 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
               if (/^CLAUDE_CODE_(?:PLUGIN_(?:DIRS|CACHE_DIR|SEED_DIR)|DESKTOP_SKILLS_PLUGIN_DIR|SHOWN_PLUGINS_DIR)$/i.test(name)) delete env[name];
             }
           }
+          if (copy.helpPrepare) for (const name of Object.keys(env)) {
+            if (name.toUpperCase() === 'CURSOR_PRIVATE_INFERENCE_CONFIG') delete env[name];
+          }
           for (const [name, value] of Object.entries(copy.helpEnvironment ?? {})) {
             for (const key of Object.keys(env)) if (key.toUpperCase() === name.toUpperCase()) delete env[key];
             env[name] = value;
+          }
+          if (copy.helpPrepare) {
+            let commands: string[][];
+            try { commands = cursorHelpCommands(ownerHome(owner), copy.helpPrepare); }
+            catch { throw new DelegationError('external-cli-start-failed'); }
+            for (const prepare of commands) {
+              const approval = await runHelperProcess({ file, args: prepare, cwd: copy.work.root, environment: env,
+                signal: stop, timeoutMs: probeDeadline, job, jobRunner });
+              stop.throwIfAborted();
+              if (approval.exit !== 0 || approval.reason || approval.orphans !== 0) throw new DelegationError('external-cli-start-failed');
+            }
           }
           await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
           stop.throwIfAborted();

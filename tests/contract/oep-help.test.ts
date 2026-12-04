@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { unzipSync, zipSync } from 'fflate';
 import { buildHelp, mergeHelp, publicHelp, readHelpTopics } from '../../scripts/help/build-help.mjs';
 import { companyHelpZip } from '../../scripts/release/company-help.mjs';
 import { helpPath } from '../../apps/adapter/src/help/format.ts';
+import { cursorHelpCommands } from '../../apps/adapter/src/help/cursor-profile.ts';
 import { searchHelp } from '../../apps/adapter/src/help/index.ts';
 import { helpGatewayProbe, helpStatus } from '../../apps/adapter/src/help/status.ts';
 import { helpGuidance, helpTools, OepHelp } from '../../apps/adapter/src/help/tools.ts';
@@ -161,8 +162,10 @@ for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
   test(provider + ' wiring exposes only authenticated help MCP tools for the helper lifetime', async () => {
     const bundle = mergeHelp(build(), readHelpTopics(resolve('tests/fixtures/company-help'), 'company'));
     const root = mkdtempSync(join(resolve(process.env.OEP_DATA_DIR!), 'help-helper-'));
+    const work = join(root, 'work');
+    mkdirSync(work);
     const help = new OepHelp(bundle, async () => ({ version: bundle.release }));
-    const session = await startHelperHelp(help, provider, root, new AbortController().signal);
+    const session = await startHelperHelp(help, provider, root, new AbortController().signal, work);
     assert.ok(session);
     let url = '';
     try {
@@ -177,15 +180,30 @@ for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
         const envName = /bearer_token_env_var="([^"]+)"/.exec(config)![1];
         headers = { Authorization: 'Bearer ' + session.environment[envName] };
       } else {
-        const file = claude ? args[args.indexOf('--mcp-config') + 1] : join(session.environment.USERPROFILE, '.cursor', 'mcp.json');
+        const file = claude ? args[args.indexOf('--mcp-config') + 1] : join(work, '.cursor', 'mcp.json');
         const config = JSON.parse(readFileSync(file, 'utf8')).mcpServers;
-        assert.deepEqual(Object.keys(config), ['oep_help']);
-        ({ url, headers } = config.oep_help);
+        const [server] = Object.keys(config);
+        assert.equal(Object.keys(config).length, 1);
+        ({ url, headers } = config[server]);
         if (claude) {
+          assert.equal(server, 'oep_help');
           assert.ok(args.includes('--restricted') && args.includes('--strict-mcp-config'));
           assert.ok(args[args.indexOf('--allowedTools') + 1].includes('mcp__oep_help__oep_status'));
           assert.ok(!args.includes('mcp__*'));
-        } else assert.ok(!args.includes('--approve-mcps'));
+        } else {
+          assert.match(server, /^oep_help_[a-f\d]{12}$/);
+          assert.deepEqual(session.prepare, ['mcp', 'enable', server]);
+          assert.deepEqual(Object.keys(session.environment), ['CURSOR_DATA_DIR']);
+          assert.ok(!args.includes('--approve-mcps') && !args.includes('--sandbox'));
+          const owner = join(root, 'owner');
+          mkdirSync(join(owner, '.cursor'), { recursive: true });
+          assert.deepEqual(cursorHelpCommands(owner, session.prepare!), [session.prepare]);
+          const ownerConfig = join(owner, '.cursor', 'mcp.json');
+          const config = '{ /* Owner MCPs */ "mcpServers": { "synthetic-other": { "url": "http://127.0.0.1:1" }, }, }';
+          writeFileSync(ownerConfig, config);
+          assert.deepEqual(cursorHelpCommands(owner, session.prepare!), [['mcp', 'disable', '--', 'synthetic-other'], session.prepare]);
+          assert.equal(readFileSync(ownerConfig, 'utf8'), config);
+        }
       }
       assert.equal(new URL(url).hostname, '127.0.0.1');
       const rpc = async (method: string, params?: unknown) => (await fetch(url, { method: 'POST',
@@ -212,6 +230,7 @@ for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
       assert.equal((await rpc('tools/call', { name: 'oep_terminal_run' })).error.code, -32602);
     } finally {
       await session.close();
+      assert.ok(!existsSync(join(work, '.cursor')) && !existsSync(join(work, '.git')));
       rmSync(root, { recursive: true, force: true });
     }
     await assert.rejects(fetch(url));

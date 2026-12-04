@@ -3205,3 +3205,8 @@ Branch `t3/fix-1043-terminal`, on top of the entry above. An independent review 
 ## 2026-12-04 Limit company help to the internal Gateway
 
 - The help broker used by Gateway-model assistants can search and read the company edition in the company installer. Claude Code, Codex and Cursor receive a public-only view of the same release. The helper endpoint filters the corpus before ranking and returns the same missing-topic response for a company ID as for an unknown ID.
+
+## 2026-12-04 Preserve the owner's Cursor CLI settings
+
+- Cursor help registers one OEP-owned MCP in the staged project. The CLI disables servers listed in the user's MCP config and approves the OEP server by name. Both actions use disposable project data. The owner home and Cursor CLI configuration remain in effect, including approvals, permissions, networking and sandbox choices. Help runs leave the sandbox choice to that configuration.
+- If a staged copy is under another Git checkout, a temporary Git boundary keeps Cursor from discovering the parent checkout's MCP configuration. OEP removes its staged configuration before collecting project changes.

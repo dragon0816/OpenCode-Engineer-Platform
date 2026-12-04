@@ -1,13 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startLoopbackMcp } from '../opencode/loopback-mcp.ts';
 import type { Provider } from '../runs/external-ledger.ts';
 import { helpGuidance, helpTools, type OepHelp } from './tools.ts';
+import { stageCursorHelp } from './cursor-profile.ts';
 
 const serverName = 'oep_help';
 const headerName = 'OEP_HELP_MCP_BEARER';
 
-export async function startHelperHelp(help: OepHelp, provider: Provider, root: string, signal: AbortSignal) {
+export async function startHelperHelp(help: OepHelp, provider: Provider, root: string, signal: AbortSignal, work?: string) {
   if (!help.bundle || provider === 'gemini_cli') return;
   signal.throwIfAborted();
   const bridge = await startLoopbackMcp({
@@ -24,27 +26,31 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
     },
   });
   let directory: string | undefined;
-  const close = async () => {
-    await bridge.close();
-    if (directory) rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-  };
+  let cleanWorkspace: (() => void) | undefined;
+  let closed: Promise<void> | undefined;
+  const close = () => closed ??= (async () => {
+    try { await bridge.close(); }
+    finally {
+      try { cleanWorkspace?.(); }
+      finally { if (directory) rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
+    }
+  })();
   try {
     signal.throwIfAborted();
     const { url, headers } = bridge.config;
     let environment: Record<string, string> = {};
     let args: string[];
+    let prepare: string[] | undefined;
     if (provider === 'codex_cli') {
       environment = { [headerName]: headers.Authorization.slice('Bearer '.length) };
       args = ['-c', `mcp_servers={ ${serverName}={ url=${JSON.stringify(url)}, bearer_token_env_var="${headerName}" } }`,
         '-c', 'developer_instructions=' + JSON.stringify(helpGuidance)];
     } else {
       directory = mkdtempSync(join(root, 'helper-help-'));
-      const configRoot = provider === 'cursor_agent' ? join(directory, '.cursor') : directory;
-      if (provider === 'cursor_agent') mkdirSync(configRoot);
-      const file = join(configRoot, 'mcp.json');
-      const config = { mcpServers: { [serverName]: { ...(provider === 'claude_code' && { type: 'http' }), url, headers } } };
-      writeFileSync(file, JSON.stringify(config), { flag: 'wx', mode: 0o600 });
       if (provider === 'claude_code') {
+        const file = join(directory, 'mcp.json');
+        writeFileSync(file, JSON.stringify({ mcpServers: { [serverName]: { type: 'http', url, headers } } }),
+          { flag: 'wx', mode: 0o600 });
         // Safe mode disables even explicitly configured MCP. Keep restricted mode and disable local customizations.
         const settings = join(directory, 'settings.json');
         writeFileSync(settings, JSON.stringify({ disableAllHooks: true, disableClaudeAiConnectors: true, autoMemoryEnabled: false }),
@@ -52,13 +58,16 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
         environment = { CLAUDE_CONFIG_DIR: directory, CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' };
         args = ['--strict-mcp-config', '--mcp-config', file, '--settings', settings, '--append-system-prompt', helpGuidance];
       } else {
-        // Cursor resolves user MCP from its home even if CURSOR_CONFIG_DIR is set. Keep both sources isolated.
-        // A user-level server doesn't need project approval. Other tool approvals stay in force.
-        environment = { HOME: directory, USERPROFILE: directory, CURSOR_CONFIG_DIR: configRoot };
+        if (!work) throw new Error('Cursor help needs a staged workspace');
+        const name = serverName + '_' + randomBytes(6).toString('hex');
+        cleanWorkspace = stageCursorHelp(work, { mcpServers: { [name]: { url, headers } } });
+        // Keep the owner's CLI settings. Write only the OEP server approval to disposable Cursor project data.
+        environment = { CURSOR_DATA_DIR: directory };
+        prepare = ['mcp', 'enable', name];
         args = [];
       }
     }
-    return { args, environment, close };
+    return { args, environment, prepare, close };
   } catch (error) {
     await close();
     throw error;
