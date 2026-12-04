@@ -10,6 +10,15 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 1.0.44 安裝程式與桌面啟動現場回報（2026-12-04）
+
+- [x] 備份略過可重建快取，複製時產生檔案雜湊，在資料遷移前驗證備份，保留 SQLite WAL 及回退資料。
+- [x] 安裝紀錄無法寫入時短暫重試，安裝失敗仍顯示實際原因。曾啟用區域網路且規則查詢失敗時，完成頁顯示防火牆提醒。
+- [x] Gateway 選項先顯示預設值，預檢完成後可更新尚未手動選取的選項。桌面先顯示啟動進度，背景連線並查驗模型。
+- [x] 合成 Windows 驗證通過 69 項桌面合約、6 項 Gateway 端對端、備份與還原 1/1、發行 ZIP 安裝 1/1，以及全新 ZIP 的升級與回退 7/7。原生精靈確認預檢較慢時仍可選擇 Gateway，且保留已手動選取的項目。
+- [ ] 完整 `npm test` 的隔離重跑結果為 818 項通過、14 項失敗及 1 項略過。卡住的 Gateway 設定測試程序結束後，單獨重跑 12/12 通過。Gateway 憑證與執行環境合約在 Python 短路徑重跑後合計 74 項通過及 1 項略過。兩項工作流程失敗在 `da99aa2` 重現。
+- [ ] 在公司電腦使用同一份側載設定和資料重新量測各安裝階段、停止服務至重新開啟的時間，以及 Gateway 就緒至顯示「已驗證」的時間。 [決策紀錄](DECISIONS.md#2026-12-04-keep-setup-responsive-and-connect-the-gateway-after-the-desktop-opens)
+
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
 
 - [x] 安裝精靈先顯示預檢狀態，並記錄原生頁面、PowerShell 啟動和各預檢階段的耗時。更新「安裝」按鈕的 Enter 與空白鍵提示。 [決策紀錄](DECISIONS.md#2026-12-03-keep-setup-responsive-and-apply-gateway-choices-in-1043)
