@@ -11,6 +11,7 @@ import type { Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
 import { writerJobArgs, type WriterJob } from './project-writer-jobs.ts';
 import { jobHelper, jobHelperFailed } from './windows-job-helper.ts';
+import { stageClaudeHelpProfile } from '../help/claude-profile.ts';
 
 // The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
 const helperRunMaxMs = 1_800_000;
@@ -447,9 +448,22 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           stop.throwIfAborted();
           const jobRunner = await prepareJob();
           stop.throwIfAborted();
+          const env = environment('run');
+          const helpProfile = copy.helpEnvironment?.CLAUDE_CONFIG_DIR;
+          if (provider === 'claude_code' && helpProfile) {
+            const configured = environmentValue(env, 'CLAUDE_CONFIG_DIR');
+            const ownerConfig = configured ? win32.resolve(ownerHome(owner), configured) : join(ownerHome(owner), '.claude');
+            stageClaudeHelpProfile(helpProfile, ownerConfig, !args.includes('--no-session-persistence'));
+            for (const name of Object.keys(env)) {
+              if (/^CLAUDE_CODE_(?:PLUGIN_(?:DIRS|CACHE_DIR|SEED_DIR)|DESKTOP_SKILLS_PLUGIN_DIR|SHOWN_PLUGINS_DIR)$/i.test(name)) delete env[name];
+            }
+          }
+          for (const [name, value] of Object.entries(copy.helpEnvironment ?? {})) {
+            for (const key of Object.keys(env)) if (key.toUpperCase() === name.toUpperCase()) delete env[key];
+            env[name] = value;
+          }
           await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
           stop.throwIfAborted();
-          const env = { ...environment('run'), ...copy.helpEnvironment };
           const runArgs = provider === 'gemini_cli' ? geminiDirectRunArgs(args, env, copy.work.root) : args;
           return runHelperProcess({ file, args: runArgs, cwd: copy.work.root, environment: env, signal: stop,
             timeoutMs, input: copy.prompt, job, jobRunner, ...streaming });

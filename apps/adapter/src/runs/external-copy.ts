@@ -13,7 +13,7 @@ const maxFiles = 256;
 const maxTreeBytes = 40 * MiB;
 // Keep project startup files, credential material and executable policy out of the copy. Gemini CLI also loads
 // environment variables from a .env file in the folder it runs in.
-const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
+const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.claude(?:\.|$)|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 export const externalInputsFolder = 'oep-inputs';
 

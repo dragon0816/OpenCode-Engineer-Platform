@@ -49,7 +49,7 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
         const settings = join(directory, 'settings.json');
         writeFileSync(settings, JSON.stringify({ disableAllHooks: true, disableClaudeAiConnectors: true, autoMemoryEnabled: false }),
           { flag: 'wx', mode: 0o600 });
-        environment = { CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' };
+        environment = { CLAUDE_CONFIG_DIR: directory, CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' };
         args = ['--strict-mcp-config', '--mcp-config', file, '--settings', settings, '--append-system-prompt', helpGuidance];
       } else {
         // Cursor resolves user MCP from its home even if CURSOR_CONFIG_DIR is set. Keep both sources isolated.
