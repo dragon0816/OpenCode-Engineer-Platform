@@ -9,13 +9,25 @@ import { helpCategories, helpId, helpLanguages, helpPath, helpTerms } from '../.
 
 const dictionaries = { en, 'zh-TW': zhTW };
 export const publicHelp = fileURLToPath(new URL('../../docs/help', import.meta.url));
+const webRoot = fileURLToPath(new URL('../../apps/web', import.meta.url));
 const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+
+function webLabels() {
+  const keys = new Set();
+  const files = [join(webRoot, 'index.html'), ...readdirSync(join(webRoot, 'src'), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && /\.(?:js|html)$/.test(entry.name) && entry.parentPath !== join(webRoot, 'src', 'i18n'))
+    .map(entry => join(entry.parentPath, entry.name))];
+  for (const file of files) {
+    for (const match of readFileSync(file, 'utf8').matchAll(/(["'\x60])([\w-]+(?:\.[\w-]+)+)\1/g)) keys.add(match[2]);
+  }
+  return keys;
+}
 
 function directory(path) {
   if (!lstatSync(path).isDirectory()) throw new Error('Expected a plain help directory.');
 }
 
-function compileTopic(source, category, edition) {
+function compileTopic(source, category, edition, usedInWeb) {
   const sections = /^---\n([\s\S]+?)\n---\n+## en\n([\s\S]+?)\n## zh-TW\n([\s\S]+)$/u.exec(source.replace(/\r\n/g, '\n'));
   if (!sections) throw new Error('Expected front matter followed by en and zh-TW sections.');
   const matter = parse(sections[1], { maxAliasCount: 0 });
@@ -37,6 +49,7 @@ function compileTopic(source, category, edition) {
       if (typeof label !== 'string' || !label.trim() || /\{[^}]+\}/.test(label)) {
         throw new Error('Unknown or parameterized ' + lang + ' UI label: ' + key);
       }
+      if (!usedInWeb.has(key)) throw new Error('UI label is not used in apps/web: ' + key);
       return label;
     }).join(' → '));
     const used = new Set();
@@ -58,6 +71,7 @@ function compileTopic(source, category, edition) {
 
 export function readHelpTopics(folder, edition) {
   directory(folder);
+  const usedInWeb = webLabels();
   const topics = [];
   for (const category of readdirSync(folder).sort()) {
     if (!helpCategories.includes(category)) throw new Error('Help directories must be usage, design or troubleshooting.');
@@ -70,7 +84,7 @@ export function readHelpTopics(folder, edition) {
         throw new Error('Help topics must be plain, bounded Markdown files.');
       }
       let topic;
-      try { topic = compileTopic(readFileSync(path, 'utf8'), category, edition); }
+      try { topic = compileTopic(readFileSync(path, 'utf8'), category, edition, usedInWeb); }
       catch (error) {
         if (edition === 'company') throw new Error('Invalid company help topic.');
         throw new Error(name + ': ' + error.message);

@@ -33,6 +33,8 @@ test('builds deterministic help and detects missing UI labels in either translat
     const file = join(folder, 'usage', 'mcp.md');
     writeFileSync(file, readFileSync(file, 'utf8').replace('ui.add-server', 'ui.missing-drift-fixture'));
     assert.throws(() => buildHelp('1.0.44', folder), /Unknown or parameterized en UI label/);
+    writeFileSync(file, readFileSync(file, 'utf8').replace('ui.missing-drift-fixture', 'server.proposal.request_expired'));
+    assert.throws(() => buildHelp('1.0.44', folder), /UI label is not used in apps\/web/);
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
