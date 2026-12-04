@@ -94,6 +94,7 @@ import type { RoutedMessage } from '../runs/routed-messages.ts';
 import { deliveryProven } from '../opencode/merged-messages.ts';
 import { ProjectMemory, projectCommandFingerprint } from '../runs/project-memory.ts';
 import { isProjectTestCommand, progressSummary, projectDocumentsTool, projectMemoryLimits } from '../runs/project-memory-format.ts';
+import { reservedDocumentPath } from '../runs/project-document-paths.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
@@ -3226,11 +3227,20 @@ export class ChatService {
               }
             }
             current();
+            const skipped: { path: string; reason: string }[] = [];
+            let proposed = false;
             const outcome = await sandbox.runTerminal(environment, command, inputs, toolSignal, current, this.runtime.redact, {
               git, ...(projects && useProject && { propose: async (id, changes, active) => {
                 current();
-                const proposal = await projects.stage(scope.agentID, id, 'terminal', 'local', changes, revision, active, undefined, writer);
+                const eligible = changes.filter(({ path }) => {
+                  if (!reservedDocumentPath(path, binding?.documentRoots)) return true;
+                  skipped.push({ path: this.safeReply(path), reason: `Reserved project documents path. Use ${projectDocumentsTool} for document updates.` });
+                  return false;
+                });
+                if (!eligible.length) return;
+                const proposal = await projects.stage(scope.agentID, id, 'terminal', 'local', eligible, revision, active, undefined, writer);
                 if (!proposal) return;
+                proposed = true;
                 if (binding && projectMemory?.capture.identity === binding.identity && projectMemory.capture.bindingRevision === binding.revision) {
                   if (proposal.state === 'applied') recordMemoryChange('applied');
                   if (proposal.state === 'pending') recordMemoryChange('staged');
@@ -3246,7 +3256,7 @@ export class ChatService {
             if (binding && useProject && projectMemory?.capture.identity === binding.identity &&
                 projectMemory.capture.bindingRevision === binding.revision && outcome.exitCode === 0 &&
                 isProjectTestCommand(command.program, command.args)) recordMemoryChange('tests');
-            return outcome;
+            return skipped.length ? { ...outcome, proposal: proposed ? outcome.proposal : undefined, skipped } : outcome;
           } catch (error) {
             toolSignal.throwIfAborted();
             return terminalFailure(error);
