@@ -3,11 +3,13 @@ import { ProjectLocks } from '../turn-routing.ts';
 // Broker MCP tools for the capability builder (design OEP_AGENT_CAPABILITY_BUILDER A.2) and sandbox Python.
 // Every tool is proposal-only: there is no tool that approves, installs, enables or grants anything.
 import { readFileSync } from 'node:fs';
+import type { WorkflowRound } from '../../../../../packages/contracts/src/run.ts';
 import type { DocumentOcr } from '../../bi/document-ocr.ts';
 import { atRepo } from '../../../../launcher/src/paths.ts';
 import { HttpError } from '../../http/errors.ts';
 import { objectRecord } from '../../opencode/tool-transport.ts';
 import { boundedWorkflowValue } from '../workflow-definition.ts';
+import { workflowRoundIssue } from '../workflow-conclusions.ts';
 import { sandboxPath, type PythonSandbox } from '../python-sandbox.ts';
 import { BuildError, buildName } from './build-store.ts';
 import { patchOperationProblem } from './patch.ts';
@@ -334,13 +336,44 @@ const failure = (error: unknown) => {
 /** Runs one builder or sandbox tool for the current turn. Unknown names return undefined. */
 const draftWriters = new ProjectLocks();
 
+const workflowStages = new Map<string, WorkflowRound['stage']>([
+  [buildWriteTool, 'draft'], [buildTemplateTool, 'draft'], [buildPatchTool, 'patch'], [buildCheckTool, 'check'],
+  [buildTrialTool, 'trial'], [buildAssembleTool, 'assembly'], [buildSubmitTool, 'submit'],
+]);
+
+function workflowRound(stage: WorkflowRound['stage'], value: Args): WorkflowRound | undefined {
+  if (value.result === 'waiting') return; // A saved plan is waiting for a reply; no verification has run.
+  if (stage === 'assembly' && (value.stage === 'check' || value.stage === 'trial' || value.stage === 'patch')) stage = value.stage;
+  if (value.result === 'skipped') return { stage, result: 'waiting', issue: 'missing-inputs' };
+  if (value.result !== 'fail' && !value.isError) return { stage: stage === 'patch' ? 'draft' : stage, result: 'pass' };
+  const finding = Array.isArray(value.findings) && value.findings.map(objectRecord).find(item => item?.severity === 'error');
+  const failed = objectRecord(value.failure) ?? (Array.isArray(value.log) ?
+    value.log.map(objectRecord).findLast(entry => entry?.state === 'failed') : undefined);
+  const issue = workflowRoundIssue((finding || undefined)?.id ?? value.error ?? failed?.reason) ??
+    (value.status === 'succeeded' ? 'expected-output' : value.status === 'cancelled' ? 'cancelled' : undefined);
+  const step = (finding || undefined)?.step ?? failed?.step;
+  return { stage, result: 'fail', ...(issue && { issue }), ...(Number.isSafeInteger(step) && { step: Number(step) }) };
+}
+
 export async function invokeBuilderTool(name: string, args: Args, context: BuilderInvocation, builder?: Builder,
   sandbox?: PythonSandbox, environment?: string): Promise<unknown> {
+  const invoke = async () => {
+    const value = await invokeBuilderOperation(name, args, context, builder, sandbox, environment);
+    const stage = workflowStages.get(name);
+    if (context.progress && stage && builder) {
+      const result = objectRecord(value);
+      const build = result?.build ?? args.build;
+      if (result && uuidText(build) && builder.buildKind(context.owner, String(build)) === 'workflow') {
+        const round = workflowRound(stage, result);
+        if (round) context.progress(String(build).toLowerCase(), round);
+      }
+    }
+    return value;
+  };
   if (builder && uuidText(args.build) && name !== buildStatusTool) {
-    return draftWriters.run((args.build as string).toLowerCase(), randomUUID(), context.signal,
-      () => invokeBuilderOperation(name, args, context, builder, sandbox, environment));
+    return draftWriters.run((args.build as string).toLowerCase(), randomUUID(), context.signal, invoke);
   }
-  return invokeBuilderOperation(name, args, context, builder, sandbox, environment);
+  return invoke();
 }
 
 async function invokeBuilderOperation(name: string, args: Args, context: BuilderInvocation, builder?: Builder,

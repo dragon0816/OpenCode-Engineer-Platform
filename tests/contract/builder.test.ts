@@ -7,7 +7,7 @@ import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { readSkillZip, readWorkflow } from '../../apps/adapter/src/runs/capability-library.ts';
 import { builderToolNames, pythonTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { Builder, staticPython, workflowFile } from '../../apps/adapter/src/runs/builder/builder.ts';
-import { builderTools, buildTrialTool, buildWriteTool, invokeBuilderTool, pythonToolDefinition } from '../../apps/adapter/src/runs/builder/build-tools.ts';
+import { builderTools, buildCheckTool, buildTrialTool, buildWriteTool, invokeBuilderTool, pythonToolDefinition } from '../../apps/adapter/src/runs/builder/build-tools.ts';
 import { BuildStore } from '../../apps/adapter/src/runs/builder/build-store.ts';
 import { installedSalesScript, salesOrdersTemplate, salesTemplateText } from '../../apps/adapter/src/runs/builder/sales-template.ts';
 import { buildPhrases, ownerIntent } from '../../apps/adapter/src/runs/builder/build-phrases.ts';
@@ -18,6 +18,10 @@ import { checkWorkflow, targets } from '../../apps/adapter/src/runs/workflow-def
 import { workflowLimits, WorkflowService } from '../../apps/adapter/src/runs/workflow-service.ts';
 import { salesWorkbookTarget } from '../../apps/adapter/src/runs/workflow-sales-workbook.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { publicRun } from '../../apps/adapter/src/http/chat.ts';
+import { stageCodingChange } from '../../apps/adapter/src/runs/workflow-coding.ts';
+import { TurnProgress } from '../../apps/adapter/src/telegram/progress.ts';
+import type { WorkflowRound } from '../../packages/contracts/src/run.ts';
 
 const owner = { agent: 'main', project: 'default', session: 'session-a' };
 const noPrepare = async (): Promise<never> => assert.fail('builder drafts are staged, never prepared by a tool');
@@ -55,6 +59,88 @@ const workflowDefinition = (identity: string, script?: unknown) => ({
   ],
   outputs: { value: { source: 'step', step_index: 0 } },
 });
+
+function chatRoundFixture(store: WebStore, root: string) {
+  const id = randomUUID();
+  store.create({ id, state: 'accepted', createdAt: Date.now(), workspace: root, mode: 'web', retries: 0, errors: [] });
+  store.change(id, 'running');
+  const read = (ledger: WebStore) => publicRun(ledger.get(id)).workflowConclusions ?? [];
+  return {
+    progress: (group: string, round: WorkflowRound) => store.recordWorkflowRound(id, group, round),
+    live: () => read(store),
+    settle() {
+      store.change(id, 'verified', { finishedAt: Date.now() });
+      const reopened = new WebStore(join(root, 'web.sqlite'));
+      try { return read(reopened); }
+      finally { reopened.close(); }
+    },
+  };
+}
+
+test('a Workflow revision shows one conclusion per check and a final conclusion in the reopened chat ledger', async t => {
+  const { builder, context, root, store } = fixture(t);
+  const turn = chatRoundFixture(store, root);
+  const draft = builder.write(context, { kind: 'workflow', name: 'synthetic-revision', path: workflowFile, content: '{}' });
+  const invoke = (name: string, args: Record<string, unknown> = {}) => invokeBuilderTool(name, { ...args, build: draft.build }, {
+    ...context, readAttachment: () => assert.fail('No attachment needed'), progress: turn.progress,
+  }, builder);
+  await invoke(buildWriteTool, { path: workflowFile, content: '{ "SYNTHETIC-CONTENT"' });
+  await invoke(buildCheckTool);
+  assert.deepEqual(turn.live().map(line => line.messages.map(({ code }) => code)),
+    [['workflow-round-number', 'workflow-round-check', 'workflow-round-failed', 'workflow-round-json']]);
+  await invoke(buildWriteTool, { path: workflowFile, content: JSON.stringify(workflowDefinition(draft.workflowId!)) });
+  await invoke(buildCheckTool);
+  const live = turn.live();
+  assert.equal(live.length, 2);
+  const persisted = turn.settle();
+  assert.deepEqual(persisted.slice(0, 2), live);
+  assert.deepEqual(persisted.slice(0, 2).map(line => line.messages[0].params?.round), [1, 2]);
+  assert.equal(persisted[1].messages.at(-1)?.code, 'workflow-round-passed');
+  assert.equal(persisted.length, 3);
+  assert.equal(persisted[2].final, true);
+  assert.equal(persisted[2].messages[0].code, 'workflow-final-checked');
+  assert.doesNotMatch(JSON.stringify(persisted), /SYNTHETIC-CONTENT/);
+});
+
+for (const repairsPass of [true, false]) {
+  test(`coding change rounds ${repairsPass ? 'report a successful repair' : 'report why the repair limit stopped work'}`, async t => {
+    const { root, store } = fixture(t);
+    const turn = chatRoundFixture(store, root);
+    const repository = new Map([
+      ['reading.py', Buffer.from('value = 0\n')],
+      ['tests/test_reading.py', Buffer.from('import unittest\nfrom reading import value\n\nclass Reading(unittest.TestCase):\n' +
+        '    def test_value(self):\n        self.assertEqual(value, 2, "SYNTHETIC-TEST-DETAIL")\n')],
+    ]);
+    let attempts = 0;
+    const execution = stageCodingChange(root, { repository: randomUUID(), requirement: 'Use the expected reading.',
+      file: 'reading.py', tests: ['tests/test_reading.py'], max_repairs: 1 }, repository, new AbortController().signal, () => {},
+    async () => {
+      const round = ++attempts;
+      if (round === 2) assert.equal(turn.live().length, 1, 'the failing result is available before the next model call');
+      return JSON.stringify({ summary: 'Change the synthetic reading.',
+        files: [{ path: 'reading.py', content: `value = ${repairsPass ? round : 1}\n` }] });
+    }, undefined, round => turn.progress('coding', round));
+    if (repairsPass) assert.equal((await execution).attempts, 2);
+    else await assert.rejects(execution, error => error instanceof HttpError && error.detail.code === 'workflow-repairs-exhausted');
+    const persisted = turn.settle();
+    assert.equal(attempts, 2);
+    assert.equal(persisted.length, 3);
+    assert.equal(persisted[0].messages.at(-1)?.code, 'workflow-round-selected-test');
+    assert.equal(persisted[1].messages.at(-1)?.code, repairsPass ? 'workflow-round-passed' : 'workflow-round-selected-test');
+    assert.equal(persisted[2].final, true);
+    assert.deepEqual(persisted[2].messages.map(({ code }) => code), repairsPass ? ['workflow-final-tested'] :
+      ['workflow-final-stopped', 'workflow-repairs-exhausted', 'workflow-round-selected-test', 'workflow-final-retry-tests']);
+    if (!repairsPass) assert.equal(persisted[1].messages[2].code, 'workflow-repairs-exhausted');
+    assert.doesNotMatch(JSON.stringify(persisted), /SYNTHETIC-TEST-DETAIL|reading\.py/);
+    for (const locale of ['en', 'zh-TW'] as const) {
+      let posted = '';
+      const progress = new TurnProgress(locale, text => { posted = text; });
+      progress.workflow(persisted);
+      assert.match(posted, locale === 'en' ? /Round 1.*Selected test 1 failed\nRound 2/ : /第 1 輪.*選定的第 1 項測試未通過\n第 2 輪/);
+      assert.match(progress.finish(repairsPass ? 'completed' : 'failed'), locale === 'en' ? /Conclusion/ : /結論/);
+    }
+  });
+}
 
 test('builder tools are proposal-only and never granted to delegated or scheduled turns', () => {
   const names = [...builderTools.map(({ name }) => name), pythonToolDefinition.name];

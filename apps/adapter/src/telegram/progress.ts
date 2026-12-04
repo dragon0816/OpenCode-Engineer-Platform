@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { BiStep } from '../bi/document-extraction.ts';
 import type { Binding, ChannelLocale, Delivery, Destination } from '../channels/transport.ts';
 import type { HarnessActivity } from '../http/events.ts';
+import type { WorkflowConclusion } from '../runs/workflow-conclusions.ts';
+import en from '../../../web/src/i18n/en.js';
 
 export type ProgressResult = 'completed' | 'failed' | 'cancelled' | 'saved' | 'review' | 'unverified';
 const labels = {
@@ -21,6 +23,8 @@ type Step = { label: string; start: number; finish?: number; state: 'running' | 
 
 export class TurnProgress {
   private readonly steps = new Map<string, Step>();
+  private workflowLines: string[] = [];
+  private workflowConcluded = false;
   private current?: string;
   private readonly locale: ChannelLocale;
   private readonly save: (text: string) => void;
@@ -43,6 +47,14 @@ export class TurnProgress {
   plugin(percent: number) {
     this.step('plugin');
     this.steps.get('plugin')!.label = `${labels[this.locale].plugin} ${percent}%`;
+    this.publish();
+  }
+
+  workflow(lines: WorkflowConclusion[]) {
+    if (!lines.length) return;
+    this.workflowConcluded = lines.at(-1)?.final === true;
+    this.workflowLines = lines.map(line => line.messages.map(({ code, params, text }) => this.locale === 'en'
+      ? en['server.' + code].replace(/\{(\w+)\}/g, (match, key: string) => String(params?.[key] ?? match)) : text).join(' · '));
     this.publish();
   }
 
@@ -72,7 +84,8 @@ export class TurnProgress {
       if (step.state === 'running') Object.assign(step, { finish: now,
         state: result === 'failed' || result === 'cancelled' || result === 'unverified' ? 'failed' : 'done' });
     }
-    return this.render() + '\n' + resultLabel(this.locale, result);
+    const details = this.render();
+    return this.workflowConcluded ? details : details + '\n' + resultLabel(this.locale, result);
   }
 
   private publish() {
@@ -82,9 +95,11 @@ export class TurnProgress {
   }
 
   private render() {
-    return [...this.steps.values()].map(({ label, start, finish, state }) => state === 'running' ? label + ' …' :
-      `${label} ${state === 'done' ? '✓' : '✗'} ${(Math.max(0, (finish ?? start) - start) / 1000).toFixed(1)} ${labels[this.locale].seconds}`)
-      .join('\n');
+    const steps = [...this.steps.values()].map(({ label, start, finish, state }) => state === 'running' ? label + ' …' :
+      `${label} ${state === 'done' ? '✓' : '✗'} ${(Math.max(0, (finish ?? start) - start) / 1000).toFixed(1)} ${labels[this.locale].seconds}`);
+    // Keep the most recent conclusions in the editable Telegram progress message. The chat ledger retains every round.
+    while (this.workflowLines.length > 1 && [...steps, ...this.workflowLines].join('\n').length > 3900) this.workflowLines.shift();
+    return [...steps, ...this.workflowLines].join('\n');
   }
 }
 

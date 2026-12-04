@@ -75,6 +75,14 @@ export type Receipt = {
   error?: string;
 };
 
+export type WorkflowRound = {
+  stage: 'check' | 'trial' | 'assembly' | 'coding' | 'draft' | 'submit' | 'patch' | 'execution';
+  result: 'pass' | 'fail' | 'waiting' | 'exhausted';
+  /** A check code and an optional 1-based step or test number. No model text or file contents. */
+  issue?: string;
+  step?: number;
+};
+
 export type RunRecord = {
   id: string;
   state: RunState;
@@ -96,6 +104,7 @@ export type RunRecord = {
   delegationSummary?: string;
   /** Validated text from the model response interrupted before OpenCode received it. */
   partialReply?: string;
+  workflowRounds?: (WorkflowRound & { group: string; at: number })[];
   /** OpenCode never received this turn's message. */
   unsubmitted?: true;
   /** The owner took the unsent message back into the composer; the value names the request that did. */

@@ -534,6 +534,17 @@ function render(context) {
       entered.set(item.targetRun, [...(entered.get(item.targetRun) ?? []), item]);
     }
     const lastOfRun = new Map();
+    const conclusionsByRun = new Map(state.runs.filter(run => run.workflowConclusions?.length)
+      .map(run => [run.id, [...run.workflowConclusions]]));
+    const placeConclusions = (runId, through, target) => {
+      const lines = conclusionsByRun.get(runId);
+      while (lines?.length && lines[0].at <= through && (!lines[0].final || through === Infinity)) {
+        const { messages: words, final } = lines.shift();
+        const line = node('p', joinText(words.map(word => serverText(word))), 'workflow-conclusion');
+        line.toggleAttribute('data-workflow-final', Boolean(final));
+        target.append(line);
+      }
+    };
     const placeEntered = (runId, through, target) => {
       const list = entered.get(runId);
       while (list?.length && list[0].consumedAt <= through) target.append(enteredMarker(list.shift()));
@@ -541,7 +552,10 @@ function render(context) {
     for (const item of transcript) {
       appendRouted(item.createdAt ?? 0);
       appendEvents(item.createdAt ?? 0);
-      if (item.role === 'assistant' && item.runId) placeEntered(item.runId, item.createdAt ?? 0, fragment);
+      if (item.role === 'assistant' && item.runId) {
+        placeEntered(item.runId, item.createdAt ?? 0, fragment);
+        placeConclusions(item.runId, item.createdAt ?? 0, fragment);
+      }
       const entry = node('article', '', `message ${item.role}`);
       entry.dataset.id = item.id;
       entries.set(item.id, entry);
@@ -586,6 +600,7 @@ function render(context) {
           entry.append(notice);
         }
         if (item.runId) placeEntered(item.runId, tool.startedAt, entry);
+        if (item.runId) placeConclusions(item.runId, tool.startedAt, entry);
         entry.append(toolCard(tool, previous.get(tool.id)));
         const buildCard = buildCards.render(tool, readOnly);
         if (buildCard) entry.append(buildCard);
@@ -604,6 +619,7 @@ function render(context) {
       if (item.runId && item.role === 'assistant') lastOfRun.set(item.runId, entry);
     }
     for (const [runId, list] of entered) for (const item of list) lastOfRun.get(runId)?.append(enteredMarker(item));
+    for (const [runId, anchor] of anchors) placeConclusions(runId, Infinity, lastOfRun.get(runId) ?? anchor);
     appendRouted(Infinity);
     if (state.forkedFrom) fragment.prepend(forkedFromNotice(state.forkedFrom));
     appendEvents(Infinity);

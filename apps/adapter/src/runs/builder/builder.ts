@@ -4,6 +4,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { zipSync } from 'fflate';
+import type { WorkflowRound } from '../../../../../packages/contracts/src/run.ts';
 import { atRepo } from '../../../../launcher/src/paths.ts';
 import { detect } from '../../../../../scripts/phase0/secret-scan.mjs';
 import { packPlugin } from '../../../../../scripts/plugins/package.mjs';
@@ -45,6 +46,7 @@ const finding = (id: string, message: string, file?: string, line?: number): Fin
  */
 export type BuilderContext = { owner: BuildOwner; pairing?: Omit<ProposalContext, 'conversation'>; model: string; signal: AbortSignal;
   current: () => void;
+  progress?: (build: string, round: WorkflowRound) => void;
   /** The chat turn and the owner's own message: a plan made in this turn waits for the owner unless the message says otherwise. */
   turn?: { id: string; text: string };
   /** The conversation's language: template labels, descriptions and checkpoint questions are written in it. */
@@ -145,6 +147,11 @@ export class Builder {
       trials: record.trials.filter(trial => trial.digest === record.digest).map(({ case: name, result }) => ({ case: name, result })),
       ...(record.submission && { submission: { target: record.submission.target, review: proposal?.state ?? 'request_expired' } }),
       ...(record.plan && { plan: { revision: record.plan.revision, assembled: record.plan.assembled === record.plan.revision } }) };
+  }
+
+  buildKind(owner: BuildOwner, id: string) {
+    try { return this.deps.store.get(id, owner).kind; }
+    catch (error) { if (!(error instanceof BuildError)) throw error; }
   }
 
   /** The draft of a build when a trial at its current content passed: the owner can run it right away. */
@@ -496,8 +503,11 @@ export class Builder {
       else if (record.kind === 'skill') this.checkSkillBuild(record, files, findings);
       else this.checkPluginBuild(record, findings);
     } catch (error) {
-      findings.push(finding('static.format', error instanceof HttpError ? definitionMessage(error) : error instanceof PluginError
-        ? 'Plugin package check failed: ' + error.code : 'The draft could not be read.', record.kind === 'workflow' ? workflowFile : undefined));
+      const problem = finding('static.format', error instanceof HttpError ? definitionMessage(error) : error instanceof PluginError
+        ? 'Plugin package check failed: ' + error.code : 'The draft could not be read.', record.kind === 'workflow' ? workflowFile : undefined);
+      const at = error instanceof HttpError && error.detail.params?.at;
+      if (record.kind === 'workflow' && typeof at === 'string' && /^[1-9]\d?$/.test(at)) problem.step = Number(at);
+      findings.push(problem);
     }
     if (python.size) findings.push(...staticPython(python));
     const result = findings.some(item => item.severity === 'error') ? 'fail' as const : 'pass' as const;
@@ -518,8 +528,8 @@ export class Builder {
     const allowed = new Set(this.workflowTargets().map(({ target }) => target));
     const unknown = workflow.steps.flatMap((step, index) => {
       const target = workflowCapabilityRef(objectRecord(step)?.capability ?? step);
-      return target && allowed.has(target) ? [] : [finding('workflow.capability', `Step ${index + 1} uses ${String(target)}, which the ` +
-        `builder cannot use. Use one of: ${[...allowed].join(', ')}.`, workflowFile)];
+      return target && allowed.has(target) ? [] : [{ ...finding('workflow.capability', `Step ${index + 1} uses ${String(target)}, which the ` +
+        `builder cannot use. Use one of: ${[...allowed].join(', ')}.`, workflowFile), step: index + 1 }];
     });
     if (unknown.length) { findings.push(...unknown); return; }
     const checked = checkWorkflow(workflow);
@@ -611,6 +621,7 @@ export class Builder {
         }
         run = await this.deps.workflows.start(saved, 'preview', values, undefined, {
           assistant: context.owner.agent, model: context.model, signal: context.signal,
+          onCodingRound: round => context.progress?.(record.id, round),
           current: () => { context.current(); return true; } }, 'chat').done;
       } finally { for (const id of staged) uploads.remove(id); }
       const outputs = JSON.stringify(run.outputs ?? null);

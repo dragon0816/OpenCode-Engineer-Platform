@@ -14,6 +14,7 @@ import { bindWorkflowParameters, boundedWorkflowValue, checkpointForm, checkWork
   validateWorkflowCall, validateWorkflowSettings, workflowDigest, workflowFields, workflowId,
   workflowValueLimit, type Parameter, type Workflow } from './workflow-definition.ts';
 import type { WorkflowLog, WorkflowRun } from './workflow-store.ts';
+import type { WorkflowRound } from '../../../../packages/contracts/src/run.ts';
 import { runWorkflowPython, workflowPythonFiles } from './workflow-python.ts';
 import { stageCodingChange, type CodingRequest } from './workflow-coding.ts';
 import { LocalReferences, type ReferenceSelectionFilter } from './local-references.ts';
@@ -49,6 +50,7 @@ import { workflowSourceRef, type WorkflowCardWrite } from '../../../../packages/
 
 type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
+  onCodingRound?: (round: WorkflowRound) => void;
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
   write?: (name: string, content: string) => ReturnType<ControlledFiles['write']> | Promise<ReturnType<ControlledFiles['write']>>;
   workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean; pluginEvent?: boolean;
@@ -793,7 +795,8 @@ export class WorkflowService {
                 [...new Set([request.file, ...request.more_files ?? [], ...request.tests])], signal) :
                 originWorkspace(context, request.repository, key => this.workspace(key));
               const profile = binding && this.assistantProjects!.runtimeProfile(context.assistant);
-              const change = await stageCodingChange(this.workerRoot, request, workspace, signal, assertCurrent, complete, profile || undefined);
+              const change = await stageCodingChange(this.workerRoot, request, workspace, signal, assertCurrent, complete,
+                profile || undefined, context.onCodingRound);
               const { changes, ...summary } = change;
               result = { ...summary, changes: changes.map(({ path, before, after }) => ({ path, before, after })) };
               if (!boundedWorkflowValue(result, limits.bytes - bytes)) {
@@ -1155,7 +1158,7 @@ export class WorkflowService {
         'extract-fields-invalid', 'extract-fields-too-uncertain', 'extract-fields-review-required', 'workflow-web-unavailable',
         'workflow-web-blocked', 'workflow-web-handoff', 'host-grant-required', 'office-confirmation-required',
         'office-operation-failed', 'office-input-invalid', 'workflow-gateway-required', 'workflow-vision-unavailable',
-        'workflow-note-invalid'].includes(error.detail.code)) {
+        'workflow-note-invalid', 'workflow-repairs-exhausted'].includes(error.detail.code)) {
         failure = error.detail.code;
       }
       const status = timeout.aborted ? 'timed-out' : signal.aborted ? 'cancelled' : 'failed';
@@ -1178,7 +1181,7 @@ export class WorkflowService {
 const stepCodes = new Set(['ocr-input-invalid', 'ocr-no-text', 'extract-fields-invalid', 'extract-fields-too-uncertain',
   'extract-fields-review-required', 'workflow-web-unavailable', 'workflow-web-blocked', 'workflow-web-handoff',
   'sales-orders-report', 'sales-orders-reconcile', 'workflow-upload-invalid', 'host-grant-required',
-  'workflow-gateway-required', 'workflow-vision-unavailable', 'workflow-note-invalid']);
+  'workflow-gateway-required', 'workflow-vision-unavailable', 'workflow-note-invalid', 'workflow-repairs-exhausted']);
 
 function originCompletion(knowledge: Runtime['knowledge'], context: Context) {
   return context.inTurn ? knowledge?.workflowInTurn : knowledge?.propose;
