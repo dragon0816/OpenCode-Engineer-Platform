@@ -547,7 +547,7 @@ export class ChatService {
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
     browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean;
-      secretEntry?: boolean; office?: boolean; terminal?: boolean } = {}) {
+      secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !task && session.project === 'default'),
@@ -609,6 +609,8 @@ export class ChatService {
     // The agent-browser and web-test tools come with their enabled Skills and the assistant's web reading setting.
     const skillNames = skills.map(({ name }) => name);
     const canBrowse = canReadWeb && !task && Boolean(this.runtime.agentBrowser);
+    const canDelegate = Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore));
+    const projectBound = Boolean(this.ledger.assistantProjects?.get(owner.agentID));
     const browsing = { browser: canBrowse && skillNames.includes('agent-browser'),
       webTest: canBrowse && skillNames.includes('web-test'),
       // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
@@ -623,13 +625,13 @@ export class ChatService {
       office: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
         Boolean(this.office && this.runtime.toolTickets) && skillNames.includes(officeSkill),
       python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)),
+      projectDelegation: projectBound && (canDelegate || Boolean(delegation?.project?.writable)),
       terminal: grantsTerminal({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
         available: Boolean(this.building && this.runtime.toolTickets), agent: owner.agentID,
-        projectBound: Boolean(this.ledger.assistantProjects?.get(owner.agentID)), projectDelegation: delegation?.project?.writable }),
+        projectBound, projectDelegation: delegation?.project?.writable }),
       secretEntry: grantsSecretEntry({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
         available: Boolean(this.secrets && this.proposals && this.runtime.toolTickets) }) };
-    const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
-      Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
+    const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults, canDelegate,
       skillNames, bi.length > 0, workflows.length > 0, webRead, webSearch, task, browsing);
     return { ...owner, ...profile, model: session.alias, permissions, vaults, skills, bi, workflows };
   }

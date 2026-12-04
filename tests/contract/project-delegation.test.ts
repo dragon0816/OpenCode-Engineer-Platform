@@ -97,13 +97,16 @@ test('project helper delegation records model-written tasks and verifies the exi
 test('delegated terminal capability follows the admitted writable project scope', () => {
   const scope = { origin: 'delegation', task: false, delegated: true, paired: false, available: true,
     projectBound: true, projectDelegation: true, agent: 'project-writer' } as const;
-  assert.equal(allowedModelTool(sessionPermissions({ origin: scope.origin, agentID: scope.agent, terminal: grantsTerminal(scope) }), terminalTool), true);
+  const rules = sessionPermissions({ origin: scope.origin, agentID: scope.agent, terminal: grantsTerminal(scope), projectDelegation: true });
+  assert.equal(allowedModelTool(rules, terminalTool), true);
   for (const removed of [{ projectDelegation: false }, { projectBound: false }, { agent: 'bi' }, { delegated: false }, { task: true }]) {
     assert.equal(grantsTerminal({ ...scope, ...removed }), false);
   }
-  const permissions = sessionPermissions({ origin: 'delegation', agentID: scope.agent, terminal: true, delegation: true, secretEntry: true });
+  const permissions = sessionPermissions({ origin: 'delegation', agentID: scope.agent, projectDelegation: true, delegation: true, secretEntry: true });
   assert.equal(allowedModelTool(permissions, delegateTool), false);
   assert.equal(allowedModelTool(permissions, 'oep_request_secret'), false);
+  const parent = sessionPermissions({ origin: 'web', agentID: 'project-lead', projectDelegation: true, delegation: true });
+  assert.equal(allowedModelTool(parent, delegateTool), true);
 });
 
 test('result reads return project paths, full replies and failure reasons only to their conversation', () => {

@@ -25,7 +25,6 @@ const helperId = helpers[provider].id;
 const ownerPrompt = 'Build a small program with two unittest tests, delegate and report the result.';
 const implement = 'Implement the synthetic temperature converter.';
 const testTask = 'Write unittest coverage for the temperature converter in convert.py.';
-const runTests = 'Run the synthetic converter unittests.';
 const quotaTask = 'Synthetic helper quota case';
 const draftTask = 'Draft a synthetic project note.';
 const code = 'def fahrenheit(celsius):\n    return celsius * 9 / 5 + 32\n';
@@ -74,14 +73,6 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
         assert.match(outputs[0], /"exitCode"\s*:\s*0/);
         return reply('Implemented the temperature converter.');
       }
-      if (input.includes(runTests)) {
-        assert.equal(request.model, specialist);
-        if (step === 0) return call(terminalTool, { program: 'python', cwd: 'folder', args: ['-B', '-m', 'unittest', '-v'] });
-        assert.match(outputs[0], /"exitCode"\s*:\s*0/);
-        assert.match(outputs[0], /Ran 2 tests/);
-        assert.match(outputs[0], /OK/);
-        return reply('Ran 2 tests. OK');
-      }
       if (input.includes(draftTask)) {
         assert.equal(request.model, specialist);
         const args = ['-c', 'from pathlib import Path\nPath("draft.txt").write_text("Review this draft.")'];
@@ -127,10 +118,11 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
           return call(readFileTool, { projectPath: 'test_convert.py' });
         case 6:
           assert.match(outputs[5], /class TemperatureTest/);
-          return delegate(writer, runTests, 'verify');
-        case 7: return call(delegationResultTool, { delegationId: await readDelegation(outputs[6]) });
+          return call(terminalTool, { program: 'python', cwd: 'folder', args: ['-B', '-m', 'unittest', '-v'] });
         default:
-          assert.match(outputs[7], /Ran 2 tests. OK/);
+          assert.match(outputs[6], /"exitCode"\s*:\s*0/);
+          assert.match(outputs[6], /Ran 2 tests/);
+          assert.match(outputs[6], /OK/);
           return reply('The temperature converter is complete. Both unittest tests passed.');
       }
   };
@@ -180,7 +172,7 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
     };
     const state = await turn(ownerPrompt);
     assert.ok(state.messages.some((value: { text?: string }) => value.text?.includes('Both unittest tests passed.')));
-    assert.deepEqual(state.delegations.map((value: { status: string }) => value.status), ['succeeded', 'succeeded', 'succeeded']);
+    assert.deepEqual(state.delegations.map((value: { status: string }) => value.status), ['succeeded', 'succeeded']);
     assert.equal(readFileSync(join(project, 'convert.py'), 'utf8'), code.replaceAll('\n', '\r\n'));
     const helper = state.delegations.find((value: { targetAgentId: string }) => value.targetAgentId === helperId);
     assert.ok(helper.summary.length <= 2000 && !helper.summary.includes('END OF HELPER REPLY'));
