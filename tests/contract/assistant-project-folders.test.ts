@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -11,6 +11,7 @@ import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-sch
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { parseProjectFolder, projectDirectory, projectRootDirectory } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { ProjectGit } from '../../apps/adapter/src/runs/project-repository.ts';
+import { ProjectMemory } from '../../apps/adapter/src/runs/project-memory.ts';
 import { sessionPermissions, allowedModelTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 
@@ -35,6 +36,52 @@ test('the default projects root stays absent until the owner creates a project',
   assert.deepEqual(projectRootDirectory(path, data, true, true), { path, exists: true });
   assert.equal(existsSync(path), true);
 });
+
+test('default project memory leaves tracked owner history available to Git, helpers and proposals',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { root, folder, file } = scaffold();
+    const store = new WebStore(file);
+    const settings = store.assistantProjects!;
+    t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+    const ownerPath = 'docs/history/x.md';
+    const content = 'Synthetic release notes\n';
+    mkdirSync(join(folder, 'docs/history'), { recursive: true });
+    writeFileSync(join(folder, ownerPath), content);
+    const git = (...args: string[]) => execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8', windowsHide: true });
+    git('init', '-q');
+    git('add', ownerPath);
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Add synthetic release notes');
+    const agent = 'bi';
+    settings.configure(agent, { path: folder, mode: 'review', classification: 'unclassified', confirm: true }, []);
+    const memory = new ProjectMemory(settings, text => text);
+    const signal = new AbortController().signal;
+    const exclude = join(folder, '.git/info/exclude');
+    const initialExclude = readFileSync(exclude, 'utf8');
+    const before = await memory.read(agent);
+    assert.equal(before.issue, undefined);
+    assert.equal(readFileSync(exclude, 'utf8'), initialExclude);
+    // Install the usual private .oep exclusion before checking that settlement leaves it byte-for-byte intact.
+    await memory.save(agent, 'HANDOFF', before.revision, '# Handoff\n\n## Goal and scope\n\nSynthetic project\n', signal);
+    const installedExclude = readFileSync(exclude, 'utf8');
+    assert.doesNotMatch(installedExclude, /docs\/history/i);
+    const { capture } = (await memory.capture(agent, false))!;
+    const at = Date.now();
+    const update = await memory.record(agent, randomUUID(), { id: randomUUID(), mode: 'web-chat', state: 'verified',
+      createdAt: at, finishedAt: at, workspace: '', retries: 0, errors: [],
+      projectMemory: { ...capture, evidence: { applied: 0, staged: 0, commands: 0, tests: 1 } } }, signal);
+    assert.equal(update?.changes.handoff, true);
+    assert.equal(readFileSync(exclude, 'utf8'), installedExclude);
+    writeFileSync(join(folder, 'docs/history/new.md'), 'Untracked owner notes\n');
+    assert.match(git('status', '--short', '--untracked-files=all'), /\?\? docs\/history\/new\.md/);
+    assert.equal(memory.canRead(agent, ownerPath), false);
+    for (const selected of [[], [ownerPath]]) {
+      const input = await settings.helperInput(agent, randomUUID(), selected, 64 * 1024, signal, () => false);
+      assert.equal(input.files.get(ownerPath)?.data.toString('utf8'), content);
+    }
+    const proposal = await settings.stage(agent, randomUUID(), 'helper', 'local',
+      [{ path: ownerPath, before: hash(content), after: Buffer.from('Updated synthetic notes\n') }]);
+    assert.equal(proposal?.files[0].path, ownerPath);
+  });
 
 test('project permissions, writer reservation, explicit apply, remote staging and direct Git revert', {
   skip: process.platform !== 'win32',
@@ -200,7 +247,8 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.equal((await settings.apply(writer, historical, 'revert')).state, 'reverted');
     assert.equal(readFileSync(tracker, 'utf8'), 'owner task');
     settings.setDocumentRoot(identity, '.oep');
-    assert.deepEqual(settings.documentRoots(identity), ['.oep']);
+    assert.deepEqual(settings.documentRoots(identity), ['.oep', 'docs/history']);
+    assert.equal(settings.reservedDocumentReference(join(folder, 'docs/history/x.md')), true);
     assert.equal((await settings.stage(writer, randomUUID(), 'terminal', 'remote', [edit]))?.files[0].path, 'docs/TASKS.md');
 
     // Model an existing main binding created before C9, with a verified grant and applied proposal.

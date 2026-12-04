@@ -13,7 +13,7 @@ import { oepPython } from '../../apps/launcher/src/paths.ts';
 import { walkProjectFolder } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { fileReadArgs } from '../../apps/adapter/src/runs/controlled-files.ts';
 import { checkedCopyPath } from '../../apps/adapter/src/runs/external-copy.ts';
-import { defaultDocumentRoot, reservedDocumentPath } from '../../apps/adapter/src/runs/project-document-paths.ts';
+import { defaultDocumentRoot, docsHistoryRoot, reservedDocumentPath } from '../../apps/adapter/src/runs/project-document-paths.ts';
 import { decisionBlock, decisions, emptyDocument, markdownDocument, memoryHash, parseDocsOperation, projectMemoryLimits,
   taskLine, validateDocument } from '../../apps/adapter/src/runs/project-memory-format.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
@@ -43,8 +43,12 @@ function fixture(t: TestContext) {
   const roots: string[] = [defaultDocumentRoot];
   const writers = new ProjectLocks();
   const memory = new ProjectMemory({ get: agent => agent === 'isolated' ? undefined : binding, writers, documentRoots: () => roots,
-    setDocumentRoot: (_, root) => { roots.unshift(root); } }, redact);
-  return { memory, path, binding, writers, container };
+    setDocumentRoot: (_, root) => {
+      const usedDocs = roots.includes('docs') || roots.includes(docsHistoryRoot);
+      roots.splice(0, roots.length, ...(root === 'docs' ? ['docs', defaultDocumentRoot] :
+        usedDocs ? [defaultDocumentRoot, docsHistoryRoot] : [defaultDocumentRoot]));
+    } }, redact);
+  return { memory, path, binding, writers, container, roots };
 }
 
 async function verified(memory: ProjectMemory, options: { evidence?: NonNullable<RunRecord['projectMemory']>['evidence'];
@@ -99,6 +103,8 @@ test('document validation uses UTF-8 limits and common secret sanitization', () 
   assert.equal(fileReadArgs({ projectPath: 'docs/../history', historyQuery: '保留' }), false);
   assert.equal(reservedDocumentPath('docs/TASKS.md', ['docs']), true);
   assert.equal(reservedDocumentPath('docs/README.md', ['docs']), false);
+  assert.equal(reservedDocumentPath('docs/history/x.md'), false);
+  assert.equal(reservedDocumentPath('DOCS\\History', [docsHistoryRoot]), true);
   assert.throws(() => checkedCopyPath('x', '.oep/history/2026-01.md'));
 });
 
@@ -405,7 +411,7 @@ test('automatic and owner edits preserve existing CRLF, NFD, and credential-rela
 
 test('large docs prioritize open tasks and newest decisions and append updates without replacing owner bytes',
   { skip: process.platform !== 'win32' }, async t => {
-    const { memory, path } = fixture(t);
+    const { memory, path, roots } = fixture(t);
     rmSync(join(path, '.git/info'), { recursive: true });
     await memory.configure('one', (await memory.read('one')).revision, 'docs', blankSignal);
     assert.equal(existsSync(join(path, '.git/info/exclude')), true);
@@ -469,9 +475,9 @@ test('large docs prioritize open tasks and newest decisions and append updates w
     git(path, 'add', '.oep/owner-note.md');
     assert.equal((await memory.read('one')).issue, undefined);
     await memory.configure('one', (await memory.read('one')).revision, '.oep', blankSignal);
-    assert.equal(reservedDocumentPath('docs/history/2026-01.md'), true);
+    assert.equal(reservedDocumentPath('docs/history/2026-01.md', roots), true);
     assert.match(git(path, 'check-ignore', 'docs/history/2026-01.md'), /docs\/history/);
-    assert.equal(walkProjectFolder(path, projectMemoryLimits.docsScan, () => {}).files.some(([name]) => name.startsWith('docs/history/')), false);
+    assert.equal(walkProjectFolder(path, projectMemoryLimits.docsScan, () => {}, roots).files.some(([name]) => name.startsWith('docs/history/')), false);
     assert.deepEqual(await memory.readReference('one', 'docs/history'), { files: ['docs/history/2026-01.md'] });
   });
 

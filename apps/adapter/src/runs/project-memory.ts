@@ -10,7 +10,7 @@ import { appendMarkdown, archiveMonthPattern, correctionHeading, documentEol, ed
   memoryDate, memoryDiffPath, memoryHash, memoryJournalBytes, memoryJournalPath, memoryMetadataPath, memoryProjection, operationDocument, oversizedMemory, parseDocsOperation, parseTaskLine,
   memorySessionLine, progressSummary, projectDocumentDiff, projectMemoryLimits, safeMarkdown, sectionContent, sectionUpdate, taskLine, tasks,
   withinMemoryBytes, type DocsOperation, type MemoryChanges, type MemoryDiff, type MemoryRedact, type MemorySource, type MemorySummary } from './project-memory-format.ts';
-import { defaultDocumentRoot, projectDocumentNames, reservedDocumentPath, validDocumentRoot, type ProjectDocumentName } from './project-document-paths.ts';
+import { defaultDocumentRoot, docsHistoryRoot, projectDocumentNames, reservedDocumentPath, validDocumentRoot, type ProjectDocumentName } from './project-document-paths.ts';
 import { helpers } from './external-ledger.ts';
 
 import { memoryTransaction, unavailable, type MemoryBinding as Binding, type MemoryTransaction } from './project-memory-transaction.ts';
@@ -171,7 +171,8 @@ export class ProjectMemory {
   }
 
   private transaction<T>(binding: Binding, root: string, action: (project: Project) => Promise<T>, signal?: AbortSignal) {
-    return memoryTransaction(binding, files => action({ ...binding, files, root }), signal);
+    const hasDocsHistory = reservedDocumentPath(docsHistoryRoot, this.folders.documentRoots(binding.identity));
+    return memoryTransaction(binding, files => action({ ...binding, files, root }), signal, hasDocsHistory);
   }
 
   private async load(binding: Project, name: ProjectDocumentName): Promise<Snapshot> {
@@ -829,8 +830,9 @@ export class ProjectMemory {
       return { path, text: await this.repositoryGuidance(binding, path as (typeof repositoryRules)[number]) };
     }
     const root = path.split('/')[0];
-    const inactiveHistory = root === 'docs' && (path === 'docs/history' || path.startsWith('docs/history/'));
-    if (!inactiveHistory && !this.folders.documentRoots(binding.identity).includes(root)) throw invalidMemory();
+    const roots = this.folders.documentRoots(binding.identity);
+    const inactiveHistory = roots.includes(docsHistoryRoot) && (path === docsHistoryRoot || path.startsWith(docsHistoryRoot + '/'));
+    if (!inactiveHistory && !roots.includes(root)) throw invalidMemory();
     const document = projectDocumentNames.find(name => path === documentPath(root, name));
     if (document) {
       const current = root === binding.root;

@@ -22,7 +22,7 @@ import { diffSide, explorerNoise, projectDiffBytes, projectGitBase, projectGitSt
   type DiffSide, type GitMark } from './project-file-git.ts';
 import { ProjectFileWatch, type ProjectFileListener } from './project-file-watch.ts';
 import { blockedExternalName, blockedExternalText } from './external-sources.ts';
-import { defaultDocumentRoot, reservedDocumentPath, validDocumentRoot } from './project-document-paths.ts';
+import { defaultDocumentRoot, docsHistoryRoot, reservedDocumentPath, validDocumentRoot } from './project-document-paths.ts';
 
 type ProjectMode = 'review' | 'direct';
 type Binding = { path: string; path_key: string; identity: string; mode: ProjectMode; classification: Classification;
@@ -388,8 +388,8 @@ function scanHelperFiles(root: string, names: readonly string[], budget: number,
   return { files, skipped };
 }
 
-export function walkProjectFolder(root: string, budget: number, check: () => void) {
-  const { candidates, skipped } = projectFolderCandidates(root, check);
+export function walkProjectFolder(root: string, budget: number, check: () => void, documentRoots?: readonly string[]) {
+  const { candidates, skipped } = projectFolderCandidates(root, check, documentRoots);
   const result = scanHelperFiles(root, candidates, budget, false, new Map(), check);
   return { files: result.files.map(({ name, data }) => [name, data!] as [string, Buffer]),
     skipped: skipped + Math.max(candidates.length - result.files.length, result.skipped) };
@@ -587,7 +587,9 @@ export class ProjectFolders {
     const prefix = `project-documents-root:${identity}:`;
     const current = this.db.prepare('SELECT section FROM web_settings_audit WHERE section LIKE ? ORDER BY id DESC LIMIT 1').get(prefix + '%');
     const root = current && String(current.section).slice(prefix.length);
-    return root === 'docs' ? [root, defaultDocumentRoot] : [defaultDocumentRoot];
+    if (root === 'docs') return [root, defaultDocumentRoot];
+    const usedDocs = this.db.prepare('SELECT 1 FROM web_settings_audit WHERE section=? LIMIT 1').get(prefix + 'docs');
+    return usedDocs ? [defaultDocumentRoot, docsHistoryRoot] : [defaultDocumentRoot];
   }
 
   setDocumentRoot(identity: string, root: string) {

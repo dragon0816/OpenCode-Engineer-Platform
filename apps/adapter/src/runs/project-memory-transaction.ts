@@ -3,7 +3,7 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
 import { HttpError } from '../http/errors.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
 import { memoryDiffPath, memoryJournalPath, memoryMetadataPath, projectMemoryLimits } from './project-memory-format.ts';
-import { projectDocumentNames } from './project-document-paths.ts';
+import { docsHistoryRoot, projectDocumentNames } from './project-document-paths.ts';
 import { workspaceTask } from './workspace-task.ts';
 
 export type MemoryBinding = { path: string; identity: string; revision: number; access: string };
@@ -12,11 +12,11 @@ const excludeWriter = new ModelSeat(1);
 export const unavailable = () => new HttpError(409, 'project-memory-unavailable');
 
 export async function memoryTransaction<T>(binding: MemoryBinding, action: (transaction: MemoryTransaction) => Promise<T>,
-  signal = new AbortController().signal): Promise<T> {
+  signal = new AbortController().signal, hasDocsHistory = false): Promise<T> {
   return memoryWorkers.run(async () => {
     const directory = await lstat(binding.path, { bigint: true }).catch(() => undefined);
     if (!directory?.isDirectory() || [directory.dev, directory.ino, directory.birthtimeNs].join(':') !== binding.identity) throw unavailable();
-    return action(new MemoryTransaction(binding, AbortSignal.any([signal, AbortSignal.timeout(projectMemoryLimits.transactionTimeout)])));
+    return action(new MemoryTransaction(binding, AbortSignal.any([signal, AbortSignal.timeout(projectMemoryLimits.transactionTimeout)]), hasDocsHistory));
   }, signal);
 }
 
@@ -26,10 +26,12 @@ export class MemoryTransaction {
 
   private readonly binding: MemoryBinding;
   private readonly signal: AbortSignal;
+  private readonly hasDocsHistory: boolean;
 
-  constructor(binding: MemoryBinding, signal: AbortSignal) {
+  constructor(binding: MemoryBinding, signal: AbortSignal, hasDocsHistory: boolean) {
     this.binding = binding;
     this.signal = signal;
+    this.hasDocsHistory = hasDocsHistory;
   }
 
   async file(path: string, request: object) {
@@ -42,7 +44,7 @@ export class MemoryTransaction {
 
   async git(docsRoot: string, install: boolean) {
     if (this.installedRoot === docsRoot || this.gitDeferred) return;
-    const maintained = await gitExclusion(this.binding, docsRoot, install, this.signal);
+    const maintained = await gitExclusion(this.binding, docsRoot, this.hasDocsHistory || docsRoot === 'docs', install, this.signal);
     if (!maintained) this.gitDeferred = true;
     else if (install) this.installedRoot = docsRoot;
   }
@@ -60,7 +62,7 @@ async function gitRoot(path: string) {
   }
 }
 
-async function gitExclusion(binding: MemoryBinding, docsRoot: string, install: boolean, signal: AbortSignal) {
+async function gitExclusion(binding: MemoryBinding, docsRoot: string, hasDocsHistory: boolean, install: boolean, signal: AbortSignal) {
   const timedOut = new Error('Project document Git exclusion timed out');
   const deadline = AbortSignal.timeout(projectMemoryLimits.gitTimeout);
   const active = AbortSignal.any([signal, deadline]);
@@ -79,14 +81,14 @@ async function gitExclusion(binding: MemoryBinding, docsRoot: string, install: b
     const project = relative(root, binding.path).split(sep).filter(Boolean).join('/');
     const local = (path: string) => project ? project + '/' + path : path;
     const owned = local('.oep');
-    const history = local('docs/history');
     const ownedHistory = local('.oep/history');
+    const histories = hasDocsHistory ? [ownedHistory, local(docsHistoryRoot)] : [ownedHistory];
     const state = [memoryDiffPath, memoryMetadataPath, memoryJournalPath].map(local);
     const protectedFiles = docsRoot === 'docs' ? state : [...state, ...projectDocumentNames.map(name => owned + '/' + name + '.md')];
-    const files = (await call(['ls-files', '-z', '--', ...[...protectedFiles, history, ownedHistory].map(path => ':(icase,literal)' + path)]))
+    const files = (await call(['ls-files', '-z', '--', ...[...protectedFiles, ...histories].map(path => ':(icase,literal)' + path)]))
       .toLowerCase().split('\0');
     const privatePaths = new Set(protectedFiles.map(path => path.toLowerCase()));
-    const privateHistory = [history, ownedHistory].map(path => path.toLowerCase());
+    const privateHistory = histories.map(path => path.toLowerCase());
     if (files.some(file => privatePaths.has(file) || privateHistory.some(path => file === path || file.startsWith(path + '/')))) {
       throw new HttpError(409, 'project-memory-tracked');
     }
@@ -98,8 +100,9 @@ async function gitExclusion(binding: MemoryBinding, docsRoot: string, install: b
     if ((await realpath(info)).toLowerCase() !== info.toLowerCase()) throw unavailable();
     const escape = (path: string) => path.replace(/[\[\]*?\\ ]/g, '\\$&');
     const staging = [local(docsRoot + '/staging-'), ...(docsRoot === 'docs' ? [local('.oep/staging-')] : [])];
-    const patterns = ['/' + escape(history) + '/', ...(docsRoot === 'docs' ? ['/' + escape(owned) + '/*.json',
-      '/' + escape(ownedHistory) + '/', ...staging.map(path => '/' + escape(path) + '*.tmp')] : ['/' + escape(owned) + '/'])];
+    const patterns = [...(hasDocsHistory ? ['/' + escape(local(docsHistoryRoot)) + '/'] : []),
+      ...(docsRoot === 'docs' ? ['/' + escape(owned) + '/*.json', '/' + escape(ownedHistory) + '/',
+        ...staging.map(path => '/' + escape(path) + '*.tmp')] : ['/' + escape(owned) + '/'])];
     await excludeWriter.run(async () => {
       const prior = await maybeStat(target);
       if (prior && (!prior.isFile() || prior.nlink !== 1 || prior.size > projectMemoryLimits.gitBytes)) throw unavailable();
@@ -138,7 +141,7 @@ async function gitExclusion(binding: MemoryBinding, docsRoot: string, install: b
         await handle.truncate(next.length);
       } finally { await handle.close(); }
     }, active);
-    const probes = [local('.oep/documents.json'), history + '/2000-01.md', ownedHistory + '/2000-01.md', ...staging.map(path => path + '0.tmp')];
+    const probes = [local('.oep/documents.json'), ...histories.map(path => path + '/2000-01.md'), ...staging.map(path => path + '0.tmp')];
     const ignored = new Set((await call(['check-ignore', '--no-index', '-z', '--stdin'], probes.join('\0') + '\0')).split('\0'));
     if (probes.some(path => !ignored.has(path))) throw unavailable();
     return true;
