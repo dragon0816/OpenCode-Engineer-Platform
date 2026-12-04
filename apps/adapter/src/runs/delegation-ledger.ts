@@ -86,6 +86,7 @@ export function parseDelegationBudgets(input: Record<string, unknown>) {
 
 /** How much of an earlier delegation's summary every later turn carries, in characters. */
 export const earlierSummaryLength = 150;
+export const externalCopyUnsafe = 'external-copy-unsafe';
 
 export class DelegationError extends Error {
   readonly code: string;

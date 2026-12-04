@@ -113,7 +113,7 @@ def project_word(source):
         return data
 
 
-def project_presentation(source):
+def project_presentation(source, bi_visuals=False):
     """One block per slide in show order: a "Slide N" line, its text and image descriptions, then its notes."""
     drawing = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
     deck = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
@@ -162,8 +162,15 @@ def project_presentation(source):
             if link is None or link.get("Type") != DOC + "/slide":
                 raise ValueError("invalid slide relationship")
             part = target("ppt/presentation.xml", link.get("Target", ""))
-            body = lines(archive.xml(part))
-            for note in relationships(archive, part, names).values():
+            root = archive.xml(part)
+            body = lines(root)
+            slide_links = relationships(archive, part, names)
+            if bi_visuals:
+                from convert_office import slide_visuals
+                body.extend(slide_visuals(archive, part, root, {key: node.attrib for key, node in slide_links.items()}, names, number))
+                if any(node.get("Type", "").rsplit("/", 1)[-1] in ("video", "media") for node in slide_links.values()):
+                    body.append(f"video at original slide {number}")
+            for note in slide_links.values():
                 if note.get("Type") == DOC + "/notesSlide":
                     notes = [line for line in lines(archive.xml(target(part, note.get("Target", ""))))
                              if not re.fullmatch(r"\d+", line)]
@@ -205,7 +212,7 @@ def project(content):
     return project_stream(io.BytesIO(content))
 
 
-def project_stream(source):
+def project_stream(source, bi_visuals=False):
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\r\n")
     with OfficeArchive(source) as archive:
@@ -230,7 +237,7 @@ def project_stream(source):
                 raise ValueError("invalid worksheet relationship")
             links[link.attrib["Id"]] = name
         seen = set()
-        for sheet in sheets:
+        for number, sheet in enumerate(sheets, 1):
             title = sheet.attrib["name"]
             target = links[sheet.attrib[f"{{{DOC}}}id"]]
             if not title or title in seen or target in seen:
@@ -262,6 +269,10 @@ def project_stream(source):
                 writer.writerow([f"Row {index}", *values])
                 if output.tell() > MIB:
                     raise ConversionLimit("CSV projection limit")
+            if bi_visuals:
+                from convert_office import relationships, sheet_visuals
+                for visual in sheet_visuals(archive, target, worksheet, relationships(archive, names, target), names, number):
+                    writer.writerow([visual])
             writer.writerow([])
     data = output.getvalue().encode("utf-8", errors="strict")
     if len(data) > MIB:
@@ -282,8 +293,11 @@ if __name__ == "__main__":
             if len(data) > ARCHIVE_LIMIT:
                 raise ConversionLimit("Office file size limit")
             source = io.BytesIO(data)
+        bi_visuals = "--bi-visuals" in mode
+        if bi_visuals:
+            mode.remove("--bi-visuals")
         sys.stdout.buffer.write(project_word(source) if mode == ["--word"] else
-                                project_presentation(source) if mode == ["--pptx"] else project_stream(source))
+                                project_presentation(source, bi_visuals) if mode == ["--pptx"] else project_stream(source, bi_visuals))
     except ConversionLimit:
         sys.stderr.write("Office conversion limit exceeded.\n")
         sys.exit(2)

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { BiStep } from '../bi/document-extraction.ts';
+import type { ConvertIssue } from '../bi/convert-bundle.ts';
 import type { Binding, ChannelLocale, Delivery, Destination } from '../channels/transport.ts';
 import type { HarnessActivity } from '../http/events.ts';
 import type { WorkflowConclusion } from '../runs/workflow-conclusions.ts';
@@ -19,6 +20,18 @@ const labels = {
   },
 };
 const resultLabel = (locale: ChannelLocale, result: ProgressResult) => labels[locale][result === 'review' ? 'submitted' : result];
+
+export function withConversionWarnings(text: string, locale: ChannelLocale, warnings: ConvertIssue[]) {
+  if (!warnings.length) return text;
+  const en = locale === 'en';
+  const title = en ? `Conversion warnings (${warnings.length})` : `轉檔警告（${warnings.length} 項）`;
+  const wording: Partial<Record<ConvertIssue['code'], string>> = en ?
+    { asset: 'Unavailable image', markup: 'Raw HTML', unsupported: 'Unsupported content', 'images-skipped': 'Images skipped at the limit' } :
+    { asset: '無法取得的圖片', markup: '原始 HTML', unsupported: '不支援的內容', 'images-skipped': '已達上限，略過圖片' };
+  const items = warnings.slice(0, 3).map(({ code, detail }) =>
+    `• ${wording[code] ?? (en ? 'Check conversion' : '請檢查轉檔結果')} · ${detail.replace(/\s+/g, ' ').slice(0, 120).toWellFormed()}`);
+  return [text, title, ...items].join('\n');
+}
 type Step = { label: string; start: number; finish?: number; state: 'running' | 'done' | 'failed' };
 
 export class TurnProgress {

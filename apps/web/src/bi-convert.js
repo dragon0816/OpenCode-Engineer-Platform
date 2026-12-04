@@ -12,10 +12,14 @@ const checkLabels = {
   asset: detail => message('biConvert.issue.asset', { detail }),
   limit: detail => message('biConvert.issue.limit', { detail }),
   video: detail => message('biConvert.issue.video', { detail }),
+  'visual-reference': detail => message('biConvert.issue.visualReference', { detail }),
+  'images-skipped': detail => message('biConvert.issue.imagesSkipped', { detail }),
+  'projection-unavailable': () => message('biConvert.issue.projectionUnavailable'),
   'agent-skipped': () => message('biConvert.issue.agentSkipped'),
   'unsupported': detail => message('biConvert.issue.unsupported', { detail }),
   'office-projection': () => message('biConvert.issue.officeProjection'),
   markup: detail => message('biConvert.issue.markup', { detail }),
+  'unsafe-markup': detail => message('biConvert.issue.unsafeMarkup', { detail }),
 };
 
 export function canAcknowledgeConversion(run) {
@@ -62,17 +66,19 @@ export function conversionControls(scope) {
   };
 }
 
-export function conversionCheckList(run) {
+export function conversionCheckList(run, summary = false) {
   const group = element('div');
   if (run.helperIssue) {
     const reason = element('p', serverText({ code: run.helperIssue }));
     reason.dataset.reason = run.helperIssue;
     group.append(reason);
   }
-  const issues = run.conversionIssues ?? [];
+  const all = run.conversionIssues ?? [];
+  const warnings = all.filter(({ severity }) => severity === 'warning');
+  const issues = summary ? warnings.slice(0, 3) : all.slice(0, 100);
   if (issues.length) {
     const list = element('ul');
-    group.append(element('h4', message('biConvert.checks')), list);
+    group.append(element('h4', summary ? message('biConvert.warningCount', { count: warnings.length }) : message('biConvert.checks')), list);
     for (const { code, detail } of issues) {
       const row = element('li', checkLabels[code]?.(detail) ?? detail);
       row.dataset.conversionCheck = code;

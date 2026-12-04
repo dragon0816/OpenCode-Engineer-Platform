@@ -446,6 +446,10 @@ export class PluginRuntime {
       { worker: run, signal, inbox, bundles }, () => this.active(grant));
   }
 
+  scheduledConversionWarnings(review: string) {
+    return this.bi?.extraction.reviewConversionWarnings(review) ?? [];
+  }
+
   private async build(grant: Grant, method: string, params: Record<string, unknown>, client?: AbortSignal) {
     const { extraction, picker, inbox, modelNotes, run, bundles } = this.biAccess(grant);
     const { signal } = grant.stop;

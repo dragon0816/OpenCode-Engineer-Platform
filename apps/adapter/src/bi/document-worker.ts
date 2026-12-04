@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { ocrFrameLimit, ocrMethods } from './document-ocr.ts';
 import type { DocumentOcr, OcrProvenance } from './document-ocr.ts';
@@ -7,12 +8,13 @@ import type { BiSchemaTemplate } from '../../../../packages/knowledge/src/bi/sch
 import type { ConvertManifest } from './convert-bundle.ts';
 
 export type Segment = { locator: string; text: string; title?: string; anchor?: string; empty?: boolean; unit?: 'blank' | 'unsupported';
-  ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
+  ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number; visuals?: string[] };
 export type PageStatus = { locator: string; status: 'text-layer' | 'local' | 'model' | 'failed'; unit?: 'blank';
   ocr?: OcrProvenance; warning?: string };
 export type Projection = { sha256: string; title: string; segments: Segment[]; pages?: PageStatus[]; htmlVersion?: string; removedBlocks?: number;
   images?: { asset: string; urls: string[]; chart: boolean; embedded?: { mime: string; base64: string } }[];
-  assets?: Record<string, string>; imageSources?: { asset: string; urls: string[] }[]; bundle?: ConvertManifest; sourceMarkdown?: string };
+  assets?: Record<string, string>; imageSources?: { asset: string; urls: string[] }[]; bundle?: ConvertManifest; sourceMarkdown?: string;
+  sourceSegments?: Segment[]; inventory?: string[] };
 export type CustomConvert = { files: ReadonlyMap<string, Uint8Array>; projection: Buffer };
 export const convertAssetMethod = 'bi.asset';
 export const convertImageLimit = 8 * 1024 * 1024;
@@ -21,17 +23,25 @@ export const convertAssetBudget = 32 * 1024 * 1024;
 /** Handles belong to one worker invocation. The result returns metadata and the worker streams image bytes separately. */
 export function convertAssetReceiver() {
   const assets = new Map<number, { mime: string; base64: string }>();
+  const handles = new Map<string, number>();
   let total = 0;
   return {
     accept(params: Record<string, unknown>) {
       const { mime, base64 } = params;
       if (typeof mime !== 'string' || !/^image\/(png|jpeg|gif|webp|svg\+xml)$/.test(mime) ||
-          typeof base64 !== 'string' || base64.length > Math.ceil(convertImageLimit / 3) * 4 ||
-          assets.size >= 100 || (total += Buffer.byteLength(base64, 'base64')) > convertAssetBudget) {
+          typeof base64 !== 'string' || base64.length > Math.ceil(convertImageLimit / 3) * 4) {
         throw new DocumentWorkerError('limit');
       }
+      const bytes = Buffer.from(base64, 'base64');
+      if (!bytes.length || bytes.length > convertImageLimit) throw new DocumentWorkerError('limit');
+      const digest = mime + ':' + createHash('sha256').update(bytes).digest('hex');
+      const existing = handles.get(digest);
+      if (existing !== undefined) return { handle: existing };
+      if (assets.size >= 100 || total + bytes.length > convertAssetBudget) throw new DocumentWorkerError('limit');
+      total += bytes.length;
       const handle = assets.size + 1;
       assets.set(handle, { mime, base64 });
+      handles.set(digest, handle);
       return { handle };
     },
     restore<T>(value: T) {
@@ -40,7 +50,6 @@ export function convertAssetReceiver() {
         if (image.handle === undefined) continue;
         const asset = assets.get(image.handle);
         if (!asset) throw new DocumentWorkerError('invalid');
-        assets.delete(image.handle);
         image.embedded = asset;
         delete image.handle;
       }

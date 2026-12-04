@@ -5,8 +5,8 @@ import { identifier } from './snapshot.ts';
 import type { Evidence, KnowledgeStore } from './store.ts';
 
 export type AskRequest = { vault: string; question: string };
-export type ModelResult = { content: string } | { failure: 'unavailable' | 'empty'; retryable: boolean } |
-  { failure: 'gateway-rejected'; retryable: false };
+export type ModelResult = ({ content: string } | { failure: 'unavailable' | 'empty'; retryable: boolean } |
+  { failure: 'gateway-rejected'; retryable: false }) & { truncated?: true };
 export type KnowledgeModel = (question: string, evidence: readonly Evidence[], signal: AbortSignal,
   repair?: 'invalid-citation') => Promise<ModelResult>;
 export type Attempt = 'answered' | 'abstained' | 'invalid-citation' | 'empty' | 'unavailable' | 'gateway-rejected';
