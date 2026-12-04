@@ -35,15 +35,18 @@ test('OEP source launches no encoded PowerShell and reserves Bypass for explicit
   assert.deepEqual(failures, []);
 });
 
-test('Windows process blocks have a stable classification without retaining output', () => {
-  for (const code of ['EACCES', 'EPERM', 5, 226, 577, 1260, -1073741790, 0x800700e1]) {
-    assert.equal(isWindowsSecurityBlock(code), true, String(code));
+test('Windows security classification separates launch denials and antivirus text from script errors', () => {
+  for (const code of [5, 226, 577, 1260, -1073741790, 0x800700e1]) {
+    assert.equal(isWindowsSecurityBlock('', code), true, String(code));
   }
-  for (const message of ['Access is denied', 'Operation did not complete successfully because the file contains a virus',
-    'This program is blocked by group policy', '拒絕存取']) {
-    assert.equal(isWindowsSecurityBlock(1, message), true);
+  for (const message of ['Operation did not complete successfully because the file contains a virus',
+    'File marked as potentially unwanted', '公司防毒軟體已阻擋此檔案']) {
+    assert.equal(isWindowsSecurityBlock(message), true);
   }
-  assert.equal(isWindowsSecurityBlock('ENOENT'), false);
-  assert.equal(isWindowsSecurityBlock(10, 'no Kerberos ticket'), false);
-  assert.equal(isWindowsSecurityBlock(1223, 'user canceled'), false);
+  for (const message of ['Access is denied', 'Permission denied', 'RemoveFileSystemItemUnAuthorizedAccess',
+    'UnauthorizedAccess: running scripts is disabled', 'UnauthorizedAccess: is not digitally signed']) {
+    assert.equal(isWindowsSecurityBlock(message), false);
+  }
+  assert.equal(isWindowsSecurityBlock('spawn powershell.exe EACCES', 'EACCES'), false);
+  assert.equal(isWindowsSecurityBlock('user canceled', 1223), false);
 });

@@ -13,7 +13,7 @@ export type JobStop = { supervisorExit: number | null; childExit: number | null;
 
 export function isPowerShellPolicyFailure(stderr: string) {
   // Windows PowerShell hard-wraps redirected errors, sometimes in the middle of a word.
-  return /runningscriptsisdisabled|PSSecurityException|about_Execution_Policies/i.test(stderr.replace(/\s/g, ''));
+  return /runningscriptsisdisabled|isnotdigitallysigned|about_Execution_Policies/i.test(stderr.replace(/\s/g, ''));
 }
 
 const startupIdleMs = 120_000;
@@ -41,7 +41,7 @@ export function startJob(control: string, workspace: string, env: NodeJS.Process
     if (startupStderr !== undefined) startupStderr += chunk.slice(0, stderrLimit - startupStderr.length);
   });
   async function startupError(cause?: unknown) {
-    if (spawnError && isWindowsSecurityBlock(spawnError.code, spawnError.message)) {
+    if (spawnError && isWindowsSecurityBlock(spawnError.message, spawnError.errno)) {
       return new StartupFailure({ stage: 'job-start-failed', reason: securityBlockReason }, cause);
     }
     if (!exited || spawnError) return atStartupStage(cause, 'job-start-failed');
@@ -49,8 +49,8 @@ export function startJob(control: string, workspace: string, env: NodeJS.Process
     if (exitCode === 23) return new Error('Existing OEP launcher');
     await closed;
     const output = startupStderr?.replaceAll('\0', '') ?? '';
-    const securityBlocked = isWindowsSecurityBlock(exitCode, output);
     const executionPolicyBlocked = isPowerShellPolicyFailure(output);
+    const securityBlocked = !executionPolicyBlocked && isWindowsSecurityBlock(output);
     const firstLine = output.split(/\r?\n/, 1)[0].trim();
     const stderr = firstLine && redactStderr && (firstLine.length >= stderrLimit ? '[redacted]' :
       redactStderr(firstLine).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 300));

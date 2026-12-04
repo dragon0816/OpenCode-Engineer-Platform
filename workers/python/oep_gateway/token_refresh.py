@@ -95,20 +95,23 @@ def script_command(service: str, sign_in_path: str) -> list[str]:
             str(Path(__file__).with_name("refresh-token.ps1")), "-Base", service, "-SignIn", sign_in_path]
 
 
-def security_blocked(*, code: int | None = None, error: str = "") -> bool:
+def security_blocked(error: str, launch_code: int | None = None) -> bool:
     # These include Win32, HRESULT and NTSTATUS forms of launch/access denials.
-    if code is not None:
-        status = code & 0xFFFFFFFF
+    if launch_code is not None:
+        status = launch_code & 0xFFFFFFFF
         if status & 0xFFFF0000 == 0x80070000:
             status &= 0xFFFF
         if status in {5, 225, 226, 577, 1260, 0xC0000022, 0xC0000428, 0xC0000906, 0xC0000907}:
             return True
     return re.search(
-        r"access (?:is )?denied|permission denied|unauthorizedaccess|"
-        r"blocked by (?:group policy|your administrator|.{0,40}(?:security|anti.?virus))|"
-        r"contains a virus|potentially unwanted software|存取遭拒|拒絕存取|防毒軟體.*(?:封鎖|阻擋)",
-        error, re.IGNORECASE,
+        r"contains a virus|virus (?:was )?detected|potentially unwanted|"
+        r"blocked by (?:the )?anti.?virus|防毒軟體.*(?:封鎖|阻擋)",
+        " ".join(error.split()), re.IGNORECASE,
     ) is not None
+
+
+class SecurityBlock(OSError):
+    pass
 
 
 def check_ticket(runner: Runner) -> int:
@@ -119,8 +122,8 @@ def check_ticket(runner: Runner) -> int:
         executable = Path(root, folder, "klist.exe")
         if executable.is_file():
             result = runner([str(executable)], 15.0)
-            if security_blocked(code=result.returncode, error=result.stderr + result.stdout):
-                raise PermissionError(13, "Access denied")
+            if security_blocked(result.stderr + " " + result.stdout):
+                raise SecurityBlock()
             if result.returncode == 0 and "krbtgt/" not in result.stdout.replace("\0", "").lower():
                 return EXIT_NO_TICKET
             break
@@ -144,8 +147,8 @@ def acquire(service: str, sign_in_path: str, runner: Runner) -> tuple[int, str]:
             token = next((line[len(TOKEN_PREFIX):].strip() for line in completed.stdout.splitlines()
                           if line.startswith(TOKEN_PREFIX)), "")
             return 0, token
-        if security_blocked(code=completed.returncode, error=completed.stderr):
-            raise PermissionError(13, "Access denied")
+        if security_blocked(completed.stderr):
+            raise SecurityBlock()
         return completed.returncode, ""
     return negotiate.get_token(service, sign_in_path, sspi)
 
@@ -193,7 +196,7 @@ def refresh(
     try:
         result, received = acquire(service, settings.sign_in_path, runner)
     except OSError as error:
-        if isinstance(error, PermissionError) or security_blocked(code=getattr(error, "winerror", None), error=str(error)):
+        if isinstance(error, SecurityBlock) or security_blocked(str(error), getattr(error, "winerror", None)):
             return _failed(paths, BLOCKED, BLOCKED_MESSAGE)
         return _failed(paths, "script_failed", "Windows sign-in did not finish.")
     except ImportError:

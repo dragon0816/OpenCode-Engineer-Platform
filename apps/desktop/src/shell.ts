@@ -150,8 +150,8 @@ export class DesktopShell {
       const { message, startup } = this.#failure;
       const text = this.#deps.text;
       const stage = text.failedStage.replace('{stage}', startup?.stage ?? 'other');
-      const detail = startup?.reason === 'blocked-by-security-software' ? text.failedSecurityBlocked
-        : startup?.executionPolicyBlocked ? text.failedExecutionPolicy : /\p{Script=Han}/u.test(message) ? message : '';
+      const detail = startup?.executionPolicyBlocked ? text.failedExecutionPolicy
+        : startup?.reason === 'blocked-by-security-software' ? text.failedSecurityBlocked : /\p{Script=Han}/u.test(message) ? message : '';
       await this.#notify(text.failedTitle, [text.failed, stage, detail].filter(Boolean).join('\n\n'));
     } else if (!expected && code !== 0) {
       await this.#notify(this.#deps.text.exitedTitle, this.#deps.text.exited);

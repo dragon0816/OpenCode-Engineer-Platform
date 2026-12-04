@@ -17,7 +17,7 @@ import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { gatewayWatchSchedule, type GatewayWatchState } from '../../apps/adapter/src/llm-gateway/watch.ts';
 import { changeFirewallRule, firewallElevationCommand, firewallQueryCommand, lanOutcome,
-  removeGatewayFirewallRule } from '../../apps/adapter/src/llm-gateway/lan.ts';
+  removeGatewayFirewallRule, runCommand } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, parseWheelList, wheelMemberPath, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { builtinGatewayConnection } from '../../apps/adapter/src/llm-gateway/detect.ts';
@@ -396,6 +396,14 @@ test('gateway detection follows handoff, AEP home, OEP home, then health', async
     writeFileSync(handoff, '{');
     assert.deepEqual(await findGateway(handoff, {}, down), { handoffStage: 'handoff-invalid' });
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the gateway command runner classifies antivirus wording but preserves ordinary exit codes', async () => {
+  const command = (message: string) => [process.execPath, '-e', 'console.error(' + JSON.stringify(message) + '); process.exit(5)'];
+  assert.deepEqual(await runCommand(command('RemoveFileSystemItemUnAuthorizedAccess')), { code: 5, stdout: '' });
+  assert.deepEqual(await runCommand(command('This file contains a virus')), {
+    code: 5, stdout: '', failure: 'blocked-by-security-software',
+  });
 });
 
 test('LAN firewall commands elevate one interactive helper step for Domain and Private profiles only', async () => {

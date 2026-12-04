@@ -326,16 +326,29 @@ class TokenRefresh(HomeCase):
         self.assertEqual(self.calls, [])
 
     def test_blocked_process_is_reported_without_disclosing_output(self) -> None:
-        for code, message in ((225, ""), (1, "Access is denied"), (1, "拒絕存取")):
-            with self.subTest(code=code):
+        for code, message, expected in (
+            (5, "Access is denied", "script_failed"),
+            (225, "", "script_failed"),
+            (1, "RemoveFileSystemItemUnAuthorizedAccess", "script_failed"),
+            (1, "running scripts is disabled: UnauthorizedAccess", "script_failed"),
+            (1, "not digitally signed: UnauthorizedAccess", "script_failed"),
+            (1, "the file contains a virus", token_refresh.BLOCKED),
+            (1, "potentially unwanted software", token_refresh.BLOCKED),
+        ):
+            with self.subTest(message=message):
                 run = lambda args, _timeout: subprocess.CompletedProcess(args, code, "", message)
                 result = token_refresh.refresh(self.paths, settings(), runner=run, platform="win32")
-                self.assertEqual(result.code, "blocked-by-security-software")
-                self.assertEqual(state.read(self.paths.state)["last_refresh_error"], result.code)
-        def denied(_args, _timeout):
-            raise PermissionError(13, "access denied")
-        self.assertEqual(token_refresh.refresh(self.paths, settings(), runner=denied, platform="win32").code,
-                         "blocked-by-security-software")
+                self.assertEqual(result.code, expected)
+                self.assertEqual(state.read(self.paths.state)["last_refresh_error"], expected)
+
+        for native_code, expected in ((None, "script_failed"), (225, token_refresh.BLOCKED)):
+            def denied(_args, _timeout):
+                error = PermissionError(13, "permission denied")
+                if native_code is not None:
+                    error.winerror = native_code
+                raise error
+            self.assertEqual(token_refresh.refresh(self.paths, settings(), runner=denied, platform="win32").code,
+                             expected)
 
     def test_klist_uses_windows_system_executable_and_separates_block_from_missing_ticket(self) -> None:
         system = self.home / 'System32'
@@ -346,8 +359,8 @@ class TokenRefresh(HomeCase):
             self.assertEqual(token_refresh.check_ticket(self.runner(0)), 10)
             self.assertEqual(self.calls[0], [str(executable)])
             self.assertEqual(token_refresh.check_ticket(self.runner(0, 'Server: krbtgt/synthetic.invalid')), 0)
-            with self.assertRaises(PermissionError):
-                token_refresh.check_ticket(self.runner(226))
+            with self.assertRaises(token_refresh.SecurityBlock):
+                token_refresh.check_ticket(lambda args, _: subprocess.CompletedProcess(args, 226, "", "virus detected"))
 
 
 class Autostart(HomeCase):

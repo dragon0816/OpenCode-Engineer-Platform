@@ -105,12 +105,13 @@ export function runCommand(argv: string[], timeout = 180_000, input?: string): P
     if (input !== undefined) child.stdin!.end(input);
     child.once('error', (error: NodeJS.ErrnoException) => {
       clearTimeout(deadline);
-      resolve({ code: null, stdout: '', failure: isWindowsSecurityBlock(error.code, error.message) ? securityBlockReason : 'spawn-failed' });
+      resolve({ code: null, stdout: '', failure: isWindowsSecurityBlock(error.message, error.errno) ? securityBlockReason : 'spawn-failed' });
     });
     child.once('close', code => {
       clearTimeout(deadline);
-      const status = code !== null && code > 10000 && code <= 75535 ? code - 10000 : code;
-      const failure = timedOut ? 'timeout' : code !== 0 && isWindowsSecurityBlock(status, stderr) ? securityBlockReason : undefined;
+      const launchStatus = argv.includes('-RequestElevation') && code !== null && code > 10000 && code <= 75535
+        ? code - 10000 : undefined;
+      const failure = timedOut ? 'timeout' : code !== 0 && isWindowsSecurityBlock(stderr, launchStatus) ? securityBlockReason : undefined;
       resolve({ code, stdout, ...(failure && { failure }) });
     });
   });

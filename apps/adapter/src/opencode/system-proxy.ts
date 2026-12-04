@@ -196,11 +196,11 @@ class WindowsHelper {
     };
     child.stdin.once('error', stop);
     child.once('error', (error: NodeJS.ErrnoException) => {
-      if (isWindowsSecurityBlock(error.code, error.message)) console.error('OEP system proxy: ' + securityBlockReason);
+      if (isWindowsSecurityBlock(error.message, error.errno)) console.error('OEP system proxy: ' + securityBlockReason);
       stop();
     });
     child.once('close', code => {
-      if (code && isWindowsSecurityBlock(code, stderr)) console.error('OEP system proxy: ' + securityBlockReason);
+      if (code && isWindowsSecurityBlock(stderr)) console.error('OEP system proxy: ' + securityBlockReason);
       stop();
     });
     // OEP may exit while the helper idles; it ends when its input closes.

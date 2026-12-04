@@ -100,11 +100,11 @@ function Write-SetupProgress([string]$Phase, [int]$Done = 0, [int]$Total = 0) {
         catch { $script:ProgressWindow = 0 }
     }
 }
-function Test-SetupSecurityBlock($Code, [string]$Message) {
-    $status = [int64]$Code -band 0xffffffffL
+function Test-SetupSecurityBlock([string]$Message, $LaunchCode) {
+    $status = [int64]$LaunchCode -band 0xffffffffL
     if (($status -band 0xffff0000L) -eq 0x80070000L) { $status = $status -band 0xffffL }
     $status -in @(5,225,226,577,1260,0xc0000022L,0xc0000428L,0xc0000906L,0xc0000907L) -or
-        $Message -match 'access (?:is )?denied|permission denied|unauthorizedaccess|blocked by (?:group policy|your administrator|.{0,40}(?:security|anti.?virus))|contains a virus|potentially unwanted software|存取遭拒|拒絕存取'
+        ($Message -replace '\s+', ' ') -match 'contains a virus|virus (?:was )?detected|potentially unwanted|blocked by (?:the )?anti.?virus|防毒軟體.*(?:封鎖|阻擋)'
 }
 function Write-SetupSecurityBlock($Stage) {
     Write-SetupLog "$Stage blocked-by-security-software"
@@ -132,7 +132,8 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
     try { $process = [Diagnostics.Process]::Start($info) }
     catch {
         for ($failure = $_.Exception; $failure; $failure = $failure.InnerException) {
-            if (Test-SetupSecurityBlock $failure.NativeErrorCode $failure.Message) {
+            if (Test-SetupSecurityBlock $failure.Message $failure.NativeErrorCode) {
+                Write-SetupLog $failure.Message
                 Write-SetupSecurityBlock 'maintenance-child'
                 return 1
             }
@@ -156,9 +157,8 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         }
         $process.WaitForExit()
         $errorText = $errors.GetAwaiter().GetResult()
-        if ($process.ExitCode -and (Test-SetupSecurityBlock $process.ExitCode $errorText)) {
-            Write-SetupSecurityBlock 'maintenance-child'
-        } elseif ($errorText) { Write-SetupLog $errorText.TrimEnd() }
+        if ($errorText) { Write-SetupLog $errorText.TrimEnd() }
+        if ($process.ExitCode -and (Test-SetupSecurityBlock $errorText)) { Write-SetupSecurityBlock 'maintenance-child' }
         $process.ExitCode
     } finally {
         $process.Dispose()
