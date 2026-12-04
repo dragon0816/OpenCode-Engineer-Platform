@@ -6,7 +6,7 @@ import type { ModelCall } from '../../../../packages/contracts/src/run.ts';
 import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
 import { boundedUpstreamText, bufferedCompletion, CompletionFormatError, redactFields, redactJson, upstreamJson, validateCompletion } from '../../../../scripts/phase0/probe-redaction.ts';
 
-import { countModelTools, latestTurnUser, limitHistory, markerIndex } from './turn-limits.ts';
+import { countModelTools, latestTurnUser, limitHistory, markerIndex, withoutStandingContext } from './turn-limits.ts';
 import { deliveryAttempt, injectMerged, toolCallIds } from './merged-messages.ts';
 import type { TurnBoundary } from './turn-limits.ts';
 import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce, withoutToolCalls } from './scoped-completion.ts';
@@ -502,7 +502,8 @@ export async function startGateway(options: GatewayConnection & {
               const ownText = [textOf(filtered[current]?.content).split(policy.marker)[0], ...merges.map(({ text }) => text)].join('\n');
               withholding = scope ? withheldTools(filtered, ownText, policy?.keepGroups) : undefined;
               if (withholding?.engaged.length) policy?.engagedGroups?.(withholding.engaged);
-              request.messages = filtered.map((message, index) => policy.webEvidence && message.role === 'tool'
+              // Earlier turns' copies of the standing context are left out: this turn's message carries the current one.
+              request.messages = withoutStandingContext(filtered, current).map((message, index) => policy.webEvidence && message.role === 'tool'
                 ? { ...message, content: policy.webEvidence(message.content, index > current) } : message);
               // Messages the owner sent during this turn and OEP merged into it (owner decision 2026-12-02).
               if (merges.length) {

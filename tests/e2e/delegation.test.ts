@@ -514,7 +514,10 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     cancel: [{ target: second, task: 'cancel' }], model: [{ target: second, task: 'model' }],
     tool: [{ target: second, task: 'tool' }], time: [{ target: second, task: 'time' }],
     review: [{ target: 'bi', task: 'review' }], incomplete: [{ target: 'bi', task: 'incomplete' }],
+    // Turns that delegate nothing, to see what the orchestrator is told about earlier delegations.
+    recap: [], later: [],
   };
+  const mainRequests = new Map<string, string>();
   const runtime = await startRuntime(audit, { url: 'http://example.invalid', key: randomUUID(), alias, aliases: models, isolatedJob: true,
     fetch: async (_target, init) => {
       if (!init?.body) return Response.json({ data: models.map((id) => ({ id })) });
@@ -536,6 +539,7 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
       const tool = (name: string, args: Record<string, unknown>) =>
         completion(request.model, toolCall(0, `call_synthetic_${results.length}`, name, args), 'tool_calls');
       if (task) {
+        mainRequests.set(task, JSON.stringify(request.messages));
         const next = batch[task][results.length];
         if (!next) return reply();
         return tool(delegateTool, { specialistId: next.target, task: `Child fixture ${next.task}`, requestKey: next.task,
@@ -621,6 +625,16 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     const all = await Promise.all([result(first), result(other)]);
     assert.ok(all.every(({ status }) => status === 'succeeded'));
     assert.equal(all[1].summary, codeReply);
+    // A result is given to the orchestrator once, in the first turn after it finished. Later turns list the delegation
+    // without repeating its summary (it used to be sent again with every turn, and once more for each turn in the history).
+    const told = (scenario: string) => mainRequests.get(scenario)!.split('return c * 9.0 / 5.0 + 32.0').length - 1;
+    await submit('recap');
+    assert.equal(told('recap'), 1);
+    assert.match(mainRequests.get('recap')!, /Completed delegations from this conversation/);
+    await submit('later');
+    assert.equal(told('later'), 1, 'only the copy in the history');
+    assert.match(mainRequests.get('later')!, /Earlier delegations of this conversation/);
+    assert.equal(mainRequests.get('later')!.split('Completed delegations from this conversation').length - 1, 1);
     const a = await detail(first);
     const b = await detail(other);
     assert.notEqual(a.childRunId, b.childRunId);

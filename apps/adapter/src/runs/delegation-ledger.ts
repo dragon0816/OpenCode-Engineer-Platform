@@ -240,17 +240,23 @@ export class DelegationLedger {
     return { ...row, completionOutboxed };
   }
 
-  context(parent: DelegationParent, before: number) {
-    const rows = this.db.prepare(`SELECT d.id,d.status,d.result,a.name FROM delegations d
+  /**
+   * The finished delegations of a conversation for its next turn. One that finished after `since` (the start of the
+   * conversation's previous turn) has not been given to a turn yet and comes with its summary; an earlier one was
+   * given then, and is only listed (`earlier`).
+   */
+  context(parent: DelegationParent, before: number, since = 0) {
+    const rows = this.db.prepare(`SELECT d.id,d.status,d.result,d.finished_at AS finishedAt,a.name FROM delegations d
       JOIN agents a ON a.id=d.target_agent_id
       WHERE d.parent_store=? AND d.parent_session_id=? AND d.parent_run_id<>? AND d.finished_at<=?
       ORDER BY d.finished_at DESC,d.rowid DESC LIMIT 6`).all(parent.store, parent.sessionId, parent.runId, before);
-    return rows.map(({ id, status, result, name }) => {
+    return rows.map(({ id, status, result, name, finishedAt }) => {
       const { summary, files, reviewRef, reasonCode, reasonDetail } = JSON.parse(String(result)) as DelegationResult;
+      const earlier = Number(finishedAt) <= since;
       // A delegation that did not succeed tells the orchestrator why, so it can tell a used-up plan from a sign-in.
-      return { delegationId: id, specialist: name, status, summary: summary?.slice(0, 500).toWellFormed(),
-        fileIds: files?.map((file) => file.fileId), reviewId: reviewRef?.reviewId,
-        ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(reasonDetail && { reasonDetail }) }) };
+      return { delegationId: id, specialist: name, status, ...(!earlier && { summary: summary?.slice(0, 500).toWellFormed() }),
+        fileIds: files?.map((file) => file.fileId), reviewId: reviewRef?.reviewId, earlier,
+        ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(!earlier && reasonDetail && { reasonDetail }) }) };
     });
   }
 
