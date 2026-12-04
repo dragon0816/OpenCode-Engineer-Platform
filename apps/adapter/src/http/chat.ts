@@ -2487,8 +2487,11 @@ export class ChatService {
       // A delegation's result is given in full to the first turn after it finished, and stays in the conversation as
       // that turn's message. Later turns only list it (who, outcome, files): repeating every summary with every turn
       // made a one-word turn carry thousands of tokens once a conversation had delegated work.
+      // "Given" means a turn that the model answered: after a turn that failed or was stopped, the results are given
+      // again in full rather than taken for delivered.
       const earlierTurns = this.store.turns(session.id);
-      const previousTurn = earlierTurns[earlierTurns.findIndex(({ id }) => id === run.id) - 1];
+      const previousTurn = earlierTurns.slice(0, Math.max(0, earlierTurns.findIndex(({ id }) => id === run.id)))
+        .findLast(({ state }) => state === 'verified');
       const results = scope.agentID === 'main' && this.delegations?.allows(run.id, this.store.runStore)
         ? this.delegations.ledger.context({ store: this.store.runStore, sessionId: session.id, runId: run.id }, run.createdAt,
           previousTurn?.createdAt) : undefined;
