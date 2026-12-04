@@ -32,9 +32,10 @@ function fixture() {
   store.external.ensureTarget(provider);
   store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
   const folders = store.assistantProjects!;
-  const create = (agent: string, path?: string) => {
+  const create = (agent: string, path?: string, orchestrate = false) => {
     store.createAgent(store.agentCreation(agent, { name: agent }, () => {}));
-    if (path) store.updateAgent(agent, 1, {}, 'available', false, () => folders.configure(agent, { ...folderSettings, path }, []));
+    if (path) store.updateAgent(agent, 1, orchestrate ? { orchestrationEnabled: true } : {}, 'available', false,
+      () => folders.configure(agent, { ...folderSettings, path }, []));
   };
   const start = (agentId: string) => {
     const workspaceID = store.defaultWorkspace(agentId)!;
@@ -61,7 +62,7 @@ test('project helper delegation records model-written tasks and verifies the exi
   using f = fixture();
   const project = guardedFixtureDirectory('oep-project-contract-');
   f.create('project-writer', project);
-  f.create('project-lead', project);
+  f.create('project-lead', project, true);
   f.create('different-project', guardedFixtureDirectory('oep-other-project-contract-'));
   const projectTurn = f.start('project-lead');
   const main = f.start('main');
@@ -153,7 +154,7 @@ test('stopping a parent turn or archiving its assistant cancels the delegations 
   using f = fixture();
   const project = guardedFixtureDirectory('oep-project-stop-contract-');
   f.create('project-writer', project);
-  f.create('project-lead', project);
+  f.create('project-lead', project, true);
   const first = f.start('project-lead');
   const second = f.start('project-lead');
   const other = f.start('main');
@@ -183,7 +184,7 @@ test('a helper is neither offered nor delegated to when its binding is read-only
   using f = fixture();
   const project = guardedFixtureDirectory('oep-project-readonly-contract-');
   f.create('project-writer', project);
-  f.create('project-lead', project);
+  f.create('project-lead', project, true);
   f.create('helper-reader', project);
   const revision = (id: string) => f.store.agents().find(agent => agent.id === id)!.revision;
   f.store.updateAgent('helper-reader', revision('helper-reader'), { modelSource: provider }, 'available', false);
@@ -198,4 +199,33 @@ test('a helper is neither offered nor delegated to when its binding is read-only
   f.store.updateAgent('project-writer', revision('project-writer'), null, 'available', false);
   assert.deepEqual(targets(), []);
   assert.deepEqual(lead.invoke(delegateTool, task(helperId)), { errorCode: 'DELEGATION_TARGET_UNAVAILABLE' });
+});
+
+test('only Main and a designated project assistant orchestrate; the delegation setting only accepts work', {
+  skip: process.platform !== 'win32',
+}, () => {
+  // F7: agent_delegation_settings.enabled used to mean both "can be delegated to" and "can orchestrate", so every
+  // folder-bound specialist was offered the delegation tools.
+  using f = fixture();
+  const project = guardedFixtureDirectory('oep-project-orchestrator-contract-');
+  f.create('project-writer', project);
+  f.create('project-lead', project, true);
+  const ledger = f.store.delegations;
+  assert.equal(ledger.activeOrchestrator('main'), true);
+  assert.equal(ledger.activeOrchestrator('project-lead'), true);
+  assert.equal(ledger.activeOrchestrator('project-writer'), false);
+  assert.deepEqual(f.start('project-writer').invoke(listSpecialistsTool, {}), { errorCode: 'DELEGATION_FORBIDDEN' });
+  assert.equal(f.store.agentBindings('project-lead').orchestrationEnabled, true);
+  assert.equal(f.store.agentBindings('project-writer').orchestrationEnabled, false);
+  const revision = (id: string) => f.store.agents().find(agent => agent.id === id)!.revision;
+  // Not accepting delegated work leaves the designation alone, and the other way round.
+  f.store.updateAgent('project-lead', revision('project-lead'), { delegationEnabled: false }, 'available', false);
+  assert.equal(ledger.activeOrchestrator('project-lead'), true);
+  assert.equal(ledger.specialists().some(({ id }) => id === 'project-lead'), false);
+  f.store.updateAgent('project-writer', revision('project-writer'), { orchestrationEnabled: true }, 'available', false);
+  assert.equal(ledger.activeOrchestrator('project-writer'), true);
+  assert.equal(ledger.specialists().some(({ id }) => id === 'project-writer'), true);
+  // Main keeps orchestrating by its own delegation setting.
+  f.store.updateAgent('main', revision('main'), { delegationEnabled: false }, 'available', false);
+  assert.equal(ledger.activeOrchestrator('main'), false);
 });

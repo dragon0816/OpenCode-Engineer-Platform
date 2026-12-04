@@ -163,10 +163,15 @@ export class DelegationLedger {
     }
   }
 
+  /**
+   * Who may orchestrate: Main while its delegation setting is on, and a project assistant the owner designated. The
+   * delegation setting of a specialist means only that it can be delegated to (Tech Lead decision 2026-12-04).
+   */
   activeOrchestrator(agent = 'main') {
-    return Boolean(this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND state='active'
-      AND (role='orchestrator' OR role='specialist' AND builtin_key IS NULL)
-      AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=agents.id),1)=1`).get(agent));
+    return Boolean(this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND state='active' AND (
+      role='orchestrator' AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=agents.id),1)=1 OR
+      role='specialist' AND builtin_key IS NULL AND COALESCE((SELECT enabled FROM agent_orchestration_settings WHERE agent_id=agents.id),0)=1)`)
+      .get(agent));
   }
 
   attachmentClassification(workspace: string, id: string, hash: string) {
@@ -266,6 +271,11 @@ export class DelegationLedger {
     return this.db.prepare(`SELECT d.id FROM delegations d JOIN session_ownership o ON o.session_id=d.parent_session_id
       WHERE d.parent_store='web' AND o.agent_id=? AND d.status IN ('queued','running') ORDER BY d.rowid`)
       .all(agentId).map(({ id }) => String(id));
+  }
+
+  /** Whether a conversation has any delegation, so its turns keep the tools that list specialists and delegate. */
+  hasAny(store: DelegationParent['store'], sessionId: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM delegations WHERE parent_store=? AND parent_session_id=? LIMIT 1').get(store, sessionId));
   }
 
   /** Whether a conversation has a finished delegation, so its turns are offered the tool that reads a result again. */

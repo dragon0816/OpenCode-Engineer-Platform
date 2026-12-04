@@ -11,14 +11,14 @@ export function vaultChoiceName({ title, gitRemote, localEdition }) {
 
 const steps = ['basic', 'model', 'knowledge', 'ability', 'channel', 'trigger', 'confirm'];
 const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability', 'project'];
-const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch', 'projectFolder'];
+const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch', 'projectFolder'];
 const stepLabels = { basic: message('agents.step-basic'), model: message('agents.tab-model'), knowledge: message('agents.tab-knowledge'),
   ability: message('agents.tab-ability'), channel: message('agents.tab-channel'), trigger: message('agents.tab-trigger'), confirm: message('agents.step-confirm') };
 const tabLabels = { ...stepLabels, basic: message('agents.tab-basic'), project: message('project.folder') };
 const fieldLabels = { defaultModel: message('agents.defaultModel'), replyLocale: message('agents.replyLocale') };
 export const newAgentValues = () => ({ name: '', introduction: '', instructions: '', defaultModel: null, modelSource: 'gateway',
   replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], messageTrigger: true, delegationEnabled: true,
-  webRead: false, webSearch: false, projectFolder: null });
+  orchestrationEnabled: false, webRead: false, webSearch: false, projectFolder: null });
 
 function builtinText(agent, field, label, original = '') {
   return agent?.builtin && (!agent[field] || agent[field] === original) ? label : agent?.[field] || '';
@@ -490,6 +490,11 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     checkbox(parent, 'delegationEnabled', 'assistant-delegation',
       entry?.builtin === 'main' ? message('agents.allow-delegation') : message('agents.receive-delegation'));
     if (entry?.builtin === 'main') parent.append(agentButton(message('agents.delegation-settings'), openDelegationBudgets));
+    // Main orchestrates by the setting above. A project assistant orchestrates only when the owner designates it.
+    if (!entry?.builtin) {
+      checkbox(parent, 'orchestrationEnabled', 'assistant-orchestration', message('agents.orchestrate-project'));
+      parent.append(node('p', message('agents.orchestrate-project-help')));
+    }
   }
 
   function confirmation(parent) {

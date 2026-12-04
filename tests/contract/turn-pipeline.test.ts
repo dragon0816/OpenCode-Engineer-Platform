@@ -18,7 +18,16 @@ test('tool groups wait until the Skill is loaded, a group tool was used or the o
   const plain = withheldTools([{ role: 'user', content: 'OK' }], 'OK');
   for (const name of [...builderToolNames, pythonTool, ...officeToolNames, 'oep_prepare_project']) assert.ok(plain.withheld.has(name), name);
   assert.ok(!plain.withheld.has(statusTool));
-  assert.deepEqual(plain.groups.map(({ name }) => name), ['builder', 'python', 'office', 'delegation-results', 'install']);
+  assert.deepEqual(plain.groups.map(({ name }) => name), ['builder', 'python', 'office', 'delegation', 'delegation-results', 'install']);
+  // F7: listing specialists and delegating are offered when the owner's words are about delegation or other agents, or
+  // when the chat service keeps the group (Main always, a project orchestrator once its conversation has delegations).
+  for (const name of [listSpecialistsTool, delegateTool]) assert.ok(plain.withheld.has(name), name);
+  for (const text of ['Delegate the tests to a specialist', 'Ask Claude Code to write the tests', 'Let the helpers split the work',
+    '請交辦給其他智能體', '讓幫手寫測試']) {
+    assert.ok(!withheldTools([], text).withheld.has(delegateTool), text);
+  }
+  assert.ok(withheldTools([], 'Explain this function').withheld.has(delegateTool));
+  assert.ok(!withheldTools([{ role: 'user', content: 'OK' }], 'OK', new Set(['delegation'])).withheld.has(listSpecialistsTool));
   // Reading a delegation's result again is offered while the conversation has a finished delegation (the chat service
   // keeps the group then), after the tool was used, or when the owner's words are about a delegation. A plain turn
   // does not carry its definition.

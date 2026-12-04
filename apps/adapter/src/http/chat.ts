@@ -1658,6 +1658,13 @@ export class ChatService {
     // A conversation that has a finished delegation keeps the tool that reads a result again.
     try { if (this.delegations?.ledger.hasFinished(this.store.runStore, session.id)) kept.add('delegation-results'); }
     catch { /* Without the ledger the tool is offered when the owner's message is about a delegation. */ }
+    // Main keeps listing and delegating on every turn. A project orchestrator gets them when the owner's message is about
+    // delegation or other agents, or once its conversation has delegations (F7, Tech Lead decision 2026-12-04).
+    if (owner?.agentID === 'main') kept.add('delegation');
+    else {
+      try { if (this.delegations?.ledger.hasAny(this.store.runStore, session.id)) kept.add('delegation'); }
+      catch { /* Without the ledger the tools are offered when the owner's message is about delegation. */ }
+    }
     return kept;
   }
 

@@ -169,16 +169,19 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
     const settings = await json(await api.get('/api/settings/external-helpers'));
     const { revision } = settings.find((value: { provider: string }) => value.provider === provider);
     await json(await api.post('/api/settings/external-helpers', { provider, revision, enabled: true }));
-    const create = async (name: string, defaultModel: string) => {
+    const create = async (name: string, defaultModel: string, orchestrationEnabled = false) => {
       const { revision } = await json(await api.get('/api/agents'));
-      const { agent } = await json(await api.post('/api/agents', { name, revision, defaultModel,
+      const { agent } = await json(await api.post('/api/agents', { name, revision, defaultModel, orchestrationEnabled,
         projectFolder: { path: project, mode: 'direct', classification: 'unclassified', confirm: true } }), 201);
       return agent;
     };
     const programmer = await create('Synthetic gateway programmer', specialist);
     writer = programmer.id;
     assert.equal(programmer.projectFolder.access, 'write');
-    const orchestrator = await create('Synthetic project orchestrator', alias);
+    // The owner designates the orchestrator; a folder-bound assistant does not orchestrate by default (F7).
+    const orchestrator = await create('Synthetic project orchestrator', alias, true);
+    assert.equal(orchestrator.orchestrationEnabled, true);
+    assert.equal(programmer.orchestrationEnabled, false);
     assert.equal(orchestrator.projectFolder.access, 'read');
     const workspace = orchestrator.workspaces.find((value: { isDefault: boolean }) => value.isDefault).id;
     const sessions = `/api/agents/${orchestrator.id}/workspaces/${workspace}/sessions`;

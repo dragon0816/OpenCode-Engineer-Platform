@@ -1,6 +1,6 @@
 import { officeSkill } from '../runs/office-input.ts';
 import { officeToolNames } from './office-tools.ts';
-import { builderToolNames, delegateTool, delegationResultTool, pythonTool } from './permissions.ts';
+import { builderToolNames, delegateTool, delegationResultTool, listSpecialistsTool, pythonTool } from './permissions.ts';
 import { proposalStatusTool, proposalTools } from './product-tools.ts';
 import { objectRecord } from './tool-transport.ts';
 
@@ -17,6 +17,10 @@ export const toolGroups = [
     triggers: /\blogs?\b|csv|python|script|test results?|analy[sz]|日誌|記錄檔|測試結果|分析|腳本|統計/i },
   { name: 'office', skills: [officeSkill], tools: officeToolNames,
     triggers: /excel|\.xlsx?\b|\bword\b|\.docx?\b|outlook|e-?mail|draft|spreadsheet|workbook|郵件|信件|草稿|試算表|活頁簿|文件|表格/i },
+  // Listing specialists and delegating (about 300 tokens): offered when the owner's message is about delegation or work
+  // with other agents, or while the conversation has delegations. Main always keeps them (kept by the chat service).
+  { name: 'delegation', skills: [], tools: [listSpecialistsTool, delegateTool],
+    triggers: /delegat|specialist|orchestrat|multi-?agent|sub-?agent|other (?:assistants?|agents?)|\bhelpers?\b|claude code|codex|cursor|gemini|交辦|委派|分派|分工|協作|協調|多智能體|多個智能體|其他智能體|專家|幫手/i },
   // Reading a delegation's result again: offered while the conversation has a finished delegation (kept by the chat
   // service) or when the owner's message is about one. It has no Skill.
   { name: 'delegation-results', skills: [], tools: [delegationResultTool], triggers: /delegat|交辦|委派/i },
