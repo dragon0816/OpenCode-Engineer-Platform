@@ -1761,7 +1761,9 @@ export class ChatService {
       this.store.markProjectMemoryUpdate(run.id, update ? { revision: update.revision, changes: update.changes } : undefined);
       if (update) this.notify(session.id);
     }).catch(error => {
-      memory.noteWriteFailure(run.projectMemory!.identity, error);
+      if (this.stop.signal.aborted) return;
+      const issue = memory.noteWriteFailure(run.projectMemory!.identity, error);
+      if (issue !== 'project-memory-unavailable') this.store.markProjectMemoryUpdate(run.id, undefined);
     }).finally(() => this.memoryWrites.delete(run.id));
     this.memoryWrites.set(run.id, saving);
     return saving;

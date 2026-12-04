@@ -271,7 +271,9 @@ export class ProjectMemory {
   }
 
   noteWriteFailure(identity: string, error: unknown) {
-    this.warnings.set(identity, error instanceof HttpError ? error.detail.code : 'project-memory-unavailable');
+    const issue = error instanceof HttpError ? error.detail.code : 'project-memory-unavailable';
+    this.warnings.set(identity, issue);
+    return issue;
   }
 
   async configure(agent: string, revision: string, root: string, signal: AbortSignal) {

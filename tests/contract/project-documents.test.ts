@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createInterface } from 'node:readline/promises';
 import { test, type TestContext } from 'node:test';
+import { ChatService } from '../../apps/adapter/src/http/chat.ts';
+import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { ProjectMemory } from '../../apps/adapter/src/runs/project-memory.ts';
 import { projectMemoryGit } from '../../apps/adapter/src/runs/project-memory-worker.ts';
 import { memoryTransaction } from '../../apps/adapter/src/runs/project-memory-transaction.ts';
@@ -18,7 +20,9 @@ import { defaultDocumentRoot, docsHistoryRoot, reservedDocumentPath } from '../.
 import { decisionBlock, decisions, emptyDocument, markdownDocument, memoryHash, parseDocsOperation, projectMemoryLimits,
   taskLine, validateDocument } from '../../apps/adapter/src/runs/project-memory-format.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { RunRecord } from '../../packages/contracts/src/run.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 
 const blankSignal = new AbortController().signal;
 const identity = (path: string) => {
@@ -146,6 +150,51 @@ test('project documents share physical binding identity, exclude Git paths, reje
     assert.equal((await memory.read('one')).markdown, emptyDocument('HANDOFF'));
     await assert.rejects(memory.record('one', randomUUID(), run, blankSignal));
   });
+
+test('startup replay settles lasting project memory errors and retries temporary unavailability after restart', async t => {
+  const { memory, container } = fixture(t);
+  const root = join(container, 'data');
+  mkdirSync(root);
+  const file = join(root, 'web.sqlite');
+  const session = randomUUID();
+  const failures = ['project-memory-read-only', 'project-memory-tracked', 'project-memory-unavailable'] as const;
+  const attempts: string[] = [];
+  const runs = await Promise.all(failures.map((_, index) => verified(memory, { time: time + index })));
+  const runtime = { redact } as ConstructorParameters<typeof ChatService>[1];
+  let store = new WebStore(file);
+  store.createSession({ id: session, upstreamID: session, agent: 'inspector', alias: 'synthetic', createdAt: time });
+  for (const run of runs) {
+    store.saveTurn(session, { ...run, state: 'accepted', finishedAt: undefined }, run.id);
+    store.change(run.id, 'running');
+    store.change(run.id, 'verified', { finishedAt: run.finishedAt });
+  }
+  const [readOnly, tracked, unavailable] = runs.map(({ id }) => id);
+  const start = (restarted: boolean) => {
+    const chat = new ChatService(store, runtime, root, join(root, 'audit.jsonl'), () => {});
+    t.mock.method(chat.projectMemory!, 'hasBinding', () => true);
+    t.mock.method(chat.projectMemory!, 'record', async (_agent: string, _session: string, run: RunRecord) => {
+      attempts.push(run.id);
+      if (restarted && run.id === unavailable) return { revision: memoryHash('fixture'), changes: { handoff: true } };
+      throw new HttpError(409, failures[runs.findIndex(({ id }) => id === run.id)]);
+    });
+    return chat;
+  };
+  const first = start(false);
+  try {
+    await until(async () => attempts.length === 3 && store.get(readOnly).projectMemorySettled &&
+      store.get(tracked).projectMemorySettled ? true : undefined);
+    assert.equal(store.get(unavailable).projectMemorySettled, undefined);
+    assert.equal(store.get(unavailable).projectMemoryUpdate, undefined);
+  } finally { await first.close(); store.close(); }
+  store = new WebStore(file);
+  const second = start(true);
+  try {
+    await until(async () => store.get(unavailable).projectMemoryUpdate);
+    assert.deepEqual(attempts, [readOnly, tracked, unavailable, unavailable]);
+    assert.equal(store.get(readOnly).projectMemorySettled, true);
+    assert.equal(store.get(tracked).projectMemorySettled, true);
+  } finally { await second.close(); store.close(); }
+});
 
 test('Windows sharing violations preserve the journal and settle a decision once after the lock is released',
   { skip: process.platform !== 'win32' }, async t => {
