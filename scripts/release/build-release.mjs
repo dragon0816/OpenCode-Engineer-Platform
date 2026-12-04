@@ -11,6 +11,7 @@ import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
 import { bundlePythonData } from './python-data.mjs';
 import { bundleLlmGateway } from './llm-gateway.mjs';
+import { bundleWindowsHelpers } from './windows-helpers.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { upstreamBlockingHits, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
@@ -72,7 +73,7 @@ function verified(bytes, expected) {
 }
 
 async function download(url, expected) {
-  const cache = join(root, 'dist', '.cache');
+  const cache = process.env.OEP_RELEASE_CACHE || join(root, 'dist', '.cache');
   const target = join(cache, expected);
   try { return verified(readFileSync(target), expected); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -236,6 +237,7 @@ async function main() {
       await slimNodeModules(files, productionPackages(lock).map(([path]) => path).filter(path => path !== ptyPackage));
       components.push(...desktopBuildTools(lock, runtimePin));
     }
+    await bundleWindowsHelpers(files, root, scratch, download);
     Object.assign(files, complianceArtifacts(components));
 
     const manifestPath = 'config/release.manifest.json';

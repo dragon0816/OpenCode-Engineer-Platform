@@ -25,7 +25,8 @@ try {
     $mcpProbe = $env:OEP_JOB_MCP_PROBE
     $connectionTest = $mcpProbe -eq '1'
     if (!$mcpProbe) { Write-Record 'supervisor' @{ pid=$PID } }
-    Add-Type -Path (Join-Path $PSScriptRoot '../phase0/windows-job.cs')
+    if ($env:OEP_JOB_ASSEMBLY) { [void][Reflection.Assembly]::LoadFrom($env:OEP_JOB_ASSEMBLY) }
+    else { Add-Type -Path (Join-Path $PSScriptRoot '../phase0/windows-job.cs') }
     $job = [PhaseZeroJob]::new()
     $workerId = $job.Start($node, (Join-Path $PSScriptRoot 'runtime-worker.mjs'), $PWD.Path, $true)
     $worker = Get-Process -Id $workerId

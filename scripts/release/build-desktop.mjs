@@ -60,7 +60,7 @@ function readCompanyConfig(path, directories) {
 }
 
 async function cached(url, expected) {
-  const cache = join(root, 'dist', '.cache');
+  const cache = process.env.OEP_RELEASE_CACHE || join(root, 'dist', '.cache');
   const target = join(cache, expected);
   try {
     const bytes = readFileSync(target);

@@ -4,7 +4,9 @@ import { request as httpsRequest } from 'node:https';
 import { connect as netConnect, isIP, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
-import { systemProxyHelperScript } from './system-proxy-helper.ts';
+import { isWindowsSecurityBlock, securityBlockReason } from '../../../../packages/contracts/src/windows-security-block.ts';
+import { atRepo } from '../../../launcher/src/paths.ts';
+import { releaseHelper } from '../runs/windows-release-helper.ts';
 
 // Web access through the user's system proxy (see docs/DECISIONS.md, 2026-12-02 "Web access follows the Windows
 // system proxy"). On company networks direct internet access is often blocked and every request must go through the
@@ -143,18 +145,27 @@ const resolveTimeout = 10_000;
 
 type HelperReply = Record<string, unknown> & { id: number; error?: string };
 
-/** The hidden PowerShell helper. It starts once, on demand or when prewarmed, and ends with OEP. */
+function openWindowsHelper() {
+  const packaged = releaseHelper('oep-system-proxy.exe');
+  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const args = packaged ? [] : ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+    '-File', atRepo('scripts/windows/system-proxy-helper.ps1')];
+  return spawn(packaged?.path ?? powershell, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+}
+
+/** The WinHTTP and SSPI helper. It starts once on demand and ends with OEP. */
 class WindowsHelper {
   private child?: ChildProcessWithoutNullStreams;
   private ready?: Promise<void>;
   private next = 1;
   private pending = new Map<number, (reply: HelperReply) => void>();
 
+  private readonly open: typeof openWindowsHelper;
+  constructor(open: typeof openWindowsHelper) { this.open = open; }
+
   start() {
     if (this.ready) return this.ready;
-    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const child = spawn(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
-      Buffer.from(systemProxyHelperScript, 'utf16le').toString('base64')], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = this.open();
     this.child = child;
     const started = Promise.withResolvers<void>();
     let buffer = '';
@@ -171,16 +182,27 @@ class WindowsHelper {
         this.pending.delete(reply.id);
       }
     });
-    // PowerShell writes progress records to stderr; they carry no answers.
-    child.stderr.resume();
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      if (stderr.length < 8192) stderr += chunk.slice(0, 8192 - stderr.length);
+    });
     const stop = () => {
+      if (this.child !== child) return;
+      this.child = undefined;
+      this.ready = undefined;
       started.reject(new Error('system-proxy-helper'));
       for (const answer of this.pending.values()) answer({ id: 0, error: 'helper' });
       this.pending.clear();
-      if (this.child === child) { this.child = undefined; this.ready = undefined; }
     };
-    child.once('error', stop);
-    child.once('exit', stop);
+    child.stdin.once('error', stop);
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      if (isWindowsSecurityBlock(error.code, error.message)) console.error('OEP system proxy: ' + securityBlockReason);
+      stop();
+    });
+    child.once('close', code => {
+      if (code && isWindowsSecurityBlock(code, stderr)) console.error('OEP system proxy: ' + securityBlockReason);
+      stop();
+    });
     // OEP may exit while the helper idles; it ends when its input closes.
     child.unref();
     (child.stdin as unknown as Socket).unref?.();
@@ -222,8 +244,8 @@ async function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<
  * The system proxy as Windows reports it. Proxy answers are cached per origin. When Windows cannot answer in time the
  * connection goes direct, as it did before this module existed.
  */
-export function windowsSystemNetwork(): SystemNetwork & { prewarm(): void; close(): void } {
-  const helper = new WindowsHelper();
+export function windowsSystemNetwork(open = openWindowsHelper): SystemNetwork & { close(): void } {
+  const helper = new WindowsHelper(open);
   let config: { at: number; plan: Promise<ProxyPlan> } | undefined;
   const routes = new Map<string, { until: number; route: Promise<ProxyRoute> }>();
   const planNow = (signal: AbortSignal) => {
@@ -275,7 +297,7 @@ export function windowsSystemNetwork(): SystemNetwork & { prewarm(): void; close
       };
     },
   };
-  return { resolve, auth, prewarm: () => void helper.start().catch(() => {}), close: () => helper.close() };
+  return { resolve, auth, close: () => helper.close() };
 }
 
 type Head = { status: number; headers: Map<string, string[]>; rest: Buffer };
