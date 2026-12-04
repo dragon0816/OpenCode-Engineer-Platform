@@ -8,6 +8,7 @@ import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { BuiltinGateway } from '../../apps/adapter/src/llm-gateway/control.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { gatewayAliases, gatewayCredentialNames, savedRemoteGatewayNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { launch } from '../../apps/launcher/src/web.ts';
 import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile } from '../../packages/contracts/src/gateway-handoff.ts';
@@ -415,15 +416,24 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
   }
 });
 
-for (const readyOnLaunch of [true, false]) {
-  test(`setup's keyless built-in gateway connects ${readyOnLaunch ? 'on first launch' : 'when it starts later with settings closed'}`,
+for (const scenario of ['first-launch', 'late-start', 'returning'] as const) {
+  const readyOnLaunch = scenario === 'first-launch';
+  const returning = scenario === 'returning';
+  test(returning ? 'a returning built-in Gateway connects without opening the first-run dialog' :
+    `setup's keyless built-in gateway connects ${readyOnLaunch ? 'on first launch' : 'when it starts later with settings closed'}`,
     { timeout: 120_000 }, async t => {
       const root = dataDirectory();
       const dataRoot = join(root, 'data');
       const home = join(root, 'gateway');
       mkdirSync(dataRoot);
       mkdirSync(home);
-      writeFileSync(join(dataRoot, gatewayBuiltinSetupFile), 'local');
+      if (returning) {
+        const web = join(dataRoot, 'web');
+        mkdirSync(web);
+        const store = new WebStore(join(web, 'web.sqlite'));
+        try { store.saveGatewayConnection(undefined, gatewayAliases, undefined, true); }
+        finally { store.close(); }
+      } else writeFileSync(join(dataRoot, gatewayBuiltinSetupFile), 'local');
       writeFileSync(join(home, 'gateway.json'), '{"port":4100}');
       let model = 'synthetic-company-first';
       let serving = readyOnLaunch;
@@ -432,7 +442,9 @@ for (const readyOnLaunch of [true, false]) {
       let healthChecks = 0;
       let replied = false;
       const remote = 'https://saved-startup-fixture.example.invalid/v1';
-      const values = new Map<string, string>([[gatewayCredentialNames[0], remote]]);
+      const values = new Map<string, string>(returning ? [
+        [gatewayCredentialNames[0], 'http://127.0.0.1:4100/v1'], [gatewayCredentialNames[1], ''], [savedRemoteGatewayNames[0], remote],
+      ] : [[gatewayCredentialNames[0], remote]]);
       const paired = Promise.withResolvers<string>();
       const gatewayReadyToObserve = Promise.withResolvers<void>();
       const shutdown = Promise.withResolvers<void>();
@@ -484,7 +496,13 @@ for (const readyOnLaunch of [true, false]) {
         const initial = await read('/api/bootstrap');
         const before = await snapshot();
         assert.equal(before.credentialsConfigured, false, 'the workbench listens before even a slow gateway status call returns');
-        gatewayReadyToObserve.resolve();
+        if (returning) {
+          assert.equal(before.gatewayConnecting, true);
+          assert.equal(initial.gatewaySetup, null);
+          assert.equal(initial.gatewayBuiltinActive, true);
+          assert.equal(initial.gatewayBuiltinSetup, undefined);
+          assert.equal((await api.post('/api/settings/gateway/skip', {})).status, 409);
+        } else gatewayReadyToObserve.resolve();
         if (readyOnLaunch) {
           const connected = await until(async () => {
             const value = await snapshot();
@@ -503,15 +521,20 @@ for (const readyOnLaunch of [true, false]) {
           const separator = api.cookie.indexOf('=');
           await page.command('Network.setCookie', { name: api.cookie.slice(0, separator), value: api.cookie.slice(separator + 1), url: api.origin });
           await page.command('Page.navigate', { url: api.origin });
-          await page.ready("document.querySelector('#provider-gateway-status')?.textContent.trim().length > 0");
+          if (returning) {
+            await page.ready("['Connecting to the Gateway…', '正在連線至 Gateway…'].includes(document.querySelector('#provider-gateway-status')?.textContent)");
+            assert.equal(await page.evaluate("document.querySelector('#gateway-setup').open"), false);
+          } else await page.ready("document.querySelector('#provider-gateway-status')?.textContent.trim().length > 0");
         }
         const readyAt = performance.now();
         serving = true;
+        gatewayReadyToObserve.resolve();
         const verified = await waitForModel();
         t.diagnostic(`Serving to verified model: ${Math.round(performance.now() - readyAt)} ms`);
         if (page) {
           const remaining = Math.max(1, 20_000 - (performance.now() - readyAt));
           await page.ready("document.querySelector('#provider-gateway-status').classList.contains('provider-ready')", remaining);
+          if (returning) assert.equal(await page.evaluate("document.querySelector('#gateway-setup').open"), false);
           t.diagnostic(`Serving to verified in Chromium: ${Math.round(performance.now() - readyAt)} ms`);
         }
         assert.deepEqual(verified.choices, [model]);

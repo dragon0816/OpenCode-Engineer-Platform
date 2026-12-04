@@ -336,6 +336,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const finishBuiltinSetup = () => { if (builtinSetupFile) rmSync(builtinSetupFile, { force: true }); };
   let remoteSetup = Boolean(remoteSetupFile && existsSync(remoteSetupFile));
   const setup = !runtime.credentialsConfigured || handoffNeedsModel || remoteSetup ? gateway : undefined;
+  const returningBuiltin = () => !remoteSetup && !builtinSetupPending() &&
+    store.gatewayUsesBuiltin() && builtinGateway?.installed();
   function finishRemoteSetup() {
     if (!remoteSetup || !remoteSetupFile) return;
     remoteSetup = false;
@@ -625,6 +627,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const choices = store.modelChoices(runtime.builtInAliases);
     const modelNotes = store.modelNotes([...new Set([...choices, ...runtime.aliases])]);
     return { defaultAlias: runtime.alias, aliases: runtime.aliasHealth(), credentialsConfigured: runtime.credentialsConfigured,
+      ...(!runtime.credentialsConfigured && returningBuiltin() && { gatewayConnecting: true }),
       selected: selection.ids, configuredDefaultAlias: selection.defaultAlias, choices,
       ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
       discoveredAt: store.modelCatalog()?.discoveredAt ?? null, maxSelected: maxSelectedModels,
@@ -1458,7 +1461,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         attachments: { maxBytes: maxUpload, extensions: uploadExtensions, nativePicker: Boolean(referencePicker) ||
           process.platform === 'win32' && Boolean(process.env.SystemRoot) },
         busyInputMode: store.busyInputMode(), previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(), workbenchSettings: store.workbenchSettings(),
-        gatewaySetup: setup && (remoteSetup || !store.gatewayUsesBuiltin() || !runtime.credentialsConfigured)
+        gatewaySetup: setup && !returningBuiltin() && (remoteSetup || !store.gatewayUsesBuiltin() || !runtime.credentialsConfigured)
           ? setupSaved ? 'saved' : !remoteSetup && store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
         ...(setup && remoteSetup && { gatewayRemoteSetup: true, gatewaySetupAddress: setup.savedRemoteAddress() }),
         ...(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup && { gatewayBuiltinActive: true }),
@@ -1471,7 +1474,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (path.startsWith('/api/settings/gateway/') && method === 'POST') {
-      if (!setup || setupSaved) throw new HttpError(409, 'gateway-setup-closed');
+      if (!setup || setupSaved || returningBuiltin()) throw new HttpError(409, 'gateway-setup-closed');
       const input = await body(request, 16 * 1024);
       if (path === '/api/settings/gateway/test') {
         const found = await findBuiltinGateway(builtinGateway?.home);
