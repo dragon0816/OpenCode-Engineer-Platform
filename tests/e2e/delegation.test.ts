@@ -669,8 +669,9 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     assert.ok(a.run.messages.some(({ tools }: { tools?: { name: string }[] }) => tools?.some(({ name }) => name === writeFileTool)));
     assert.ok(a.run.timeline.some(({ state }: { state: string }) => state === 'verified'));
     assert.equal(db.prepare('SELECT origin FROM session_ownership WHERE session_id=?').get(a.childSessionId)?.origin, 'delegation');
-    assert.deepEqual(requests.map(({ task, model }) => [task, model]),
-      [['first', otherModel], ['first', otherModel], ['first', otherModel], ['second', alias]]);
+    // After release, the second specialist can make its request between the first specialist's tool steps.
+    assert.deepEqual(requests.map(({ task, model }) => `${task}:${model}`).sort(),
+      [`first:${otherModel}`, `first:${otherModel}`, `first:${otherModel}`, `second:${alias}`]);
     assert.ok(requests.every(({ tools }) => !tools.includes(delegateTool) && !tools.includes(listSpecialistsTool)));
     // A refused read is reported to the model as a failed tool call (it continues the turn); the file's bytes never reach it.
     assert.match(readResults[0], /tool-execution-failed/);
