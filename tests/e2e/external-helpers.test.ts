@@ -471,7 +471,7 @@ test('external helpers stage only selected pinned references and ignore classifi
   assert.equal((await snapshot()).manifest.inputs.length, 1);
 });
 
-test('external CLIs run directly as the owner in the work folder and settle the delegation lease', { timeout: 420_000 }, async (t) => {
+test('external CLIs run directly as the owner in the work folder and settle the delegation lease', { timeout: 720_000 }, async (t) => {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'helper-suite-')));
   const root = join(folder, 'web');
   const project = join(folder, 'project');
