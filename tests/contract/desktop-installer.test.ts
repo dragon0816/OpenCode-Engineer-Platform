@@ -347,7 +347,7 @@ test('gateway preflight shows the choices without advancing and the Install acti
   assert.match(functionBody('PollGatewayPreflight'), /Call UsePartialGatewayChoice[\s\S]*Call FinishGatewayPreflight/);
   assert.match(functionBody('FinishGatewayPreflight'), /\$GatewayChoiceTouched != 1\s+Call DisplayGatewaySelection/);
   assert.match(functionBody('TouchGatewayChoice'), /StrCpy \$GatewayChoiceTouched 1\s+Call SaveGatewayChoice/);
-  assert.match(functionBody('ShowGatewayChoices'), /SetFocus\(p \$GatewayLocalRadio\)[\s\S]+?NSD_OnClick\} \$GatewayLocalRadio TouchGatewayChoice/);
+  assert.match(functionBody('ShowGatewayChoices'), /Call FocusGatewaySelection[\s\S]+?NSD_OnClick\} \$GatewayLocalRadio TouchGatewayChoice/);
   for (const radio of ['Local', 'Lan', 'Remote']) {
     assert.ok(functionBody('ShowGatewayChoices').includes('${NSD_OnClick} $Gateway' + radio + 'Radio TouchGatewayChoice'));
   }
@@ -377,6 +377,16 @@ test('gateway preflight shows the choices without advancing and the Install acti
   assert.equal([...nsis.matchAll(/Call ExtractSetupArchive/g)].length, 1);
   assert.match(functionBody('SetupLogPath'), /\$\{If\} \$LogPath == ""[\s\S]+?OEP-setup-\$\{VERSION\}-\$0\.log/);
   assert.doesNotMatch(nsis, /Delete "\$LogPath"/);
+});
+
+test('preflight moves radio focus with its selection without counting the focus notification as a choice', () => {
+  const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+  const body = (name: string) => nsis.match(new RegExp('^Function ' + name + '\\r?\\n([\\s\\S]*?)^FunctionEnd$', 'm'))![1];
+  assert.match(body('DisplayGatewaySelection'), /GetFocus\(\)[\s\S]+?\$0 == \$GatewayRemoteRadio\s+Call FocusGatewaySelection/);
+  const focus = body('FocusGatewaySelection');
+  for (const option of ['Local', 'Lan', 'Remote']) assert.ok(focus.includes('StrCpy $0 $Gateway' + option + 'Radio'));
+  assert.match(focus, /StrCpy \$GatewayChangingFocus 1[\s\S]+?SetFocus\(p r0\)[\s\S]+?StrCpy \$GatewayChangingFocus 0/);
+  assert.match(body('TouchGatewayChoice'), /\$GatewayChangingFocus == 1\s+Return[\s\S]+?StrCpy \$GatewayChoiceTouched 1/);
 });
 
 test('the installer progress range for staging advances from inventory through copying and verification', () => {

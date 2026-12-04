@@ -165,6 +165,7 @@ Var GatewayRemoteInfo
 Var GatewayPrepared
 Var GatewayChoiceTouched
 Var GatewayDefaultKnown
+Var GatewayChangingFocus
 Var InstallConfirmed
 Var PreflightProcess
 Var PreflightStarted
@@ -496,8 +497,10 @@ Function UsePartialGatewayChoice
         ${If} $2 == "$PLUGINSDIR\gateway-default-mode.txt"
           StrCpy $GatewayDefaultKnown 1
         ${EndIf}
-        StrCpy $GatewayMode $1
-        Call DisplayGatewaySelection
+        ${If} $GatewayMode != $1
+          StrCpy $GatewayMode $1
+          Call DisplayGatewaySelection
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -618,8 +621,7 @@ Function ShowGatewayChoices
   nsDialogs::OnBack $0
   GetDlgItem $0 $HWNDPARENT 3
   EnableWindow $0 1
-  System::Call 'user32::SetFocus(p $GatewayLocalRadio)'
-  ; Windows can send a button notification when focus is assigned during page creation.
+  Call FocusGatewaySelection
   ${NSD_OnClick} $GatewayLocalRadio TouchGatewayChoice
   ${NSD_OnClick} $GatewayLanRadio TouchGatewayChoice
   ${NSD_OnClick} $GatewayRemoteRadio TouchGatewayChoice
@@ -646,10 +648,32 @@ Function DisplayGatewaySelection
   ${Else}
     ${NSD_Check} $GatewayLocalRadio
   ${EndIf}
+  System::Call 'user32::GetFocus() p .r0'
+  ${If} $0 == $GatewayLocalRadio
+  ${OrIf} $0 == $GatewayLanRadio
+  ${OrIf} $0 == $GatewayRemoteRadio
+    Call FocusGatewaySelection
+  ${EndIf}
+FunctionEnd
+
+Function FocusGatewaySelection
+  StrCpy $0 $GatewayLocalRadio
+  ${If} $GatewayMode == "lan"
+    StrCpy $0 $GatewayLanRadio
+  ${ElseIf} $GatewayMode == "remote"
+    StrCpy $0 $GatewayRemoteRadio
+  ${EndIf}
+  ; Windows may send a button notification while focus is being assigned.
+  StrCpy $GatewayChangingFocus 1
+  System::Call 'user32::SetFocus(p r0)'
+  StrCpy $GatewayChangingFocus 0
 FunctionEnd
 
 Function TouchGatewayChoice
   Pop $0
+  ${If} $GatewayChangingFocus == 1
+    Return
+  ${EndIf}
   StrCpy $GatewayChoiceTouched 1
   Call SaveGatewayChoice
 FunctionEnd
