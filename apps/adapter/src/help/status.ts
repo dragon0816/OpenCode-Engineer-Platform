@@ -44,7 +44,8 @@ export async function helpStatus(options: {
       enabled: item.values.active === true, signIn: allowed(logins, item.values.login) ?? 'unknown' }] : [];
   });
   const versions = doctor.status('versions');
-  const version = ('values' in versions && versions.values.oep) || options.version;
+  const version = typeof options.version === 'string' && versionPattern.test(options.version)
+    ? options.version : 'values' in versions && versions.values.oep;
   return {
     version: typeof version === 'string' && versionPattern.test(version) ? version : 'unknown',
     gateway, ...(builtin && !options.selected && { builtinGateway: builtin }), helpers,

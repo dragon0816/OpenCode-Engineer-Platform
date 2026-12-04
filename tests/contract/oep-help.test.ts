@@ -84,6 +84,7 @@ test('status observes gateway changes and only returns allowlisted health data',
   const privateValue = 'https://private.example.invalid/api/token-fixture';
   const doctor = new Doctor();
   doctor.observe('gateway', { status: 'ok', values: { builtinState: 'serving' } });
+  doctor.observe('versions', { status: 'ok', values: { oep: '1.0.18' } });
   doctor.setItem('helpers', 'claude', () => ({ values: { provider: 'claude_code', active: true,
     installation: 'detected', login: 'signedIn', account: privateValue, key: privateValue } }));
   doctor.setItem('helpers', 'codex', () => ({ values: { provider: 'codex_cli', installation: privateValue, login: privateValue } }));
@@ -111,6 +112,7 @@ test('status observes gateway changes and only returns allowlisted health data',
   assert.equal(ready.gateway.signedIn, true);
   for (const state of [stopped, ready]) {
     assert.doesNotMatch(JSON.stringify(state), /private\.example|token-fixture|account|4000/);
+    assert.equal(state.version, '1.0.44');
     assert.equal(state.projects, 2);
   }
 });
