@@ -57,11 +57,12 @@ export function projectMemoryFile(root: string, identity: string, path: string, 
 export function projectMemoryGit(git: string, root: string, args: string[], input: string | undefined, cancellation: Int32Array) {
   return cancellable(cancellation, signal => new Promise<string | null>((resolve, reject) => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^git_/i.test(name)));
+    const deadline = AbortSignal.timeout(projectMemoryLimits.gitTimeout);
     const child = execFile(git, ['-C', root, '--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
       env: { ...env, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: '' }, windowsHide: true, encoding: 'utf8',
-      signal, timeout: projectMemoryLimits.gitTimeout, maxBuffer: projectMemoryLimits.gitBytes,
+      signal: AbortSignal.any([signal, deadline]), maxBuffer: projectMemoryLimits.gitBytes,
     }, (error, stdout) => {
-      if (error?.killed && !signal.aborted) resolve(null);
+      if (error?.code === 'ABORT_ERR' && deadline.aborted && !signal.aborted) resolve(null);
       else if (error) reject(error);
       else resolve(stdout);
     });

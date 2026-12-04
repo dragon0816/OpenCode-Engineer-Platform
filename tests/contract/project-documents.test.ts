@@ -8,6 +8,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createInterface } from 'node:readline/promises';
 import { test, type TestContext } from 'node:test';
 import { ProjectMemory } from '../../apps/adapter/src/runs/project-memory.ts';
+import { projectMemoryGit } from '../../apps/adapter/src/runs/project-memory-worker.ts';
 import { memoryTransaction } from '../../apps/adapter/src/runs/project-memory-transaction.ts';
 import { oepPython } from '../../apps/launcher/src/paths.ts';
 import { walkProjectFolder } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
@@ -211,12 +212,32 @@ test('Git timeout defers exclusion maintenance while project documents stay writ
     const markdown = '# Handoff\n\nSynthetic note during a Git timeout.\n';
     try {
       projectMemoryLimits.gitTimeout = 1;
+      const cancellation = new Int32Array(new SharedArrayBuffer(4));
+      assert.equal(await projectMemoryGit('git.exe', path, ['version'], undefined, cancellation), null);
       assert.equal((await memory.save('one', 'HANDOFF', revision, markdown, blankSignal)).markdown, markdown);
       assert.throws(() => git(path, 'check-ignore', '.oep/HANDOFF.md'));
     } finally { projectMemoryLimits.gitTimeout = timeout; }
     const current = await memory.read('one');
     assert.equal((await memory.save('one', 'HANDOFF', current.revision, markdown + '\nAnother note.\n', blankSignal)).issue, undefined);
     assert.match(git(path, 'check-ignore', '.oep/HANDOFF.md'), /\.oep\/HANDOFF\.md/);
+  });
+
+test('overflowing the Git tracked history check blocks project document writes',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { memory, path } = fixture(t);
+    const blob = execFileSync('git', ['-C', path, 'hash-object', '-w', '--stdin'], {
+      input: 'Synthetic owner history\n', encoding: 'utf8', windowsHide: true,
+    }).trim();
+    const entries = Array.from({ length: 2_000 }, (_, index) =>
+      `100644 ${blob}\t.oep/history/${'x'.repeat(130)}-${index}.md\n`).join('');
+    execFileSync('git', ['-C', path, 'update-index', '--index-info'], { input: entries, windowsHide: true });
+    assert.ok(Buffer.byteLength(git(path, 'ls-files', '-z', '--', '.oep/history')) > projectMemoryLimits.gitBytes);
+    const exclude = join(path, '.git/info/exclude');
+    const original = readFileSync(exclude, 'utf8');
+    assert.equal((await memory.read('one')).issue, 'project-memory-unavailable');
+    await assert.rejects(memory.record('one', randomUUID(), await verified(memory), blankSignal), code('project-memory-unavailable'));
+    assert.equal(readFileSync(exclude, 'utf8'), original);
+    assert.equal(existsSync(join(path, '.oep')), false);
   });
 
 test('docs mode preserves tracked owner files and repository guidance and records settled helper outcomes without transcripts',
