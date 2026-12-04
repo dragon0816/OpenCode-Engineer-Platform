@@ -1,5 +1,5 @@
 import { uuid } from '../runs/attachments.ts';
-import { delegateTool, listSpecialistsTool } from './permissions.ts';
+import { delegateTool, delegationResultTool, listSpecialistsTool } from './permissions.ts';
 import { externalProvider } from '../runs/external-ledger.ts';
 
 export type DelegationInput = { specialistId: string; task: string; requestKey: string; attachmentIds?: string[] };
@@ -22,6 +22,10 @@ export function delegationArgs(args: Record<string, unknown>): args is Delegatio
 export function externalDelegationArgs(args: Record<string, unknown>): args is ExternalDelegationInput {
   return Object.keys(args).length === 3 && Boolean(externalProvider(args.specialistId)) &&
     typeof args.publicInputId === 'string' && uuid.test(args.publicInputId) && bounded(args.requestKey, 64);
+}
+
+export function delegationResultArgs(args: Record<string, unknown>): args is { delegationId: string } {
+  return Object.keys(args).length === 1 && typeof args.delegationId === 'string' && uuid.test(args.delegationId);
 }
 
 export const delegationTools = [{
@@ -48,4 +52,12 @@ export const delegationTools = [{
   ],
   validate: (args: Record<string, unknown>) => externalDelegationArgs(args) || delegationArgs(args),
   readOnly: false,
+}, {
+  // Offered once the conversation has a finished delegation (see tool-groups.ts), so a plain turn does not carry it.
+  name: delegationResultTool,
+  description: 'Read the whole result of a delegation of this conversation again by its delegationId: summary, exported files and, if it did not succeed, the reason.',
+  properties: { delegationId: { type: 'string', pattern: uuid.source } },
+  required: ['delegationId'],
+  validate: delegationResultArgs,
+  readOnly: true,
 }];

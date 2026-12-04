@@ -47,6 +47,8 @@ export class ExternalDelegations {
     this.options = options;
     const ledger = store.delegations;
     const landed = new Map<string, Omit<DelegationResult, 'delegationId'>>();
+    // What the helper itself reported for a failed delegation, kept until the outcome is recorded.
+    const details = new Map<string, { detail?: string; output?: DelegationResult['helperOutput'] }>();
     dispatcher.register('external-delegation', {
       available: () => Boolean(options.executor || options.synthetic),
       recoverBeforeStart: true,
@@ -110,6 +112,11 @@ export class ExternalDelegations {
           if (error instanceof ExternalExecutionUnknown) return { state: 'indeterminate', reason: 'external-stop-unverified' };
           const reason = shutdown.aborted ? 'service-stopping' : stopped.signal.aborted ? String(stopped.signal.reason) :
             error instanceof DelegationError ? error.code : 'external-cli-failed';
+          if (error instanceof DelegationError && (error.detail || error.diagnostics) && !signal.aborted) {
+            const { exit = null, ...tails } = error.diagnostics ?? {};
+            details.set(id, { ...(error.detail && { detail: redact(error.detail) }), ...(error.diagnostics && { output: { exit,
+              ...Object.fromEntries(Object.entries(tails).map(([key, value]) => [key, redact(String(value))])) } }) });
+          }
           ledger.event(id, 'running', reason);
           return { state: signal.aborted ? 'cancelled' : 'failed', reason };
         } finally {
@@ -120,7 +127,9 @@ export class ExternalDelegations {
       finish: (item, outcome) => {
         const result = landed.get(item.sourceKey);
         landed.delete(item.sourceKey);
-        const done = ledger.finish(item, outcome.state, outcome.reason, result);
+        const detail = details.get(item.sourceKey);
+        details.delete(item.sourceKey);
+        const done = ledger.finish(item, outcome.state, outcome.reason, result, outcome.state === 'failed' ? detail : undefined);
         if (done) this.changed(item.sourceKey);
         return done;
       },
@@ -193,7 +202,7 @@ export class ExternalDelegations {
   }
 
   async refresh(provider: Provider, signal = this.closing.signal) {
-    await this.check(provider, signal);
+    await this.check(provider, signal, true);
     return this.status(provider);
   }
 
@@ -221,10 +230,10 @@ export class ExternalDelegations {
 
   // Checks run one at a time, so 「全部重新檢查」 does not start every helper CLI at once on a slow computer. Each check
   // gets its own deadline when its turn comes.
-  private check(provider: Provider, signal = this.closing.signal) {
+  private check(provider: Provider, signal = this.closing.signal, again = false) {
     if (this.options.executor) this.pendingChecks.set(provider, (this.pendingChecks.get(provider) ?? 0) + 1);
     const turn = this.checks.then(() => signal.aborted ? undefined :
-      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal])));
+      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal]), again));
     this.checks = turn.catch(() => {});
     return turn.finally(() => {
       if (!this.options.executor) return;

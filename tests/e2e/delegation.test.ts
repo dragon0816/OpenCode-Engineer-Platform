@@ -11,7 +11,7 @@ import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { TelegramApi } from '../../apps/adapter/src/telegram/poller.ts';
 import type { Update } from '../../apps/adapter/src/telegram/inbox.ts';
 import type { Turn } from '../../apps/adapter/src/http/chat.ts';
-import { delegateTool, listSpecialistsTool, readFileTool, statusTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { delegateTool, delegationResultTool, listSpecialistsTool, readFileTool, statusTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { AttachmentService, convertWorkbook } from '../../apps/adapter/src/runs/attachments.ts';
 import { DelegationHandoff } from '../../apps/adapter/src/runs/delegation-handoff.ts';
@@ -502,6 +502,9 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
   let foreignId: string;
   const source = 'Synthetic evidence establishes amber.';
   const output = 'Synthetic explicit export';
+  // Code in a delegated answer reaches the orchestrator as written (1.0.44 field report: a division was masked as a path).
+  const codeReply = ['Synthetic verified reply', '```python', 'def c_to_f(c):', '    return c * 9.0 / 5.0 + 32.0', '```',
+    'See https://example.com/docs/formula', 'The conversion was checked against ' + 'three reference values, '.repeat(6) + 'END-OF-THE-RESULT'].join('\n');
   const release = Promise.withResolvers<void>();
   const waiting = new Set<string>();
   const requests: { task: string; model: string; tools: string[] }[] = [];
@@ -511,7 +514,14 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     cancel: [{ target: second, task: 'cancel' }], model: [{ target: second, task: 'model' }],
     tool: [{ target: second, task: 'tool' }], time: [{ target: second, task: 'time' }],
     review: [{ target: 'bi', task: 'review' }], incomplete: [{ target: 'bi', task: 'incomplete' }],
+    // Turns that delegate nothing, to see what the orchestrator is told about earlier delegations.
+    recap: [], later: [],
   };
+  const mainRequests = new Map<string, string>();
+  const mainTools = new Map<string, string[]>();
+  // The orchestrator reads a result again in the `later` turn: first its own delegation, then an ID it does not have.
+  let readAgain: string | undefined;
+  const readBack: string[] = [];
   const runtime = await startRuntime(audit, { url: 'http://example.invalid', key: randomUUID(), alias, aliases: models, isolatedJob: true,
     fetch: async (_target, init) => {
       if (!init?.body) return Response.json({ data: models.map((id) => ({ id })) });
@@ -529,10 +539,18 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
       const text = JSON.stringify(request.messages[user]?.content);
       const results = request.messages.slice(user + 1).filter(({ role }) => role === 'tool');
       const task = /Main fixture (\w+)/.exec(text)?.[1];
-      const reply = () => completion(request.model, [{ role: 'assistant', content: 'Synthetic verified reply' }], 'stop');
+      const reply = (content = 'Synthetic verified reply') => completion(request.model, [{ role: 'assistant', content }], 'stop');
       const tool = (name: string, args: Record<string, unknown>) =>
         completion(request.model, toolCall(0, `call_synthetic_${results.length}`, name, args), 'tool_calls');
       if (task) {
+        if (!results.length) {
+          mainRequests.set(task, JSON.stringify(request.messages));
+          mainTools.set(task, request.tools?.map(({ function: fn }) => fn.name) ?? []);
+        }
+        if (task === 'later' && readAgain) {
+          if (results.length < 2) return tool(delegationResultTool, { delegationId: results.length ? randomUUID() : readAgain });
+          if (!readBack.length) readBack.push(...results.map(({ content }) => JSON.stringify(content)));
+        }
         const next = batch[task][results.length];
         if (!next) return reply();
         return tool(delegateTool, { specialistId: next.target, task: `Child fixture ${next.task} OEP status check`, requestKey: next.task,
@@ -556,7 +574,7 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
         return tool(writeFileTool, { name: 'report.txt', content: output });
       }
       if (child === 'model' && !results.length || child === 'tool' && results.length < 2) return tool(statusTool, {});
-      return reply();
+      return reply(child === 'second' ? codeReply : undefined);
     },
   }, profile);
   let web: Awaited<ReturnType<typeof startAdapter>> | undefined;
@@ -617,6 +635,32 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     release.resolve();
     const all = await Promise.all([result(first), result(other)]);
     assert.ok(all.every(({ status }) => status === 'succeeded'));
+    assert.equal(all[1].summary, codeReply);
+    // A result is given to the orchestrator once, in the first turn after it finished. Later turns list the delegation
+    // without repeating its summary (it used to be sent again with every turn, and once more for each turn in the history).
+    const told = (scenario: string, text: string) => mainRequests.get(scenario)!.split(text).length - 1;
+    await submit('recap');
+    assert.equal(told('recap', 'END-OF-THE-RESULT'), 1);
+    assert.match(mainRequests.get('recap')!, /Completed delegations from this conversation/);
+    readAgain = other;
+    await submit('later');
+    assert.equal(told('later', 'END-OF-THE-RESULT'), 1, 'the whole result is only in the history');
+    assert.match(mainRequests.get('later')!, /Earlier delegations of this conversation/);
+    assert.equal(told('later', 'Completed delegations from this conversation'), 1);
+    // The list of earlier delegations still says what each one was, in its first 150 characters, so the orchestrator
+    // knows it after the turn that carried the whole result has left the history window (review of 9a90d4f).
+    assert.equal(told('later', 'def c_to_f(c):'), 2, 'the history and the shortened summary in the list');
+    assert.match(mainRequests.get('later')!, /oep_delegation_result reads a whole result again/);
+    // And it can read the whole result again at any time, for its own conversation only.
+    assert.equal(readBack.length, 2);
+    assert.match(readBack[0], /END-OF-THE-RESULT/);
+    assert.match(readBack[0], /return c \* 9\.0 \/ 5\.0 \+ 32\.0/);
+    assert.match(readBack[0], /Second specialist/);
+    assert.match(readBack[1], /DELEGATION_NOT_FOUND/);
+    assert.doesNotMatch(readBack[1], /Synthetic verified reply/);
+    // The tool is offered once the conversation has a finished delegation, not on its first turn.
+    assert.equal(mainTools.get('concurrent')!.includes(delegationResultTool), false);
+    assert.equal(mainTools.get('recap')!.includes(delegationResultTool), true);
     const a = await detail(first);
     const b = await detail(other);
     assert.notEqual(a.childRunId, b.childRunId);
@@ -628,7 +672,8 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
     assert.deepEqual(requests.map(({ task, model }) => [task, model]),
       [['first', otherModel], ['first', otherModel], ['first', otherModel], ['second', alias]]);
     assert.ok(requests.every(({ tools }) => !tools.includes(delegateTool) && !tools.includes(listSpecialistsTool)));
-    assert.match(readResults[0], /Tool authorization unavailable/);
+    // A refused read is reported to the model as a failed tool call (it continues the turn); the file's bytes never reach it.
+    assert.match(readResults[0], /tool-execution-failed/);
     assert.doesNotMatch(readResults[0], /Synthetic private bytes/);
     const [file] = all[0].files;
     assert.deepEqual({ ...file, fileId: undefined }, { fileId: undefined, name: 'report.txt', bytes: Buffer.byteLength(output),

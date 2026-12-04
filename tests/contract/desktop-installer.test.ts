@@ -118,6 +118,14 @@ test('setup logs a missing maintenance script and omits the placeholder diagnost
     fixture.run(args, 1, bootstrap);
     assert.equal(existsSync(reason), false);
     assert.match(readFileSync(fixture.log, 'utf8'), /RuntimeException/);
+
+    const policy = 'Script cannot be loaded because running scripts is disabled on this system.';
+    writeFileSync(maintenance, original + "\nfunction Root-OEP { throw '" + policy + "' }\n", 'utf8');
+    fixture.run(args, 1, bootstrap);
+    assert.match(readFileSync(reason, 'utf16le'), /^PowerShell execution policy blocked/);
+    const log = readFileSync(fixture.log, 'utf8');
+    assert.ok(log.includes(policy));
+    assert.doesNotMatch(log, /blocked-by-security-software/);
   } finally { fixture.cleanup(); }
 });
 

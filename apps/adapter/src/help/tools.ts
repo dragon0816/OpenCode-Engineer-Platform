@@ -4,6 +4,7 @@ import { objectRecord } from '../opencode/tool-transport.ts';
 import { recentHelpError } from './status.ts';
 
 export const helpGuidance = 'For questions about OEP itself, search OEP help and check OEP status first; answer with the exact page paths.';
+export const helpTriggers = /\boep\b|\bmcp\b|marketplace|plugins?|gateway|\b(?:error|diagnos\w*|troubleshoot\w*|doctor|configure|setup|sign[ -]?in)\b|\bhow\s+(?:to|do|can|should)\b|設定|怎麼|如何|錯誤|市集|外掛|插件|診斷|故障|無法|登入/i;
 export const helpSearchTool = 'oep_help_search';
 export const helpReadTool = 'oep_help_read';
 export const statusTool = 'oep_status';

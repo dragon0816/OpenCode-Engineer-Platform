@@ -1,5 +1,5 @@
 import { docsTool } from '../opencode/product-tools.ts';
-import { biQueryTool, knowledgeTool, listSpecialistsTool, searxngTool, webReadTool, webSearchTool } from '../opencode/permissions.ts';
+import { biQueryTool, delegateTool, knowledgeTool, listSpecialistsTool, searxngTool, webReadTool, webSearchTool } from '../opencode/permissions.ts';
 
 /**
  * Lookups whose result cannot change within a turn because of the turn itself. Tools that act, observe changing state
@@ -7,6 +7,12 @@ import { biQueryTool, knowledgeTool, listSpecialistsTool, searxngTool, webReadTo
  */
 export const repeatableLookups: ReadonlySet<string> = new Set([webSearchTool, webReadTool, searxngTool, knowledgeTool, biQueryTool, docsTool,
   listSpecialistsTool, 'oep_capability_catalog', 'oep_capability_format']);
+
+/**
+ * Tools that change what a lookup returns. A delegation changes the availability the specialist listing reports, so a
+ * listing after it runs again instead of repeating the answer from before the delegation.
+ */
+export const lookupChanges: ReadonlyMap<string, readonly string[]> = new Map([[delegateTool, [listSpecialistsTool]]]);
 
 export const repeatNote = 'Same call as earlier in this turn: this is its earlier result. Answer from it instead of calling the tool again.';
 
@@ -24,9 +30,12 @@ function stable(value: unknown): unknown {
  * limit: the model may call any tool as often as it needs; only the exact same lookup is not repeated.
  */
 export function answerRepeats<A, R>(run: (name: string, args: A, signal: AbortSignal) => R | Promise<R>,
-  repeated?: (name: string) => void, lookups = repeatableLookups) {
+  repeated?: (name: string) => void, lookups = repeatableLookups, changes = lookupChanges) {
   const results = new Map<string, Promise<R>>();
   return async (name: string, args: A, signal: AbortSignal): Promise<R> => {
+    for (const changed of changes.get(name) ?? []) {
+      for (const key of results.keys()) if (key.startsWith(changed + '\0')) results.delete(key);
+    }
     if (!lookups.has(name)) return run(name, args, signal);
     const key = name + '\0' + JSON.stringify(stable(args));
     const earlier = results.get(key);

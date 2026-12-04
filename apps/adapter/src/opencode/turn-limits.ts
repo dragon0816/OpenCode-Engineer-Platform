@@ -37,6 +37,59 @@ export function parseHistoryLimits(input: Record<string, unknown>) {
 export const turnMarker = (id: string) => `\n\n[OEP attachment and output instructions for ${id}]\n`;
 type Message = { role?: string; content?: unknown };
 
+/**
+ * Starts the part of a turn's appended context that OEP sends again, in its current form, with every later turn: the
+ * assistant's name and instructions, the standing guidance for its tools, the Workflows it may run, the files attached
+ * earlier and the list of earlier delegations. What belongs to one turn only (its attachments, its quote, the
+ * delegation results that arrived for it) comes before this marker.
+ */
+export const standingMarker = '\n\n[OEP standing context]\n';
+
+/** A turn's appended context: what belongs to this turn, then what is sent again with every turn. */
+export function turnContext(own: readonly unknown[], standing: readonly unknown[]) {
+  const text = (parts: readonly unknown[]) => parts.filter((part): part is string => typeof part === 'string' && part !== '').join('\n\n');
+  const again = text(standing);
+  return text(own) + (again ? standingMarker + again : '');
+}
+
+const turnMarkerPattern = /\n\n\[OEP attachment and output instructions for [0-9a-f-]{36}\]\n/;
+const noncePattern = /\n\[OEP policy_nonce: [a-f0-9]{64}\]/;
+
+function withoutStanding(text: string) {
+  const turn = turnMarkerPattern.exec(text);
+  // The owner's own words come before the turn marker and are never cut.
+  const start = turn ? text.indexOf(standingMarker, turn.index + turn[0].length - 1) : -1;
+  if (start < 0) return text;
+  const nonce = noncePattern.exec(text.slice(start));
+  return text.slice(0, start) + (nonce ? text.slice(start + nonce.index) : '');
+}
+
+/**
+ * The messages of a request with the standing context removed from the earlier turns' messages. The current turn (from
+ * `current` on) carries the current standing context, so the copies in the history only repeat it: without this, every
+ * earlier turn added its own copy of the guidance, the Workflow list and the delegation list to each later request.
+ * A message is changed the same way in every later request, so what a provider cached of the history stays valid.
+ */
+export function withoutStandingContext<T extends Message>(messages: readonly T[], current: number): T[] {
+  return messages.map((message, index) => {
+    if (index >= current || message.role !== 'user') return message;
+    if (typeof message.content === 'string') {
+      const content = withoutStanding(message.content);
+      return content === message.content ? message : { ...message, content };
+    }
+    if (!Array.isArray(message.content)) return message;
+    let changed = false;
+    const content = message.content.map((part: { type?: unknown; text?: unknown }) => {
+      if (part?.type !== 'text' || typeof part.text !== 'string') return part;
+      const text = withoutStanding(part.text);
+      if (text === part.text) return part;
+      changed = true;
+      return { ...part, text };
+    });
+    return changed ? { ...message, content } : message;
+  });
+}
+
 // OpenCode 2.3.2 projects its output-limit continuation as a user-role message after the original turn.
 const outputContinuation = 'Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces.';
 

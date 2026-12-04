@@ -218,6 +218,38 @@ test('default steer sends even an unrelated message at the next model step witho
   assert.ok(!JSON.stringify(routes()).includes(merged.text), 'the route log carries no message content');
 });
 
+test('a message sent again with the same ID is the same turn, and another message under that ID is refused', async (t) => {
+  // The browser sends a message again when its first send got no readable answer (turn-submit.js): this is what makes
+  // that safe.
+  const { chat, store, turn, steps } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('A synthetic message that is sent twice');
+  const accepted = await chat.submit(session, first);
+  assert.equal(accepted.id, first.id);
+  // Sent again while the turn runs, and again after it ended: the same turn both times.
+  assert.equal((await chat.submit(session, { ...first })).id, first.id);
+  await until(() => store.get(first.id).state === 'verified');
+  const again = await chat.submit(session, { ...first });
+  assert.deepEqual([again.id, again.state], [first.id, 'verified']);
+  assert.equal(store.turns(session.id).length, 1);
+  assert.equal(steps.filter(entry => entry.turn === first.text).length, 2, 'the model saw the message in one turn only');
+  const refused = (code: string) => (error: unknown) => (error as { detail?: { code?: string } }).detail?.code === code;
+  await assert.rejects(chat.submit(session, { ...first, text: 'Another synthetic message' }), refused('message-id-in-use'));
+  // Review of 9a90d4f: a copy that arrives while the conversation's model is being changed was told "model changing"
+  // although OEP already had the message. A message OEP has is answered with what it has; a new one still waits.
+  const switching = (chat as unknown as { switching: Set<string> }).switching;
+  switching.add(session.id);
+  try {
+    const during = await chat.submit(session, { ...first });
+    assert.deepEqual([during.id, during.state], [first.id, 'verified']);
+    await assert.rejects(chat.submit(session, turn('A new synthetic message')), refused('model-changing'));
+  } finally { switching.delete(session.id); }
+  // The same ID in another conversation is not that conversation's message.
+  const other = await chat.create('inspector');
+  await assert.rejects(chat.submit(other, { ...first }), refused('message-id-unavailable'));
+  assert.equal(store.turns(other.id).length, 0);
+});
+
 test('a merged message is run as the follow-up turn when the running turn ends first', async (t) => {
   const { chat, store, prompts, gate, turn, running } = await harness(t);
   const session = await chat.create('inspector');

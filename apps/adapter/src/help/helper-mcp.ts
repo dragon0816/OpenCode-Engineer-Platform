@@ -10,6 +10,16 @@ import { createHelperHelpDirectory } from './helper-directories.ts';
 const serverName = 'oep_help';
 const headerName = 'OEP_HELP_MCP_TOKEN';
 
+export function codexHelpArgs(url: string) {
+  return ['-c', `mcp_servers={ ${serverName}={ url=${JSON.stringify(url)}, bearer_token_env_var="${headerName}" } }`,
+    '-c', `shell_environment_policy.exclude=["${headerName}"]`,
+    '-c', 'developer_instructions=' + JSON.stringify(helpGuidance)];
+}
+
+export function claudeHelpArgs(file: string, settings: string) {
+  return ['--strict-mcp-config', '--mcp-config', file, '--settings', settings, '--append-system-prompt', helpGuidance];
+}
+
 export async function startHelperHelp(help: OepHelp, provider: Provider, root: string, signal: AbortSignal, work?: string) {
   if (!help.bundle || provider === 'gemini_cli') return;
   signal.throwIfAborted();
@@ -44,9 +54,7 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
     let prepare: string[] | undefined;
     if (provider === 'codex_cli') {
       environment = { [headerName]: headers.Authorization.slice('Bearer '.length) };
-      args = ['-c', `mcp_servers={ ${serverName}={ url=${JSON.stringify(url)}, bearer_token_env_var="${headerName}" } }`,
-        '-c', `shell_environment_policy.exclude=["${headerName}"]`,
-        '-c', 'developer_instructions=' + JSON.stringify(helpGuidance)];
+      args = codexHelpArgs(url);
     } else {
       directory = createHelperHelpDirectory(root);
       if (provider === 'claude_code') {
@@ -58,7 +66,7 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
         writeFileSync(settings, JSON.stringify({ disableAllHooks: true, disableClaudeAiConnectors: true, autoMemoryEnabled: false }),
           { flag: 'wx', mode: 0o600 });
         environment = { CLAUDE_CONFIG_DIR: directory, CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' };
-        args = ['--strict-mcp-config', '--mcp-config', file, '--settings', settings, '--append-system-prompt', helpGuidance];
+        args = claudeHelpArgs(file, settings);
       } else {
         if (!work) throw new Error('Cursor help needs a staged workspace');
         const name = serverName + '_' + randomBytes(6).toString('hex');

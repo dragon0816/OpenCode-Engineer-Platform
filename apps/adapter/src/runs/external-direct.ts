@@ -416,6 +416,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
         runHelperProcess({ file, args, cwd: ownerHome(owner), environment: environment(operation), signal: stop,
           timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
       const cli: HelperCli = {
+        identity: file,
         prepare: async () => { await prepareJob(); },
         probe: async (args, stop) => {
           if (provider === 'gemini_cli' && !args.length) return geminiStatus(owner);

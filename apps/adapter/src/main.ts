@@ -178,6 +178,7 @@ const assets = new Map([
   ['/project-terminal.js', ['src/project-terminal.js', 'text/javascript; charset=utf-8']],
   ['/command-block.js', ['src/command-block.js', 'text/javascript; charset=utf-8']],
   ['/routed-messages.js', ['src/routed-messages.js', 'text/javascript; charset=utf-8']],
+  ['/turn-submit.js', ['src/turn-submit.js', 'text/javascript; charset=utf-8']],
   ['/shell-command.js', ['src/shell-command.js', 'text/javascript; charset=utf-8']],
   ['/terminal-emulator.js', ['vendor/terminal-emulator.js', 'text/javascript; charset=utf-8']],
   ['/terminal-emulator.css', ['vendor/terminal-emulator.css', 'text/css; charset=utf-8']],
@@ -279,10 +280,18 @@ function secureHeaders(response: ServerResponse, styleNonce?: string) {
   ].join('; '));
 }
 
+/** How long the workbench listener keeps an idle connection open (see workbenchListener). */
+export const workbenchKeepAliveMs = 10 * 60_000;
+
 export function workbenchListener() {
   const listener: { handle?: (request: IncomingMessage, response: ServerResponse) => void;
     server: ReturnType<typeof createServer>; auth?: LocalAuth } = {
-    server: createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (request, response) => {
+    // Node closes an idle keep-alive connection after 5 s by default (6 s with its own margin). A client that sends its
+    // next request at that moment gets a connection reset instead of an answer: measured here, 5 of 12 requests spaced
+    // 6 s apart. Chromium sends such a request again by itself; a script, an agent or another HTTP client does not, and
+    // its message is lost. Ten minutes is longer than any client keeps an idle connection (Chromium: five), so the
+    // client closes first and the two never cross. The listener is on loopback and has few connections.
+    server: createServer({ requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: workbenchKeepAliveMs }, (request, response) => {
       if (listener.handle) listener.handle(request, response);
       else response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
     }),
@@ -1626,7 +1635,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { provider, ...extra } = await body(request);
       if (!isProvider(provider) || Object.keys(extra).length) throw invalidExternal();
       const result = await external.refresh(provider);
-      doctor.observe('helpers', { status: helperReady(result) ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
+      doctor.observe('helpers', { status: helperDoctorState(result) === 'ok' ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
       send(response, 200, result);
       return;
     }
