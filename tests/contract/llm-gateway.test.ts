@@ -774,7 +774,7 @@ test('local-only gateway installation distinguishes confirmed rules from unknown
     const source = fakeRelease(root, {});
     const home = join(root, 'home');
     writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
-    for (const rule of ['present', 'disabled', 'unknown']) {
+    for (const [index, rule] of ['unknown', 'present', 'disabled', 'unknown'].entries()) {
       const reports: unknown[] = [];
       const commands: string[][] = [];
       const stage = await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.42', allowLan: false,
@@ -785,6 +785,7 @@ test('local-only gateway installation distinguishes confirmed rules from unknown
       assert.deepEqual(reports, rule === 'unknown' ? [['failed', 'rule-query-unavailable']] : [['skipped', 'defer-to-settings']]);
       assert.equal(commands.length, 1);
       assert.deepEqual(commands[0].slice(-2), ['-Action', 'Query']);
+      assert.equal(existsSync(join(home, 'lan-used')), index > 0);
     }
     assert.equal(JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8')).allow_lan, false);
   } finally { rmSync(root, { recursive: true, force: true }); }

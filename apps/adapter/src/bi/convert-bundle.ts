@@ -1,0 +1,325 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { Transform } from 'node:stream';
+import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
+import { parseSkill, readSkillFolder, readSkillZip } from '../runs/capability-library.ts';
+import { checkDirectory, openWorkspaceFile } from '../runs/workspace.ts';
+import { conversionMarkdownLimit } from './conversion-markdown.ts';
+import type { Projection, Segment } from './document-worker.ts';
+import type { OfficeFile } from '../runs/attachments.ts';
+
+export const builtinConvertSkill = 'bi-document-convert';
+export const convertRevisionFormat = 'oep.bi.convert/v1';
+export type ConvertChoice = { skill?: string; agent?: string };
+export type ConvertPolicy = { skill: string; agent: string };
+export type ConvertIssue = { code: 'coverage' | 'table' | 'link' | 'asset' | 'limit' | 'video' | 'agent-skipped' |
+  'unsupported' | 'office-projection' | 'markup'; detail: string; severity?: 'warning' | 'notice' };
+export const conversionBlocked = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ code, severity }) => code !== 'agent-skipped' && !severity));
+export const conversionNeedsAck = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ severity }) => severity === 'warning'));
+export type ConvertAsset = { path: string; mime: string; sha256: string; bytes: number };
+export type ConvertManifest = { format: typeof convertRevisionFormat; source: string; policy: ConvertPolicy;
+  sections: { locator: string; start: number; end: number; status: 'converted' | 'blank' | 'unsupported' }[];
+  assets: ConvertAsset[]; issues: ConvertIssue[] };
+export type SkillPackage = { id: string; name: string; instructions: string; files: Map<string, Uint8Array> };
+export type ConvertAgent = { id: string; label: string; provider: string };
+export type ConvertAgentOutput = { sections: { locator: string; text: string }[]; images?: Projection['images'] };
+
+export function importConvertSkill(input: string | Uint8Array): SkillPackage {
+  const files = typeof input === 'string' ? readSkillFolder(input) : readSkillZip(input);
+  const { name } = parseSkill(files);
+  if (!files.has('convert.py') || name === builtinConvertSkill ||
+      new Set([...files.keys()].map(path => path.toLowerCase())).size !== files.size ||
+      [...files.keys()].some(path => !/\.(?:py|txt|md|json|ya?ml)$/i.test(path))) {
+    throw new Error('Invalid BI convert skill');
+  }
+  const manifest = [...files].sort(([a], [b]) => a.localeCompare(b, 'en')).map(([path, bytes]) => [path, sha256(bytes)]);
+  return { id: sha256(canonical(manifest)), name, instructions: Buffer.from(files.get('SKILL.md')!).toString('utf8'), files };
+}
+
+export function convertPolicy(source: ConvertChoice = {}, domain: ConvertChoice = {}, base: ConvertChoice = {}): ConvertPolicy {
+  return { skill: source.skill || domain.skill || base.skill || builtinConvertSkill,
+    agent: source.agent || domain.agent || base.agent || '' };
+}
+
+const markdownLinks = /(?<!!)(!)?\[((?:\\.|[^\\\]\n])*)\]\(\s*(<[^<>\n]+>|[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)(\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\s*\)/g;
+const definitions = /^ {0,3}\[([^\[\]\n]+)\]:[ \t]*(<[^<>\n]+>|\S+)/;
+const referenceLinks = /(!)?\[([^\[\]\n]+)\](?:\[([^\[\]\n]*)\])?/g;
+const referenceKey = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+const destination = (value: string) => value.startsWith('<') && value.endsWith('>') ? value.slice(1, -1) : value;
+const mediaExt = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/gif', 'gif'], ['image/webp', 'webp'], ['image/svg+xml', 'svg']]);
+export const relativeAsset = /^assets\/image-(\d{1,3})\.(?:png|jpg|gif|webp|svg)$/;
+
+function tableCells(line: string) {
+  const cells = [''];
+  for (const token of line.trim().match(/(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)|\\.|[^|\\\x60]+|[\\|\x60]/g) ?? []) {
+    if (token === '|') cells.push('');
+    else cells[cells.length - 1] += token;
+  }
+  if (line.trimStart().startsWith('|')) cells.shift();
+  if (cells.length > 1 && cells.at(-1) === '') cells.pop();
+  return cells.map(value => value.trim());
+}
+
+function* markdownLines(markdown: string) {
+  const lines = markdown.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = /^ {0,3}(\x60{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) {
+      const close = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`);
+      while (++i < lines.length && !close.test(lines[i])) { /* Fenced examples are literal. */ }
+      continue;
+    }
+    yield { lines, index: i, line };
+  }
+}
+
+function linkDefinitions(segments: Segment[]) {
+  const refs = new Map<string, string>();
+  for (const segment of segments) for (const { line } of markdownLines(segment.text)) {
+    const definition = definitions.exec(line);
+    if (definition && !refs.has(referenceKey(definition[1]))) refs.set(referenceKey(definition[1]), destination(definition[2]));
+  }
+  return refs;
+}
+
+function structure(markdown: string, refs: ReadonlyMap<string, string>) {
+  const tables: string[] = [];
+  const links: { image: boolean; href: string; definition?: boolean }[] = [];
+  const proseLines: string[] = [];
+  for (const { lines, index: i, line } of markdownLines(markdown)) {
+    const definition = definitions.exec(line);
+    if (definition) {
+      links.push({ image: false, href: destination(definition[2]), definition: true });
+      continue;
+    }
+    const prose = line.replace(/(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)/g, '');
+    for (const [, image, , href] of prose.matchAll(markdownLinks)) links.push({ image: Boolean(image), href: destination(href) });
+    const remaining = prose.replace(markdownLinks, '');
+    proseLines.push(remaining);
+    for (const [, image, label, name] of remaining.matchAll(referenceLinks)) {
+      const href = refs.get(referenceKey(name || label));
+      if (href || name !== undefined) links.push({ image: Boolean(image), href: href ?? '[' + (name || label) + ']' });
+    }
+    const separator = /^\s*\|?\s*:?-+/.test(line) && line.includes('|') &&
+      (lines[i - 1]?.includes('|') || /^\s*\|?\s*:?-{3,}/.test(line));
+    if (!separator) continue;
+    const width = tableCells(line).length;
+    let rows = 0;
+    let valid = Boolean(lines[i - 1]?.includes('|') && tableCells(lines[i - 1]).length === width &&
+      tableCells(line).every(value => /^:?-{3,}:?$/.test(value)));
+    for (let j = i + 1; lines[j]?.includes('|'); j++) {
+      rows++;
+      if (tableCells(lines[j]).length !== width) valid = false;
+    }
+    tables.push(valid ? `${width}x${rows}` : 'invalid');
+  }
+  let markup = false;
+  for (const [tag] of proseLines.join('\n').matchAll(/(?<!\\)<\/?[a-z][\w-]*(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*|\/?)>/gi)) {
+    markup = true;
+    for (const [, name, double, single, bare] of tag.matchAll(/\s(href|src|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+      links.push({ image: name.toLowerCase() !== 'href', href: double ?? single ?? bare });
+    }
+  }
+  return { tables, links, markup };
+}
+
+function sectionAnchors(segments: Segment[]) {
+  const anchors = new Set<string>();
+  for (const { anchor, locator, text } of segments) {
+    const named = locator.startsWith('#') ? locator.slice(1) : locator.replace(':', '-');
+    anchors.add(named);
+    if (anchor) anchors.add(encodeURIComponent(anchor));
+    for (const heading of text.matchAll(/^#{1,6} (.+)$/gm)) {
+      anchors.add(encodeURIComponent(heading[1].trim().toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, '').replace(/ +/g, '-')));
+    }
+  }
+  return anchors;
+}
+
+export function validateConversion(segments: Segment[], inventory: readonly string[], paths: ReadonlySet<string>, expected?: Segment[]) {
+  const issues: ConvertIssue[] = [];
+  const report = (code: ConvertIssue['code'], detail: string, severity?: ConvertIssue['severity']) => {
+    if (!issues.some(issue => issue.code === code && issue.detail === detail && issue.severity === severity)) {
+      issues.push({ code, detail, ...(severity && { severity }) });
+    }
+  };
+  const locators = new Set<string>();
+  const anchors = sectionAnchors(segments);
+  const refs = linkDefinitions(segments);
+  const priorRefs = expected && linkDefinitions(expected);
+  const byLocator = new Map(expected?.map(segment => [segment.locator, segment]));
+  for (const { locator, text, empty, unit = empty ? 'blank' : undefined } of segments) {
+    if (locators.has(locator) || !unit && !text.trim()) report('coverage', locator);
+    if (unit === 'unsupported') report('unsupported', locator, 'warning');
+    locators.add(locator);
+    const { tables, links, markup } = structure(text, refs);
+    if (markup) report('markup', locator, 'warning');
+    if (tables.includes('invalid')) report('table', locator);
+    for (const { image, href } of links) {
+      if (paths.has(href)) continue;
+      if (image && href === 'assets/unsupported') report('unsupported', locator, 'warning');
+      else if (image) report('asset', href, /^assets\/image-\d{1,3}\.unavailable$/.test(href) ? 'warning' : undefined);
+      else if (href.startsWith('#') && anchors.has(href.slice(1))) continue;
+      else {
+        const url = URL.parse(href);
+        if (!url || !['https:', 'http:', 'mailto:'].includes(url.protocol) || url.username || url.password) report('link', href);
+      }
+    }
+    const before = byLocator.get(locator);
+    if (!before) continue;
+    const prior = structure(before.text, priorRefs!);
+    if (prior.tables.some((table, index) => table !== tables[index])) report('table', locator);
+    const seen = new Set(links.map(({ image, href }) => JSON.stringify([image, href])));
+    for (const { image, href, definition } of prior.links) {
+      if (!definition && !seen.has(JSON.stringify([image, href]))) report(image ? 'asset' : 'link', href);
+    }
+    for (const video of before.text.matchAll(/video at original (?:page|slide) \d+/g)) {
+      if (!text.includes(video[0])) report('video', locator);
+    }
+  }
+  for (const locator of inventory) if (!locators.has(locator)) report('coverage', locator);
+  if (!segments.length) report('coverage', 'source');
+  if (segments.length > 1500 || segments.reduce((total, item) => total + Buffer.byteLength(item.text) + 2, 0) > conversionMarkdownLimit) {
+    report('limit', 'converted.md');
+  }
+  // Always keep at least one blocking issue ahead of notices when returning a bounded report.
+  return issues.sort((a, b) => Number(Boolean(a.severity)) - Number(Boolean(b.severity))).slice(0, 100);
+}
+
+export function convertAgentOutput(value: unknown, segments: Segment[]): ConvertAgentOutput {
+  if (!value || typeof value !== 'object' || !Array.isArray((value as ConvertAgentOutput).sections)) throw new Error('Invalid conversion result');
+  const { sections, images } = value as ConvertAgentOutput;
+  const locators = new Set(segments.map(({ locator }) => locator));
+  if (sections.length > segments.length || new Set(sections.map(section => section?.locator)).size !== sections.length ||
+      sections.some(section => !locators.has(section?.locator) || typeof section.text !== 'string' ||
+        !section.text.isWellFormed() || section.text.length > conversionMarkdownLimit)) {
+    throw new Error('Invalid conversion sections');
+  }
+  if (images !== undefined && (!Array.isArray(images) || images.length > 12 || images.some(image =>
+    !/^image:[1-9]\d{0,2}$/.test(image?.asset) || !image.embedded || !mediaExt.has(image.embedded.mime) ||
+      image.embedded.mime === 'image/svg+xml' || typeof image.embedded.base64 !== 'string' || image.embedded.base64.length > 11_184_812))) {
+    throw new Error('Invalid conversion assets');
+  }
+  return { sections, images };
+}
+
+export const markdownForAssetPaths = (markdown: string, assets: ConvertAsset[]) =>
+  markdown.replace(/\]\(bi-asset:image:(\d{1,3})\)/g, (_, number) =>
+    `](${assets.find(item => relativeAsset.exec(item.path)?.[1] === number)?.path ?? 'assets/image-' + number + '.unavailable'})`);
+
+export function bundleFromProjection(projection: Projection, policy: ConvertPolicy, inventory: string[],
+  assetInfo: (digest: string) => { mime: string; bytes: Uint8Array }, expected?: Segment[], baseUrl?: string) {
+  const assets = Object.entries(projection.assets ?? {}).flatMap(([asset, digest]) => {
+    const info = assetInfo(digest);
+    const number = /^image:(\d{1,3})$/.exec(asset)?.[1];
+    const extension = mediaExt.get(info.mime);
+    return number && extension ? [{ path: `assets/image-${number}.${extension}`, mime: info.mime, sha256: digest, bytes: info.bytes.length }] : [];
+  });
+  const segments = projection.segments.map(segment => {
+    const text = markdownForAssetPaths(segment.text.replace(/\r\n?/g, '\n'), assets);
+    return { ...segment, text: baseUrl ? text.replace(markdownLinks, (match, image, label, href, title) => {
+      const target = destination(href);
+      if (image || target.startsWith('#') || URL.parse(target)?.protocol || relativeAsset.test(target)) return match;
+      const resolved = URL.parse(target, baseUrl);
+      return resolved && ['https:', 'http:'].includes(resolved.protocol) && !resolved.username && !resolved.password ?
+        `[${label}](${resolved.href.replace(/[()]/g, character => character === '(' ? '%28' : '%29')}${title ?? ''})` : match;
+    }) : text };
+  });
+  let markdown = '';
+  const sections = segments.map(({ locator, text, unit, empty }) => {
+    if (markdown) markdown += '\n\n';
+    const start = markdown.length;
+    markdown += text;
+    return { locator, start, end: markdown.length, status: unit ?? (empty ? 'blank' : 'converted') as 'blank' | 'converted' | 'unsupported' };
+  });
+  const issues = validateConversion(segments, inventory, new Set(assets.map(({ path }) => path)), expected);
+  const manifest: ConvertManifest = { format: convertRevisionFormat, source: projection.sha256, policy, assets, sections, issues };
+  return { markdown, manifest, segments };
+}
+
+/** The database indexes completed bundles. The files are written before that index changes. */
+export class ConvertFiles {
+  private readonly root: string;
+
+  constructor(root: string) { this.root = root; }
+
+  private directory(...parts: string[]) {
+    let path = this.root;
+    checkDirectory(path);
+    for (const part of parts) {
+      path = join(path, part);
+      mkdirSync(path, { recursive: true });
+      checkDirectory(path);
+    }
+    return path;
+  }
+
+  original(digest: string, limit: number) {
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid BI original');
+    const path = this.directory('bi-conversions', 'originals');
+    const file = openWorkspaceFile(path, digest, limit);
+    if (file.identity.sha256 !== digest) throw new Error('BI original changed');
+    return file.data;
+  }
+
+  async retain(input: Buffer | OfficeFile, signal: AbortSignal) {
+    const directory = this.directory('bi-conversions', 'originals');
+    const temp = join(directory, randomUUID() + '.tmp');
+    let digest: string;
+    try {
+      if (Buffer.isBuffer(input)) {
+        digest = sha256(input);
+        if (existsSync(join(directory, digest))) return digest;
+        writeFileSync(temp, input, { flag: 'wx' });
+      } else {
+        const hash = createHash('sha256');
+        const source = createReadStream('', { fd: input.fd, start: 0, end: input.size - 1, autoClose: false });
+        await pipeline(source, new Transform({ transform(chunk: Buffer, _, callback) {
+          hash.update(chunk);
+          callback(null, chunk);
+        } }), createWriteStream(temp, { flags: 'wx' }), { signal });
+        digest = hash.digest('hex');
+      }
+      if (!existsSync(join(directory, digest))) renameSync(temp, join(directory, digest));
+      return digest;
+    } finally { rmSync(temp, { force: true }); }
+  }
+
+  write(id: string, markdown: string, manifest: ConvertManifest, read: (digest: string) => Uint8Array) {
+    const directory = this.directory('bi-conversions', 'revisions', id);
+    const assets = join(directory, 'assets');
+    mkdirSync(assets, { recursive: true });
+    checkDirectory(assets);
+    for (const asset of manifest.assets) writeFileSync(join(assets, asset.path.slice('assets/'.length)), read(asset.sha256), { flag: 'wx' });
+    writeFileSync(join(directory, 'converted.md'), markdown, { flag: 'wx' });
+    writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+  }
+
+  removeOriginal(digest: string) {
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid BI original');
+    const path = join(this.root, 'bi-conversions', 'originals');
+    if (!existsSync(path)) return;
+    checkDirectory(path);
+    rmSync(join(path, digest), { force: true });
+  }
+
+  removeRevision(id: string) {
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) throw new Error('Invalid BI conversion revision');
+    const path = join(this.root, 'bi-conversions', 'revisions', id);
+    if (!existsSync(path)) return;
+    checkDirectory(path);
+    const assets = join(path, 'assets');
+    if (existsSync(assets)) {
+      checkDirectory(assets);
+      const files = readdirSync(assets);
+      if (files.some(name => !relativeAsset.test('assets/' + name))) throw new Error('Invalid BI conversion asset');
+      for (const name of files) rmSync(join(assets, name), { force: true });
+      rmdirSync(assets);
+    }
+    for (const name of ['converted.md', 'manifest.json']) rmSync(join(path, name), { force: true });
+    rmdirSync(path);
+  }
+}

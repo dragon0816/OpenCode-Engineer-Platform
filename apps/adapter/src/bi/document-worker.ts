@@ -4,12 +4,50 @@ import { ocrFrameLimit, ocrMethods } from './document-ocr.ts';
 import type { DocumentOcr, OcrProvenance } from './document-ocr.ts';
 import type { OcrLine } from './windows-ocr.ts';
 import type { BiSchemaTemplate } from '../../../../packages/knowledge/src/bi/schema-template.ts';
+import type { ConvertManifest } from './convert-bundle.ts';
 
-export type Segment = { locator: string; text: string; title?: string; ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
-export type PageStatus = { locator: string; status: 'text-layer' | 'local' | 'model' | 'failed'; ocr?: OcrProvenance; warning?: string };
+export type Segment = { locator: string; text: string; title?: string; anchor?: string; empty?: boolean; unit?: 'blank' | 'unsupported';
+  ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
+export type PageStatus = { locator: string; status: 'text-layer' | 'local' | 'model' | 'failed'; unit?: 'blank';
+  ocr?: OcrProvenance; warning?: string };
 export type Projection = { sha256: string; title: string; segments: Segment[]; pages?: PageStatus[]; htmlVersion?: string; removedBlocks?: number;
   images?: { asset: string; urls: string[]; chart: boolean; embedded?: { mime: string; base64: string } }[];
-  assets?: Record<string, string>; imageSources?: { asset: string; urls: string[] }[] };
+  assets?: Record<string, string>; imageSources?: { asset: string; urls: string[] }[]; bundle?: ConvertManifest; sourceMarkdown?: string };
+export type CustomConvert = { files: ReadonlyMap<string, Uint8Array>; projection: Buffer };
+export const convertAssetMethod = 'bi.asset';
+export const convertImageLimit = 8 * 1024 * 1024;
+export const convertAssetBudget = 32 * 1024 * 1024;
+
+/** Handles belong to one worker invocation. The result returns metadata and the worker streams image bytes separately. */
+export function convertAssetReceiver() {
+  const assets = new Map<number, { mime: string; base64: string }>();
+  let total = 0;
+  return {
+    accept(params: Record<string, unknown>) {
+      const { mime, base64 } = params;
+      if (typeof mime !== 'string' || !/^image\/(png|jpeg|gif|webp|svg\+xml)$/.test(mime) ||
+          typeof base64 !== 'string' || base64.length > Math.ceil(convertImageLimit / 3) * 4 ||
+          assets.size >= 100 || (total += Buffer.byteLength(base64, 'base64')) > convertAssetBudget) {
+        throw new DocumentWorkerError('limit');
+      }
+      const handle = assets.size + 1;
+      assets.set(handle, { mime, base64 });
+      return { handle };
+    },
+    restore<T>(value: T) {
+      const images = (value as { images?: { embedded?: unknown; handle?: number }[] } | null)?.images;
+      if (Array.isArray(images)) for (const image of images) {
+        if (image.handle === undefined) continue;
+        const asset = assets.get(image.handle);
+        if (!asset) throw new DocumentWorkerError('invalid');
+        assets.delete(image.handle);
+        image.embedded = asset;
+        delete image.handle;
+      }
+      return value;
+    },
+  };
+}
 export type Chunk = { id: string; text: string }[];
 export type Plan = { prompt: string; chunks: Chunk[] };
 export type SchemaStructure = { id: string; version: string; fields: string[]; domains?: unknown; template?: BiSchemaTemplate };
@@ -26,7 +64,8 @@ export function documentResult<T>(value: unknown): T {
   throw new DocumentWorkerError(payload?.error && workerIssues.has(payload.error) ? payload.error : 'invalid');
 }
 
-export async function documentWorker<T>(args: string[], input: Buffer, parent: AbortSignal, recognize?: DocumentOcr) {
+export async function documentWorker<T>(args: string[], input: Buffer, parent: AbortSignal, recognize?: DocumentOcr, custom?: CustomConvert) {
+  if (custom) throw new DocumentWorkerError('invalid');
   const signal = AbortSignal.any([parent, AbortSignal.timeout(recognize ? 600_000 : 10_000)]);
   signal.throwIfAborted();
   const worker = spawn(process.env.OEP_PYTHON || 'python', ['-I', '-B', atRepo('workers/bi/worker.py'), ...args], {
@@ -37,10 +76,11 @@ export async function documentWorker<T>(args: string[], input: Buffer, parent: A
   worker.on('error', () => { /* The exit code controls the result. */ });
   worker.stdin.on('error', () => { /* The exit code controls the result. */ });
   const send = (value: unknown) => worker.stdin.write(JSON.stringify(value) + '\n');
-  send({ base64: input.toString('base64') });
+  send({ base64: input.toString('base64'), streamAssets: args[0] === 'convert-bundle' });
   let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let result: unknown;
   let sequence = 0;
+  const assets = args[0] === 'convert-bundle' ? convertAssetReceiver() : undefined;
   try {
     for await (const piece of worker.stdout as AsyncIterable<Buffer>) {
       signal.throwIfAborted();
@@ -53,8 +93,13 @@ export async function documentWorker<T>(args: string[], input: Buffer, parent: A
         if (Object.hasOwn(frame, 'result') && newline <= 2 * 1024 * 1024) {
           result = frame.result;
           worker.stdin.end();
-        } else if (recognize && ocrMethods.has(frame.method) && frame.jsonrpc === '2.0' && frame.id === ++sequence && sequence <= 120) {
-          send({ id: sequence, result: await recognize(frame.params, signal) });
+        } else if (frame.jsonrpc === '2.0' && frame.id === ++sequence && sequence <= 240) {
+          if (assets && frame.method === convertAssetMethod) {
+            try { send({ id: sequence, result: assets.accept(frame.params) }); }
+            catch { send({ id: sequence, error: { message: 'asset-limit' } }); }
+          } else if (recognize && ocrMethods.has(frame.method)) {
+            send({ id: sequence, result: await recognize(frame.params, signal) });
+          } else throw new DocumentWorkerError('invalid');
         } else throw new DocumentWorkerError('invalid');
       }
       if (buffer.length > ocrFrameLimit) throw new DocumentWorkerError('limit');
@@ -62,7 +107,8 @@ export async function documentWorker<T>(args: string[], input: Buffer, parent: A
     const code = await exited;
     signal.throwIfAborted();
     if (code !== 0 || buffer.length) throw new DocumentWorkerError('invalid');
-    return documentResult<T>(result);
+    const output = documentResult<T>(result);
+    return assets ? assets.restore(output) : output;
   } catch (error) {
     parent.throwIfAborted();
     throw error instanceof DocumentWorkerError ? error : new DocumentWorkerError(signal.aborted ? 'limit' : 'invalid');

@@ -121,8 +121,10 @@ export async function startKnowledgeRuntime(profile: string, audit: string,
     return { get ask() { return benchmarks.get(defaultAlias())!; }, scopedAsk, scopedBi, biBindings, benchmarks, updateModels,
       protectUpstream: relay.protectUpstream, reviewStore: store, overview: () => queryStore.overview(),
       ocrVision: ocrVision(relay, modelSeat, options.aliases, defaultAlias),
-      propose: (prompt: string, input: unknown, signal: AbortSignal, model = defaultAlias(), beforeRequest?: () => void, maxTokens?: number) =>
-        modelSeat.run(() => knowledgeCompletion(relay!, benchmarks.has(model) ? model : defaultAlias(), prompt, input, signal, beforeRequest, maxTokens), signal),
+      propose: (prompt: string, input: unknown, signal: AbortSignal, model = defaultAlias(), beforeRequest?: () => void,
+        maxTokens?: number, timeoutMs?: number) =>
+        modelSeat.run(() => knowledgeCompletion(relay!, benchmarks.has(model) ? model : defaultAlias(), prompt, input, signal,
+          beforeRequest, maxTokens, undefined, timeoutMs), signal),
       workflowInTurn: (prompt: string, input: unknown, signal: AbortSignal, model: string, beforeRequest?: () => void, maxTokens?: number) =>
         nested.run(() => knowledgeCompletion(relay!, model, prompt, input, signal, beforeRequest, maxTokens), signal),
       close };

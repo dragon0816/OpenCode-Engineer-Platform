@@ -1,9 +1,11 @@
 // Must stay the first import: later modules resolve release files when they load.
 import './release-root.mjs';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, lstatSync } from 'node:fs';
+import { createReadStream, createWriteStream, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, lstatSync, utimesSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
+import { pipeline } from 'node:stream/promises';
+import { Transform } from 'node:stream';
 import { legacyAgentRows, verifyAgentLedger } from '../../apps/adapter/src/runs/agent-ledger.ts';
 import { RoutedMessages } from '../../apps/adapter/src/runs/routed-messages.ts';
 import { verifyWorkItems } from '../../apps/adapter/src/runs/work-items.ts';
@@ -27,8 +29,9 @@ import { legacyWorkbookGrants, verifyCapabilities, verifyCapabilityRevisions, ve
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
 import { HostGrants } from '../../apps/adapter/src/runs/host-grants.ts';
 import { legacyScheduledRows, ScheduledTaskStore } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
-import { biWorkingDeletionVersion, cardReviewVersion, conversionReviewVersion, gitEditionsVersion, importedKnowledgeVersion,
-  knowledgeIntroductionVersion, verifyCardDecisions, verifyConversionReviews, verifyGitEditions, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
+import { biWorkingDeletionVersion, cardReviewVersion, conversionArtifactsVersion, conversionReviewVersion, gitEditionsVersion,
+  importedKnowledgeVersion, knowledgeIntroductionVersion, verifyCardDecisions, verifyConversionArtifacts, verifyConversionReviews,
+  verifyGitEditions, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
 import { verifyKnowledgeGit } from '../../apps/adapter/src/knowledge-git/state.ts';
 import { knowledgeGitFolder } from '../../apps/adapter/src/http/knowledge-git.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
@@ -77,8 +80,8 @@ async function check(path, description, operation) {
   }
 }
 
-async function credentials() {
-  const folder = join(root, 'web');
+async function credentials(dataRoot = root) {
+  const folder = join(dataRoot, 'web');
   const path = join(folder, 'web.sqlite');
   const directory = lstatSync(folder, { throwIfNoEntry: false });
   if (!directory) return [];
@@ -118,15 +121,20 @@ async function credentials() {
   });
 }
 
-function* files(directory) {
+function* files(directory, { live = false, noLinks = false, keptPaths } = {}) {
   let entries;
   try { entries = readdirSync(directory, { withFileTypes: true }); }
   catch { throw new SnapshotError(localName(directory), '無法列出資料目錄。'); }
   for (const entry of entries) {
     const path = join(directory, entry.name);
+    const name = localName(path);
+    if (live && excluded(name) && !keptPaths?.has(name)) continue;
     if (entry.isSymbolicLink()) throw new SnapshotError(localName(path), '資料路徑含有連結。');
-    if (entry.isDirectory()) yield* files(path);
-    else if (entry.isFile()) yield path;
+    if (entry.isDirectory()) yield* files(path, { live, noLinks, keptPaths });
+    else if (entry.isFile()) {
+      if (noLinks && lstatSync(path).nlink !== 1) throw new SnapshotError(localName(path), '資料路徑含有連結。');
+      yield path;
+    }
     else throw new SnapshotError(localName(path), '資料項目非一般檔案或目錄。');
   }
 }
@@ -137,25 +145,54 @@ function useDatabase(path, operation) {
 }
 
 function excluded(name) {
-  const parts = name.split('/');
+  const parts = name.toLowerCase().split('/');
   return parts[0] === 'maintenance.log' || parts[0] === 'backup.manifest.json' ||
     // OEP 1.0.43 to 1.0.45 kept a compiled Job helper program in this cache folder, and set a folder that failed its
     // privacy check aside under the second name. Neither is data: they are left out of backups, so a restore never
     // brings an unsigned program back. Since 1.0.46 OEP builds no program (windows-job-helper.ts) and removes the cache.
     /^job-helper(?:\.rejected-[a-f\d]+)?$/.test(parts[0]) ||
+    parts[0] === 'office-previews' ||
+    parts[0] === 'searxng' && parts[1] === 'pycache' ||
     (parts[0] === 'web' && (parts[1] === mcpOAuthFolder || parts[1] === sharePlatformFolder ||
       // Protected Git credentials and the publishing key are bound to this Windows user and are not backed up.
       parts[1] === knowledgeGitFolder && parts[2] === 'credentials' ||
+      parts[1] === 'profile' && parts[2] === 'cache' ||
       /^launch-/.test(parts[1]) || /^open-.*\.request$/.test(parts[1]))) ||
-    basename(name).toLowerCase() === 'auth.json';
+    parts.at(-1) === 'auth.json';
 }
 
-async function snapshot() {
-  const candidates = new Set([...files(root)].map(localName));
-  for (const name of candidates) {
-    if (excluded(name)) continue;
+async function fileDigest(path, output) {
+  let size = 0;
+  const hash = createHash('sha256');
+  const timestamps = output ? lstatSync(path) : undefined;
+  const input = createReadStream(path, { highWaterMark: 1024 * 1024 });
+  if (output) {
+    const hashAndCopy = new Transform({
+      transform(bytes, _encoding, callback) {
+        size += bytes.length;
+        hash.update(bytes);
+        callback(null, bytes);
+      },
+    });
+    await pipeline(input, hashAndCopy, createWriteStream(output, { flags: 'wx' }));
+    utimesSync(output, timestamps.atime, timestamps.mtime);
+  } else {
+    for await (const bytes of input) {
+      size += bytes.length;
+      hash.update(bytes);
+    }
+  }
+  return { size, sha256: hash.digest('hex') };
+}
+
+async function snapshot(withInventory = false) {
+  const names = [...files(root, { live: true, noLinks: true })].map(localName).sort();
+  const candidates = new Set(names.map(name => name.toLowerCase()));
+  const inventory = [];
+  const databases = {};
+  for (const name of names) {
     const base = name.replace(/-(?:wal|shm|journal)$/, '');
-    if (base !== name && isOepDatabase(base) && candidates.has(base)) continue;
+    if (base !== name && isOepDatabase(base) && candidates.has(base.toLowerCase())) continue;
     const path = join(root, name);
     const output = join(destination, name);
     const sqlite = isOepDatabase(name);
@@ -165,22 +202,37 @@ async function snapshot() {
         await useDatabase(path, (db) => backup(db, output, { rate: 128 }));
         const db = new DatabaseSync(output);
         try { db.exec('PRAGMA journal_mode = DELETE'); } finally { db.close(); }
-      } else copyFileSync(path, output);
+      } else if (!withInventory) copyFileSync(path, output);
     });
+    if (!withInventory) continue;
+    const digest = sqlite
+      ? await check(name, '讀取檔案以計算 SHA-256 失敗。', () => fileDigest(output))
+      : await check(name, '複製檔案失敗。', () => fileDigest(path, output));
+    inventory.push({ path: name, ...digest });
+    if (sqlite) databases[name] = await check(name, 'SQLite 結構、筆數或發布修訂讀取失敗。', () => describeDatabase(name, output));
   }
+  return { inventory, databases };
 }
 
-async function describe({ live = false } = {}) {
+async function describe({ live = false, includeDigest = () => true, keptPaths } = {}) {
   const databases = {};
   const inventory = [];
-  for (const path of [...files(root)].sort()) {
+  for (const path of [...files(root, { live, keptPaths })].sort()) {
     const name = localName(path);
-    if (live && excluded(name)) continue;
     if (name === 'backup.manifest.json') continue;
-    const bytes = await check(name, '讀取檔案以計算 SHA-256 失敗。', () => readFileSync(path));
-    inventory.push({ path: name, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
-    if (!isOepDatabase(name)) continue;
-    databases[name] = await check(name, 'SQLite 結構、筆數或發布修訂讀取失敗。', () => useDatabase(path, (db) => {
+    if (includeDigest(name)) {
+      const digest = await check(name, '讀取檔案以計算 SHA-256 失敗。', () => fileDigest(path));
+      inventory.push({ path: name, ...digest });
+    } else inventory.push({ path: name });
+    if (isOepDatabase(name)) {
+      databases[name] = await check(name, 'SQLite 結構、筆數或發布修訂讀取失敗。', () => describeDatabase(name, path));
+    }
+  }
+  return { inventory, databases };
+}
+
+function describeDatabase(name, path) {
+  return useDatabase(path, (db) => {
       if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') {
         throw new SnapshotError(name, 'SQLite quick_check 完整性檢查失敗。');
       }
@@ -206,9 +258,7 @@ async function describe({ live = false } = {}) {
         }
       }
       return { userVersion: db.prepare('PRAGMA user_version').get().user_version, counts, revisions, publicationCounts };
-    }));
-  }
-  return { inventory, databases };
+  });
 }
 
 function digestRow(values) {
@@ -292,7 +342,7 @@ function backupManifest(path) {
 
 async function reconcileRestore() {
   const before = await backupManifest(destination);
-  const after = await describe();
+  const after = await describe({ includeDigest: () => false });
   const names = new Set([...Object.keys(before.databases).filter(isOepDatabase), ...Object.keys(after.databases)]);
   for (const name of names) {
     if (!same(before.databases[name], after.databases[name])) {
@@ -384,7 +434,16 @@ async function verifyNewCentralStore(name, next, before) {
 
 async function reconcileUpgrade() {
   const before = await backupManifest(join(destination, 'backup.manifest.json'));
-  const after = await describe({ live: true });
+  const compareFiles = new Set(before.inventory.filter(({ path }) =>
+    !isOepDatabase(path) || !Object.hasOwn(before.databases, path)).map(({ path }) => path));
+  // Older backups can contain caches that this release no longer copies. Continue verifying those files.
+  const keptPaths = new Set();
+  for (const path of compareFiles) {
+    if (!excluded(path)) continue;
+    const parts = path.split('/');
+    for (let length = 1; length <= parts.length; length++) keptPaths.add(parts.slice(0, length).join('/'));
+  }
+  const after = await describe({ live: true, includeDigest: name => compareFiles.has(name), keptPaths });
   const inventory = new Map(after.inventory.map((file) => [file.path, file]));
   const pluginPaths = new Set(before.inventory.filter(({ path }) => /^(?:plugins|plugin-data)\//i.test(path)).map(({ path }) => path));
   for (const path of inventory.keys()) {
@@ -588,6 +647,13 @@ async function reconcileUpgrade() {
         if (knowledge && next.userVersion >= cardReviewVersion) verifyCardDecisions(newDb);
         if (knowledge && next.userVersion >= conversionReviewVersion) verifyConversionReviews(newDb);
         if (knowledge && next.userVersion >= gitEditionsVersion) verifyGitEditions(newDb);
+        if (knowledge && next.userVersion >= conversionArtifactsVersion) {
+          verifyConversionArtifacts(newDb);
+          if (prior.userVersion < conversionArtifactsVersion &&
+              newDb.prepare('SELECT 1 FROM bi_conversion_revisions WHERE artifact IS NOT NULL LIMIT 1').get()) {
+            throw new SnapshotError(name, '升級比對失敗。既有轉換版本的交付檔案索引必須為空白。');
+          }
+        }
         if (telegram && next.userVersion === telegramInboxVersion) {
           verifyChannelOwners(name, newDb);
           verifyBiSourceOwners(newDb);
@@ -600,7 +666,7 @@ async function reconcileUpgrade() {
 
 async function intentDiff(report) {
   const before = await backupManifest(join(destination, 'backup.manifest.json'));
-  const live = await describe({ live: true });
+  const live = await describe({ live: true, includeDigest: () => false });
   const changes = [];
   for (const [database, metadata] of Object.entries(live.databases)) {
     await check(database, '回退時讀取待處理工作或計算雜湊失敗。', () => useDatabase(join(root, database), async (db) => {
@@ -631,6 +697,11 @@ async function intentDiff(report) {
 
 try {
   if (mode === 'copy') await snapshot();
+  else if (mode === 'backup') {
+    const report = await snapshot(true);
+    const names = await check('web/web.sqlite', '讀取 MCP 憑證名稱失敗。', () => credentials(destination));
+    console.log(JSON.stringify({ ...report, credentialRefs: names }));
+  }
   else if (mode === 'describe') {
     const report = await describe();
     await check('.', '寫入快照清單失敗。', () => writeFileSync(destination, JSON.stringify(report), { flag: 'wx' }));

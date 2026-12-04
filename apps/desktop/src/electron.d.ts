@@ -66,7 +66,7 @@ declare module 'electron' {
     setOverlayIcon(overlay: NativeImage | null, description: string): void;
     on(event: 'close', listener: (event: Event) => void): this;
     on(event: 'session-end', listener: () => void): this;
-    once(event: 'ready-to-show', listener: () => void): this;
+    once(event: 'ready-to-show' | 'show', listener: () => void): this;
   }
 
   export interface MenuItemConstructorOptions {

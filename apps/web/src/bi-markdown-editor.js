@@ -189,7 +189,7 @@ function diff(original, edited) {
 }
 
 export function appendConversionMarkdown(target, markdown, api, id, signal) {
-  appendMarkdown(target, markdown, undefined, (alt, asset) => {
+  appendMarkdown(target, markdown.replace(/!\[((?:\\.|[^\\\]])*)\]\(assets\/(?:unsupported|image-\d{1,3}\.unavailable)\)/g, '[$1]'), undefined, (alt, asset) => {
     const placeholder = element('span', alt);
     void api.call('bi.conversionasset', { id, asset }).then(({ mime, base64 }) => {
       if (signal.aborted || !placeholder.isConnected) return;

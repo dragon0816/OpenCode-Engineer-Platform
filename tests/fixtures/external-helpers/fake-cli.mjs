@@ -27,7 +27,28 @@ if (provider === 'grandchild') {
   if (mode === 'no-version') console.log('synthetic unrecognized version');
   else console.log(cursor ? '2026.11.22-e9042b2' : provider === 'codex_cli' ? (legacyCodex ? 'codex-cli 0.81.0' : 'codex-cli 1.2.3') :
     gemini ? (legacyGemini ? '0.59.0' : '0.72.0') : '2.1.248 (Claude Code)');
+} else if (flags.includes('--help')) {
+  // OEP asks whether this version accepts a run's arguments. A CLI that checks them first rejects one it does not
+  // know; the others print their help, which lists the options they have.
+  const passed = flags.filter(flag => /^--[a-z]/.test(flag) && flag !== '--help');
+  if (mode === 'rejects-arguments' && passed.length) {
+    console.error(`error: unexpected argument '${passed[0]}' found\n\n  tip: a similar argument exists\n\nUsage: synthetic [OPTIONS]`);
+    process.exitCode = 2;
+  } else {
+    // Every option OEP passes to any of the four CLIs; `unlisted-option` is a version that no longer has one of them.
+    const known = ['--print', '--output-format', '--sandbox', '--approval-mode', '--skip-trust', '--extensions', '--exclude-tools',
+      '--input-format', '--verbose', '--include-partial-messages', '--no-session-persistence', '--safe-mode', '--restricted',
+      '--permission-mode', '--tools', '--allowedTools', '--disallowedTools', '--ask-for-approval', '--json', '--ephemeral',
+      '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check'];
+    const listed = mode === 'unlisted-option' ? known.filter(option => option !== '--output-format') : known;
+    console.log(['Usage: synthetic [options]', '', 'Options:', ...listed.map(flag => `  ${flag}  Synthetic option`), '  -h, --help  Display help'].join('\n'));
+  }
 } else if (flags.includes('status')) {
+  if (mode === 'rejects-settings' && flags.length > 6) {
+    // A settings value this version does not know: the status command loads the same configuration as a run.
+    console.error('Error loading configuration: unknown variant `mxc`, expected one of `elevated`, `unelevated`\nin `windows.sandbox`');
+    process.exit(1);
+  }
   // OEP answers Gemini's status itself, from the files Gemini keeps in the owner's profile.
   assert.equal(gemini, false);
   assert.equal(Object.keys(process.env).some((key) => key.toUpperCase().startsWith('OEP_')), false);
@@ -39,6 +60,29 @@ if (provider === 'grandchild') {
   process.exitCode = signedIn || cursor ? 0 : 1;
 } else {
   const task = readFileSync(0, 'utf8');
+  if (mode === 'orchestration') {
+    assert.equal(provider, 'claude_code');
+    assert.equal(flags[flags.indexOf('--tools') + 1], 'Read,Glob,Grep,Edit,Write,Agent,WebSearch,WebFetch');
+    assert.deepEqual(flags.slice(flags.indexOf('--disallowedTools') + 1, flags.indexOf('--disallowedTools') + 4), ['mcp__*', 'Bash', 'PowerShell']);
+    assert.equal(Object.keys(process.env).some(key => key.toUpperCase().startsWith('OEP_')), false);
+    const emit = (result, is_error = false) => console.log(JSON.stringify({ type: 'result', subtype: 'success', result, is_error }));
+    if (task === 'Synthetic hold helper') {
+      await new Promise(() => setInterval(() => {}, 1000));
+    }
+    if (task === 'Synthetic helper quota case') {
+      emit('Claude AI usage limit reached|1767225600', true);
+      process.exit(1);
+    }
+    assert.equal(task, 'Write unittest coverage for the temperature converter in convert.py.');
+    assert.match(readFileSync('convert.py', 'utf8'), /return celsius \* 9 \/ 5 \+ 32/);
+    writeFileSync('test_convert.py', [
+      'import unittest', 'from convert import fahrenheit', '', 'class TemperatureTest(unittest.TestCase):',
+      '    def test_freezing(self):', '        self.assertEqual(fahrenheit(0), 32)',
+      '    def test_boiling(self):', '        self.assertEqual(fahrenheit(100), 212)', '',
+    ].join('\n'));
+    emit('Added two unittest cases. ' + 'Synthetic detail. '.repeat(170) + 'END OF HELPER REPLY');
+    process.exit(0);
+  }
   assert.match(task, /^Synthetic owner task/);
   if (gemini) {
     const searchOnly = legacyGemini || mode === 'gemini-proxy' || mode === 'gemini-env-file';
@@ -80,7 +124,28 @@ if (provider === 'grandchild') {
     assert.equal(readFileSync('oep-inputs/reference.txt', 'utf8'), 'Synthetic read-only reference');
     assert.equal(readFileSync('folder/Example.txt', 'utf8'), 'Synthetic original\n');
   }
-  if (task.includes('output flood')) process.stdout.write('x'.repeat(1024 * 1024));
+  // A helper that fails and says why, the way each CLI reports it. The texts carry a synthetic token, a query string
+  // and a local path, which OEP must not show.
+  const reported = {
+    quota: "You've hit your usage limit. Upgrade your plan (https://example.test/pricing?session=synthetic-session-value), or try again in 3 days.",
+    'sign-in': "Authentication required. Please run the login command again. Credentials file: C:\\Users\\synthetic-owner\\.helper\\auth.json",
+    'rate limit': '429 Too Many Requests: rate limit reached, try again in 20s. Authorization: Bearer syntheticbearervalue123',
+    'model error': 'The model `synthetic-model` does not exist or you do not have access to it. Request ID: 0123456789abcdef0123456789abcdef',
+  };
+  const failure = Object.keys(reported).find(kind => task.includes('reports ' + kind));
+  if (failure) {
+    const text = reported[failure];
+    const emit = event => console.log(JSON.stringify(event));
+    if (provider === 'codex_cli') {
+      emit({ type: 'thread.started' });
+      emit({ type: 'turn.started' });
+      emit({ type: 'error', message: text });
+      emit({ type: 'turn.failed', error: { message: text } });
+    } else if (gemini) console.log(JSON.stringify({ error: { type: 'Error', message: text, code: 1 } }, null, 2));
+    else if (cursor) console.error('Error: ' + text + '\n    at run (file:///C:/synthetic/cli.js:10:5)');
+    else emit({ type: 'result', subtype: 'success', is_error: true, result: text });
+    process.exitCode = 1;
+  } else if (task.includes('output flood')) process.stdout.write('x'.repeat(1024 * 1024));
   else if (task.includes('nonzero')) process.exitCode = 4;
   else if (task.includes('bad output')) console.log('{broken');
   else {

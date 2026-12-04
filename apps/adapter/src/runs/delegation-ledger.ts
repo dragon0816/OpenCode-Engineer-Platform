@@ -1,18 +1,27 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Destination } from '../channels/transport.ts';
-import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
+import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src/run.ts';
 import type { DelegationInput } from '../opencode/delegation-tools.ts';
 import type { WorkItems } from './work-items.ts';
 import type { WorkItem, WorkLease, WorkOutcome } from './work-items.ts';
+import type { Provider } from './external-ledger.ts';
 
 export type Classification = 'public' | 'unclassified' | 'confidential';
 export type DelegationParent = { store: 'web' | 'channel'; sessionId: string; runId: string; channel?: Destination };
 export type DelegationFile = { fileId: string; name: string; bytes: number; sha256: string; mime: string };
+export type ProjectDelegation = { parentAgentId: string; parentRevision: number; agentId: string; revision: number;
+  writable: boolean; provider?: Provider };
 export type FileManifest = DelegationFile & { sourceId: string; classification: Classification; identity: FileIdentity;
   projection?: FileIdentity };
 type Terminal = 'succeeded' | 'needs_input' | 'failed' | 'timed_out' | 'cancelled' | 'indeterminate';
-export type DelegationResult = { delegationId: string; status: Terminal; summary?: string; files?: DelegationFile[];
-  reviewRef?: { reviewId: string }; changes?: { count: number; manifestSha256: string }; reasonCode?: string };
+export type DelegationResult = { delegationId: string; status: Terminal; summary?: string; reply?: string; files?: DelegationFile[];
+  projectFiles?: string[];
+  projectReviews?: RunRecord['delegationProjectReviews'];
+  reviewRef?: { reviewId: string }; changes?: { count: number; manifestSha256: string }; reasonCode?: string;
+  /** What an external helper itself reported when it failed, sanitized (see external-failure.ts). */
+  reasonDetail?: string;
+  /** What OEP kept of a failed helper run: exit code and sanitized output tails. */
+  helperOutput?: { exit: number | null; stderr?: string; stdout?: string; frames?: string } };
 type Metrics = { requests?: number; tools?: number; elapsedMs?: number; version?: string; settingsRevision?: number;
   sourceCount?: number; members?: number; orphans?: number };
 type EventRow = { sequence: number; at: number; state: string; reasonCode: string | null; metrics: string | null };
@@ -75,14 +84,23 @@ export function parseDelegationBudgets(input: Record<string, unknown>) {
   return budget;
 }
 
+/** How much of an earlier delegation's summary every later turn carries, in characters. */
+export const earlierSummaryLength = 150;
+
 export class DelegationError extends Error {
   readonly code: string;
   readonly item?: string;
+  /** A helper CLI's own sanitized error text, for the failures that carry one (see external-failure.ts). */
+  readonly detail?: string;
+  /** What OEP keeps of the failed helper run (exit code, sanitized output tails). */
+  readonly diagnostics?: DelegationResult['helperOutput'];
 
-  constructor(code: string, item?: string) {
+  constructor(code: string, item?: string, detail?: string, diagnostics?: DelegationResult['helperOutput']) {
     super(code);
     this.code = code;
     this.item = item;
+    this.detail = detail;
+    this.diagnostics = diagnostics;
   }
 }
 
@@ -145,9 +163,10 @@ export class DelegationLedger {
     }
   }
 
-  activeOrchestrator() {
-    return Boolean(this.db.prepare(`SELECT 1 FROM agents WHERE id='main' AND role='orchestrator' AND state='active'
-      AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id='main'),1)=1`).get());
+  activeOrchestrator(agent = 'main') {
+    return Boolean(this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND state='active'
+      AND (role='orchestrator' OR role='specialist' AND builtin_key IS NULL)
+      AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=agents.id),1)=1`).get(agent));
   }
 
   attachmentClassification(workspace: string, id: string, hash: string) {
@@ -169,8 +188,10 @@ export class DelegationLedger {
   }
 
   receipt(row: Row) {
-    return row.result ? JSON.parse(row.result) as DelegationResult :
-      { delegationId: row.id, status: row.status as 'queued' | 'running', noticeCode: 'DELEGATION_ACCEPTED' };
+    if (!row.result) return { delegationId: row.id, status: row.status as 'queued' | 'running', noticeCode: 'DELEGATION_ACCEPTED' };
+    const result = JSON.parse(row.result) as DelegationResult;
+    delete result.reply;
+    return result;
   }
 
   inspect(id: string) {
@@ -230,15 +251,54 @@ export class DelegationLedger {
     return { ...row, completionOutboxed };
   }
 
-  context(parent: DelegationParent, before: number) {
-    const rows = this.db.prepare(`SELECT d.id,d.status,d.result,a.name FROM delegations d
+  /** Whether a conversation has a finished delegation, so its turns are offered the tool that reads a result again. */
+  hasFinished(store: DelegationParent['store'], sessionId: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM delegations WHERE parent_store=? AND parent_session_id=? AND finished_at IS NOT NULL LIMIT 1')
+      .get(store, sessionId));
+  }
+
+  /**
+   * One delegation of this conversation for the orchestrator that reads it again: the whole summary that was kept, the
+   * files it exported and, when it did not succeed, why. Nothing for a delegation of another conversation.
+   */
+  resultFor(store: DelegationParent['store'], sessionId: string, id: string) {
+    const row = this.db.prepare(`SELECT d.status,d.result,a.name FROM delegations d JOIN agents a ON a.id=d.target_agent_id
+      WHERE d.id=? AND d.parent_store=? AND d.parent_session_id=?`).get(id, store, sessionId);
+    if (!row) return;
+    const { status, name } = row;
+    if (!row.result) return { delegationId: id, specialist: name, status };
+    const { summary, reply, files, projectFiles, projectReviews, reviewRef, reasonCode, reasonDetail, helperOutput, changes } =
+      JSON.parse(String(row.result)) as DelegationResult;
+    return { delegationId: id, specialist: name, status, ...(summary && { summary }), ...(reply && { reply }),
+      ...(files?.length && { files: files.map(({ fileId, name: file, bytes, mime }) => ({ fileId, name: file, bytes, mime })) }),
+      ...(projectFiles?.length && { projectFiles }),
+      ...(projectReviews && { projectReviews }),
+      ...(reviewRef && { reviewId: reviewRef.reviewId }), ...(changes && { changedFiles: changes.count }),
+      ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(reasonDetail && { reasonDetail }), ...(helperOutput && { helperOutput }) }) };
+  }
+
+  /**
+   * The finished delegations of a conversation for its next turn. One that finished after `since` (the start of the
+   * conversation's previous turn that the model answered) has not been given to a turn yet and comes with its summary.
+   * An earlier one was given then and is listed with the start of its summary (`earlier`): the turn that carried the
+   * whole result leaves the history window after one turn with many tool calls, and the orchestrator must still know
+   * what each delegation was. It reads the whole result again with `oep_delegation_result`.
+   */
+  context(parent: DelegationParent, before: number, since = 0) {
+    const rows = this.db.prepare(`SELECT d.id,d.status,d.result,d.finished_at AS finishedAt,a.name FROM delegations d
       JOIN agents a ON a.id=d.target_agent_id
       WHERE d.parent_store=? AND d.parent_session_id=? AND d.parent_run_id<>? AND d.finished_at<=?
       ORDER BY d.finished_at DESC,d.rowid DESC LIMIT 6`).all(parent.store, parent.sessionId, parent.runId, before);
-    return rows.map(({ id, status, result, name }) => {
-      const { summary, files, reviewRef } = JSON.parse(String(result)) as DelegationResult;
-      return { delegationId: id, specialist: name, status, summary: summary?.slice(0, 500).toWellFormed(),
-        fileIds: files?.map((file) => file.fileId), reviewId: reviewRef?.reviewId };
+    return rows.map(({ id, status, result, name, finishedAt }) => {
+      const { summary, files, reviewRef, reasonCode, reasonDetail } = JSON.parse(String(result)) as DelegationResult;
+      const earlier = Number(finishedAt) <= since;
+      // A delegation that did not succeed tells the orchestrator why, so it can tell a used-up plan from a sign-in.
+      const text = summary?.replace(/\s+/g, ' ').trim() ?? '';
+      const short = [...text].length > earlierSummaryLength ? [...text].slice(0, earlierSummaryLength).join('') + '…' : text;
+      return { delegationId: id, specialist: name, status,
+        ...(earlier ? short && { summary: short } : { summary: summary?.slice(0, 500).toWellFormed() }),
+        fileIds: files?.map((file) => file.fileId), reviewId: reviewRef?.reviewId, earlier,
+        ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(!earlier && reasonDetail && { reasonDetail }) }) };
     });
   }
 
@@ -254,7 +314,8 @@ export class DelegationLedger {
   bindChild(id: string, sessionId: string, runId?: string) {
     if (!this.db.prepare(`UPDATE delegations SET child_session_id=?,child_run_id=? WHERE id=? AND status='running'
       AND (child_session_id IS NULL OR child_session_id=?) AND child_run_id IS NULL
-      AND EXISTS (SELECT 1 FROM session_ownership o WHERE o.session_id=? AND o.origin='delegation' AND o.agent_id=target_agent_id)
+      AND EXISTS (SELECT 1 FROM session_ownership o JOIN agent_work_items w ON w.id=work_id AND w.agent_id=o.agent_id
+        WHERE o.session_id=? AND o.origin='delegation')
       AND (? IS NULL OR EXISTS (SELECT 1 FROM agent_work_items w WHERE w.id=work_id AND w.run_id=? AND w.run_store='web'))`)
       .run(sessionId, runId ?? null, id, sessionId, sessionId, runId ?? null, runId ?? null).changes) {
       throw new DelegationError('DELEGATION_CHILD_UNAVAILABLE');
@@ -300,12 +361,14 @@ export class DelegationLedger {
     return typeof start === 'number' ? Math.max(0, Date.now() - start) : 0;
   }
 
-  finish(item: WorkLease, state: WorkOutcome, reason?: string, landed?: Omit<DelegationResult, 'delegationId'>) {
+  finish(item: WorkLease, state: WorkOutcome, reason?: string, landed?: Omit<DelegationResult, 'delegationId'>,
+    failure?: { detail?: string; output?: DelegationResult['helperOutput'] }) {
     return this.atomic(() => {
       if (!this.work.finish(item, state, reason)) return false;
       if (landed && this.db.prepare("SELECT 1 FROM delegation_events WHERE delegation_id=? AND reason_code='cancellation-requested'")
         .get(item.sourceKey)) this.event(item.sourceKey, 'running', 'completed-during-cancellation');
-      this.settle(item.sourceKey, landed ?? { status: state, reasonCode: reason });
+      this.settle(item.sourceKey, landed ?? { status: state, reasonCode: reason, ...(failure?.detail && { reasonDetail: failure.detail }),
+        ...(failure?.output && { helperOutput: failure.output }) });
       return true;
     });
   }
@@ -386,7 +449,7 @@ export class DelegationLedger {
     const totals = this.db.prepare(`SELECT COUNT(*) AS count,
       COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN reserved_requests ELSE used_requests END),0) AS requests,
       COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN reserved_tools ELSE used_tools END),0) AS tools,
-      COALESCE(SUM(CASE WHEN c.delegation_id IS NOT NULL THEN 0
+      COALESCE(SUM(CASE WHEN c.delegation_id IS NOT NULL OR d.reserved_ms=0 THEN 0
         WHEN d.status IN ('queued','running') THEN d.reserved_ms ELSE d.elapsed_ms END),0) AS ms
       FROM delegations d LEFT JOIN external_confirmations c ON c.delegation_id=d.id
       WHERE d.parent_store=? AND d.parent_run_id=?`).get(parent.store, parent.runId)!;
@@ -400,19 +463,21 @@ export class DelegationLedger {
   }
 
   admit(id: string, childRunId: string, parent: DelegationParent, input: DelegationInput, hash: string, files: FileManifest[],
-    external?: { wait: boolean; executionMs: number }, projectRevision?: number) {
-    this.checkTarget(input.specialistId, Boolean(external));
-    const budget = this.checkBudget(parent, Boolean(external));
+    external?: { wait: boolean; executionMs: number }, projectRevision?: number, project?: ProjectDelegation) {
+    const helper = Boolean(external || project?.provider);
+    this.checkTarget(input.specialistId, helper);
+    const budget = this.checkBudget(parent, helper);
     const now = Date.now();
     const expiresAt = now + budget.queueMs;
-    const { item } = this.work.enqueue({ agentId: input.specialistId, source: 'delegation', sourceKey: id,
-      effectClass: projectRevision === undefined ? 'write' : 'verified_read',
+    const { item } = this.work.enqueue({ agentId: project?.agentId ?? input.specialistId, source: 'delegation', sourceKey: id,
+      effectClass: projectRevision === undefined || project?.writable ? 'write' : 'verified_read',
       run: { store: 'web', id: childRunId }, expiresAt, readyAt: external?.wait ? expiresAt : now,
-      payload: external ? { kind: 'external-delegation' } : { kind: 'delegation', task: input.task, projectRevision } }, now);
+      payload: external ? { kind: 'external-delegation' } : { kind: 'delegation', task: input.task, projectRevision, project } }, now);
     this.db.prepare(`INSERT INTO delegations(id,work_id,parent_store,parent_session_id,parent_run_id,target_agent_id,request_key,
       request_hash,status,reserved_requests,reserved_tools,reserved_ms,created_at,destination)
       VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)`).run(id, item.id, parent.store, parent.sessionId, parent.runId, input.specialistId,
-      input.requestKey, hash, budget.modelRequestsPerDelegation, budget.toolCallsPerDelegation, external?.executionMs ?? budget.executionMsPerDelegation, now,
+      input.requestKey, hash, budget.modelRequestsPerDelegation, budget.toolCallsPerDelegation,
+      project?.provider ? 0 : external?.executionMs ?? budget.executionMsPerDelegation, now,
       JSON.stringify(parent.channel ?? { sessionId: parent.sessionId }));
     this.addKey(parent, input.requestKey, id);
     this.addFiles(id, 'inbound', files);

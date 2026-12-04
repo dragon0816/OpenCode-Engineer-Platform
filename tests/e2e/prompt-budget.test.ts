@@ -1,0 +1,99 @@
+// Prompt budget of a plain turn, measured on the request OEP sends to the model (pinned OpenCode, synthetic model).
+// 1.0.44 field report: a 「請只回覆OK」 turn was slower than in 1.0.43 and its first prompt about 2,500 tokens larger.
+// The code of the two versions sends the same prompt for a plain conversation (5,139 and 5,129 estimated tokens); the
+// growth came from what a conversation had accumulated, which every later turn sent again. This test fails when a plain
+// turn's prompt grows past the budget, and when earlier turns start adding their standing context to the history again.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { promptParts } from '../../apps/adapter/src/opencode/prompt-size.ts';
+import { standingMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
+import { completion, type WireRequest } from './synthetic-completion.ts';
+import { dataDirectory } from './test-data.ts';
+import { waitForFixtureBroker, webAPI } from './web-api.ts';
+import { buildHelp } from '../../scripts/help/build-help.mjs';
+
+/**
+ * Estimated tokens of the first request of a plain Main turn in a new conversation, by part, as measured on 1.0.43
+ * (`ebefe1e`) with `npm run benchmark:turn`, whose plain turn is the message "OK". The budget allows 5 % on top, so a change that adds a tool definition or a
+ * paragraph of guidance to every turn has to be a decision, with this number changed in the same commit.
+ */
+const baseline = { system: 2830, tools: 1964, toolCount: 12, turn: 172, total: 5139 };
+const allowance = 1.05;
+
+test('a plain turn stays within the prompt budget, and earlier turns do not repeat their standing context', { timeout: 180_000 }, async () => {
+  const alias = 'synthetic-budget';
+  const root = join(dataDirectory(), 'prompt-budget');
+  mkdirSync(root, { recursive: true });
+  const requests: WireRequest[] = [];
+  const synthetic: typeof fetch = async (target, init) => {
+    if (String(target).endsWith('/models') || init?.method === 'GET') return Response.json({ object: 'list', data: [{ id: alias }] });
+    const text = String(init?.body);
+    if (text.includes('Reply with exactly OEP-READY.')) return Response.json({ choices: [{ message: { content: 'OEP-READY' }, finish_reason: 'stop' }] });
+    const body = JSON.parse(text) as WireRequest;
+    requests.push(body);
+    return completion(body.model, [{ role: 'assistant', content: 'OK' }], 'stop');
+  };
+  const runtime = await startRuntime(root, { url: 'http://example.invalid/v1', alias, key: randomUUID(), fetch: synthetic, isolatedJob: true },
+    join(root, 'profile'));
+  try {
+    const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined, undefined,
+      { help: buildHelp('1.0.45'), builtinGateway: null });
+    try {
+      const api = await webAPI(app.pairURL());
+      using ledger = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+      const runState = ledger.prepare('SELECT state FROM runs WHERE id=?');
+      const created = await api.post('/api/sessions', {});
+      assert.equal(created.status, 201);
+      const { id: session } = await created.json() as { id: string };
+      await waitForFixtureBroker(runtime.client, join(root, 'model-work', session));
+      const turn = async () => {
+        const id = randomUUID();
+        const before = requests.length;
+        assert.equal((await api.post(`/api/sessions/${session}/turns`, { id, text: 'OK', attachments: [], workbook: false })).status, 202);
+        for (;;) {
+          const state = String(runState.get(id)?.state);
+          if (state === 'verified') break;
+          assert.ok(!['failed', 'cancelled', 'indeterminate'].includes(state), state);
+          await delay(10);
+        }
+        assert.equal(requests.length, before + 1, 'a plain turn is one model request');
+        return requests[before];
+      };
+
+      const first = promptParts(await turn() as Parameters<typeof promptParts>[0]);
+      const within = (value: number, base: number) => value <= Math.ceil(base * allowance);
+      assert.ok(first.toolCount <= baseline.toolCount, `tool definitions: ${first.toolCount}`);
+      for (const part of ['system', 'tools', 'turn', 'total'] as const) {
+        assert.ok(within(first[part], baseline[part]), `${part}: ${first[part]} estimated tokens, budget ${Math.ceil(baseline[part] * allowance)}`);
+      }
+      assert.equal(first.history, 0);
+
+      // Five more plain turns: each earlier turn adds its own words and reply to the history, and nothing else.
+      let last = await turn();
+      for (let index = 0; index < 4; index++) last = await turn();
+      const sixth = promptParts(last as Parameters<typeof promptParts>[0]);
+      const current = last.messages.findLastIndex(message => message.role === 'user');
+      const marker = standingMarker.trim();
+      const text = (content: unknown) => typeof content === 'string' ? content : JSON.stringify(content);
+      assert.ok(text(last.messages[current].content).includes(marker), 'the current turn carries the standing context');
+      for (const message of last.messages.slice(0, current)) {
+        if (message.role === 'user') assert.ok(!text(message.content).includes(marker), 'an earlier turn repeats its standing context');
+      }
+      // Before this was trimmed, each earlier turn added about 170 estimated tokens (850 for five).
+      assert.ok(sixth.history <= 5 * 60, `history after five plain turns: ${sixth.history} estimated tokens`);
+      assert.ok(within(sixth.turn, baseline.turn), `the sixth turn's own message: ${sixth.turn}`);
+      assert.ok(sixth.total <= Math.ceil(baseline.total * allowance) + 5 * 60, `sixth request: ${sixth.total}`);
+      console.log(JSON.stringify({ first, sixth }));
+    } finally { await app.close(); }
+  } finally {
+    const stopped = await runtime.stop();
+    assert.equal(stopped.orphans, 0);
+  }
+});

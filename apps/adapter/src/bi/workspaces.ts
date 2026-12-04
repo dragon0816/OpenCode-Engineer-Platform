@@ -107,6 +107,20 @@ export class BiWorkspaces {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 
+  configureProject(target: string, rulesTarget: string, settings: PipelineSettings, saveQuestions: boolean) {
+    const db = this.db();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      this.writeSettings(target, settings);
+      if (target !== rulesTarget) {
+        const rules = this.settings(rulesTarget, settings);
+        this.writeSettings(rulesTarget, { ...rules, ingest: settings.ingest });
+      }
+      if (saveQuestions) this.writeQuestions(target, settings.testing);
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+
   private writeSettings(target: string, settings: PipelineSettings) {
     this.db().prepare('INSERT INTO stage_settings VALUES (?,?) ON CONFLICT(target) DO UPDATE SET body=excluded.body')
       .run(target, JSON.stringify(settings));

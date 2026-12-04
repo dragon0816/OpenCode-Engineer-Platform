@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { atRepo, pythonHelper } from '../../../launcher/src/paths.ts';
 import { ocrMethods } from '../bi/document-ocr.ts';
+import { convertAssetMethod } from '../bi/document-worker.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import { networkFrameLimit } from './network.ts';
 import type { PluginManifest, VerifiedPlugin } from './package.ts';
@@ -142,8 +143,10 @@ export async function recoverPythonJobs(root: string) {
 }
 
 export function runPython(root: string, plugin: VerifiedPlugin, worker: Worker, input: unknown, signal: AbortSignal,
-  ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit, workerEnvironment?: Readonly<Record<string, string>>) {
-  const payload = new Map(plugin.manifest.files.map(({ path }) => ['payload/' + path, plugin.payload.get('payload/' + path)!]));
+  ready: () => void, rpc: RPC, resultLimit = frameLimit, ocrFrameLimit = frameLimit, workerEnvironment?: Readonly<Record<string, string>>,
+  convertFiles?: ReadonlyMap<string, Uint8Array>) {
+  const payload = new Map<string, Uint8Array>(plugin.manifest.files.map(({ path }) => ['payload/' + path, plugin.payload.get('payload/' + path)!]));
+  for (const [name, bytes] of convertFiles ?? []) payload.set('payload/owner-convert/' + name, bytes);
   return runPythonJob(root, payload, worker, input, signal, ready, rpc, resultLimit, ocrFrameLimit, undefined, undefined,
     { workerEnvironment, outbound: Boolean(plugin.manifest.permissions.outboundHosts) });
 }
@@ -313,7 +316,8 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
             returned = true;
             stdin.end();
           } else {
-            const limit = frame?.method === 'network.request' ? outboundLimit : ocrMethods.has(frame?.method) ? ocrFrameLimit : frameLimit;
+            const limit = frame?.method === 'network.request' ? outboundLimit :
+              ocrMethods.has(frame?.method) || frame?.method === convertAssetMethod ? ocrFrameLimit : frameLimit;
             requirePlugin(size <= limit && ++sequence <= maxCalls && frame?.jsonrpc === '2.0' && frame.id === sequence &&
               typeof frame.method === 'string' && frame.params && typeof frame.params === 'object' &&
               !Array.isArray(frame.params) && Object.keys(frame).length === 4, 'worker-protocol');

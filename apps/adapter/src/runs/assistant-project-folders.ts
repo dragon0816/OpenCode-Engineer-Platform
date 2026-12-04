@@ -490,7 +490,7 @@ export function prepareProjectEdit(binding: Binding, dataRoot: string, grant: Gr
   });
 }
 
-export function writeProjectEdit(binding: Binding, files: ProjectFile[], action: 'apply' | 'revert', check: () => void) {
+export function writeProjectEdit(binding: Pick<Binding, 'path' | 'identity'>, files: ProjectFile[], action: 'apply' | 'revert', check: () => void) {
   const before = action === 'apply' ? 'before' : 'after';
   const after = action === 'apply' ? 'after' : 'before';
   const done: ProjectFile[] = [];
@@ -516,6 +516,14 @@ export function writeProjectEdit(binding: Binding, files: ProjectFile[], action:
       restored &&= files.every(file => (readImage(binding.path, file.path)?.sha256 ?? null) === (file[before]?.sha256 ?? null));
     } catch { restored = false; }
     return restored ? 'restored' as const : 'interrupted' as const;
+  }
+}
+
+export function syncProjectFiles(path: string, files: { path: string; before: Buffer | null; after: Buffer }[], signal: AbortSignal) {
+  const { info: { dev, ino, birthtimeNs } } = inspectWorkspaceDirectory(path);
+  const changes = files.map(({ path, before, after }) => ({ path, before: before && image(before), after: image(after) }));
+  if (writeProjectEdit({ path, identity: [dev, ino, birthtimeNs].join(':') }, changes, 'apply', () => signal.throwIfAborted()) !== 'written') {
+    throw new HttpError(409, 'bi-project-stale');
   }
 }
 
@@ -594,6 +602,11 @@ export class ProjectFolders {
     const location = this.location(agent);
     return { path, classification, mode, access, revision, defaultBranch, hostId: location?.host_id ?? localHostId,
       repository: location?.repo_origin ? { url: location.repo_url, origin: location.repo_origin } : null };
+  }
+
+  writerFor(identity: string) {
+    return this.db.prepare(`SELECT f.agent_id FROM assistant_project_folders f JOIN agents a ON a.id=f.agent_id
+      WHERE f.identity=? AND f.access='write' AND a.state='active'`).get(identity)?.agent_id as string | undefined;
   }
 
   hasLegacyHelperReads() {

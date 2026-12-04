@@ -37,6 +37,7 @@ import { bindBuildCards } from './build-plan.js';
 import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriterLabel } from './project-terminal.js';
 import { bindCommandBlocks } from './command-block.js';
 import { enteredMarker, routedEntry, steerFollowUp, steerFollowUpLabel, visibleRouted, waitingRouted } from './routed-messages.js';
+import { submitWithResend } from './turn-submit.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -393,6 +394,7 @@ const buildCards = bindBuildCards({ node, button: sessionButton, openWorkflow: (
   } });
 
 const delegationResults = bindDelegationResults({ node, action, openPreview, openRunTab: openFeaturePreview, toolCard, showError, refresh,
+  openProjectChanges,
   openReview: async (id, opener, signal) => {
     if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
     await knowledge.openBiReview(id, opener, signal);
@@ -3028,8 +3030,9 @@ function renderProviderGatewayStatus() {
   const configured = modelSettings.credentialsConfigured;
   const available = modelSettings.aliases.some(({ healthy }) => healthy);
   const status = find('provider-gateway-status');
-  setText(status, companySignInPending ? message('providers.gateway-sign-in-pending') : !configured ? message('chat.credentials-missing') :
-    available ? message('providers.verified') : message('chat.check-failed'));
+  setText(status, companySignInPending ? message('providers.gateway-sign-in-pending') :
+    modelSettings.gatewayConnecting ? message('providers.gateway-connecting') : !configured ? message('chat.credentials-missing') :
+      available ? message('providers.verified') : message('chat.check-failed'));
   status.className = companySignInPending || !configured || !available ? 'provider-warning' : 'provider-ready';
 }
 function applyModel(value, draft) {
@@ -3039,7 +3042,8 @@ function applyModel(value, draft) {
   selectedModels = new Set(draft?.selected.filter((id) => value.choices.includes(id)) ?? value.selected);
   modelNoteEdits = new Map(Object.entries(draft?.notes ?? {}).filter(([id]) => value.choices.includes(id)));
   updateDefaultAliasOptions(draft?.alias ?? value.configuredDefaultAlias);
-  setText(find('model-credentials'), value.credentialsConfigured ? message('chat.credentials-configured') : message('chat.credentials-missing'));
+  setText(find('model-credentials'), value.gatewayConnecting ? message('providers.gateway-connecting') :
+    value.credentialsConfigured ? message('chat.credentials-configured') : message('chat.credentials-missing'));
   renderProviderGatewayStatus();
   setText(find('model-discovery'), value.discoveredAt === null ? message('model.built-ins') :
     message('model.last-refresh', { date: formatDate(value.discoveredAt) }));
@@ -3833,7 +3837,10 @@ const plugins = bindPlugins((view, title, entry) => {
   prompt.dispatchEvent(new Event('input', { bubbles: true }));
   prompt.focus();
   prompt.setSelectionRange(prompt.value.length, prompt.value.length);
-}, () => knowledge?.open());
+}, () => knowledge?.open(), async id => {
+  await refreshAgents();
+  await openProjectChat(id);
+});
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
 const builderReview = bindBuilderReview({ openPanel: openFeaturePreview, openWorkflow: (id, opener) => plugins.openWorkflow(id, opener),
   openSkillRevision: (name, title, revision, opener) => plugins.openSkillRevision(name, title, revision, opener),
@@ -4517,16 +4524,11 @@ find('composer').addEventListener('submit', async (event) => {
   }
 });
 // The server queues a message behind a running turn. While the previous turn is still being reconciled it answers
-// turn-pending; the same message (same ID) is resent quietly for up to 30 seconds instead of showing an error.
-async function submitTurn(route, data, attempts = 30) {
-  for (let attempt = 1; ; attempt++) {
-    try { return await request(route, { data }); }
-    catch (error) {
-      if (!(error instanceof RequestError) || error.status !== 409 || error.detail?.code !== 'turn-pending' ||
-          attempt >= attempts || stopped) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-  }
+// turn-pending; the same message (same ID) is resent quietly for up to 30 seconds instead of showing an error. A
+// connection reset or a service that is restarting answers nothing readable: the same message is then sent again too
+// (see turn-submit.js), because the server answers a repeated ID with the turn it already has.
+function submitTurn(route, data, attempts = 30) {
+  return submitWithResend(() => request(route, { data }), { stopped: () => stopped, pendingAttempts: attempts });
 }
 
 find('turn-continue-button').addEventListener('click', () => {

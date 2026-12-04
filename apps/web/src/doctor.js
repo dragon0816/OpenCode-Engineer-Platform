@@ -32,6 +32,7 @@ const statusText = { ok: message('doctor.ok'), degraded: message('doctor.degrade
 const advice = {
   'not-found': ['Install the CLI for your Windows account, then recheck the helper in Settings.', '用你的 Windows 帳號安裝命令列程式，再到設定重新檢查該幫手。'],
   'signed-out': ['Sign in from Settings → Model providers → the helper → Manage sign-in.', '到「設定 → 模型提供者 → 該幫手 → 登入管理」登入。'],
+  'arguments-rejected': ['This version of the CLI does not accept the arguments OEP passes, so its turns would fail. Update the CLI, then recheck the helper in Settings; the helper row shows what the CLI said.', '這個版本的命令列程式不接受 OEP 傳給它的參數，它的回合會失敗。請更新這個命令列程式，再到設定重新檢查該幫手；幫手那一列會顯示它回報的內容。'],
   failed: ['Make sure the CLI runs in a terminal under your Windows account, then recheck.', '確認命令列程式能以你的 Windows 帳號在終端機執行，再重新檢查。'],
   timeout: ['Wait for active operations to finish and try one manual check.', '等待其他工作完成，再手動檢查一次。'],
   'rate-limit': ['Wait before retrying or select an existing fallback source in Settings.', '等候後再試，或在設定選擇現有備援來源。'],

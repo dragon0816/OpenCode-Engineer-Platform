@@ -49,6 +49,24 @@
 - [x] Gateway 執行環境替換失敗時保留並還原舊執行環境，安裝紀錄寫出失敗步驟、錯誤碼與檔案。
 - [ ] 在裝有端點防護的公司電腦以新版安裝程式重跑 1.0.41 升級，確認解壓縮走 tar、紀錄出現具體的 runtime 失敗步驟（若仍失敗），且舊版可繼續使用。
 - [ ] 將背景使用的 Windows 憑證與資料夾 ACL 輔助程式移至發行時建置的元件（`Invoke-OEPMcpCredentials.ps1`、`Invoke-OEPProjectSecrets.ps1`、`project-folder-acl.ps1`）。
+### 1.0.44 安裝程式與桌面啟動現場回報（2026-12-04）
+
+- [x] 備份略過可重建快取，複製時產生檔案雜湊，在資料遷移前驗證備份，保留 SQLite WAL 及回退資料。
+- [x] 安裝紀錄無法寫入時短暫重試，安裝失敗仍顯示實際原因。曾啟用區域網路且規則查詢失敗時，完成頁顯示防火牆提醒。
+- [x] Gateway 選項先顯示預設值，預檢完成後可更新尚未手動選取的選項。桌面先顯示啟動進度，背景連線並查驗模型。
+- [x] 審查修正涵蓋既有 Gateway 的啟動狀態、預檢前按下「安裝」時保留模式、精靈焦點、安裝錯誤紀錄、備份檔案時間及舊版區域網路使用紀錄。 [決策紀錄](DECISIONS.md#2026-12-04-preserve-gateway-selection-and-startup-state-after-installer-review)
+- [x] 合成 Windows 驗證通過 69 項桌面合約、6 項 Gateway 端對端、備份與還原 1/1、發行 ZIP 安裝 1/1，以及全新 ZIP 的升級與回退 7/7。原生精靈確認預檢較慢時仍可選擇 Gateway，且保留已手動選取的項目。
+- [ ] 完整 `npm test` 的隔離重跑結果為 818 項通過、14 項失敗及 1 項略過。卡住的 Gateway 設定測試程序結束後，單獨重跑 12/12 通過。Gateway 憑證與執行環境合約在 Python 短路徑重跑後合計 74 項通過及 1 項略過。兩項工作流程失敗在 `da99aa2` 重現。
+- [x] 審查修正後，桌面合約 71/71、Gateway 合約 90 項通過及 1 項略過、Gateway 端對端 7/7、原生精靈 5/5、備份與還原 1/1、全新 ZIP 安裝 1/1。使用獨立維護鎖重跑全新 ZIP 的升級與回退，7/7 通過。標準維護鎖的第一次測試等候 PowerShell 逾時，重試則遇到共用維護鎖使用中。
+- [ ] 審查修正後的完整 `npm test` 為 833 項通過、5 項失敗及 1 項略過。4 項工作流程失敗在 `da99aa2` 重現，另 1 項 Python 位元組碼測試可以在較短的資料路徑通過。
+- [ ] 在公司電腦使用同一份側載設定和資料重新量測各安裝階段、停止服務至重新開啟的時間，以及 Gateway 就緒至顯示「已驗證」的時間。 [決策紀錄](DECISIONS.md#2026-12-04-keep-setup-responsive-and-connect-the-gateway-after-the-desktop-opens)
+
+### BI conversion Skill, assistant and project authoring (2026-12-04)
+
+- [x] Trace current conversion, plugin host, assistant and evidence paths. Write the [design proposal](design/PROPOSAL_BI_CONVERT_SKILL_AGENT.md). [Decision record](DECISIONS.md#2026-12-04-bi-conversion-choices-and-project-authoring)
+- [ ] Resolve the owner's open questions and agree on synthetic conversion quality criteria and release phases.
+- [ ] After design approval, implement the bundled conversion Skill, source/Markdown comparison, custom packages and Gateway/helper selection. Verify coverage, media links, evidence and legacy citations through re-convert, cancellation, upgrade and rollback.
+- [ ] Move domain settings authoring into OEP projects and retire the settings chat after the project round trip passes. Verify script-package publishing when the Marketplace contract supports preserving the package bytes.
 
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
 
@@ -1497,6 +1515,7 @@ An independent review of the branch at `5294b9b` found nothing that blocks the r
 - [ ] Known limit: a loop that sleeps without printing between two runs of a program is not told from an idle shell (see the decision record).
 - [x] Gates on Windows with synthetic data (data folder `.phase0/td` inside the worktree): lint 946 files, typecheck, build, source scan 1,803 files with zero hits. `npm test` 782 of 784 passed, 1 skipped (the opt-in bundled desktop sign-in case) and 1 failed: the known llm-gateway-python "repair CLI bytecode" case. The routing, relay and Gateway contracts with the terminal and writer contracts (19 files) 252 of 254 passed, with the same skip and the same failure. Chromium routing, plan and archive (1 + 1 + 5), the project-terminal e2e (5), external helpers and helper installers (24 + 8), builder (15), release build and installation (1), and upgrade and rollback (7) against a fresh `dist/OEP-0.0.0-windows-x64.zip`. Installation and upgrade ran with `OEP_TEST_ISOLATED_INSTALL=1` because the installed OEP 1.0.42 was running on the test machine.
 - [ ] Not run in this round: the same as in the section above.
+
 ## 2026-12-03 Resolve the 1.0.42 installer and Sales review findings
 
 [Decision record](DECISIONS.md#2026-12-03-bound-automatic-gateway-recovery-and-address-the-installer-review)
@@ -1558,3 +1577,109 @@ An independent review of the branch at `ba5638c` found nothing that blocks the r
 - [ ] Colleague field check: no Symantec SONAR/Heur events, gateway shows 已驗證, and `klist` lists the identity provider's HTTP ticket.
 - [ ] Try keyboard zoom (Ctrl+=, Ctrl+-, Ctrl+0, number pad) in the installed window.
 - [ ] Owner check: SDE weekly form opens from chat. A Workflow revision shows a conclusion for each round.
+
+## 2026-12-04 Bundle the OEP help knowledge base
+
+[Decision record](DECISIONS.md#2026-12-04-bundle-bilingual-oep-help-and-expose-read-only-health-to-assistants)
+
+- [x] Publish 12 public bilingual topics with usage, design and troubleshooting sections and exact localized UI paths.
+- [x] Build a deterministic release help index and a separate installer-only company edition. Exercise the merge with synthetic fixtures.
+- [x] Grant help search, topic read and redacted live status to Gateway assistants and configure the run-scoped help MCP for Claude Code, Codex and Cursor.
+- [x] Cover drift, all eight question types in both languages, status redaction, edition separation, the three helper configurations and a synthetic Chromium Gateway turn.
+- [ ] Add real organization content outside this repository and validate the signed-in providers on the field machine.
+
+## 2026-12-04 Fix the 1.0.44 field findings in chat and delegation (branch `t3/fix-1044-chat-delegation`)
+
+[Decision record](DECISIONS.md#2026-12-04-field-fixes-for-1044-a-helper-says-why-it-failed-a-message-survives-a-reset-a-result-is-told-once-and-only-real-paths-are-masked) · [Proposal for multi-provider orchestration](design/PROPOSAL_MULTI_PROVIDER_ORCHESTRATION.md)
+
+- [x] Short turns: the prompt of a plain turn is the same in 1.0.43 and 1.0.44 (5,139 and 5,129 estimated tokens). The growth in the field came from the conversation: every earlier turn repeated its standing context in the history, and every turn repeated the six latest delegation results. The standing context is sent once per request, and a delegation result once per conversation. First request 4,952 estimated tokens; sixth plain turn 5,067 (history 115 for five turns, 865 before).
+- [x] Prompt budget test: `npm run test:e2e:prompt-budget` holds a plain turn to the 1.0.43 figures plus 5 % and fails when an earlier turn repeats its standing context.
+- [ ] The 9.8 s first turn was not reproduced (first turn 0.63 s, later turns 0.48 s here). Candidates are the start-up work 1.0.44 added beside the first turn (the Gateway observed every 2 s for 90 s, one PowerShell check of the Job helper cache); both belong to the start-up branch. Needed from the company PC: the `timing` object of the slow turn in `web-turns.jsonl`.
+- [x] Connection reset: the workbench listener closed idle connections after 6 s (Node's default) and answered a request sent at that moment with a reset (5 of 12 in a measurement). It now keeps them for ten minutes (12 of 12). The page sends a message again with the same ID when its send got no readable answer; the server answers a repeated ID with the turn it has.
+- [x] Delegation summary: only real local paths are masked (drive letter, UNC, user profile, home-relative in prose). Arithmetic, code, routes, Unix system paths and public URLs stay; a credential is masked as its value, not as the rest of its line. The tool cards use the same path rule.
+- [x] Helper failures: the reason (arguments, quota, sign-in, rate limit, network, model error) and the CLI's own sanitized words reach the turn, the delegation card and the orchestrator, in both languages. A failed run keeps its exit code and sanitized output tails in the run record, the state API, the delegation result and one audit line.
+- [x] Helper argument check: a signed-in CLI is asked, without a model call, whether it accepts a run's arguments; Settings and Doctor show a CLI that does not. Not a gate.
+- [x] Confirmed with the CLIs on the development computer (no prompt sent): Codex 0.171.0, Claude Code 2.1.330 and Cursor Agent 2026.11.22 accept OEP's arguments; Gemini CLI 0.71.1 rejects `--exclude-tools`; a Codex signed in outside OEP is "Not logged in" in the keyring store OEP selects, and a run without a usable sign-in ends with HTTP 401.
+- [ ] Gemini CLI 0.71.1: every turn fails on `--exclude-tools`. The replacement is Gemini's policy files, which decide what Gemini may run; it needs its own change and a run with a signed-in Gemini.
+- [ ] Codex and Cursor on the company PC: the cause is not known. To capture there with the next build: the failed turn's message in the chat (it now names the reason and quotes the CLI), the `external-helper-failed` lines of the turn audit log, the helper rows in Settings and the helpers area in Doctor after 「重新檢查」, `codex --version` and `cursor-agent --version`, `codex -c cli_auth_credentials_store="keyring" login status` next to `codex login status`, and whether Symantec logged a block of `oep-job-helper.exe`, `codex.exe` or `node.exe` at the time of a failed turn.
+- [ ] Cursor workspace trust: the CLI has `--trust` and OEP passes nothing. Whether an untrusted run folder fails a headless run could not be checked without a signed-in Cursor.
+- [x] The specialist listing is asked again after a delegation in the same turn. The delegation e2e, which had failed since 2026-12-02 and was not among the gates run, passes again.
+- [x] Proposal for the multi-provider acceptance test, design only: the gaps with code references, the smallest change set, sub-agents created by the orchestrator, deterministic resource-aware routing, Skills and one brokered MCP bridge for helpers, and four phases with effort.
+- [ ] Not done, recorded as rejected for now: sending a submission to OpenCode again when it provably never left OEP.
+- [x] Gates on Windows with synthetic data (data folder `.phase0/d` inside the worktree): lint 969 files, typecheck, build, source scan 1,826 files with zero hits. `npm test` 852 of 854 passed, 1 skipped (the opt-in bundled desktop sign-in case) and 1 failed: the known llm-gateway-python "repair CLI bytecode" case, which fails on main in this environment too.
+- [x] E2e, each run alone: external helpers 26 of 26 and helper install 8 of 8, delegation 4 of 4 (2 of 4 on the untouched 1.0.43 code), Chromium turn routing 1 of 1, project terminal 5 of 5, prompt budget 1 of 1. In one earlier run of the helper e2e next to two other e2e runs, the ordering case "under an owner cap of one" failed once; it passed alone twice and in the final run.
+- [ ] Not run in this round: the browser e2e chain other than turn routing (`npm run test:e2e:browser`), so the new texts for a failed helper turn, the delegation card's reason lines, the Settings warning and the Doctor advice were not looked at in a browser; the installed application; the company PC; the installer, backup and upgrade tests (another branch's area); a real helper run with a signed-in Codex, Cursor or Gemini (no prompt was sent to any helper).
+
+## 2026-12-04 Fix the review findings on the 1.0.44 chat and delegation fixes (branch `t3/fix-1044-chat-delegation`)
+
+[Decision record](DECISIONS.md#2026-12-04-review-of-the-1044-chat-and-delegation-fixes-a-result-can-be-read-again-masking-is-as-strong-as-it-was-and-the-argument-check-stands-apart)
+
+An independent review of the branch at `9a90d4f` found nothing that blocks the release, three problems of the second rank and four smaller ones.
+
+- [x] P2: the orchestrator lost a delegation result after one turn with many tool calls. The list of earlier delegations carries the first 150 characters of each summary, and `oep_delegation_result` reads a whole result of the same conversation again. The tool is offered once the conversation has a finished delegation, so the plain-turn prompt budget is unchanged (12 tool definitions, 4,952 estimated tokens).
+- [x] P2: masking was weaker than in 1.0.43. Closed, each with a test: credentials in a URL (user name, password, signed query values), the value after `Authorization` and its scheme, an API key header and a `.env` setting inside code, JSON values under a credential key, the long UNC form, names with spaces, `/Users/name`, `/root/…`, `/home/name` in tool cards, and JSON-escaped paths. Arithmetic, code, routes and URLs without credentials stay as written (the earlier tests still pass).
+- [x] P2: the argument check could mark a working helper unavailable and slowed turns. A helper is ready before the check starts; the check has its own 20 s, changes nothing when it hangs or fails, and is kept per helper, version and program path.
+- [x] P3: known secrets are removed from a failed run's output before it is cut.
+- [x] P3: of a CLI's plain-text output only the lines that report a failure are kept or quoted.
+- [x] P3: a turn an external helper ran does not count as having been given the delegation results.
+- [x] P3: a message OEP already has is answered while the conversation's model is being changed; the page asks again for up to four seconds when "model changing" follows a resend.
+- [ ] P3, the flaky helper e2e case "a helper that reports why it failed…": not reproduced. The likely cause is removed (every delegation ran the argument check inside its look at the helper); the case took 22.8 s before and 18.7 s in both runs of this round.
+- [x] Regression tests: `local-path-redaction.test.ts` (15 cases, five new for the leaks), `external-argument-check.test.ts` (five: ready before the check, a check that hangs or fails, asked once per version and program, known secrets removed before the cut, a check that did not finish), `external-failure.test.ts` (plain-text output), `standing-context.test.ts` (which turn counts), `turn-resend.test.ts` and `chat-turn-routing.test.ts` (model change), `turn-pipeline.test.ts` (the result tool's group), and the delegation e2e (the short summary, the read tool, another conversation's ID).
+- [x] Gates on Windows with synthetic data (data folder `.phase0/d` inside the worktree), on the final code: lint 970 files, typecheck, build, source scan 1,828 files with zero hits. `npm test` 864 of 866 passed, 1 skipped (the opt-in bundled desktop sign-in case) and 1 failed: the known llm-gateway-python "repair CLI bytecode" case.
+- [x] E2e, each run alone and one after another: external helpers 26 of 26 and helper install 8 of 8, twice; delegation 4 of 4; Chromium turn routing 1 of 1; project terminal 5 of 5; prompt budget 1 of 1.
+- [ ] Not run in this round: the same as in the section above.
+
+## 2026-12-04 Implement phase 1 of multi-provider project orchestration
+
+[Decision record](DECISIONS.md#2026-12-04-use-standing-specialists-for-phase-1-project-orchestration) · [Proposal](design/PROPOSAL_MULTI_PROVIDER_ORCHESTRATION.md)
+
+- [x] Allow a gateway project orchestrator to author and record a task for a ready helper in the same project. Keep source verification and secret checks.
+- [x] Run project-writing gateway and helper specialists under the existing writer lock and Stop. Apply or stage edits according to the folder setting.
+- [x] Return applied project paths, staged review links, the sanitized full reply, and structured failure reasons from the existing delegation result path.
+- [x] Exercise a gateway orchestrator and gateway programmer with a synthetic Claude Code CLI (`npm run test:e2e:project-orchestration`). The gateway programmer writes the converter, Claude Code adds two unittest cases, and the orchestrator runs the tests. Verify cancellation, a quota failure, and review-mode staging in the same fixture.
+- [ ] Phase 2: add `oep_spawn_subagent` and run-scoped agents that the orchestrator can create.
+- [ ] Phase 2: add file handoff by reference across projects.
+- [ ] Phase 3: add the per-run help and Skill bridge for helpers.
+- [ ] Phases 3 and 4: broker helper access to granted Workflows and knowledge bases.
+- [ ] Phase 4: broker granted MCP and instrument tools for helpers, with per-run locks, a quiet time, and emergency stop for hung instrument MCP servers.
+
+## 2026-12-04 Implement the BI Convert MVP
+
+[Owner decisions](DECISIONS.md#2026-12-04-owner-decisions-for-the-bi-convert-mvp)
+
+- [x] Add domain defaults and source overrides for conversion Skills and agents. Ship the built-in Skill and support folder and ZIP imports. The package has `SKILL.md` and `convert.py` at its root. `convert(kind, data, projection)` receives source bytes and a dictionary with `sections` and `assets`. Return the revised `sections` as locator and text pairs. Additional raster images can be returned as `images` records with an unused `image:N` asset ID and an `embedded` object containing MIME type and base64 data. Reference them with `bi-asset:image:N` during the run; the finished bundle uses relative files.
+- [x] Reuse the isolated Python worker, approved Gateway completion and external helper work copies. Report helper availability errors in BI.
+- [x] Retain originals and trial bundles with Markdown, assets and the source map. Compare and adopt a checked trial, and mark dependent drafts for extraction again.
+- [x] Remove settings chat and use a domain project for extraction instructions, the active benchmark, and dashboard layout and SQL. Keep standalone candidate repair and existing backup history.
+- [x] Add six generated conversion-quality fixtures to the standalone BI package build.
+- [ ] Add optional originals and assets to `.oepkb`, Marketplace packages, the helper MCP broker, and finer citation anchors. Improve rich media extraction for large Office files and add native Office renditions to the comparison pane.
+
+- [x] Windows verification passed for 49 BI/knowledge contracts, 28 migration and conversion contracts, 7 extraction tests, 6 OCR tests, and all 15 BI Chromium cases across the suite and targeted reruns. The Chromium case exercised an imported Skill with a fake Gateway model, comparison and adoption, and applying all three project files. It also checked that the synthetic legacy chat record was preserved.
+- [x] All six standalone BI quality samples passed. Lint checked 968 files, typecheck passed, and the source scan had zero hits in 1,827 files. Built the Windows release and passed its isolated installation test.
+- [ ] Full `npm test` reported 828 passed, five failed and one skipped out of 834. Three local reference and host grant tests were blocked by the protected checkout path. The previously recorded Gateway bytecode test failed again. The concurrent project-file test passed on an isolated rerun.
+- [x] Address the release review with the [follow-up decisions](DECISIONS.md#2026-12-04-bi-convert-mvp-release-review). Exercise consent, large and partially readable documents, Gateway output, project recovery, deletion, helper stops, Markdown validation, and rich reader caching. Compare review candidates across the 1.5.0 upgrade.
+
+## 2026-12-04 Integrate and stabilise the 1.0.46 release candidate (branch `t3/integrate-1046`)
+
+[Decision record](DECISIONS.md#2026-12-04-integrate-1046-a-request-that-was-never-sent-is-sent-again-and-the-gates-say-which-environment-they-need)
+
+- [x] Merge `t3/orchestration-phase1` and `t3/bi-convert-mvp` into `t3/integrate-1045`. Keep help, `oep_delegation_result` and the delegation tools on demand, keep a BI conversion run without a help MCP server, and keep every DECISIONS and TASKS entry of both sides.
+- [x] Paired delegation e2e: send a session create and a Stop again when the connection's peer check ended before any request byte. Contract tests for both; reproduced with every third peer check made to miss.
+- [x] Project terminal e2e: read a wrapped prompt as one line, and wait for OEP's own answer when a project folder is bound.
+- [x] Find what the earlier "environment-only" failures need: the real `LOCALAPPDATA` for the sandbox worker, `TEMP` below `.phase0/tmp` for project folder fixtures, and a folder outside the checkout for local reference and host grant fixtures.
+- [ ] Follow-up: the other OpenCode requests that are not sent again after a missed peer check: the conversation state reads (`message.list`, `inbox.list`, `permission.list`, `session.active` in `ChatService.state`), `session.switchModel`, the broker listing in `main.ts`, `assistantMessages`, and the Excel run's interrupt. Decide between `withReadyPeer` at each and one rule inside the checked connection (see the decision record).
+- [ ] Follow-up: binding a project folder runs its process starts on the adapter's own thread (about one second, more on a busy computer). Move the plan and rule change off that thread, or to the prebuilt helper already planned for the folder rules.
+- [ ] Not run in this round: the desktop ZIP and setup build (`npm run build:desktop`), the packaged desktop e2e, the live company sign-in, and every check that needs the company PC.
+
+Gates on Windows with synthetic data, each suite alone and one after another, on `46582c3` (the commits after it change documents only). Data folders are `.phase0/r/<gate>/d` and `TEMP` is `.phase0/tmp/<gate>` inside the worktree. `LOCALAPPDATA` is the real one for suites that start the sandbox worker and a scratch folder for the gateway, desktop, install, backup and upgrade suites.
+
+- [x] Lint 1,011 files, typecheck, build, source scan 1,887 files with zero hits.
+- [x] `npm test` 909 of 913 passed, 1 skipped (the opt-in bundled desktop sign-in case) and 3 failed: the local reference follow-up, the host grant and the reference grant cases, which reject a fixture inside the checkout. Their three files pass 54 of 54 with `C:\oep-td-1046x` as the gate folder. The gateway bytecode case passed.
+- [x] Gateway: `test:llm-gateway` 82 of 83 passed and 1 skipped, the Python suite 56 of 56, the gateway e2e 7 of 7.
+- [x] Desktop contracts 72 of 72, the native wizard cases 10 of 10.
+- [x] Release ZIP 1.0.46 built (sensitive data scan passed), isolated install 1 of 1, backup and restore 1 of 1, upgrade and rollback 7 of 7 against that ZIP.
+- [x] Help: contracts with the drift check 12 of 12, `build:help`, help Chromium 1 of 1.
+- [x] Prompt budget 1 of 1, delegation e2e 4 of 4 (three runs), phase 1 orchestration e2e 1 of 1, helper install 8 of 8, Chromium turn routing 1 of 1, project terminal 5 of 5.
+- [x] External helpers 25 of 26: the pinned reference case rejects a fixture inside the checkout and passes with `C:\oep-td-1046x`.
+- [x] BI: BI and knowledge contracts with the upgrade contracts 91 of 91, conversion quality 6 of 6 samples, extraction 7 of 7, OCR 6 of 6, BI Chromium 15 of 15 (after `npm run build:plugin:bi`, which the OCR and Chromium suites need).
+- [x] Browser e2e: assistant project (all sections), project archive 5 of 5, project files and Git 1 of 1, Sales notes 1 of 1.

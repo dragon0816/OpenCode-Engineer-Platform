@@ -18,6 +18,7 @@ import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
 import { processCreated } from '../../apps/adapter/src/runs/process-identity.ts';
 import { ProjectWriterJobs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { PeerOwnershipTimeout } from '../../scripts/phase0/probe-listeners.ts';
 import { redactFields } from '../../scripts/phase0/probe-redaction.ts';
 
 type Message = { id: string; type: 'user' | 'assistant'; text?: string; time: { created: number };
@@ -216,6 +217,38 @@ test('default steer sends even an unrelated message at the next model step witho
   assert.deepEqual([logged.decision, logged.reason, logged.modelCall], ['merge', 'default-steer', false]);
   assert.equal(typeof logged.latencyMs, 'number');
   assert.ok(!JSON.stringify(routes()).includes(merged.text), 'the route log carries no message content');
+});
+
+test('a message sent again with the same ID is the same turn, and another message under that ID is refused', async (t) => {
+  // The browser sends a message again when its first send got no readable answer (turn-submit.js): this is what makes
+  // that safe.
+  const { chat, store, turn, steps } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('A synthetic message that is sent twice');
+  const accepted = await chat.submit(session, first);
+  assert.equal(accepted.id, first.id);
+  // Sent again while the turn runs, and again after it ended: the same turn both times.
+  assert.equal((await chat.submit(session, { ...first })).id, first.id);
+  await until(() => store.get(first.id).state === 'verified');
+  const again = await chat.submit(session, { ...first });
+  assert.deepEqual([again.id, again.state], [first.id, 'verified']);
+  assert.equal(store.turns(session.id).length, 1);
+  assert.equal(steps.filter(entry => entry.turn === first.text).length, 2, 'the model saw the message in one turn only');
+  const refused = (code: string) => (error: unknown) => (error as { detail?: { code?: string } }).detail?.code === code;
+  await assert.rejects(chat.submit(session, { ...first, text: 'Another synthetic message' }), refused('message-id-in-use'));
+  // Review of 9a90d4f: a copy that arrives while the conversation's model is being changed was told "model changing"
+  // although OEP already had the message. A message OEP has is answered with what it has; a new one still waits.
+  const switching = (chat as unknown as { switching: Set<string> }).switching;
+  switching.add(session.id);
+  try {
+    const during = await chat.submit(session, { ...first });
+    assert.deepEqual([during.id, during.state], [first.id, 'verified']);
+    await assert.rejects(chat.submit(session, turn('A new synthetic message')), refused('model-changing'));
+  } finally { switching.delete(session.id); }
+  // The same ID in another conversation is not that conversation's message.
+  const other = await chat.create('inspector');
+  await assert.rejects(chat.submit(other, { ...first }), refused('message-id-unavailable'));
+  assert.equal(store.turns(other.id).length, 0);
 });
 
 test('a merged message is run as the follow-up turn when the running turn ends first', async (t) => {
@@ -508,6 +541,37 @@ test('an interrupt retries a Stop request that never reached OpenCode', { timeou
   await running(session, replacement.text);
   assert.equal(attempts, 2);
   assert.deepEqual(prompts.map(({ text }) => text), [original.text, replacement.text]);
+});
+
+test('the owner’s Stop is sent again when its connection’s peer check ran out of time, and the turn ends as stopped', { timeout: 20_000 }, async t => {
+  const { chat, store, runtime, gate, running, turn } = await harness(t);
+  const session = await chat.create('inspector');
+  const input = turn('Synthetic task stopped on a busy computer');
+  t.after(gate(input.text));
+  // The checked connection raises this before it writes any request byte: OpenCode never received the request.
+  const missedPeer = () => Object.assign(new Error('transport'), { name: 'ClientError', reason: 'Transport', cause: new PeerOwnershipTimeout() });
+  const { interrupt, active } = runtime.client.session;
+  const inbox = runtime.client.session.inbox.list;
+  let stops = 0, reads = 0, inboxReads = 0;
+  runtime.client.session.interrupt = async request => {
+    if (++stops === 1) throw missedPeer();
+    await interrupt(request);
+  };
+  await chat.submit(session, input);
+  await running(session, input.text);
+  // The reads that confirm the stop each need a connection of their own; one of each misses its check once.
+  runtime.client.session.active = async options => {
+    if (++reads === 1) throw missedPeer();
+    return active(options);
+  };
+  runtime.client.session.inbox.list = async () => {
+    if (++inboxReads === 1) throw missedPeer();
+    return inbox();
+  };
+  assert.equal((await chat.cancel(session, input.id)).state, 'cancelled');
+  assert.equal(store.get(input.id).state, 'cancelled');
+  assert.equal(stops, 2, 'the Stop that was never sent goes out once more');
+  assert.ok(reads >= 2 && inboxReads >= 2);
 });
 
 test('correcting a fork during session creation revokes its admission before the original turn consumes it', async t => {

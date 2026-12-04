@@ -24,6 +24,9 @@ export type JobHelper = { file: string; args: string[] };
 
 let reported = false;
 let checked: Promise<boolean> | undefined;
+let status: 'ready' | 'unavailable' | 'unknown' = 'unknown';
+
+export const jobHelperStatus = () => status;
 
 /** The Job helper, or undefined where there are no Windows Jobs. Nothing is prepared, so this never waits. */
 export const jobHelperNow = (): JobHelper | undefined => process.platform === 'win32' ? pythonHelper('oep_job.py') : undefined;
@@ -37,6 +40,7 @@ export const jobHelper = (): Promise<JobHelper | undefined> => Promise.resolve(j
  * switched off: the next operation tries again.
  */
 export function jobHelperFailed(reason = 'start') {
+  status = 'unavailable';
   if (!reported) console.error('OEP job helper did not answer: ' + reason + '.');
   reported = true;
 }
@@ -49,7 +53,14 @@ export function checkJobHelper() {
   const helper = jobHelperNow();
   if (!helper) return Promise.resolve(true);
   return checked ??= run(helper.file, [...helper.args, 'probe'], { windowsHide: true, timeout: 30_000, maxBuffer: 4096 })
-    .then(({ stdout }) => stdout.trim() === probeLine || (jobHelperFailed('probe'), false), (error: NodeJS.ErrnoException) => {
+    .then(({ stdout }) => {
+      if (stdout.trim() === probeLine) {
+        status = 'ready';
+        return true;
+      }
+      jobHelperFailed('probe');
+      return false;
+    }, (error: NodeJS.ErrnoException) => {
       jobHelperFailed(isWindowsSecurityBlock(error.message, error.errno) ? securityBlockReason : 'start');
       return false;
     });

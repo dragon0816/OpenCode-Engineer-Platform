@@ -95,7 +95,7 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
           };
           const routedId = (match: string) => page.ready(`[...document.querySelectorAll('[data-routed]')]
             .find(entry => entry.textContent.includes(${JSON.stringify(match)}))?.dataset.routed`, 60_000) as Promise<unknown> as Promise<string>;
-          await send('SYNTHETIC_LONG_TASK ' + locale);
+          await send('SYNTHETIC_LONG_TASK OEP status ' + locale);
           // While the turn runs, the composer offers a send button and the send menu next to Stop, and a hint.
           await page.ready("!document.querySelector('#send-while-running').hidden && !document.querySelector('#send-while-running').disabled && !document.querySelector('#cancel-turn').hidden", 60_000);
           assert.equal(await page.evaluate("document.querySelector('#send-while-running').textContent"), label.send);
@@ -310,7 +310,7 @@ test('Chromium routes messages sent during a turn: markers, send menu, waiting m
 
           // Esc in the composer stops a running turn.
           release = Promise.withResolvers<void>();
-          await send('SYNTHETIC_LONG_TASK again ' + locale);
+          await send('SYNTHETIC_LONG_TASK again OEP status ' + locale);
           await page.ready("!document.querySelector('#cancel-turn').hidden && !document.querySelector('#cancel-turn').disabled", 60_000);
           await page.evaluate("document.querySelector('#prompt').focus()");
           for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });

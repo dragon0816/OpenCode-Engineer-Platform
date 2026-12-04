@@ -10,6 +10,8 @@ import type { Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
 import type { WriterJob } from './project-writer-jobs.ts';
 import { jobHelper, jobHelperFailed, jobHelperNow, type JobHelper } from './windows-job-helper.ts';
+import { stageClaudeHelpProfile } from '../help/claude-profile.ts';
+import { cursorHelpCommands } from '../help/cursor-profile.ts';
 
 // The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
 const helperRunMaxMs = 1_800_000;
@@ -405,6 +407,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
         runHelperProcess({ file, args, cwd: ownerHome(owner), environment: environment(operation), signal: stop,
           timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
       const cli: HelperCli = {
+        identity: file,
         prepare: async () => { await prepareJob(); },
         probe: async (args, stop) => {
           if (provider === 'gemini_cli' && !args.length) return geminiStatus(owner);
@@ -440,9 +443,36 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           stop.throwIfAborted();
           const jobRunner = await prepareJob();
           stop.throwIfAborted();
+          const env = environment('run');
+          const helpProfile = copy.helpEnvironment?.CLAUDE_CONFIG_DIR;
+          if (provider === 'claude_code' && helpProfile) {
+            const configured = environmentValue(env, 'CLAUDE_CONFIG_DIR');
+            const ownerConfig = configured ? win32.resolve(ownerHome(owner), configured) : join(ownerHome(owner), '.claude');
+            stageClaudeHelpProfile(helpProfile, ownerConfig, !args.includes('--no-session-persistence'));
+            for (const name of Object.keys(env)) {
+              if (/^CLAUDE_CODE_(?:PLUGIN_(?:DIRS|CACHE_DIR|SEED_DIR)|DESKTOP_SKILLS_PLUGIN_DIR|SHOWN_PLUGINS_DIR)$/i.test(name)) delete env[name];
+            }
+          }
+          if (copy.helpPrepare) for (const name of Object.keys(env)) {
+            if (name.toUpperCase() === 'CURSOR_PRIVATE_INFERENCE_CONFIG') delete env[name];
+          }
+          for (const [name, value] of Object.entries(copy.helpEnvironment ?? {})) {
+            for (const key of Object.keys(env)) if (key.toUpperCase() === name.toUpperCase()) delete env[key];
+            env[name] = value;
+          }
+          if (copy.helpPrepare) {
+            let commands: string[][];
+            try { commands = cursorHelpCommands(ownerHome(owner), copy.helpPrepare); }
+            catch { throw new DelegationError('external-cli-start-failed'); }
+            for (const prepare of commands) {
+              const approval = await runHelperProcess({ file, args: prepare, cwd: copy.work.root, environment: env,
+                signal: stop, timeoutMs: probeDeadline, job, jobRunner });
+              stop.throwIfAborted();
+              if (approval.exit !== 0 || approval.reason || approval.orphans !== 0) throw new DelegationError('external-cli-start-failed');
+            }
+          }
           await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
           stop.throwIfAborted();
-          const env = environment('run');
           const runArgs = provider === 'gemini_cli' ? geminiDirectRunArgs(args, env, copy.work.root) : args;
           return runHelperProcess({ file, args: runArgs, cwd: copy.work.root, environment: env, signal: stop,
             timeoutMs, input: copy.prompt, job, jobRunner, ...streaming });

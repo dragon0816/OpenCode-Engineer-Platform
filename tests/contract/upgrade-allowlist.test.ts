@@ -61,7 +61,8 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   const historical = [
     { file: web, prior: 26, latest: webLedgerVersion,
       tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
-    { file: knowledge, prior: 6, latest: 9, tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
+    { file: knowledge, prior: 6, latest: knowledgeSchemaVersion,
+      tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
   for (const { file, prior, latest, tables } of historical) {
     using db = new DatabaseSync(file);
@@ -71,6 +72,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
       db.exec(`DROP TABLE ${table}`);
     }
     if (file === web) restoreCursorHelperSchema(db, true);
+    else db.exec('ALTER TABLE bi_conversion_revisions DROP COLUMN artifact');
     db.exec(`PRAGMA user_version=${prior}`);
   }
   backup(data, copy);

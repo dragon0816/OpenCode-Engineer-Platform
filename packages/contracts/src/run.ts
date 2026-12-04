@@ -102,6 +102,9 @@ export type RunRecord = {
   modelCalls?: ModelCall[];
   timing?: TurnTiming;
   delegationSummary?: string;
+  delegationReply?: string;
+  delegationProjectFiles?: string[];
+  delegationProjectReviews?: { assistantId: string; ids: string[] };
   /** Validated text from the model response interrupted before OpenCode received it. */
   partialReply?: string;
   workflowRounds?: (WorkflowRound & { group: string; at: number })[];
@@ -121,7 +124,10 @@ export type RunRecord = {
      */
     helperJob?: { id?: string; pid?: number; created?: string; projectIdentity?: string };
     helperSession?: { id: string; scope: string };
-    issue?: { code: string; item?: string };
+    /** `detail` is the helper CLI's own sanitized error text, when the failure carries one. */
+    issue?: { code: string; item?: string; detail?: string;
+      /** Kept of a failed helper run: its exit code and sanitized output tails (never the assistant's text). */
+      diagnostics?: { exit: number | null; stderr?: string; stdout?: string; frames?: string } };
   };
   retries: number;
   errors: string[];

@@ -509,6 +509,14 @@ export class WebStore extends Ledger {
     }));
   }
 
+  recentRunErrors(since: number) {
+    return this.db.prepare(`SELECT code.value AS code FROM (
+      SELECT record FROM runs WHERE state IN ('failed', 'cancelled') ORDER BY rowid DESC LIMIT 100
+    ) AS recent, json_each(recent.record, '$.errors') AS code
+    WHERE json_extract(recent.record, '$.finishedAt') >= ? AND code.type = 'text' LIMIT 100`)
+      .all(since).map(({ code }) => code);
+  }
+
   agentStatus(agentID: string) {
     const rows = this.db.prepare(`SELECT DISTINCT r.state FROM session_ownership o JOIN web_turns t ON t.session_id=o.session_id
       JOIN runs r ON r.id=t.run_id WHERE o.agent_id=? AND r.state NOT IN ('verified','failed','cancelled')`).all(agentID);

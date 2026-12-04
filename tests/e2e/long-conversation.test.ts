@@ -112,7 +112,7 @@ test('a multi-tool turn keeps its relay scope across OpenCode output continuatio
       const route = '/api/sessions/' + id;
       const turn = randomUUID();
       const cursor = runtime.gatewayCursor();
-      assert.equal((await api.post(route + '/turns', { id: turn, text: 'Synthetic tool-loop question', attachments: [], workbook: false })).status, 202);
+      assert.equal((await api.post(route + '/turns', { id: turn, text: 'Synthetic tool-loop question about OEP status', attachments: [], workbook: false })).status, 202);
       await firstCall.promise;
       const merge = await api.post(route + '/turns', { id: randomUUID(), text: mergedText, attachments: [], workbook: false, route: 'merge' });
       assert.equal(merge.status, 202);

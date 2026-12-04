@@ -15,6 +15,8 @@ param(
     [ValidateSet('local','lan','remote')][string]$GatewayMode,
     [string]$GatewayPortFile,
     [string]$GatewayFirewallPendingFile,
+    [string]$SetupFailureFile,
+    [switch]$NativeWizard,
     [int]$InstallerLanguage,
     [long]$ProgressWindow,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
@@ -30,6 +32,12 @@ $zh = if ($InstallerLanguage) { $InstallerLanguage -eq 1028 }
       else { [Globalization.CultureInfo]::CurrentUICulture.Name -like 'zh*' }
 $progressCulture = [Globalization.CultureInfo]::GetCultureInfo($(if ($zh) { 'zh-TW' } else { 'en-US' }))
 $interaction = if ($Silent) { 'silent' } else { 'interactive' }
+if ($NativeWizard) {
+    # The wizard keeps these files beside this script in its private directory.
+    $GatewayPortFile = Join-Path $PSScriptRoot 'gateway-port.txt'
+    $GatewayFirewallPendingFile = Join-Path $PSScriptRoot 'gateway-firewall-pending.txt'
+    $SetupFailureFile = Join-Path $PSScriptRoot 'setup-failure.txt'
+}
 $GatewaySetupResultFile = if ($GatewayPortFile) {
     Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($GatewayPortFile))) 'gateway-setup-result.txt'
 }
@@ -75,7 +83,12 @@ $progressPhases = @{
 }
 $script:setupPosition = 0
 $setupClock = [Diagnostics.Stopwatch]::StartNew()
-function Write-SetupLog([string]$Text) { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
+function Write-SetupLog([string]$Text) {
+    if (Test-Path Function:Add-OEPLog) { Add-OEPLog $Log $Text; return }
+    if ($script:fallbackLogDisabled) { return }
+    try { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
+    catch { $script:fallbackLogDisabled = $true }
+}
 function Write-SetupTiming([string]$Phase, [long]$Started) {
     Write-SetupLog "setup timing $Phase`: $($setupClock.ElapsedMilliseconds - $Started) ms"
 }
@@ -105,6 +118,13 @@ function Test-SetupSecurityBlock([string]$Message, $LaunchCode) {
     if (($status -band 0xffff0000L) -eq 0x80070000L) { $status = $status -band 0xffffL }
     $status -in @(5,225,226,577,1260,0xc0000022L,0xc0000428L,0xc0000906L,0xc0000907L) -or
         ($Message -replace '\s+', ' ') -match 'contains a virus|virus (?:was )?detected|potentially unwanted|blocked by (?:the )?anti.?virus|防毒軟體.*(?:封鎖|阻擋)'
+}
+function Test-SetupExecutionPolicy([string]$Message) {
+    ($Message -replace '\s+', ' ') -match 'running scripts is disabled|is not digitally signed|指令碼執行已停用|禁止執行指令碼|未經數位簽署|未經數位簽章'
+}
+function Write-SetupExecutionPolicy {
+    Write-SetupFailure $(if ($zh) { 'PowerShell 執行原則阻止了 OEP 安裝指令碼。請聯絡 IT 確認執行原則。' }
+        else { 'PowerShell execution policy blocked an OEP setup script. Ask your IT team to review the policy.' })
 }
 function Write-SetupSecurityBlock($Stage) {
     Write-SetupLog "$Stage blocked-by-security-software"
@@ -157,12 +177,48 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         }
         $process.WaitForExit()
         $errorText = $errors.GetAwaiter().GetResult()
-        if ($errorText) { Write-SetupLog $errorText.TrimEnd() }
-        if ($process.ExitCode -and (Test-SetupSecurityBlock $errorText)) { Write-SetupSecurityBlock 'maintenance-child' }
+        if ($errorText) {
+            Write-SetupLog $errorText.TrimEnd()
+            if ($process.ExitCode) {
+                if (Test-SetupExecutionPolicy $errorText) { Write-SetupExecutionPolicy }
+                elseif (Test-SetupSecurityBlock $errorText) { Write-SetupSecurityBlock 'maintenance-child' }
+                else {
+                    $reason = ($errorText -split '\r?\n' | Where-Object { $_ -cmatch '^【[^\p{Cc}】]+】[^\p{Cc}]+$' } | Select-Object -First 1)
+                    $operation = if ($Script -ceq 'Upgrade-OEP.ps1') { 'Upgrade' } else { 'Installation' }
+                    Write-SetupFailure $reason $operation
+                }
+            }
+        }
         $process.ExitCode
     } finally {
         $process.Dispose()
         Write-SetupTiming 'maintenance-child' $started
+    }
+}
+function Write-SetupFailure([string]$Reason, [string]$Operation = 'Setup') {
+    if (!$Reason -or $Reason -ceq $script:maintenanceFailureDefault) { return }
+    Write-SetupLog $Reason
+    $display = $Reason
+    if (!$zh -and $Reason -cmatch '^【(?<path>[^】]+)】(?<reason>.+)$') {
+        $path = $Matches.path
+        $display = switch -Regex ($Matches.reason) {
+            '^ZIP 的 SHA-256' { 'The installation archive failed SHA-256 verification.'; break }
+            '^另一項 OEP 維護作業' { 'Another OEP maintenance operation is in progress.'; break }
+            '缺少|找不到' { "${Operation} could not find a required file or directory ($path)."; break }
+            '含有連結|不安全的路徑' { "${Operation} found an unsafe path ($path)."; break }
+            '檔案大小|SHA-256|清單' { "${Operation} found a file inventory or integrity problem ($path)."; break }
+            '無法列出目錄|無法讀取|讀取.*失敗' { "${Operation} could not read the required data ($path)."; break }
+            '解壓縮' { 'Setup could not extract the installation archive.'; break }
+            '捷徑' { 'Setup could not update the Windows shortcuts.'; break }
+            '備份|回退' { "${Operation} could not complete the backup or recovery step ($path)."; break }
+            '遷移|資料庫|SQLite' { "${Operation} could not complete the database step ($path)."; break }
+            default { if ($path -ne '.') { "${Operation} failed while processing $path." } }
+        }
+    }
+    if (!$display) { return }
+    [Console]::WriteLine($display)
+    if ($SetupFailureFile) {
+        try { [IO.File]::WriteAllText($SetupFailureFile, ($display -split '\r?\n')[0], [Text.UnicodeEncoding]::new($false, $false)) } catch { }
     }
 }
 function Read-SetupJson($Path) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
@@ -292,8 +348,10 @@ function Read-BuiltinGatewayPort {
 
 $payload = $null
 $writeSummary = !$LaunchInstalled
+$maintenanceLoaded = $false
 try {
     . "$PSScriptRoot/OEP-Maintenance.ps1"
+    $maintenanceLoaded = $true
     if (!$ExtractTo) {
         $InstallRoot = Root-OEP $InstallRoot
         $DataRoot = Root-OEP $DataRoot
@@ -330,7 +388,7 @@ try {
     $manifest = $release.manifest
     if ($manifest.variant -cne 'desktop' -or ($ReleaseVersion -and $ReleaseVersion -cne $manifest.version) -or
         ($ManifestSha256 -and $ManifestSha256 -cne $release.hash)) {
-        Write-SetupLog '這不是 OEP 桌面版發行套件。'
+        Write-SetupFailure $(if ($zh) { '這不是預期的 OEP 桌面版發行套件。' } else { 'The package does not match the expected OEP desktop release.' })
         exit 2
     }
     if ($ExtractTo) { exit 0 }
@@ -348,7 +406,8 @@ try {
     } elseif ([IO.File]::Exists($pointer)) {
         $current = Read-SetupJson $pointer
         if ([version]$current.version -gt [version]$manifest.version) {
-            Write-SetupLog "已安裝較新的 OEP $($current.version)。若要回到舊版，請依同事指南執行回退。"
+            Write-SetupFailure $(if ($zh) { "已安裝較新的 OEP $($current.version)。請使用回退工具回到舊版。" }
+                else { "OEP $($current.version) is already installed. Use rollback to return to an older version." })
             exit 3
         }
         if (($current.version -ceq $manifest.version -and $current.manifestSha256 -cne $release.hash) -or
@@ -361,7 +420,8 @@ try {
             $pwsh = (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         }
         if (!$pwsh) {
-            Write-SetupLog '升級既有的 OEP 需要 PowerShell 7。請先安裝 PowerShell 7，再重新執行安裝程式。'
+            Write-SetupFailure $(if ($zh) { '升級需要 PowerShell 7。請先安裝 PowerShell 7，再執行安裝程式。' }
+                else { 'An upgrade requires PowerShell 7. Install it and run setup again.' })
             exit 4
         }
         $arguments = $common
@@ -378,6 +438,7 @@ try {
     $choice = $null
     $mode = 'keep'
     $allowLan = 'keep'
+    $keepGateway = $false
     if ($SetupDirectory) {
         Write-SetupProgress 'prepare'
         $started = $setupClock.ElapsedMilliseconds
@@ -386,6 +447,10 @@ try {
         if (!$Silent -and $GatewayMode) {
             if (!$choice) { $choice = @{ defaultMode = 'local' } }
             $mode = $GatewayMode
+        } elseif (!$Silent -and ([IO.File]::Exists($pointer) -or $choice.currentMode -or $choice.currentLan -or
+            [IO.File]::Exists((Join-Path $DataRoot 'gateway-remote-setup.pending')))) {
+            # Install can be confirmed before the wizard knows which mode to offer on this upgrade.
+            $keepGateway = $true
         } elseif ($choice.presetMode -cin @('local', 'lan', 'remote')) {
             $mode = $choice.presetMode
         } elseif ($Silent -and $choice.hasSetupConfig -and (!$choice.currentMode -or $choice.currentMode -ceq 'local')) {
@@ -398,16 +463,21 @@ try {
     $target = $null
     $builtin = $null
     $builtinPort = $null
+    $builtinStatusPath = Join-Path $DataRoot 'gateway-builtin.status'
+    $priorFirewallPending = $false
+    if ($GatewayFirewallPendingFile -and [IO.File]::Exists($builtinStatusPath)) {
+        try { $priorFirewallPending = ([IO.File]::ReadAllText($builtinStatusPath).Trim() -ceq 'builtin-firewall-removal-pending') } catch { }
+    }
     $hasBuiltinPayload = [IO.File]::Exists((Join-Path $payload 'vendor\llm-gateway\wheels.json'))
     $localSelected = $mode -cin @('local', 'lan')
     if ($choice -and $localSelected) {
         $target = 'local'
         $prepared = 'pack-absent'
         $allowLan = if ($mode -ceq 'lan') { 'yes' } else { 'no' }
-    } elseif ($choice -and $mode -ceq 'remote' -and $choice.existingLocal) {
+    } elseif ($choice -and $mode -ceq 'remote' -and $choice.currentMode -cne 'remote' -and $choice.existingLocal) {
         $target = 'existing'
         $prepared = 'detected'
-    } elseif ($choice -and $mode -ceq 'keep' -and !$choice.currentMode) {
+    } elseif ($choice -and $mode -ceq 'keep' -and !$choice.currentMode -and !$keepGateway) {
         # Preserve the legacy sidecar-pack deployment when there is no active OEP connection or explicit preset.
         $prepared = Invoke-GatewaySetup $payload 'prepare' @($SetupDirectory) 'installer-other'
         if ($prepared -ceq 'pack-absent' -or ($prepared -ceq 'detected' -and $choice.installed -and !$choice.existingLocal)) {
@@ -477,7 +547,7 @@ try {
                     # The first launch verifies and adopts this explicit choice even if credential persistence failed in setup.
                     [IO.File]::WriteAllText($builtinSetup, 'local')
                 } elseif ($localSelected -or $mode -ceq 'remote') { [IO.File]::Delete($builtinSetup) }
-                if ($builtin) { [IO.File]::WriteAllText((Join-Path $DataRoot 'gateway-builtin.status'), $builtin) }
+                if ($builtin) { [IO.File]::WriteAllText($builtinStatusPath, $builtin) }
             }
         } catch {
             Write-SetupLog 'gateway apply settings-failed'
@@ -508,7 +578,7 @@ try {
         }
         if ($GatewayFirewallPendingFile) {
             $firewallNotice = if ($builtin -ceq 'builtin-firewall-removal-pending') { 'pending' }
-                elseif ($script:firewallQueryUnavailable) { 'unknown' }
+                elseif ($script:firewallQueryUnavailable -and ($choice.currentLan -or $choice.previouslySharedLan -or $priorFirewallPending -or $mode -ceq 'lan')) { 'unknown' }
             if ($firewallNotice) { try { [IO.File]::WriteAllText($GatewayFirewallPendingFile, $firewallNotice) } catch { } }
         }
         Write-SetupProgress 'complete'
@@ -518,7 +588,11 @@ try {
     exit $code
 } catch {
     if ($LaunchInstalled) { $writeSummary = $true }
-    if ($script:failure) { Write-SetupLog $script:failure }
+    Write-SetupLog $_.Exception.Message
+    if (Test-SetupExecutionPolicy $_.Exception.Message) { Write-SetupExecutionPolicy }
+    elseif (!$maintenanceLoaded) {
+        Write-SetupFailure $(if ($zh) { '安裝程式無法載入 OEP 維護指令碼。' } else { 'Setup could not load the OEP maintenance script.' })
+    } else { Write-SetupFailure $script:failure }
     Write-SetupLog "安裝程式無法完成：$($_.Exception.GetType().Name)"
     exit 1
 } finally {
@@ -528,5 +602,8 @@ try {
         $line = if ($zh) { "安裝紀錄：$Log" } else { "Setup log: $Log" }
         Write-SetupLog $line
         [Console]::WriteLine($line)
+    }
+    if ($SetupFailureFile -and ($script:fallbackLogDisabled -or ($script:disabledOepLogs -and $script:disabledOepLogs[$Log]))) {
+        try { [IO.File]::WriteAllText("$SetupFailureFile.no-log", '') } catch { }
     }
 }

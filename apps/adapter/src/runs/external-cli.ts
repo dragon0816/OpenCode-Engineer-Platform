@@ -19,15 +19,23 @@ export type HelperStatus = {
   login: LoginState;
   version?: CliVersion;
   account?: string;
+  /**
+   * Set when this version of the CLI does not accept what OEP passes on a run (see cliArgumentChecks): the CLI's own
+   * sanitized words, or the options its help does not list. Found before the owner's first turn, without a model call.
+   */
+  arguments?: string;
 };
 
 export const unavailableHelper: HelperStatus = { installation: 'unknown', login: 'unknown' };
 export const helperOutputLimit = 200_000;
 export const helperReady = (status: HelperStatus) => status.installation === 'detected' && status.login === 'signedIn';
-// Doctor reports whether the CLI was found, whether it is signed in, and its version.
+// Doctor reports whether the CLI was found, whether it is signed in, whether it accepts OEP's arguments, and its version.
+// A CLI that rejects the arguments is still offered (it is a warning, not a gate): the check reads the CLI's help, and a
+// CLI may accept more than its help lists.
 export const helperDoctorReason = (status: HelperStatus) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
-  status.installation === 'unsupported' ? 'failed' : status.installation === 'detected' && status.login !== 'signedIn' ? 'signed-out' : undefined);
-export const helperDoctorState = (status: HelperStatus) => helperReady(status) ? 'ok' :
+  status.installation === 'unsupported' ? 'failed' : status.installation === 'detected' && status.login !== 'signedIn' ? 'signed-out' :
+    status.arguments ? 'arguments-rejected' : undefined);
+export const helperDoctorState = (status: HelperStatus) => helperReady(status) && !status.arguments ? 'ok' :
   helperDoctorReason(status) ? 'degraded' : 'unknown';
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];
@@ -78,21 +86,24 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
 }
 
 // Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
-export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion) {
+export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion,
+  help?: readonly string[], purpose?: 'bi-conversion') {
   const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;
+  const converting = purpose === 'bi-conversion';
   if (operation === 'version') return ['--version'];
   // Gemini 0.60 added a resolver and connector that validate direct fetch destinations, including redirects.
   if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun, '--exclude-tools',
     cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools];
   if (provider === 'cursor_agent') {
     if (operation === 'login') return ['status', '--format', 'json'];
-    return ['--print', '--output-format', 'json', '--sandbox', 'disabled'];
+    return ['--print', '--output-format', 'json', ...(help ?? ['--sandbox', converting ? 'enabled' : 'disabled'])];
   }
   if (provider === 'codex_cli') {
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];
     // Native search is hosted separately from the shell sandbox. Codex 0.82 added the top-level search mode.
-    const search = cliBefore(version, 82) ? 'features.web_search_request=true' : 'web_search="live"';
-    return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]), '-c', search,
+    const search = cliBefore(version, 82) ? `features.web_search_request=${!converting}` :
+      `web_search="${converting ? 'disabled' : 'live'}"`;
+    return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]), '-c', search, ...(help ?? []),
       'exec', '--json', ...(!chat ? ['--ephemeral'] : []), '--ignore-user-config', '--ignore-rules',
       '--sandbox', 'workspace-write', '--skip-git-repo-check', ...(resume ? ['resume', resume] : []), '-'];
   }
@@ -100,10 +111,64 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) throw new DelegationError('external-budget-unavailable');
   return ['--print', '--input-format', 'text', '--output-format', chat ? 'stream-json' : 'json',
     ...(chat ? ['--verbose', '--include-partial-messages'] : ['--no-session-persistence']),
-    ...(resume ? ['--resume', resume] : []), '--safe-mode',
-    '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools, '--allowedTools', claudeTools,
-    '--disallowedTools', 'mcp__*', 'Bash', 'PowerShell', ...claudeWebDeny,
+    ...(resume ? ['--resume', resume] : []),
+    ...(help ? ['--disable-slash-commands', '--no-chrome'] : ['--safe-mode']),
+    '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools,
+    '--allowedTools', help ? claudeTools + ',mcp__oep_help__oep_help_search,mcp__oep_help__oep_help_read,mcp__oep_help__oep_status' : claudeTools,
+    '--disallowedTools', ...(help ? [] : ['mcp__*']), 'Bash', 'PowerShell', ...claudeWebDeny, ...(help ?? []),
     ...(turns === undefined ? [] : ['--max-turns', String(turns)])];
+}
+
+/**
+ * Commands that tell, without a model call, whether this version of the CLI accepts what OEP passes on a run. A CLI
+ * updates itself or is pinned by a company, so an option or a setting OEP relies on can be gone or not there yet; the
+ * run then fails on every turn while the CLI's status still says "signed in".
+ * - `help`: the run's own arguments, ended with `--help`. A CLI that checks its arguments before it prints help (Codex)
+ *   rejects an unknown option or value here; the others reject at least a value that is not among an option's choices.
+ * - `options`: `--help` alone. Claude Code, Cursor Agent and Gemini CLI print their help whatever else was passed, so an
+ *   option they no longer have is found only by reading the help: every option OEP passes must be listed in it. (Gemini
+ *   leaves an option that was passed out of the help it prints, so this is asked without the run's arguments.)
+ * - `config` (Codex): the run's `-c` settings with `login status`, which loads the configuration and rejects a value
+ *   this version does not know. Its sign-in answer is not read here.
+ */
+export type ArgumentCheck = { kind: 'help' | 'options' | 'config'; args: string[]; listed: string[] };
+
+export function cliArgumentChecks(provider: Provider, version?: CliVersion, help?: readonly string[]): ArgumentCheck[] {
+  // The arguments of a chat turn and of a delegation differ in a few options; both sets are checked.
+  const resumable = provider === 'codex_cli' || provider === 'claude_code';
+  const sets = [cliArgs(provider, 'run', undefined, resumable ? {} : undefined, version), cliArgs(provider, 'run', undefined, undefined, version)];
+  const unique = sets.filter((set, index) => sets.findIndex(other => other.join('\0') === set.join('\0')) === index);
+  const options = (args: string[]) => [...new Set(args.filter(arg => /^--[a-z][\w-]*$/i.test(arg)))];
+  const helpRun = help && cliArgs(provider, 'run', undefined, resumable ? {} : undefined, version, help);
+  if (provider === 'codex_cli') {
+    const configChecks = [unique[0], ...(helpRun ? [helpRun] : [])].map(run => ({
+      kind: 'config' as const, args: [...run.slice(0, run.indexOf('exec')), 'login', 'status'], listed: [],
+    }));
+    return [...configChecks,
+      // Codex reads the message from standard input when the last argument is "-".
+      ...unique.map(set => ({ kind: 'help' as const, args: [...set.filter(arg => arg !== '-'), '--help'], listed: [] }))];
+  }
+  // Match help-only flags against the option listing without opening any MCP or settings files.
+  return [{ kind: 'options', args: ['--help'], listed: options([...unique.flat(), ...(helpRun ?? [])]) },
+    ...unique.map(set => ({ kind: 'help' as const, args: [...set, '--help'], listed: [] }))];
+}
+
+/** What the CLI said against OEP's arguments (unsanitized), or nothing when it accepted them or could not be asked. */
+export function cliArgumentIssue(check: ArgumentCheck, receipt: { exit: number | null; stdout: string; stderr?: string }) {
+  if (receipt.exit === null) return;
+  const output = [receipt.stderr, receipt.stdout].filter(Boolean).join('\n');
+  const said = (pattern: RegExp) => output.split(/\r?\n/).map(line => line.trim()).filter(line => pattern.test(line)).slice(0, 3).join(' ');
+  if (check.kind === 'config') {
+    // Only a configuration error counts: "Not logged in" also ends with a failure code and is not about arguments.
+    return said(/error loading config|unknown variant|unknown field|invalid (?:value|type|config)|unexpected argument|unrecognized/i) || undefined;
+  }
+  if (receipt.exit !== 0) {
+    return said(/error|unknown|unexpected|invalid|unrecognized|usage/i) || 'exit code ' + receipt.exit;
+  }
+  // Only a help text is read for its options: every CLI's help lists `--help` itself.
+  if (!/(?:^|[\s,])--help(?![\w-])/m.test(receipt.stdout)) return;
+  const missing = check.listed.filter(option => !new RegExp('(?:^|[\\s,|\\[])' + option + '(?![\\w-])', 'm').test(receipt.stdout));
+  return missing.length ? 'Not listed by --help: ' + missing.join(', ') : undefined;
 }
 
 export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action']) {

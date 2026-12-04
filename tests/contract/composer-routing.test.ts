@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 
+// The page's send goes through its resend policy (turn-submit.js), which the page imports and these slices are given.
+const { submitWithResend } = await import(new URL('../../apps/web/src/turn-submit.js', import.meta.url).href) as
+  { submitWithResend: (send: () => Promise<unknown>, options?: object) => Promise<unknown> };
 const source = readFileSync(new URL('../../apps/web/src/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const start = source.indexOf("prompt.addEventListener('keydown', (event) => {\n  if (event.key !== 'Enter'");
 const end = source.indexOf('async function takeBackWaiting', start);
@@ -71,7 +74,7 @@ test('a queue edit submits its original revision and keeps the editor open on co
   const revise = runInNewContext(source.slice(from, until) + '\nreviseWaiting', {
     stopped: false, current: context, render: () => {}, refresh: () => {},
     showError: (error: Error) => errors.push(error),
-    request: async (_url: string, { data }: { data: { revision?: number } }) => {
+    submitWithResend, request: async (_url: string, { data }: { data: { revision?: number } }) => {
       if (data.revision === 12) throw conflict;
       return { id: 'queued' };
     },
@@ -104,7 +107,7 @@ test('a recalled draft preserves its send ID when reloaded after server admissio
       } } : projectInput,
       RequestError: Error, setControls: noOp, showError: noOp, sending: false, updateAttachmentCount: noOp, renderReply: noOp,
       updateProgress: noOp, refresh: noOp, stopped: false, clearKeptNote: noOp,
-      request: async (_route: string, { data }: { data: { id: string; text: string } }) => {
+      submitWithResend, request: async (_route: string, { data }: { data: { id: string; text: string } }) => {
         requests.push(data);
         return requests.length === 1 ? firstResponse.promise : { routed: { id: data.id } };
       },
@@ -144,7 +147,7 @@ test('Tab transmits queue explicitly even if the displayed default also queues',
     drafts: new Map(), sending: false, setControls: noOp, showError: noOp, renderReply: noOp, refresh: noOp,
     updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp, clearKeptNote: noOp,
     find: (id: string) => id === 'composer' ? composer : { hidden: true, value: '', closest: () => null },
-    request: async (_url: string, { data }: { data: { route?: string } }) => { sent.push(data); return {}; },
+    submitWithResend, request: async (_url: string, { data }: { data: { route?: string } }) => { sent.push(data); return {}; },
   });
   for (const handler of keyHandlers) handler({ key: 'Tab', preventDefault: noOp });
   await sendDraft;
@@ -178,7 +181,7 @@ test('Enter leaves an unchanged cached default to the server', async () => {
     drafts: new Map(), sending: false, setControls: noOp, showError: noOp, renderReply: noOp, refresh: noOp,
     updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp, clearKeptNote: noOp,
     find: (id: string) => id === 'composer' ? composer : { hidden: true, value: '', closest: () => null },
-    request: async (_url: string, { data }: { data: { route?: string } }) => { sent.push(data); return {}; },
+    submitWithResend, request: async (_url: string, { data }: { data: { route?: string } }) => { sent.push(data); return {}; },
   });
   for (const handler of keyHandlers) handler({ key: 'Enter', preventDefault: noOp });
   await sendDraft;
@@ -233,7 +236,7 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
     },
     find: (id: string) => id === 'composer' ? composer : id === 'command-toast' ? toast :
       { hidden: id !== 'chat-view', value: '', click: noOp, closest: () => null },
-    request: async (route: string, { data }: { data: { text?: string } }) => {
+    submitWithResend, request: async (route: string, { data }: { data: { text?: string } }) => {
       if (route === '/sessions') return createSession();
       turns.push({ route, text: data.text! });
       return {};

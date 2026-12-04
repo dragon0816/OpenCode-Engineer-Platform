@@ -35,6 +35,11 @@ import { helperDoctorReason, helperDoctorState, helperReady } from './runs/exter
 import { LoginExchange } from './runs/external-login.ts';
 import { ExternalSources } from './runs/external-sources.ts';
 import { externalProvider, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
+import { loadHelp } from './help/index.ts';
+import { cleanHelperHelpDirectories } from './help/helper-directories.ts';
+import type { HelpBundle } from './help/format.ts';
+import { helpGatewayProbe, helpStatus } from './help/status.ts';
+import { OepHelp } from './help/tools.ts';
 import { externalError, externalWorkspaceInput, folderChoices, hashInput, helperAuth, helperAuthPrompt, helperSettings, identifiers, invalidExternal,
   labelInput, snapshotInput, sourceInput } from './http/external-helpers.ts';
 import { maxSelectedModels } from './opencode/gateway.ts';
@@ -82,7 +87,7 @@ import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
 import { GitReferences, gitReferenceKey, parseGitReference } from './runs/git-references.ts';
 import { isHttpsRepo, ProjectGit, projectCredential } from './runs/project-repository.ts';
-import { checkJobHelper, removeLegacyJobHelper } from './runs/windows-job-helper.ts';
+import { checkJobHelper, jobHelperStatus, removeLegacyJobHelper } from './runs/windows-job-helper.ts';
 import { publicReference } from './runs/local-references.ts';
 import { pickLocalReference, type ReferencePicker } from './runs/reference-picker.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './runs/workspace.ts';
@@ -173,6 +178,7 @@ const assets = new Map([
   ['/project-terminal.js', ['src/project-terminal.js', 'text/javascript; charset=utf-8']],
   ['/command-block.js', ['src/command-block.js', 'text/javascript; charset=utf-8']],
   ['/routed-messages.js', ['src/routed-messages.js', 'text/javascript; charset=utf-8']],
+  ['/turn-submit.js', ['src/turn-submit.js', 'text/javascript; charset=utf-8']],
   ['/shell-command.js', ['src/shell-command.js', 'text/javascript; charset=utf-8']],
   ['/terminal-emulator.js', ['vendor/terminal-emulator.js', 'text/javascript; charset=utf-8']],
   ['/terminal-emulator.css', ['vendor/terminal-emulator.css', 'text/css; charset=utf-8']],
@@ -200,7 +206,7 @@ const assets = new Map([
   ['/knowledge-export.js', ['src/knowledge-export.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-git.js', ['src/knowledge-git.js', 'text/javascript; charset=utf-8']],
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
-  ['/bi-ai-assist.js', ['src/bi-ai-assist.js', 'text/javascript; charset=utf-8']],
+  ['/bi-convert.js', ['src/bi-convert.js', 'text/javascript; charset=utf-8']],
   ['/bi-builder.js', ['src/bi-builder.js', 'text/javascript; charset=utf-8']],
   ['/bi-publication.js', ['src/bi-publication.js', 'text/javascript; charset=utf-8']],
   ['/bi-candidate.js', ['src/bi-candidate.js', 'text/javascript; charset=utf-8']],
@@ -274,10 +280,18 @@ function secureHeaders(response: ServerResponse, styleNonce?: string) {
   ].join('; '));
 }
 
+/** How long the workbench listener keeps an idle connection open (see workbenchListener). */
+export const workbenchKeepAliveMs = 10 * 60_000;
+
 export function workbenchListener() {
   const listener: { handle?: (request: IncomingMessage, response: ServerResponse) => void;
     server: ReturnType<typeof createServer>; auth?: LocalAuth } = {
-    server: createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (request, response) => {
+    // Node closes an idle keep-alive connection after 5 s by default (6 s with its own margin). A client that sends its
+    // next request at that moment gets a connection reset instead of an answer: measured here, 5 of 12 requests spaced
+    // 6 s apart. Chromium sends such a request again by itself; a script, an agent or another HTTP client does not, and
+    // its message is lost. Ten minutes is longer than any client keeps an idle connection (Chromium: five), so the
+    // client closes first and the two never cross. The listener is on loopback and has few connections.
+    server: createServer({ requestTimeout: 30_000, headersTimeout: 10_000, keepAliveTimeout: workbenchKeepAliveMs }, (request, response) => {
       if (listener.handle) listener.handle(request, response);
       else response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
     }),
@@ -294,11 +308,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
     pluginCredentials?: CredentialEnvironment['readCredentials']; pluginNetwork?: NonNullable<ConstructorParameters<typeof PluginRuntime>[7]>['request'];
     builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener>;
+    startupTiming?: (phase: string, started: number) => void;
     /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
     catalogRefreshMs?: number;
     /** Tests only: Office rendering stand-ins and the Google sharing check without network. */
-    officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe }) {
+    officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe; help?: HelpBundle }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
+  cleanHelperHelpDirectories(root);
   const officePreviews = new OfficePreviews(root, pluginOptions?.officePreview);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -335,6 +351,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const finishBuiltinSetup = () => { if (builtinSetupFile) rmSync(builtinSetupFile, { force: true }); };
   let remoteSetup = Boolean(remoteSetupFile && existsSync(remoteSetupFile));
   const setup = !runtime.credentialsConfigured || handoffNeedsModel || remoteSetup ? gateway : undefined;
+  const returningBuiltin = () => !remoteSetup && !builtinSetupPending() &&
+    store.gatewayUsesBuiltin() && builtinGateway?.installed();
   function finishRemoteSetup() {
     if (!remoteSetup || !remoteSetupFile) return;
     remoteSetup = false;
@@ -543,12 +561,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const externalSources = new ExternalSources(store, chat, root, knowledgeStore);
   const external = new ExternalDelegations(store, dispatcher, externalSources, (id) => events.notify(id, 'delegation'), externalOptions,
     (id, directory, digest) => delegations.exportExternalChanges(id, directory, digest), runtime.redact);
+  if (extraction) extraction.conversionAssistant = external.biConversion();
   pluginRuntime = new PluginRuntime(plugins, pluginRoot, runtime.knowledge, (sessionId, source, hash) => {
     const session = sessions.get(sessionId);
     if (!session || store.sessionOwner(session)?.origin !== 'web') throw new HttpError(404, 'plugin-not-installed');
     return externalSources.pluginFile(session, source, hash);
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
-    modelNotes: (aliases) => store.modelNotes(aliases), assistModel: external.biModel(runtime.redact) }, intake, mailbox,
+    modelNotes: (aliases) => store.modelNotes(aliases) }, intake, mailbox,
     { knowledge: pluginKnowledge, readCredentials: pluginOptions?.pluginCredentials, request: pluginOptions?.pluginNetwork,
       markSecret, redact: runtime.redact });
   mailbox.runWorker = pluginRuntime.runEvent.bind(pluginRuntime);
@@ -576,10 +595,21 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       await terminals.closeProject(id);
     } });
+  if (extraction) extraction.authoringProject = {
+    create: async (name, classification, owner, locale) => {
+      const { path } = management.previewProjectFolder({ name, assistantName: name, locale });
+      const { agent } = await management.create({ name, revision: management.list().revision, replyLocale: locale,
+        projectFolder: { mode: 'review', classification }, projectCreation: { name, locale, expectedPath: path } }, owner);
+      return { id: agent.id, path: agent.projectFolder!.path };
+    },
+    path: id => store.agents().some(agent => agent.id === id && agent.state === 'active') ? store.assistantProjects?.get(id)?.path : undefined,
+    withWriter: (id, owner, signal, action) => store.assistantProjects!.withWriter(id, owner, signal, action),
+  };
   const terminals = new ProjectTerminals(root);
   // The Job helper is started once now, in the background, so a Python that cannot start here (blocked by antivirus,
   // removed or broken) is in the log before the first command or terminal needs it.
-  void checkJobHelper();
+  const helperStarted = performance.now();
+  void checkJobHelper().finally(() => pluginOptions?.startupTiming?.('job-helper', helperStarted));
   removeLegacyJobHelper();
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
@@ -624,6 +654,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const choices = store.modelChoices(runtime.builtInAliases);
     const modelNotes = store.modelNotes([...new Set([...choices, ...runtime.aliases])]);
     return { defaultAlias: runtime.alias, aliases: runtime.aliasHealth(), credentialsConfigured: runtime.credentialsConfigured,
+      ...(!runtime.credentialsConfigured && returningBuiltin() && { gatewayConnecting: true }),
       selected: selection.ids, configuredDefaultAlias: selection.defaultAlias, choices,
       ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
       discoveredAt: store.modelCatalog()?.discoveredAt ?? null, maxSelected: maxSelectedModels,
@@ -785,6 +816,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         docs: productDocs?.release, schema: webLedgerVersion, skills: store.capabilityLibrary().defaultGeneration(),
         channel: releaseManifest?.channel, install: releaseManifest?.variant ?? (releaseManifest ? 'standard' : 'source') } };
   });
+  const helpVersion = releaseManifest?.version ?? pluginOptions?.version ?? '0.0.0';
+  const helpBundle = releaseManifest ? loadHelp(atRepo(), helpVersion) :
+    pluginOptions?.help ?? loadHelp(atRepo('.phase0'), helpVersion, 'public');
+  const helpProbe = helpGatewayProbe(builtinGateway);
+  const help = new OepHelp(helpBundle, recent => helpStatus({
+    doctor, probe: helpProbe, selected: Boolean(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup),
+    configured: runtime.credentialsConfigured, version: helpVersion, jobHelper: jobHelperStatus(),
+    modelHealthy: runtime.gatewayObservation().at === undefined ? undefined : runtime.aliasHealth().find(row => row.alias === runtime.alias)?.healthy,
+    projects: new Set(store.agents().filter(agent => agent.state === 'active')
+      .flatMap(({ id }) => store.assistantProjects?.get(id)?.path ?? [])).size,
+    recent: [...recent, ...store.recentRunErrors(Date.now() - 24 * 60 * 60_000)],
+  }));
+  chat.useHelp(help);
+  externalOptions?.executor?.useHelp(help);
   const doctorReports = new Map<string, { owner: string; expires: number; report: ReturnType<Doctor['report']> }>();
 
   let restarting = false;
@@ -1454,7 +1499,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         attachments: { maxBytes: maxUpload, extensions: uploadExtensions, nativePicker: Boolean(referencePicker) ||
           process.platform === 'win32' && Boolean(process.env.SystemRoot) },
         busyInputMode: store.busyInputMode(), previewFeatures: enabledPreviews(), setupLocale: store.gatewaySetupLocale(), workbenchSettings: store.workbenchSettings(),
-        gatewaySetup: setup && (remoteSetup || !store.gatewayUsesBuiltin() || !runtime.credentialsConfigured)
+        gatewaySetup: setup && !returningBuiltin() && (remoteSetup || !store.gatewayUsesBuiltin() || !runtime.credentialsConfigured)
           ? setupSaved ? 'saved' : !remoteSetup && store.gatewaySetupSkipped() ? 'skipped' : 'required' : null,
         ...(setup && remoteSetup && { gatewayRemoteSetup: true, gatewaySetupAddress: setup.savedRemoteAddress() }),
         ...(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup && { gatewayBuiltinActive: true }),
@@ -1467,7 +1512,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (path.startsWith('/api/settings/gateway/') && method === 'POST') {
-      if (!setup || setupSaved) throw new HttpError(409, 'gateway-setup-closed');
+      if (!setup || setupSaved || returningBuiltin()) throw new HttpError(409, 'gateway-setup-closed');
       const input = await body(request, 16 * 1024);
       if (path === '/api/settings/gateway/test') {
         const found = await findBuiltinGateway(builtinGateway?.home);
@@ -1599,7 +1644,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { provider, ...extra } = await body(request);
       if (!isProvider(provider) || Object.keys(extra).length) throw invalidExternal();
       const result = await external.refresh(provider);
-      doctor.observe('helpers', { status: helperReady(result) ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
+      doctor.observe('helpers', { status: helperDoctorState(result) === 'ok' ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
       send(response, 200, result);
       return;
     }
@@ -1706,13 +1751,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         }
         const [child] = row.childSessionId ? store.sessions(false, row.childSessionId) : [];
         const owner = child && store.sessionOwner(child);
-        const run = child && row.childRunId && owner?.origin === 'delegation' && owner.agentID === row.targetAgentId
+        const work = store.workItems.get(row.workId);
+        const run = child && row.childRunId && owner?.origin === 'delegation' && owner.agentID === work?.agentId
           ? store.turn(child.id, row.childRunId)?.run : undefined;
         const state = run && row.targetAgentId !== 'bi' ? await chat.state(child, true) : undefined;
         const intake = run && row.targetAgentId === 'bi' ? telegram.delegationBi.delegationSource(id, run.id) : undefined;
-        const task = run && row.targetAgentId === 'bi' ? store.workItems.get(row.workId)?.payload.task : undefined;
+        const task = work?.payload.project || run && row.targetAgentId === 'bi' ? work?.payload.task : undefined;
         send(response, 200, { ...detail, run: run && {
-          timeline: store.timeline(run.id), model: run.alias, messages: state?.messages?.filter((item) => item.runId === run.id),
+          timeline: store.timeline(run.id), model: run.external ? helpers[run.external.provider].name : run.alias,
+          messages: state?.messages?.filter((item) => item.runId === run.id),
           messagesUnavailable: Boolean(state?.stateErrorDetail), intake,
           task: typeof task === 'string' ? runtime.redact(task) : undefined,
         } });
@@ -2994,7 +3041,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     else if (method === 'GET' && resource === 'action-decisions') send(response, 200, store.actionDecisions(id));
     else if (method === 'GET' && resource === 'state') {
       const state = await chat.state(session, !execution, { fullTranscript: true });
-      const cards = agentID === 'main' ? store.delegations.cards(id) : [];
+      const cards = store.delegations.cards(id);
       const delegations = cards.map((card) => {
         const review = 'reviewRef' in card && card.reviewRef?.reviewId;
         const approval = store.external.confirmation(card.delegationId);
@@ -3100,6 +3147,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         return;
       }
       const detail = error instanceof HttpError ? error : error instanceof DelegationError ? externalError(error) : new HttpError(503, 'unavailable');
+      help.observe(detail.detail.code);
       send(response, detail.status, { error: detail.message, errorDetail: detail.detail });
     }).finally(() => {
       if (request.method === 'POST' && response.headersSent && response.statusCode < 300 &&
@@ -3173,14 +3221,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const observation = await builtinGateway.quickStatus(5_000);
       const checkedAt = performance.now();
       const { view: status } = observation;
-      const recover = () => gatewaySelected() && store.gatewayUsesBuiltin();
       // Restart and sign-in are allowed to take much longer than one observation. Keep looking for readiness meanwhile.
-      void builtinGateway.checkRecovery(recover, Date.now, observation).catch(() => {});
+      void builtinGateway.checkRecovery(gatewaySelected, Date.now, observation).catch(() => {});
       if (!gatewaySelected() || version !== gatewayWakeVersion) return;
-      if (status.state !== 'serving' || !status.ours || !status.managed || status.issue) {
+      if (status.state !== 'serving' || !status.ours || !status.managed || status.issue || status.configStale) {
         readyObserved = false;
         recoveredReply = false;
-        settle(status.state === 'starting' ? 'starting' :
+        settle(status.state === 'starting' || status.configStale ? 'starting' :
           ['token-missing', 'token-expired'].includes(status.issue?.code ?? '') ? 'sign-in' :
             status.installed && (builtinSetupPending() || status.configured && status.tokenPresent && !status.tokenExpired)
               ? 'connecting' : 'stopped');

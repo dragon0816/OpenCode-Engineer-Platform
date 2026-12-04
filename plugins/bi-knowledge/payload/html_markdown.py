@@ -72,7 +72,7 @@ def _clutter(tag, attrs, role, inside, media):
 
 
 class _Reader(HTMLParser):
-    def __init__(self, remove_clutter):
+    def __init__(self, remove_clutter, rich):
         super().__init__(convert_charrefs=True)
         self.title_parts = []
         self.meta_title = ""
@@ -88,6 +88,7 @@ class _Reader(HTMLParser):
         self.remove_clutter = remove_clutter
         self.removed_blocks = 0
         self.region_images = {}
+        self.rich = rich
 
     def _scope(self):
         frame = self.stack[-1] if self.stack else {}
@@ -134,6 +135,13 @@ class _Reader(HTMLParser):
         parent = self.stack[-1] if self.stack else {}
         inside = article or main or parent.get("inside")
         media = tag in _MEDIA or parent.get("media")
+        if self.rich and not parent.get("hidden") and "hidden" not in values:
+            video = tag == "video" or tag == "source" and parent.get("tag") == "video"
+            embed = tag == "iframe" and re.search(r"youtube(?:-nocookie)?\.com/|youtu\.be/|vimeo\.com/|\.mp4(?:\?|$)", values.get("src", ""), re.I)
+            if (video or embed) and values.get("src"):
+                from convert_media import link
+                self._flush()
+                self._emit(link(values.get("title") or "Video", values["src"], relative=True))
         clutter = not parent.get("hidden") and self.remove_clutter and _clutter(tag, values, role, inside, media)
         if clutter:
             self.removed_blocks += 1
@@ -178,6 +186,8 @@ class _Reader(HTMLParser):
             self.stack[-1]["sources"] = []
         if tag == "figure":
             self.stack[-1]["images"] = []
+        if self.rich and tag == "a" and not hidden and values.get("href"):
+            self.stack[-1]["link"] = (len(self._line), values["href"])
 
     def _image(self, tag, attrs):
         picture = next((frame for frame in reversed(self.stack) if frame["tag"] == "picture"), None)
@@ -264,6 +274,12 @@ class _Reader(HTMLParser):
             if "chart_json" in frame:
                 payload = frame["chart_json"]
                 self.chart_json.setdefault(payload["key"], "".join(payload["data"]))
+            if "link" in frame:
+                from convert_media import link
+                start, address = frame["link"]
+                label = "".join(self._line[start:]).strip()
+                if label and not _ANCHOR_TEXT.fullmatch(label):
+                    self._line[start:] = [link(label, address, relative=True)]
             if self.table and not frame["hidden"] and tag in ("td", "th", "tr", "table", "thead", "tbody", "tfoot"):
                 self._flush()
                 self.table.end(tag)
@@ -316,8 +332,8 @@ def decode(data, declared=""):
     raise UnicodeError("HTML encoding")
 
 
-def read(data, declared="", remove_clutter=True):
-    reader = _Reader(remove_clutter)
+def read(data, declared="", remove_clutter=True, rich=False):
+    reader = _Reader(remove_clutter, rich)
     reader.feed(decode(data, declared))
     reader.close()
     page_title = re.sub(r"\s+", " ", reader.meta_title or "".join(reader.title_parts)).strip()
@@ -336,7 +352,8 @@ def read(data, declared="", remove_clutter=True):
     section = title
     segments = []
     assets = []
-    embedded_limit = 4 * (MAX_INLINE_BYTES // 3 + 1)
+    image_limit = (8 * MAX_INLINE_BYTES) if rich else MAX_INLINE_BYTES
+    embedded_limit = 4 * ((32 * MAX_INLINE_BYTES if rich else MAX_INLINE_BYTES) // 3 + 1)
     images = {image["asset"]: image for image in reader.images}
     asset_ids = {}
     for level, bullet, anchor, text in kept:
@@ -353,9 +370,9 @@ def read(data, declared="", remove_clutter=True):
             embedded = image.pop("embedded")
             inline = image.pop("inline")
             replacement = asset_ids.setdefault(asset, f"image:{min(len(asset_ids) + 1, 999)}")
-            if len(assets) < 12:
+            if len(assets) < (100 if rich else 12):
                 if not embedded:
-                    embedded = next((decoded for url in inline if (decoded := inline_image(url))), None)
+                    embedded = next((decoded for url in inline if (decoded := inline_image(url, image_limit))), None)
                 if embedded and len(embedded["base64"]) <= embedded_limit:
                     embedded_limit -= len(embedded["base64"])
                     image["embedded"] = embedded
