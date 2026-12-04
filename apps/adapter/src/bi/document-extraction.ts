@@ -952,39 +952,64 @@ export class DocumentExtraction {
     store.deleteBiWorking(vault, history.revision, unique, invalidate || affectsSnapshot);
     let cleanupPending = false;
     if (kind === 'run') {
-      try { this.removeUnusedSourcePayloads(ids); }
+      try { this.removeUnusedSourcePayloads(); }
       catch { cleanupPending = true; }
     }
     return { deleted: unique.length, choices: this.choices(true), cleanupPending };
   }
 
-  private removeUnusedSourcePayloads(ids: string[]) {
+  private removeUnusedSourcePayloads() {
     const db = this.database();
-    const rows = db.prepare("SELECT status FROM runs WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids));
-    const read = (value: unknown) => JSON.parse(String(value)) as StoredStatus;
-    const selected = rows.map(({ status }) => read(status));
-    const refs = db.prepare(`SELECT status FROM runs WHERE json_extract(status,'$.source.documentId')=?
-      OR json_extract(status,'$.source.sha256')=?`);
-    const needed = (status: StoredStatus) => {
-      if (status.reviewId || status.pending && this.knowledge.reviewStore.reviewStatus(status.pending.id)) return true;
-      this.applyRunDeletions(status);
-      return !status.sourceRemoved || status.candidates.length > 0;
+    const store = this.knowledge.reviewStore;
+    const runs = db.prepare('SELECT status FROM runs').all().map(({ status }) => JSON.parse(String(status)) as StoredStatus);
+    const deleted = new Set<string>();
+    const keptCandidates = new Set<string>();
+    for (const run of runs) {
+      const view = { ...run, source: { ...run.source } };
+      this.applyRunDeletions(view);
+      if (view.sourceRemoved) deleted.add(run.id);
+      if (view.sourceRemoved && view.candidates.length) keptCandidates.add(run.id);
+    }
+    const liveOriginals = new Set<string>();
+    const liveDocuments = new Set<string>();
+    const keepArtifact = (scope: string, revision?: number) => {
+      if (revision === 0) return;
+      const artifact = store.conversionRevision(scope, revision)?.artifact;
+      if (artifact) liveDocuments.add(artifact);
     };
+    for (const run of runs) {
+      const removed = run.trial ? deleted.has(run.trial.parent) : deleted.has(run.id);
+      if (removed && !keptCandidates.has(run.id)) continue;
+      if (!removed && run.source.retained) liveOriginals.add(run.source.retained);
+      if (!removed && run.source.sha256) liveOriginals.add(run.source.sha256);
+      if (run.source.documentId) liveDocuments.add(run.source.documentId);
+      const scope = this.conversionKey(run);
+      if (scope) {
+        keepArtifact(scope);
+        keepArtifact(scope, run.conversionVersion);
+      }
+      for (const { source, revision } of run.batchSources ?? []) keepArtifact(source, revision);
+    }
     db.exec('BEGIN IMMEDIATE');
     try {
-      for (const { source: { documentId, sha256: digest } } of selected) {
-        const retained = refs.all(documentId ?? null, digest ?? null).map(({ status }) => read(status)).filter(needed);
-        if (documentId && !retained.some(({ source }) => source.documentId === documentId)) {
+      const removeAsset = db.prepare(`DELETE FROM document_assets WHERE id=? AND NOT EXISTS (
+        SELECT 1 FROM documents, json_each(projection,'$.assets') WHERE value=?)`);
+      for (const run of runs) {
+        const { id, trial, source: { documentId, sha256: digest, retained } } = run;
+        if (!(trial ? deleted.has(trial.parent) : deleted.has(id))) continue;
+        const sharedArtifact = trial && documentId && liveDocuments.has(documentId);
+        if (!sharedArtifact) this.convertFiles.removeRevision(id);
+        if (retained && !liveOriginals.has(retained)) this.convertFiles.removeOriginal(retained);
+        if (documentId && !liveDocuments.has(documentId)) {
           const row = db.prepare('DELETE FROM documents WHERE id=? RETURNING projection').get(documentId);
           const assets = row ? Object.values((JSON.parse(String(row.projection)) as Projection).assets ?? {}) : [];
-          const removeAsset = db.prepare(`DELETE FROM document_assets WHERE id=? AND NOT EXISTS (
-            SELECT 1 FROM documents, json_each(projection,'$.assets') WHERE value=?)`);
           for (const asset of assets) removeAsset.run(asset, asset);
         }
-        if (digest && !retained.some(({ source }) => source.sha256 === digest)) {
+        if (digest && !liveOriginals.has(digest)) {
           db.prepare('DELETE FROM pdf_originals WHERE digest=?').run(digest);
           db.prepare('DELETE FROM html_originals WHERE digest=?').run(digest);
         }
+        if (trial && !sharedArtifact) db.prepare('DELETE FROM runs WHERE id=?').run(id);
       }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -1166,7 +1191,7 @@ export class DocumentExtraction {
       const stale = !this.conversionCurrent(stored) && stored.stage !== 'convert';
       const markdown = source && revision?.markdown;
       status.conversion = { ...status.conversion, revision: revision?.revision, edited: revision?.markdown != null, stale,
-        ...(revision?.artifact && conversionPreview(this.projection(revision.artifact).segments)),
+        ...(revision?.artifact && !status.sourceRemoved && conversionPreview(this.projection(revision.artifact).segments)),
         ...(typeof markdown === 'string' && source && revision && conversionPreview(editedSegments(markdown, source, revision.revision))) };
       if (stale && !status.scheduled) {
         if (status.reviewId && !status.publication) status.staleReviewId = status.reviewId;

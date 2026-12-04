@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
@@ -328,5 +328,53 @@ test('authoring projects recreate dead bindings and resynchronize against a revi
     await call('sync', revised.token);
     assert.match(readFileSync(path, 'utf8'), /Synthetic changed BI settings/);
     await call('apply');
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('source deletion sweeps unreferenced originals, revision folders and discarded or adopted trial rows', async t => {
+  const root = scratch(t);
+  const path = join(root, 'bi-documents.sqlite');
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(path, knowledge, () => new Set());
+  const worker: typeof documentWorker = async <T>(_args: string[], input: Buffer) =>
+    ({ sha256: sha256(input), title: '', segments: [{ locator: 'paragraph:1', text: input.toString() }] }) as T;
+  const options = { worker, signal: new AbortController().signal, bundles: true, mode: 'step' as const };
+  const ready = async (id: string) => {
+    await until(async () => !extraction.busy() || undefined);
+    assert.equal(extraction.status(id)?.state, 'converted');
+    return id;
+  };
+  try {
+    const target = extraction.choices()[0];
+    const add = () => ready(extraction.start({ ref: 'shared.txt', bytes }, target.id, false, options).id);
+    const first = await add();
+    const second = await add();
+    const discarded = await ready(extraction.reconvert(first, undefined, options).id);
+    extraction.decideTrial(discarded, 'discard');
+    const adopted = await ready(extraction.reconvert(first, undefined, options).id);
+    extraction.decideTrial(adopted, 'adopt');
+    const remove = (id: string) => {
+      const draft = extraction.workingDeletion(target.id, 'run', [id], undefined, undefined, undefined);
+      assert.ok('token' in draft);
+      const result = extraction.workingDeletion(target.id, 'run', [id], undefined, true, draft.token);
+      assert.ok('cleanupPending' in result && !result.cleanupPending);
+    };
+    const revision = (id: string) => join(root, 'bi-conversions', 'revisions', id);
+    const original = join(root, 'bi-conversions', 'originals', sha256(bytes));
+    remove(first);
+    assert.equal(existsSync(revision(first)), false);
+    assert.equal(existsSync(revision(discarded)), false);
+    assert.equal(extraction.status(discarded), undefined);
+    assert.equal(existsSync(original), true);
+    assert.equal(existsSync(revision(adopted)), true);
+    assert.equal(extraction.conversionMarkdown(second).revision, 1);
+    remove(second);
+    assert.equal(existsSync(original), false);
+    assert.equal(existsSync(revision(second)), false);
+    assert.equal(existsSync(revision(adopted)), false);
+    assert.equal(extraction.status(adopted), undefined);
+    using db = new DatabaseSync(path, { readOnly: true });
+    assert.equal(db.prepare('SELECT count(*) AS n FROM documents').get()?.n, 0);
   } finally { await extraction.close(); store.close(); }
 });

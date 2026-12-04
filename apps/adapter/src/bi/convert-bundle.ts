@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
@@ -250,5 +250,30 @@ export class ConvertFiles {
     for (const asset of manifest.assets) writeFileSync(join(assets, asset.path.slice('assets/'.length)), read(asset.sha256), { flag: 'wx' });
     writeFileSync(join(directory, 'converted.md'), markdown, { flag: 'wx' });
     writeFileSync(join(directory, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+  }
+
+  removeOriginal(digest: string) {
+    if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Invalid BI original');
+    const path = join(this.root, 'bi-conversions', 'originals');
+    if (!existsSync(path)) return;
+    checkDirectory(path);
+    rmSync(join(path, digest), { force: true });
+  }
+
+  removeRevision(id: string) {
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) throw new Error('Invalid BI conversion revision');
+    const path = join(this.root, 'bi-conversions', 'revisions', id);
+    if (!existsSync(path)) return;
+    checkDirectory(path);
+    const assets = join(path, 'assets');
+    if (existsSync(assets)) {
+      checkDirectory(assets);
+      const files = readdirSync(assets);
+      if (files.some(name => !relativeAsset.test('assets/' + name))) throw new Error('Invalid BI conversion asset');
+      for (const name of files) rmSync(join(assets, name), { force: true });
+      rmdirSync(assets);
+    }
+    for (const name of ['converted.md', 'manifest.json']) rmSync(join(path, name), { force: true });
+    rmdirSync(path);
   }
 }
