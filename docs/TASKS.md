@@ -18,6 +18,10 @@
 - [ ] 在受影響的公司電腦重跑安裝及即時網域登入，確認 SONAR 判定與網域驗證。
 - [x] 登入重新導向改為可跟隨到同一上層網域（上游主機名稱最後兩段）下的身分識別服務主機，每個主機各自執行 Negotiate；新增 `redirect_blocked` 與 `negotiate_not_offered` 錯誤碼（hotfix `t3/hotfix-signin-redirect`）。 [決策紀錄](DECISIONS.md#2026-12-04-follow-gateway-sign-in-redirects-to-the-sibling-identity-provider)
 - [ ] 在公司電腦以含此修正的版本執行 `refresh-token --force`，確認 `klist` 出現身分識別服務主機的 `HTTP/` 票證且 token 續期成功。
+- [x] 安裝時遭防毒隔離的輔助程式（`vendor/oep/*.exe`）改為記錄後略過；存在但被改動的發行執行檔仍停止安裝，訊息以中英文指出安全軟體。 [決策紀錄](DECISIONS.md#2026-12-04-survive-endpoint-protection-during-setup-helpers-tar-names-and-the-gateway-runtime)
+- [x] 發行 ZIP 檔名限定 ASCII（兩份中文檔名指南改名），建置時以 Windows tar 列出檢查，避免退回 .NET 解壓縮。
+- [x] Gateway 執行環境替換失敗時保留並還原舊執行環境，安裝紀錄寫出失敗步驟、錯誤碼與檔案。
+- [ ] 在裝有端點防護的公司電腦以新版安裝程式重跑 1.0.41 升級，確認解壓縮走 tar、紀錄出現具體的 runtime 失敗步驟（若仍失敗），且舊版可繼續使用。
 - [ ] 將背景使用的 Windows 憑證與資料夾 ACL 輔助程式移至發行時建置的元件（`Invoke-OEPMcpCredentials.ps1`、`Invoke-OEPProjectSecrets.ps1`、`project-folder-acl.ps1`）。
 
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
