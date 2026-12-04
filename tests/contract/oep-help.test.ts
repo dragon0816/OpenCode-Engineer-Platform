@@ -101,10 +101,11 @@ test('status observes gateway changes and only returns allowlisted health data',
   }) };
   let now = 0;
   const inputs = { doctor, probe: helpGatewayProbe(gateway, () => now), selected: true, configured: true, projects: 2, version: '1.0.44',
-    recent: [privateValue, 'turn-not-sent', 'project-file-denied'], jobHelper: 'fallback' as const };
+    recent: [privateValue, 'turn-not-sent', 'project-file-denied'], jobHelper: 'unavailable' as const };
   const stopped = await helpStatus(inputs);
   assert.equal(stopped.gateway.state, 'stopped');
   assert.equal(stopped.gateway.issueCode, 'not-running');
+  assert.equal(stopped.jobHelper, 'unavailable');
   assert.deepEqual(stopped.recentErrorCodes, ['no_kerberos_ticket', 'not-running', 'turn-not-sent', 'project-file-denied']);
   assert.deepEqual(stopped.helpers, [
     { provider: 'claude_code', installation: 'detected', enabled: true, signIn: 'signedIn' },
