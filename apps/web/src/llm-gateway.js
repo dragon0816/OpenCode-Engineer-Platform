@@ -7,6 +7,7 @@ const route = '/api/settings/llm-gateway';
 const refreshMessages = {
   renewed: message('llmGateway.refresh-ok'), unchanged: message('llmGateway.refresh-ok'), not_due: message('llmGateway.refresh-ok'),
   no_kerberos_ticket: message('llmGateway.refresh-no-ticket'), kerberos_rejected: message('llmGateway.refresh-rejected'),
+  'blocked-by-security-software': message('llmGateway.refresh-security-blocked'),
   no_upstream: message('llmGateway.refresh-no-upstream'),
 };
 const stateMessages = (port) => ({
@@ -37,7 +38,7 @@ export const gatewayNeedsSignIn = view => Boolean(view?.managed && ['token-missi
 export function gatewayIssueText(view) {
   const { issue, port } = view;
   if (!issue) return stateMessages(port)[view.state];
-  if (gatewayNeedsSignIn(view) && ['no_kerberos_ticket', 'kerberos_rejected'].includes(view.refreshError)) {
+  if (gatewayNeedsSignIn(view) && ['no_kerberos_ticket', 'kerberos_rejected', 'blocked-by-security-software'].includes(view.refreshError)) {
     return refreshMessages[view.refreshError];
   }
   if (issue.code === 'config-invalid' && issue.line && issue.column) return message('llmGateway.issue-config-location', issue);
@@ -107,12 +108,13 @@ export function bindLlmGateway(openUpstream, updateModels, showCompanySignIn) {
     for (const button of [...Object.values(buttons), toggle, removeFirewall, ...upstream.elements]) button.disabled = busy;
     token.hidden = !installed || needed;
     credentials.hidden = Boolean(view?.active || view?.pending);
+    const securityBlock = view?.refreshError === 'blocked-by-security-software' ? refreshMessages[view.refreshError] : undefined;
     for (const { location, notice, text, button } of signInNotices) {
       if (location === 'chat' && !view?.active && !view?.pending) { notice.hidden = true; continue; }
       const automatic = view?.recovery?.state === 'backoff' && needed?.text === refreshMessages.no_kerberos_ticket ? undefined : recoveryText(view);
-      notice.hidden = !needed && !automatic && !signInNote && !(view?.state === 'starting' && (view.active || view.pending));
+      notice.hidden = !needed && !automatic && !signInNote && !securityBlock && !(view?.state === 'starting' && (view.active || view.pending));
       setText(text, signInNote && needed && !busy && needed.text !== signInNote ? joinText([needed.text, signInNote], ' ')
-        : signInNote ?? automatic ?? needed?.text ?? (view?.state === 'starting' ? gatewayIssueText(view) : ''));
+        : signInNote ?? securityBlock ?? automatic ?? needed?.text ?? (view?.state === 'starting' ? gatewayIssueText(view) : ''));
       if (needed) setText(button, recoveryLabels[needed.action]);
       button.hidden = !needed;
       button.disabled = busy;

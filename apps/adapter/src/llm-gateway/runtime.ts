@@ -13,7 +13,7 @@ import { unzipSync } from 'fflate';
 export const gatewayVendor = join('vendor', 'llm-gateway');
 export const gatewayWheelList = 'wheels.json';
 export const gatewayPackageFiles = ['__init__.py', 'cli.py', 'config.py', 'control.py', 'launcher.py', 'patch.py',
-  'secrets_file.py', 'state.py', 'token_refresh.py'];
+  'secrets_file.py', 'state.py', 'token_refresh.py', 'negotiate.py', 'refresh-token.ps1', 'register-logon.ps1'];
 
 /** Setup intentionally stops the gateway while replacing its runtime. Suppress recovery during that window. */
 export async function withGatewaySetup<T>(home: string, prepare: () => Promise<T>) {

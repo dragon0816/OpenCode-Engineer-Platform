@@ -455,6 +455,9 @@ if (action === 'inspect') {
   if (process.env.FIXTURE_NO_TICKET === '1') {
     console.log('gateway-step sign-in failed no_kerberos_ticket');
     console.log('builtin-sign-in-pending');
+  } else if (process.env.FIXTURE_SECURITY_BLOCK === '1') {
+    console.log('gateway-step sign-in failed blocked-by-security-software');
+    console.log('builtin-sign-in-pending');
   } else if (process.env.FIXTURE_UNKNOWN_RULE === '1') {
     console.log('firewall-removal-failed rule-query-unavailable');
     console.log('builtin-sign-in-pending');
@@ -475,7 +478,7 @@ else throw new Error('Unexpected Gateway write');
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 
     for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'unknown-rule', 'silent-preset', 'silent-keep',
-      'existing-local', 'existing-lan', 'existing-adopt', 'no-ticket-en', 'no-ticket-zh'] as const) {
+      'existing-local', 'existing-lan', 'existing-adopt', 'no-ticket-en', 'no-ticket-zh', 'security-block-en', 'security-block-zh'] as const) {
       await t.test(scenario, async () => {
         const dir = join(root, scenario);
         mkdirSync(dir);
@@ -484,7 +487,8 @@ else throw new Error('Unexpected Gateway write');
         const silent = scenario.startsWith('silent');
         const unknownRule = scenario === 'unknown-rule';
         const noTicket = scenario.startsWith('no-ticket-');
-        const zh = scenario === 'keep-remote' || scenario === 'no-ticket-zh';
+        const securityBlock = scenario.startsWith('security-block-');
+        const zh = scenario === 'keep-remote' || scenario.endsWith('-zh');
         const chooseLocal = scenario === 'choose-local' || unknownRule;
         const adoptOther = scenario.startsWith('existing-');
         const hasRemote = scenario === 'keep-remote' || scenario === 'silent-keep' || chooseLocal;
@@ -515,10 +519,11 @@ else throw new Error('Unexpected Gateway write');
           ...(silent ? ['-Silent'] : [])];
         const options = {
           env: { ...process.env, TEMP: root, TMP: root, LOCALAPPDATA: dir, OEP_DATA_DIR: data, FIXTURE_REMOTE: remote,
-            FIXTURE_OTHER: adoptOther ? '1' : '0', FIXTURE_UNKNOWN_RULE: unknownRule ? '1' : '0', FIXTURE_NO_TICKET: noTicket ? '1' : '0' },
+            FIXTURE_OTHER: adoptOther ? '1' : '0', FIXTURE_UNKNOWN_RULE: unknownRule ? '1' : '0', FIXTURE_NO_TICKET: noTicket ? '1' : '0',
+            FIXTURE_SECURITY_BLOCK: securityBlock ? '1' : '0' },
           encoding: 'utf16le' as const, windowsHide: true, cwd: root, timeout: 30_000,
         };
-        const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || noTicket || scenario === 'existing-local'
+        const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || noTicket || securityBlock || scenario === 'existing-local'
           ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
         if (!silent) args.push('-GatewayMode', mode);
         const { stdout, stderr } = await exec(powerShell, args, options);
@@ -530,6 +535,13 @@ else throw new Error('Unexpected Gateway write');
         assert.match(setupLog, new RegExp('gateway choice ' + mode));
         assert.match(setupLog, hasRemote ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
         assert.ok(![setupLog, stdout, stderr].some(output => output.includes('gateway.example.invalid')));
+        if (securityBlock) {
+          assert.match(setupLog, /gateway-step sign-in failed blocked-by-security-software/);
+          assert.match(setupLog, zh ? /公司防毒軟體阻擋了 OEP 的背景工作/ : /Security software blocked an OEP background task/);
+          assert.doesNotMatch(setupLog, /no_kerberos_ticket/);
+          assert.equal(readFileSync(join(dir, 'gateway-setup-result.txt'), 'utf8').trim(), 'sign-in-security-blocked');
+          return;
+        }
         if (noTicket) {
           assert.match(setupLog, /gateway-step sign-in failed no_kerberos_ticket/);
           assert.match(setupLog, zh ? /公司網域登入憑證.*VPN.*Win\+L.*登入 Windows.*登入並啟動/

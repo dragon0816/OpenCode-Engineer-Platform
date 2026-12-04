@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, toNamespacedPath } from 'node:path';
 import { test } from 'node:test';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
@@ -26,7 +26,7 @@ test('manual gateway repair CLI does not write bytecode to the installed version
     cpSync('workers/python/oep_gateway_run.py', cli);
     const home = join(root, 'gateway');
     const cache = join(home, 'pycache');
-    for (const flags of [[], ['-I', '-X', 'pycache_prefix=' + cache]]) {
+    for (const flags of [[], ['-I', '-X', 'pycache_prefix=' + toNamespacedPath(cache)]]) {
       const result = spawnSync(process.env.OEP_PYTHON || 'python', [...flags, cli, '--home', home, '--help'], {
         encoding: 'utf8', windowsHide: true, timeout: 15_000,
         env: { ...process.env, PYTHONDONTWRITEBYTECODE: undefined, PYTHONPYCACHEPREFIX: undefined },

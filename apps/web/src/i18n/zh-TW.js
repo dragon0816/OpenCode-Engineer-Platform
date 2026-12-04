@@ -429,6 +429,7 @@ export default {
   'llmGateway.test-passed': "測試通過：Gateway 有回應。",
   'llmGateway.test-failed': "測試沒有通過。請確認 Gateway 正在運作，再重新取得登入憑證。",
   'llmGateway.refresh-ok': "登入憑證已更新。",
+  'llmGateway.refresh-security-blocked': "公司防毒軟體阻擋了 OEP 的背景工作。請聯絡 IT 確認阻擋原因，或更新至新版 OEP。",
   'llmGateway.refresh-no-ticket': "Windows 目前沒有公司網域登入憑證。請連上公司網路或 VPN，按 Win+L 鎖定電腦，重新登入 Windows 後，再按「登入並啟動」。",
   'llmGateway.refresh-rejected': "公司登入服務拒絕了這台電腦的 Windows 登入。請登出再登入 Windows 後重試。",
   'llmGateway.refresh-no-upstream': "請先輸入上游服務網址與模型名稱。",

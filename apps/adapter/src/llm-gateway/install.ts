@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { GatewayBuiltinStage } from '../../../../packages/contracts/src/gateway-handoff.ts';
+import { atRepo } from '../../../launcher/src/paths.ts';
 import { gatewayRefreshError, gatewayToken, gatewayTokenDue, gatewayTokenValid, pythonGatewayCli } from './control.ts';
 import type { GatewayCli } from './control.ts';
 import type { GatewayHomes } from './detect.ts';
@@ -163,10 +164,7 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
 export function stopProcessesUnder(folder: string): Promise<number> {
   if (process.platform !== 'win32') return Promise.resolve(0);
   const prefix = folder.replace(/[\\/]+$/, '') + '\\';
-  const script = "$p = $env:OEP_RUNTIME_PREFIX; $n = 0; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and " +
-    "$_.ExecutablePath.StartsWith($p, [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { " +
-    "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $n++ }; Start-Sleep -Milliseconds 800; $n";
   return new Promise(resolve => execFile(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, OEP_RUNTIME_PREFIX: prefix }, windowsHide: true, timeout: 30_000 },
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/Stop-OEPGatewayRuntime.ps1')], { env: { ...process.env, OEP_RUNTIME_PREFIX: prefix }, windowsHide: true, timeout: 30_000 },
     (error, stdout) => resolve(error ? 0 : Number.parseInt(String(stdout).trim(), 10) || 0)));
 }

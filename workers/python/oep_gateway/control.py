@@ -42,7 +42,7 @@ from oep_gateway.config import (
     repairable_settings,
     validate_config_text,
 )
-from oep_gateway.token_refresh import POWERSHELL_SWITCHES, powershell_executable, quoted
+from oep_gateway.token_refresh import POWERSHELL_SWITCHES, powershell_executable
 
 PYTHON_VARIABLE = "OEP_GATEWAY_PYTHON"
 TASK_NAME = "OEP LLM Gateway"
@@ -590,31 +590,10 @@ def _record(paths: GatewayPaths, results: Sequence[ModelCheck]) -> None:
 # --- autostart -----------------------------------------------------------------
 
 
-def task_script(command: Sequence[str]) -> str:
-    """PowerShell that registers the logon task for the current user only,
-    without elevation, never restarting a gateway that exited (a bad token
-    would otherwise look like a restart loop)."""
-    arguments = " ".join('"' + part + '"' if " " in part else part for part in command[1:])
-    return "\n".join(
-        [
-            "$ErrorActionPreference = 'Stop'",
-            "$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name",
-            f"$action = New-ScheduledTaskAction -Execute {quoted(command[0])} "
-            f"-Argument {quoted(arguments)}",
-            "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $user",
-            "$principal = New-ScheduledTaskPrincipal -UserId $user "
-            "-LogonType Interactive -RunLevel Limited",
-            "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries "
-            "-DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) "
-            "-MultipleInstances IgnoreNew",
-            f"Register-ScheduledTask -TaskName {quoted(TASK_NAME)} -Action $action "
-            "-Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null",
-        ]
-    )
-
-
 def register_command(command: Sequence[str]) -> list[str]:
-    return [powershell_executable(), *POWERSHELL_SWITCHES, "-Command", task_script(command)]
+    return [powershell_executable(), *POWERSHELL_SWITCHES, "-File",
+            str(Path(__file__).with_name("register-logon.ps1")), "-TaskName", TASK_NAME,
+            "-Program", command[0], "-TaskArguments", subprocess.list2cmdline(command[1:])]
 
 
 CommandRunner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str]"]

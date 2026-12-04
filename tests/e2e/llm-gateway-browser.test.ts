@@ -49,8 +49,8 @@ test('the built-in LLM gateway card shows status, copies the key without showing
     let allowAdd = false;
     const builtinGateway = new BuiltinGateway({ home, cli, platform: 'win32', helper: 'helper.ps1',
       firewall: async (argv) => {
-        if (!argv.includes('-EncodedCommand')) return { code: 0, stdout: firewallOpen ? 'present' : 'absent' };
-        const command = Buffer.from(argv.at(-1)!, 'base64').toString('utf16le');
+        if (!argv.includes('-RequestElevation')) return { code: 0, stdout: firewallOpen ? 'present' : 'absent' };
+        const command = argv.join(' ');
         if (allowRemoval && command.includes('-Action Remove')) {
           firewallOpen = false;
           return { code: 0, stdout: '' };
@@ -398,6 +398,12 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
     await page.ready(textIs('#gateway-editor-status', guidance) + ' && ' + shown(editorSignIn));
     await selectLocale(page, 'zh-TW');
     await page.ready(textIs(editorSignIn, '登入並啟動') + ' && document.querySelector("#gateway-editor-status").textContent.includes("公司網域登入憑證")');
+    refreshError = 'blocked-by-security-software';
+    await click('#gateway-editor-test');
+    await page.ready('document.querySelector("#gateway-editor-status").textContent.includes("防毒軟體")');
+    await selectLocale(page, 'en');
+    await page.ready(textIs('#gateway-editor-status',
+      'Security software blocked an OEP background task. Ask your IT team to review the block or update OEP.'));
     await click(editorSignIn);
     await page.ready('!' + shown(editorSignIn));
     assert.deepEqual(calls.filter(args => args[0] === 'refresh-token').at(-1), ['refresh-token', '--force', '--restart']);

@@ -16,7 +16,7 @@ from gateway.support import HomeCase, fake_jwt, settings
 from oep_gateway import cli, control, launcher, patch, secrets_file, state, token_refresh
 from oep_gateway.config import MASTER_KEY_VARIABLE, TOKEN_VARIABLE, GatewaySettings, init_home, render_config, save_settings
 
-SWITCHES = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass"]
+SWITCHES = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned"]
 
 
 def completed(code: int, stdout: str = "") -> subprocess.CompletedProcess[str]:
@@ -284,6 +284,8 @@ class TokenRefresh(HomeCase):
         super().setUp()
         init_home(self.paths, settings())
         self.calls: list[list[str]] = []
+        self.enterContext(mock_patch.object(token_refresh, "load_sspi", side_effect=ModuleNotFoundError("sspi")))
+        self.enterContext(mock_patch.dict(os.environ, {"SystemRoot": str(self.home)}))
 
     def runner(self, code: int, stdout: str = ""):  # type: ignore[no-untyped-def]
         def run(arguments: object, _timeout: float) -> subprocess.CompletedProcess[str]:
@@ -292,14 +294,15 @@ class TokenRefresh(HomeCase):
 
         return run
 
-    def test_renews_through_powershell_with_required_switches(self) -> None:
+    def test_renews_through_fallback_with_plain_file_arguments(self) -> None:
         token = fake_jwt(20 * 86400)
         result = token_refresh.refresh(self.paths, settings(), runner=self.runner(0, "noise\nOEP-TOKEN:" + token),
                                        platform="win32")
         self.assertEqual(result.code, "renewed")
         self.assertEqual(secrets_file.read(self.paths.secrets)[TOKEN_VARIABLE], token)
         self.assertEqual(self.calls[0][1:5], SWITCHES)
-        self.assertEqual(self.calls[0][5], "-EncodedCommand")
+        self.assertEqual(self.calls[0][5], "-File")
+        self.assertEqual(self.calls[0][7:9], ["-Base", "https://llm.example.com"])
         self.assertNotIn(token, str(result.to_json()))
         self.assertEqual(token_refresh.service_of(settings()), "https://llm.example.com")
 
@@ -322,52 +325,29 @@ class TokenRefresh(HomeCase):
                          "no_upstream")
         self.assertEqual(self.calls, [])
 
-    def test_script_follows_redirects_one_hop_at_a_time(self) -> None:
-        script = token_refresh.REFRESH_SCRIPT
-        self.assertIn("UseDefaultCredentials = $upstream.Scheme -eq 'https'", script)
-        self.assertIn("AllowAutoRedirect = $false", script)
-        self.assertIn("for ($hop = 1; $hop -le 10; $hop++)", script)
+    def test_blocked_process_is_reported_without_disclosing_output(self) -> None:
+        for code, message in ((225, ""), (1, "Access is denied"), (1, "拒絕存取")):
+            with self.subTest(code=code):
+                run = lambda args, _timeout: subprocess.CompletedProcess(args, code, "", message)
+                result = token_refresh.refresh(self.paths, settings(), runner=run, platform="win32")
+                self.assertEqual(result.code, "blocked-by-security-software")
+                self.assertEqual(state.read(self.paths.state)["last_refresh_error"], result.code)
+        def denied(_args, _timeout):
+            raise PermissionError(13, "access denied")
+        self.assertEqual(token_refresh.refresh(self.paths, settings(), runner=denied, platform="win32").code,
+                         "blocked-by-security-software")
 
-    def test_script_uses_only_windows_klist(self) -> None:
-        script = token_refresh.REFRESH_SCRIPT
-        self.assertIn('$systemDirectory = [Environment]::SystemDirectory', script)
-        self.assertIn("$klist = Join-Path $systemDirectory 'klist.exe'", script)
-        self.assertIn(r"'Sysnative\klist.exe'", script)
-        self.assertIn('[Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess', script)
-        self.assertIn('if (Test-Path -LiteralPath $klist -PathType Leaf)', script)
-        self.assertIn('$tickets = (& $klist 2>&1 | Out-String)', script)
-
-    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows PowerShell')
-    def test_missing_windows_klist_reaches_handshake_without_running_path_klist(self) -> None:
-        shadow = self.home / 'klist.cmd'
-        shadow.write_text('@echo PATH klist ran\n', encoding='ascii')
-        script = token_refresh.REFRESH_SCRIPT.replace(
-            'Add-Type -AssemblyName System.Net.Http', "[Console]::WriteLine('handshake'); exit 0", 1)
-        script = script.replace("[Environment]::SystemDirectory", token_refresh.quoted(str(self.home)), 1)
-        command = f"& {{ {script} }} -Base 'https://fixture.example.invalid' -SignIn '/login'"
-        result = subprocess.run([token_refresh.powershell_executable(), *SWITCHES, '-Command', command],
-                                capture_output=True, text=True, timeout=15,
-                                env={**os.environ, 'PATH': str(self.home) + os.pathsep + os.environ.get('PATH', '')})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), 'handshake')
-
-    @unittest.skipUnless(sys.platform == 'win32', 'requires Windows PowerShell')
-    def test_redirect_validates_the_resolved_target_before_sending_windows_credentials(self) -> None:
-        function = token_refresh.REFRESH_SCRIPT.split('function Get-SignInRedirect', 1)[1].split('Add-Type', 1)[0]
-        command = 'function Get-SignInRedirect' + function + r"""
-        $base = [Uri]'https://fixture.example.invalid'
-        $current = [Uri]'https://fixture.example.invalid/auth/start'
-        foreach ($location in @('../login', 'https://fixture.example.invalid/next',
-            'http://fixture.example.invalid/login', '//unrelated.invalid/login',
-            'https://fixture.example.invalid.unrelated.invalid/login', 'https://user@fixture.example.invalid/login')) {
-            $result = Get-SignInRedirect $base $current $location
-            if ($result) { $result.AbsoluteUri } else { 'blocked' }
-        }
-        """
-        result = token_refresh.run_powershell([token_refresh.powershell_executable(), *SWITCHES, '-Command', command], 15)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ['https://fixture.example.invalid/login',
-                         'https://fixture.example.invalid/next', 'blocked', 'blocked', 'blocked', 'blocked'])
+    def test_klist_uses_windows_system_executable_and_separates_block_from_missing_ticket(self) -> None:
+        system = self.home / 'System32'
+        system.mkdir()
+        executable = system / 'klist.exe'
+        executable.touch()
+        with mock_patch.dict(os.environ, {'SystemRoot': str(self.home)}):
+            self.assertEqual(token_refresh.check_ticket(self.runner(0)), 10)
+            self.assertEqual(self.calls[0], [str(executable)])
+            self.assertEqual(token_refresh.check_ticket(self.runner(0, 'Server: krbtgt/synthetic.invalid')), 0)
+            with self.assertRaises(PermissionError):
+                token_refresh.check_ticket(self.runner(226))
 
 
 class Autostart(HomeCase):
@@ -393,11 +373,12 @@ class Autostart(HomeCase):
                                        run_key=keys)
         self.assertEqual(result["task"], True)
         self.assertEqual(calls[0][1:5], SWITCHES)
-        script = calls[0][-1]
+        self.assertEqual(calls[0][5], "-File")
+        script = Path(calls[0][6]).read_text(encoding="utf-8")
         self.assertIn("-RunLevel Limited", script)
         self.assertIn("-AtLogOn", script)
-        self.assertIn("'OEP LLM Gateway'", script)
-        self.assertIn("--refresh-if-due", script)
+        self.assertIn("OEP LLM Gateway", calls[0])
+        self.assertIn("--refresh-if-due", calls[0][-1])
         refused = control.set_autostart(self.paths, True, {}, runner=lambda _a: completed(1), run_key=keys)
         self.assertTrue(refused["run_key"])
         self.assertIn("start --refresh-if-due", keys.value or "")

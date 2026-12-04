@@ -16,7 +16,7 @@ import { describeTurnError } from '../../apps/adapter/src/http/messages.ts';
 import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { gatewayWatchSchedule, type GatewayWatchState } from '../../apps/adapter/src/llm-gateway/watch.ts';
-import { changeFirewallRule, firewallElevationCommand, firewallHelperArguments, firewallQueryCommand, lanOutcome,
+import { changeFirewallRule, firewallElevationCommand, firewallQueryCommand, lanOutcome,
   removeGatewayFirewallRule } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, parseWheelList, wheelMemberPath, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
@@ -47,7 +47,6 @@ const python = process.env.OEP_PYTHON || 'python';
 const keyPrefix = ['LITELLM_MASTER_KEY', ''].join('=');
 const keyLine = (home: string) => readFileSync(join(home, 'gateway.env'), 'utf8').split(/\r?\n/)
   .find(line => line.startsWith(keyPrefix))!.slice(keyPrefix.length);
-const firewallScript = (args: string[]) => Buffer.from(args.at(-1)!, 'base64').toString('utf16le');
 
 test('a model that remains listed after rejection cannot trigger a completion loop', async () => {
   let now = 0;
@@ -402,16 +401,13 @@ test('gateway detection follows handoff, AEP home, OEP home, then health', async
 test('LAN firewall commands elevate one interactive helper step for Domain and Private profiles only', async () => {
   const helper = 'C:\\Program Files\\OEP\\scripts\\windows\\Set-OEPGatewayFirewall.ps1';
   const add = firewallElevationCommand('add', 4000, helper, 'powershell.exe');
-  assert.deepEqual(add.slice(0, 6), ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand']);
-  assert.match(firewallScript(add), /Start-Process -FilePath 'powershell\.exe' -Verb RunAs -Wait -PassThru/);
-  assert.match(firewallScript(add), /-File "C:\\Program Files\\OEP\\scripts\\windows\\Set-OEPGatewayFirewall\.ps1" -Action Add -Port 4000'/);
-  assert.match(firewallScript(add), /NativeErrorCode -eq 1223\) \{ exit 1223 \}/);
-  assert.match(firewallScript(firewallElevationCommand('remove', 4100, helper, 'powershell.exe')), /-Action Remove -Port 4100/);
-  assert.equal(firewallHelperArguments('add', 4000, "C:\\it's\\x.ps1").includes("it's"), true);
-  assert.match(firewallScript(firewallElevationCommand('add', 4000, "C:\\it's\\x.ps1", 'powershell.exe')), /it''s/);
+  assert.deepEqual(add, ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+    '-File', helper, '-Action', 'Add', '-Port', '4000', '-RequestElevation']);
+  assert.deepEqual(firewallElevationCommand('remove', 4100, helper, 'powershell.exe').slice(-5),
+    ['-Action', 'Remove', '-Port', '4100', '-RequestElevation']);
   assert.throws(() => firewallElevationCommand('add', 80, helper));
   assert.throws(() => firewallElevationCommand('add', 4000, 'C:\\a"b.ps1'));
-  assert.match(firewallQueryCommand('powershell.exe')[6], /Get-NetFirewallRule -PolicyStore ActiveStore.*\.Name -eq 'OEP-LLM-Gateway-LAN'.*\.Enabled -eq 'True'/);
+  assert.deepEqual(firewallQueryCommand('powershell.exe', helper).slice(-4), ['-File', helper, '-Action', 'Query']);
   assert.deepEqual([0, 1223, 1, null].map(lanOutcome), ['ok', 'declined', 'failed', 'failed']);
   const silent: string[][] = [];
   assert.equal(await changeFirewallRule('add', 4000, helper, async argv => {
@@ -421,6 +417,8 @@ test('LAN firewall commands elevate one interactive helper step for Domain and P
   assert.equal(silent.length, 1);
   assert.deepEqual(silent[0].slice(-6), ['-File', helper, '-Action', 'Add', '-Port', '4000']);
   const script = readFileSync('scripts/windows/Set-OEPGatewayFirewall.ps1', 'utf8');
+  assert.match(script, /Start-Process.*-Verb RunAs -Wait -PassThru/);
+  assert.match(script, /Get-NetFirewallRule -PolicyStore ActiveStore/);
   const rule = script.split('\n').filter(line => /New-NetFirewallRule|-Direction|-Profile|-RemoteAddress/.test(line)).join('\n');
   assert.match(rule, /-Direction Inbound -Action Allow -Protocol TCP -LocalPort \$Port/);
   assert.match(rule, /-Profile Domain, Private -RemoteAddress LocalSubnet/);
@@ -457,7 +455,7 @@ function fakeRelease(root: string, wheels: Record<string, Record<string, string>
   });
   writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), JSON.stringify({ format: 1, litellm: '1.94.1', wheels: list }));
   mkdirSync(join(source, 'workers', 'python', 'oep_gateway'), { recursive: true });
-  for (const name of readdirSync('workers/python/oep_gateway').filter(file => file.endsWith('.py'))) {
+  for (const name of readdirSync('workers/python/oep_gateway').filter(file => /\.(?:py|ps1)$/.test(file))) {
     writeFileSync(join(source, 'workers', 'python', 'oep_gateway', name), readFileSync(join('workers/python/oep_gateway', name)));
   }
   writeFileSync(join(source, 'workers', 'python', 'oep_gateway_run.py'), readFileSync(bootstrap));
@@ -696,7 +694,7 @@ test('local-only gateway installation distinguishes confirmed rules from unknown
       assert.equal(stage, rule === 'unknown' ? 'builtin-installed' : 'builtin-firewall-removal-pending');
       assert.deepEqual(reports, rule === 'unknown' ? [['failed', 'rule-query-unavailable']] : [['skipped', 'defer-to-settings']]);
       assert.equal(commands.length, 1);
-      assert.match(commands[0].at(-1)!, /Get-NetFirewallRule/);
+      assert.deepEqual(commands[0].slice(-2), ['-Action', 'Query']);
     }
     assert.equal(JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8')).allow_lan, false);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -959,8 +957,8 @@ test('a declined UAC prompt keeps the built-in gateway on loopback', async () =>
       installRuntime: async () => 'installed', portAvailable: async () => true, firewall: declined });
     assert.equal(stage, 'builtin-lan-declined');
     assert.equal(elevations.length, 1);
-    assert.match(firewallScript(elevations[0]), /-Verb RunAs/);
-    assert.match(firewallScript(elevations[0]), /Set-OEPGatewayFirewall\.ps1" -Action Add -Port 4000/);
+    assert.ok(elevations[0].includes('-RequestElevation'));
+    assert.deepEqual(elevations[0].slice(-5), ['-Action', 'Add', '-Port', '4000', '-RequestElevation']);
     assert.ok(!calls.some(args => args[0] === 'set'));
     assert.equal(JSON.parse(readFileSync(join(home, 'gateway.json'), 'utf8')).allow_lan, false);
 
@@ -1027,7 +1025,7 @@ test('Settings actions copy the key without returning it and keep loopback when 
     await assert.rejects(gateway.copyKey(), (error: { detail?: { code?: string } }) => error.detail?.code === 'llm-gateway-key-missing');
     assert.deepEqual(copied, []);
     assert.ok(!clipboardCommand('powershell.exe').join(' ').includes(key));
-    assert.deepEqual(clipboardCommand('powershell.exe').slice(1, 5), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass']);
+    assert.deepEqual(clipboardCommand('powershell.exe').slice(1, 5), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned']);
 
     const declined = await gateway.setLan(true);
     assert.equal(declined.outcome, 'declined');
@@ -1190,15 +1188,18 @@ test('desktop setup reuses an established token on repair and signs in again aft
       const files = unzipSync(readFileSync(bundledDesktop!), { filter: ({ name }) => !name.endsWith('/') &&
         (name.startsWith('vendor/python/') || name.startsWith('vendor/llm-gateway/')) });
       assert.ok(files['vendor/python/python.exe'] && files['vendor/llm-gateway/wheels.json']);
-      const workerFiles = readdirSync(resolve('workers/python/oep_gateway')).filter(name => name.endsWith('.py'))
+      const workerFiles = readdirSync(resolve('workers/python/oep_gateway')).filter(name => /\.(?:py|ps1)$/.test(name))
         .map(name => 'workers/python/oep_gateway/' + name).concat('workers/python/oep_gateway_run.py');
       for (const name of workerFiles) files[name] = readFileSync(resolve(name));
-      // The loopback upstream serves the synthetic token without Windows credentials. Exercise the missing-tool fallback.
+      // Keep the synthetic upstream on loopback HTTP. Only the throwaway test runtime substitutes the transport
+      // and skips the machine's real ticket cache; the production code still applies its HTTPS origin checks.
       const refreshScript = 'workers/python/oep_gateway/token_refresh.py';
-      const windowsKlist = '[Environment]::SystemDirectory';
       const refreshSource = Buffer.from(files[refreshScript]).toString('utf8');
-      assert.ok(refreshSource.includes(windowsKlist));
-      files[refreshScript] = Buffer.from(refreshSource.replace(windowsKlist, '(Join-Path $env:TEMP "fixture-no-system-directory")'));
+      assert.match(refreshSource, /return negotiate.get_token/);
+      files[refreshScript] = Buffer.from(refreshSource
+        .replace('ticket = check_ticket(runner)', 'ticket = 0')
+        .replace('return negotiate.get_token(service, sign_in_path, sspi)',
+          'return negotiate.get_token(service.replace("http:", "https:", 1), sign_in_path, sspi, connect=negotiate.http.client.HTTPConnection)'));
       for (const [name, bytes] of Object.entries(files)) {
         const target = join(source, name);
         mkdirSync(join(target, '..'), { recursive: true });
@@ -1428,8 +1429,8 @@ test('setup returns to loopback without elevating for existing firewall rules an
       return { code: 0, json: { ok: true, state: 'serving', ours: true, managed: true, port: 4000, allow_lan: lan } };
     };
     const firewall: CommandRunner = async argv => {
-      if (argv.includes('-EncodedCommand')) {
-        const command = firewallScript(argv);
+      if (argv.includes('-RequestElevation')) {
+        const command = argv.join(' ');
         if (command.includes('-Action Remove')) {
           actions.push('remove firewall rule');
           if (!allowRemoval) return { code: 1223, stdout: '' };

@@ -120,7 +120,7 @@ export function gatewayInstallerExit(code: number | null): GatewayHandoffStage {
 function runPowerShell(script: string, args: string[], cwd: string) {
   const powershell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
   return new Promise<number | 'timeout' | null>(resolve => {
-    const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, ...args],
+    const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', script, ...args],
       { cwd, windowsHide: true, stdio: 'ignore' });
     let timedOut = false;
     const deadline = setTimeout(() => {

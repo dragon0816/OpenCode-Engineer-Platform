@@ -23,7 +23,7 @@ const rules: Record<DoctorArea, Record<string, Rule>> = {
     latency: ['under-1s', '1-5s', 'over-5s'], handoffStage: gatewayHandoffStages,
     builtinSetup: gatewayBuiltinStages, builtinState: builtinGatewayStates, builtinOurs: 'bool', builtinTokenDays: 'count',
     lanExposed: 'bool', firewallRule: firewallRuleStates,
-    builtinRefresh: ['no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token', 'expired_token',
+    builtinRefresh: ['blocked-by-security-software', 'no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token', 'expired_token',
       'not_windows', 'no_upstream', 'not_managed'] },
   search: { source: searchSource, fallback: ['none', 'bing', 'duckduckgo'],
     searxngAvailable: 'bool', searxngEnabled: 'bool', searxngState: ['running', 'stopped', 'starting', 'failed', 'unavailable', 'ready', 'idle'],
