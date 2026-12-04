@@ -2,6 +2,20 @@
 
 更新 2026-12-03 晚上（Asia/Taipei）。舊內容見 `git log -p docs/HANDOFF.md`。
 
+## 分支 `t3/no-unsigned-helpers`（2026-12-04 下午，未合併、未 push）
+
+給接手整合的人。這條分支從 main `d6386bd`（1.0.45）開出，目的只有一個：**OEP 不再出貨或建置任何自己的執行檔與程式庫**，因為公司防毒（Symantec Endpoint Protection）隔離了 `oep-job-helper.exe`，升級因此中止。
+
+- **做了什麼。** 原本由 `oep-job-helper.exe`、`oep-system-proxy.exe` 以及會編譯 C# 的 PowerShell 指令碼做的事，全部改成「用 OEP 隨附的 Python（`vendor/python/python.exe`，Python 基金會簽章）執行 `scripts/windows/*.py`，以 ctypes 直接呼叫 Windows」。五個指令碼：`oep_job.py`（專案指令、終端機、外部幫手的 Windows Job）、`runtime-job.py`（啟動 OpenCode 的監督程式）、`plugin-job.py`（外掛沙盒）、`system-proxy-helper.py`（系統 Proxy 與登入）、`oep_credentials.py`（Windows 認證管理員）。完整說明與允許清單在 `docs/DECISIONS.md` 最後一節「No programs or libraries of OEP's own」。
+- **發行建置多了一道檢查。** `scripts/release/binary-allowlist.mjs` 會列出封存檔內每個執行檔與程式庫，只要有一個不是已固定雜湊的第三方檔案，建置就失敗。1.0.46 桌面版共 128 個，全部在清單內。
+- **驗證狀態**見 `docs/TASKS.md`「移除 OEP 自建的未簽章程式」一節與分支最後一個 commit 的說明。完整 `npm test` 本輪依指示未跑，由技術負責人執行。
+- **已知未做。**
+  1. 安裝程式仍有三處、附加資料夾對話框一處用 `Add-Type` 編譯 C#（都由擁有者手動啟動，1.0.45 在公司電腦未被警告）。清單在 `tests/contract/no-unsigned-code.test.ts`。
+  2. `OEP.exe` 與安裝程式本身沒有簽章，需程式碼簽章憑證。
+  3. 尚未在公司電腦確認防毒對「python.exe 呼叫 Job／認證管理員」的判定。若被擋，第一個症狀是 OpenCode 無法啟動，OEP 記錄檔會有 `OEP job helper did not answer: ...`。
+- **與其他分支的關係。** `t3/hotfix-signin-redirect` 讓「安裝時缺少幫手程式」不致命；合併本分支後那個檔案根本不存在，兩者不衝突但該容錯不再需要。`windows-job-helper.ts`、`project-writer-jobs.ts`、`system-proxy.ts`、`build-release.mjs` 改動較大，合併時以本分支為準。
+- **建議下一步。** (1) 技術負責人跑完整 `npm test`；(2) 合併進 `t3/integrate-1046` 後重建公開版與公司版；(3) 在 TP401555 安裝並看防毒紀錄；(4) 再決定是否處理安裝程式的 `Add-Type`。
+
 ## 最新：1.0.44
 
 - main = `4e451c5`（未 push）：合併 `t3/fix-1043-terminal`（Fable：Job 輔助程式 `oep-job-helper.exe` 只編譯一次並驗證資料夾權限與雜湊，失敗退回 PowerShell；時間上限從指令真正開始算；印字迴圈提供「停止終端機中的指令」；cmd.exe 引號；讀檔重試與 `project-file-busy`/`project-file-denied`；`cmd /c` 套用既有拒絕清單）與 `t3/fix-1043-installer-gateway`（Codex：精靈第 2 頁競態、preflight 分段計時、沿用有效 token 且剩 7 天內才更新、gateway 啟動前不改接其他 gateway、啟動即檢查、助手模型設定套用到既有對話、steer 轉為下一輪的標籤、工作台在對話載入完才顯示助手與專案按鈕）。兩條線都經 Opus 審查並修完。

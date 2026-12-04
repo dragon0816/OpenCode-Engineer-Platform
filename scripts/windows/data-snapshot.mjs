@@ -139,8 +139,9 @@ function useDatabase(path, operation) {
 function excluded(name) {
   const parts = name.split('/');
   return parts[0] === 'maintenance.log' || parts[0] === 'backup.manifest.json' ||
-    // The compiled Job helper program is a cache (windows-job-helper.ts). Each OEP builds and verifies its own. A cache
-    // folder that failed its privacy check was set aside under the second name and is not backed up either.
+    // OEP 1.0.43 to 1.0.45 kept a compiled Job helper program in this cache folder, and set a folder that failed its
+    // privacy check aside under the second name. Neither is data: they are left out of backups, so a restore never
+    // brings an unsigned program back. Since 1.0.46 OEP builds no program (windows-job-helper.ts) and removes the cache.
     /^job-helper(?:\.rejected-[a-f\d]+)?$/.test(parts[0]) ||
     (parts[0] === 'web' && (parts[1] === mcpOAuthFolder || parts[1] === sharePlatformFolder ||
       // Protected Git credentials and the publishing key are bound to this Windows user and are not backed up.

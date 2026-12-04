@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { atRepo } from '../../../launcher/src/paths.ts';
+import { pythonHelper } from '../../../launcher/src/paths.ts';
 import { join } from 'node:path';
 import { objectRecord } from '../opencode/tool-transport.ts';
 import { HttpError } from '../http/errors.ts';
@@ -119,9 +119,10 @@ export type SecretStore = {
 function credentialManager(action: 'Read' | 'Write' | 'Delete' | 'List', input: object) {
   // Tests must never reach the owner's real Credential Manager; they inject a fake store instead.
   if (process.env.NODE_TEST_CONTEXT || process.platform !== 'win32') throw new HttpError(503, 'credential-access');
-  const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
-    '-File', atRepo('scripts/windows/Invoke-OEPProjectSecrets.ps1'), '-Action', action], {
+  // On the Python OEP carries, which calls Credential Manager directly (scripts/windows/oep_credentials.py). The
+  // Windows PowerShell script this replaces compiled C# with Add-Type at every call, which company antivirus flags.
+  const helper = pythonHelper('oep_credentials.py');
+  const result = spawnSync(helper.file, [...helper.args, 'project', action], {
     input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: credentialTimeout, stdio: ['pipe', 'pipe', 'ignore'],
   });
   if (result.status !== 0) throw new HttpError(503, 'credential-access');

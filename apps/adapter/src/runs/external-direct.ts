@@ -2,16 +2,14 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, win32 } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { DelegationError } from './delegation-ledger.ts';
 import { cliVersion, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
 import type { CliReceipt, ExternalLauncher, HelperCli, HelperProcessStarted } from './external-executor.ts';
 import { processCreated } from './process-identity.ts';
 import type { Provider } from './external-ledger.ts';
 import { loginOutput, type LoginRelay } from './external-login.ts';
-import { writerJobArgs, type WriterJob } from './project-writer-jobs.ts';
-import { jobHelper, jobHelperFailed } from './windows-job-helper.ts';
-import { releaseHelper } from './windows-release-helper.ts';
+import type { WriterJob } from './project-writer-jobs.ts';
+import { jobHelper, jobHelperFailed, jobHelperNow, type JobHelper } from './windows-job-helper.ts';
 
 // The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
 const helperRunMaxMs = 1_800_000;
@@ -31,7 +29,6 @@ const runnable = /\.(?:exe|cmd|bat|com|ps1)$/i;
 const extensions = ['.com', '.exe', '.bat', '.cmd', '.ps1'];
 const probeDeadline = 20_000;
 const loginDeadline = 170_000;
-const jobScript = fileURLToPath(new URL('../../../../scripts/windows/helper-process-job.ps1', import.meta.url));
 
 // Windows environment names are case-insensitive.
 export function environmentValue(environment: NodeJS.ProcessEnv, name: string) {
@@ -183,7 +180,7 @@ export function helperCommand(file: string, args: string[], environment: NodeJS.
 
 type Launch = {
   file: string; args: string[]; cwd: string; environment: Record<string, string>; signal: AbortSignal; timeoutMs?: number;
-  input?: string; job?: boolean; jobRunner?: string; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
+  input?: string; job?: boolean; jobRunner?: JobHelper; relay?: { provider: Provider; relay?: LoginRelay; answer?: string };
   onOutput?: () => void;
   stdout?: NonNullable<Parameters<HelperCli['run']>[5]>['stdout'];
   onJob?: HelperProcessStarted;
@@ -201,18 +198,14 @@ function startProcess({ file, args, cwd, environment, job, jobRunner, onJob, wri
     if (onJob) environment = { ...environment, OEP_HELPER_RELEASE_BYTE: '1' };
     const encoded = Buffer.from(command.line, 'utf8').toString('base64');
     const options = { cwd, env: environment, stdio: 'pipe', windowsHide: true } as const;
-    if (jobRunner) {
-      const child = spawn(jobRunner, ['helper', command.file, encoded, cwd,
-        ...(writerJob ? [String(process.pid), writerJob.id, writerJob.permit] : [])], options);
-      if (child.pid !== undefined) return child;
-      // The Job helper program could not be started. Nothing ran, so the PowerShell wrapper starts the same CLI.
-      child.on('error', () => {});
-      jobHelperFailed();
-    }
-    return spawn(windowsPowerShell(environment), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', jobScript,
-      '-Executable', command.file, '-CommandLine', encoded, '-Directory', cwd,
-      ...(writerJob ? ['-OwnerProcess', String(process.pid), ...writerJobArgs(writerJob)] : [])],
-    { ...options, env: { ...environment, OEP_JOB_ASSEMBLY: releaseHelper('oep-job-helper.exe')?.path } });
+    // Never without the Job: it is what ends the CLI's whole tree, and in a writer Job what consumes the launch permit.
+    const runner = jobRunner ?? jobHelperNow()!;
+    const child = spawn(runner.file, [...runner.args, 'helper', command.file, encoded, cwd,
+      ...(writerJob ? [String(process.pid), writerJob.id, writerJob.permit] : [])], options);
+    // The Job helper could not be started (its Python is blocked or missing). Nothing ran; the caller reports the
+    // failed start, and the log says why.
+    if (child.pid === undefined) jobHelperFailed();
+    return child;
   }
   return spawn(command.file, command.args, { cwd, env: environment, stdio: 'pipe', windowsHide: true,
     windowsVerbatimArguments: command.verbatim });
@@ -392,9 +385,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
   const owner = options.environment ?? process.env;
   const search = options.search ?? true;
   const job = options.job ?? true;
-  let runner: Promise<string | undefined> | undefined;
-  // The Job helper program is compiled once and kept (see windows-job-helper.ts). It used to be compiled into a
-  // temporary folder at every start of OEP.
+  let runner: Promise<JobHelper | undefined> | undefined;
   const prepareJob = () => job && process.platform === 'win32' ? runner ??= jobHelper() : undefined;
   const loginTimeoutMs = options.loginTimeoutMs ?? loginDeadline;
   return {

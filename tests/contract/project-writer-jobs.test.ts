@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { parseTerminalCommand } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { runHelperProcess, windowsArgument, windowsPowerShell } from '../../apps/adapter/src/runs/external-direct.ts';
 import { processCreated, windowsProcess } from '../../apps/adapter/src/runs/process-identity.ts';
-import { askJob, endRequestLimit, ProjectWriterJobs, windowsWrapperGone, writerJobArgs } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
+import { askJob, commandWrapper, endRequestLimit, ProjectWriterJobs, windowsWrapperGone, type WriterJob } from '../../apps/adapter/src/runs/project-writer-jobs.ts';
+import { jobHelperNow } from '../../apps/adapter/src/runs/windows-job-helper.ts';
 import { runTerminalFolder, terminalFolderEnvironment } from '../../apps/adapter/src/runs/terminal-folder.ts';
 import { ProjectLocks } from '../../apps/adapter/src/runs/turn-routing.ts';
 
@@ -79,10 +80,8 @@ test('a restarted registry stops a named Windows Job whose wrapper exited with l
         setInterval(() => {}, 1000);
       `;
       const command = [process.execPath, '-e', script].map(windowsArgument).join(' ');
-      const wrapper = spawn(windowsPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-        '-File', 'scripts/windows/project-terminal.ps1', '-Executable', process.execPath,
-        '-CommandLine', Buffer.from(command).toString('base64'), '-OwnerProcess', String(process.pid), ...writerJobArgs(job)],
-      { windowsHide: true, env: process.env });
+      const { file, args } = commandWrapper(jobHelperNow()!, process.execPath, command, undefined, job);
+      const wrapper = spawn(file, args, { windowsHide: true, env: process.env });
       wrapper.stdout.once('data', text => {
         if (String(text).includes('ready')) workerReady.resolve({ id: job!.id, wrapper });
       });
@@ -143,7 +142,7 @@ try {
   assert.equal(entered, true);
 });
 
-// The Job observer compiles native code with Add-Type. On a machine where that is blocked it cannot run at all.
+// The Job observer runs on OEP's Python. On a machine where that is blocked it cannot run at all.
 const observerUnavailable = async () => { throw new Error('Synthetic: the Job observer cannot run'); };
 const journal = (root: string) => join(root, 'project-writer-jobs');
 const journalFiles = (root: string) => existsSync(journal(root)) ? readdirSync(journal(root)) : [];
@@ -169,7 +168,7 @@ test('a wrapper that launched nothing frees its folder when the Job observer can
   let id = '';
   await locks.run(folder, 'turn', signal, () => jobs.run(folder, 'turn', { kind: 'command', project: 'synthetic' }, signal, job => {
     id = job!.id;
-    // The wrapper exits 1 before it consumes its permit: Add-Type failed, so it never started the command.
+    // The wrapper exits 1 before it consumes its permit: it could not load, so it never started the command.
   }));
   assert.equal(locks.holder(folder), undefined, 'the command ended and launched nothing');
   assert.equal(jobs.has(id), false);
@@ -329,12 +328,10 @@ test('a Windows wrapper consumes its permit and names itself, and a revoked perm
   t.after(() => { jobs.close(); rmSync(root, { recursive: true, force: true }); });
   const signal = AbortSignal.timeout(50_000);
   const marker = join(root, 'ran.txt');
-  const launch = (job: Parameters<typeof writerJobArgs>[0]) => {
+  const launch = (job: WriterJob | undefined) => {
     const command = [process.execPath, '-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`].map(windowsArgument).join(' ');
-    return spawn(windowsPowerShell(process.env), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', 'scripts/windows/project-terminal.ps1', '-Executable', process.execPath,
-      '-CommandLine', Buffer.from(command).toString('base64'), '-OwnerProcess', String(process.pid), ...writerJobArgs(job)],
-    { windowsHide: true, env: process.env, stdio: 'ignore' });
+    const { file, args } = commandWrapper(jobHelperNow()!, process.execPath, command, undefined, job);
+    return spawn(file, args, { windowsHide: true, env: process.env, stdio: 'ignore' });
   };
   await locks.run('consumed', 'turn', signal, () => jobs.run('consumed', 'turn', { kind: 'command', project: 'synthetic' }, signal, async job => {
     const wrapper = launch(job);
@@ -798,32 +795,45 @@ test('programs are ended through the wrapper’s request file, and the other way
     });
 });
 
-// Review of the 1.0.43 terminal fixes: a helper program that antivirus ended after its start left with an exit code, and
-// every exit code was taken for the program's own "cannot tell". The folder then stayed reserved and nothing fell back.
-test('a Job question the helper program did not answer is asked through PowerShell, and its own "cannot tell" is kept', async () => {
-  const calls: string[] = [];
+// Review of the 1.0.43 terminal fixes: a helper that antivirus ended after its start left with an exit code, and every
+// exit code was taken for the helper's own "cannot tell". Since 1.0.46 there is no Windows PowerShell wrapper to fall
+// back to (it compiled C# at run time), so a question that was not answered is asked a second time, once.
+test('a Job question the helper did not answer is asked once more, and its own "cannot tell" is kept', async () => {
+  const helper = { file: 'python.exe', args: ['-I', 'oep_job.py'] };
+  let calls = 0;
   let failed = 0;
   const fail = () => { failed++; };
-  const ask = (outcome: () => Promise<{ stdout: string }>) => askJob('helper.exe', ['members', 'job'], ['-JobId', 'job'],
-    async file => { calls.push(file.toLowerCase().endsWith('powershell.exe') ? 'powershell' : 'helper'); return calls.at(-1) === 'helper' ? outcome() : { stdout: '3' }; }, fail);
-  const exit = (code: unknown, killed = false) => () => Promise.reject(Object.assign(new Error('synthetic'), { code, killed }));
-
-  // The program's answers.
-  assert.equal(await ask(async () => ({ stdout: '0' })), '0');
-  await assert.rejects(ask(exit(1)), 'exit code 1 is "cannot tell"');
-  await assert.rejects(ask(exit(null, true)), 'a question that ran into its time limit has no answer');
-  assert.deepEqual([calls, failed], [['helper', 'helper', 'helper'], 0]);
-
-  // Not the program's answers: ended by Windows or antivirus (NTSTATUS, unsigned and as a negative number), a code the
-  // program never returns, and a program that could not be started.
-  for (const code of [0xC0000005, 0xC000013A, -1073741819, 2, 251, 'ENOENT', 'EACCES']) {
-    calls.length = 0;
+  const ask = (...outcomes: (() => Promise<{ stdout: string }>)[]) => {
+    calls = 0;
     failed = 0;
-    assert.equal(await ask(exit(code)), '3', String(code));
-    assert.deepEqual([calls, failed], [['helper', 'powershell'], 1], String(code));
+    return askJob(helper, ['members', 'job'], async (file, args) => {
+      assert.deepEqual([file, args], ['python.exe', ['-I', 'oep_job.py', 'members', 'job']]);
+      return outcomes[Math.min(calls++, outcomes.length - 1)]();
+    }, fail);
+  };
+  const exit = (code: unknown, killed = false) => () => Promise.reject(Object.assign(new Error('synthetic'), { code, killed }));
+  const answer = (stdout: string) => async () => ({ stdout });
+
+  // The helper's answers.
+  assert.equal(await ask(answer('0')), '0');
+  assert.deepEqual([calls, failed], [1, 0]);
+  await assert.rejects(ask(exit(1)), 'exit code 1 is "cannot tell"');
+  assert.deepEqual([calls, failed], [1, 0]);
+  await assert.rejects(ask(exit(null, true)), 'a question that ran into its time limit has no answer');
+  assert.deepEqual([calls, failed], [1, 0]);
+
+  // Not the helper's answers: ended by Windows or antivirus (NTSTATUS, unsigned and as a negative number), a code the
+  // helper never returns, and a helper that could not be started.
+  for (const code of [0xC0000005, 0xC000013A, -1073741819, 2, 251, 'ENOENT', 'EACCES']) {
+    assert.equal(await ask(exit(code), answer('3')), '3', String(code));
+    assert.deepEqual([calls, failed], [2, 1], String(code));
+    // When the second start does not answer either, nothing is made up and it is not asked a third time.
+    await assert.rejects(ask(exit(code)), String(code));
+    assert.deepEqual([calls, failed], [2, 1], String(code));
+    // The second start's own "cannot tell" is kept as well.
+    await assert.rejects(ask(exit(code), exit(1)), String(code));
+    assert.deepEqual([calls, failed], [2, 1], String(code));
   }
-  // Without the program, and when PowerShell cannot answer either, nothing is made up.
-  calls.length = 0;
-  assert.equal(await askJob(undefined, [], [], async () => { calls.push('powershell'); return { stdout: '0' }; }, fail), '0');
-  await assert.rejects(askJob('helper.exe', [], [], () => Promise.reject(Object.assign(new Error('synthetic'), { code: 0xC0000005 })), () => {}));
+  // Without Windows Jobs there is nobody to ask.
+  await assert.rejects(askJob(undefined, ['members', 'job'], answer('0'), fail));
 });

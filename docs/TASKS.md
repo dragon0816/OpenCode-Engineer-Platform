@@ -16,7 +16,22 @@
 - [x] 發行檔預先建置 WinHTTP 與 Windows Job 輔助程式，執行前核對雜湊。背景工作不再使用編碼命令或 Bypass。
 - [x] 在設定、啟動與安裝紀錄中區分安全軟體阻擋與缺少 Kerberos 票證，並提供英文及繁體中文訊息。 [啟動清單](validation/2026-12-04-windows-shell-inventory.md)
 - [ ] 在受影響的公司電腦重跑安裝及即時網域登入，確認 SONAR 判定與網域驗證。
-- [ ] 將背景使用的 Windows 憑證與資料夾 ACL 輔助程式移至發行時建置的元件（`Invoke-OEPMcpCredentials.ps1`、`Invoke-OEPProjectSecrets.ps1`、`project-folder-acl.ps1`）。
+- [x] 背景使用的 Windows 憑證與資料夾 ACL 不再編譯 C#。原訂「移至發行時建置的元件」作廢，改由隨附 Python 直接呼叫 Windows（見下一節）。
+
+### 移除 OEP 自建的未簽章程式（2026-12-04，分支 `t3/no-unsigned-helpers`，預定 1.0.46）
+
+[決策紀錄](DECISIONS.md#2026-12-04-no-programs-or-libraries-of-oeps-own-the-windows-helpers-run-on-the-bundled-python)。公司防毒（Symantec）隔離了 `oep-job-helper.exe`，升級因此中止。OEP 沒有程式碼簽章憑證，所以不再出貨或建置任何自己的執行檔與程式庫，也不在背景編譯 C#。
+
+- [x] Windows Job 操作（專案資料夾指令、互動終端機、外部幫手、Job 成員查詢與結束、啟動許可、寫入閘）改由 `scripts/windows/oep_job.py` 以隨附 Python 的 ctypes 呼叫 kernel32，模式、參數與結束代碼與原程式相同。
+- [x] 執行階段監督程式（`runtime-job.py`）、外掛沙盒包裝（`plugin-job.py`，AppContainer）、系統 Proxy 與 SSPI 幫手（`system-proxy-helper.py`）、認證管理員（`oep_credentials.py`）與專案資料夾設定檔名稱（`windows_project.py`）全部改用 Python。內建 Gateway 在自己的程序內讀取 WinHTTP。
+- [x] 刪除 `oep-job-helper.exe`、`oep-system-proxy.exe` 的建置步驟、C# 原始碼、會載入或編譯它們的 PowerShell 包裝指令碼，以及資料夾 `job-helper` 快取與其權限檢查。升級後啟動時移除舊快取；備份仍略過該資料夾。
+- [x] 發行建置加入執行檔允許清單檢查（`scripts/release/binary-allowlist.mjs`）：封存檔內每個 `.exe`、`.dll`、`.node`、`.pyd`（以及內容為 PE 的檔案）都必須是已固定雜湊的第三方檔案，否則建置失敗。1.0.46 桌面版共 128 個，全部在清單內。
+- [x] 測試：`windows-job-helper.test.ts`、`no-unsigned-code.test.ts`、`system-proxy.test.ts`、Gateway Python 測試；既有專案寫入、終端機、助理終端機與外部幫手合約的斷言不變（只把啟動 `project-terminal.ps1` 改為啟動 Python 包裝）。唯一改變語意的測試：Job 查詢沒有回應時，原本「改問 PowerShell」，現在「再問一次」。
+- [ ] 尚未處理（由擁有者手動啟動，1.0.45 在公司電腦未被警告）：安裝程式的進度列、精靈頁讀取已存 Gateway 位址、安裝與升級的壓縮檔讀取器，以及「附加資料夾」對話框，仍用 `Add-Type` 編譯 C#。
+- [ ] `OEP.exe`（改寫名稱與 fuse 的 Electron）與安裝程式本身仍未簽章，需程式碼簽章憑證才能解決。
+- [ ] 在公司電腦確認 Symantec 對「python.exe 執行 Job／認證管理員呼叫」沒有新判定。判斷方式：防毒紀錄是否點名 `python.exe` 或 `scripts\windows\*.py`，以及 OEP 記錄檔的 `OEP job helper did not answer:`。
+- [ ] 效能後續：Job 查詢改用常駐幫手程序（目前每次查詢啟動一次 Python）。
+- [ ] 本輪未跑完整 `npm test`（依指示由技術負責人執行）。
 
 ### 對話開啟 SDE 週報（2026-12-04）
 

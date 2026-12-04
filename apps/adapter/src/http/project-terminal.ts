@@ -8,7 +8,7 @@ import { HttpError } from './errors.ts';
 import { terminalWrapper, type FolderHold, type ProjectWriterBlocker, type WriterJob } from '../runs/project-writer-jobs.ts';
 import { jobHelperFailed, jobHelperNow } from '../runs/windows-job-helper.ts';
 
-/** The line the wrapper writes to its error stream to name the processes in the terminal's Job (project-terminal-job.cs). */
+/** The line the wrapper writes to its error stream to name the processes in the terminal's Job (MEMBERS_LINE in oep_job.py). */
 const membersLine = 'OEP-TERMINAL-MEMBERS ';
 /** The line the worker writes to the same stream once it has started the shell, with the shell's PID (project-terminal-worker.mjs). */
 const shellLine = 'OEP-TERMINAL-SHELL ';
@@ -467,21 +467,12 @@ export class ProjectTerminals {
     }
     const options = { cwd: path, windowsHide: true, env: { ...withSecrets(shellEnvironment(), secrets), OEP_TERMINAL_SHELL: executable,
       OEP_TERMINAL_COLS: String(cols), OEP_TERMINAL_ROWS: String(rows), ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: '1' }) } };
-    const wrapped = (helper?: string) => {
-      const wrapper = terminalWrapper(helper, process.env, process.execPath, session.stopFile, job);
-      return spawn(wrapper.file, wrapper.args, options);
-    };
-    // The Job helper program starts the worker at once. Windows PowerShell, which compiles the same code first, is the
-    // other way where that program is not available or cannot be started. The program is not waited for here: the
-    // worker must exist when `open` returns, because input can follow at once (the request that opens a terminal waits
-    // for the program before it calls `open`).
-    const helper = jobHelperNow();
-    let child = wrapped(helper);
-    if (helper && child.pid === undefined) {
-      child.on('error', () => {});
-      jobHelperFailed();
-      child = wrapped();
-    }
+    // The Job helper starts the worker at once. The worker must exist when `open` returns, because input can follow at
+    // once. A helper that cannot be started (its Python is blocked or missing) leaves a terminal that closes, and the
+    // log says why.
+    const wrapper = terminalWrapper(jobHelperNow()!, process.execPath, session.stopFile, job);
+    const child = spawn(wrapper.file, wrapper.args, options);
+    if (child.pid === undefined) jobHelperFailed();
     session.child = child;
     session.job = job;
     job?.wrapper(child);

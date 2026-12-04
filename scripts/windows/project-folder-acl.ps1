@@ -1,45 +1,11 @@
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('plan','change','verify')][string]$Operation,
+    [Parameter(Mandatory=$true)][ValidateSet('change','verify')][string]$Operation,
     [Parameter(Mandatory=$true)][string]$ProjectPath,
     [Parameter(Mandatory=$true)][string]$Identity
 )
 $ErrorActionPreference = 'Stop'
 $payload = [Console]::In.ReadToEnd() | ConvertFrom-Json
-$helper = 'HKLM:\SOFTWARE\OEP\ExternalHelper'
-$owner = [Security.Principal.WindowsIdentity]::GetCurrent()
-try {
-    $policy = Get-ItemProperty -LiteralPath $helper -ErrorAction SilentlyContinue
-    $helperSid = if ($policy -and $policy.OwnerSid -eq $owner.User.Value -and $policy.HelperSid -match '^S-1-5-21-(?:[0-9]+-){3}[0-9]+$') {
-        $policy.HelperSid
-    }
-} finally { $owner.Dispose() }
-
-if ($Operation -eq 'plan') {
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Security.Principal;
-public static class OepProjectSid {
-    [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
-    static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr sid);
-    [DllImport("advapi32.dll")] static extern IntPtr FreeSid(IntPtr sid);
-    public static string Derive(string name) {
-        IntPtr sid;
-        Marshal.ThrowExceptionForHR(DeriveAppContainerSidFromAppContainerName(name, out sid));
-        try { return new SecurityIdentifier(sid).Value; }
-        finally { FreeSid(sid); }
-    }
-}
-'@
-    $hash = [Security.Cryptography.SHA256]::Create()
-    try {
-        $key = [BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($ProjectPath.ToLowerInvariant() + ':' + $Identity))).Replace('-', '').ToLowerInvariant()
-    } finally { $hash.Dispose() }
-    $profile = $key.Substring(0, 32)
-    @{ profile = $profile; runtime_sid = [OepProjectSid]::Derive('OEP.Project.' + $profile); helper_sid = [string]$helperSid; helper_access = $null } |
-        ConvertTo-Json -Compress
-    exit
-}
+# The plan (the profile name and the accounts) is made in workers/files/windows_project.py, without compiled code.
 
 function New-ProjectRule($Sid, $Access, $Rights = 'ReadAndExecute') {
     if (!$Sid) { return }

@@ -58,7 +58,8 @@ test('the startup marker records an early Windows Job exit and redacts its first
     mkdirSync(data, { recursive: true });
     const control = mkdtempSync(join(data, 'job-'));
     t.after(() => rmSync(control, { recursive: true, force: true }));
-    const redact = redactFields(['Invalid test job scope', control]);
+    // The Python job reports only the exception type, never its message or a path.
+    const redact = redactFields(['ValueError', control]);
     const job = startJob(control, control, { SystemRoot: process.env.SystemRoot, TEMP: control, TMP: control,
       OEP_JOB_TEST_SCOPE: 'invalid' }, redact);
     await assert.rejects(job.ready(), error => {

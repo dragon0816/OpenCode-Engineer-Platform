@@ -17,7 +17,7 @@
 
 - **內建智能體：** OEP 內的 OpenCode 智能體，使用公司 Gateway 模型。本文的主角。
 - **外部幫手：** Codex、Claude Code、Cursor、Gemini CLI，在另一個隔離帳號裡執行。本設計不依賴它們。
-- **隔離容器（AppContainer）：** Windows 內建的沙盒。程式在裡面讀不到使用者資料夾，也沒有網路，除非另外給權限。OEP 的外掛 Python 工作程序已經用它（[plugin-job.ps1](../../scripts/windows/plugin-job.ps1)）。
+- **隔離容器（AppContainer）：** Windows 內建的沙盒。程式在裡面讀不到使用者資料夾，也沒有網路，除非另外給權限。OEP 的外掛 Python 工作程序已經用它（[plugin-job.py](../../scripts/windows/plugin-job.py)）。
 - **能力（Capability）：** Workflow 的一個步驟能呼叫的固定功能，例如「寫檔」、「呼叫模型」、「跑 Python」。清單在 [workflow-definition.ts](../../apps/adapter/src/runs/workflow-definition.ts)。
 - **授權（Grant）：** 擁有者在設定頁明確同意的一項主機資源，例如「可以連這台儀器的這個連接埠，只能查詢」。
 - **試跑（Preview）：** Workflow 用測試值跑一遍，寫入動作只列出計畫不真的寫。OEP 已有。
@@ -396,7 +396,7 @@
 | Model tools | `sessionPermissions` starts with `{action:'*',resource:'*',effect:'deny'}` and only allows `oep_*` broker tools, Skills and trusted custom MCP tools (`apps/adapter/src/opencode/permissions.ts`). OpenCode `bash`, `edit`, `write` and `webfetch` are never allowed for owner sessions. | Security model |
 | Workflow authoring | `WorkflowAuthoring.create` filters `targets.python`, `targets.coding` and `targets.checkpoint` out of the catalog; `suggestRevision` rejects any change to code steps (`apps/adapter/src/runs/workflow-authoring.ts`). Only the owner HTTP routes create drafts. | Security model + missing tool |
 | Workflow run tool | `oep_workflow_run` runs approved, assistant-enabled Workflows only (`apps/adapter/src/opencode/broker-mcp.ts`). | Missing tool |
-| Python | `runWorkflowPython`: 35 s, `dependencies: []`, input copy 4 MiB / 64 files, output 8 files / 64 KiB (`workers/workflows/run_python.py` `OUTPUT_LIMIT`). Runs through `runPythonJob` in an AppContainer with only the `registryRead` capability and no network (`scripts/windows/plugin-job.ps1`, `scripts/phase0/windows-job.cs`). Worker RPC is JSON over stdin/stdout (`workers/plugins/bootstrap.py`). | Missing runtime |
+| Python | `runWorkflowPython`: 35 s, `dependencies: []`, input copy 4 MiB / 64 files, output 8 files / 64 KiB (`workers/workflows/run_python.py` `OUTPUT_LIMIT`). Runs through `runPythonJob` in an AppContainer with only the `registryRead` capability and no network (`scripts/windows/plugin-job.py`, `scripts/phase0/windows-job.cs`). Worker RPC is JSON over stdin/stdout (`workers/plugins/bootstrap.py`). | Missing runtime |
 | Bundled Python | 3.12.10 embeddable (`config/runtime.pin.json`) plus hash-pinned wheels (`tests/oracles/requirements.txt`: openpyxl, pypdf, pypdfium2, defusedxml, et_xmlfile). The embeddable distribution has no `venv`, `ensurepip` or pip. | Missing runtime |
 | Excel | `oep_workbook_write`: 1–4 sheets, string cells ≤ 512 chars (`apps/adapter/src/runs/workbook.ts`). | Missing tool (bulk) |
 | Office COM | Outlook `Save()` draft and Excel COM writes exist only in `scripts/windows/company-workflows-office.ps1`, reachable through fixed company targets. | Missing tool |

@@ -162,9 +162,10 @@ function Find-OEPLeftovers([string]$InstallRoot, [string]$DataRoot) {
     # however the command line quotes it, including \" inside a nested command. Other installations and look-alike
     # paths never match.
     $starter = if ($InstallRoot) { '(?i)(?:^|[\s"])' + [regex]::Escape($InstallRoot) +
-        '\\[^\\"]+\\scripts\\windows\\(?:Start-OEP\.ps1|runtime-job\.ps1|Start-Bundled-OEP\.vbs|Start-OEP\.vbs)(?=\\?"|\s|$)' }
+        '\\[^\\"]+\\scripts\\windows\\(?:Start-OEP\.ps1|runtime-job\.ps1|runtime-job\.py|Start-Bundled-OEP\.vbs|Start-OEP\.vbs)(?=\\?"|\s|$)' }
     $edgeProfile = if ($DataRoot) { '(?i)--user-data-dir="?' + [regex]::Escape((Join-Path $DataRoot 'web-edge\profile')) + '\\?(?:"|\s|$)' }
-    @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'wscript.exe' OR Name = 'msedge.exe'" |
+    # Since 1.0.46 the runtime supervisor is runtime-job.py on the bundled Python; earlier versions ran runtime-job.ps1.
+    @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe' OR Name = 'python.exe' OR Name = 'wscript.exe' OR Name = 'msedge.exe'" |
         Where-Object {
             # Shortcuts name the browser flavor's starter with forward slashes.
             $line = "$($_.CommandLine)".Replace('/', '\')
@@ -173,8 +174,9 @@ function Find-OEPLeftovers([string]$InstallRoot, [string]$DataRoot) {
             else { $starter -and $line -match $starter }
         })
 }
-# The browser flavor runs its service from wscript.exe and Windows PowerShell starters (Start-OEP.ps1 and the
-# runtime-job.ps1 supervisor), and both flavors read web pages in a dedicated Edge profile under the data root.
+# The browser flavor runs its service from wscript.exe and Windows PowerShell starters (Start-OEP.ps1), every flavor
+# runs the runtime supervisor (runtime-job.py, runtime-job.ps1 before 1.0.46), and both flavors read web pages in a
+# dedicated Edge profile under the data root.
 # They end with the service, but after a crash or a forced stop they can stay behind, keep the runtime lock or
 # change data files during a backup. Only this installation's starters and this data root's Edge are ended.
 function Stop-OEPLeftovers([string]$InstallRoot, [string]$DataRoot) {
@@ -187,7 +189,7 @@ function Stop-OEPLeftovers([string]$InstallRoot, [string]$DataRoot) {
     }
     if (!$left.Count) { return }
     # The starter host first, so its "could not start" message never appears; Edge last.
-    $order = @{ 'wscript.exe' = 0; 'powershell.exe' = 1; 'pwsh.exe' = 1; 'msedge.exe' = 2 }
+    $order = @{ 'wscript.exe' = 0; 'powershell.exe' = 1; 'pwsh.exe' = 1; 'python.exe' = 1; 'msedge.exe' = 2 }
     foreach ($process in $left | Sort-Object { $order[$_.Name] }) {
         Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
     }

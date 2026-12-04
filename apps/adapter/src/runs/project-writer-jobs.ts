@@ -8,11 +8,10 @@ import { promisify } from 'node:util';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { windowsProcess } from './process-identity.ts';
 import type { ProjectLocks } from './turn-routing.ts';
-import { helperArgument, jobHelper, jobHelperFailed } from './windows-job-helper.ts';
+import { helperArgument, jobHelper, jobHelperFailed, type JobHelper } from './windows-job-helper.ts';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const kinds = ['helper', 'terminal', 'command'] as const;
-const terminalScript = atRepo('scripts/windows/project-terminal.ps1');
 const run = promisify(execFile);
 const revokedSuffix = '.permit.revoked';
 /** The forms a launch permit takes on disk (unconsumed, consumed, revoked), and a record that was never completed. */
@@ -92,58 +91,57 @@ type Entry = {
   programs?: WriterPrograms;
 };
 
-const powershell = () => join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-const powershellEnv = () => ({ SystemRoot: process.env.SystemRoot || 'C:\\Windows', TEMP: process.env.TEMP, TMP: process.env.TMP });
+const helperEnv = () => ({ SystemRoot: process.env.SystemRoot || 'C:\\Windows', TEMP: process.env.TEMP, TMP: process.env.TMP });
 
 /** Starts a program and returns what it printed; rejects as `execFile` does. */
 type StartProgram = (file: string, args: string[], options: object) => Promise<{ stdout: string }>;
 
 /**
- * Asks the native code about a named Job: through the Job helper program, which starts in a fraction of a second, or
- * through Windows PowerShell where that program is not available (it compiles the same code first, which takes seconds).
+ * Asks the native code about a named Job, through the Job helper (see windows-job-helper.ts).
  *
- * The program has two answers: exit code 0 with its output, and exit code 1 for "cannot tell". Exit code 1 and a
+ * The helper has two answers: exit code 0 with its output, and exit code 1 for "cannot tell". Exit code 1 and a
  * question that ran into its time limit stay unanswered, so the folder stays reserved. Everything else is not an answer
- * of the program at all: it could not be started, Windows or antivirus ended it after its start (an NTSTATUS code such
+ * of the helper at all: it could not be started, Windows or antivirus ended it after its start (an NTSTATUS code such
  * as 0xC0000005, which arrives as a number above 0xC0000000 or as a negative one), or it left with a code it never
- * returns. The program is then given up for this process and the same question is asked through PowerShell. Both
- * questions are safe to ask twice, and when PowerShell cannot answer either, the question stays unanswered.
+ * returns. That is written to the log once and the same question is asked a second time: both questions are safe to
+ * ask twice. When the second start does not answer either, the question stays unanswered. There is no other program
+ * to ask: the Windows PowerShell wrappers that used to be the other way compiled C# at run time, which company
+ * antivirus flags, and were removed with the helper program.
  */
-export async function askJob(helper: string | undefined, helperArgs: string[], scriptArgs: string[],
-  start: StartProgram = run, failed: () => void = jobHelperFailed) {
-  const options = { windowsHide: true, timeout: 20_000, maxBuffer: 4096, env: powershellEnv() } as const;
-  if (helper) {
-    try { return (await start(helper, helperArgs, options)).stdout; }
+export async function askJob(helper: JobHelper | undefined, args: string[], start: StartProgram = run,
+  failed: (reason?: string) => void = jobHelperFailed) {
+  if (!helper) throw new Error('Windows Jobs are not available');
+  const options = { windowsHide: true, timeout: 20_000, maxBuffer: 4096, env: helperEnv() } as const;
+  for (let attempt = 0; ; attempt++) {
+    try { return (await start(helper.file, [...helper.args, ...args], options)).stdout; }
     catch (error) {
       const { code, killed } = error as { code?: unknown; killed?: boolean };
-      if (code === 1 || killed) throw error;
-      failed();
+      if (code === 1 || killed || attempt) throw error;
+      failed('query');
     }
   }
-  return (await start(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
-    '-File', terminalScript, ...scriptArgs], options)).stdout;
 }
 
-const observe = async (helperArgs: string[], scriptArgs: string[]) => askJob(await jobHelper(), helperArgs, scriptArgs);
+const observe = async (args: string[]) => askJob(await jobHelper(), args);
 
 export async function windowsMembers(id: string, stop: boolean) {
-  const stdout = await observe(['members', id, ...(stop ? ['terminate'] : [])], ['-JobId', id, ...(stop ? ['-Terminate'] : [])]);
+  const stdout = await observe(['members', id, ...(stop ? ['terminate'] : [])]);
   if (!/^\d+$/.test(stdout.trim())) throw new Error('Could not verify project writer membership');
   return Number(stdout.trim());
 }
 
 /**
  * Ends single processes of a named Job. The native code identifies each one through the handle it ends it with and
- * asks Windows whether it is a member of the Job (see EndWriterProcesses in project-terminal-job.cs).
+ * asks Windows whether it is a member of the Job (see end_writer_processes in oep_job.py).
  */
 export async function endJobProcesses(id: string, processes: string[]) {
   const listed = processes.filter(process => /^\d{1,10}:[1-9]\d{0,19}$/.test(process));
   if (!listed.length) return;
-  await observe(['end', id, listed.join(',')], ['-JobId', id, '-EndProcesses', listed.join(',')]);
+  await observe(['end', id, listed.join(',')]);
 }
 
 /**
- * The fallback for a machine where the Job observer cannot run (it compiles native code with Add-Type). The wrapper is
+ * The fallback for a machine where the Job observer cannot run (its Python is blocked or missing). The wrapper is
  * identified by the creation time it wrote when it consumed its permit, and identified and ended through one process
  * handle (see windowsProcess), so a process that received its PID later is never touched. Ending the wrapper ends its
  * tree: everything it started is in its kill-on-close Job, and the wrapper holds that Job's only handle. True when the
@@ -173,29 +171,16 @@ async function endProcess(child: ChildProcess) {
   await Promise.race([exited, delay(10_000, undefined, { ref: false })]);
 }
 
-export const writerJobArgs = (job?: WriterJob) => job ? ['-WriterJob', job.id, '-LaunchPermit', job.permit] : [];
-
-const powershellArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', terminalScript];
-
-/**
- * How to start the wrapper that runs one command in a Job in the current directory: the Job helper program when
- * `helper` names it, Windows PowerShell with the wrapper script otherwise. Both run the same native code.
- */
-export function commandWrapper(helper: string | undefined, env: NodeJS.ProcessEnv, executable: string, line: string, stopFile?: string, job?: WriterJob) {
-  const encoded = Buffer.from(line).toString('base64');
-  if (helper) return { file: helper, args: ['command', executable, encoded, String(process.pid), helperArgument(stopFile),
-    helperArgument(job?.id), helperArgument(job?.permit)] };
-  return { file: join(env.SystemRoot || process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    args: [...powershellArgs, '-Executable', executable, '-CommandLine', encoded, '-OwnerProcess', String(process.pid),
-      ...(stopFile ? ['-StopFile', stopFile] : []), ...writerJobArgs(job)] };
+/** How to start the wrapper that runs one command in a Job in the current directory (see oep_job.py). */
+export function commandWrapper(helper: JobHelper, executable: string, line: string, stopFile?: string, job?: WriterJob) {
+  return { file: helper.file, args: [...helper.args, 'command', executable, Buffer.from(line).toString('base64'), String(process.pid),
+    helperArgument(stopFile), helperArgument(job?.id), helperArgument(job?.permit)] };
 }
 
 /** The same for the wrapper of an interactive terminal, which starts `node` with the terminal's worker script. */
-export function terminalWrapper(helper: string | undefined, env: NodeJS.ProcessEnv, node: string, stopFile?: string, job?: WriterJob) {
-  if (helper) return { file: helper, args: ['terminal', node, atRepo('scripts/windows/project-terminal-worker.mjs'), String(process.pid),
+export function terminalWrapper(helper: JobHelper, node: string, stopFile?: string, job?: WriterJob) {
+  return { file: helper.file, args: [...helper.args, 'terminal', node, atRepo('scripts/windows/project-terminal-worker.mjs'), String(process.pid),
     helperArgument(job ? undefined : stopFile), helperArgument(job?.id), helperArgument(job?.permit)] };
-  return { file: join(env.SystemRoot || process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    args: [...powershellArgs, '-Node', node, '-OwnerProcess', String(process.pid), ...(job ? writerJobArgs(job) : stopFile ? ['-StopFile', stopFile] : [])] };
 }
 
 /**
@@ -266,7 +251,7 @@ export class ProjectWriterJobs {
   private launch(id: string) { return join(this.root, id + '.launch'); }
   /** The revoked permit: durable proof that this reservation's wrapper launched nothing and never can. */
   private revoked(id: string) { return join(this.root, id + revokedSuffix); }
-  /** A request to the Job's own wrapper to end single programs (see EndRequested in project-terminal-job.cs). */
+  /** A request to the Job's own wrapper to end single programs (see end_requested in oep_job.py). */
   private endRequest(id: string) { return join(this.root, id + '.end'); }
   private lock(id: string) { return 'writer:' + id; }
 
@@ -396,14 +381,14 @@ export class ProjectWriterJobs {
   /**
    * Ends single programs of a Job. The Job's own wrapper is asked first: it already runs the native code and looks for
    * a request ten times a second, so the programs end within a fraction of a second. Where it does not take the
-   * request (a wrapper that hangs), a new PowerShell process does the same, which takes seconds because it compiles the
-   * native code first. Both verify each process the same way: it is the reported one and a member of this Job.
+   * request (a wrapper that hangs), a new start of the Job helper does the same. Both verify each process the same
+   * way: it is the reported one and a member of this Job.
    */
   private async endInJob(entry: Entry, processes: string[]) {
     const { id } = entry.record;
     const listed = processes.filter(process => /^\d{1,10}:[1-9]\d{0,19}$/.test(process));
     if (!listed.length) return;
-    // A list the wrapper would not take (see EndRequestLimit in project-terminal-job.cs) goes the other way at once.
+    // A list the wrapper would not take (see END_REQUEST_LIMIT in oep_job.py) goes the other way at once.
     if (entry.wrapper && running(entry.wrapper) && listed.join(',').length <= endRequestLimit && await this.requestEnd(id, listed)) return;
     await this.endProcesses(id, listed);
   }

@@ -7,7 +7,9 @@ import subprocess
 import struct
 import sys
 import threading
+import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -173,19 +175,17 @@ class Negotiate(HomeCase):
         self.assertEqual((binding.kind, binding.Buffer), (14, negotiate.endpoint_binding(cert, "sha256")))
 
     def test_system_proxy_uses_winhttp_routes_and_tunnels_to_the_upstream(self):
-        helper = self.home / "oep-system-proxy.exe"
-        helper.write_bytes(b"synthetic helper")
-        helper.with_suffix(".sha256").write_text(hashlib.sha256(helper.read_bytes()).hexdigest(), encoding="ascii")
         url = "https://upstream.example.invalid/"
-        with patch.object(system_proxy, "helper_reply", side_effect=[
+        with patch.object(system_proxy.sys, "platform", "win32"), patch.object(system_proxy, "helper_reply", side_effect=[
             {"autoDetect": True, "proxy": "https=static.invalid:9999"},
             {"list": "PROXY proxy.invalid:8080; DIRECT", "bypass": "*.other.invalid"},
         ]) as reply:
-            routes = system_proxy.system_routes(url, self.home)
+            routes = system_proxy.system_routes(url)
         self.assertEqual(routes, (("proxy.invalid", 8080), None))
         self.assertEqual(reply.call_args.kwargs, {"op": "auto", "url": url, "pac": "", "detect": True})
-        with patch.object(system_proxy, "helper_reply", return_value={"proxy": "https=static.invalid:9999", "bypass": "*.example.invalid"}):
-            self.assertEqual(system_proxy.system_routes(url, self.home), (None,))
+        with patch.object(system_proxy.sys, "platform", "win32"), patch.object(
+                system_proxy, "helper_reply", return_value={"proxy": "https=static.invalid:9999", "bypass": "*.example.invalid"}):
+            self.assertEqual(system_proxy.system_routes(url), (None,))
         calls = []
 
         class Tunnel:
@@ -201,15 +201,29 @@ class Negotiate(HomeCase):
         negotiate.open_connection(("upstream.example.invalid", 443), routes, Tunnel, float("inf"))
         self.assertEqual(calls, [("connect to", "proxy.invalid", 8080),
                                  ("tunnel to", "upstream.example.invalid", 443), ("connected",)])
-        helper.write_bytes(b"changed")
-        with patch.object(system_proxy, "helper_reply") as reply, self.assertRaises(system_proxy.ProxyUnavailable):
-            system_proxy.system_routes(url, self.home)
+        # Windows could not be asked, or said that a PAC script applies and then gave no answer: no route is made up.
+        for replies in ([OSError("synthetic")], [{"read": False}], [{"autoDetect": True}, {"error": "winhttp-12180"}]):
+            with patch.object(system_proxy.sys, "platform", "win32"), patch.object(
+                    system_proxy, "helper_reply", side_effect=replies), self.assertRaises(system_proxy.ProxyUnavailable):
+                system_proxy.system_routes(url)
+        # Loopback never goes through a proxy, and Windows is not asked about it.
+        with patch.object(system_proxy, "helper_reply") as reply:
+            self.assertEqual(system_proxy.system_routes("https://localhost:4000/"), (None,))
         reply.assert_not_called()
-        helper.unlink()
-        helper.with_suffix(".sha256").unlink()
-        (self.home / "runtime.json").write_text("{}", encoding="ascii")
-        with self.assertRaises(system_proxy.ProxyUnavailable):
-            system_proxy.system_routes(url, self.home)
 
+    @unittest.skipUnless(sys.platform == "win32", "WinHTTP")
+    def test_winhttp_is_read_in_process_without_a_helper_program(self):
+        config = system_proxy.helper_reply(op="config")
+        self.assertEqual(sorted(config), ["autoConfigUrl", "autoDetect", "bypass", "proxy", "read"])
+        self.assertIsInstance(config["read"], bool)
+        self.assertIsInstance(config["autoDetect"], bool)
+        # Neither a PAC address nor detection: WinHTTP refuses the question (error 87), and that is reported as such.
+        self.assertEqual(system_proxy.helper_reply(op="auto", url="https://upstream.example.invalid/", pac="", detect=False),
+                         {"error": "winhttp-87"})
+        with self.assertRaises(system_proxy.ProxyUnavailable):
+            system_proxy.helper_reply(op="other")
+        source = Path(system_proxy.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("subprocess", source)
+        self.assertNotIn(".exe", source)
 
 original = negotiate.get_token

@@ -11,7 +11,7 @@ import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
 import { bundlePythonData } from './python-data.mjs';
 import { bundleLlmGateway } from './llm-gateway.mjs';
-import { bundleWindowsHelpers } from './windows-helpers.mjs';
+import { checkReleaseBinaries } from './binary-allowlist.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { upstreamBlockingHits, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
@@ -47,7 +47,7 @@ const exact = new Set([
   'workers/plugins/bootstrap.py', 'workers/workflows/runner.py', 'workers/workflows/run_python.py', 'workers/workflows/check_change.py',
   'workers/workflows/card_signatures.py', 'scripts/windows/business-card-chart.ps1',
   'workers/workflows/ncc_plan.py', 'workers/workflows/ncc_document.py', 'workers/workflows/ncc_rules.py',
-  'scripts/phase0/windows-job.cs', 'scripts/knowledge/migrate.ts', 'scripts/knowledge/verify-aep-bi.py',
+  'scripts/knowledge/migrate.ts', 'scripts/knowledge/verify-aep-bi.py',
   'tests/oracles/verify_xlsx.py', 'tests/oracles/requirements.txt', 'tests/fixtures/d08/oracle.json',
   'tests/fixtures/knowledge/gold.ts', 'tests/fixtures/knowledge/gold.v1.json', 'tests/fixtures/knowledge/gold.v2.json',
   'workers/office/xlsx_to_text.py', 'workers/files/windows_write.py', 'workers/files/windows_probe.py', 'docs/OPERATIONS.md', 'docs/validation/p2-windows-web.md', 'workers/office/reference_extractors.py', 'workers/files/windows_reference.py', 'workers/bi/worker.py',
@@ -238,7 +238,6 @@ async function main() {
       await slimNodeModules(files, productionPackages(lock).map(([path]) => path).filter(path => path !== ptyPackage));
       components.push(...desktopBuildTools(lock, runtimePin));
     }
-    await bundleWindowsHelpers(files, root, scratch, download);
     Object.assign(files, complianceArtifacts(components));
 
     const manifestPath = 'config/release.manifest.json';
@@ -251,7 +250,10 @@ async function main() {
       files: Object.keys(files).sort().map((path) => ({ path, size: files[path].byteLength, sha256: sha256(files[path]) })) });
     const zip = zipSync(Object.fromEntries(Object.keys(files).sort().map((path) =>
       [path, files[path]])), { level: 0, mtime: new Date(2000, 0, 1) });
-    scan(unzipSync(zip));
+    const shipped = unzipSync(zip);
+    scan(shipped);
+    // Every program and library in the archive must be a third party's, from a pinned download. OEP ships none of its own.
+    const binaries = checkReleaseBinaries(shipped, { ptyBinary });
     mkdirSync(resolve(output), { recursive: true });
     const filename = 'OEP-' + version + '-windows-x64' + (variant ? '-' + variant : '') + '.zip';
     writeFileSync(resolve(output, filename), zip);
@@ -260,6 +262,7 @@ async function main() {
       .sort().map((name) => sha256(name === filename ? zip : readFileSync(resolve(output, name))) + '  ' + name + '\n');
     writeFileSync(resolve(output, 'SHA256SUMS'), sums.join(''));
     console.log(filename + ' SHA-256 ' + sha256(zip) + '。敏感資料掃描通過。');
+    console.log('執行檔與程式庫 ' + binaries.total + ' 個，全部在允許清單內：' + binaries.summary + '。');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
