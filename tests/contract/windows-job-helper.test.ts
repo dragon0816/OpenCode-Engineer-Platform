@@ -49,9 +49,9 @@ test('plugin recovery and CLI wrappers can use an existing Job assembly without 
     ['plugin-job.ps1', '', ''],
     ['helper-process-job.ps1', '-Executable $env:OEP_TEST_EXE -CommandLine $env:OEP_TEST_LINE -Directory $env:TMP', '12345'],
   ]) {
-    const { stdout } = await run(windowsPowerShell, ['-NoProfile', '-NonInteractive', '-Command',
+    const { stdout }: { stdout: string } = await run(windowsPowerShell, ['-NoProfile', '-NonInteractive', '-Command',
       "function Add-Type { throw 'runtime compilation requested' }; & $env:OEP_TEST_SCRIPT " + args],
-    { windowsHide: true, timeout: 30_000, env: { SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root,
+    { encoding: 'utf8', windowsHide: true, timeout: 30_000, env: { SystemRoot: process.env.SystemRoot, TEMP: root, TMP: root,
       OEP_JOB_ASSEMBLY: assembly.path, OEP_PLUGIN_RECOVER: '1', OEP_PLUGIN_INSTANCE: randomUUID().replaceAll('-', ''),
       OEP_TEST_SCRIPT: resolve('scripts/windows', script), OEP_TEST_EXE: process.execPath,
       OEP_TEST_LINE: Buffer.from(command).toString('base64') } });

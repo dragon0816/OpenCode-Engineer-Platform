@@ -4,18 +4,17 @@ import { extname, join } from 'node:path';
 import { test } from 'node:test';
 import { isWindowsSecurityBlock } from '../../packages/contracts/src/windows-security-block.ts';
 
-// Explicit installation or development entry points, and the explicitly
-// requested third-party CLI installers. Background wrappers in the
-// same files are still checked line by line.
-const interactiveBypass = new Map([
-  ['apps/adapter/src/runs/external-install.ts', /'-Command', command|'-File', codexScript/],
-  ['scripts/release/Install OEP.cmd', /Install-OEP\.ps1/],
-  ['scripts/phase0/windows-native-probe.ts', /windows-opencode-job\.ps1/],
-  ['scripts/phase0/windows-job.ps1', /-WorkerRoot/],
+// The explicitly requested vendor bootstrap launches a remote installer with -Command.
+const interactiveBypass = 'apps/adapter/src/runs/external-install.ts';
+const sharedFilePolicies = new Map([
+  ['...powerShellSwitches', 'apps/adapter/src/llm-gateway/lan.ts'],
+  ['*POWERSHELL_SWITCHES', 'workers/python/oep_gateway/token_refresh.py'],
 ]);
+const remoteSigned = /-ExecutionPolicy(?:['"\x60]\s*,\s*['"\x60]|\s+)RemoteSigned\b/i;
 
-test('OEP source launches no encoded PowerShell and reserves Bypass for explicit actions', () => {
+test('OEP launches no encoded PowerShell and uses RemoteSigned for every script file', () => {
   const failures: string[] = [];
+  const fileLaunches: string[] = [];
   const encodedSwitch = /(?:^|['"\s])-(?:encodedcommand|enc)(?=$|['"\s])/i;
   const bypass = /-ExecutionPolicy(?:['"\x60]\s*,\s*['"\x60]|\s+)Bypass\b/i;
   for (const root of ['apps', 'scripts', 'workers', 'packages']) {
@@ -26,12 +25,24 @@ test('OEP source launches no encoded PowerShell and reserves Bypass for explicit
       const source = readFileSync(path, 'utf8').replace(/^[\t ]*(?:\/\/|\/\*|#|\*)[^\r\n]*/gm, '').replace(/(?:[\x60^]|,)\s*\r?\n(?=\s*[^\r\n])/g, ', ');
       for (const [index, line] of source.split(/\r?\n/).entries()) {
         if (/^\s*(?:\/\/|\/\*|#|\*)/.test(line)) continue;
-        if (encodedSwitch.test(line) || (bypass.test(line) && !interactiveBypass.get(path)?.test(line))) {
-          failures.push(path + ':' + (index + 1));
+        const location = path + ':' + (index + 1);
+        if (encodedSwitch.test(line) || (bypass.test(line) && (path !== interactiveBypass || !line.includes("'-Command', command")))) {
+          failures.push(location + ' uses encoded arguments or Bypass');
         }
+        const file = /(['"\x60])-File\1\s*,|\s-File(?=\s|$)/i.exec(line);
+        if (!file || /Get-ChildItem\b/i.test(line)) continue;
+        fileLaunches.push(location);
+        const switches = line.slice(0, file.index);
+        const shared = [...sharedFilePolicies].find(([variable]) => switches.includes(variable));
+        const policy = shared
+          ? readFileSync(shared[1], 'utf8').split(/\r?\n/).find(text => text.includes(shared[0].slice(shared[0].startsWith('*') ? 1 : 3)))
+          : switches;
+        if (!remoteSigned.test(policy ?? '')) failures.push(location + ' lacks RemoteSigned');
       }
     }
   }
+  assert.ok(fileLaunches.some(location => location.startsWith('apps/launcher/src/job-object.ts:')));
+  assert.ok(fileLaunches.some(location => location.startsWith('workers/python/oep_gateway/token_refresh.py:')));
   assert.deepEqual(failures, []);
 });
 

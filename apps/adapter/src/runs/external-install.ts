@@ -92,7 +92,7 @@ function installSteps(provider: InstallableHelper, owner: NodeJS.ProcessEnv): St
   // Codex: npm when the computer has it, otherwise the official Windows build from GitHub. OEP ships no npm.
   const folder = codexInstallFolder(owner);
   return [...npmStep(), ...(folder ? [{ file: windowsPowerShell(owner),
-    args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', codexScript, '-Destination', folder] }] : [])];
+    args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', codexScript, '-Destination', folder] }] : [])];
 }
 
 export function externalHelperInstaller(owner: NodeJS.ProcessEnv = process.env, run = runHelperProcess): HelperInstaller {

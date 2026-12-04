@@ -36,12 +36,12 @@ In the table, **N** means `-NoProfile -NonInteractive`, **L** adds `-NoLogo`, **
 | `desktop-installer.nsi` | User-started setup, preflight, extract or launch | N B File via Sysnative | N R File via Sysnative | Installer progress and preflight can compile |
 | `Install-OEPDesktop.ps1` maintenance child | User-started setup install or upgrade | N B Command, hidden | N R File, hidden | Maintenance may compile its archive reader |
 | `gateway-handoff.ts` | Explicit installation of a supplied Gateway pack | N B File, hidden | N R File, hidden | Pack-defined |
-| `Install OEP.cmd` | User-started portable install | N B File | N B File | Install may compile archive reader |
+| `Install OEP.cmd` | User-started portable install | N B File | N R File | Install may compile archive reader |
 | `Check-OEP-Prereqs.ps1` | User-started prerequisite check | N B File | N R File | No |
 | `OEP-Maintenance.ps1` uninstall entries | User chooses uninstall | NoProfile NoExit R Command | Same | Maintenance may compile archive reader |
-| `external-install.ts` | User explicitly installs a vendor CLI | NoProfile B Command for vendor bootstrap, N B File for Codex fallback | Same | Vendor-defined |
+| `external-install.ts` | User explicitly installs a vendor CLI | NoProfile B Command for vendor bootstrap, N B File for Codex fallback | NoProfile B Command for vendor bootstrap, N R File for Codex fallback | Vendor-defined |
 | `build-release.mjs` | Release build scanner | N Command reads named local environment values | Same | No |
-| `phase0/windows-native-probe.ts`, `phase0/windows-job.ps1` | Explicit development probe | N B File | Same | Yes |
+| `phase0/windows-native-probe.ts`, `phase0/windows-job.ps1` | Explicit development probe | N B File | N R File | Yes |
 | `phase0/isolation-benchmark.ts` | Explicit development benchmark | N Command | Same | No |
 
 The background paths that still compile C# in packaged releases are Credential Manager reads or writes via `Invoke-OEPMcpCredentials.ps1` and `Invoke-OEPProjectSecrets.ps1`, and project folder ACL operations via `project-folder-acl.ps1`. An unbundled or missing Job helper can also cause the runtime, plugin, helper or terminal wrappers to compile their shipped Job sources. The source proxy fallback compiles its WinHTTP interop class on first use.
