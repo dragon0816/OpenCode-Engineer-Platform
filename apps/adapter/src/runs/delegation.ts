@@ -281,6 +281,30 @@ export class DelegationService {
     return this.ledger.inspect(id);
   }
 
+  /**
+   * The owner's Stop of a parent turn ends what it delegated: queued delegations are cancelled and running ones,
+   * helper runs included, are stopped like the card's Stop (Tech Lead decision 2026-12-04). Never throws.
+   */
+  async cancelForParent(store: WebStore['runStore'], runId: string) {
+    await this.cancelAll(() => this.ledger.openForParent(store, runId));
+  }
+
+  /** Archiving or deleting an assistant ends the delegations of its conversations, wherever their child runs. */
+  async cancelForAgent(agentId: string) {
+    await this.cancelAll(() => this.ledger.openForAgent(agentId));
+  }
+
+  private async cancelAll(open: () => readonly string[]) {
+    let ids: readonly string[];
+    try { ids = open(); }
+    catch {
+      console.error('OEP could not list the delegations of a stopped turn');
+      return;
+    }
+    const results = await Promise.allSettled(ids.map((id) => this.cancel(id)));
+    if (results.some(({ status }) => status === 'rejected')) console.error('OEP could not stop every delegation of a stopped turn');
+  }
+
   private changed(id: string, committed: boolean) {
     if (committed) {
       const row = this.ledger.get(id);

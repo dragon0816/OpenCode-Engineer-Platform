@@ -52,7 +52,7 @@ function fixture() {
     return { session, input, invoke: (tool: string, args: Record<string, unknown>) =>
       service.invoke(tool, args, turn, new AbortController().signal) };
   };
-  return { store, folders, create, start, [Symbol.dispose]: () => store.close() };
+  return { store, service, folders, create, start, [Symbol.dispose]: () => store.close() };
 }
 
 test('project helper delegation records model-written tasks and verifies the existing argument and source scope', {
@@ -86,7 +86,8 @@ test('project helper delegation records model-written tasks and verifies the exi
   assert.deepEqual(projectTurn.invoke(delegateTool, args), receipt);
   const row = f.store.delegations.get(receipt.delegationId)!;
   assert.equal(row.targetAgentId, helperId);
-  assert.equal(row.reservedMs, 0);
+  // F3: a helper task the orchestrator wrote has the owner's time per delegation instead of no deadline.
+  assert.equal(row.reservedMs, f.store.delegations.budgets().executionMsPerDelegation);
   const work = f.store.workItems.get(row.workId)!;
   assert.equal(work.payload.task, task);
   assert.equal(work.effectClass, 'write');
@@ -144,4 +145,32 @@ test('result reads return project paths, full replies and failure reasons only t
   assert.equal(withheldTools([], 'Ordinary prompt').withheld.has(delegationResultTool), true);
   assert.equal(withheldTools([{ role: 'assistant', tool_calls: [{ function: { name: delegateTool } }] }], 'Ordinary prompt')
     .withheld.has(delegationResultTool), false);
+});
+
+test('stopping a parent turn or archiving its assistant cancels the delegations it started', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  using f = fixture();
+  const project = guardedFixtureDirectory('oep-project-stop-contract-');
+  f.create('project-writer', project);
+  f.create('project-lead', project);
+  const first = f.start('project-lead');
+  const second = f.start('project-lead');
+  const other = f.start('main');
+  f.create('synthetic-reviewer');
+  const queue = (turn: typeof first, specialistId: string, requestKey: string) =>
+    (turn.invoke(delegateTool, { specialistId, requestKey, task: 'Synthetic queued task ' + requestKey }) as { delegationId: string }).delegationId;
+  const helper = queue(first, helperId, 'helper');
+  const gateway = queue(first, 'project-writer', 'gateway');
+  const later = queue(second, helperId, 'later');
+  const unrelated = queue(other, 'synthetic-reviewer', 'unrelated');
+  const status = (id: string) => f.store.delegations.get(id)!.status;
+  assert.deepEqual(f.store.delegations.openForParent('web', first.input.id), [helper, gateway]);
+  await f.service.cancelForParent('web', first.input.id);
+  assert.deepEqual([status(helper), status(gateway), status(later), status(unrelated)], ['cancelled', 'cancelled', 'queued', 'queued']);
+  // A delegation that outlived its parent turn ends with the assistant whose conversation started it.
+  assert.deepEqual(f.store.delegations.openForAgent('project-lead'), [later]);
+  await f.service.cancelForAgent('project-lead');
+  assert.deepEqual([status(later), status(unrelated)], ['cancelled', 'queued']);
+  assert.equal((f.store.delegations.inspect(later)!.result || undefined)?.reasonCode, 'cancelled-before-dispatch');
 });

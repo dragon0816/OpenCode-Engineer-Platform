@@ -27,6 +27,7 @@ const implement = 'Implement the synthetic temperature converter.';
 const testTask = 'Write unittest coverage for the temperature converter in convert.py.';
 const quotaTask = 'Synthetic helper quota case';
 const draftTask = 'Draft a synthetic project note.';
+const gatewayHold = 'Synthetic gateway hold';
 const code = 'def fahrenheit(celsius):\n    return celsius * 9 / 5 + 32\n';
 
 test('a gateway project orchestrator builds and tests a Python program with a gateway specialist and Claude Code', {
@@ -45,6 +46,11 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
   let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
   let db: DatabaseSync | undefined;
   let modelFailure: unknown;
+  let parentHeld = false;
+  const untilAborted = async (signal: AbortSignal | null | undefined) => {
+    assert.ok(signal);
+    if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+  };
   const readDelegation = async (wire: string) => {
     const id = /"delegationId"\s*:\s*"([a-f\d-]{36})"/.exec(wire)?.[1];
     assert.ok(id, wire);
@@ -76,6 +82,11 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
         assert.match(outputs[1], /"exitCode"\s*:\s*0/);
         return reply('Implemented the temperature converter.');
       }
+      if (input.includes(gatewayHold)) {
+        assert.equal(request.model, specialist);
+        await untilAborted(init.signal);
+        return reply('Stopped.');
+      }
       if (input.includes(draftTask)) {
         assert.equal(request.model, specialist);
         const args = ['-c', 'from pathlib import Path\nPath("draft.txt").write_text("Review this draft.")'];
@@ -86,6 +97,15 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
         return reply('Staged the draft for review.');
       }
       assert.equal(request.model, alias);
+      if (input.includes('Delegate and hold the turn')) {
+        // The owner's Stop of this turn must end everything it delegated (Tech Lead decision 2026-12-04).
+        if (step === 0) return delegate(helperId, 'Synthetic hold helper running', 'hold-running');
+        if (step === 1) return delegate(writer, gatewayHold, 'hold-gateway');
+        if (step === 2) return delegate(helperId, 'Synthetic hold helper queued', 'hold-queued');
+        parentHeld = true;
+        await untilAborted(init.signal);
+        return reply('Stopped.');
+      }
       if (input.includes('Start a helper we can stop')) {
         if (step === 0) return delegate(helperId, 'Synthetic hold helper', 'stop');
         return reply('The synthetic helper is queued.');
@@ -191,11 +211,27 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
     const cancelled = await json(await api.post(`/api/delegations/${stopped}/cancel`, {}));
     assert.equal(cancelled.result.status, 'cancelled');
     assert.equal(cancelled.result.reasonCode, 'cancelled-by-owner');
+    // Stop of the parent turn cascades to its queued, running and helper delegations.
+    const held = randomUUID();
+    await json(await api.post(`${route}/turns`, { id: held, text: 'Delegate and hold the turn', attachments: [], workbook: false }), 202);
+    await until(async () => parentHeld && fixture.launches() === 3 ? true : undefined, 120_000);
+    const stoppedTurn = await json(await api.post(`${route}/cancel-turn`, { id: held }));
+    assert.equal(stoppedTurn.state, 'cancelled');
+    const cascaded = await until(async () => {
+      const rows = db!.prepare('SELECT status,result FROM delegations WHERE parent_run_id=? ORDER BY rowid').all(held);
+      return rows.length === 3 && rows.every(row => row.status === 'cancelled') ? rows : undefined;
+    }, 60_000);
+    // The first helper was running; the others were queued or waiting for the folder, depending on the dispatcher.
+    const reasons = cascaded.map(row => JSON.parse(String(row.result)).reasonCode);
+    assert.equal(reasons[0], 'cancelled-by-owner');
+    assert.ok(reasons.every(reason => ['cancelled-before-dispatch', 'cancelled-by-owner'].includes(reason)), reasons.join());
+    // A helper that has not started yet is never launched after the Stop.
+    assert.equal(fixture.launches(), 3);
     const afterQuota = await turn('Check the reported helper failure');
     const failed = afterQuota.delegations.at(-1);
     assert.equal(failed.status, 'failed');
     assert.equal(failed.reasonCode, 'external-cli-quota');
-    assert.equal(fixture.launches(), 3);
+    assert.equal(fixture.launches(), 4);
     await json(await api.post(`/api/agents/${writer}`, { action: 'edit', revision: programmer.revision,
       projectFolder: { path: project, mode: 'review', classification: 'unclassified', confirm: true } }));
     const reviewed = await turn('Delegate a draft for review');
@@ -207,6 +243,16 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
     assert.equal(change.state, 'pending');
     assert.equal(change.files[0].path, 'draft.txt');
     assert.equal(existsSync(join(project, 'draft.txt')), false);
+    // Archiving the orchestrator ends the helper delegation its conversation still runs under the writer.
+    const lingering = await turn('Start a helper we can stop');
+    const running = lingering.delegations.at(-1).delegationId;
+    await until(async () => fixture.launches() === 5 ? true : undefined, 60_000);
+    const { agents } = await json(await api.get('/api/agents'));
+    const current = agents.find((value: { id: string }) => value.id === orchestrator.id);
+    await json(await api.post(`/api/agents/${orchestrator.id}`, { action: 'archive', revision: current.revision }));
+    const archived = db.prepare('SELECT status,result FROM delegations WHERE id=?').get(running)!;
+    assert.equal(archived.status, 'cancelled');
+    assert.equal(JSON.parse(String(archived.result)).reasonCode, 'cancelled-by-owner');
   } finally {
     db?.close();
     try { await adapter?.close(); } finally { assert.equal((await runtime.stop()).orphans, 0); }

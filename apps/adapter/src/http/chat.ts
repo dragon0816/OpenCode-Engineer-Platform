@@ -2085,28 +2085,35 @@ export class ChatService {
   }
 
   async stopAgentWork(agentID: string) {
-    const turns = this.store.agentOpenTurns(agentID);
-    // Stop every claimed turn before awaiting one. Freeing a seat cannot start another turn of this project.
-    for (const { run } of turns) this.executing.get(run)?.stop.abort();
-    for (const { session: sessionID, run } of turns) {
-      const session = this.store.sessions(true, sessionID)[0];
-      if (!session) continue;
-      const current = this.store.get(run);
-      if (active.has(current.state) || current.state === 'indeterminate' && current.external) await this.cancel(session, run);
-      const work = this.dispatcher.items.byRun(this.store.runStore, run);
-      if (work?.state === 'running' && active.has(current.state)) await this.dispatcher.wait(work.id);
-      const latest = this.store.get(run);
-      if (latest.state === 'verified' || latest.state === 'failed' || latest.state === 'cancelled' || this.executing.has(run)) continue;
-      const remaining = work && this.dispatcher.items.get(work.id);
-      // Work another process step just claimed or settled keeps its own outcome.
-      if (latest.external?.helperJob && latest.state === 'indeterminate' && !this.helperStopped(latest)) continue;
-      if (remaining?.state === 'running' ||
-          remaining?.state === 'indeterminate' && !(remaining.leaseId && this.dispatcher.items.resolve(remaining.id, remaining.leaseId, 'cancelled')) ||
-          remaining?.state === 'queued' && !this.dispatcher.cancel(remaining.id)) continue;
-      if (work) this.modelSeat.release(work.id);
-      this.store.change(run, 'cancelled', { finishedAt: Date.now(),
-        errors: [...latest.errors ?? [], 'Stopped because the owner archived or deleted the assistant'] });
-      this.notify(session.id);
+    // Delegations of this assistant's conversations can outlive their parent turn, and a standing helper's child run
+    // belongs to the project's writer, so they are ended by their parent conversation (Tech Lead decision 2026-12-04).
+    const delegated = this.delegations?.cancelForAgent(agentID);
+    try {
+      const turns = this.store.agentOpenTurns(agentID);
+      // Stop every claimed turn before awaiting one. Freeing a seat cannot start another turn of this project.
+      for (const { run } of turns) this.executing.get(run)?.stop.abort();
+      for (const { session: sessionID, run } of turns) {
+        const session = this.store.sessions(true, sessionID)[0];
+        if (!session) continue;
+        const current = this.store.get(run);
+        if (active.has(current.state) || current.state === 'indeterminate' && current.external) await this.cancel(session, run);
+        const work = this.dispatcher.items.byRun(this.store.runStore, run);
+        if (work?.state === 'running' && active.has(current.state)) await this.dispatcher.wait(work.id);
+        const latest = this.store.get(run);
+        if (latest.state === 'verified' || latest.state === 'failed' || latest.state === 'cancelled' || this.executing.has(run)) continue;
+        const remaining = work && this.dispatcher.items.get(work.id);
+        // Work another process step just claimed or settled keeps its own outcome.
+        if (latest.external?.helperJob && latest.state === 'indeterminate' && !this.helperStopped(latest)) continue;
+        if (remaining?.state === 'running' ||
+            remaining?.state === 'indeterminate' && !(remaining.leaseId && this.dispatcher.items.resolve(remaining.id, remaining.leaseId, 'cancelled')) ||
+            remaining?.state === 'queued' && !this.dispatcher.cancel(remaining.id)) continue;
+        if (work) this.modelSeat.release(work.id);
+        this.store.change(run, 'cancelled', { finishedAt: Date.now(),
+          errors: [...latest.errors ?? [], 'Stopped because the owner archived or deleted the assistant'] });
+        this.notify(session.id);
+      }
+    } finally {
+      await delegated;
     }
   }
 
@@ -2117,6 +2124,17 @@ export class ChatService {
   async cancel(session: WebSession, id: string, byOwner = true) {
     const run = this.store.turn(session.id, id)?.run;
     if (!run) throw new HttpError(404, 'turn-not-found');
+    // The owner's Stop also ends what this turn delegated: queued, running and helper delegations (Tech Lead decision
+    // 2026-12-04). An interrupt that makes room for a replacement message leaves them running.
+    const delegated = byOwner ? this.delegations?.cancelForParent(this.store.runStore, id) : undefined;
+    try {
+      return await this.cancelTurn(session, id, run, byOwner);
+    } finally {
+      await delegated;
+    }
+  }
+
+  private async cancelTurn(session: WebSession, id: string, run: RunRecord, byOwner: boolean) {
     const execution = this.executing.get(id);
     if (execution && active.has(run.state)) {
       // The owner's Stop bounds every wait for OpenCode from here on (see OwnerStop), also when a stop OEP asked for

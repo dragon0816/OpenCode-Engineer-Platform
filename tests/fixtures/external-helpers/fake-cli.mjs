@@ -66,7 +66,7 @@ if (provider === 'grandchild') {
     assert.deepEqual(flags.slice(flags.indexOf('--disallowedTools') + 1, flags.indexOf('--disallowedTools') + 4), ['mcp__*', 'Bash', 'PowerShell']);
     assert.equal(Object.keys(process.env).some(key => key.toUpperCase().startsWith('OEP_')), false);
     const emit = (result, is_error = false) => console.log(JSON.stringify({ type: 'result', subtype: 'success', result, is_error }));
-    if (task === 'Synthetic hold helper') {
+    if (task.startsWith('Synthetic hold helper')) {
       await new Promise(() => setInterval(() => {}, 1000));
     }
     if (task === 'Synthetic helper quota case') {

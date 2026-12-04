@@ -251,6 +251,23 @@ export class DelegationLedger {
     return { ...row, completionOutboxed };
   }
 
+  /** Queued and running delegations that a parent turn started, for the owner's Stop of that turn. */
+  openForParent(store: DelegationParent['store'], runId: string) {
+    return this.db.prepare(`SELECT id FROM delegations WHERE parent_store=? AND parent_run_id=? AND status IN ('queued','running')
+      ORDER BY rowid`).all(store, runId).map(({ id }) => String(id));
+  }
+
+  /**
+   * Queued and running delegations of the web conversations an assistant owns, for archiving or deleting it. A
+   * delegation can outlive its parent turn, and its child run may belong to another assistant (a standing helper runs
+   * under the project's writer), so the assistant's own open turns do not find it.
+   */
+  openForAgent(agentId: string) {
+    return this.db.prepare(`SELECT d.id FROM delegations d JOIN session_ownership o ON o.session_id=d.parent_session_id
+      WHERE d.parent_store='web' AND o.agent_id=? AND d.status IN ('queued','running') ORDER BY d.rowid`)
+      .all(agentId).map(({ id }) => String(id));
+  }
+
   /** Whether a conversation has a finished delegation, so its turns are offered the tool that reads a result again. */
   hasFinished(store: DelegationParent['store'], sessionId: string) {
     return Boolean(this.db.prepare('SELECT 1 FROM delegations WHERE parent_store=? AND parent_session_id=? AND finished_at IS NOT NULL LIMIT 1')
@@ -404,7 +421,7 @@ export class DelegationLedger {
     if (!row || !(resolving ? row.status === 'indeterminate' : row.status === 'queued' || row.status === 'running')) {
       throw new DelegationError('DELEGATION_LEASE_UNAVAILABLE');
     }
-    // An external helper delegation reserves 0 ms: it has no deadline, so its whole elapsed time is recorded.
+    // An owner-confirmed external helper delegation reserves 0 ms: it has no deadline, so its whole elapsed time is recorded.
     const elapsedMs = resolving ? row.elapsedMs : row.reservedMs > 0 ? Math.min(row.reservedMs, this.elapsed(id)) : this.elapsed(id);
     const { status, reasonCode } = result;
     const response = { ...result, delegationId: id };
@@ -477,7 +494,10 @@ export class DelegationLedger {
       request_hash,status,reserved_requests,reserved_tools,reserved_ms,created_at,destination)
       VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)`).run(id, item.id, parent.store, parent.sessionId, parent.runId, input.specialistId,
       input.requestKey, hash, budget.modelRequestsPerDelegation, budget.toolCallsPerDelegation,
-      project?.provider ? 0 : external?.executionMs ?? budget.executionMsPerDelegation, now,
+      // A helper task the orchestrator wrote has the owner's time per delegation, as a Gateway specialist has: the
+      // model, not the owner, started it (Tech Lead decision 2026-12-04). An owner-confirmed external selection keeps
+      // the 0 ms of the owner decision of 2026-12-01 (no OEP deadline).
+      external?.executionMs ?? budget.executionMsPerDelegation, now,
       JSON.stringify(parent.channel ?? { sessionId: parent.sessionId }));
     this.addKey(parent, input.requestKey, id);
     this.addFiles(id, 'inbound', files);
