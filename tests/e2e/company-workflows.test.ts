@@ -53,6 +53,8 @@ test('company Workflows use Chromium and the owner API', async (context) => {
       const click = (query: string) => page.evaluate(find(query) + '.click()');
       const field = (key: string) => '[data-workflow-field=' + JSON.stringify(key) + ']';
       const action = (key: string) => '[data-workflow-action=' + key + ']';
+      const installed = () => page.ready(find('.workflow-chat-permission:not([hidden])') +
+        ' && !' + find(action('run')) + '?.disabled');
       const select = async (key: string, value: string) => page.evaluate(`(() => {
         const input = ${find(field(key))};
         input.value = ${JSON.stringify(value)};
@@ -108,7 +110,7 @@ test('company Workflows use Chromium and the owner API', async (context) => {
         assert.match(JSON.stringify(await output()), /confirmed calibration/);
         assert.equal(fake.writes.length, 0);
         await click(action('approve'));
-        await page.ready(find(action('run')) + ' && !' + find(action('run')) + '.hidden');
+        await installed();
         await select('dry_run', 'false');
         await select('draft_mail', 'true');
         await click(action('run'));
@@ -182,7 +184,7 @@ test('company Workflows use Chromium and the owner API', async (context) => {
         assert.match(JSON.stringify(await output()), /0\.1\.0/);
         assert.deepEqual(readdirSync(files.workRoot), ['Isolated_sx42']);
         await click(action('approve'));
-        await page.ready(find(action('run')) + ' && !' + find(action('run')) + '.hidden');
+        await installed();
         await close();
         const dry = await start(companyIds.releasePrepare, prepareOptions, true);
         assert.equal(dry.status, 'succeeded');
