@@ -241,7 +241,8 @@ export class TelegramRouter {
     });
     try {
       // A message to an external helper is sent as the owner wrote it; there is no /confirm step (DECISIONS 2026-11-30).
-      await this.chat.submit(session, { id, text, attachments: [], workbook: false }, undefined, owner, lease);
+      await this.chat.submit(session, { id, text, attachments: [], workbook: false }, undefined, owner,
+        lease && { ...lease, onWorkflowProgress: lines => progress?.workflow(lines) });
     } catch (error) {
       if (!external || !(error instanceof HttpError)) throw error;
       return messages.externalIssue(error.detail.code, String(error.detail.params?.name ?? ''), error.detail.text);

@@ -64,6 +64,10 @@ its test evidence. You can never approve, install or enable it.
 8. **Check, trial, fix.** Run `oep_build_check` and fix what each finding names, then check again; repeat until the result
    is pass in the same turn. Trial at least the normal case and one edge case (empty input, a missing value) with
    `oep_build_trial`. When a trial fails, read the log, fix the draft and repeat.
+   - After each check, trial or assembly, write one short sentence in the owner's language before the next call. Use
+     「第 N 輪」 or “Round N” and say what you checked or changed, what passed or failed, and what you will fix next if
+     needed. Do this during the loop. Keep credentials and file contents out of the update.
+   - When the loop ends, say what passed or why you stopped, and what the owner can do next.
    - Never replace the real procedure with a placeholder (a test title, a one-line description, fixed sample data instead
      of the steps that read the source). If a call fails, read the error, correct that call and continue.
    - Write a large `workflow.json` in parts of about 8 KB: the first part without `append`, each further part with

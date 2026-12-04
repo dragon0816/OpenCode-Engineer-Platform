@@ -5,7 +5,7 @@ import type { OfficeCapabilities } from '../runs/office-capabilities.ts';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ModelCall, RunRecord, RunState } from '../../../../packages/contracts/src/run.ts';
+import type { ModelCall, RunRecord, RunState, WorkflowRound } from '../../../../packages/contracts/src/run.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import type { AskRequest } from '../../../../packages/knowledge/src/ask.ts';
 import { parseBiQuery } from '../../../../packages/knowledge/src/bi/query.ts';
@@ -67,6 +67,7 @@ import type { Doctor, DoctorArea } from '../runs/doctor.ts';
 import type { ChatProposals, SecretRequest, SecretSourceType } from '../runs/chat-proposals.ts';
 import { parseSecretRequest, secretDestinationKey, secretRequestTool, type SecretDestination } from '../runs/secret-entry.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
+import { workflowConclusions, workflowRoundIssue, type WorkflowConclusion } from '../runs/workflow-conclusions.ts';
 import type { AgentTaskExecution, AgentTaskPolicy } from '../runs/agent-task.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
 import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
@@ -118,7 +119,8 @@ type DelegatedTurn = {
   beforeRequest: () => void; beforeTool: () => void;
   result: (files: (OpenFile & { name: string; mime?: string })[]) => void;
 };
-type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegation?: DelegatedTurn };
+type WorkflowProgress = (lines: WorkflowConclusion[]) => void;
+type TurnLease = { id: string; start: () => void; signal: AbortSignal; delegation?: DelegatedTurn; onWorkflowProgress?: WorkflowProgress };
 export type DelegatedTurnLease = TurnLease & { delegation: DelegatedTurn };
 const active = new Set<RunState>(['accepted', 'running', 'awaiting_permission', 'background']);
 
@@ -268,6 +270,7 @@ export function publicRun(run: RunRecord) {
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
     ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
     helperTiming: run.external?.timings, ...(run.timing && { timing: run.timing }),
+    ...(run.workflowRounds && { workflowConclusions: workflowConclusions(run) }),
     ...((run.state === 'cancelled' || run.state === 'failed') && run.partialBuilds?.length && { partialBuilds: run.partialBuilds }),
     artifact: run.state === 'verified' && run.artifact
       ? { name: workbookName, mime: workbookMime, bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
@@ -979,7 +982,8 @@ export class ChatService {
     if (existing) {
       if (existing.hash !== hash) throw new HttpError(409, 'message-id-in-use');
       if (lease && existing.run.state === 'accepted') {
-        await this.runTurn(session, existing.run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);
+        await this.runTurn(session, existing.run, input, lease.id, lease.start, lease.signal, channel, lease.delegation,
+          undefined, undefined, lease.onWorkflowProgress);
         return publicRun(this.store.get(input.id));
       }
       return publicRun(existing.run);
@@ -1028,7 +1032,8 @@ export class ChatService {
         this.externalSnapshots.set(run.id, snapshot);
         // The accepted digest stays on disk. Evicted snapshots can be reconstructed and verified at dispatch.
         if (this.externalSnapshots.size > 2) this.externalSnapshots.delete(this.externalSnapshots.keys().next().value!);
-        if (lease) await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);
+        if (lease) await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation,
+          undefined, undefined, lease.onWorkflowProgress);
         return publicRun(lease ? this.store.get(run.id) : run);
       } catch (error) { throw error instanceof DelegationError ? externalError(error) : error; }
     }
@@ -1053,7 +1058,8 @@ export class ChatService {
       ? await this.applyModel(session, selectedModel, accept, pendingModel?.revision)
       : modelFallback ? await this.applyModel(session, modelFallback, accept) : accept();
     if (lease) {
-      await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation);
+      await this.runTurn(session, run, input, lease.id, lease.start, lease.signal, channel, lease.delegation,
+        undefined, undefined, lease.onWorkflowProgress);
       return { ...publicRun(this.store.get(run.id)), ...(modelFallback && { modelFallback }) };
     }
     return { ...publicRun(run), ...(modelFallback && { modelFallback }) };
@@ -1541,7 +1547,7 @@ export class ChatService {
 
   private async runTurn(session: WebSession, run: RunRecord, input: Turn, workId: string, start: () => void,
     signal: AbortSignal, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy,
-    current?: () => boolean): Promise<WorkOutcome> {
+    current?: () => boolean, onWorkflowProgress?: WorkflowProgress): Promise<WorkOutcome> {
     if (run.state === 'verified') return 'succeeded';
     if (run.state === 'failed' || run.state === 'cancelled' || run.state === 'indeterminate') return run.state;
     const owner = this.store.sessionOwner(session);
@@ -1560,7 +1566,7 @@ export class ChatService {
       if (run.external) await this.executeExternal(session, run, input, waiting, start, poolStatus, channel, delegation);
       else {
         const next = await this.modelSeat.run(seat =>
-          this.execute(session, run, input, waiting, start, seat, channel, delegation, task, current, ownerStop), waiting, poolStatus);
+          this.execute(session, run, input, waiting, start, seat, channel, delegation, task, current, ownerStop, onWorkflowProgress), waiting, poolStatus);
         if (next === 'late-stop') lateStop = true;
         else reconciling = next;
       }
@@ -1585,6 +1591,7 @@ export class ChatService {
         this.ledger.assistantProjects?.writers.release(run.id);
       }
       this.notify(session.id);
+      if (onWorkflowProgress) onWorkflowProgress(workflowConclusions(latest));
     }
     // The owner's Stop closed the turn before OpenCode confirmed it: OEP keeps asking in the background.
     if (lateStop && this.stopUnsettled(this.store.get(run.id))) this.stopLate(session, this.store.get(run.id));
@@ -2323,9 +2330,15 @@ export class ChatService {
    */
   private async execute(session: WebSession, run: RunRecord, input: Turn, cancelled: AbortSignal,
     start: () => void, seat: ModelSeatLease, channel?: Destination, delegation?: DelegatedTurn, task?: AgentTaskPolicy,
-    current?: () => boolean, ownerStop?: OwnerStop) {
+    current?: () => boolean, ownerStop?: OwnerStop, onWorkflowProgress?: WorkflowProgress) {
     const { client } = this.runtime;
     const { upstreamID: sessionID } = session;
+    const reportWorkflowRound = (group: string, round: WorkflowRound) => {
+      const updated = this.store.recordWorkflowRound(run.id, group, round);
+      if (!updated) return;
+      this.notify(session.id);
+      if (onWorkflowProgress) onWorkflowProgress(workflowConclusions(updated));
+    };
     const cursor = this.runtime.gatewayCursor();
     const boundary = new AbortController();
     let stopped: string | undefined;
@@ -2787,12 +2800,15 @@ export class ChatService {
           }
           try {
             const workflow = this.workflows.get(id);
+            const group = 'coding:' + id;
+            let codingRound: WorkflowRound | undefined;
             const job = this.workflows.start(workflow, 'run', args.parameters, undefined, {
               assistant: scope.agentID, model: scope.model, signal: toolSignal, inTurn: true, pluginEvent: task?.pluginEventData !== undefined,
               skills: task?.capabilities.skills,
               current: () => checkScope() && Boolean(liveScope()?.workflows.includes(id)),
               beforeStep: () => { addTools?.(1); toolSignal.throwIfAborted(); delegation?.beforeTool(); },
               beforeModel: delegation?.beforeRequest,
+              onCodingRound: round => { codingRound = round; reportWorkflowRound(group, round); },
               read: (args, signal) => invoke(readFileTool, args, signal),
               write: (name, content) => write(name, content, toolSignal),
               workspace: id => {
@@ -2802,6 +2818,10 @@ export class ChatService {
               },
             }, 'chat');
             const { status, outputs, error, log } = await job.done;
+            if (codingRound?.result === 'pass' && status !== 'succeeded') {
+              reportWorkflowRound(group, { stage: 'execution', result: 'fail',
+                issue: status === 'cancelled' ? 'cancelled' : workflowRoundIssue(error) });
+            }
             // The failed step's fixed reason and browser action detail (never page text), so the model can say what failed.
             const failed = log.findLast(entry => entry.state === 'failed');
             return { run: job.id, status, outputs, error, ...(failed && { failedStep: failed }),
@@ -2828,7 +2848,7 @@ export class ChatService {
           // D12: sandbox OCR may use the Gateway image model only for an assistant on the company Gateway.
           const ocr = () => sandboxOcr(ocrOptions('auto', 'auto', this.ledger.agentModelSource(scope.agentID) === 'gateway'),
             this.runtime.knowledge, scope.model);
-          return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal, ocr,
+          return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal, ocr, progress: reportWorkflowRound,
             // The owner's own message of this turn decides whether a plan made now may be built now (field report on 1.0.38).
             turn: { id: input.id, text: input.text }, locale: scope.replyLocale ?? 'zh-TW',
             attachments: () => this.store.attachments(session.id).map(({ id, name: file }) => ({ id, name: file })),

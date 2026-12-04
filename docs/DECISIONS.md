@@ -3256,3 +3256,9 @@ So a new unsigned program is flagged, and so is C# compiled while OEP runs. This
   - The plain (non-bundled) release and a checkout need Python on PATH for the runtime supervisor now, not only for the workers.
   - Secrets pass through the helper's pipes as before; Python cannot wipe every copy of a string it decoded, where the C# cleared its byte array. The process ends right after each call.
   - `scripts/phase0/windows-job.cs` stays in the repository for the explicit phase 0 development probe and is no longer part of a release.
+
+## 2026-12-04 Show Workflow revision conclusions in chat
+
+- In a builder turn, the model can edit and repeatedly call `oep_build_check`, `oep_build_trial` or `oep_build_assemble`. Assemble runs a static check and a trial within one tool call. The coding-change capability has its own retry loop around staged changes and unittest runs. The Capabilities panel's revision suggestion makes one model call and validates the returned draft once.
+- The broker saves a numbered outcome for each completed check, trial or assembly attempt. A failed patch also reports its outcome. The coding harness reports each attempt before the next model call, including the selected test number or full suite on failure. OEP stores these outcomes with the chat turn as codes and numbers, without diagnostic excerpts or file contents. An edit invalidates the previous verification of that draft for the final conclusion.
+- The Web transcript displays the rounds and one final conclusion in the selected interface language. The shared Telegram agent path shows the same conclusions in its progress message. The bundled Workflow builder Skill asks for a short owner-facing update during each round and a closing sentence. The upgrade refreshes untouched copies and preserves the Skill grant.

@@ -10,7 +10,7 @@ import { checkDirectory } from '../workspace.ts';
 export type BuildKind = 'workflow' | 'skill' | 'plugin';
 export type BuildState = 'draft' | 'checked' | 'trialed' | 'submitted' | 'approved' | 'declined';
 export type BuildOwner = { agent: string; project: string; session: string };
-export type Finding = { id: string; severity: 'error' | 'warning'; file?: string; line?: number; message: string };
+export type Finding = { id: string; severity: 'error' | 'warning'; file?: string; line?: number; message: string; step?: number };
 export type CheckRecord = { digest: string; result: 'pass' | 'fail'; findings: Finding[]; at: number };
 export type TrialRecord = { case: string; digest: string; result: 'pass' | 'fail'; at: number; kind: 'workflow-preview' | 'python-test' | 'static-only';
   inputs: { name: string; sha256: string }[]; run?: string; status?: string;

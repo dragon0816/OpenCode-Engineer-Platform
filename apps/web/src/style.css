@@ -737,6 +737,8 @@ summary { cursor: pointer; }
 
 .tool-card { margin-block: var(--space-2) var(--space-0-5); border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .tool-card summary { padding: var(--space-2) var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.workflow-conclusion { margin-block: var(--space-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.workflow-conclusion[data-workflow-final] { font-weight: 600; }
 .tool-details { border-top: 1px solid var(--line); padding: var(--space-2); min-width: 0; }
 .tool-details pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--assistant); }
 .turn-timing { margin-block: var(--space-1) 0; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
-import type { RunRecord, RunState } from '../../../../packages/contracts/src/run.ts';
+import type { RunRecord, RunState, WorkflowRound } from '../../../../packages/contracts/src/run.ts';
 
 const transitions: Record<RunState, RunState[]> = {
   accepted: ['running', 'failed', 'cancelled', 'indeterminate'],
@@ -132,6 +132,17 @@ export class Ledger {
       this.db.prepare('UPDATE runs SET state = ?, record = ? WHERE id = ?').run(state, JSON.stringify(updated), id);
       this.append(updated);
       return updated;
+    });
+  }
+
+  recordWorkflowRound(id: string, group: string, round: WorkflowRound, at = Date.now()) {
+    return this.transaction(() => {
+      const run = this.get(id);
+      if (run.state !== 'running' && run.state !== 'awaiting_permission') return;
+      run.workflowRounds = [...run.workflowRounds ?? [], { ...round, group, at }];
+      // The outcomes belong to the turn's transcript. Keep phase timing history for actual state transitions.
+      this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(run), id);
+      return run;
     });
   }
 

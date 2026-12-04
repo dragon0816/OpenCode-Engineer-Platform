@@ -49,6 +49,7 @@ test('the plan card shows the plan in both languages, follows edits by reply, bu
     mkdirSync(audit, { recursive: true });
     let build = '';
     let failure: unknown;
+    const retry = Promise.withResolvers<void>();
     const synthetic: typeof fetch = async (target, init) => {
       if (String(target).endsWith('/models')) return Response.json({ data: [{ id: alias }] });
       const body = String(init?.body);
@@ -76,7 +77,18 @@ test('the plan card shows the plan in both languages, follows edits by reply, bu
           return call('oep_build_plan', { build, title: 'Sales OI 報表', template: 'sales-orders', steps,
             parameters: [...known, { name: 'twd', value: 0.029, source: 'owner' }] });
         }
-        if (prompt.includes('照這個計畫建置')) return results.length ? done('試跑通過，可以按「執行」。') : call('oep_build_assemble', { build });
+        if (prompt.includes('照這個計畫建置')) {
+          if (!results.length) return call('oep_build_assemble', { build, operations: [{ op: 'remove_step', step: 1 }] });
+          if (results.length === 1) {
+            const failed = toolJson(results[0]);
+            assert.deepEqual([failed.stage, failed.result], ['check', 'fail']);
+            await retry.promise;
+            return call('oep_build_assemble', { build, operations: [] });
+          }
+          const built = toolJson(results[1]);
+          assert.deepEqual([built.stage, built.result], ['done', 'pass']);
+          return done('試跑通過，可以按「執行」。');
+        }
         return done('OK');
       } catch (error) {
         failure ??= error;
@@ -154,12 +166,30 @@ test('the plan card shows the plan in both languages, follows edits by reply, bu
           // The button sends the sentence as the owner's message; OEP assembles and trials, and the result offers Run.
           await page.ready(idle, 60_000);
           await page.evaluate(`document.querySelector('${card} [data-build-plan-action=build]').click()`);
-          await page.ready("document.querySelector('.build-result-card[data-build-result=pass] [data-build-plan-action=run]')", 120_000);
+          const pass = '.build-result-card[data-build-result=pass]';
+          const lines = () => page.evaluate<string[]>("[...document.querySelectorAll('.workflow-conclusion')].map(line => line.innerText)");
+          await page.ready("document.querySelector('.workflow-conclusion')", 90_000);
+          assert.equal((await lines())[0], '第 1 輪 · 靜態檢查 · 失敗 · 第 2 個步驟未通過驗證');
+          assert.equal((await lines()).length, 1, 'the first conclusion is visible while the model waits to repair it');
+          retry.resolve();
+          await page.ready(`document.querySelector('${pass} [data-build-plan-action=run]') &&
+            document.querySelector('.workflow-conclusion[data-workflow-final]')`, 120_000);
           assert.equal(failure, undefined);
           assert.ok((await page.evaluate<string[]>("[...document.querySelectorAll('.message.user')].map(item => item.textContent)"))
             .some(text => text.includes('照這個計畫建置')), 'the button sent the sentence as the owner message');
           assert.equal(await read(`${card} .build-plan-actions`), '已依這個計畫建置。');
-          assert.match(await read('.build-result-card'), /試跑通過[\s\S]*既有報表/);
+          assert.match(await read(pass), /試跑通過[\s\S]*既有報表/);
+          const conclusions = await lines();
+          assert.equal(conclusions.length, 3);
+          assert.match(conclusions[1], /^第 2 輪 · 組裝、檢查與試跑 · 通過/);
+          assert.match(conclusions[2], /^結論：工作流程草稿已通過檢查及試跑/);
+          await page.command('Page.reload');
+          await page.ready("document.querySelectorAll('.workflow-conclusion').length === 3", 60_000);
+          assert.deepEqual(await lines(), conclusions);
+          await selectLocale(page, 'en');
+          assert.deepEqual((await lines()).map(line => line.split(' · ')[0]), ['Round 1', 'Round 2',
+            'Conclusion — The Workflow draft passed the check and trial. You can review the draft.']);
+          await selectLocale(page, 'zh-TW');
           // A wide screenshot of the cards stays in the test data folder for review.
           await page.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1500, deviceScaleFactor: 1, mobile: false });
           await page.evaluate(`document.querySelector('${card}').scrollIntoView({ block: 'start' })`);
@@ -168,7 +198,7 @@ test('the plan card shows the plan in both languages, follows edits by reply, bu
           await page.evaluate("document.querySelector('[data-build-plan-action=run]').click()");
           await page.ready("document.querySelector('.workflow-preview')", 30_000);
           assert.equal(await page.evaluate("document.querySelector('#error').innerText"), '');
-        } finally { await page.close(); }
+        } finally { retry.resolve(); await page.close(); }
       } finally { await web.close(); }
     } finally {
       assert.equal((await runtime.stop()).orphans, 0);

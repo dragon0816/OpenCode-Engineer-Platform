@@ -246,6 +246,12 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
     LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
     'SKILL.md': '64c46391e39f588113d0a2f1372e6acce0edeb5941f10f1242b21789e305e035',
   },
+}, {
+  marker: 'oep-workflow-builder-round-conclusions-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',
+  original: {
+    LICENSE: '01c69e7cadeefaa67db3d964fad9c844996627ad823eff1da1315d525f550075',
+    'SKILL.md': '192ee7a8fe07242f34733df8d1ca088a7a05dcd299474ac34722fbeca59f125e',
+  },
 }];
 
 function terminalSkillRefreshes(): BundledRefresh[] {
