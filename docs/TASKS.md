@@ -1742,3 +1742,10 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Build the standalone BI plugin and pass all nine synthetic conversion-quality fixtures. Pass all 15 Chromium cases across three groups and targeted reruns of the two Telegram cases.
 - [x] Diagnose the review checkout's `pin-verify` failure. The checkout had the OpenCode client but lacked `.phase0/assets/unpacked/opencode.exe` and `.phase0/source/openapi.json`. After `npm ci`, `scripts/phase0/fetch-pins.ps1 -WindowsOnly` verified the Windows archive, executable, OpenAPI document, and client lockfile against the 2.3.2 pin. Chromium started OpenCode 2.3.2 with the native Windows profile and disposable OEP data under `.phase0/`.
 - [x] Pass lint on 970 files, typecheck, build, and the source scan with zero hits across 1,829 files. Pass 152 BI, Telegram, external helper, knowledge, attachment, plugin, and web i18n contracts, plus 87 document, delegation, and related contracts. The supplemental secret routes fixture passed with its synthetic project under the checkout's allowed `.phase0/tmp` directory.
+
+## 1.0.47 release (2026-12-05)
+
+- [x] Built from main `541cdc8`, which merges `t3/integrate-1047` (1.0.46 + help KB + orchestration phase 1 and fixes + BI convert MVP and review fixes + chat Workflow test run; Web schema 40). Gates: scan 0 hits; Python gateway OK; test:llm-gateway 84/85 (1 opt-in skip); desktop 73/73; contracts 928/929 (1 skip); BI quality 9/9; e2e company-workflows 8/8, builder-chat 1/1, bi-plugin 15/15; packaged upgrade-rollback 8/8, install 1/1, external-helpers 26/26, project-terminal 5/5. 128 binaries, all allowlisted.
+- [x] Public setup published to the share; company setup in the internal ops folder.
+- [ ] TP401555 acceptance: multi-provider orchestrator, self-help, SDE weekly v2 live run. Needs the T3 link reconnected and the repository list from the owner.
+- [ ] Project documents (project memory) go into 1.0.48, after the review fixes and a re-review.
