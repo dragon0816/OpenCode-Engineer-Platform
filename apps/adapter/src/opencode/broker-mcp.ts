@@ -18,6 +18,7 @@ import { builderTools, pythonToolDefinition } from '../runs/builder/build-tools.
 import { secretToolDefinition } from '../runs/secret-entry.ts';
 import { officeTools } from './office-tools.ts';
 import { terminalToolDefinition } from './terminal-tools.ts';
+import { helpTools } from '../help/tools.ts';
 
 const localName = (name: string) => name.slice(brokerMcpName.length + 1);
 const ticket = { [transportField]: { type: 'string' } };
@@ -67,6 +68,7 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
   for (const { name, validate } of [...webTools, searxngToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of browserTools) tickets.register(name, validate);
   for (const { name, validate } of [...productTools, secretToolDefinition]) tickets.register(name, validate);
+  for (const { name, validate } of helpTools) if (name !== statusTool) tickets.register(name, validate);
   for (const tool of capabilityTools) tickets.register(tool.name, tool.validate, 'explain' in tool ? tool.explain : undefined);
   for (const { name, validate } of remote.tools) tickets.register(name, validate);
   // Keep the broker's tool timeout unchanged: raising it to 620 s broke external-helper delegation turns
@@ -74,9 +76,9 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
   const customTools = () => remote.tools.map(({ name, description, inputSchema }) => ({
     name: localName(name), description, inputSchema: withMcpTicket(inputSchema),
   }));
-  const ownTools = [{ name: localName(statusTool), description: 'Return the current agent and workspace display names.',
-      inputSchema: schema({}), annotations: readOnly,
-    }, {
+  const ownTools = [...helpTools.map(({ name, description, properties, required }) => ({
+      name: localName(name), description, inputSchema: schema(properties, required), annotations: readOnly,
+    })), {
       name: localName(readFileTool),
       description: 'Read a session attachment ID, artifact ID, current output name, or an enabled Skill resource (provide skill and relative resource). A read-only Project delegation can pass projectPath for a file relative to its bound folder. For a selected local reference, pass reference and optional byte offset and length. Folder references accept list:true with optional relative path and after cursor, or a relative file path to read. For PDF extraction use page (1-based); next is the next byte offset within the text or page.',
       inputSchema: schema({ attachment: { type: 'string' }, artifact: { type: 'string' }, name: { type: 'string' },
@@ -145,9 +147,9 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
       const abort = () => interrupted.reject(active.reason);
       active.addEventListener('abort', abort, { once: true });
       const execute = async () => {
-        if (tool === statusTool) return { agent: grant.scope.name || 'OEP', workspace: grant.scope.workspaceName };
         const result = await grant.invoke?.(tool, grant.args, active);
         active.throwIfAborted();
+        if (tool === statusTool) return result ?? { agent: grant.scope.name || 'OEP', workspace: grant.scope.workspaceName };
         return result ?? await remote.invoke(tool, grant.args, active);
       };
       try {

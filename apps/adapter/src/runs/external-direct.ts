@@ -449,7 +449,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           stop.throwIfAborted();
           await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
           stop.throwIfAborted();
-          const env = environment('run');
+          const env = { ...environment('run'), ...copy.helpEnvironment };
           const runArgs = provider === 'gemini_cli' ? geminiDirectRunArgs(args, env, copy.work.root) : args;
           return runHelperProcess({ file, args: runArgs, cwd: copy.work.root, environment: env, signal: stop,
             timeoutMs, input: copy.prompt, job, jobRunner, ...streaming });

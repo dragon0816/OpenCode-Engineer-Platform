@@ -93,7 +93,7 @@ const companyConfig = {
   models: [{ name: 'fixture-company-model', upstream: 'fixture-company-upstream' }], mode: 'local',
 };
 
-test('desktop build rejects invalid, repository and linked repository company config paths before packaging', () => {
+test('desktop build rejects invalid, repository and linked repository company input paths before packaging', () => {
   const base = resolve('.phase0');
   mkdirSync(base, { recursive: true });
   const root = mkdtempSync(join(base, 'company-build-'));
@@ -130,6 +130,9 @@ test('desktop build rejects invalid, repository and linked repository company co
     const link = join(root, 'repo-link');
     symlinkSync(checkout, link, windows ? 'junction' : 'dir');
     assert.match(run(['--company-config', join(link, 'package.json')]), /must be outside the repository and its worktrees/);
+    assert.match(run(['--company-help', 'docs/help']), /Use an absolute path for the company help folder/);
+    assert.match(run(['--company-help', checkout]), /must be outside the repository and its worktrees/);
+    assert.match(run(['--company-help', link]), /must be outside the repository and its worktrees/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

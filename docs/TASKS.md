@@ -1510,3 +1510,13 @@ An independent review of the branch at `ba5638c` found nothing that blocks the r
 - [x] `npm test` (822 cases, run in parallel), three runs on the final code: 820, 820 and 818 passed, with 1 skipped each time (the opt-in bundled desktop sign-in case). The known llm-gateway-python "repair CLI bytecode" case failed in all three. The third run also failed the two cases of `local-api.test.ts` that start the whole adapter; that file took 91 s there, takes 24 s alone and passed alone twice.
 - [ ] `npm test` is not stable in parallel on this machine while other work runs on it. Across the runs of this round, one or two timing cases failed in some runs and changed from run to run; each passes alone: `opencode-delivery` (a request that is given up), `plugins` (developer packaging), `chat-turn-routing` (an interrupt that retries a Stop), `local-api`. Whether the base commit behaves the same under that load was not measured. Two failures were this branch's own and are fixed above: the cache set aside by a check that could not run, and the helper timing test.
 - [ ] Not run in this round: the same as in the section above.
+
+## 2026-12-04 Bundle the OEP help knowledge base
+
+[Decision record](DECISIONS.md#2026-12-04-bundle-bilingual-oep-help-and-expose-read-only-health-to-assistants)
+
+- [x] Publish 12 public bilingual topics with usage, design and troubleshooting sections and exact localized UI paths.
+- [x] Build a deterministic release help index and a separate installer-only company edition. Exercise the merge with synthetic fixtures.
+- [x] Grant help search, topic read and redacted live status to Gateway assistants and configure the run-scoped help MCP for Claude Code, Codex and Cursor.
+- [x] Cover drift, all eight question types in both languages, status redaction, edition separation, the three helper configurations and a synthetic Chromium Gateway turn.
+- [ ] Add real organization content outside this repository and validate the signed-in providers on the field machine.

@@ -1,0 +1,180 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { unzipSync, zipSync } from 'fflate';
+import { buildHelp, publicHelp, readHelpTopics } from '../../scripts/help/build-help.mjs';
+import { companyHelpZip } from '../../scripts/release/company-help.mjs';
+import { helpPath } from '../../apps/adapter/src/help/format.ts';
+import { searchHelp } from '../../apps/adapter/src/help/index.ts';
+import { helpStatus } from '../../apps/adapter/src/help/status.ts';
+import { helpGuidance, helpTools, OepHelp } from '../../apps/adapter/src/help/tools.ts';
+import { startHelperHelp } from '../../apps/adapter/src/help/helper-mcp.ts';
+import { cliArgs } from '../../apps/adapter/src/runs/external-cli.ts';
+import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
+import { estimateTokens } from '../../apps/adapter/src/opencode/prompt-size.ts';
+import { sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
+
+const build = () => buildHelp('1.0.44');
+const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+test('builds deterministic help and detects missing UI labels in either translation', () => {
+  const first = build();
+  assert.equal(JSON.stringify(first), JSON.stringify(build()));
+  assert.equal(first.topics.length, 12);
+  assert.equal(first.edition, 'public');
+  const mcp = first.topics.find(topic => topic.id === 'mcp')!;
+  assert.ok(mcp.paths['zh-TW'][0].startsWith('能力 → MCP → 新增伺服器'));
+  assert.ok(mcp.paths.en[0].startsWith('Capabilities → MCP → '));
+  const folder = mkdtempSync(join(resolve(process.env.OEP_DATA_DIR!), 'help-drift-'));
+  try {
+    cpSync(publicHelp, folder, { recursive: true });
+    const file = join(folder, 'usage', 'mcp.md');
+    writeFileSync(file, readFileSync(file, 'utf8').replace('ui.add-server', 'ui.missing-drift-fixture'));
+    assert.throws(() => buildHelp('1.0.44', folder), /Unknown or parameterized en UI label/);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('top three help results include the target for all eight owner questions in both languages', () => {
+  const bundle = build();
+  const questions = [
+    ['diagnose-oep', 'OEP 無法通過檢查，怎麼診斷？', 'How do I diagnose why OEP cannot pass the check?'],
+    ['mcp', 'MCP 要怎麼設定本機 exe 工具？', 'How do I set up MCP for a local exe tool?'],
+    ['multiple-agents', '怎麼開啟專案讓多個智能體用不同模型一起完成小程式？', 'How do I open a project and have multiple agents with different models finish a small program?'],
+    ['plugins', '外掛有什麼用？要怎麼安裝？', 'What do plugins do and how do I install them?'],
+    ['plugin-development', '如何開發外掛？', 'How do I develop a plugin?'],
+    ['marketplace-login', '怎麼登入市集？', 'How do I log in to Marketplace?'],
+    ['marketplace-publish', '怎麼在市集發布？', 'How do I publish something to Marketplace?'],
+    ['marketplace-install', '怎麼從市集安裝？', 'How do I install from Marketplace?'],
+  ];
+  for (const [id, zh, en] of questions) {
+    for (const [query, lang] of [[zh, 'zh-TW'], [en, 'en']] as const) {
+      const result = searchHelp(bundle, query, lang);
+      assert.ok(result.topics?.some(topic => topic.id === id && topic.snippet), query);
+    }
+  }
+});
+
+test('a company installer payload alone merges private topics and updates integrity records', () => {
+  const bundle = build();
+  const fixture = readHelpTopics(resolve('tests/fixtures/company-help'), 'company');
+  const bytes = Buffer.from(JSON.stringify(bundle));
+  const marker = 'OEP-HELP-EDITION-FIXTURE';
+  const manifestPath = 'config/release.manifest.json';
+  const manifest = { version: bundle.release, files: [{ path: helpPath, sha256: sha(bytes), size: bytes.length }] };
+  const zip = zipSync({ [helpPath]: bytes, [manifestPath]: Buffer.from(JSON.stringify(manifest)) });
+  const original = zip.slice();
+  const company = companyHelpZip(zip, fixture);
+  assert.deepEqual(zip, original);
+  assert.doesNotMatch(Buffer.from(unzipSync(zip)[helpPath]).toString(), new RegExp(marker));
+  const files = unzipSync(company.zip);
+  const help = JSON.parse(Buffer.from(files[helpPath]).toString());
+  assert.equal(help.edition, 'company');
+  assert.equal(help.topics.find(({ id }: { id: string }) => id === fixture[0].id).edition, 'company');
+  assert.match(Buffer.from(files[helpPath]).toString(), new RegExp(marker));
+  assert.equal(help.topics.length, bundle.topics.length + 1);
+  assert.equal(sha(files[manifestPath]), company.manifestSha256);
+  assert.deepEqual(JSON.parse(Buffer.from(files[manifestPath]).toString()).files[0],
+    { path: helpPath, sha256: sha(files[helpPath]), size: files[helpPath].length });
+  assert.throws(() => companyHelpZip(zip, [{ ...fixture[0], id: bundle.topics[0].id }]), /Duplicate/);
+});
+
+test('status observes gateway changes and only returns allowlisted health data', async () => {
+  const privateValue = 'https://private.example.invalid/api/token-fixture';
+  const doctor = new Doctor();
+  doctor.observe('gateway', { status: 'ok', values: { builtinState: 'serving' } });
+  doctor.setItem('helpers', 'claude', () => ({ values: { provider: 'claude_code', active: true,
+    installation: 'detected', login: 'signedIn', account: privateValue, key: privateValue } }));
+  doctor.setItem('helpers', 'codex', () => ({ values: { provider: 'codex_cli', installation: privateValue, login: privateValue } }));
+  let serving = false;
+  const gateway = { quickStatus: async () => ({
+    raw: { ok: true, token: privateValue }, operation: 1,
+    view: { state: serving ? 'serving' as const : 'stopped' as const, installed: true, ours: true, managed: true, configured: true,
+      upstreamConfigured: true, port: 4000, tokenDays: 2, tokenExpired: false, tokenPresent: true, allowLan: false, autostart: false,
+      firewallRule: 'unknown' as const, lastTest: null, refreshError: serving ? privateValue : 'no_kerberos_ticket',
+      issue: serving ? null : { code: 'not-running' as const }, upstream: privateValue },
+  }) };
+  const inputs = { doctor, gateway, selected: true, configured: true, projects: 2, version: '1.0.44',
+    recent: [privateValue, 'turn-not-sent', 'project-file-denied'], jobHelper: 'fallback' as const };
+  const stopped = await helpStatus(inputs);
+  assert.equal(stopped.gateway.state, 'stopped');
+  assert.equal(stopped.gateway.issueCode, 'not-running');
+  assert.deepEqual(stopped.recentErrorCodes, ['no_kerberos_ticket', 'not-running', 'turn-not-sent', 'project-file-denied']);
+  assert.deepEqual(stopped.helpers, [
+    { provider: 'claude_code', installation: 'detected', enabled: true, signIn: 'signedIn' },
+    { provider: 'codex_cli', installation: 'unknown', enabled: false, signIn: 'unknown' },
+  ]);
+  serving = true;
+  const ready = await helpStatus(inputs);
+  assert.equal(ready.gateway.state, 'serving');
+  assert.equal(ready.gateway.signedIn, true);
+  for (const state of [stopped, ready]) {
+    assert.doesNotMatch(JSON.stringify(state), /private\.example|token-fixture|account|4000/);
+    assert.equal(state.projects, 2);
+  }
+});
+
+test('baseline lookups are granted to new assistants and the system line stays short', () => {
+  for (const origin of ['web', 'channel', 'delegation', 'schedule'] as const) {
+    const permissions = sessionPermissions({ origin, agentID: 'new-assistant', help: true });
+    assert.deepEqual(permissions.filter(({ effect }) => effect === 'allow').slice(0, 3).map(({ action }) => action),
+      helpTools.map(({ name }) => name));
+  }
+  assert.equal(estimateTokens(helpGuidance), 28);
+});
+
+for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
+  test(provider + ' wiring exposes only authenticated help MCP tools for the helper lifetime', async () => {
+    const bundle = build();
+    const root = mkdtempSync(join(resolve(process.env.OEP_DATA_DIR!), 'help-helper-'));
+    const help = new OepHelp(bundle, async () => ({ version: bundle.release }));
+    const session = await startHelperHelp(help, provider, root, new AbortController().signal);
+    assert.ok(session);
+    let url = '';
+    try {
+      const args = cliArgs(provider, 'run', undefined, undefined, undefined, session.args);
+      const claude = provider === 'claude_code';
+      let headers: Record<string, string>;
+      if (provider === 'codex_cli') {
+        const config = args.find(arg => arg.startsWith('mcp_servers={ oep_help='))!;
+        assert.ok(args.includes('--ignore-user-config'));
+        assert.ok(!args.includes('developer_instructions=""'));
+        url = /url="([^"]+)"/.exec(config)![1];
+        const envName = /bearer_token_env_var="([^"]+)"/.exec(config)![1];
+        headers = { Authorization: 'Bearer ' + session.environment[envName] };
+      } else {
+        const file = claude ? args[args.indexOf('--mcp-config') + 1] : join(session.environment.USERPROFILE, '.cursor', 'mcp.json');
+        const config = JSON.parse(readFileSync(file, 'utf8')).mcpServers;
+        assert.deepEqual(Object.keys(config), ['oep_help']);
+        ({ url, headers } = config.oep_help);
+        if (claude) {
+          assert.ok(args.includes('--restricted') && args.includes('--strict-mcp-config'));
+          assert.ok(args[args.indexOf('--allowedTools') + 1].includes('mcp__oep_help__oep_status'));
+          assert.ok(!args.includes('mcp__*'));
+        } else assert.ok(!args.includes('--approve-mcps'));
+      }
+      assert.equal(new URL(url).hostname, '127.0.0.1');
+      const rpc = async (method: string, params?: unknown) => (await fetch(url, { method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json();
+      const denied = await fetch(url, { method: 'POST' });
+      assert.equal(denied.status, 403);
+      assert.equal((await rpc('initialize')).result.instructions, helpGuidance);
+      const list = (await rpc('tools/list')).result.tools;
+      assert.deepEqual(list.map(({ name }: { name: string }) => name), helpTools.map(({ name }) => name));
+      assert.ok(list.every(({ annotations }: { annotations: { readOnlyHint: boolean } }) => annotations.readOnlyHint));
+      const call = async (name: string, args: object) => {
+        const reply = await rpc('tools/call', { name, arguments: args });
+        return JSON.parse(reply.result.content[0].text);
+      };
+      assert.equal((await call('oep_help_search', { query: 'MCP 要怎麼設定？' })).topics[0].id, 'mcp');
+      assert.match((await call('oep_help_read', { id: 'mcp' })).body['zh-TW'], /能力 → MCP/);
+      assert.equal((await call('oep_status', {})).version, bundle.release);
+      assert.equal((await rpc('tools/call', { name: 'oep_terminal_run' })).error.code, -32602);
+    } finally {
+      await session.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+    await assert.rejects(fetch(url));
+  });
+}

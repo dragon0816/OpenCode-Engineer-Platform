@@ -78,7 +78,8 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
 }
 
 // Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
-export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion) {
+export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion,
+  help?: readonly string[]) {
   const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;
   if (operation === 'version') return ['--version'];
   // Gemini 0.60 added a resolver and connector that validate direct fetch destinations, including redirects.
@@ -92,7 +93,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];
     // Native search is hosted separately from the shell sandbox. Codex 0.82 added the top-level search mode.
     const search = cliBefore(version, 82) ? 'features.web_search_request=true' : 'web_search="live"';
-    return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]), '-c', search,
+    return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]), '-c', search, ...(help ?? []),
       'exec', '--json', ...(!chat ? ['--ephemeral'] : []), '--ignore-user-config', '--ignore-rules',
       '--sandbox', 'workspace-write', '--skip-git-repo-check', ...(resume ? ['resume', resume] : []), '-'];
   }
@@ -100,9 +101,11 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) throw new DelegationError('external-budget-unavailable');
   return ['--print', '--input-format', 'text', '--output-format', chat ? 'stream-json' : 'json',
     ...(chat ? ['--verbose', '--include-partial-messages'] : ['--no-session-persistence']),
-    ...(resume ? ['--resume', resume] : []), '--safe-mode',
-    '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools, '--allowedTools', claudeTools,
-    '--disallowedTools', 'mcp__*', 'Bash', 'PowerShell', ...claudeWebDeny,
+    ...(resume ? ['--resume', resume] : []),
+    ...(help ? ['--disable-slash-commands', '--no-chrome'] : ['--safe-mode']),
+    '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools,
+    '--allowedTools', help ? claudeTools + ',mcp__oep_help__oep_help_search,mcp__oep_help__oep_help_read,mcp__oep_help__oep_status' : claudeTools,
+    '--disallowedTools', ...(help ? [] : ['mcp__*']), 'Bash', 'PowerShell', ...claudeWebDeny, ...(help ?? []),
     ...(turns === undefined ? [] : ['--max-turns', String(turns)])];
 }
 

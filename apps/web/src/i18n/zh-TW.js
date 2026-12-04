@@ -1,4 +1,5 @@
 export default {
+  'capabilities.mcp': 'MCP',
   'tools.mcp-default-working-folder': "預設使用執行檔所在資料夾",
   'secretEntry.title': "輸入密鑰",
   'secretEntry.intro': "在這裡輸入或貼上內容。內容會安全地存在這台電腦，不會出現在對話中。",
