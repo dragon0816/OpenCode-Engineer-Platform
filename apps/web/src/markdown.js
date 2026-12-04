@@ -18,7 +18,7 @@ function inlineMarkdown(target, text, allowLinks = true, renderImage) {
   const stack = [];
   const parent = () => stack.at(-1)?.element ?? target;
   let offset = 0;
-  for (const match of text.matchAll(/\\[\\`*_[\]()!|]|(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|!\[((?:\\.|[^\\\]])*)\]\((?:bi-asset:(image:\d{1,3})|(assets\/image-\d{1,3}\.(?:png|jpg|gif|webp|svg)))\)|\[([^\[\]\n]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)|\*+|_+/g)) {
+  for (const match of text.matchAll(/\\[\\`*_[\]()!|<]|(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|!\[((?:\\.|[^\\\]])*)\]\((?:bi-asset:(image:\d{1,3})|(assets\/image-\d{1,3}\.(?:png|jpg|gif|webp|svg)))\)|\[([^\[\]\n]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)|\*+|_+/g)) {
     const [token, ticks, code, alt, asset, assetPath, label, href] = match;
     parent().append(text.slice(offset, match.index));
     offset = match.index + token.length;

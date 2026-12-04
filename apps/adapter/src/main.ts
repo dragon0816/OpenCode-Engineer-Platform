@@ -192,6 +192,7 @@ const assets = new Map([
   ['/card-review.js', ['src/card-review.js', 'text/javascript; charset=utf-8']],
   ['/bi-review-markdown.js', ['src/bi-review-markdown.js', 'text/javascript; charset=utf-8']],
   ['/bi-markdown-editor.js', ['src/bi-markdown-editor.js', 'text/javascript; charset=utf-8']],
+  ['/conversion-markers.js', ['src/conversion-markers.js', 'text/javascript; charset=utf-8']],
   ['/bi-source-passage.js', ['src/bi-source-passage.js', 'text/javascript; charset=utf-8']],
   ['/markdown.js', ['src/markdown.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-quality.js', ['src/knowledge-quality.js', 'text/javascript; charset=utf-8']],

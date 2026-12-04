@@ -4,6 +4,7 @@ import { domainName } from './bi-inspection.js';
 import { sourceLocation, sourceViews } from './bi-source-passage.js';
 import { formatDate, joinText, message, resolveText, setAttribute, setText } from './i18n.js';
 import { appendMarkdown } from './markdown.js';
+import { stripConversionMarkers } from './conversion-markers.js';
 
 export function element(tag, content) {
   const node = document.createElement(tag);
@@ -248,7 +249,7 @@ export async function conversionEditor(api, panel, title, run, updated, active, 
     save.classList.add('bi-primary');
     const revert = button(message('biMarkdown.revert'), () => revise(null), 'revert');
     function showPreviewMarkdown() {
-      appendConversionMarkdown(preview, input.value.replace(/^<!-- oep:section \S+ -->[ \t]*(?:\n[ \t]*\n|\n|$)/gm, ''), api, id, signal);
+      appendConversionMarkdown(preview, stripConversionMarkers(input.value), api, id, signal);
     }
     function render() {
       save.disabled = saving || input.value === (saved.editorMarkdown ?? saved.markdown);

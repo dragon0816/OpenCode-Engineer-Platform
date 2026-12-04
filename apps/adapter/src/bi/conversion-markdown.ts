@@ -1,4 +1,6 @@
 import type { Segment } from './document-worker.ts';
+import { conversionMarkers, escapeSourceMarkers } from '../../../web/src/conversion-markers.js';
+export { stripConversionMarkers } from '../../../web/src/conversion-markers.js';
 
 export const conversionMarkdownLimit = 164_000;
 
@@ -6,28 +8,25 @@ export function convertedMarkdown(segments: Segment[]) {
   return segments.map(({ text }) => text.replace(/\r\n?/g, '\n')).join('\n\n');
 }
 
-const sectionMarker = /^<!-- oep:section (\S+) -->[ \t]*$/gm;
 const editorSection = (locator: string) => `<!-- oep:section ${encodeURIComponent(locator)} -->`;
 
 export function conversionEditorMarkdown(segments: Segment[]) {
-  return segments.length <= 1 ? convertedMarkdown(segments) :
-    segments.map(({ locator, text }) => `${editorSection(locator)}\n\n${text}`).join('\n\n');
+  return segments.map(({ locator, text }, index) => {
+    const body = escapeSourceMarkers(text.replace(/\r\n?/g, '\n'), index < segments.length - 1);
+    return segments.length <= 1 ? body : `${editorSection(locator)}\n\n${body}`;
+  }).join('\n\n');
 }
-
-export const stripConversionMarkers = (markdown: string) =>
-  markdown.replace(/^<!-- oep:section \S+ -->[ \t]*(?:\n[ \t]*\n|\n|$)/gm, '');
 
 export function conversionEditSections(markdown: string, original: Segment[]) {
   const changed = (segment: Segment, text: string) => ({ ...segment, text,
     ...(segment.unit === 'unsupported' && text.trim() && text.trim() !== segment.text.trim() && { unit: undefined, empty: false }) });
   if (original.length === 1) return [changed(original[0], markdown)];
-  const markers = [...markdown.matchAll(sectionMarker)];
+  const markers = [...conversionMarkers(markdown)];
   const byMarker = new Map(original.map(segment => [encodeURIComponent(segment.locator), segment]));
-  return markers.map((match, index) => {
-    const segment = byMarker.get(match[1]) ?? { locator: match[1], text: '' };
-    const start = match.index + match[0].length;
-    const body = markdown.slice(start, markers[index + 1]?.index);
-    return changed(segment, ((index ? '' : markdown.slice(0, match.index)) + body).replace(/^\n+|\n+$/g, ''));
+  return markers.map((marker, index) => {
+    const segment = byMarker.get(marker.locator) ?? { locator: marker.locator, text: '' };
+    const body = markdown.slice(marker.end, markers[index + 1]?.start);
+    return changed(segment, ((index ? '' : markdown.slice(0, marker.start)) + body).replace(/^\n+|\n+$/g, ''));
   });
 }
 
@@ -43,9 +42,13 @@ export function editedSegments(markdown: string, scope: string, revision: number
     }
   }
   let start = 0;
-  for (const gap of markdown.matchAll(/\n(?:[ \t]*\n)+|^<!-- oep:section \S+ -->[ \t]*$/gm)) {
-    append(start, gap.index);
-    start = gap.index + gap[0].length;
+  const gaps = [
+    ...Array.from(markdown.matchAll(/\n(?:[ \t]*\n)+/g), gap => ({ start: gap.index, end: gap.index + gap[0].length })),
+    ...conversionMarkers(markdown),
+  ].sort((a, b) => a.start - b.start);
+  for (const gap of gaps) {
+    append(start, gap.start);
+    start = gap.end;
   }
   append(start, markdown.length);
   return result;
