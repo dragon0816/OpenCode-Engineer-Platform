@@ -12,6 +12,12 @@ import { chromium } from './chromium.ts';
 import { dataDirectory } from './test-data.ts';
 
 const screen = "Array.from(document.querySelectorAll('.terminal-display:not([hidden]) .xterm-rows > div'), row => row.textContent.trimEnd())";
+// The shell's current prompt line ends with the typed text. A long project path wraps the prompt over several terminal
+// rows (the typed text is then on a row of its own), so the rows from the last prompt on are read as one line.
+const typed = (text: string) => `(rows => {
+  const start = rows.findLastIndex(line => line.startsWith('PS '));
+  return start >= 0 && new RegExp('^PS .*> ?' + ${JSON.stringify(text)} + '$').test(rows.slice(start).join(''));
+})(${screen})`;
 
 function alive(pid: number) {
   try { process.kill(pid, 0); return true; }
@@ -54,18 +60,21 @@ test('the paired Chromium project terminal preserves output and copies selection
       const get = (selector: string) => 'document.querySelector(' + JSON.stringify(selector) + ')';
       const click = (selector: string) => browser.evaluate(get(selector) + '.click()');
       const visible = (selector: string) => browser.ready(get(selector) + '?.checkVisibility()');
-      const post = <T>(path: string, value: object) => browser.evaluate<{ status: number; result: T }>(`(async () => {
+      const post = <T>(path: string, value: object, timeout?: number) => browser.evaluate<{ status: number; result: T }>(`(async () => {
         const { csrf } = await (await fetch('/api/bootstrap')).json();
         const response = await fetch(${JSON.stringify(path)}, { method: 'POST',
           headers: { 'content-type': 'application/json', 'x-oep-csrf': csrf }, body: ${JSON.stringify(JSON.stringify(value))} });
         return { status: response.status, result: await response.json() };
-      })()`);
+      })()`, timeout === undefined ? undefined : AbortSignal.timeout(timeout));
       await browser.command('Page.navigate', { url: adapter.pairURL() });
       await browser.ready("!!document.querySelector('[data-agent=main]')");
       assert.equal(await browser.evaluate("document.querySelector('#composer-tabs').hidden"), true);
       const revision = await browser.evaluate<number>("fetch('/api/bootstrap').then(r => r.json()).then(({ csrf }) => fetch('/api/agents',{headers:{'x-oep-csrf':csrf}})).then(r => r.json()).then(data => data.revision)");
+      // Binding the folder starts Windows PowerShell twice and Python several times, one after the other: about a second
+      // on a quiet computer and more than the ten seconds of a browser command while other suites run. Each start has
+      // its own limit in OEP, so this waits for OEP's answer instead of the browser command's default.
       const project = await post<{ agent: { id: string } }>('/api/agents', { revision, name: 'Synthetic terminal project',
-        projectFolder: { path: workspace, classification: 'unclassified', confirm: true } });
+        projectFolder: { path: workspace, classification: 'unclassified', confirm: true } }, 60_000);
       assert.equal(project.status, 201);
       const projectSelector = '[data-project-agent="' + project.result.agent.id + '"] .project-rail-open';
       const secretValue = 'synthetic-' + randomUUID();
@@ -195,11 +204,11 @@ test('the paired Chromium project terminal preserves output and copies selection
             await browser.ready("/Waiting for programs in the terminal to finish: .*ping\\.exe/i.test(document.querySelector('#terminal-status').textContent)");
             assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.textContent'), 'Stop these programs');
             assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.hidden'), false);
-            assert.equal(await browser.evaluate(`${screen}.some(line => /^PS .*> ?x$/.test(line))`), false);
+            assert.equal(await browser.evaluate(typed('x')), false);
             await click('#terminal-stop-writer');
             await browser.ready("document.querySelector('#terminal-stop-writer').hidden", 30_000);
             // The held input reaches the shell once the program is gone, and the first terminal is still open.
-            await browser.ready(`${screen}.some(line => /^PS .*> ?x$/.test(line))`, 30_000);
+            await browser.ready(typed('x'), 30_000);
             assert.equal(await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length"), 2);
             // A loop that prints keeps the folder with no program of its own in the Job (field report on 1.0.43: the
             // waiting status offered no fitting action). The waiting terminal offers to stop the shell's own command.
@@ -213,7 +222,7 @@ test('the paired Chromium project terminal preserves output and copies selection
             await enter();
             await browser.ready(`${screen}.some(line => line.includes('LOOP-TICK'))`, 30_000);
             await click('#terminal-tabs > button:last-child');
-            await browser.ready(`${screen}.some(line => /^PS .*> ?x$/.test(line))`);
+            await browser.ready(typed('x'));
             await type('y');
             await browser.ready("document.querySelector('#terminal-status').textContent === 'Waiting for the command in the terminal to finish'", 30_000);
             assert.equal(await browser.evaluate(get('#terminal-stop-writer') + '.textContent'), 'Stop the command in the terminal');
@@ -221,7 +230,7 @@ test('the paired Chromium project terminal preserves output and copies selection
             await click('#terminal-stop-writer');
             await browser.ready("document.querySelector('#terminal-stop-writer').hidden", 30_000);
             // The loop is over, the held input reaches the second shell, and the first terminal is still open.
-            await browser.ready(`${screen}.some(line => /^PS .*> ?xy$/.test(line))`, 30_000);
+            await browser.ready(typed('xy'), 30_000);
             assert.equal(await browser.evaluate("document.querySelectorAll('#terminal-tabs > button').length"), 2);
             await click('#terminal-close');
             await browser.ready("document.querySelectorAll('#terminal-tabs > button').length === 1");
