@@ -106,6 +106,14 @@ export function grantsTerminal(turn: { origin: SessionOrigin; task: boolean; del
   if (turn.origin === 'delegation') return turn.delegated && turn.projectBound && Boolean(turn.projectDelegation);
   return turn.origin === 'web' && !turn.delegated && turn.paired && (turn.agent === 'main' || turn.projectBound);
 }
+/**
+ * `cwd: "folder"` runs any program as the owner, with network and without the sandbox. Only the owner's own paired
+ * turn may do that (the orchestrator's own turn included). Delegated work, in direct and review mode alike, runs its
+ * commands in the sandbox copy (`cwd: "project"`), whose edits follow the folder setting.
+ */
+export function allowsFolderCommand(turn: { delegated: boolean; paired: boolean }) {
+  return !turn.delegated && turn.paired;
+}
 /** Resolves a secret destination against current product state, for the card's plain-words description. */
 export type SecretDestinations = (destination: SecretDestination, agentID: string) =>
   { sourceType: SecretSourceType; destination: SecretRequest['destination'] } | { code: string };
@@ -2517,7 +2525,7 @@ export class ChatService {
       const output = reviewOnly
         ? `Review the bound project read-only. Use ${readFileTool} with projectPath set to a relative file path. Respond with findings in your reply.`
         : delegation?.project?.writable
-          ? `Read files with ${readFileTool} and a relative projectPath. Use ${terminalTool} with cwd project for edits. The folder setting decides whether changes are applied or listed for review.`
+          ? `Read files with ${readFileTool} and a relative projectPath. Use ${terminalTool} with cwd project for edits and tests; delegated work has no cwd folder. The folder setting decides whether changes are applied or listed for review.`
         : input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
         delegation ? `Use ${writeFileTool} for UTF-8 files intended for the delegation result. Up to four tool-created files will be exported. Reply with a brief summary.` : '';
       const assistant = [
@@ -2917,13 +2925,15 @@ export class ChatService {
           const binding = projects?.get(scope.agentID);
           const pairedOrDelegated = () => pairing?.current() || delegation?.project?.writable && delegation.project.current();
           if (command?.folder) {
-            // A delegated review-mode edit must go through the staged copy and its project proposal.
-            if (!pairedOrDelegated() || delegation && binding?.mode !== 'direct' || !liveScope() || !allowedModelTool(scope.permissions, name)) {
+            // Delegated work runs its commands only in the sandbox copy, in direct and review mode alike (Tech Lead
+            // decision 2026-12-04): a folder command runs any program as the owner, with network and without a sandbox.
+            if (!allowsFolderCommand({ delegated: Boolean(delegation), paired: Boolean(pairing?.current()) }) || !liveScope() ||
+                !allowedModelTool(scope.permissions, name)) {
               return { isError: true, error: 'terminal-command-unavailable' };
             }
             if (!binding || !projects) return { isError: true, error: 'terminal-project-unavailable' };
             try {
-              const folder = delegation ? projects.terminalDirectory(scope.agentID, binding.revision) : binding.path;
+              const folder = binding.path;
               const outcome = await projects.writerJobs.run(binding.identity, writer,
                 { kind: 'command', project: scope.agentID, session: session.id }, toolSignal,
                 (job, active) => runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job));

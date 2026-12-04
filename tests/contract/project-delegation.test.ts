@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { grantsTerminal } from '../../apps/adapter/src/http/chat.ts';
+import { allowsFolderCommand, grantsTerminal } from '../../apps/adapter/src/http/chat.ts';
 import { allowedModelTool, delegateTool, delegationResultTool, listSpecialistsTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
@@ -107,6 +107,15 @@ test('delegated terminal capability follows the admitted writable project scope'
   assert.equal(allowedModelTool(permissions, 'oep_request_secret'), false);
   const parent = sessionPermissions({ origin: 'web', agentID: 'project-lead', projectDelegation: true, delegation: true });
   assert.equal(allowedModelTool(parent, delegateTool), true);
+});
+
+test('delegated work never runs a folder command, and a paired owner turn still does', () => {
+  // F1/F2 (Tech Lead decision 2026-12-04): delegated turns run their commands only in the sandbox copy, in direct and
+  // review mode alike. The orchestrator's own turn is the owner's paired turn and keeps cwd "folder".
+  assert.equal(allowsFolderCommand({ delegated: true, paired: false }), false);
+  assert.equal(allowsFolderCommand({ delegated: true, paired: true }), false);
+  assert.equal(allowsFolderCommand({ delegated: false, paired: false }), false);
+  assert.equal(allowsFolderCommand({ delegated: false, paired: true }), true);
 });
 
 test('result reads return project paths, full replies and failure reasons only to their conversation', () => {

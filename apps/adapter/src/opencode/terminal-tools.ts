@@ -21,7 +21,8 @@ const revision = /^(?:HEAD|@|[\w][\w./-]*)(?:[~^]\d{0,3})?(?:\.\.\.?[\w][\w./-]*
 /**
  * `cwd: 'project'` (the default) runs Python or read-only Git in the isolated copy; Python edits become project
  * changes. `cwd: 'folder'` runs any normal program directly in the bound project folder as the owner, without a
- * shell, never elevated (DECISIONS 2026-11-30 "Remove the 1.0.18-1.0.21 gates").
+ * shell, never elevated (DECISIONS 2026-11-30 "Remove the 1.0.18-1.0.21 gates"). Only the owner's own paired turn
+ * may use it; delegated work is refused in chat.ts (`allowsFolderCommand`, DECISIONS 2026-12-04).
  */
 export type TerminalCommand = {
   program: string; args: string[]; files: string[]; timeoutSeconds?: number; highRisk: boolean; folder: boolean;
@@ -136,7 +137,7 @@ export const terminalToolDefinition = {
   name: terminalTool, readOnly: false, required: ['program', 'args'],
   description: 'Run a command for the owner. With cwd "folder", run any normal program (for example npm, node, dotnet, py, ' +
     'pytest or git) directly in the bound project folder; the argument array goes to the program without a shell, and ' +
-    'elevated or download-and-run commands are refused. Without cwd, or with cwd "project", run Python or read-only Git in an ' +
+    'elevated or download-and-run commands are refused; delegated work cannot use it. Without cwd, or with cwd "project", run Python or read-only Git in an ' +
     'isolated copy of the project: Python accepts --version, -c with Python source, -m unittest, or a project .py file; list ' +
     'other project files to copy in files and use output/ for files the owner can download. Project edits from the copy follow ' +
     'the project setting (applied directly, or listed for the owner). Git in the copy supports status, log, diff, show, ' +

@@ -68,9 +68,12 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
       const delegate = (specialistId: string, task: string, requestKey: string) => call(delegateTool, { specialistId, task, requestKey });
       if (input.includes(implement)) {
         assert.equal(request.model, specialist);
-        if (step === 0) return call(terminalTool, { program: 'python', args: ['-c',
-          `from pathlib import Path\nPath('convert.py').write_text(${JSON.stringify(code)}, encoding='utf-8')`] });
-        assert.match(outputs[0], /"exitCode"\s*:\s*0/);
+        const args = ['-c', `from pathlib import Path\nPath('convert.py').write_text(${JSON.stringify(code)}, encoding='utf-8')`];
+        // Delegated work runs its commands only in the sandbox copy, also when the folder applies edits directly.
+        if (step === 0) return call(terminalTool, { program: 'python', cwd: 'folder', args });
+        assert.match(outputs[0], /terminal-command-unavailable/);
+        if (step === 1) return call(terminalTool, { program: 'python', args });
+        assert.match(outputs[1], /"exitCode"\s*:\s*0/);
         return reply('Implemented the temperature converter.');
       }
       if (input.includes(draftTask)) {
@@ -118,7 +121,9 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
           return call(readFileTool, { projectPath: 'test_convert.py' });
         case 6:
           assert.match(outputs[5], /class TemperatureTest/);
-          return call(terminalTool, { program: 'python', cwd: 'folder', args: ['-B', '-m', 'unittest', '-v'] });
+          // Helper-written tests run in the sandbox copy, never on the host (Tech Lead decision 2026-12-04).
+          return call(terminalTool, { program: 'python', cwd: 'project', args: ['-m', 'unittest', '-v'],
+            files: ['convert.py', 'test_convert.py'] });
         default:
           assert.match(outputs[6], /"exitCode"\s*:\s*0/);
           assert.match(outputs[6], /Ran 2 tests/);
