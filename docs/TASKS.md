@@ -1748,3 +1748,13 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Wait for the broker, composer and persisted document update in Chromium. Pass Project Documents three consecutive times in both locales, builder chat once, and all five project terminal cases.
 - [x] Run lint, typecheck, build and source scan on Windows. The scan found zero hits. Across the full run and targeted reruns, 924 contracts passed and the opt-in desktop sign-in case was skipped. The reference and host-grant fixtures used separate source and data folders under `.phase0/`.
 - [x] Measure ten settlements with a 20 ms event-loop monitor. The 99th percentile and maximum were both 34.8 ms, and the maximum timer drift was 14.9 ms during the focused contract run.
+
+## 2026-12-05 Close the project memory follow-up findings
+
+[Decision record](DECISIONS.md#2026-12-05-scope-project-history-to-projects-that-used-docs-mode)
+
+- [x] Preserve tracked owner history in projects that use only `.oep/`. Verify normal document settlement, stable Git exclusions, and helper input and proposals for an owner file under `docs/history/`.
+- [x] Append task updates at the 1 MiB boundary and retain in-place updates for eligible smaller files. Verify the original bytes and the latest task status.
+- [x] Block project document writes when Git output overflows, while still deferring maintenance on a timeout. Verify that startup records lasting failures once and retries temporary unavailability.
+- [x] Run the TypeScript and Windows Python task parsers against the same fixture of malformed session fields and unusual Unicode lines.
+- [x] Pass lint, typecheck and build, three consecutive Project Documents Chromium runs in both locales, builder chat, and all five project terminal cases.

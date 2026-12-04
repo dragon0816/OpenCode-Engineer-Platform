@@ -3541,3 +3541,10 @@ Branch `t3/orchestration-phase1-fixes`, on top of the entry above (`763c805`). A
 - Automated settlement skips an edit that would remove sensitive owner content, records the skipped operation, and writes the rest. The decision editor keeps the original entry and puts the revised wording in a dated correction beneath it. Recent decision titles omit corrections.
 - A reusable workspace worker runs the Windows file helper and starts Git asynchronously. Git exclusion maintenance has a 15-second budget and retries on a later write after a timeout. `docs/history/` stays in place and remains private after a root switch, so existing history references keep their targets.
 - Startup replay marks runs that finish without a new receipt and visits pending runs in finish order. The terminal tool result identifies each skipped project document path and points to the document update tool.
+
+## 2026-12-05 Scope project history to projects that used docs mode
+
+- A project's root-selection audit keeps `docs/history/` private after the owner switches from `docs/` to `.oep/`. A project that has only used `.oep/` can track, stage and share its own files under `docs/history/`. Git exclusion maintenance uses the same audit as helper and proposal filtering.
+- In-place updates to sampled `TASKS.md` files are limited to files under 1 MiB. At or above that size, appending the latest task row preserves the existing bytes and avoids parsing a full-file patch on the adapter's event loop.
+- A Git timeout defers exclusion maintenance. Output overflow fails the operation so private tracked files cannot be missed. Startup replay retries temporary unavailability and records lasting failures such as read-only bindings and tracked private files as settled.
+- TypeScript and the Windows task scanner require canonical UUID formatting for session fields and use the same whitespace, line terminators and ASCII task identifier rules. The shared fixture exercises malformed sessions and unusual Unicode lines.
