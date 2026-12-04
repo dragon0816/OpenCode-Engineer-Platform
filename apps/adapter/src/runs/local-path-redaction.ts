@@ -176,3 +176,11 @@ export function delegationSummaryText(text: string, redact: (text: string) => st
     return maskPaths(code ? masked.replace(envSetting, `$1${credentialMarker}`) : masked.replace(bare, `$1${credentialMarker}`), code);
   });
 }
+
+/** How much of a delegation's reply is kept, as for an external helper's reply (`external.reply`). */
+export const delegationReplyLimit = 24_000;
+
+/** A delegation's reply as it is kept and read again: sanitized first, then cut, so a cut never splits a secret open. */
+export function keptDelegationReply(text: string, redact: (text: string) => string) {
+  return delegationSummaryText(text, redact).slice(0, delegationReplyLimit).toWellFormed();
+}

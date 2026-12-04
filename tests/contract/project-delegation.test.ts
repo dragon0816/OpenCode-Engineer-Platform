@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { grantsTerminal } from '../../apps/adapter/src/http/chat.ts';
+import { allowsFolderCommand, grantsTerminal } from '../../apps/adapter/src/http/chat.ts';
 import { allowedModelTool, delegateTool, delegationResultTool, listSpecialistsTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
@@ -32,9 +32,10 @@ function fixture() {
   store.external.ensureTarget(provider);
   store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
   const folders = store.assistantProjects!;
-  const create = (agent: string, path?: string) => {
+  const create = (agent: string, path?: string, orchestrate = false) => {
     store.createAgent(store.agentCreation(agent, { name: agent }, () => {}));
-    if (path) store.updateAgent(agent, 1, {}, 'available', false, () => folders.configure(agent, { ...folderSettings, path }, []));
+    if (path) store.updateAgent(agent, 1, orchestrate ? { orchestrationEnabled: true } : {}, 'available', false,
+      () => folders.configure(agent, { ...folderSettings, path }, []));
   };
   const start = (agentId: string) => {
     const workspaceID = store.defaultWorkspace(agentId)!;
@@ -52,7 +53,7 @@ function fixture() {
     return { session, input, invoke: (tool: string, args: Record<string, unknown>) =>
       service.invoke(tool, args, turn, new AbortController().signal) };
   };
-  return { store, folders, create, start, [Symbol.dispose]: () => store.close() };
+  return { store, service, folders, create, start, [Symbol.dispose]: () => store.close() };
 }
 
 test('project helper delegation records model-written tasks and verifies the existing argument and source scope', {
@@ -61,7 +62,7 @@ test('project helper delegation records model-written tasks and verifies the exi
   using f = fixture();
   const project = guardedFixtureDirectory('oep-project-contract-');
   f.create('project-writer', project);
-  f.create('project-lead', project);
+  f.create('project-lead', project, true);
   f.create('different-project', guardedFixtureDirectory('oep-other-project-contract-'));
   const projectTurn = f.start('project-lead');
   const main = f.start('main');
@@ -86,6 +87,7 @@ test('project helper delegation records model-written tasks and verifies the exi
   assert.deepEqual(projectTurn.invoke(delegateTool, args), receipt);
   const row = f.store.delegations.get(receipt.delegationId)!;
   assert.equal(row.targetAgentId, helperId);
+  // A helper delegation has no time limit (owner rule: OEP sets no turn or time limits); Stop is the way out.
   assert.equal(row.reservedMs, 0);
   const work = f.store.workItems.get(row.workId)!;
   assert.equal(work.payload.task, task);
@@ -107,6 +109,15 @@ test('delegated terminal capability follows the admitted writable project scope'
   assert.equal(allowedModelTool(permissions, 'oep_request_secret'), false);
   const parent = sessionPermissions({ origin: 'web', agentID: 'project-lead', projectDelegation: true, delegation: true });
   assert.equal(allowedModelTool(parent, delegateTool), true);
+});
+
+test('delegated work never runs a folder command, and a paired owner turn still does', () => {
+  // F1/F2 (Tech Lead decision 2026-12-04): delegated turns run their commands only in the sandbox copy, in direct and
+  // review mode alike. The orchestrator's own turn is the owner's paired turn and keeps cwd "folder".
+  assert.equal(allowsFolderCommand({ delegated: true, paired: false }), false);
+  assert.equal(allowsFolderCommand({ delegated: true, paired: true }), false);
+  assert.equal(allowsFolderCommand({ delegated: false, paired: false }), false);
+  assert.equal(allowsFolderCommand({ delegated: false, paired: true }), true);
 });
 
 test('result reads return project paths, full replies and failure reasons only to their conversation', () => {
@@ -135,4 +146,86 @@ test('result reads return project paths, full replies and failure reasons only t
   assert.equal(withheldTools([], 'Ordinary prompt').withheld.has(delegationResultTool), true);
   assert.equal(withheldTools([{ role: 'assistant', tool_calls: [{ function: { name: delegateTool } }] }], 'Ordinary prompt')
     .withheld.has(delegationResultTool), false);
+});
+
+test('stopping a parent turn or archiving its assistant cancels the delegations it started', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  using f = fixture();
+  const project = guardedFixtureDirectory('oep-project-stop-contract-');
+  f.create('project-writer', project);
+  f.create('project-lead', project, true);
+  const first = f.start('project-lead');
+  const second = f.start('project-lead');
+  const other = f.start('main');
+  f.create('synthetic-reviewer');
+  const queue = (turn: typeof first, specialistId: string, requestKey: string) =>
+    (turn.invoke(delegateTool, { specialistId, requestKey, task: 'Synthetic queued task ' + requestKey }) as { delegationId: string }).delegationId;
+  const helper = queue(first, helperId, 'helper');
+  const gateway = queue(first, 'project-writer', 'gateway');
+  const later = queue(second, helperId, 'later');
+  const unrelated = queue(other, 'synthetic-reviewer', 'unrelated');
+  const status = (id: string) => f.store.delegations.get(id)!.status;
+  assert.deepEqual(f.store.delegations.openForParent('web', first.input.id), [helper, gateway]);
+  await f.service.cancelForParent('web', first.input.id);
+  assert.deepEqual([status(helper), status(gateway), status(later), status(unrelated)], ['cancelled', 'cancelled', 'queued', 'queued']);
+  // A delegation that outlived its parent turn ends with the assistant whose conversation started it.
+  assert.deepEqual(f.store.delegations.openForAgent('project-lead'), [later]);
+  await f.service.cancelForAgent('project-lead');
+  assert.deepEqual([status(later), status(unrelated)], ['cancelled', 'queued']);
+  assert.equal((f.store.delegations.inspect(later)!.result || undefined)?.reasonCode, 'cancelled-before-dispatch');
+});
+
+test('a helper is neither offered nor delegated to when its binding is read-only', {
+  skip: process.platform !== 'win32',
+}, () => {
+  // F8: a helper always proposes changes. With a read-only binding they could only become a pending change the owner
+  // cannot apply, so such a helper is not a target. A read-only Gateway specialist still reviews and answers.
+  using f = fixture();
+  const project = guardedFixtureDirectory('oep-project-readonly-contract-');
+  f.create('project-writer', project);
+  f.create('project-lead', project, true);
+  f.create('helper-reader', project);
+  const revision = (id: string) => f.store.agents().find(agent => agent.id === id)!.revision;
+  f.store.updateAgent('helper-reader', revision('helper-reader'), { modelSource: provider }, 'available', false);
+  assert.equal(f.folders.get('helper-reader')!.access, 'read');
+  const lead = f.start('project-lead');
+  const targets = () => (lead.invoke(listSpecialistsTool, {}) as { id: string; readOnly: boolean }[])
+    .map(({ id, readOnly }) => [id, readOnly]).sort();
+  assert.deepEqual(targets(), [[helperId, false], ['project-writer', false]]);
+  const task = (specialistId: string) => ({ specialistId, requestKey: specialistId, task: 'Synthetic read-only task' });
+  assert.deepEqual(lead.invoke(delegateTool, task('helper-reader')), { errorCode: 'DELEGATION_TARGET_UNAVAILABLE' });
+  // Without an active writer the standing helper would run under the lead's read-only binding.
+  f.store.updateAgent('project-writer', revision('project-writer'), null, 'available', false);
+  assert.deepEqual(targets(), []);
+  assert.deepEqual(lead.invoke(delegateTool, task(helperId)), { errorCode: 'DELEGATION_TARGET_UNAVAILABLE' });
+});
+
+test('only Main and a designated project assistant orchestrate; the delegation setting only accepts work', {
+  skip: process.platform !== 'win32',
+}, () => {
+  // F7: agent_delegation_settings.enabled used to mean both "can be delegated to" and "can orchestrate", so every
+  // folder-bound specialist was offered the delegation tools.
+  using f = fixture();
+  const project = guardedFixtureDirectory('oep-project-orchestrator-contract-');
+  f.create('project-writer', project);
+  f.create('project-lead', project, true);
+  const ledger = f.store.delegations;
+  assert.equal(ledger.activeOrchestrator('main'), true);
+  assert.equal(ledger.activeOrchestrator('project-lead'), true);
+  assert.equal(ledger.activeOrchestrator('project-writer'), false);
+  assert.deepEqual(f.start('project-writer').invoke(listSpecialistsTool, {}), { errorCode: 'DELEGATION_FORBIDDEN' });
+  assert.equal(f.store.agentBindings('project-lead').orchestrationEnabled, true);
+  assert.equal(f.store.agentBindings('project-writer').orchestrationEnabled, false);
+  const revision = (id: string) => f.store.agents().find(agent => agent.id === id)!.revision;
+  // Not accepting delegated work leaves the designation alone, and the other way round.
+  f.store.updateAgent('project-lead', revision('project-lead'), { delegationEnabled: false }, 'available', false);
+  assert.equal(ledger.activeOrchestrator('project-lead'), true);
+  assert.equal(ledger.specialists().some(({ id }) => id === 'project-lead'), false);
+  f.store.updateAgent('project-writer', revision('project-writer'), { orchestrationEnabled: true }, 'available', false);
+  assert.equal(ledger.activeOrchestrator('project-writer'), true);
+  assert.equal(ledger.specialists().some(({ id }) => id === 'project-writer'), true);
+  // Main keeps orchestrating by its own delegation setting.
+  f.store.updateAgent('main', revision('main'), { delegationEnabled: false }, 'available', false);
+  assert.equal(ledger.activeOrchestrator('main'), false);
 });

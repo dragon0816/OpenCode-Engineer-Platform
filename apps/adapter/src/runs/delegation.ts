@@ -281,6 +281,30 @@ export class DelegationService {
     return this.ledger.inspect(id);
   }
 
+  /**
+   * The owner's Stop of a parent turn ends what it delegated: queued delegations are cancelled and running ones,
+   * helper runs included, are stopped like the card's Stop (Tech Lead decision 2026-12-04). Never throws.
+   */
+  async cancelForParent(store: WebStore['runStore'], runId: string) {
+    await this.cancelAll(() => this.ledger.openForParent(store, runId));
+  }
+
+  /** Archiving or deleting an assistant ends the delegations of its conversations, wherever their child runs. */
+  async cancelForAgent(agentId: string) {
+    await this.cancelAll(() => this.ledger.openForAgent(agentId));
+  }
+
+  private async cancelAll(open: () => readonly string[]) {
+    let ids: readonly string[];
+    try { ids = open(); }
+    catch {
+      console.error('OEP could not list the delegations of a stopped turn');
+      return;
+    }
+    const results = await Promise.allSettled(ids.map((id) => this.cancel(id)));
+    if (results.some(({ status }) => status === 'rejected')) console.error('OEP could not stop every delegation of a stopped turn');
+  }
+
   private changed(id: string, committed: boolean) {
     if (committed) {
       const row = this.ledger.get(id);
@@ -355,7 +379,10 @@ export class DelegationService {
           const provider = externalProvider(item.id) ?? this.central.agentModelSource(String(item.id));
           const project = this.central.assistantProjects?.get(String(item.id));
           const shared = !channel && this.projectDelegation(owner.agentID, String(item.id));
-          if (shared && (provider === 'gateway' || external && helperReady(external.status(provider)) && this.central.external.settings(provider).enabled)) {
+          // A helper always proposes changes. With a read-only binding they could only be staged as a change the owner
+          // cannot apply, so such a helper is not offered (F8).
+          if (shared && (provider === 'gateway' || shared.writable && external && helperReady(external.status(provider)) &&
+              this.central.external.settings(provider).enabled)) {
             return [{ ...item, project: true, readOnly: !shared.writable, ...(provider !== 'gateway' && { external: true, provider }) }];
           }
           if (owner.agentID !== 'main') return [];
@@ -387,6 +414,7 @@ export class DelegationService {
         return external.admitTurn(session, input.id, provider, args);
       }
       if (shared?.provider) {
+        if (!shared.writable) throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
         if (!external || !this.central.external.settings(shared.provider).enabled) throw new DelegationError('external-disabled');
         external.requiresReady(shared.provider);
         if (blockedExternalText.test(args.task)) throw new DelegationError('external-secret');

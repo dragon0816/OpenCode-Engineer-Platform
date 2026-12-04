@@ -1683,3 +1683,21 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] External helpers 25 of 26: the pinned reference case rejects a fixture inside the checkout and passes with `C:\oep-td-1046x`.
 - [x] BI: BI and knowledge contracts with the upgrade contracts 91 of 91, conversion quality 6 of 6 samples, extraction 7 of 7, OCR 6 of 6, BI Chromium 15 of 15 (after `npm run build:plugin:bi`, which the OCR and Chromium suites need).
 - [x] Browser e2e: assistant project (all sections), project archive 5 of 5, project files and Git 1 of 1, Sales notes 1 of 1.
+
+## 2026-12-04 Fix the review findings on phase 1 orchestration (branch `t3/orchestration-phase1-fixes`)
+
+[Decision record](DECISIONS.md#2026-12-04-review-of-phase-1-orchestration-delegated-commands-stay-in-the-sandbox-stop-reaches-every-delegation-and-orchestrators-are-designated)
+
+- [x] F1/F2 (P2): delegated turns can no longer run `oep_terminal` with `cwd: "folder"` in direct or review mode; the orchestrator runs helper-written tests in the sandbox. Contract test and acceptance e2e (step 6 and the refused folder command).
+- [x] F3 (P2): the owner's Stop of a parent turn cancels its queued, running and helper delegations; archiving or deleting an assistant ends the delegations of its conversations. Helper delegations keep no time limit (owner rule); Stop is the way out. Contract test and acceptance e2e (Stop of a held turn, archive of the orchestrator).
+- [ ] F4 (P3): staged changes do not flow between delegations in review mode. Documented in the help topic 「專案中的多智能體協作」 and in the decision record; revisit with phase 2's file handoff.
+- [x] F5 (P3): sandbox runs report changed files (acceptance e2e, `projectFiles` after a delegated sandbox run).
+- [x] F6 (P3): the kept delegation reply is sanitized and then capped at 24,000 characters. Contract test.
+- [x] F7 (P3): owner-designated orchestrators (schema 39) and an on-demand delegation tool group. Contract tests and the prompt budget e2e for a folder-bound specialist.
+- [x] F8 (P3): helpers on a read-only binding are neither listed nor delegated to. Contract test.
+- [x] Gates on Windows with synthetic data (data folder `.phase0/d`, temp `.phase0/tmp` inside the worktree): lint 973 files, typecheck, build, source scan 1,831 files with zero hits.
+- [x] Related contracts (25 files, run one at a time): 247 of 248 passed. The one failure, "an explicitly selected local reference is read in its follow-up", is environmental: the test's temp file lies under `%USERPROFILE%\.t3`, which local references protect. It touches no changed code.
+- [x] E2e, each run alone: acceptance (project orchestration) 1 of 1, twice; prompt budget 1 of 1 (Main 4,957 estimated tokens and 12 tool definitions; a folder-bound designated orchestrator 1,917 and 6, without the two delegation tools); project terminal 5 of 5; helper install 8 of 8; external helpers 25 of 26, the failure being the same protected-temp case for local references; delegation 4 of 4 in the final run.
+- [ ] Known flake, not caused by this branch: the delegation e2e case "specialist runs, cancellations, caps, and BI receipts" sometimes fails when a child's OpenCode session creation hits "OpenCode peer ownership not verified" (750 ms peer check). Measured on this case alone: base `763c805` 1 failure in 5 runs, the commit before F7 1 in 7, this branch's head 2 in 9 after five consecutive failures at the start of the round, when the machine was busier.
+- [ ] Not run in this round: the full `npm test` (the integration agent runs it), the upgrade and rollback e2e (its table lists were updated for schema 39), the browser e2e chain (so the new 「在專案中協調其他智能體」 setting was not looked at in a browser), and the installed application.
+- [x] After dropping the helper time limit (owner rule: OEP sets no turn or time limits): lint 973 files and typecheck pass; project-delegation and product-docs contracts 10 of 10; acceptance e2e 1 of 1; delegation e2e 4 of 4 in the third full run. The first two full runs failed the known flaky case above; that case alone then passed 3 of 3.

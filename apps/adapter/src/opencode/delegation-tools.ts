@@ -37,7 +37,7 @@ export const delegationTools = [{
   readOnly: true,
 }, {
   name: delegateTool,
-  description: 'Queue a specialist task with task and optional attachmentIds. In a shared project you can write tasks for helper specialists, and specialists with write access follow the project edit setting. For an external selection, pass publicInputId for this message instead. Reuse requestKey when retrying.',
+  description: 'Queue a specialist task with task and optional attachmentIds. In a shared project you can write tasks for helper specialists, and specialists with write access follow the project edit setting; run their tests with oep_terminal cwd project and the files listed. For an external selection, pass publicInputId for this message instead. Reuse requestKey when retrying.',
   properties: {
     specialistId: { type: 'string', pattern: agentPattern },
     task: { type: 'string', minLength: 1, maxLength: 4000 },

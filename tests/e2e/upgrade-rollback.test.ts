@@ -91,7 +91,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       'skill_revisions', 'workflow_revisions', 'agent_delegation_settings', 'assistant_project_folders',
       'assistant_project_grants', 'assistant_project_changes', 'external_helper_limits', 'assistant_project_handovers',
       'kb_git_signer', 'kb_git_publishers', 'kb_git_editions', 'kb_git_subscriptions', 'assistant_project_locations',
-      'attention_seen', 'attention_observed', 'attention_preferences', 'web_project_settings', 'web_routed_messages', 'web_session_model_updates'];
+      'attention_seen', 'attention_observed', 'attention_preferences', 'web_project_settings', 'web_routed_messages', 'web_session_model_updates',
+      'agent_orchestration_settings'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const oldRoot = join(fixture.install, oldVersion);
@@ -347,7 +348,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         {
           using db = new DatabaseSync(webDatabase);
           restoreCursorHelperSchema(db, prior >= 24);
-          db.exec(`DROP TABLE web_session_model_updates; DROP TABLE web_routed_messages; DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
+          db.exec(`DROP TABLE agent_orchestration_settings; DROP TABLE web_session_model_updates; DROP TABLE web_routed_messages; DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
             DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
             DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
             DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
@@ -422,7 +423,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         } finally { store.close(); }
         {
           using db = new DatabaseSync(webDatabase);
-          db.exec('DROP TABLE web_session_model_updates;');
+          db.exec('DROP TABLE agent_orchestration_settings; DROP TABLE web_session_model_updates;');
           if (prior === 36) db.exec('DROP TABLE web_routed_messages;');
           db.exec('PRAGMA user_version=' + prior);
         }
@@ -430,6 +431,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         const { before, after } = read(journalPath).migration['web.sqlite'];
         assert.deepEqual([before.userVersion, after.userVersion], [prior, webLedgerVersion]);
         assert.equal(after.counts.web_session_model_updates, 0);
+        assert.equal(after.counts.agent_orchestration_settings, 0);
         assert.equal(after.counts.web_routed_messages, Number(prior === 37));
         {
           using db = new DatabaseSync(webDatabase, { readOnly: true });

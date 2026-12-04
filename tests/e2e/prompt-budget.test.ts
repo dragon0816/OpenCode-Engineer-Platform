@@ -4,6 +4,7 @@
 // growth came from what a conversation had accumulated, which every later turn sent again. This test fails when a plain
 // turn's prompt grows past the budget, and when earlier turns start adding their standing context to the history again.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,8 +13,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { delegateTool, listSpecialistsTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { promptParts } from '../../apps/adapter/src/opencode/prompt-size.ts';
 import { standingMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { completion, type WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
 import { waitForFixtureBroker, webAPI } from './web-api.ts';
@@ -53,10 +56,10 @@ test('a plain turn stays within the prompt budget, and earlier turns do not repe
       assert.equal(created.status, 201);
       const { id: session } = await created.json() as { id: string };
       await waitForFixtureBroker(runtime.client, join(root, 'model-work', session));
-      const turn = async () => {
+      const turn = async (route = `/api/sessions/${session}`, text = 'OK') => {
         const id = randomUUID();
         const before = requests.length;
-        assert.equal((await api.post(`/api/sessions/${session}/turns`, { id, text: 'OK', attachments: [], workbook: false })).status, 202);
+        assert.equal((await api.post(`${route}/turns`, { id, text, attachments: [], workbook: false })).status, 202);
         for (;;) {
           const state = String(runState.get(id)?.state);
           if (state === 'verified') break;
@@ -90,7 +93,29 @@ test('a plain turn stays within the prompt budget, and earlier turns do not repe
       assert.ok(sixth.history <= 5 * 60, `history after five plain turns: ${sixth.history} estimated tokens`);
       assert.ok(within(sixth.turn, baseline.turn), `the sixth turn's own message: ${sixth.turn}`);
       assert.ok(sixth.total <= Math.ceil(baseline.total * allowance) + 5 * 60, `sixth request: ${sixth.total}`);
-      console.log(JSON.stringify({ first, sixth }));
+      // A folder-bound specialist, here one the owner designated to orchestrate, does not carry the tools that list
+      // specialists and delegate on a plain turn (about 300 tokens); a message about delegation brings them (F7).
+      const project = guardedFixtureDirectory('oep-budget-');
+      execFileSync('git', ['init', '--quiet', project], { stdio: 'pipe' });
+      const { revision } = await (await api.get('/api/agents')).json() as { revision: number };
+      const lead = await api.post('/api/agents', { name: 'Synthetic project lead', revision, defaultModel: alias,
+        orchestrationEnabled: true, projectFolder: { path: project, mode: 'direct', classification: 'unclassified', confirm: true } });
+      assert.equal(lead.status, 201);
+      const { agent } = await lead.json() as { agent: { id: string; workspaces: { id: string; isDefault: boolean }[] } };
+      const sessions = `/api/agents/${agent.id}/workspaces/${agent.workspaces.find(({ isDefault }) => isDefault)!.id}/sessions`;
+      const opened = await api.post(sessions, { agent: 'inspector' });
+      assert.equal(opened.status, 201);
+      const route = `${sessions}/${(await opened.json() as { id: string }).id}`;
+      const names = (request: WireRequest) => (request.tools ?? []).map(tool => tool.function?.name);
+      const plainProject = await turn(route);
+      const specialist = promptParts(plainProject as Parameters<typeof promptParts>[0]);
+      for (const name of [listSpecialistsTool, delegateTool]) assert.ok(!names(plainProject).includes(name), name);
+      for (const part of ['tools', 'total'] as const) {
+        assert.ok(within(specialist[part], baseline[part]), `specialist ${part}: ${specialist[part]} estimated tokens`);
+      }
+      const asked = await turn(route, 'Delegate the tests to a specialist.');
+      for (const name of [listSpecialistsTool, delegateTool]) assert.ok(names(asked).includes(name), name);
+      console.log(JSON.stringify({ first, sixth, specialist }));
     } finally { await app.close(); }
   } finally {
     const stopped = await runtime.stop();

@@ -83,7 +83,7 @@ import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
-import { delegationSummaryText, redactLocalPaths } from '../runs/local-path-redaction.ts';
+import { keptDelegationReply, redactLocalPaths } from '../runs/local-path-redaction.ts';
 import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
 import { toolUseGuidance } from '../opencode/tool-groups.ts';
@@ -108,6 +108,14 @@ export function grantsTerminal(turn: { origin: SessionOrigin; task: boolean; del
   if (!turn.available || turn.task || turn.agent === 'bi') return false;
   if (turn.origin === 'delegation') return turn.delegated && turn.projectBound && Boolean(turn.projectDelegation);
   return turn.origin === 'web' && !turn.delegated && turn.paired && (turn.agent === 'main' || turn.projectBound);
+}
+/**
+ * `cwd: "folder"` runs any program as the owner, with network and without the sandbox. Only the owner's own paired
+ * turn may do that (the orchestrator's own turn included). Delegated work, in direct and review mode alike, runs its
+ * commands in the sandbox copy (`cwd: "project"`), whose edits follow the folder setting.
+ */
+export function allowsFolderCommand(turn: { delegated: boolean; paired: boolean }) {
+  return !turn.delegated && turn.paired;
 }
 /** Resolves a secret destination against current product state, for the card's plain-words description. */
 export type SecretDestinations = (destination: SecretDestination, agentID: string) =>
@@ -342,7 +350,7 @@ export class ChatService {
   private safeReply = (text: string) => safeModelText(text, this.runtime.redact);
 
   private delegatedReply(reply: string, projectFiles?: string[]) {
-    const whole = delegationSummaryText(reply.trim(), text => hideWebEvidence(stripTransportText(this.safeReply(text))));
+    const whole = keptDelegationReply(reply.trim(), text => hideWebEvidence(stripTransportText(this.safeReply(text))));
     return { delegationReply: whole, delegationSummary: whole.slice(0, 2000).toWellFormed(),
       ...(projectFiles?.length && { delegationProjectFiles: projectFiles }) };
   }
@@ -1663,6 +1671,13 @@ export class ChatService {
     // A conversation that has a finished delegation keeps the tool that reads a result again.
     try { if (this.delegations?.ledger.hasFinished(this.store.runStore, session.id)) kept.add('delegation-results'); }
     catch { /* Without the ledger the tool is offered when the owner's message is about a delegation. */ }
+    // Main keeps listing and delegating on every turn. A project orchestrator gets them when the owner's message is about
+    // delegation or other agents, or once its conversation has delegations (F7, Tech Lead decision 2026-12-04).
+    if (owner?.agentID === 'main') kept.add('delegation');
+    else {
+      try { if (this.delegations?.ledger.hasAny(this.store.runStore, session.id)) kept.add('delegation'); }
+      catch { /* Without the ledger the tools are offered when the owner's message is about delegation. */ }
+    }
     return kept;
   }
 
@@ -2100,28 +2115,35 @@ export class ChatService {
   }
 
   async stopAgentWork(agentID: string) {
-    const turns = this.store.agentOpenTurns(agentID);
-    // Stop every claimed turn before awaiting one. Freeing a seat cannot start another turn of this project.
-    for (const { run } of turns) this.executing.get(run)?.stop.abort();
-    for (const { session: sessionID, run } of turns) {
-      const session = this.store.sessions(true, sessionID)[0];
-      if (!session) continue;
-      const current = this.store.get(run);
-      if (active.has(current.state) || current.state === 'indeterminate' && current.external) await this.cancel(session, run);
-      const work = this.dispatcher.items.byRun(this.store.runStore, run);
-      if (work?.state === 'running' && active.has(current.state)) await this.dispatcher.wait(work.id);
-      const latest = this.store.get(run);
-      if (latest.state === 'verified' || latest.state === 'failed' || latest.state === 'cancelled' || this.executing.has(run)) continue;
-      const remaining = work && this.dispatcher.items.get(work.id);
-      // Work another process step just claimed or settled keeps its own outcome.
-      if (latest.external?.helperJob && latest.state === 'indeterminate' && !this.helperStopped(latest)) continue;
-      if (remaining?.state === 'running' ||
-          remaining?.state === 'indeterminate' && !(remaining.leaseId && this.dispatcher.items.resolve(remaining.id, remaining.leaseId, 'cancelled')) ||
-          remaining?.state === 'queued' && !this.dispatcher.cancel(remaining.id)) continue;
-      if (work) this.modelSeat.release(work.id);
-      this.store.change(run, 'cancelled', { finishedAt: Date.now(),
-        errors: [...latest.errors ?? [], 'Stopped because the owner archived or deleted the assistant'] });
-      this.notify(session.id);
+    // Delegations of this assistant's conversations can outlive their parent turn, and a standing helper's child run
+    // belongs to the project's writer, so they are ended by their parent conversation (Tech Lead decision 2026-12-04).
+    const delegated = this.delegations?.cancelForAgent(agentID);
+    try {
+      const turns = this.store.agentOpenTurns(agentID);
+      // Stop every claimed turn before awaiting one. Freeing a seat cannot start another turn of this project.
+      for (const { run } of turns) this.executing.get(run)?.stop.abort();
+      for (const { session: sessionID, run } of turns) {
+        const session = this.store.sessions(true, sessionID)[0];
+        if (!session) continue;
+        const current = this.store.get(run);
+        if (active.has(current.state) || current.state === 'indeterminate' && current.external) await this.cancel(session, run);
+        const work = this.dispatcher.items.byRun(this.store.runStore, run);
+        if (work?.state === 'running' && active.has(current.state)) await this.dispatcher.wait(work.id);
+        const latest = this.store.get(run);
+        if (latest.state === 'verified' || latest.state === 'failed' || latest.state === 'cancelled' || this.executing.has(run)) continue;
+        const remaining = work && this.dispatcher.items.get(work.id);
+        // Work another process step just claimed or settled keeps its own outcome.
+        if (latest.external?.helperJob && latest.state === 'indeterminate' && !this.helperStopped(latest)) continue;
+        if (remaining?.state === 'running' ||
+            remaining?.state === 'indeterminate' && !(remaining.leaseId && this.dispatcher.items.resolve(remaining.id, remaining.leaseId, 'cancelled')) ||
+            remaining?.state === 'queued' && !this.dispatcher.cancel(remaining.id)) continue;
+        if (work) this.modelSeat.release(work.id);
+        this.store.change(run, 'cancelled', { finishedAt: Date.now(),
+          errors: [...latest.errors ?? [], 'Stopped because the owner archived or deleted the assistant'] });
+        this.notify(session.id);
+      }
+    } finally {
+      await delegated;
     }
   }
 
@@ -2132,6 +2154,17 @@ export class ChatService {
   async cancel(session: WebSession, id: string, byOwner = true) {
     const run = this.store.turn(session.id, id)?.run;
     if (!run) throw new HttpError(404, 'turn-not-found');
+    // The owner's Stop also ends what this turn delegated: queued, running and helper delegations (Tech Lead decision
+    // 2026-12-04). An interrupt that makes room for a replacement message leaves them running.
+    const delegated = byOwner ? this.delegations?.cancelForParent(this.store.runStore, id) : undefined;
+    try {
+      return await this.cancelTurn(session, id, run, byOwner);
+    } finally {
+      await delegated;
+    }
+  }
+
+  private async cancelTurn(session: WebSession, id: string, run: RunRecord, byOwner: boolean) {
     const execution = this.executing.get(id);
     if (execution && active.has(run.state)) {
       // The owner's Stop bounds every wait for OpenCode from here on (see OwnerStop), also when a stop OEP asked for
@@ -2546,7 +2579,7 @@ export class ChatService {
       const output = reviewOnly
         ? `Review the bound project read-only. Use ${readFileTool} with projectPath set to a relative file path. Respond with findings in your reply.`
         : delegation?.project?.writable
-          ? `Read files with ${readFileTool} and a relative projectPath. Use ${terminalTool} with cwd project for edits. The folder setting decides whether changes are applied or listed for review.`
+          ? `Read files with ${readFileTool} and a relative projectPath. Use ${terminalTool} with cwd project for edits and tests; delegated work has no cwd folder. The folder setting decides whether changes are applied or listed for review.`
         : input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
         delegation ? `Use ${writeFileTool} for UTF-8 files intended for the delegation result. Up to four tool-created files will be exported. Reply with a brief summary.` : '';
       const assistant = [
@@ -2968,13 +3001,15 @@ export class ChatService {
           const binding = projects?.get(scope.agentID);
           const pairedOrDelegated = () => pairing?.current() || delegation?.project?.writable && delegation.project.current();
           if (command?.folder) {
-            // A delegated review-mode edit must go through the staged copy and its project proposal.
-            if (!pairedOrDelegated() || delegation && binding?.mode !== 'direct' || !liveScope() || !allowedModelTool(scope.permissions, name)) {
+            // Delegated work runs its commands only in the sandbox copy, in direct and review mode alike (Tech Lead
+            // decision 2026-12-04): a folder command runs any program as the owner, with network and without a sandbox.
+            if (!allowsFolderCommand({ delegated: Boolean(delegation), paired: Boolean(pairing?.current()) }) || !liveScope() ||
+                !allowedModelTool(scope.permissions, name)) {
               return { isError: true, error: 'terminal-command-unavailable' };
             }
             if (!binding || !projects) return { isError: true, error: 'terminal-project-unavailable' };
             try {
-              const folder = delegation ? projects.terminalDirectory(scope.agentID, binding.revision) : binding.path;
+              const folder = binding.path;
               const outcome = await projects.writerJobs.run(binding.identity, writer,
                 { kind: 'command', project: scope.agentID, session: session.id }, toolSignal,
                 (job, active) => runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job));

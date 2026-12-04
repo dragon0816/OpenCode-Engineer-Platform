@@ -21,7 +21,7 @@ import { HttpError } from './errors.ts';
 
 const invalid = () => new HttpError(400, 'agent-settings-invalid');
 const stale = () => new HttpError(409, 'agent-revision-conflict');
-const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'webRead', 'webSearch'];
+const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'];
 type Input = Record<string, unknown>;
 
 function parseSettings(input: Input, redact: Runtime['redact'], requireName: boolean): AgentSettings {
@@ -49,7 +49,7 @@ function parseSettings(input: Input, redact: Runtime['redact'], requireName: boo
     result.replyLocale = replyLocale;
   }
   if ('avatar' in input) result.avatar = parseAvatar(input.avatar);
-  for (const field of ['messageTrigger', 'delegationEnabled', 'webRead', 'webSearch'] as const) {
+  for (const field of ['messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'] as const) {
     if (input[field] === undefined) continue;
     if (typeof input[field] !== 'boolean') throw invalid();
     result[field] = input[field];
