@@ -14,6 +14,7 @@ A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 CX = "{http://schemas.microsoft.com/office/drawing/2014/chartex}"
 XDR = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
+VML = "{urn:schemas-microsoft-com:vml}"
 R = "{" + DOC + "}"
 SHEET = "xl/workbook.xml"
 DECK = "ppt/presentation.xml"
@@ -66,23 +67,54 @@ def slide_visuals(archive, part, root, relations, names, number):
             result.append(chart_description(archive, part, relations.get(node.get(R + "id"), {}), names, location))
         elif node.tag in (P + "sp", P + "cxnSp") and not text(node, A).strip() and node.find(f".//{P}ph") is None:
             info = next(node.iter(P + "cNvPr"), None)
-            name = (info.get("descr") or info.get("name")) if info is not None else None
+            name = visual_name(info, node.tag == P + "cxnSp")
+            if node.tag == P + "cxnSp" and not name:
+                continue
             result.append(f"shape on {location}" + (": " + label(name[:300]) if name else ""))
         elif node.tag == A + "graphicData" and not any(child.tag in (A + "tbl", C + "chart", CX + "chart") for child in node):
             result.append(f"drawing on {location}")
     return result
 
 
+def visual_name(info, connector):
+    if info is None:
+        return ""
+    description = info.get("descr", "").strip()
+    name = info.get("name", "").strip()
+    if connector and re.fullmatch(r"(?:straight |elbow |curved )?connector \d+", name, re.I):
+        name = ""
+    return description or name
+
+
+def legacy_drawing_has_text(archive, part, drawing, relations, names):
+    paths = [(drawing, VML + "textbox")]
+    paths.extend((target(part, relation, names), NS + "comment") for relation in relations.values()
+                 if relation.get("Type") == DOC + "/comments")
+    for path, tag in paths:
+        if not path:
+            continue
+        try:
+            if any("".join(node.itertext()).strip() for node in archive.xml(path).iter(tag)):
+                return True
+        except (ValueError, SyntaxError, OSError):
+            continue
+    return False
+
+
 def sheet_visuals(archive, part, root, relations, names, number):
     location = f"sheet {number}"
     result = []
     for item in root:
-        if item.tag not in (NS + "drawing", NS + "legacyDrawing", NS + "legacyDrawingHF"):
+        if item.tag not in (NS + "drawing", NS + "legacyDrawing"):
             continue
         drawing = f"drawing on {location}"
-        result.append(drawing)
         path = target(part, relations.get(item.get(R + "id"), {}), names)
-        if path is None or item.tag != NS + "drawing":
+        if item.tag == NS + "legacyDrawing":
+            if legacy_drawing_has_text(archive, part, path, relations, names):
+                result.append(drawing)
+            continue
+        result.append(drawing)
+        if path is None:
             continue
         try:
             contents = archive.xml(path)
@@ -94,17 +126,19 @@ def sheet_visuals(archive, part, root, relations, names, number):
                 result.append(chart_description(archive, path, links.get(node.get(R + "id"), {}), names, location))
             elif node.tag in (XDR + "sp", XDR + "cxnSp", XDR + "pic"):
                 info = next(node.iter(XDR + "cNvPr"), None)
-                name = text(node, A) or ((info.get("descr") or info.get("name")) if info is not None else None)
+                name = text(node, A).strip() or visual_name(info, node.tag == XDR + "cxnSp")
+                if node.tag == XDR + "cxnSp" and not name:
+                    continue
                 kind = "image" if node.tag == XDR + "pic" else "shape"
                 result.append(f"{kind} on {location}" + (": " + label(name[:300]) if name else ""))
     return result
 
 
-def table(rows):
+def table(rows, row_limit=500):
     if not rows:
         return ""
     width = max(map(len, rows))
-    if not width or width > 50 or len(rows) > 500:
+    if not width or width > 50 or len(rows) > row_limit:
         raise ConversionLimit("table size")
     grid = [row + [""] * (width - len(row)) for row in rows]
     return markdown_table(grid[0], grid[1:])
@@ -247,7 +281,7 @@ def read(kind, data):
                     rows.append(values)
             title = sheet.attrib["name"]
             visuals = sheet_visuals(archive, part, root, sheet_links, names, number)
-            body = [value for value in [table(rows), *visuals] if value]
+            body = [value for value in [table(rows, row_limit=1000), *visuals] if value]
             segments.append({"locator": f"sheet:{number}", "title": title, **({"unit": "blank"} if not body else {}),
                              **({"visuals": visuals} if visuals else {}), "text": "\n\n".join([f"Sheet: {title}", *body])})
         return segments, media.images
