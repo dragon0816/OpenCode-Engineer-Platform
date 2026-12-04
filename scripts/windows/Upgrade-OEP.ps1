@@ -108,9 +108,11 @@ try {
         next = @{ version = $release.manifest.version; manifestSha256 = $release.hash; installedAt = [DateTime]::UtcNow.ToString('o') }
     }
     if ($Repair) { $journal.repairFiles = $repairFiles }
+    Write-UpgradeTiming 'backup'
+    [void](Read-RollbackBackup $journal)
+    Write-UpgradeTiming 'verify-backup'
     Write-OEP $journalPath $journal
     $recover = $true
-    Write-UpgradeTiming 'backup'
     Interrupt-Upgrade 'backup'
     if ($Repair) { Complete-Repair $InstallRoot $journal }
     else {
@@ -125,8 +127,6 @@ try {
     Write-OEP $journalPath $journal
     Write-UpgradeTiming 'migration'
     Interrupt-Upgrade 'migration'
-    [void](Read-RollbackBackup $journal)
-    Write-UpgradeTiming 'verify-backup'
     $reconciliation = 'scripts/windows/data-snapshot.mjs'
     [void](Invoke-OEPDataTool (Node-OEP $target) (Entry-OEP $target $reconciliation) @('reconcile-upgrade', $DataRoot, $backup) '升級比對失敗。' $reconciliation)
     Select-OEPVersion $InstallRoot $DataRoot $journal.next

@@ -1,9 +1,12 @@
-function CredentialNames-OEP($Path) {
+function BaseCredentialNames-OEP {
     'OEP_LITELLM_BASE_URL'
     'OEP_LITELLM_API_KEY'
     'OEP_TELEGRAM_MAIN_BOT_TOKEN'
     'OEP_TELEGRAM_BI_BOT_TOKEN'
     'OEP_TELEGRAM_ALLOWED_USER_ID'
+}
+function CredentialNames-OEP($Path) {
+    BaseCredentialNames-OEP
     $report = Join-Path ([IO.Path]::GetTempPath()) ("OEP-credentials-" + [guid]::NewGuid() + '.json')
     try {
         Invoke-Snapshot 'credentials' $Path $report
@@ -55,16 +58,8 @@ function Invoke-OEPDataTool($Node, $Program, $Arguments, $Fallback, $Path) {
     }
     $output | Where-Object { $_ -is [string] }
 }
-function Describe-Snapshot($Path) {
-    $report = Join-Path ([IO.Path]::GetTempPath()) ("OEP-inventory-" + [guid]::NewGuid() + '.json')
-    try {
-        Invoke-Snapshot 'describe' $Path $report
-        Read-OEP $report
-    } finally { Clear-OEPArtifact $report }
-}
 function Read-Backup($Path) {
-    [void]@(Tree-OEP $Path)
-    $manifestPath = Join-Path $Path 'backup.manifest.json'
+    $manifestPath = Root-OEP (Join-Path $Path 'backup.manifest.json')
     $manifest = Read-OEP $manifestPath $Path
     if ($manifest.format -ne 1 -or $manifest.tool -cne 'OEP.Backup' -or !$manifest.Contains('inventory') -or
         $manifest.databases -isnot [Collections.IDictionary]) {
@@ -80,7 +75,6 @@ function Reconcile-Snapshot($Path, $Backup) {
     Invoke-Snapshot 'reconcile-restore' $Path (Join-Path $Backup 'backup.manifest.json')
 }
 function New-Backup($Source, $Destination, $Version) {
-    [void]@(Tree-OEP $Source)
     Check-OEP '建立備份目錄失敗。' $Destination
     [void][IO.Directory]::CreateDirectory($Destination)
     $id = [guid]::NewGuid().ToString('N')
@@ -90,14 +84,17 @@ function New-Backup($Source, $Destination, $Version) {
     Check-OEP '建立暫存備份目錄失敗。' $stage $Destination
     [void][IO.Directory]::CreateDirectory($stage)
     try {
-        Invoke-Snapshot 'copy' $Source $stage
-        $manifest = Describe-Snapshot $stage
+        $tool = Snapshot-ToolOEP
+        $result = Invoke-OEPDataTool (Maintenance-Node) $tool @('backup', $Source, $stage) '建立資料備份失敗。' 'scripts/windows/data-snapshot.mjs'
+        Check-OEP '讀取備份檔案清單失敗。' 'backup.manifest.json'
+        $manifest = $result | ConvertFrom-Json -AsHashtable
         $manifest.format = 1
         $manifest.tool = 'OEP.Backup'
         $manifest.backupId = $name
         $manifest.createdAt = [DateTime]::UtcNow.ToString('o')
         $manifest.oepVersion = $Version
-        $manifest.credentials = @(CredentialNames-OEP $stage)
+        $manifest.credentials = @(BaseCredentialNames-OEP) + @($manifest.credentialRefs)
+        $manifest.Remove('credentialRefs')
         $manifest.credentialNotice = '備份未讀取使用者環境變數的值。請重新設定下列名稱。'
         Write-OEP (Join-Path $stage 'backup.manifest.json') $manifest
         Check-OEP '發布已完成的備份目錄失敗。' $target $Destination

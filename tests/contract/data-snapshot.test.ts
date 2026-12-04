@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,6 +12,37 @@ const malformed = Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(
 const snapshot = (...args: string[]) => spawnSync(process.execPath, [
   '--disable-warning=ExperimentalWarning', 'scripts/windows/data-snapshot.mjs', ...args,
 ], { encoding: 'utf8', timeout: 15_000 });
+
+test('backup skips cache trees before visiting them and captures SQLite WAL data and regular file hashes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'oep-snapshot-cache-'));
+  try {
+    const data = join(root, 'data');
+    const cacheTarget = join(root, 'cache-target');
+    mkdirSync(join(data, 'web', 'profile'), { recursive: true });
+    mkdirSync(join(data, 'searxng'), { recursive: true });
+    mkdirSync(cacheTarget);
+    const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
+    for (const name of ['job-helper', 'job-helper.rejected-a012', 'web/profile/cache', 'searxng/pycache', 'office-previews']) {
+      symlinkSync(cacheTarget, join(data, name), directoryLink);
+    }
+    const note = Buffer.alloc(2 * 1024 * 1024 + 17, 9);
+    writeFileSync(join(data, 'note.bin'), note);
+    using writer = new DatabaseSync(join(data, 'runs.sqlite'));
+    writer.exec('PRAGMA journal_mode = WAL; CREATE TABLE fixture (id INTEGER); INSERT INTO fixture VALUES (1);');
+    const copied = join(root, 'backup');
+    const result = snapshot('backup', data, copied);
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.deepEqual(report.inventory.map(({ path }: { path: string }) => path), ['note.bin', 'runs.sqlite']);
+    assert.deepEqual(report.inventory[0], { path: 'note.bin', size: note.length, sha256: createHash('sha256').update(note).digest('hex') });
+    assert.deepEqual(readFileSync(join(copied, 'note.bin')), note);
+    using restored = new DatabaseSync(join(copied, 'runs.sqlite'), { readOnly: true });
+    assert.equal(restored.prepare('SELECT id FROM fixture').get()?.id, 1);
+    symlinkSync(cacheTarget, join(data, 'unexpected-link'), directoryLink);
+    assert.match(snapshot('backup', data, join(root, 'incomplete')).stderr, /【unexpected-link】/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('snapshot copies and hashes unknown SQLite files and sidecars without opening them', () => {
   const root = mkdtempSync(join(tmpdir(), 'oep-snapshot-scope-'));
