@@ -1618,3 +1618,28 @@ An independent review of the branch at `9a90d4f` found nothing that blocks the r
 - [x] All six standalone BI quality samples passed. Lint checked 968 files, typecheck passed, and the source scan had zero hits in 1,827 files. Built the Windows release and passed its isolated installation test.
 - [ ] Full `npm test` reported 828 passed, five failed and one skipped out of 834. Three local reference and host grant tests were blocked by the protected checkout path. The previously recorded Gateway bytecode test failed again. The concurrent project-file test passed on an isolated rerun.
 - [x] Address the release review with the [follow-up decisions](DECISIONS.md#2026-12-04-bi-convert-mvp-release-review). Exercise consent, large and partially readable documents, Gateway output, project recovery, deletion, helper stops, Markdown validation, and rich reader caching. Compare review candidates across the 1.5.0 upgrade.
+
+## 2026-12-04 Integrate and stabilise the 1.0.46 release candidate (branch `t3/integrate-1046`)
+
+[Decision record](DECISIONS.md#2026-12-04-integrate-1046-a-request-that-was-never-sent-is-sent-again-and-the-gates-say-which-environment-they-need)
+
+- [x] Merge `t3/orchestration-phase1` and `t3/bi-convert-mvp` into `t3/integrate-1045`. Keep help, `oep_delegation_result` and the delegation tools on demand, keep a BI conversion run without a help MCP server, and keep every DECISIONS and TASKS entry of both sides.
+- [x] Paired delegation e2e: send a session create and a Stop again when the connection's peer check ended before any request byte. Contract tests for both; reproduced with every third peer check made to miss.
+- [x] Project terminal e2e: read a wrapped prompt as one line, and wait for OEP's own answer when a project folder is bound.
+- [x] Find what the earlier "environment-only" failures need: the real `LOCALAPPDATA` for the sandbox worker, `TEMP` below `.phase0/tmp` for project folder fixtures, and a folder outside the checkout for local reference and host grant fixtures.
+- [ ] Follow-up: the other OpenCode requests that are not sent again after a missed peer check: the conversation state reads (`message.list`, `inbox.list`, `permission.list`, `session.active` in `ChatService.state`), `session.switchModel`, the broker listing in `main.ts`, `assistantMessages`, and the Excel run's interrupt. Decide between `withReadyPeer` at each and one rule inside the checked connection (see the decision record).
+- [ ] Follow-up: binding a project folder runs its process starts on the adapter's own thread (about one second, more on a busy computer). Move the plan and rule change off that thread, or to the prebuilt helper already planned for the folder rules.
+- [ ] Not run in this round: the desktop ZIP and setup build (`npm run build:desktop`), the packaged desktop e2e, the live company sign-in, and every check that needs the company PC.
+
+Gates on Windows with synthetic data, each suite alone and one after another, on `46582c3` (the commits after it change documents only). Data folders are `.phase0/r/<gate>/d` and `TEMP` is `.phase0/tmp/<gate>` inside the worktree. `LOCALAPPDATA` is the real one for suites that start the sandbox worker and a scratch folder for the gateway, desktop, install, backup and upgrade suites.
+
+- [x] Lint 1,011 files, typecheck, build, source scan 1,887 files with zero hits.
+- [x] `npm test` 909 of 913 passed, 1 skipped (the opt-in bundled desktop sign-in case) and 3 failed: the local reference follow-up, the host grant and the reference grant cases, which reject a fixture inside the checkout. Their three files pass 54 of 54 with `C:\oep-td-1046x` as the gate folder. The gateway bytecode case passed.
+- [x] Gateway: `test:llm-gateway` 82 of 83 passed and 1 skipped, the Python suite 56 of 56, the gateway e2e 7 of 7.
+- [x] Desktop contracts 72 of 72, the native wizard cases 10 of 10.
+- [x] Release ZIP 1.0.46 built (sensitive data scan passed), isolated install 1 of 1, backup and restore 1 of 1, upgrade and rollback 7 of 7 against that ZIP.
+- [x] Help: contracts with the drift check 12 of 12, `build:help`, help Chromium 1 of 1.
+- [x] Prompt budget 1 of 1, delegation e2e 4 of 4 (three runs), phase 1 orchestration e2e 1 of 1, helper install 8 of 8, Chromium turn routing 1 of 1, project terminal 5 of 5.
+- [x] External helpers 25 of 26: the pinned reference case rejects a fixture inside the checkout and passes with `C:\oep-td-1046x`.
+- [x] BI: BI and knowledge contracts with the upgrade contracts 91 of 91, conversion quality 6 of 6 samples, extraction 7 of 7, OCR 6 of 6, BI Chromium 15 of 15 (after `npm run build:plugin:bi`, which the OCR and Chromium suites need).
+- [x] Browser e2e: assistant project (all sections), project archive 5 of 5, project files and Git 1 of 1, Sales notes 1 of 1.
