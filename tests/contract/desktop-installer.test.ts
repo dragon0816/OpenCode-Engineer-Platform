@@ -293,11 +293,11 @@ for (const { config, saved, timedOut } of wizardScenarios) {
           await exited;
         }
         assert.ok(!existsSync(join(fixture.root, 'gateway-choice.txt')));
-        const savedFile = join(fixture.root, 'gateway-saved-mode.txt');
-        if (saved) assert.equal(readFileSync(savedFile, 'utf8'), saved);
-        else assert.ok(!existsSync(savedFile));
+        const defaultFile = join(fixture.root, 'gateway-default-mode.txt');
+        if (saved) assert.equal(readFileSync(defaultFile, 'utf8'), saved);
+        else assert.ok(!existsSync(defaultFile));
         assert.match(partial, /\$GatewayChoiceTouched == 1\s+Return/);
-        assert.match(partial, /gateway-company-mode\.txt[\s\S]*?gateway-saved-mode\.txt[\s\S]*?\$1 == "lan"[\s\S]*?\$1 == "remote"/);
+        assert.match(partial, /gateway-company-mode\.txt[\s\S]*?gateway-default-mode\.txt[\s\S]*?\$1 == "lan"[\s\S]*?\$1 == "remote"/);
         const company = join(fixture.root, 'gateway-company-mode.txt');
         if (config !== 'no') assert.equal(readFileSync(company, 'utf8'), 'lan');
         else assert.ok(!existsSync(company));
@@ -305,6 +305,7 @@ for (const { config, saved, timedOut } of wizardScenarios) {
       } else {
         fixture.run(args, 0, script);
         assert.equal(readFileSync(join(fixture.root, 'gateway-choice.txt'), 'utf8').split(/\r?\n/)[0], saved || 'local');
+        assert.equal(readFileSync(join(fixture.root, 'gateway-default-mode.txt'), 'utf8'), saved || 'local');
       }
     } finally { fixture.cleanup(); }
   });
@@ -326,10 +327,10 @@ test('a failed saved-address lookup does not report LAN before remote precedence
     assert.ok(original.includes(lookup));
     writeFileSync(worker, original.replace(lookup, "        throw 'Synthetic saved-address failure'"));
     fixture.run(['-SetupDirectory', fixture.root], 1, worker);
-    assert.ok(!existsSync(join(fixture.root, 'gateway-saved-mode.txt')));
+    assert.ok(!existsSync(join(fixture.root, 'gateway-default-mode.txt')));
     writeFileSync(worker, original);
     fixture.run(['-SetupDirectory', fixture.root], 0, worker);
-    assert.equal(readFileSync(join(fixture.root, 'gateway-saved-mode.txt'), 'utf8'), 'remote');
+    assert.equal(readFileSync(join(fixture.root, 'gateway-default-mode.txt'), 'utf8'), 'remote');
   } finally { fixture.cleanup(); }
 });
 
@@ -365,9 +366,13 @@ test('gateway preflight shows the choices without advancing and the Install acti
   assert.match(functionBody('ShowGatewayChoices'), /NSD_CreateLabel\} [^\n]+"\$\(GatewayLocalDetail\)"/);
   assert.doesNotMatch(functionBody('ShowGatewayChoices'), /GatewayLocalInfo|FirewallRemovalText/);
   assert.match(functionBody('ClickGatewayInstall'), /GetKeyState\(i 0x0D\)[\s\S]+?GetFocus\(\)[\s\S]+?\$1 != \$GatewayInstallButton\s+Return[\s\S]+?InstallConfirmed 1[\s\S]+?NotifyOuterNext/);
+  assert.doesNotMatch(functionBody('ClickGatewayInstall'), /StrCpy \$GatewayChoiceTouched/);
+  assert.match(nsis, /\$\{ElseIf\} \$GatewayChoiceTouched == 1\s+\$\{OrIf\} \$GatewayDefaultKnown == 1\s+StrCpy \$1 "\$1 -GatewayMode \$GatewayMode"/);
   assert.match(functionBody('ConfirmGatewayInstall'), /\$InstallConfirmed != 1\s+Abort/);
   assert.match(nsis, /Section "-Install"\s+\$\{IfNot\} \$\{Silent\}\s+\$\{AndIf\} \$InstallConfirmed != 1\s+Call FailSetup/);
   assert.match(nsis, /Section "-Install"[\s\S]+?Call ExtractSetupArchive[\s\S]+?nsExec::ExecToLog .+SetupRelease/);
+  assert.match(nsis, /nsExec::ExecToLog '\$\{SetupPowerShell\} \$1 \$Repair -NativeWizard \$\{SetupRelease\}/);
+  assert.doesNotMatch(nsis, /nsExec::ExecToLog .*-(GatewayPortFile|GatewayFirewallPendingFile|SetupFailureFile)/);
   assert.match(nsis, /\$\{If\} \$\{Silent\}\s+Call CheckInstalled/);
   assert.equal([...nsis.matchAll(/Call ExtractSetupArchive/g)].length, 1);
   assert.match(functionBody('SetupLogPath'), /\$\{If\} \$LogPath == ""[\s\S]+?OEP-setup-\$\{VERSION\}-\$0\.log/);

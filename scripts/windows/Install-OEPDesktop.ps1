@@ -16,6 +16,7 @@ param(
     [string]$GatewayPortFile,
     [string]$GatewayFirewallPendingFile,
     [string]$SetupFailureFile,
+    [switch]$NativeWizard,
     [int]$InstallerLanguage,
     [long]$ProgressWindow,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
@@ -31,6 +32,12 @@ $zh = if ($InstallerLanguage) { $InstallerLanguage -eq 1028 }
       else { [Globalization.CultureInfo]::CurrentUICulture.Name -like 'zh*' }
 $progressCulture = [Globalization.CultureInfo]::GetCultureInfo($(if ($zh) { 'zh-TW' } else { 'en-US' }))
 $interaction = if ($Silent) { 'silent' } else { 'interactive' }
+if ($NativeWizard) {
+    # The wizard keeps these files beside this script in its private directory.
+    $GatewayPortFile = Join-Path $PSScriptRoot 'gateway-port.txt'
+    $GatewayFirewallPendingFile = Join-Path $PSScriptRoot 'gateway-firewall-pending.txt'
+    $SetupFailureFile = Join-Path $PSScriptRoot 'setup-failure.txt'
+}
 $GatewaySetupResultFile = if ($GatewayPortFile) {
     Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($GatewayPortFile))) 'gateway-setup-result.txt'
 }
@@ -361,6 +368,7 @@ try {
     $choice = $null
     $mode = 'keep'
     $allowLan = 'keep'
+    $keepGateway = $false
     if ($SetupDirectory) {
         Write-SetupProgress 'prepare'
         $started = $setupClock.ElapsedMilliseconds
@@ -369,6 +377,10 @@ try {
         if (!$Silent -and $GatewayMode) {
             if (!$choice) { $choice = @{ defaultMode = 'local' } }
             $mode = $GatewayMode
+        } elseif (!$Silent -and ([IO.File]::Exists($pointer) -or $choice.currentMode -or $choice.currentLan -or
+            [IO.File]::Exists((Join-Path $DataRoot 'gateway-remote-setup.pending')))) {
+            # Install can be confirmed before the wizard knows which mode to offer on this upgrade.
+            $keepGateway = $true
         } elseif ($choice.presetMode -cin @('local', 'lan', 'remote')) {
             $mode = $choice.presetMode
         } elseif ($Silent -and $choice.hasSetupConfig -and (!$choice.currentMode -or $choice.currentMode -ceq 'local')) {
@@ -387,10 +399,10 @@ try {
         $target = 'local'
         $prepared = 'pack-absent'
         $allowLan = if ($mode -ceq 'lan') { 'yes' } else { 'no' }
-    } elseif ($choice -and $mode -ceq 'remote' -and $choice.existingLocal) {
+    } elseif ($choice -and $mode -ceq 'remote' -and $choice.currentMode -cne 'remote' -and $choice.existingLocal) {
         $target = 'existing'
         $prepared = 'detected'
-    } elseif ($choice -and $mode -ceq 'keep' -and !$choice.currentMode) {
+    } elseif ($choice -and $mode -ceq 'keep' -and !$choice.currentMode -and !$keepGateway) {
         # Preserve the legacy sidecar-pack deployment when there is no active OEP connection or explicit preset.
         $prepared = Invoke-GatewaySetup $payload 'prepare' @($SetupDirectory) 'installer-other'
         if ($prepared -ceq 'pack-absent' -or ($prepared -ceq 'detected' -and $choice.installed -and !$choice.existingLocal)) {

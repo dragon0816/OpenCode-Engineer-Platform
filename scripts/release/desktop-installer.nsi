@@ -164,6 +164,7 @@ Var GatewayRemoteLabel
 Var GatewayRemoteInfo
 Var GatewayPrepared
 Var GatewayChoiceTouched
+Var GatewayDefaultKnown
 Var InstallConfirmed
 Var PreflightProcess
 Var PreflightStarted
@@ -480,8 +481,8 @@ Function UsePartialGatewayChoice
     Return
   ${EndIf}
   StrCpy $2 "$PLUGINSDIR\gateway-company-mode.txt"
-  ${If} ${FileExists} "$PLUGINSDIR\gateway-saved-mode.txt"
-    StrCpy $2 "$PLUGINSDIR\gateway-saved-mode.txt"
+  ${If} ${FileExists} "$PLUGINSDIR\gateway-default-mode.txt"
+    StrCpy $2 "$PLUGINSDIR\gateway-default-mode.txt"
   ${EndIf}
   ${If} ${FileExists} "$2"
     ClearErrors
@@ -492,6 +493,9 @@ Function UsePartialGatewayChoice
       ${If} $1 == "lan"
       ${OrIf} $1 == "remote"
       ${OrIf} $1 == "local"
+        ${If} $2 == "$PLUGINSDIR\gateway-default-mode.txt"
+          StrCpy $GatewayDefaultKnown 1
+        ${EndIf}
         StrCpy $GatewayMode $1
         Call DisplayGatewaySelection
       ${EndIf}
@@ -667,7 +671,6 @@ Function ClickGatewayInstall
     ${EndIf}
   ${EndIf}
   ${If} $InstallConfirmed == 0
-    StrCpy $GatewayChoiceTouched 1
     StrCpy $InstallConfirmed 1
     Call CancelGatewayPreflight
     System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${NotifyOuterNext}, p 1, p 0)'
@@ -756,12 +759,14 @@ Section "-Install"
   ; Silent installs keep the current gateway or take the mode from oep-gateway.json.
   ${If} ${Silent}
     StrCpy $1 "$1 -Silent"
-  ${Else}
+  ${ElseIf} $GatewayChoiceTouched == 1
+  ${OrIf} $GatewayDefaultKnown == 1
     StrCpy $1 "$1 -GatewayMode $GatewayMode"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  nsExec::ExecToLog '${SetupPowerShell} ${SetupRelease} ${SetupTarget} ${SetupGateway} -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" -SetupFailureFile "$PLUGINSDIR\setup-failure.txt" $1 $Repair'
+  ; Keep the command within NSIS's string limit by deriving the result paths in PowerShell.
+  nsExec::ExecToLog '${SetupPowerShell} $1 $Repair -NativeWizard ${SetupRelease} ${SetupTarget} ${SetupGateway} -ProgressWindow $ProgressWindow'
   Pop $0
   ${If} ${FileExists} "$PLUGINSDIR\gateway-port.txt"
     FileOpen $1 "$PLUGINSDIR\gateway-port.txt" r

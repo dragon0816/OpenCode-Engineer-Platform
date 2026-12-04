@@ -52,9 +52,8 @@ function Read-PreflightGatewayAddress {
     $database = Join-Path $DataRoot 'web\web.sqlite'
     $hasDatabase = [IO.File]::Exists($database)
     if ($address -and !$hasDatabase) { return $address }
-    try {
-        Invoke-PreflightPhase 'saved-address-helper' {
-            Add-Type -TypeDefinition @'
+    Invoke-PreflightPhase 'saved-address-helper' {
+        Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -69,7 +68,7 @@ public static class OepSetupGatewayAddress {
         public IntPtr Blob;
     }
 
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CredRead(string target, uint type, uint flags, out IntPtr pointer);
     [DllImport("advapi32.dll")]
     private static extern void CredFree(IntPtr pointer);
@@ -86,7 +85,10 @@ public static class OepSetupGatewayAddress {
 
     public static string Read() {
         IntPtr pointer;
-        if (!CredRead("OEP/Gateway/base-url", 1, 0, out pointer)) return null;
+        if (!CredRead("OEP/Gateway/base-url", 1, 0, out pointer)) {
+            if (Marshal.GetLastWin32Error() == 1168) return null; // ERROR_NOT_FOUND
+            throw new InvalidOperationException("Could not read the saved gateway address.");
+        }
         try {
             var credential = (Credential)Marshal.PtrToStructure(pointer, typeof(Credential));
             var bytes = new byte[credential.Size];
@@ -99,26 +101,30 @@ public static class OepSetupGatewayAddress {
         IntPtr db, stmt;
         var result = sqlite3_open_v2(Encoding.UTF8.GetBytes(path + "\0"), out db, 1, IntPtr.Zero);
         try {
-            if (result != 0) return false;
+            if (result != 0) throw new InvalidOperationException("Could not open the saved gateway settings.");
             // Same read-only test as prefersStoredGateway in gateway-handoff.ts.
             const string sql = "SELECT 1 FROM web_settings_audit WHERE section IN " +
                 "('gateway-connection', 'gateway-handoff-configured', 'gateway-handoff-pending') OR section LIKE 'gateway-setup-locale:%' LIMIT 1";
-            if (sqlite3_prepare_v2(db, sql, -1, out stmt, IntPtr.Zero) != 0) return false;
-            try { return sqlite3_step(stmt) == 100; } // SQLITE_ROW
+            if (sqlite3_prepare_v2(db, sql, -1, out stmt, IntPtr.Zero) != 0)
+                throw new InvalidOperationException("Could not read the saved gateway settings.");
+            try {
+                result = sqlite3_step(stmt);
+                if (result == 100) return true; // SQLITE_ROW
+                if (result == 101) return false; // SQLITE_DONE
+                throw new InvalidOperationException("Could not read the saved gateway settings.");
+            }
             finally { sqlite3_finalize(stmt); }
         } finally { if (db != IntPtr.Zero) sqlite3_close(db); }
     }
 }
 '@
-        }
-        return Invoke-PreflightPhase 'saved-address-lookup' {
-            if ($address -and ![OepSetupGatewayAddress]::PrefersStored($database)) { return $address }
-            $saved = [OepSetupGatewayAddress]::Read()
-            if ($null -ne $saved) { return $saved }
-            [Environment]::GetEnvironmentVariable('OEP_LITELLM_BASE_URL', 'User')
-        }
-    } catch { if ($address) { return $address } }
-    [Environment]::GetEnvironmentVariable('OEP_LITELLM_BASE_URL', 'User')
+    }
+    return Invoke-PreflightPhase 'saved-address-lookup' {
+        if ($address -and ![OepSetupGatewayAddress]::PrefersStored($database)) { return $address }
+        $saved = [OepSetupGatewayAddress]::Read()
+        if ($null -ne $saved) { return $saved }
+        [Environment]::GetEnvironmentVariable('OEP_LITELLM_BASE_URL', 'User')
+    }
 }
 
 function Get-PreflightGatewayPort($Settings) {
@@ -225,8 +231,9 @@ try {
         }
     }
     $savedMode = if ($current -eq 'remote') { 'remote' } elseif ($builtin.allowLan) { 'lan' }
-    Publish-PreflightMode 'saved' $savedMode
     $defaultMode = if ($savedMode) { $savedMode } elseif ($companyMode) { $companyMode } else { 'local' }
+    # Publishing the resolved default also marks the saved-mode lookup complete when nothing was saved.
+    Publish-PreflightMode 'default' $defaultMode
     $existing = Invoke-PreflightPhase 'loopback-health' {
         $current -eq 'existing' -or ($current -ne 'remote' -and (Find-PreflightLocalGateway $builtin.home $builtin.port))
     }

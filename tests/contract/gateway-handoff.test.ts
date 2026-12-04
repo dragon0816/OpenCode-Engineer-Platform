@@ -463,8 +463,10 @@ if (action === 'inspect') {
     console.log('firewall-removal-skipped defer-to-settings');
     console.log('builtin-firewall-removal-pending');
   } else console.log('builtin-sign-in-pending');
-}
-else if (action === 'builtin-port') console.log('4100');
+} else if (action === 'refresh-builtin') {
+  if (process.argv[4] !== 'keep' || process.argv[5] !== 'keep') throw new Error('Unexpected LAN or Gateway change');
+  console.log('builtin-ready');
+} else if (action === 'builtin-port') console.log('4100');
 else if (action === 'select-local' || action === 'apply' && process.argv.at(-1) === 'local') console.log('not-running');
 else if (action === 'apply' && process.argv.at(-1) === 'existing') console.log('configured');
 else throw new Error('Unexpected Gateway write');
@@ -475,7 +477,7 @@ else throw new Error('Unexpected Gateway write');
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(root, 'OEP-Maintenance.ps1'));
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 
-    for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'unknown-rule', 'unknown-rule-after-lan', 'silent-preset', 'silent-keep',
+    for (const scenario of ['fresh-remote', 'keep-remote', 'early-remote', 'early-lan', 'choose-local', 'unknown-rule', 'unknown-rule-after-lan', 'silent-preset', 'silent-keep',
       'existing-local', 'existing-lan', 'existing-adopt', 'no-ticket-en', 'no-ticket-zh'] as const) {
       await t.test(scenario, async () => {
         const dir = join(root, scenario);
@@ -488,12 +490,25 @@ else throw new Error('Unexpected Gateway write');
         const zh = scenario === 'keep-remote' || scenario === 'no-ticket-zh';
         const chooseLocal = scenario === 'choose-local' || unknownRule;
         const adoptOther = scenario.startsWith('existing-');
-        const hasRemote = scenario === 'keep-remote' || scenario === 'silent-keep' || chooseLocal;
-        const remote = hasRemote ? 'https://gateway.example.invalid:8443/private/path' : '';
+        const early = scenario.startsWith('early-');
+        const hasRemote = scenario === 'keep-remote' || scenario === 'early-remote' || scenario === 'silent-keep' || chooseLocal;
+        const remote = hasRemote ? 'https://gateway.example.invalid:8443/private/path' :
+          scenario === 'early-lan' ? 'http://127.0.0.1:4100/v1' : '';
         const install = join(dir, 'app');
-        if (hasRemote) {
+        if (hasRemote || early) {
           mkdirSync(install);
           writeFileSync(join(install, 'current.json'), '{"version":"0.9.0"}');
+        }
+        if (early) {
+          mkdirSync(data);
+          writeFileSync(join(dir, 'oep-gateway.json'), JSON.stringify({ mode: 'local' }));
+          if (scenario === 'early-remote') writeFileSync(join(data, gatewayRemoteSetupFile), 'remote');
+          else {
+            const home = join(dir, 'fixture-gateway');
+            mkdirSync(join(home, 'runtime'), { recursive: true });
+            writeFileSync(join(home, 'runtime', 'runtime.json'), '{}');
+            writeFileSync(join(home, 'gateway.json'), '{"port":4100,"allow_lan":true}');
+          }
         }
         if (chooseLocal) {
           mkdirSync(data);
@@ -525,8 +540,8 @@ else throw new Error('Unexpected Gateway write');
           encoding: 'utf16le' as const, windowsHide: true, cwd: root, timeout: 30_000,
         };
         const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || noTicket || scenario === 'existing-local'
-          ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
-        if (!silent) args.push('-GatewayMode', mode);
+          ? 'local' : scenario === 'silent-keep' || early ? 'keep' : 'remote';
+        if (!silent && !early) args.push('-GatewayMode', mode);
         const { stdout, stderr } = await exec(powerShell, args, options);
         const setupLog = readFileSync(log, 'utf8');
         assert.equal(existsSync(join(root, 'payload')), false);
@@ -534,8 +549,14 @@ else throw new Error('Unexpected Gateway write');
         assert.match(setupLog, /(?:Verifying the installation package SHA-256…|正在核對安裝套件的 SHA-256…) 100%/);
         assert.match(setupLog, /package extract: \d+ ms/);
         assert.match(setupLog, new RegExp('gateway choice ' + mode));
-        assert.match(setupLog, hasRemote ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
+        assert.match(setupLog, hasRemote || early ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
         assert.ok(![setupLog, stdout, stderr].some(output => output.includes('gateway.example.invalid')));
+        if (early) {
+          assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), scenario === 'early-lan' ? 'inspect\nrefresh-builtin\n' : 'inspect\n');
+          assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), hasRemote);
+          assert.equal(existsSync(join(data, gatewayBuiltinSetupFile)), false);
+          return;
+        }
         if (noTicket) {
           assert.match(setupLog, /gateway-step sign-in failed no_kerberos_ticket/);
           assert.match(setupLog, zh ? /公司網域登入憑證.*VPN.*Win\+L.*登入 Windows.*登入並啟動/
