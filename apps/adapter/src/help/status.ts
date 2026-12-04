@@ -17,12 +17,36 @@ const versionPattern = /^v?\d{1,5}\.\d{1,5}\.\d{1,5}(?:-preview)?$/;
 
 export function recentHelpError(code: unknown) { return allowed(runErrors, code); }
 
+type HelpGateway = Pick<BuiltinGateway, 'installed' | 'quickStatus'>;
+type GatewayObservation = Awaited<ReturnType<HelpGateway['quickStatus']>>;
+
+export function helpGatewayProbe(gateway?: HelpGateway | null, now = Date.now) {
+  let cached: { expires: number; observation: GatewayObservation | undefined } | undefined;
+  let pending: Promise<GatewayObservation | undefined> | undefined;
+  let active = false;
+  return async (selected: boolean) => {
+    active = selected && gateway?.installed() === true;
+    if (!active || !gateway) {
+      cached = undefined;
+      return;
+    }
+    if (cached && now() < cached.expires) return cached.observation;
+    if (pending) return pending;
+    const request = gateway.quickStatus(5000).catch(() => undefined);
+    pending = request;
+    const observation = await request;
+    if (active) cached = { observation, expires: now() + 20_000 };
+    pending = undefined;
+    return observation;
+  };
+}
+
 export async function helpStatus(options: {
-  doctor: Doctor; gateway?: Pick<BuiltinGateway, 'quickStatus'> | null; selected: boolean; configured: boolean; modelHealthy?: boolean;
+  doctor: Doctor; probe: ReturnType<typeof helpGatewayProbe>; selected: boolean; configured: boolean; modelHealthy?: boolean;
   version: unknown; projects: number; recent: readonly unknown[]; jobHelper: 'ready' | 'fallback' | 'unknown';
 }) {
   const { doctor } = options;
-  const observation = await options.gateway?.quickStatus(5000).catch(() => undefined);
+  const observation = await options.probe(options.selected);
   const view = observation?.view;
   const source = options.selected ? 'built-in' : options.configured ? 'configured' : 'unconfigured';
   const state = view?.installed && observation?.raw?.ok !== true ? 'unknown' : allowed(states, view?.state) ?? 'unknown';
@@ -48,7 +72,7 @@ export async function helpStatus(options: {
     ? options.version : 'values' in versions && versions.values.oep;
   return {
     version: typeof version === 'string' && versionPattern.test(version) ? version : 'unknown',
-    gateway, ...(builtin && !options.selected && { builtinGateway: builtin }), helpers,
+    gateway, helpers,
     recentErrorCodes: [...new Set([refresh, builtin?.issueCode, gateway.issueCode, ...options.recent.map(recentHelpError)].filter(Boolean))].slice(0, 12),
     jobHelper: allowed(['ready', 'fallback', 'unknown'], options.jobHelper) ?? 'unknown', antivirusBlock: 'unknown',
     projects: Number.isSafeInteger(options.projects) && options.projects >= 0 ? options.projects : 0,

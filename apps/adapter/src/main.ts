@@ -37,7 +37,7 @@ import { ExternalSources } from './runs/external-sources.ts';
 import { externalProvider, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
 import { loadHelp } from './help/index.ts';
 import type { HelpBundle } from './help/format.ts';
-import { helpStatus } from './help/status.ts';
+import { helpGatewayProbe, helpStatus } from './help/status.ts';
 import { OepHelp } from './help/tools.ts';
 import { externalError, externalWorkspaceInput, folderChoices, hashInput, helperAuth, helperAuthPrompt, helperSettings, identifiers, invalidExternal,
   labelInput, snapshotInput, sourceInput } from './http/external-helpers.ts';
@@ -791,8 +791,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const helpVersion = releaseManifest?.version ?? pluginOptions?.version ?? '0.0.0';
   const helpBundle = releaseManifest ? loadHelp(atRepo(), helpVersion) :
     pluginOptions?.help ?? loadHelp(atRepo('.phase0'), helpVersion, 'public');
+  const helpProbe = helpGatewayProbe(builtinGateway);
   const help = new OepHelp(helpBundle, recent => helpStatus({
-    doctor, gateway: builtinGateway, selected: Boolean(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup),
+    doctor, probe: helpProbe, selected: Boolean(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup),
     configured: runtime.credentialsConfigured, version: helpVersion, jobHelper: jobHelperStatus(),
     modelHealthy: runtime.gatewayObservation().at === undefined ? undefined : runtime.aliasHealth().find(row => row.alias === runtime.alias)?.healthy,
     projects: new Set(store.agents().filter(agent => agent.state === 'active')

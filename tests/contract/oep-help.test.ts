@@ -8,7 +8,7 @@ import { buildHelp, mergeHelp, publicHelp, readHelpTopics } from '../../scripts/
 import { companyHelpZip } from '../../scripts/release/company-help.mjs';
 import { helpPath } from '../../apps/adapter/src/help/format.ts';
 import { searchHelp } from '../../apps/adapter/src/help/index.ts';
-import { helpStatus } from '../../apps/adapter/src/help/status.ts';
+import { helpGatewayProbe, helpStatus } from '../../apps/adapter/src/help/status.ts';
 import { helpGuidance, helpTools, OepHelp } from '../../apps/adapter/src/help/tools.ts';
 import { startHelperHelp } from '../../apps/adapter/src/help/helper-mcp.ts';
 import { cliArgs } from '../../apps/adapter/src/runs/external-cli.ts';
@@ -89,14 +89,15 @@ test('status observes gateway changes and only returns allowlisted health data',
     installation: 'detected', login: 'signedIn', account: privateValue, key: privateValue } }));
   doctor.setItem('helpers', 'codex', () => ({ values: { provider: 'codex_cli', installation: privateValue, login: privateValue } }));
   let serving = false;
-  const gateway = { quickStatus: async () => ({
+  const gateway = { installed: () => true, quickStatus: async () => ({
     raw: { ok: true, token: privateValue }, operation: 1,
     view: { state: serving ? 'serving' as const : 'stopped' as const, installed: true, ours: true, managed: true, configured: true,
       upstreamConfigured: true, port: 4000, tokenDays: 2, tokenExpired: false, tokenPresent: true, allowLan: false, autostart: false,
       firewallRule: 'unknown' as const, lastTest: null, refreshError: serving ? privateValue : 'no_kerberos_ticket',
       issue: serving ? null : { code: 'not-running' as const }, upstream: privateValue },
   }) };
-  const inputs = { doctor, gateway, selected: true, configured: true, projects: 2, version: '1.0.44',
+  let now = 0;
+  const inputs = { doctor, probe: helpGatewayProbe(gateway, () => now), selected: true, configured: true, projects: 2, version: '1.0.44',
     recent: [privateValue, 'turn-not-sent', 'project-file-denied'], jobHelper: 'fallback' as const };
   const stopped = await helpStatus(inputs);
   assert.equal(stopped.gateway.state, 'stopped');
@@ -107,6 +108,8 @@ test('status observes gateway changes and only returns allowlisted health data',
     { provider: 'codex_cli', installation: 'unknown', enabled: false, signIn: 'unknown' },
   ]);
   serving = true;
+  assert.equal((await helpStatus(inputs)).gateway.state, 'stopped');
+  now += 20_000;
   const ready = await helpStatus(inputs);
   assert.equal(ready.gateway.state, 'serving');
   assert.equal(ready.gateway.signedIn, true);
@@ -115,6 +118,32 @@ test('status observes gateway changes and only returns allowlisted health data',
     assert.equal(state.version, '1.0.44');
     assert.equal(state.projects, 2);
   }
+});
+
+test('Gateway help shares probes and skips unselected or uninstalled gateways', async () => {
+  let installed = false;
+  let calls = 0;
+  let now = 0;
+  const inFlight = Promise.withResolvers<never>();
+  const probe = helpGatewayProbe({ installed: () => installed, quickStatus: () => (++calls, inFlight.promise) }, () => now);
+  assert.equal(await probe(true), undefined);
+  installed = true;
+  assert.equal(await probe(false), undefined);
+  assert.equal(calls, 0);
+  const requests = [probe(true), probe(true)];
+  await probe(false);
+  requests.push(probe(true));
+  assert.equal(calls, 1);
+  inFlight.reject(new Error('Synthetic probe failed'));
+  assert.deepEqual(await Promise.all(requests), [undefined, undefined, undefined]);
+  await probe(true);
+  assert.equal(calls, 1);
+  now += 20_000;
+  await probe(true);
+  assert.equal(calls, 2);
+  await probe(false);
+  await probe(true);
+  assert.equal(calls, 3);
 });
 
 test('baseline lookups are granted to new assistants and the system line stays short', () => {
