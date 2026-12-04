@@ -294,6 +294,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
     pluginCredentials?: CredentialEnvironment['readCredentials']; pluginNetwork?: NonNullable<ConstructorParameters<typeof PluginRuntime>[7]>['request'];
     builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener>;
+    startupTiming?: (phase: string, started: number) => void;
     /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
     catalogRefreshMs?: number;
     /** Tests only: Office rendering stand-ins and the Google sharing check without network. */
@@ -579,7 +580,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const terminals = new ProjectTerminals(root);
   // The Job helper program is checked and, the first time, built now, in the background, so the first command or
   // terminal does not wait for it. Only the adapter does this: the check starts Windows PowerShell once.
-  void jobHelper();
+  const helperStarted = performance.now();
+  void jobHelper().finally(() => pluginOptions?.startupTiming?.('job-helper', helperStarted));
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
     const binding = store.assistantProjects?.view(id);
@@ -3175,14 +3177,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const observation = await builtinGateway.quickStatus(5_000);
       const checkedAt = performance.now();
       const { view: status } = observation;
-      const recover = () => gatewaySelected() && store.gatewayUsesBuiltin();
       // Restart and sign-in are allowed to take much longer than one observation. Keep looking for readiness meanwhile.
-      void builtinGateway.checkRecovery(recover, Date.now, observation).catch(() => {});
+      void builtinGateway.checkRecovery(gatewaySelected, Date.now, observation).catch(() => {});
       if (!gatewaySelected() || version !== gatewayWakeVersion) return;
-      if (status.state !== 'serving' || !status.ours || !status.managed || status.issue) {
+      if (status.state !== 'serving' || !status.ours || !status.managed || status.issue || status.configStale) {
         readyObserved = false;
         recoveredReply = false;
-        settle(status.state === 'starting' ? 'starting' :
+        settle(status.state === 'starting' || status.configStale ? 'starting' :
           ['token-missing', 'token-expired'].includes(status.issue?.code ?? '') ? 'sign-in' :
             status.installed && (builtinSetupPending() || status.configured && status.tokenPresent && !status.tokenExpired)
               ? 'connecting' : 'stopped');

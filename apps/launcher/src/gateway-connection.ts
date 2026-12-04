@@ -11,12 +11,16 @@ import type { CredentialEnvironment } from '../../adapter/src/runs/custom-mcp-cr
 import type { WebStore } from '../../adapter/src/runs/web-store.ts';
 
 export async function startupGatewayConnection(data: string, store: WebStore, credentials: CredentialEnvironment,
-  preferStored: boolean, homes: GatewayHomes, fetchGateway = fetch, gateway?: Pick<BuiltinGateway, 'quickStatus'> | null) {
-  const previous = gatewayCredentialValues(preferStored ? credentials : undefined);
-  if (existsSync(join(data, gatewayRemoteSetupFile))) return previous;
+  preferStored: boolean, homes: GatewayHomes, fetchGateway = fetch, gateway?: Pick<BuiltinGateway, 'quickStatus'> | null,
+  deferSelectedBuiltin = false) {
+  const remoteSetup = existsSync(join(data, gatewayRemoteSetupFile));
   const builtin = store.gatewayUsesBuiltin();
   const pending = join(data, gatewayBuiltinSetupFile);
   const selected = existsSync(pending);
+  // The adapter watcher verifies ownership and connects once the gateway serves its model catalog.
+  if (deferSelectedBuiltin && !remoteSetup && (builtin || selected)) return { url: undefined, key: undefined };
+  const previous = gatewayCredentialValues(preferStored ? credentials : undefined);
+  if (remoteSetup) return previous;
   const unconfigured = !previous.url && !store.gatewayConnectionChanged() && !store.gatewaySetupSkipped();
   const previousAddress = previous.url ? URL.parse(previous.url) : null;
   const legacyAddress = previous.key && previousAddress && isLoopbackGateway(previousAddress) ? previousAddress.href : undefined;

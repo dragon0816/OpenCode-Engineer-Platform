@@ -50,6 +50,9 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
   const desktopTest = Boolean(desktop && process.env.NODE_TEST_CONTEXT && process.env.OEP_DESKTOP_E2E === '1');
   const synthetic = Boolean(test || process.env.NODE_TEST_CONTEXT);
   const builtinGateway = test?.builtinGateway ?? (!synthetic && install ? new BuiltinGateway() : null);
+  const startupTiming = desktop ? (phase: string, started: number) => console.log(JSON.stringify({
+    event: 'desktop-startup', phase, elapsedMs: Math.round(performance.now() - started), processMs: Math.round(process.uptime() * 1000),
+  })) : undefined;
   const homes = synthetic ? { oep: test?.builtinGateway?.home } : gatewayHomes();
   let credentials = test?.credentials ?? gatewayCredentialEnvironment;
   const picker: ReferencePicker | undefined = desktop && ((kind, locale, signal, purpose) =>
@@ -101,19 +104,26 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     while (!stopping) {
       stage = 'profile';
       const restart = Promise.withResolvers<boolean>();
+      let started = performance.now();
       const store = new WebStore(join(root, 'web.sqlite'));
+      startupTiming?.('workbench-database', started);
       const { customMcp, gateway } = await (async () => {
         try {
+          const gatewayStarted = performance.now();
           preferUserCredentials ||= store.gatewayConnectionChanged() || Boolean(store.gatewaySetupLocale());
           const selected = !existsSync(join(data, gatewayRemoteSetupFile)) &&
             (store.gatewayUsesBuiltin() || existsSync(join(data, gatewayBuiltinSetupFile)));
-          const gateway = await startupGatewayConnection(data, store, credentials, preferUserCredentials, homes, test?.fetchGateway, builtinGateway)
+          const gateway = await startupGatewayConnection(data, store, credentials, preferUserCredentials, homes, test?.fetchGateway, builtinGateway,
+            Boolean(builtinGateway?.installed()))
             .catch(() => ({ url: undefined, key: undefined })); // Keep setup available if credential access fails.
+          startupTiming?.('gateway-selection', gatewayStarted);
           if (startBuiltin) {
             startBuiltin = false;
             const status = builtinGateway?.snapshot();
             if (status?.state !== 'serving' || status.issue || status.configStale) {
-              void builtinGateway?.startOnLaunch(selected).catch(() => undefined);
+              const gatewayLaunch = performance.now();
+              void builtinGateway?.startOnLaunch(selected).catch(() => undefined)
+                .finally(() => startupTiming?.('gateway-launch', gatewayLaunch));
             }
           }
           adoptUntrustedLocalMcp(store.customMcpServers(), definition => store.saveCustomMcp(definition));
@@ -124,10 +134,12 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
       const settings = gateway.url ? { url: gateway.url, key: gateway.key ?? '' } : undefined;
       if (!settings) preferUserCredentials = true;
       const checkStartupStop = install && setInterval(() => { if (stoppedForMaintenance()) requestStop(); }, 1_000);
+      started = performance.now();
       const runtime = await startRuntime(mkdtempSync(join(root, 'launch-')), undefined, profile, customMcp,
         { gateway: settings && { ...settings, fetch: test?.fetchGateway }, gatewayCatalog: 'catalog' in gateway ? gateway.catalog : undefined,
           isolatedJob: Boolean(test) || Boolean(process.env.NODE_TEST_CONTEXT),
-          startupSignal: stopStartup.signal }).finally(() => { if (checkStartupStop) clearInterval(checkStartupStop); });
+          startupSignal: stopStartup.signal, startupTiming }).finally(() => { if (checkStartupStop) clearInterval(checkStartupStop); });
+      startupTiming?.('runtime', started);
       let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
       let reopen: NodeJS.Timeout | undefined;
       let attention: NodeJS.Timeout | undefined;
@@ -140,10 +152,12 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
           executor: new ExternalExecutor(root, directExternalHelpers({ search: !synthetic && !desktopTest })), checkOnStart: true,
           ...(!synthetic && !desktopTest && process.platform === 'win32' && { installHelper: externalHelperInstaller() }),
         };
+        started = performance.now();
         const service = adapter = await startAdapter(root, runtime, requestStop, !test && !process.env.NODE_TEST_CONTEXT, restart.resolve,
           undefined, external, undefined, picker, { dataRoot: dirname(root), gatewayCredentials: credentials,
             gatewayCurrent: gateway, fetchGateway: test?.fetchGateway, projectSecretStore, builtinGateway,
-            ...(synthetic && { gatewayDetect: { handoffPath: homes.oep ? join(homes.oep, 'handoff.json') : '', homes } }), listener });
+            ...(synthetic && { gatewayDetect: { handoffPath: homes.oep ? join(homes.oep, 'handoff.json') : '', homes } }), listener, startupTiming });
+        startupTiming?.('adapter-listening', started);
         stage = 'other';
         if (requestedReopen(root, service.pairURL)) service.checkGatewayNow();
         current = service;

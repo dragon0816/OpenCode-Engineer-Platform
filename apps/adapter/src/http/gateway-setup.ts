@@ -162,10 +162,11 @@ export function gatewaySetup(store: WebStore, credentials: CredentialEnvironment
     let previous: ReturnType<CredentialEnvironment['readCredentials']> = {};
     const written: string[] = [];
     try {
-      const active = current();
+      previous = credentials.readCredentials(names);
+      const effective = current();
+      const active = effective.url ? effective : { url: previous[names[0]], key: previous[names[1]] };
       const remoteNames = [...savedRemoteGatewayNames];
       const retainRemote = active.url && gatewayAddress(active.url) && !isLocalAddress(active.url) && isLocalAddress(url);
-      previous = credentials.readCredentials(names);
       const entries: [string, string][] = [[names[0], url], [names[1], key]];
       if (retainRemote) {
         Object.assign(previous, credentials.readCredentials(remoteNames));

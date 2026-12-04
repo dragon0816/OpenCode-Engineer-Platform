@@ -7,10 +7,11 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { BuiltinGateway } from '../../apps/adapter/src/llm-gateway/control.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
-import { gatewayAliases, gatewayCredentialNames } from '../../apps/adapter/src/opencode/gateway.ts';
+import { gatewayAliases, gatewayCredentialNames, savedRemoteGatewayNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { launch } from '../../apps/launcher/src/web.ts';
 import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile } from '../../packages/contracts/src/gateway-handoff.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { chromium } from './chromium.ts';
 import { assertUiText } from './forbidden-shell-text.ts';
 import { selectLocale } from './gui-locales.ts';
@@ -416,7 +417,7 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
 
 for (const readyOnLaunch of [true, false]) {
   test(`setup's keyless built-in gateway connects ${readyOnLaunch ? 'on first launch' : 'when it starts later with settings closed'}`,
-    { timeout: 60_000 }, async t => {
+    { timeout: 120_000 }, async t => {
       const root = dataDirectory();
       const dataRoot = join(root, 'data');
       const home = join(root, 'gateway');
@@ -430,10 +431,13 @@ for (const readyOnLaunch of [true, false]) {
       const startupReload: string[] = [];
       let healthChecks = 0;
       let replied = false;
-      const values = new Map<string, string>();
+      const remote = 'https://saved-startup-fixture.example.invalid/v1';
+      const values = new Map<string, string>([[gatewayCredentialNames[0], remote]]);
       const paired = Promise.withResolvers<string>();
+      const gatewayReadyToObserve = Promise.withResolvers<void>();
       const shutdown = Promise.withResolvers<void>();
       const builtinGateway = new BuiltinGateway({ home, platform: 'linux', homes: {}, cli: async ([command]) => {
+        await gatewayReadyToObserve.promise;
         if (command === 'sync' || command === 'restart') startupReload.push(command);
         if (command === 'restart') staleConfig = false;
         return { code: 0, json: { ok: true, managed: true, configured: true, port: 4100,
@@ -479,10 +483,15 @@ for (const readyOnLaunch of [true, false]) {
       try {
         const initial = await read('/api/bootstrap');
         const before = await snapshot();
-        assert.equal(before.credentialsConfigured, readyOnLaunch);
+        assert.equal(before.credentialsConfigured, false, 'the workbench listens before even a slow gateway status call returns');
+        gatewayReadyToObserve.resolve();
         if (readyOnLaunch) {
-          assert.deepEqual(before.choices, [model]);
-          assert.equal(before.aliases[0].healthy, false);
+          const connected = await until(async () => {
+            const value = await snapshot();
+            if (value.credentialsConfigured) return value;
+          }, 15_000);
+          assert.deepEqual(connected.choices, [model]);
+          assert.equal(connected.aliases[0].healthy, false);
           const session = await api.post('/api/sessions', { agent: 'inspector' });
           assert.equal(session.status, 201);
           const { id } = await session.json();
@@ -514,6 +523,7 @@ for (const readyOnLaunch of [true, false]) {
         assert.equal((await read('/api/bootstrap')).instance, initial.instance);
         assert.equal(values.get(gatewayCredentialNames[0]), 'http://127.0.0.1:4100/v1');
         assert.equal(values.get(gatewayCredentialNames[1]), '');
+        assert.equal(values.get(savedRemoteGatewayNames[0]), remote);
 
         model = 'synthetic-company-replacement';
         const test = await api.post('/api/settings/model/gateway/test', { url: 'http://127.0.0.1:4100/v1' });
@@ -525,6 +535,7 @@ for (const readyOnLaunch of [true, false]) {
         assert.deepEqual((await waitForModel()).choices, [model]);
         assert.equal((await read('/api/bootstrap')).instance, initial.instance);
       } finally {
+        gatewayReadyToObserve.resolve();
         await page?.close();
         await api.post('/api/stop', {}).catch(() => {});
         await Promise.race([shutdown.promise, pause(3_000)]);
