@@ -3219,3 +3219,10 @@ The extracted desktop releases were timed on the same Windows host using the sam
 | Migrate databases | 0.312 s | 0.269 s |
 | Reconcile and select | 0.535 s | 0.368 s |
 | **Total** | **21.420 s** | **13.366 s** |
+
+## 2026-12-04 Preserve Gateway selection and startup state after installer review
+
+- A returning user with a selected and installed Built-in Gateway sees its connecting status while the adapter starts. Explicit pending Built-in or remote setup continues to use the appropriate setup flow. The returning-user regression holds the Gateway status response until the workbench is available and checks that the first-run dialog stays closed through verification.
+- Interactive Install may continue while preflight runs. The wizard supplies a mode only after the user selects a radio button or the wizard applies the result of a completed saved-mode lookup. That result is published atomically even when there is no saved mode. An upgrade that starts without a mode keeps the current Gateway and pending setup. The wizard moves radio focus with a preflight-driven selection and treats its own focus notification separately from a click.
+- The December 3 decision to keep the maintenance script out of preflight is superseded. The worker loads its helper definitions to reuse the shared log writer and its bounded retries. The native page creates the choices before starting the worker, so loading the helper script is outside the path to the controls. The worker only reads setup and Gateway state.
+- Setup shows a localized error detail when it has a specific cause and offers to open the log while it is usable. The bootstrap has a best-effort append path if it cannot load the maintenance script. Streaming backups preserve ordinary files' modification times. Legacy LAN settings, handoff metadata and previously detected firewall rules provide evidence for the finish-page warning.
