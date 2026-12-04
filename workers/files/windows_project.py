@@ -208,7 +208,7 @@ def acl_timeout():
 def permissions(operation, path, identity, request):
     helper = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "project-folder-acl.ps1"
     powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    command = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+    command = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
                "-File", str(helper), "-Operation", operation, "-ProjectPath", path, "-Identity", identity]
     with pinned(path, project_inode(identity)):
         response = subprocess.run(command, input=json.dumps(request).encode("ascii"), stdout=subprocess.PIPE,

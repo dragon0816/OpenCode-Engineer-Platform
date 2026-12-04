@@ -28,7 +28,7 @@ XPStyle on
 !define SetupProgressMaximum 120000
 !define NotifyOuterNext 0x408 ; NSIS WM_NOTIFY_OUTER_NEXT
 !define PreflightTimeoutMs 18000
-!define SetupPowerShell '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1"'
+!define SetupPowerShell '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\Install-OEPDesktop.ps1"'
 !define SetupRelease '-Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ReleaseVersion "${VERSION}" -ManifestSha256 "${MANIFEST_SHA256}" -Log "$LogPath"'
 !define SetupTarget '-SetupDirectory "$EXEDIR\." -InstallRoot "$INSTDIR\." -InstallerLanguage $LANGUAGE'
 !ifdef COMPANY_GATEWAY_CONFIG
@@ -100,6 +100,8 @@ LangString GatewayRenderFailed ${LANG_TRADCHINESE} "LLM Gateway 無法產生模�
 LangString GatewayRenderFailed ${LANG_ENGLISH} "LLM gateway setup could not generate the model service configuration."
 LangString GatewaySignInFailed ${LANG_TRADCHINESE} "公司模型服務尚未登入。請連上公司網路後，在 OEP 的「設定 → 模型提供者 → 公司 Gateway」按「登入並啟動」。"
 LangString GatewaySignInFailed ${LANG_ENGLISH} "You are not signed in to the company model service. Connect to the company network, then go to OEP Settings → LLM Provider → Company Gateway and select Sign in and start."
+LangString GatewaySignInSecurityBlocked ${LANG_TRADCHINESE} "公司防毒軟體阻擋了 OEP 的背景工作。請聯絡 IT 確認阻擋原因，或更新至新版 OEP。"
+LangString GatewaySignInSecurityBlocked ${LANG_ENGLISH} "Security software blocked an OEP background task. Ask your IT team to review the block or update OEP."
 LangString GatewaySignInNoTicket ${LANG_TRADCHINESE} "Windows 目前沒有公司網域登入憑證。請連上公司網路或 VPN，按 Win+L 鎖定電腦，重新登入 Windows 後，再在 OEP 的「模型提供者」按「登入並啟動」。"
 LangString GatewaySignInNoTicket ${LANG_ENGLISH} "Windows has no company domain sign-in credentials. Connect to the company network or VPN, press Win+L to lock the PC, sign back in to Windows, then select Sign in and start in OEP LLM Provider settings."
 LangString GatewayStartFailed ${LANG_TRADCHINESE} "LLM Gateway 未能啟動並接受連線。"
@@ -305,7 +307,7 @@ Function StartGatewayPreflight
   !insertmacro ExtractEmbeddedGatewayConfig
   StrCpy $0 "worker files prepared"
   Call LogGatewayPage
-  StrCpy $0 '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Get-OEPDesktopGatewayChoice.ps1" -SetupDirectory "$EXEDIR\." ${SetupGateway} -Log "$PLUGINSDIR\gateway-preflight.log"'
+  StrCpy $0 '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\Get-OEPDesktopGatewayChoice.ps1" -SetupDirectory "$EXEDIR\." ${SetupGateway} -Log "$PLUGINSDIR\gateway-preflight.log"'
   ; setup.exe is x86. STARTUPINFOW is 68 bytes, and PROCESS_INFORMATION is 16 bytes.
   System::Call '*(i 68, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0) p .r1'
   System::Alloc 16
@@ -627,7 +629,7 @@ Section "-Install"
   ${EndIf}
   Call ExtractSetupArchive
   ${If} $ExtractTo != ""
-    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ManifestSha256 "${MANIFEST_SHA256}" -ReleaseVersion "${VERSION}" -Log "$LogPath" -ExtractTo "$ExtractTo"'
+    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -Source "$PLUGINSDIR\release.zip" -PackageSha256 "${PAYLOAD_SHA256}" -ManifestSha256 "${MANIFEST_SHA256}" -ReleaseVersion "${VERSION}" -Log "$LogPath" -ExtractTo "$ExtractTo"'
     Pop $0
     ${If} $0 != 0
       SetErrorLevel 1
@@ -752,6 +754,9 @@ Function ReadGatewaySetupResult
     ${Case} "sign-in-failed"
       StrCpy $1 "$(GatewaySignInFailed)"
       ${Break}
+    ${Case} "sign-in-security-blocked"
+      StrCpy $1 "$(GatewaySignInSecurityBlocked)"
+      ${Break}
     ${Case} "sign-in-no-ticket"
       StrCpy $1 "$(GatewaySignInNoTicket)"
       ${Break}
@@ -771,7 +776,7 @@ FunctionEnd
 
 Function LaunchOEP
   ${If} $SkipLaunch != 1
-    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -LaunchInstalled -Log "$LogPath" -InstallRoot "$INSTDIR\."'
+    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\Install-OEPDesktop.ps1" -LaunchInstalled -Log "$LogPath" -InstallRoot "$INSTDIR\."'
     Pop $0
   ${EndIf}
 FunctionEnd

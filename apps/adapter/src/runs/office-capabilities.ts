@@ -32,7 +32,7 @@ async function officeCom(plan: Result, stage: string, signal: AbortSignal) {
   try {
     await new Promise<void>((resolve, reject) => {
       execFile(join(SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
-        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/office-capabilities.ps1'),
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/office-capabilities.ps1'),
         '-Plan', planPath, '-Result', resultPath,
       ], { cwd: stage, windowsHide: true, env: { SystemRoot, USERPROFILE, LOCALAPPDATA, APPDATA,
         PATH: join(SystemRoot, 'System32'), TEMP: stage, TMP: stage } }, error => error ? reject(unavailable()) : resolve());

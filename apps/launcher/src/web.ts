@@ -192,7 +192,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
     if (error === stopStartup.signal.reason && stopping) return;
     if (!stage) throw error;
     const failure = atStartupStage(error, stage);
-    writeStartupFailure(root, { stage: failure.report.stage, executionPolicyBlocked: failure.report.executionPolicyBlocked });
+    writeStartupFailure(root, { stage: failure.report.stage, executionPolicyBlocked: failure.report.executionPolicyBlocked, reason: failure.report.reason });
     throw failure;
   } finally {
     if (listener?.server.listening) await new Promise<void>(resolve => listener!.server.close(() => resolve()));
@@ -220,8 +220,8 @@ if (import.meta.main) {
     const message = startupFailure(failure);
     logStartupFailure(failure);
     console.error(message);
-    const { stage, executionPolicyBlocked } = failure.report;
-    await desktop?.failed(message, { stage, executionPolicyBlocked });
+    const { stage, executionPolicyBlocked, reason } = failure.report;
+    await desktop?.failed(message, { stage, executionPolicyBlocked, reason });
     process.exitCode = 1;
   } finally { desktop?.close(); }
 }

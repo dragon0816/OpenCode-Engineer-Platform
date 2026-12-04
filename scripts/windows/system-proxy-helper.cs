@@ -1,15 +1,3 @@
-// The Windows side of system-proxy.ts: one hidden Windows PowerShell 5.1 process that answers line-delimited JSON on
-// stdin/stdout. It asks Windows itself (WinHTTP) which proxy applies to a URL, so Internet Options (static proxy,
-// PAC script, WPAD auto-detect) and the Edge proxy policy are honoured exactly as Edge would. It also produces
-// Negotiate (Kerberos) and NTLM tokens for the signed-in Windows user through SSPI, so OEP never sees a password.
-//
-// Requests:  {"id":1,"op":"config"}
-//            {"id":2,"op":"auto","url":"https://...","pac":"http://...","detect":true}
-//            {"id":3,"op":"auth","ctx":"c1","package":"Negotiate","target":"HTTP/proxy.example.invalid","challenge":"<base64>"}
-//            {"id":4,"op":"free","ctx":"c1"}
-// Replies carry the same id and either the result fields or {"error":"<code>"}.
-
-const csharp = String.raw`
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -168,30 +156,32 @@ public static class OepSystemNet {
     }
   }
 }
-`;
 
-export const systemProxyHelperScript = String.raw`$ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-Add-Type -TypeDefinition @'
-${csharp}
-'@
-[Console]::Out.WriteLine('{"ready":true}')
-[Console]::Out.Flush()
-while ($null -ne ($line = [Console]::In.ReadLine())) {
-  $id = 0
-  try {
-    $request = ConvertFrom-Json $line
-    $id = [long]$request.id
-    $reply = switch ([string]$request.op) {
-      'config' { [OepSystemNet]::Config($id) }
-      'auto' { [OepSystemNet]::Auto($id, [string]$request.url, [string]$request.pac, [bool]$request.detect) }
-      'auth' { [OepSystemNet]::Auth($id, [string]$request.ctx, [string]$request.package, [string]$request.target, [string]$request.challenge) }
-      'free' { [OepSystemNet]::Free($id, [string]$request.ctx) }
-      default { '{"id":' + $id + ',"error":"op"}' }
+public static class SystemProxyHelper {
+  public static void Main() {
+    Console.InputEncoding = new UTF8Encoding(false);
+    Console.OutputEncoding = new UTF8Encoding(false);
+    var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+    Console.WriteLine("{\"ready\":true}");
+    string line;
+    while ((line = Console.ReadLine()) != null) {
+      long id = 0;
+      try {
+        var request = json.Deserialize<Dictionary<string, object>>(line);
+        id = Convert.ToInt64(request["id"]);
+        string reply;
+        switch ((string)request["op"]) {
+          case "config": reply = OepSystemNet.Config(id); break;
+          case "auto": reply = OepSystemNet.Auto(id, (string)request["url"], (string)request["pac"], (bool)request["detect"]); break;
+          case "auth": reply = OepSystemNet.Auth(id, (string)request["ctx"], (string)request["package"], (string)request["target"], (string)request["challenge"]); break;
+          case "free": reply = OepSystemNet.Free(id, (string)request["ctx"]); break;
+          default: reply = "{\"id\":" + id + ",\"error\":\"op\"}"; break;
+        }
+        Console.WriteLine(reply);
+      } catch (Exception) {
+        Console.WriteLine("{\"id\":" + id + ",\"error\":\"helper\"}");
+      }
+      Console.Out.Flush();
     }
-  } catch { $reply = '{"id":' + $id + ',"error":"helper"}' }
-  [Console]::Out.WriteLine($reply)
-  [Console]::Out.Flush()
+  }
 }
-`;

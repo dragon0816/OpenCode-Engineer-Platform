@@ -316,10 +316,12 @@ test('desktop startup dialogs show a stage and the execution policy hint in both
     const text = desktopText(locale);
     let detail = '';
     const { shell } = shellWith({ text, notify: async (_title, message) => { detail = message; } });
-    shell.onFailed('OEP startup failed', { stage: 'job-exited-before-readiness', executionPolicyBlocked: true });
+    shell.onFailed('OEP startup failed', { stage: 'job-exited-before-readiness', executionPolicyBlocked: true,
+      reason: 'blocked-by-security-software' });
     await shell.onServiceExit(1, false);
     assert.ok(detail.includes(text.failedStage.replace('{stage}', 'job-exited-before-readiness')));
     assert.ok(detail.includes(text.failedExecutionPolicy));
+    assert.ok(!detail.includes(text.failedSecurityBlocked));
   }
 });
 

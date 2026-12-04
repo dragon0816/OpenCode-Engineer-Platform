@@ -39,6 +39,11 @@ function setupFixture() {
     cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 }) };
 }
 
+test('upgrade sets UTF-8 before setup starts reading its redirected output', () => {
+  const source = readFileSync('scripts/windows/Upgrade-OEP.ps1', 'utf8');
+  assert.match(source, /\)\r?\n\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(\$false\)\r?\n\. "\$PSScriptRoot\/OEP-Maintenance\.ps1"/);
+});
+
 test('matching setup exits before opening the archive unless repairing or recovering', { skip: !windows }, () => {
   const fixture = setupFixture();
   try {

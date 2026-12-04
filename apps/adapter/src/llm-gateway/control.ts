@@ -83,7 +83,7 @@ function gatewayIssue(status: Record<string, unknown>): BuiltinGatewayIssue | nu
 }
 
 const integer = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-const refreshErrors = ['no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token',
+const refreshErrors = ['blocked-by-security-software', 'no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token', 'sign_in_tls_failed', 'sign_in_https_required', 'sign_in_proxy_failed',
   'expired_token', 'not_windows', 'no_upstream', 'not_managed'] as const;
 export const gatewayRefreshError = (value: unknown) => refreshErrors.find(code => code === value);
 
@@ -118,7 +118,7 @@ export function gatewayView(status: Record<string, unknown> | undefined, firewal
 
 /** Puts a value on this computer's clipboard through PowerShell's standard input, never its command line. */
 export function clipboardCommand(powershell = powerShellPath()) {
-  return [powershell, ...powerShellSwitches, '-Command', 'Set-Clipboard -Value ([Console]::In.ReadLine())'];
+  return [powershell, ...powerShellSwitches, '-File', atRepo('scripts/windows/Copy-OEPGatewayKey.ps1')];
 }
 export type ClipboardWriter = (value: string) => Promise<boolean>;
 export const writeClipboard: ClipboardWriter = async (value) => (await runCommand(clipboardCommand(), 30_000, value + '\n')).code === 0;

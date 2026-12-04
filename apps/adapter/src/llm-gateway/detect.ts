@@ -8,6 +8,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
+import { atRepo } from '../../../launcher/src/paths.ts';
 import { builtinGatewayHome, masterKeyName } from './setup-config.ts';
 import type { CommandRunner } from './lan.ts';
 import { powerShellPath, powerShellSwitches, runCommand } from './lan.ts';
@@ -294,22 +295,11 @@ export async function writeDetectedHandoff(path: string, found: FoundGateway, re
   } catch { return false; }
 }
 
-const signalScript = [
-  "$ErrorActionPreference = 'SilentlyContinue'",
-  "$processes = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'litellm-config\\.yaml' } |",
-  '  ForEach-Object { @{ pid = [int]$_.ProcessId; parentPid = [int]$_.ParentProcessId; commandLine = [string]$_.CommandLine; executablePath = [string]$_.ExecutablePath } })',
-  '$listeners = @(Get-NetTCPConnection -State Listen | Where-Object { $_.LocalAddress -in @(\'127.0.0.1\', \'0.0.0.0\', \'::\', \'::1\') } |',
-  '  ForEach-Object { @{ port = [int]$_.LocalPort; pid = [int]$_.OwningProcess } })',
-  '$tasks = @(Get-ScheduledTask | ForEach-Object { $_.Actions } | Where-Object { $_.Execute } |',
-  '  ForEach-Object { @{ execute = [string]$_.Execute; arguments = [string]$_.Arguments; workingDirectory = [string]$_.WorkingDirectory } })',
-  '@{ processes = $processes; listeners = $listeners; tasks = $tasks } | ConvertTo-Json -Depth 4 -Compress',
-].join('\n');
-
 /** One read-only PowerShell query for the three signals, run once per detection and only when first needed. */
 export function windowsGatewaySignals(run: CommandRunner = argv => runCommand(argv, 30_000)): LocalGatewaySignals {
   let pending: Promise<{ processes: unknown[]; listeners: unknown[]; tasks: unknown[] }> | undefined;
   const list = (value: unknown) => Array.isArray(value) ? value : value ? [value] : [];
-  const read = () => pending ??= run([powerShellPath(), ...powerShellSwitches, '-Command', signalScript]).then(({ stdout }) => {
+  const read = () => pending ??= run([powerShellPath(), ...powerShellSwitches, '-File', atRepo('scripts/windows/Get-OEPGatewaySignals.ps1')]).then(({ stdout }) => {
     const parsed = fields(JSON.parse(stdout.trim() || '{}')) ?? {};
     return { processes: list(parsed.processes), listeners: list(parsed.listeners), tasks: list(parsed.tasks) };
   });

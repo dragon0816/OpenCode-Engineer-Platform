@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
@@ -374,13 +375,36 @@ test('a failed search tells the model to answer without searching again in this 
   assert.ok(!searchToolFailure('no-results').message.includes(searchUnavailableAdvice));
 });
 
-test('Windows reports the system proxy and signs proxy challenges with the current account', { skip: process.platform !== 'win32' }, async t => {
+test('the Windows proxy client lazily resolves and caches the helper’s PAC route', async t => {
+  let starts = 0;
+  const network = windowsSystemNetwork(() => {
+    starts++;
+    return spawn(process.execPath, ['-e', `
+      const lines = require('node:readline').createInterface({ input: process.stdin });
+      console.log(JSON.stringify({ ready: true }));
+      lines.on('line', line => {
+        const { id, op, url } = JSON.parse(line);
+        if (op === 'config') console.log(JSON.stringify({ id, autoDetect: true }));
+        if (op === 'auto' && url === 'https://www.example.invalid/') {
+          console.log(JSON.stringify({ id, list: 'PROXY proxy.example.invalid:8080' }));
+        }
+      });
+    `], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  });
+  t.after(() => network.close());
+  const signal = AbortSignal.timeout(5000);
+  assert.deepEqual(await network.resolve(new URL(`http://${loopback}:9/`), signal), directRoute);
+  assert.equal(starts, 0);
+  const route: ProxyRoute = { kind: 'proxy', servers: [{ host: 'proxy.example.invalid', port: 8080 }] };
+  assert.deepEqual(await network.resolve(new URL('https://www.example.invalid/'), signal), route);
+  assert.deepEqual(await network.resolve(new URL('https://www.example.invalid/elsewhere'), signal), route);
+  assert.equal(starts, 1);
+});
+
+test('Windows signs proxy challenges with the current account', { skip: process.platform !== 'win32' }, async t => {
   const network = windowsSystemNetwork();
   t.after(() => network.close());
   const signal = AbortSignal.timeout(30_000);
-  assert.deepEqual(await network.resolve(new URL(`http://${loopback}:9/`), signal), directRoute);
-  const route: ProxyRoute = await network.resolve(new URL('https://www.example.invalid/'), signal);
-  assert.ok(route.kind === 'direct' || route.servers.length > 0);
   const session = network.auth!.begin('NTLM', { host: 'proxy.example.invalid', port: 8080 });
   assert.ok(session);
   const token = await session.step('', signal);

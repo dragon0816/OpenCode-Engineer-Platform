@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { ocrMethods } from '../bi/document-ocr.ts';
+import { releaseHelper } from '../runs/windows-release-helper.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import { networkFrameLimit } from './network.ts';
 import type { PluginManifest, VerifiedPlugin } from './package.ts';
@@ -103,9 +104,10 @@ type RPC = (method: string, params: Record<string, unknown>) => Promise<unknown>
 const frameLimit = 256 * 1024;
 const maxCalls = 512;
 const powershell = () => join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
-const argumentsToJob = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+const argumentsToJob = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
   '-File', atRepo('scripts/windows/plugin-job.ps1')];
 const jobEnvironment = (scratch: string, instance: string) => ({
+  OEP_JOB_ASSEMBLY: releaseHelper('oep-job-helper.exe')?.path,
   SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,
   USERPROFILE: process.env.USERPROFILE, LOCALAPPDATA: process.env.LOCALAPPDATA,
   PATH: join(process.env.SystemRoot!, 'System32'), PATHEXT: '.EXE', TEMP: scratch, TMP: scratch, OEP_PLUGIN_INSTANCE: instance,

@@ -24,6 +24,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { atRepo } from '../../../launcher/src/paths.ts';
+import { releaseHelper } from './windows-release-helper.ts';
 
 const run = promisify(execFile);
 /** Compiled in this order. The last one holds the entry point. */
@@ -86,53 +87,11 @@ export const verifiedJobHelper = (folder: string, key: string) => verifiedBuild(
  * - Then the folder and every entry below it are read: the owner must be the current user or Administrators, the rules
  *   exactly those three, all "allow" and "full control", and no entry may be a link (a link is not followed).
  * The script prints how many entries failed. An entry that disappears while it is read (another OEP's build in
- * progress) is not a failure. The script holds no double quote, so it passes as one argument unchanged.
+ * progress) is not a failure. The folder is passed through the child environment.
  */
-const protectScript = [
-  "$ErrorActionPreference = 'Stop'",
-  '$root = $env:OEP_JOB_HELPER_ROOT',
-  '$sid = [Security.Principal.SecurityIdentifier]',
-  '$me = [Security.Principal.WindowsIdentity]::GetCurrent().User',
-  "$wanted = @($me.Value, 'S-1-5-18', 'S-1-5-32-544') | Sort-Object -Unique",
-  "$owners = @($me.Value, 'S-1-5-32-544')",
-  '$full = [Security.AccessControl.FileSystemRights]::FullControl',
-  '$rules = New-Object Security.AccessControl.DirectorySecurity',
-  '$rules.SetAccessRuleProtection($true, $false)',
-  '$rules.SetOwner($me)',
-  'foreach ($name in $wanted) {',
-  "  $rules.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $name), $full, 'ContainerInherit,ObjectInherit', 'None', 'Allow')))",
-  '}',
-  // A folder that cannot be changed (another owner, no right to write its rules) fails the reading below.
-  'try { [IO.Directory]::SetAccessControl($root, $rules) } catch { }',
-  '$bad = 0',
-  '$queue = New-Object Collections.Queue',
-  '$queue.Enqueue((Get-Item -LiteralPath $root -Force))',
-  'while ($queue.Count) {',
-  '  $item = $queue.Dequeue()',
-  '  $tries = 0',
-  // A file that a compiler of another OEP process holds open for a moment is read again before it counts as failed.
-  '  while ($true) {',
-  '    try {',
-  '      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $bad++; break }',
-  '      $security = Get-Acl -LiteralPath $item.FullName',
-  '      $found = @($security.GetAccessRules($true, $true, $sid))',
-  '      $names = @($found | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)',
-  "      $other = @($found | Where-Object { $_.AccessControlType -ne 'Allow' -or $_.FileSystemRights -ne $full })",
-  "      if ($owners -notcontains $security.GetOwner($sid).Value -or $other.Count -or ($names -join ' ') -ne ($wanted -join ' ')) { $bad++ }",
-  '      elseif ($item.PSIsContainer) { foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force) { $queue.Enqueue($child) } }',
-  '      break',
-  '    } catch {',
-  '      if (-not (Test-Path -LiteralPath $item.FullName)) { break }',
-  '      if (++$tries -ge 8) { $bad++; break }',
-  '      Start-Sleep -Milliseconds 250',
-  '    }',
-  '  }',
-  '}',
-  "[Console]::Out.Write('OEP-JOB-HELPER-ACL ' + $bad)",
-].join('\n');
 
 /**
- * What the check of a cache folder found (see protectScript).
+ * What the check of a cache folder found (see protect-job-helper.ps1).
  * - `private`: a plain directory that is private now, with everything in it.
  * - `exposed`: the check ran and found an entry with another owner, another rule or a link, or the folder is a link.
  * - `unknown`: the check itself could not run or did not finish (PowerShell failed to start, was ended, or printed
@@ -147,7 +106,7 @@ async function protect(folder: string, env: NodeJS.ProcessEnv): Promise<Privacy>
   const windows = systemRoot(env);
   try {
     const { stdout } = await run(join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', protectScript],
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/protect-job-helper.ps1')],
       { windowsHide: true, timeout: 60_000, maxBuffer: 4096, env: { SystemRoot: windows, TEMP: env.TEMP, TMP: env.TMP, OEP_JOB_HELPER_ROOT: folder } });
     const failed = /^OEP-JOB-HELPER-ACL (\d+)$/.exec(stdout.trim())?.[1];
     return failed === undefined ? 'unknown' : failed === '0' ? 'private' : 'exposed';
@@ -244,6 +203,10 @@ type Prepared = { path?: string; sha256?: string; reason?: string };
  * used, as one word for the log: no path, name or message.
  */
 export async function prepareJobHelper(data: string, env: NodeJS.ProcessEnv = process.env): Promise<Prepared> {
+  try {
+    const packaged = releaseHelper(program);
+    if (packaged) return await starts(packaged.path, env) ? packaged : { reason: 'prebuilt-probe' };
+  } catch { return { reason: 'prebuilt-integrity' }; }
   const key = jobHelperKey();
   const root = join(data, 'job-helper');
   mkdirSync(data, { recursive: true });

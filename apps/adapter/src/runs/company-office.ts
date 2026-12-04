@@ -122,7 +122,7 @@ const runOffice: OfficeOperation = (operation, config, input, signal, runId) => 
   if (!sys) throw companyConnectorError();
   return new Promise<unknown>((resolve, reject) => {
     const child = execFile(join(sys, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
-      ['-NoProfile', '-NoLogo', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/company-workflows-office.ps1')], {
+      ['-NoProfile', '-NoLogo', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/company-workflows-office.ps1')], {
         windowsHide: true, signal, maxBuffer: 2 * 1024 * 1024, timeout: 85_000,
       }, (error, output) => {
         if (error) return reject(signal.aborted ? signal.reason : companyConnectorError());

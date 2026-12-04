@@ -67,7 +67,7 @@ export function officeInstalled(kind: OfficeKind) {
 export const comConverter: OfficeConverter = (kind, source, output, signal) => new Promise(resolve => {
   if (process.platform !== 'win32') return resolve('missing');
   const { SystemRoot, USERPROFILE, LOCALAPPDATA, APPDATA, USERNAME, USERDOMAIN, TEMP } = process.env;
-  const child = spawn(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+  const child = spawn(powershell(), ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File',
     atRepo('scripts/windows/office-preview.ps1'), '-Kind', kind, '-Source', source, '-Output', output], {
     windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     env: { SystemRoot, USERPROFILE, LOCALAPPDATA, APPDATA, USERNAME, USERDOMAIN, TEMP, TMP: TEMP, PATH: join(windows(), 'System32') },

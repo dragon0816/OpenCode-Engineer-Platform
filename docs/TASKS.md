@@ -10,6 +10,14 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### Windows 背景工作與防毒軟體回報（2026-12-04）
+
+- [x] 內建 Gateway 改用 SSPI 續期，保留缺少 pywin32 時的已封裝 PowerShell 指令碼。依原始 HTTPS 網域與連接埠驗證重新導向。
+- [x] 發行檔預先建置 WinHTTP 與 Windows Job 輔助程式，執行前核對雜湊。背景工作不再使用編碼命令或 Bypass。
+- [x] 在設定、啟動與安裝紀錄中區分安全軟體阻擋與缺少 Kerberos 票證，並提供英文及繁體中文訊息。 [啟動清單](validation/2026-12-04-windows-shell-inventory.md)
+- [ ] 在受影響的公司電腦重跑安裝及即時網域登入，確認 SONAR 判定與網域驗證。
+- [ ] 將背景使用的 Windows 憑證與資料夾 ACL 輔助程式移至發行時建置的元件（`Invoke-OEPMcpCredentials.ps1`、`Invoke-OEPProjectSecrets.ps1`、`project-folder-acl.ps1`）。
+
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
 
 - [x] 安裝精靈先顯示預檢狀態，並記錄原生頁面、PowerShell 啟動和各預檢階段的耗時。更新「安裝」按鈕的 Enter 與空白鍵提示。 [決策紀錄](DECISIONS.md#2026-12-03-keep-setup-responsive-and-apply-gateway-choices-in-1043)

@@ -9,11 +9,12 @@ import { existsSync, readdirSync } from 'node:fs';
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { unzipSync } from 'fflate';
+import { releaseHelper } from '../runs/windows-release-helper.ts';
 
 export const gatewayVendor = join('vendor', 'llm-gateway');
 export const gatewayWheelList = 'wheels.json';
 export const gatewayPackageFiles = ['__init__.py', 'cli.py', 'config.py', 'control.py', 'launcher.py', 'patch.py',
-  'secrets_file.py', 'state.py', 'token_refresh.py'];
+  'secrets_file.py', 'state.py', 'token_refresh.py', 'negotiate.py', 'system_proxy.py', 'refresh-token.ps1', 'register-logon.ps1'];
 
 /** Setup intentionally stops the gateway while replacing its runtime. Suppress recovery during that window. */
 export async function withGatewaySetup<T>(home: string, prepare: () => Promise<T>) {
@@ -94,6 +95,16 @@ async function copyPackage(source: string, target: string) {
   await mkdir(join(target, 'oep_gateway'), { recursive: true });
   for (const name of gatewayPackageFiles) await copyFile(join(python, 'oep_gateway', name), join(target, 'oep_gateway', name));
   await copyFile(join(python, 'oep_gateway_run.py'), join(target, 'oep_gateway_run.py'));
+  const executable = join(target, 'oep-system-proxy.exe');
+  const checksum = join(target, 'oep-system-proxy.sha256');
+  const helper = releaseHelper('oep-system-proxy.exe', source);
+  if (helper) {
+    await copyFile(helper.path, executable);
+    await writeFile(checksum, helper.sha256 + '\n', 'ascii');
+  } else {
+    await rm(executable, { force: true });
+    await rm(checksum, { force: true });
+  }
 }
 
 export function runtimeAvailable(source: string) {

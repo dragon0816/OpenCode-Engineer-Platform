@@ -20,7 +20,7 @@ export async function prepareVisionPhoto(photo: Photo, signal: AbortSignal, time
   if (timeout <= 0) return fallback('timeout');
   return new Promise((resolve, reject) => {
     const child = execFile(join(SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
-      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', atRepo('scripts/windows/vision-photo.ps1'),
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/vision-photo.ps1'),
     ], { env: { SystemRoot, WINDIR }, signal, timeout, maxBuffer: 4 * 1024 * 1024, encoding: 'buffer', windowsHide: true },
     (error, bytes) => {
       if (signal.aborted) return reject(signal.reason);

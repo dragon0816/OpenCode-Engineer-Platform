@@ -100,14 +100,28 @@ function Write-SetupProgress([string]$Phase, [int]$Done = 0, [int]$Total = 0) {
         catch { $script:ProgressWindow = 0 }
     }
 }
-function Quote-SetupOEP([string]$Value) { "'" + $Value.Replace("'", "''") + "'" }
+function Test-SetupSecurityBlock([string]$Message, $LaunchCode) {
+    $status = [int64]$LaunchCode -band 0xffffffffL
+    if (($status -band 0xffff0000L) -eq 0x80070000L) { $status = $status -band 0xffffL }
+    $status -in @(5,225,226,577,1260,0xc0000022L,0xc0000428L,0xc0000906L,0xc0000907L) -or
+        ($Message -replace '\s+', ' ') -match 'contains a virus|virus (?:was )?detected|potentially unwanted|blocked by (?:the )?anti.?virus|防毒軟體.*(?:封鎖|阻擋)'
+}
+function Write-SetupSecurityBlock($Stage) {
+    Write-SetupLog "$Stage blocked-by-security-software"
+    $help = if ($zh) { '公司防毒軟體阻擋了 OEP 的背景工作。請聯絡 IT 確認阻擋原因，或更新至新版 OEP。' }
+        else { 'Security software blocked an OEP background task. Ask your IT team to review the block or update OEP.' }
+    Write-SetupLog $help
+}
 function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
     $started = $setupClock.ElapsedMilliseconds
     $path = Join-Path $payload "scripts\windows\$Script"
-    $call = '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & ' + (Quote-SetupOEP $path) + ' ' +
-        (($Arguments | ForEach-Object { if ($_ -like '-*') { $_ } else { Quote-SetupOEP $_ } }) -join ' ') + '; exit $LASTEXITCODE'
     $info = [Diagnostics.ProcessStartInfo]::new($Shell)
-    $info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + $call.Replace('"', '\"') + '"'
+    # Only setup constructs these arguments. Quote paths with spaces for Windows process parsing.
+    $tokens = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', $path) + $Arguments
+    $info.Arguments = ($tokens | ForEach-Object {
+        if ($_ -match '[\s"]') { '"' + ($_ -creplace '(\\*)"', '$1$1\"' -creplace '(\\+)$', '$1$1') + '"' }
+        else { $_ }
+    }) -join ' '
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
@@ -115,7 +129,17 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
     $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $info.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
     Write-SetupLog "> $Script"
-    $process = [Diagnostics.Process]::Start($info)
+    try { $process = [Diagnostics.Process]::Start($info) }
+    catch {
+        for ($failure = $_.Exception; $failure; $failure = $failure.InnerException) {
+            if (Test-SetupSecurityBlock $failure.Message $failure.NativeErrorCode) {
+                Write-SetupLog $failure.Message
+                Write-SetupSecurityBlock 'maintenance-child'
+                return 1
+            }
+        }
+        throw
+    }
     try {
         $errors = $process.StandardError.ReadToEndAsync()
         while ($null -ne ($line = $process.StandardOutput.ReadLine())) {
@@ -134,6 +158,7 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         $process.WaitForExit()
         $errorText = $errors.GetAwaiter().GetResult()
         if ($errorText) { Write-SetupLog $errorText.TrimEnd() }
+        if ($process.ExitCode -and (Test-SetupSecurityBlock $errorText)) { Write-SetupSecurityBlock 'maintenance-child' }
         $process.ExitCode
     } finally {
         $process.Dispose()
@@ -198,20 +223,22 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
         $lines = @(Invoke-NodeOEP (Join-Path $Root 'OEP.exe') (@('--disable-warning=ExperimentalWarning', $tool, $Stage) + $Arguments) $Root)
         $output = @($lines | Where-Object { $_ -is [string] -and $allowed -ccontains $_ })
         foreach ($line in $lines) {
-            if ($line -is [string] -and $line -cmatch '^firewall-removal-(removed|declined|failed|skipped|not-needed)(?: (rule-absent|rule-query-unavailable|silent-setup|defer-to-settings|uac-cancelled|command-unavailable|spawn-failed|timeout|helper-query-failed|helper-remove-failed|elevation-launch-failed|elevation-error-[0-9]{1,5}|helper-exit--?[0-9]{1,10}|verification-query-unavailable|rule-still-present))?$') {
+            if ($line -is [string] -and $line -cmatch '^firewall-removal-(removed|declined|failed|skipped|not-needed)(?: (rule-absent|rule-query-unavailable|silent-setup|defer-to-settings|uac-cancelled|command-unavailable|spawn-failed|blocked-by-security-software|timeout|helper-query-failed|helper-remove-failed|elevation-launch-failed|elevation-error-[0-9]{1,5}|helper-exit--?[0-9]{1,10}|verification-query-unavailable|rule-still-present))?$') {
                 Write-SetupLog "gateway $line"
                 if ($line -ceq 'firewall-removal-failed rule-query-unavailable') { $script:firewallQueryUnavailable = $true }
-            } elseif ($line -is [string] -and $line -cmatch '^gateway-step (runtime|stop|port|settings|render|autostart|sign-in|start|models) (ok|failed|missing|invalid)(?: ([0-9]{4,5}) ([0-9]{1,2})| (readiness-timeout|port-in-use|wrong-port|not-owned|process-stopped|status-unavailable|no_kerberos_ticket|kerberos_rejected|no_token_issued|script_failed|unreadable_token|expired_token|not_windows|no_upstream|not_managed))?$') {
+            } elseif ($line -is [string] -and $line -cmatch '^gateway-step (runtime|stop|port|settings|render|autostart|sign-in|start|models) (ok|failed|missing|invalid)(?: ([0-9]{4,5}) ([0-9]{1,2})| (readiness-timeout|port-in-use|wrong-port|not-owned|process-stopped|status-unavailable|blocked-by-security-software|no_kerberos_ticket|kerberos_rejected|no_token_issued|sign_in_tls_failed|sign_in_https_required|sign_in_proxy_failed|script_failed|unreadable_token|expired_token|not_windows|no_upstream|not_managed))?$') {
                 $script:gatewayProgress = $true
                 Write-SetupLog $line
                 if ($Matches[1] -ceq 'sign-in') {
                     $script:gatewaySignInNeedsTicket = $Matches[2] -ceq 'failed' -and $Matches[5] -ceq 'no_kerberos_ticket'
+                    $script:gatewaySignInBlocked = $Matches[2] -ceq 'failed' -and $Matches[5] -ceq 'blocked-by-security-software'
                     if ($script:gatewaySignInNeedsTicket) {
                         $help = if ($zh) { 'Windows 目前沒有公司網域登入憑證。請連上公司網路或 VPN，按 Win+L 鎖定電腦，重新登入 Windows 後，再在 OEP 的「模型提供者」按「登入並啟動」。' }
                             else { 'Windows has no company domain sign-in credentials. Connect to the company network or VPN, press Win+L to lock the PC, sign back in to Windows, then select Sign in and start in OEP LLM Provider settings.' }
                         Write-SetupLog $help
                     }
                 }
+                if ($script:gatewaySignInBlocked -and $Matches[1] -ceq 'sign-in') { Write-SetupSecurityBlock 'gateway sign-in' }
                 if ($Matches[2] -cne 'ok' -and $Matches[1] -cne 'autostart') {
                     $script:gatewaySetupFailure = "$($Matches[1])-$($Matches[2])"
                 } elseif ($Matches[1] -ceq 'models' -and $Matches[3] -and $Matches[4]) {
@@ -458,6 +485,7 @@ try {
     if ($code -in @(0,11)) {
         if ($GatewaySetupResultFile -and ($script:gatewaySetupFailure -or $script:gatewaySetupReady)) {
             $result = if ($script:gatewaySetupFailure -ceq 'sign-in-failed' -and $script:gatewaySignInNeedsTicket) { @('sign-in-no-ticket') }
+                elseif ($script:gatewaySetupFailure -ceq 'sign-in-failed' -and $script:gatewaySignInBlocked) { @('sign-in-security-blocked') }
                 elseif ($script:gatewaySetupFailure) { @($script:gatewaySetupFailure) } else { $script:gatewaySetupReady }
             try { [IO.File]::WriteAllLines($GatewaySetupResultFile, [string[]]$result, [Text.Encoding]::ASCII) } catch { }
         }

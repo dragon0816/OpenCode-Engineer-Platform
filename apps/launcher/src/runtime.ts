@@ -161,11 +161,9 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     await previous.close().catch(() => { console.error('OEP could not stop a replaced local MCP server'); });
   });
   const mcpFingerprint = synthetic?.isolatedJob && synthetic.fetch && synthetic.mcpFingerprint || readMcpFingerprint;
-  // Web access follows the Windows system proxy (Internet Options, PAC/WPAD or the Edge proxy policy). The helper that
-  // asks Windows starts early, because Windows PowerShell can take several seconds to start on managed PCs.
+  // Web access follows the Windows system proxy (Internet Options, PAC/WPAD or the Edge proxy policy).
   const systemNetwork = profile && process.platform === 'win32' && !synthetic && !process.env.NODE_TEST_CONTEXT ?
     windowsSystemNetwork() : undefined;
-  systemNetwork?.prewarm();
   // OEP's dedicated persistent Edge for web reading and agent browsing. It starts on first use and stops with the runtime.
   const webEdge = profile ? synthetic?.isolatedJob ? synthetic.webEdge :
     new WebEdge({ profile: join(dirname(dirname(profile)), 'web-edge', 'profile'), network: systemNetwork }) : undefined;

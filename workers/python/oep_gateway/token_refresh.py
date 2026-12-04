@@ -1,43 +1,32 @@
 """Renew the upstream token with Windows integrated authentication.
 
-Ported from AEP src/llm_gateway/token_refresh.py at 861d0c0. The upstream's
-sign-in service answers the OIDC authorisation request with
-`WWW-Authenticate: Negotiate` (SPNEGO). On a domain-joined computer Windows
-already holds a Kerberos ticket from logon, so `UseDefaultCredentials`
-completes the handshake silently: no password is stored, no browser is driven.
-
-When Windows klist is available, check for a live Kerberos ticket before
-contacting the upstream. Otherwise let the Negotiate handshake decide.
-
-The service address is the scheme and host of the configured upstream. There
-is no default: without an upstream the refresh reports `no_upstream`.
-
-The PowerShell part only obtains the token and hands it back on its standard
-output (a pipe this process reads, never a console or a log); this module
-checks it is a readable, unexpired, new JWT before writing it to the token
-file (with a .bak of the previous file). Redirects are followed one hop at a
-time and Windows credentials stay on the configured HTTPS host.
+The upstream answers the OIDC authorisation request with Negotiate (SPNEGO).
+Windows uses the credentials from logon through SSPI. A script file provides
+compatibility when SSPI is unavailable or a server or proxy rejects the
+native exchange. A validated token replaces the previous version on disk.
 """
 
 from __future__ import annotations
 
-import base64
+import locale
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
-from oep_gateway import secrets_file, state
+from oep_gateway import negotiate, secrets_file, state
 from oep_gateway.config import TOKEN_VARIABLE, GatewayPaths, GatewaySettings
 
 RENEW_WHEN_DAYS_LEFT = 7
 TOKEN_PREFIX = "OEP-TOKEN:"
+BLOCKED = "blocked-by-security-software"
+BLOCKED_MESSAGE = "Security software blocked an OEP background task. Ask your IT team to review the block or update OEP."
 
 EXIT_NO_TICKET = 10
-EXIT_REJECTED = 11
-EXIT_NO_COOKIE = 12
 
 #: Exit codes of the script, in the words the person sees.
 SCRIPT_FAILURES = {
@@ -46,68 +35,28 @@ SCRIPT_FAILURES = {
         "Windows has no company domain sign-in credentials. Connect to the company network or VPN, "
         "press Win+L to lock the PC, sign back in to Windows, then select Sign in and start in OEP.",
     ),
-    EXIT_REJECTED: (
+    negotiate.EXIT_REJECTED: (
         "kerberos_rejected",
         "The sign-in service rejected the Windows ticket (401). Check the site is in "
         "the Local intranet zone, then `klist purge`, sign out and in again.",
     ),
-    EXIT_NO_COOKIE: (
+    negotiate.EXIT_NO_COOKIE: (
         "no_token_issued",
         "The sign-in completed but no token was issued.",
     ),
+    negotiate.EXIT_TLS: (
+        "sign_in_tls_failed",
+        "Windows sign-in could not establish a trusted TLS connection to the upstream.",
+    ),
+    negotiate.EXIT_HTTPS_REQUIRED: (
+        "sign_in_https_required",
+        "Windows sign-in requires an HTTPS upstream address.",
+    ),
+    negotiate.EXIT_PROXY: (
+        "sign_in_proxy_failed",
+        "Windows sign-in could not connect through the system proxy.",
+    ),
 }
-
-# The script takes the service address and sign-in path as its only inputs and
-# prints `OEP-TOKEN:<jwt>` once. Everything else goes to standard error.
-REFRESH_SCRIPT = r"""
-param([Parameter(Mandatory = $true)][string]$Base, [Parameter(Mandatory = $true)][string]$SignIn)
-$ErrorActionPreference = 'Stop'
-$systemDirectory = [Environment]::SystemDirectory
-$klist = Join-Path $systemDirectory 'klist.exe'
-if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
-    $nativeKlist = Join-Path (Split-Path -Parent $systemDirectory) 'Sysnative\klist.exe'
-    if (Test-Path -LiteralPath $nativeKlist -PathType Leaf) { $klist = $nativeKlist }
-}
-if (Test-Path -LiteralPath $klist -PathType Leaf) {
-    $tickets = (& $klist 2>&1 | Out-String)
-    if ($tickets -notmatch 'krbtgt/') { [Console]::Error.WriteLine('no Kerberos ticket'); exit 10 }
-}
-function Get-SignInRedirect([Uri]$Upstream, [Uri]$Current, [string]$Location) {
-    $next = $null
-    if ([Uri]::TryCreate($Current, $Location, [ref]$next) -and $next.Scheme -eq 'https' -and
-        $next.IdnHost -eq $Upstream.IdnHost -and -not $next.UserInfo) { return $next }
-}
-Add-Type -AssemblyName System.Net.Http
-$jar = New-Object System.Net.CookieContainer
-$handler = New-Object System.Net.Http.HttpClientHandler
-$upstream = [Uri]$Base
-$handler.UseDefaultCredentials = $upstream.Scheme -eq 'https'
-$handler.AllowAutoRedirect = $false
-$handler.CookieContainer = $jar
-$client = New-Object System.Net.Http.HttpClient($handler)
-$client.Timeout = [TimeSpan]::FromSeconds(90)
-$url = "$Base$SignIn"
-$token = $null
-try {
-    for ($hop = 1; $hop -le 10; $hop++) {
-        try { $response = $client.GetAsync($url).GetAwaiter().GetResult() } catch { break }
-        $found = $jar.GetCookies([Uri]$Base) | Where-Object { $_.Name -eq 'token' } |
-            Select-Object -First 1
-        if ($found) { $token = $found.Value; break }
-        if ([int]$response.StatusCode -eq 401) {
-            [Console]::Error.WriteLine("401 at hop $hop"); exit 11
-        }
-        if ([int]$response.StatusCode -lt 300 -or [int]$response.StatusCode -ge 400 -or -not $response.Headers.Location) { break }
-        $next = Get-SignInRedirect $upstream ([Uri]$url) ($response.Headers.Location.ToString())
-        if (-not $next) { break }
-        $url = $next.AbsoluteUri
-    }
-} finally { $client.Dispose() }
-if (-not $token) { [Console]::Error.WriteLine('no token cookie'); exit 12 }
-[Console]::Out.WriteLine('OEP-TOKEN:' + $token)
-exit 0
-"""
-
 
 @dataclass(frozen=True)
 class RefreshResult:
@@ -137,14 +86,15 @@ def powershell_executable() -> str:
 
 
 #: Every PowerShell OEP's gateway starts uses these switches.
-POWERSHELL_SWITCHES = ("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass")
+POWERSHELL_SWITCHES = ("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned")
 
 
 def run_powershell(arguments: Sequence[str], timeout: float) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         list(arguments),
         capture_output=True,
-        text=True,
+        encoding=locale.getencoding(),
+        errors="replace",
         timeout=timeout,
         stdin=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -152,16 +102,75 @@ def run_powershell(arguments: Sequence[str], timeout: float) -> subprocess.Compl
     )
 
 
-def quoted(text: str) -> str:
-    return "'" + text.replace("'", "''") + "'"
-
-
 def script_command(service: str, sign_in_path: str) -> list[str]:
-    encoded = base64.b64encode(
-        ("& {" + REFRESH_SCRIPT + "} -Base " + quoted(service) + " -SignIn " + quoted(sign_in_path))
-        .encode("utf-16-le")
-    ).decode("ascii")
-    return [powershell_executable(), *POWERSHELL_SWITCHES, "-EncodedCommand", encoded]
+    return [powershell_executable(), *POWERSHELL_SWITCHES, "-File",
+            str(Path(__file__).with_name("refresh-token.ps1")), "-Base", service, "-SignIn", sign_in_path]
+
+
+def security_blocked(error: str, launch_code: int | None = None) -> bool:
+    # These include Win32, HRESULT and NTSTATUS forms of launch/access denials.
+    if launch_code is not None:
+        status = launch_code & 0xFFFFFFFF
+        if status & 0xFFFF0000 == 0x80070000:
+            status &= 0xFFFF
+        if status in {5, 225, 226, 577, 1260, 0xC0000022, 0xC0000428, 0xC0000906, 0xC0000907}:
+            return True
+    return re.search(
+        r"contains a virus|virus (?:was )?detected|potentially unwanted|"
+        r"blocked by (?:the )?anti.?virus|防毒軟體.*(?:封鎖|阻擋)",
+        " ".join(error.split()), re.IGNORECASE,
+    ) is not None
+
+
+class SecurityBlock(OSError):
+    pass
+
+
+def check_ticket(runner: Runner) -> int:
+    root = os.environ.get("SystemRoot")
+    if not root:
+        return 0
+    for folder in ("Sysnative", "System32"):
+        executable = Path(root, folder, "klist.exe")
+        if executable.is_file():
+            result = runner([str(executable)], 15.0)
+            if security_blocked(result.stderr + " " + result.stdout):
+                raise SecurityBlock()
+            if result.returncode == 0 and "krbtgt/" not in result.stdout.replace("\0", "").lower():
+                return EXIT_NO_TICKET
+            break
+    return 0
+
+
+def load_sspi():
+    import sspi
+    return sspi
+
+
+def compatibility_token(service: str, sign_in_path: str, runner: Runner, timeout: float) -> tuple[int, str]:
+    completed = runner(script_command(service, sign_in_path), timeout)
+    if not completed.returncode:
+        token = next((line[len(TOKEN_PREFIX):].strip() for line in completed.stdout.splitlines()
+                      if line.startswith(TOKEN_PREFIX)), "")
+        return 0, token
+    if security_blocked(completed.stderr):
+        raise SecurityBlock()
+    return completed.returncode, ""
+
+
+def acquire(service: str, sign_in_path: str, runner: Runner) -> tuple[int, str]:
+    ticket = check_ticket(runner)
+    if ticket:
+        return ticket, ""
+    try:
+        sspi = load_sspi()
+    except ImportError:
+        return compatibility_token(service, sign_in_path, runner, 120.0)
+    result, token = negotiate.get_token(service, sign_in_path, sspi)
+    if result in {negotiate.EXIT_REJECTED, negotiate.EXIT_PROXY}:
+        fallback, token = compatibility_token(service, sign_in_path, runner, 45.0)
+        return (result, "") if fallback == negotiate.EXIT_NO_COOKIE else (fallback, token)
+    return result, token
 
 
 def service_of(settings: GatewaySettings) -> str:
@@ -202,26 +211,21 @@ def refresh(
             f"{renew_when_days_left:.0f}.",
             info.expires_at,
         )
+    if not service.lower().startswith("https://"):
+        return _failed(paths, *SCRIPT_FAILURES[negotiate.EXIT_HTTPS_REQUIRED])
     if platform != "win32":
         return _failed(paths, "not_windows", "Token refresh uses Windows sign-in; not Windows.")
     try:
-        completed = runner(script_command(service, settings.sign_in_path), 120.0)
-    except (OSError, subprocess.TimeoutExpired):
-        return _failed(paths, "script_failed", "The sign-in script did not finish.")
-    if completed.returncode != 0:
-        code, message = SCRIPT_FAILURES.get(
-            completed.returncode,
-            ("script_failed", f"The sign-in script failed (exit {completed.returncode})."),
-        )
+        result, received = acquire(service, settings.sign_in_path, runner)
+    except OSError as error:
+        if isinstance(error, SecurityBlock) or security_blocked(str(error), getattr(error, "winerror", None)):
+            return _failed(paths, BLOCKED, BLOCKED_MESSAGE)
+        return _failed(paths, "script_failed", "Windows sign-in did not finish.")
+    except subprocess.TimeoutExpired:
+        return _failed(paths, "script_failed", "Windows sign-in timed out.")
+    if result:
+        code, message = SCRIPT_FAILURES.get(result, ("script_failed", f"Windows sign-in failed (exit {result})."))
         return _failed(paths, code, message)
-    received = next(
-        (
-            line[len(TOKEN_PREFIX) :].strip()
-            for line in completed.stdout.splitlines()
-            if line.startswith(TOKEN_PREFIX)
-        ),
-        "",
-    )
     new = secrets_file.token_info(received)
     if not new.readable or new.expires_at is None:
         return _failed(paths, "unreadable_token", "The value received is not a readable JWT.")

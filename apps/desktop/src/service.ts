@@ -68,7 +68,8 @@ export class ServiceProcess {
       case 'failed': {
         const startup = message.startup as Partial<StartupStatus> | undefined;
         this.#events.failed(text('message') ?? '', isStartupStage(startup?.stage) ?
-          { stage: startup.stage, ...(startup.executionPolicyBlocked === true && { executionPolicyBlocked: true }) } : undefined);
+          { stage: startup.stage, ...(startup.executionPolicyBlocked === true && { executionPolicyBlocked: true }),
+            ...(startup.reason === 'blocked-by-security-software' && { reason: startup.reason }) } : undefined);
         break;
       }
       case 'attention': this.#events.attention(message.update); break;

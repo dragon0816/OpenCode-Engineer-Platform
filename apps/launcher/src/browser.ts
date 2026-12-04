@@ -4,6 +4,7 @@ import { lstatSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { atRepo } from './paths.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from '../../adapter/src/runs/workspace.ts';
 
 const requestName = /^open-([a-f\d-]{36})\.request$/;
@@ -68,18 +69,7 @@ function pairOutputPath(output: unknown, requestId: string) {
 async function writePairURL(output: string, url: string) {
   const expires = Date.now() + pairLifetime;
   // Apply the DACL at creation, before there is any ticket data on disk.
-  await browserPowerShell(`
-    $ErrorActionPreference = 'Stop'
-    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = [Security.AccessControl.FileSecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'Allow'))
-    $file = [IO.FileStream]::new($env:OEP_PAIR_FILE, 'CreateNew', [Security.AccessControl.FileSystemRights]::Write, 'None', 4096, 'None', $acl)
-    try {
-      $bytes = [Text.Encoding]::ASCII.GetBytes($env:OEP_BROWSER_URL)
-      $file.Write($bytes, 0, $bytes.Length)
-    } finally { $file.Dispose() }
-  `, { OEP_PAIR_FILE: output, OEP_BROWSER_URL: url });
+  await browserPowerShell({ OEP_PAIR_FILE: output, OEP_BROWSER_URL: url }, true);
   const identity = lstatSync(output, { bigint: true, throwIfNoEntry: false });
   if (!identity) return; // The reader may already have removed the file.
   setTimeout(() => {
@@ -92,12 +82,13 @@ async function writePairURL(output: string, url: string) {
   }, Math.max(0, expires - Date.now())).unref();
 }
 
-function browserPowerShell(command: string, variables: Record<string, string>) {
+function browserPowerShell(variables: Record<string, string>, writePairingFile = false) {
   return new Promise<void>((resolve, reject) => {
     const system = process.env.SystemRoot!;
     const { USERPROFILE, LOCALAPPDATA, APPDATA, TEMP, TMP } = process.env;
     execFile(join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), [
-      '-NoProfile', '-NonInteractive', '-Command', command,
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/Open-OEPBrowser.ps1'),
+      ...(writePairingFile ? ['-WritePairingFile'] : []),
     ], { windowsHide: true, timeout: 10_000,
       env: { SystemRoot: system, WINDIR: system, USERPROFILE, LOCALAPPDATA, APPDATA, TEMP, TMP, ...variables } },
     (error) => error ? reject(new Error('OEP browser handoff failed')) : resolve());
@@ -105,5 +96,5 @@ function browserPowerShell(command: string, variables: Record<string, string>) {
 }
 
 export function openBrowser(url: string) {
-  return browserPowerShell('Start-Process -FilePath $env:OEP_BROWSER_URL -ErrorAction Stop', { OEP_BROWSER_URL: url });
+  return browserPowerShell({ OEP_BROWSER_URL: url });
 }

@@ -48,7 +48,7 @@ function Test-Worker([string] $Mode) {
     $otherRoot = Join-Path $repo ".phase0/windows/競爭 空間 $id"
     New-Item -ItemType Directory -Force -Path $root, $otherRoot | Out-Null
     $modeArgs = if ($Mode -eq 'before-ready') { '-HoldSuspended' } else { '' }
-    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSCommandPath`" -WorkerRoot `"$root`" $modeArgs"
+    $arguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$PSCommandPath`" -WorkerRoot `"$root`" $modeArgs"
     $supervisor = Start-Process -FilePath $shell -ArgumentList $arguments -WindowStyle Hidden -PassThru
     $copy = $null
     try {
@@ -71,7 +71,7 @@ function Test-Worker([string] $Mode) {
         }
         $members = @($jobIds | ForEach-Object { Get-Process -Id $_ })
         foreach ($member in $members) { $null = $member.Handle }
-        $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$PSCommandPath`" -WorkerRoot `"$otherRoot`""
+        $arguments = "-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File `"$PSCommandPath`" -WorkerRoot `"$otherRoot`""
         $copy = Start-Process -FilePath $shell -ArgumentList $arguments -WindowStyle Hidden -PassThru
         if (!$copy.WaitForExit(3000) -or $copy.ExitCode -ne 23 -or (Test-Path -LiteralPath (Join-Path $otherRoot 'job.json'))) { throw 'Per-user single-instance check failed.' }
         $listeners = @(Get-NetTCPConnection -State Listen | Where-Object OwningProcess -in $jobIds)

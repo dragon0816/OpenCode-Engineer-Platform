@@ -11,6 +11,7 @@ import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
 import { bundlePythonData } from './python-data.mjs';
 import { bundleLlmGateway } from './llm-gateway.mjs';
+import { bundleWindowsHelpers } from './windows-helpers.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { upstreamBlockingHits, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
@@ -60,7 +61,9 @@ const exact = new Set([
   'workers/python/oep_gateway_run.py', 'workers/python/oep_gateway/__init__.py', 'workers/python/oep_gateway/cli.py',
   'workers/python/oep_gateway/config.py', 'workers/python/oep_gateway/control.py', 'workers/python/oep_gateway/launcher.py',
   'workers/python/oep_gateway/patch.py', 'workers/python/oep_gateway/secrets_file.py', 'workers/python/oep_gateway/state.py',
-  'workers/python/oep_gateway/token_refresh.py',
+  'workers/python/oep_gateway/token_refresh.py', 'workers/python/oep_gateway/negotiate.py',
+  'workers/python/oep_gateway/system_proxy.py',
+  'workers/python/oep_gateway/refresh-token.ps1', 'workers/python/oep_gateway/register-logon.ps1',
   'scripts/plugins/bi.mjs', 'scripts/plugins/package.mjs',
   'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md',
 ]);
@@ -71,7 +74,7 @@ function verified(bytes, expected) {
 }
 
 async function download(url, expected) {
-  const cache = join(root, 'dist', '.cache');
+  const cache = process.env.OEP_RELEASE_CACHE || join(root, 'dist', '.cache');
   const target = join(cache, expected);
   try { return verified(readFileSync(target), expected); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -235,6 +238,7 @@ async function main() {
       await slimNodeModules(files, productionPackages(lock).map(([path]) => path).filter(path => path !== ptyPackage));
       components.push(...desktopBuildTools(lock, runtimePin));
     }
+    await bundleWindowsHelpers(files, root, scratch, download);
     Object.assign(files, complianceArtifacts(components));
 
     const manifestPath = 'config/release.manifest.json';
