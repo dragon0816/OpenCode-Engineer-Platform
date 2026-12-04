@@ -13,8 +13,9 @@ export function knowledgeFirst(vaults: readonly GrantedKnowledge[], webSearch: b
   return [
     'Knowledge first. The owner granted the knowledge bases listed below to this assistant. For a question about products, ' +
     'options, specifications, standards, procedures, test methods, customers, markets, competitors or any other topic they may ' +
-    'cover, ask the relevant knowledge base with oep_knowledge_ask before anything else (for a BI knowledge base you may also ' +
+    'cover, ask the relevant knowledge base with oep_knowledge_ask before other searches (for a BI knowledge base you may also ' +
     'read its cards with oep_bi_query), and cite the knowledge base and its sources in the answer.',
+    'This lookup order applies to information questions. Follow the capability guidance when the owner asks to produce a named Workflow or Skill result.',
     webSearch
       ? 'Call oep_web_search only when the knowledge base has no answer (it abstains or lacks the facts), when the question needs ' +
         'current information (news, prices, weather, this week), or when the owner asks to search the web. Say which parts of the ' +

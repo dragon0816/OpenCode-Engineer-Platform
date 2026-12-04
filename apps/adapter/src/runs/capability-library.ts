@@ -164,9 +164,12 @@ function bundledSkillFiles(name: string) {
   return files;
 }
 
-type BundledRefresh = { marker: string; name: string; source: string; original: Record<string, string> };
+type BundledRefresh = { marker: string; name: string; source: string; original: Record<string, string>; optIn?: boolean };
 // 1.0.18 adds the superpowers reference files to the Hermes debugging Skill. Only the untouched 1.0.17 copy is refreshed.
 const bundledRefreshes: readonly BundledRefresh[] = [{
+  marker: 'sde-weekly-report-workflow-guidance-v1', name: 'sde-weekly-report', source: 'AEP · SDE weekly report', optIn: true,
+  original: { 'SKILL.md': 'fe7ec5bd150e08720f186d3a2fa5c5e9d8a711b994470b65467a9211ef3cbdb2' },
+}, {
   marker: 'hermes-systematic-debugging-references-v1', name: 'hermes-systematic-debugging', source: 'AEP · Hermes Skill Pack',
   original: {
     LICENSE: '821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6',
@@ -312,12 +315,13 @@ export class CapabilityLibrary {
 
   /**
    * Replaces a bundled Skill with its current package only while the stored copy is still the exact original that an
-   * earlier release installed: bundled, never revised or shared, and every file byte-identical. Grants stay as they are.
+   * earlier release installed (by default or via a bundle import), never revised or shared, with every file byte-identical.
+   * Grants stay as they are.
    */
-  private refreshBundled({ name, source, original }: BundledRefresh) {
+  private refreshBundled({ name, source, original, optIn }: BundledRefresh) {
     const row = this.db.prepare('SELECT source,bundled,files FROM installed_skills WHERE name=?').get(name) as
       { source: string; bundled: number; files: string } | undefined;
-    if (!row || row.bundled !== 1 || row.source !== source ||
+    if (!row || row.bundled !== (optIn ? 0 : 1) || row.source !== source ||
       this.db.prepare('SELECT 1 FROM skill_revisions WHERE name=?').get(name) ||
       this.db.prepare("SELECT 1 FROM share_installations WHERE kind='skill' AND local_id=?").get(name)) return;
     const stored = JSON.parse(row.files) as [string, string][];
@@ -551,6 +555,10 @@ export class CapabilityLibrary {
       WHERE a.kind='skill' AND a.agent_id=? AND a.enabled=1 ORDER BY s.name`).all(assistant) as Pick<Skill, 'name' | 'instructions'>[];
   }
 
+  skillNames() {
+    return this.db.prepare('SELECT name FROM installed_skills ORDER BY name').all().map(({ name }) => String(name));
+  }
+
   readResource(assistant: string, skill: string, resource: string) {
     if (!readableResource(resource)) return;
     const row = this.db.prepare(`SELECT s.files FROM installed_skills s JOIN agent_capabilities a ON a.capability_id=s.name
@@ -571,7 +579,8 @@ export class CapabilityLibrary {
         const { definition: manifest, ...preview } = workflow;
         const title = [manifest.title, record(manifest.metadata)?.title].find(
           (value): value is string => typeof value === 'string' && value.length <= 160 && !!value.trim());
-        return { ...preview, ...(title && { title: title.trim() }), ...(typeof revisionOf === 'string' && { revisionOf }), ...status?.(workflow) };
+        return Object.assign({ ...preview, ...(title && { title: title.trim() }), ...(typeof revisionOf === 'string' && { revisionOf }) },
+          status?.(workflow));
       });
   }
 

@@ -148,6 +148,7 @@ const messages = {
   'workflow-sop-draft-invalid': "模型閘道未傳回可編輯的工作流程草稿。",
   'workflow-gateway-required': "工程工作流程須選擇使用 Gateway 的智能體。",
   'workflow-checkpoint-channel': "此工作流程需要在能力頁填寫執行中的表單。",
+  'workflow-form-required': "請開啟並填寫此工作流程的表單。",
   'workflow-checkpoint-stale': "此工作流程的等待表單已變更或失效。",
   'knowledge-import-unavailable': "目前無法匯入已發布知識庫。",
   'knowledge-introduction-invalid': "請確認介紹內容後再試一次。最多填寫 20 個案例，每個最多 300 字，評分須介於 0 至 100。",

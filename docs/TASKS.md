@@ -18,6 +18,11 @@
 - [ ] 在受影響的公司電腦重跑安裝及即時網域登入，確認 SONAR 判定與網域驗證。
 - [ ] 將背景使用的 Windows 憑證與資料夾 ACL 輔助程式移至發行時建置的元件（`Invoke-OEPMcpCredentials.ps1`、`Invoke-OEPProjectSecrets.ps1`、`project-folder-acl.ps1`）。
 
+### 對話開啟 SDE 週報（2026-12-04）
+
+- [x] 區分工作流程未匯入、待安裝、尚未授權及對話工具無法使用，引導使用者到能力頁處理。週報 Skill 禁止用舊對話補寫報告。
+- [x] 用合成資料驗證主智能體能在知識庫可用時優先開啟兩版週報的表單，並保留原有執行及審核流程。 [決策紀錄](DECISIONS.md#2026-12-04-open-the-sde-weekly-report-form-from-chat)
+
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
 
 - [x] 安裝精靈先顯示預檢狀態，並記錄原生頁面、PowerShell 啟動和各預檢階段的耗時。更新「安裝」按鈕的 Enter 與空白鍵提示。 [決策紀錄](DECISIONS.md#2026-12-03-keep-setup-responsive-and-apply-gateway-choices-in-1043)
