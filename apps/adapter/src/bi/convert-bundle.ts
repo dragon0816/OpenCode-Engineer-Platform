@@ -103,9 +103,17 @@ function gatewaySectionGroups(sections: AgentSection[]) {
   return groups;
 }
 
-function continuationRows(text: string) {
-  const lines = text.trim().split('\n');
-  return (tableHeader(lines[0], lines[1]) ? lines.slice(2) : lines).join('\n');
+function continuationRows(text: string, input: string) {
+  const body = text.trim();
+  const lines = body.split('\n');
+  if (!tableHeader(lines[0], lines[1])) return body;
+  const header = tableCells(lines[0]);
+  const source = input.split('\n');
+  if (JSON.stringify(header) !== JSON.stringify(tableCells(source[0]))) return body;
+  // Rows can themselves look like a header and separator. Keep them when the
+  // continuation has the expected number of rows and starts with that data.
+  if (lines[0] === source[2] && lines[1] === source[3] && lines.length === source.length - 2) return body;
+  return lines.slice(2).join('\n');
 }
 
 export async function convertGatewaySections(sections: AgentSection[], complete: (sections: GatewaySection[], whole: boolean) =>
@@ -128,7 +136,7 @@ export async function convertGatewaySections(sections: AgentSection[], complete:
       const byLocator = new Map(group.map(part => [part.locator, part]));
       return result.sections.map(({ locator, text }) => {
         const part = byLocator.get(locator);
-        const converted = part?.tableContinuation ? continuationRows(text) : text;
+        const converted = part?.tableContinuation ? continuationRows(text, part.text) : text;
         return { locator, text: part?.tableContinues ? converted.trimEnd() : converted };
       });
     }

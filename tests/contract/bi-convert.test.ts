@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import { convertPolicy, gatewayConversionRequestLimit, importConvertSkill, validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
+import { convertGatewaySections, convertPolicy, gatewayConversionRequestLimit, importConvertSkill,
+  validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
 import { conversionEditSections, conversionEditorMarkdown, editedSegments, stripConversionMarkers } from '../../apps/adapter/src/bi/conversion-markdown.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
@@ -403,6 +404,19 @@ test('the Gateway repeats table headers for a 600-row XLSX and merges only the c
       ...rows.map(([sample, reading]) => `| ${sample.value} | ${reading.value} |`)]);
     assert.deepEqual(result.manifest?.issues, []);
   } finally { await extraction.close(); store.close(); }
+});
+
+test('the Gateway keeps continuation rows that have the same values as the table header and separator', async () => {
+  const header = ['| Sample | Reading |', '| --- | --- |'];
+  const source = [{ locator: 'sheet:1', text: [...header, `| ${'a'.repeat(8_000)} | 1 |`, ...header,
+    `| ${'b'.repeat(5_000)} | 2 |`].join('\n') }];
+  let continuations = 0;
+  const result = await convertGatewaySections(source, async sections => ({ sections: sections.map(({ locator, text, tableContinuation }) => {
+    if (tableContinuation) continuations++;
+    return { locator, text: tableContinuation ? text.split('\n').slice(2).join('\n') : text };
+  }) }));
+  assert.equal(continuations, 1);
+  assert.deepEqual(result.sections, source);
 });
 
 test('the Gateway deduplicates image assets and warns when an image is skipped across replies', async t => {
