@@ -3194,7 +3194,6 @@ Branch `t3/fix-1043-terminal`, on top of the entry above. An independent review 
 
 - Startup rendered assistant rows before the session lists returned. A New Project click in that interval was ignored because the button was still disabled, and the initial conversation selection could close an assistant settings panel opened in the same interval. Delaying the session API reproduced the Project dialog timeout on both `ebefe1e` and the review branch after the Gateway startup changes.
 - The workbench now renders the assistant rows and enables project creation in the same startup step, after it reads the session lists. Chromium holds those responses to verify the order and then runs the existing project and assistant flows with a synthetic Gateway. A startup contract verifies that a configured remote connection makes zero built-in Gateway status calls while the built-in Gateway is unselected.
-
 ## 2026-12-04 Remove encoded Windows shell launches
 
 - Built-in Gateway refresh uses pywin32 SSPI over HTTPS on the configured origin. It keeps the Windows ticket pre-check, follows redirects individually and stores only a validated root-scope token cookie. The installed file-based PowerShell fallback is reserved for environments without pywin32.
@@ -3208,3 +3207,35 @@ Branch `t3/fix-1043-terminal`, on top of the entry above. An independent review 
 - The installed gateway copies the validated WinHTTP helper and verifies its hash before using system proxy settings. Sign-in tunnels through the configured proxy when applicable, validates the upstream TLS connection and binds the SSPI exchange to the peer certificate. Redirects keep the configured HTTPS host and port.
 - A single-label service uses the Windows DNS canonical name for its SPN. The shipped script can retry one rejected SSPI or proxy exchange. The same script serves as the compatibility path for unavailable pywin32.
 - Gateway status distinguishes TLS failures, non-HTTPS sign-in addresses and proxy connection failures. Local synthetic sign-in verifies routing, authentication and token storage. The company workstation still needs a live sign-in check.
+
+## 2026-12-04 Keep setup responsive and connect the Gateway after the desktop opens
+
+- The 1.0.43 and 1.0.44 release archives used the same copy, inventory and verification passes. The 1.0.44 file exclusion matched both `job-helper` and the `job-helper.rejected-*` directories created by the privacy check. The old directory walks still entered both trees. Backups now prune those trees, temporary launcher runs, OpenCode's profile cache, Office previews and the SearXNG bytecode cache before traversal. Source files are hashed as they are copied. A separate size and SHA-256 check verifies the published backup before the journal is prepared and migration can change the data. SQLite snapshots still include committed WAL data and pass `quick_check`. Upgrade reconciliation verifies durable files and database contents against the snapshot. Setup still stages the release while OEP is available and takes the rollback snapshot after the old process stops, when the database and ordinary files share a consistent cutoff.
+- Setup and maintenance open their logs with shared read and write access. They retry a blocked write briefly and suppress further writes to that log if it stays blocked. Setup can show the archive or maintenance failure through a separate file and on its details page. A locked log fixture covers both a successful setup check and a real package checksum failure.
+- The finish page shows an unknown firewall-rule state when setup knows LAN was selected or previously enabled. Enabling LAN records that evidence for future installs. A detected rule still gets its removal message. The setup contract injects the same failed query with and without LAN history.
+- The native wizard creates its Gateway choices before starting PowerShell. It uses the sidecar mode or the embedded preset for the initial display, then applies the validated preset or saved LAN or remote choice while the selection remains untouched. The worker publishes the saved choice as soon as it knows it. Native focus initialization occurs before click handlers are attached, so focus notifications leave the selection eligible for preflight updates.
+- Electron shows its localized startup screen immediately. The launcher hands selected built-in Gateway preparation and connection to background work. The watcher verifies ownership and the catalog, preserves any saved remote connection, and continues checking until an eligible model responds. OpenCode startup checks the executable pin and verifies its version at the authenticated readiness endpoint. The service log records timings for the database, OpenCode pin and readiness, adapter, job helper and Gateway phases as applicable.
+- A synthetic Windows backup with 675 eligible files and 296 MiB on 1.0.44 had 5 files and 128 MiB after cache pruning. Backup fell from 3.56 s to 0.69 s and verification fell from 7.03 s to 0.57 s. With 3.5 s of simulated preflight startup delay, the native Gateway choices appeared after 4.81 s on 1.0.44 and after 0.03 s with this change. The wizard adopted saved LAN when untouched and kept a manually selected local mode.
+- The packaged synthetic startup showed progress at 0.58 s before and 0.72 s after. The workbench loaded at 13.80 s before and 9.28 s after. Chromium showed the verified status at 16.89 s before and 11.89 s after. In a separate late-start Built-in Gateway test, verification took 11.14 s at the API and 14.12 s in Chromium from serving. The company PC's data volume, antivirus activity and latest field timing remain to be measured.
+
+The extracted desktop releases were timed on the same Windows host using the same synthetic data. Both runs started from a 1.0.43 installation with its service stopped. The total covers the upgrade worker and excludes wizard preflight, ZIP decoding and extraction, Gateway setup and app reopen.
+
+| Upgrade phase | 1.0.44 worker | Fixed worker |
+| --- | ---: | ---: |
+| Validate | 6.374 s | 5.298 s |
+| Stage | 0.050 s | 0.039 s |
+| Stop and check for leftover processes | 1.329 s | 0.842 s |
+| Inspect previous version | 4.052 s | 4.400 s |
+| Back up data | 7.543 s | 1.338 s |
+| Verify backup | 0.892 s | 0.410 s |
+| Publish | 0.022 s | 0.014 s |
+| Migrate databases | 0.312 s | 0.269 s |
+| Reconcile and select | 0.535 s | 0.368 s |
+| **Total** | **21.420 s** | **13.366 s** |
+
+## 2026-12-04 Preserve Gateway selection and startup state after installer review
+
+- A returning user with a selected and installed Built-in Gateway sees its connecting status while the adapter starts. Explicit pending Built-in or remote setup continues to use the appropriate setup flow. The returning-user regression holds the Gateway status response until the workbench is available and checks that the first-run dialog stays closed through verification.
+- Interactive Install may continue while preflight runs. The wizard supplies a mode only after the user selects a radio button or the wizard applies the result of a completed saved-mode lookup. That result is published atomically even when there is no saved mode. An upgrade that starts without a mode keeps the current Gateway and pending setup. The wizard moves radio focus with a preflight-driven selection and treats its own focus notification separately from a click.
+- The December 3 decision to keep the maintenance script out of preflight is superseded. The worker loads its helper definitions to reuse the shared log writer and its bounded retries. The native page creates the choices before starting the worker, so loading the helper script is outside the path to the controls. The worker only reads setup and Gateway state.
+- Setup shows a localized error detail when it has a specific cause and offers to open the log while it is usable. The bootstrap has a best-effort append path if it cannot load the maintenance script. Streaming backups preserve ordinary files' modification times. Legacy LAN settings, handoff metadata and previously detected firewall rules provide evidence for the finish-page warning.

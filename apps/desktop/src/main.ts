@@ -3,7 +3,7 @@
 import { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, powerMonitor, session, shell } from 'electron';
 import type { MenuItemConstructorOptions, WebContents } from 'electron';
 import { fork } from 'node:child_process';
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFile, appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DesktopAttention } from './attention.ts';
 import { badgePng } from './badge.ts';
@@ -216,11 +216,14 @@ function start() {
   app.on('window-all-closed', () => { /* OEP keeps running in the notification area. */ });
 
   const first = mainWindow(true)!;
+  const startupTiming = (phase: string) => appendFile(join(options.profile, 'startup.jsonl'),
+    JSON.stringify({ event: 'desktop-startup', phase, processMs: Math.round(process.uptime() * 1000), at: Date.now() }) + '\n', () => {});
   if (!options.background) {
     const splash = '<!doctype html><meta charset="utf-8"><title>OEP</title><body style="font:16px system-ui;display:grid;' +
       'place-items:center;height:96vh;color:#184960">' + text.starting.replace(/[<&]/g, '') + '</body>';
-    void first.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(splash)).catch(() => {});
-    first.once('ready-to-show', () => desktop.open());
+    first.once('show', () => startupTiming('window-visible'));
+    void first.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(splash)).then(() => startupTiming('progress-loaded'), () => {});
+    desktop.open();
   }
 
   const logs = join(options.profile, 'logs');
@@ -240,7 +243,7 @@ function start() {
   child.stdout?.pipe(log, { end: false });
   child.stderr?.pipe(log, { end: false });
   service = new ServiceProcess(child, {
-    ready: (url) => desktop.onReady(url),
+    ready: (url) => { startupTiming('workbench-ready'); desktop.onReady(url); },
     reopen: () => desktop.open(),
     busy: () => desktop.onBusy(),
     failed: (message, startup) => desktop.onFailed(message, startup),

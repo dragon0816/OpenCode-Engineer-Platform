@@ -3012,8 +3012,9 @@ function renderProviderGatewayStatus() {
   const configured = modelSettings.credentialsConfigured;
   const available = modelSettings.aliases.some(({ healthy }) => healthy);
   const status = find('provider-gateway-status');
-  setText(status, companySignInPending ? message('providers.gateway-sign-in-pending') : !configured ? message('chat.credentials-missing') :
-    available ? message('providers.verified') : message('chat.check-failed'));
+  setText(status, companySignInPending ? message('providers.gateway-sign-in-pending') :
+    modelSettings.gatewayConnecting ? message('providers.gateway-connecting') : !configured ? message('chat.credentials-missing') :
+      available ? message('providers.verified') : message('chat.check-failed'));
   status.className = companySignInPending || !configured || !available ? 'provider-warning' : 'provider-ready';
 }
 function applyModel(value, draft) {
@@ -3023,7 +3024,8 @@ function applyModel(value, draft) {
   selectedModels = new Set(draft?.selected.filter((id) => value.choices.includes(id)) ?? value.selected);
   modelNoteEdits = new Map(Object.entries(draft?.notes ?? {}).filter(([id]) => value.choices.includes(id)));
   updateDefaultAliasOptions(draft?.alias ?? value.configuredDefaultAlias);
-  setText(find('model-credentials'), value.credentialsConfigured ? message('chat.credentials-configured') : message('chat.credentials-missing'));
+  setText(find('model-credentials'), value.gatewayConnecting ? message('providers.gateway-connecting') :
+    value.credentialsConfigured ? message('chat.credentials-configured') : message('chat.credentials-missing'));
   renderProviderGatewayStatus();
   setText(find('model-discovery'), value.discoveredAt === null ? message('model.built-ins') :
     message('model.last-refresh', { date: formatDate(value.discoveredAt) }));

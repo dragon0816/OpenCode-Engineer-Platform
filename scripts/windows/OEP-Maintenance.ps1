@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
-$script:failure = '【.】維護作業失敗。請檢查權限、剩餘空間及使用中的檔案。'
+$script:maintenanceFailureDefault = '【.】維護作業失敗。請檢查權限、剩餘空間及使用中的檔案。'
+$script:failure = $script:maintenanceFailureDefault
 function FullPath-OEP([string]$Path) {
     $Path -notmatch '^[\\/]{2}[?.][\\/]' -and $Path -match '^[a-z]:[\\/]|^[\\/]{2}[^\\/]+[\\/][^\\/]+'
 }
@@ -137,10 +138,31 @@ function Write-OEP($Path, $Value) {
         else { [IO.File]::Move($scratch, $Path) }
     } finally { Clear-OEPArtifact $scratch }
 }
+function Add-OEPLog([string]$Path, [string]$Text) {
+    if (!$script:disabledOepLogs) { $script:disabledOepLogs = @{} }
+    if ($script:disabledOepLogs[$Path]) { return }
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        try {
+            $bytes = [Text.Encoding]::UTF8.GetBytes($Text + [Environment]::NewLine)
+            $stream = [IO.File]::Open($Path, [IO.FileMode]::Append, [IO.FileAccess]::Write,
+                ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            try { $stream.Write($bytes, 0, $bytes.Length) }
+            finally { $stream.Dispose() }
+            return
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { break }
+            if ($attempt -lt 2) { Start-Sleep -Milliseconds 50 }
+        }
+    }
+    $script:disabledOepLogs[$Path] = $true
+}
 function Log-OEP($Root, $Operation) {
-    $path = Root-OEP (Join-Path $Root 'maintenance.log')
-    Check-OEP '附加維護紀錄失敗。' $path $Root
-    [IO.File]::AppendAllText($path, "$([DateTime]::UtcNow.ToString('o')) $Operation" + [Environment]::NewLine)
+    $failure = $script:failure
+    try {
+        $path = Root-OEP (Join-Path $Root 'maintenance.log')
+        Add-OEPLog $path "$([DateTime]::UtcNow.ToString('o')) $Operation"
+    } catch { }
+    finally { $script:failure = $failure }
 }
 function Lock-OEP {
     Check-OEP '無法取得維護作業鎖。' 'maintenance.log'
