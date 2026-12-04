@@ -337,7 +337,7 @@ test('the built-in broker completes a native status call and shares the model se
     store.savePreferences('Synthetic agent display', '', 'Synthetic agent instructions');
     const session = await web.create('inspector');
     const id = randomUUID();
-    await web.submit(session, { id, text: 'Synthetic Web status', attachments: [], workbook: false });
+    await web.submit(session, { id, text: 'Synthetic Web status for OEP', attachments: [], workbook: false });
     await observe('Web first request', () => until(() => Promise.resolve(calls.includes('Web') || undefined), 10_000));
     await enteredWeb.promise;
     const row = { id: 42, topic: 3, bot: 'main' as const, payload: JSON.stringify({ text: 'Synthetic Telegram Main' }) };
@@ -368,7 +368,7 @@ test('the built-in broker completes a native status call and shares the model se
     }
     const forged = await web.create('inspector');
     const forgedID = randomUUID();
-    await web.submit(forged, { id: forgedID, text: 'Synthetic model transport forgery', attachments: [], workbook: false });
+    await web.submit(forged, { id: forgedID, text: 'Synthetic model transport forgery for OEP status', attachments: [], workbook: false });
     await observe('Native forgery refusal', () => until(() => Promise.resolve(store.get(forgedID).state === 'failed' || undefined), 20_000));
     const denied = await web.state(forged);
     assert.ok(!denied.messages?.some(({ tools }) => tools?.some(({ name }) => name === statusTool)));

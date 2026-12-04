@@ -3,6 +3,7 @@ import { officeToolNames } from './office-tools.ts';
 import { builderToolNames, pythonTool } from './permissions.ts';
 import { proposalStatusTool, proposalTools } from './product-tools.ts';
 import { objectRecord } from './tool-transport.ts';
+import { helpTools } from '../help/tools.ts';
 
 /**
  * Tool groups that are offered to the model only when the conversation needs them, so an ordinary turn does not send
@@ -20,6 +21,8 @@ export const toolGroups = [
   // Main's install and project proposals have no Skill: they are offered when the owner's message is about them.
   { name: 'install', skills: [], tools: [...proposalTools.map(({ name }) => name), proposalStatusTool],
     triggers: /install|marketplace|plugin|\bmcp\b|connector|knowledge|project|import|package|\.zip\b|\.oepplugin\b|skill|workflow|安裝|裝|外掛|插件|市集|知識庫|專案|匯入|套件|連接器|技能|工作流程/i },
+  { name: 'help', skills: [], tools: helpTools.map(({ name }) => name),
+    triggers: /\boep\b|\bmcp\b|marketplace|plugins?|gateway|\b(?:error|diagnos\w*|troubleshoot\w*|doctor|configure|setup|sign[ -]?in)\b|\bhow\s+(?:to|do|can|should)\b|設定|怎麼|如何|錯誤|市集|外掛|插件|診斷|故障|無法|登入/i },
 ] as const;
 
 type Message = { role?: unknown; content?: unknown; tool_calls?: unknown };
@@ -67,6 +70,11 @@ export function withheldTools(messages: readonly Message[], ownText: string, kee
   const offered = new Set<string>();
   const engaged: string[] = [];
   for (const group of toolGroups) {
+    if (group.name === 'help') {
+      // A past help call does not add its schemas to unrelated turns in the same conversation.
+      if (group.triggers.test(ownText)) offered.add(group.name);
+      continue;
+    }
     if (group.skills.some(skill => loaded.has(skill)) || group.tools.some(tool => used.has(tool))) engaged.push(group.name);
     if (engaged.includes(group.name) || keep.has(group.name) || group.triggers.test(ownText)) offered.add(group.name);
   }

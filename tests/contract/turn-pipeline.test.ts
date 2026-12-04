@@ -17,8 +17,15 @@ const skillCall = (id: string) => ({ role: 'assistant', content: '', tool_calls:
 test('tool groups wait until the Skill is loaded, a group tool was used or the owner mentions the subject', () => {
   const plain = withheldTools([{ role: 'user', content: 'OK' }], 'OK');
   for (const name of [...builderToolNames, pythonTool, ...officeToolNames, 'oep_prepare_project']) assert.ok(plain.withheld.has(name), name);
-  assert.ok(!plain.withheld.has(statusTool));
-  assert.deepEqual(plain.groups.map(({ name }) => name), ['builder', 'python', 'office', 'install']);
+  for (const name of [statusTool, 'oep_help_search', 'oep_help_read']) {
+    assert.ok(plain.withheld.has(name));
+    for (const question of ['How do I sign in?', 'MCP 要怎麼設定？', '模型錯誤', 'Marketplace']) {
+      assert.ok(!withheldTools([], question).withheld.has(name), question);
+    }
+    const earlier = [{ role: 'assistant', tool_calls: [{ function: { name, arguments: '{}' } }] }];
+    assert.ok(withheldTools(earlier, 'Thanks', new Set(['help'])).withheld.has(name));
+  }
+  assert.deepEqual(plain.groups.map(({ name }) => name), ['builder', 'python', 'office', 'install', 'help']);
 
   const building = withheldTools([], 'Build a Workflow from this SOP');
   assert.ok(!building.withheld.has('oep_build_write'), 'builder offered by the owner words');
@@ -156,17 +163,17 @@ test('the relay sends only the needed tool groups and records prompt size and fi
       body: JSON.stringify({ model: 'synthetic-model', tools, messages: [system, ...history, { role: 'user', content: text + marker + 'Workflows authorized for this assistant' }] }),
     });
     assert.equal((await submit('OK')).status, 200);
-    assert.deepEqual(forwarded[0].tools?.map(({ function: fn }) => fn.name), [statusTool, 'skill']);
+    assert.deepEqual(forwarded[0].tools?.map(({ function: fn }) => fn.name), ['skill']);
     assert.match(forwarded[0].messages[0].content, /Synthetic tool guidance\./);
     assert.match(forwarded[0].messages[0].content, /load the oep-workflow-builder or oep-skill-creator Skill/);
     assert.doesNotMatch(forwarded[0].messages[0].content, /<name>oep-workflow-builder<\/name>/);
     assert.equal((await submit('Build a Workflow for this')).status, 200);
-    assert.deepEqual(forwarded[1].tools?.map(({ function: fn }) => fn.name), [statusTool, 'skill', 'oep_build_write', pythonTool, 'oep_prepare_project']);
+    assert.deepEqual(forwarded[1].tools?.map(({ function: fn }) => fn.name), ['skill', 'oep_build_write', pythonTool, 'oep_prepare_project']);
     assert.equal((await submit('continue', [{ role: 'user', content: 'earlier' }, skillCall('oep-office-automation'),
       { role: 'tool', tool_call_id: 'c1', content: 'loaded' }, { role: 'assistant', content: 'Ready.' }])).status, 200);
     assert.ok(forwarded[2].tools?.some(({ function: fn }) => fn.name === officeToolNames[0]));
     assert.equal(traces.length, 3);
-    assert.equal(traces[0].prompt?.toolCount, 2);
+    assert.equal(traces[0].prompt?.toolCount, 1);
     assert.ok(traces[0].prompt!.system > 0 && traces[0].prompt!.turn > 0);
     assert.ok(traces[0].prompt!.tools < traces[1].prompt!.tools, 'the first request is smaller');
     assert.equal(typeof traces[0].firstByteMs, 'number');

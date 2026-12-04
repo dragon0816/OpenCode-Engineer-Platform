@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { helpGuidance, helpReadTool, helpSearchTool, statusTool } from '../../apps/adapter/src/help/tools.ts';
+import { promptParts } from '../../apps/adapter/src/opencode/prompt-size.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { buildHelp } from '../../scripts/help/build-help.mjs';
 import { chromium } from './chromium.ts';
@@ -12,7 +13,7 @@ import { selectLocale } from './gui-locales.ts';
 import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
 
-test('Chromium asks the Gateway assistant how to configure MCP and receives bundled help', { timeout: 240_000 }, async () => {
+test('Chromium asks the Gateway assistant how to configure MCP and receives bundled help', { timeout: 240_000 }, async context => {
   const root = mkdtempSync(join(dataDirectory(), 'help-browser-'));
   const launch = join(root, 'launch');
   const profile = join(root, 'profile');
@@ -20,8 +21,11 @@ test('Chromium asks the Gateway assistant how to configure MCP and receives bund
   mkdirSync(profile);
   const question = 'MCP 要怎麼設定？';
   const alias = 'synthetic-help';
-  const calls: string[] = [];
+  const calls = new Set<string>();
   const failures: unknown[] = [];
+  const names: readonly string[] = [helpSearchTool, helpReadTool, statusTool];
+  let plainRequest: WireRequest | undefined;
+  let schemas: WireRequest['tools'];
   let runtime: Awaited<ReturnType<typeof startRuntime>> | undefined;
   let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
   let page: Awaited<ReturnType<typeof chromium>> | undefined;
@@ -35,12 +39,18 @@ test('Chromium asks the Gateway assistant how to configure MCP and receives bund
         if (!request.stream) return Response.json({ choices: [{ message: { content: 'Synthetic ready' } }] });
         try {
           const { messages, model, tools = [] } = request;
-          assert.ok(messages.some(({ role, content }) => role === 'user' && JSON.stringify(content).includes(question)));
           assert.ok(messages.some(({ role, content }) => role === 'system' && JSON.stringify(content).includes(helpGuidance)));
-          for (const name of [helpSearchTool, helpReadTool, statusTool]) assert.ok(tools.some(tool => tool.function?.name === name), name);
+          if (JSON.stringify(messages.findLast(({ role }) => role === 'user')?.content).includes('Hello there.')) {
+            assert.ok(tools.every(tool => !names.includes(tool.function?.name ?? '')));
+            plainRequest = request;
+            return completion(model, [{ role: 'assistant', content: 'Hello from OEP.' }], 'stop');
+          }
+          assert.ok(messages.some(({ role, content }) => role === 'user' && JSON.stringify(content).includes(question)));
+          schemas ??= tools.filter(tool => names.includes(tool.function?.name ?? ''));
+          for (const name of names) assert.ok(tools.some(tool => tool.function?.name === name), name);
           const results = messages.filter(({ role }) => role === 'tool');
           const call = (name: string, args: object) => {
-            calls.push(name);
+            calls.add(name);
             return completion(model, toolCall(0, 'synthetic_help_' + results.length, name, args), 'tool_calls');
           };
           if (!results.length) return call(helpSearchTool, { query: question, lang: 'zh-TW' });
@@ -70,13 +80,23 @@ test('Chromium asks the Gateway assistant how to configure MCP and receives bund
     await page.ready("document.querySelector('#new-session')?.disabled === false && location.hash === ''");
     await selectLocale(page, 'zh-TW');
     await page.ready("!document.querySelector('#prompt').disabled && !document.querySelector('#send').disabled");
-    await page.evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(question)};
+    const submit = (text: string) => page!.evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(text)};
       document.querySelector('#prompt').dispatchEvent(new Event('input', { bubbles: true }));
       document.querySelector('#composer').requestSubmit();`);
+    await submit('Hello there.');
+    await page.ready("[...document.querySelectorAll('.message.assistant')].some(x => x.textContent.includes('Hello from OEP.'))");
+    await page.ready("!document.querySelector('#prompt').disabled && !document.querySelector('#send').disabled");
+    await submit(question);
     await page.ready("[...document.querySelectorAll('.message.assistant')].some(x => x.textContent.includes('能力 → MCP → 新增伺服器'))", 60_000)
       .catch(error => { assert.deepEqual(failures, []); throw error; });
     assert.deepEqual(failures, []);
-    assert.deepEqual(calls, [helpSearchTool, helpReadTool, statusTool]);
+    assert.deepEqual(calls, new Set(names));
+    assert.ok(plainRequest && schemas);
+    const after = promptParts(plainRequest);
+    const before = promptParts({ ...plainRequest, tools: [...plainRequest.tools ?? [], ...schemas] });
+    assert.equal(before.toolCount - after.toolCount, 3);
+    assert.ok(before.tools > after.tools);
+    context.diagnostic(`Plain Gateway turn estimated tokens before/after: ${before.total}/${after.total} total, ${before.tools}/${after.tools} tool schemas.`);
   } finally {
     await page?.close();
     await adapter?.close();
