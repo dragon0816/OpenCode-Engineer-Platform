@@ -1594,7 +1594,7 @@ test('installs BI Knowledge and publishes cited PDF and HTTPS evidence through o
           await browser.evaluate(`${update}.click()`);
           await consentPlugin(browser, archive);
           const [upgraded] = await (await api.get('/api/plugins')).json();
-          assert.equal(upgraded.version, '1.6.5');
+          assert.equal(upgraded.version, '1.7.0');
           assert.equal(upgraded.previousVersion, '1.2.3');
           assert.equal(await browser.evaluate('document.querySelector("#bi-document-panel").hidden'), true);
           await openBuilder(browser);
@@ -2042,7 +2042,7 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       await consentPlugin(browser, archive);
       const [installed] = await (await api.get('/api/plugins')).json();
       assert.equal(installed.previousVersion, '1.4.1');
-      assert.equal(installed.version, '1.6.5');
+      assert.equal(installed.version, '1.7.0');
       const kept = await (await api.post(endpoint, { action: 'compare', id: legacyReview.id })).json();
       assert.deepEqual(kept.candidate, oldDraft.candidate);
       await openBuilder(browser);
@@ -3230,11 +3230,12 @@ def convert(kind, data, projection):
   await click(browser, '#bi-builder-create-workspace');
   await sourceFeedback(browser, 'Synthetic Conversion Vault');
   const history = join(root, 'plugin-data', plugin, 'workspaces.sqlite');
+  const legacyScope = canonical({ vault: 'synthetic-history', domain: '', stage: 'ingest' });
   const legacyMessage = 'Synthetic archived chat text.';
   {
     using db = new DatabaseSync(history);
     db.prepare('INSERT INTO assist_audit (scope,at,action,message) VALUES (?,?,?,?)')
-      .run('synthetic-history', 1, 'turn', legacyMessage);
+      .run(legacyScope, 1, 'turn', legacyMessage);
   }
   await chooseScope(browser, 'calibration');
   await showStage(browser, 'convert');
@@ -3299,7 +3300,7 @@ def convert(kind, data, projection):
   await browser.ready(`document.querySelector(${JSON.stringify(skillControl('skill'))})?.value.includes("Use the synthetic calibration reading.")`);
   {
     using db = new DatabaseSync(history, { readOnly: true });
-    assert.equal(db.prepare('SELECT message FROM assist_audit WHERE scope=?').get('synthetic-history')?.message, legacyMessage);
+    assert.equal(db.prepare('SELECT message FROM assist_audit WHERE scope=?').get(legacyScope)?.message, legacyMessage);
     const settings = db.prepare('SELECT body FROM stage_settings').all().map(({ body }) => JSON.parse(String(body)));
     assert.ok(settings.some(row => row.testing.name === 'Synthetic Retest' && row.dashboard.join(',') === 'overview'));
   }

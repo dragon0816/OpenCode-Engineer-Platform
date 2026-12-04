@@ -61,6 +61,10 @@ export function verifyConversionReviews(db: DatabaseSync) {
   db.prepare('SELECT review FROM stale_bi_reviews LIMIT 0');
 }
 
+export function verifyConversionArtifacts(db: DatabaseSync) {
+  db.prepare('SELECT artifact FROM bi_conversion_revisions LIMIT 0');
+}
+
 const benchmarksMigration = `
   CREATE TABLE IF NOT EXISTS benchmark_sets (
     vault TEXT NOT NULL, name TEXT NOT NULL, questions TEXT NOT NULL, PRIMARY KEY(vault, name)
@@ -208,7 +212,7 @@ export class KnowledgeStore {
       if (readOnly && version >= cardReviewVersion) verifyCardDecisions(this.db);
       const currentVersion = this.version(readOnly);
       if (currentVersion >= conversionReviewVersion) verifyConversionReviews(this.db);
-      if (currentVersion >= conversionArtifactsVersion) this.db.prepare('SELECT artifact FROM bi_conversion_revisions LIMIT 0');
+      if (currentVersion >= conversionArtifactsVersion) verifyConversionArtifacts(this.db);
       if (currentVersion >= knowledgeIntroductionVersion) {
         this.db.prepare('SELECT vault, introduction, owner_edited FROM knowledge_introductions LIMIT 0');
       }

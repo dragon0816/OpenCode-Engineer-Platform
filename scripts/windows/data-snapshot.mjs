@@ -27,8 +27,9 @@ import { legacyWorkbookGrants, verifyCapabilities, verifyCapabilityRevisions, ve
 import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
 import { HostGrants } from '../../apps/adapter/src/runs/host-grants.ts';
 import { legacyScheduledRows, ScheduledTaskStore } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
-import { biWorkingDeletionVersion, cardReviewVersion, conversionReviewVersion, gitEditionsVersion, importedKnowledgeVersion,
-  knowledgeIntroductionVersion, verifyCardDecisions, verifyConversionReviews, verifyGitEditions, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
+import { biWorkingDeletionVersion, cardReviewVersion, conversionArtifactsVersion, conversionReviewVersion, gitEditionsVersion,
+  importedKnowledgeVersion, knowledgeIntroductionVersion, verifyCardDecisions, verifyConversionArtifacts, verifyConversionReviews,
+  verifyGitEditions, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
 import { verifyKnowledgeGit } from '../../apps/adapter/src/knowledge-git/state.ts';
 import { knowledgeGitFolder } from '../../apps/adapter/src/http/knowledge-git.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
@@ -587,6 +588,13 @@ async function reconcileUpgrade() {
         if (knowledge && next.userVersion >= cardReviewVersion) verifyCardDecisions(newDb);
         if (knowledge && next.userVersion >= conversionReviewVersion) verifyConversionReviews(newDb);
         if (knowledge && next.userVersion >= gitEditionsVersion) verifyGitEditions(newDb);
+        if (knowledge && next.userVersion >= conversionArtifactsVersion) {
+          verifyConversionArtifacts(newDb);
+          if (prior.userVersion < conversionArtifactsVersion &&
+              newDb.prepare('SELECT 1 FROM bi_conversion_revisions WHERE artifact IS NOT NULL LIMIT 1').get()) {
+            throw new SnapshotError(name, '升級比對失敗。既有轉換版本的交付檔案索引必須為空白。');
+          }
+        }
         if (telegram && next.userVersion === telegramInboxVersion) {
           verifyChannelOwners(name, newDb);
           verifyBiSourceOwners(newDb);
