@@ -10,7 +10,8 @@ import { findLocalGatewayUpstream } from './import-upstream.ts';
 import { changeFirewallRule, firewallHelperScript, firewallRuleState, querySetupFirewall, removeGatewayFirewallRule } from './lan.ts';
 import type { CommandRunner, FirewallRemovalReport } from './lan.ts';
 import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from './port.ts';
-import { installGatewayRuntime, runtimeAvailable, withGatewaySetup } from './runtime.ts';
+import { GatewayRuntimeError, installGatewayRuntime, runtimeAvailable, withGatewaySetup } from './runtime.ts';
+import type { RuntimeFailureStep } from './runtime.ts';
 import { gatewaySettingsJson, readGatewaySetupConfig } from './setup-config.ts';
 
 export type BuiltinInstallOptions = {
@@ -27,7 +28,12 @@ export type BuiltinSetupProgress = {
   step: BuiltinSetupStep; result: 'ok' | 'failed' | 'missing' | 'invalid'; port?: number; count?: number;
   reason?: 'readiness-timeout' | 'port-in-use' | 'wrong-port' | 'not-owned' | 'process-stopped' | 'status-unavailable' |
     NonNullable<ReturnType<typeof gatewayRefreshError>>;
+  /** Where a failed runtime install stopped: its step, an error code and a release-relative file name. */
+  failure?: { step: RuntimeFailureStep; code: string; file: string };
 };
+
+const runtimeFailure = (error: unknown): BuiltinSetupProgress['failure'] => error instanceof GatewayRuntimeError
+  ? { step: error.step, code: error.code, file: error.file } : undefined;
 
 /** Install the runtime and initialize the home before starting the gateway or registering it at logon. */
 export async function installBuiltinGateway(options: BuiltinInstallOptions): Promise<GatewayBuiltinStage> {
@@ -62,13 +68,15 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   const install = () => (options.installRuntime ?? installGatewayRuntime)(source, home);
   let restartAfter = wasRunning;
   try { await install(); }
-  catch {
+  catch (first) {
+    report('runtime', 'failed', { failure: runtimeFailure(first) });
     const stopped = await (options.stopRuntimeProcesses ?? stopProcessesUnder)(runtime).catch(() => 0);
     if (stopped) restartAfter = true;
     try { await install(); }
-    catch {
+    catch (second) {
+      // The install builds beside the working runtime and swaps last, so the previous runtime is still in place.
       if (restartAfter) await run(['start']);
-      report('runtime', 'failed');
+      report('runtime', 'failed', { failure: runtimeFailure(second) });
       return 'builtin-failed';
     }
   }

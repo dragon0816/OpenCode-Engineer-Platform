@@ -226,6 +226,13 @@ function Invoke-GatewaySetup([string]$Root, [string]$Stage, [string[]]$Arguments
             if ($line -is [string] -and $line -cmatch '^firewall-removal-(removed|declined|failed|skipped|not-needed)(?: (rule-absent|rule-query-unavailable|silent-setup|defer-to-settings|uac-cancelled|command-unavailable|spawn-failed|blocked-by-security-software|timeout|helper-query-failed|helper-remove-failed|elevation-launch-failed|elevation-error-[0-9]{1,5}|helper-exit--?[0-9]{1,10}|verification-query-unavailable|rule-still-present))?$') {
                 Write-SetupLog "gateway $line"
                 if ($line -ceq 'firewall-removal-failed rule-query-unavailable') { $script:firewallQueryUnavailable = $true }
+            } elseif ($line -is [string] -and $line -cmatch '^gateway-runtime-failure (wheel-list|python|wheel|package|helper|swap) (E[A-Z]{2,15}|sha256|path-too-long|layout|integrity|failed) ([A-Za-z0-9][A-Za-z0-9._+/-]{0,239}|-)$' -and
+                $Matches[3] -notmatch '(^|/)\.\.(/|$)') {
+                Write-SetupLog $line
+                if ($Matches[2] -cmatch '^(EPERM|EACCES|EBUSY|ENOENT|integrity)$') {
+                    Write-SetupLog $(if ($zh) { '安全軟體可能隔離、鎖定或修改了 Gateway 執行環境的檔案。請洽 IT 檢查此檔案的封鎖紀錄。' }
+                        else { 'Security software may have quarantined, locked or changed a gateway runtime file. Ask your IT team to review blocks for this file.' })
+                }
             } elseif ($line -is [string] -and $line -cmatch '^gateway-step (runtime|stop|port|settings|render|autostart|sign-in|start|models) (ok|failed|missing|invalid)(?: ([0-9]{4,5}) ([0-9]{1,2})| (readiness-timeout|port-in-use|wrong-port|not-owned|process-stopped|status-unavailable|blocked-by-security-software|no_kerberos_ticket|kerberos_rejected|no_token_issued|sign_in_tls_failed|sign_in_https_required|sign_in_proxy_failed|redirect_blocked|negotiate_not_offered|script_failed|unreadable_token|expired_token|not_windows|no_upstream|not_managed))?$') {
                 $script:gatewayProgress = $true
                 Write-SetupLog $line

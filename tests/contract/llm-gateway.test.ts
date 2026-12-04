@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,7 @@ import { gatewayWatchSchedule, type GatewayWatchState } from '../../apps/adapter
 import { changeFirewallRule, firewallElevationCommand, firewallQueryCommand, lanOutcome,
   removeGatewayFirewallRule, runCommand } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner } from '../../apps/adapter/src/llm-gateway/lan.ts';
-import { installGatewayRuntime, parseWheelList, wheelMemberPath, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
+import { GatewayRuntimeError, installGatewayRuntime, parseWheelList, wheelMemberPath, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { builtinGatewayConnection } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { classify, complianceArtifacts } from '../../scripts/release/compliance.mjs';
@@ -27,7 +27,7 @@ import { gatewayWheelFiles, pypiName } from '../../scripts/release/llm-gateway.m
 import { gatewaySettingsJson, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { gatewayCredentialNames, gatewayPing, savedRemoteGatewayNames } from '../../apps/adapter/src/opencode/gateway.ts';
 import { GatewayHealth } from '../../apps/launcher/src/gateway-health.ts';
-import { applyGatewayHandoff, findGateway, installBuiltinGateway, refreshBuiltinGateway } from '../../scripts/windows/gateway-handoff.ts';
+import { applyGatewayHandoff, findGateway, formatGatewaySetupProgress, installBuiltinGateway, refreshBuiltinGateway } from '../../scripts/windows/gateway-handoff.ts';
 import { startupGatewayConnection } from '../../apps/launcher/src/gateway-connection.ts';
 import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile, gatewayRemoteSetupFile } from '../../packages/contracts/src/gateway-handoff.ts';
 import { desktopSetupArchive } from '../fixtures/desktop-setup-archive.ts';
@@ -501,9 +501,84 @@ test('the gateway runtime is built from the bundled Python and verified wheels',
     list.litellm = 'changed';
     writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), JSON.stringify(list));
     await assert.rejects(installGatewayRuntime(source, home), /SHA-256 mismatch/);
+    await assert.rejects(installGatewayRuntime(source, home), (error: unknown) => error instanceof GatewayRuntimeError &&
+      error.step === 'wheel' && error.code === 'sha256' && error.file === 'vendor/llm-gateway/wheels/beta-1.0-py3-none-any.whl');
     assert.ok(existsSync(join(runtime, 'Lib', 'site-packages', 'beta.py')), 'a failed rebuild keeps the working runtime');
     assert.ok(!existsSync(runtime + '.new'));
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a runtime file held open keeps the previous runtime and names the step and file', { skip: process.platform !== 'win32' }, async () => {
+  const root = scratch();
+  const holders: ReturnType<typeof spawn>[] = [];
+  // A process whose working folder is inside the runtime holds that folder open, as a scanner or a stale gateway can.
+  const hold = async (folder: string) => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: folder, stdio: 'ignore', windowsHide: true });
+    holders.push(child);
+    await new Promise(done => child.once('spawn', done));
+    return child;
+  };
+  try {
+    const source = fakeRelease(root, { 'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 1\n' } });
+    const home = join(root, 'home');
+    const runtime = join(home, 'runtime');
+    assert.equal(await installGatewayRuntime(source, home), 'installed');
+    const marker = readFileSync(join(runtime, 'runtime.json'), 'utf8');
+    const list = JSON.parse(readFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), 'utf8'));
+    list.litellm = 'changed';
+    writeFileSync(join(source, 'vendor', 'llm-gateway', 'wheels.json'), JSON.stringify(list));
+    const holder = await hold(join(runtime, 'Lib'));
+    await assert.rejects(installGatewayRuntime(source, home), (error: unknown) => error instanceof GatewayRuntimeError &&
+      error.step === 'swap' && /^E[A-Z]+$/.test(error.code) && error.file === 'runtime');
+    assert.equal(readFileSync(join(runtime, 'runtime.json'), 'utf8'), marker, 'the working runtime is untouched');
+    assert.ok(existsSync(join(runtime, 'python.exe')) && existsSync(join(runtime, 'Lib', 'site-packages', 'alpha', '__init__.py')));
+    assert.ok(!existsSync(runtime + '.new') && !existsSync(runtime + '.old'));
+    holder.kill();
+    await new Promise(done => holder.once('exit', done));
+    assert.equal(await installGatewayRuntime(source, home), 'installed');
+
+    // Refreshing only the package swaps the oep_gateway folder the same way.
+    writeFileSync(join(source, 'workers', 'python', 'oep_gateway', 'state.py'), '# refreshed\n');
+    const packageHolder = await hold(join(runtime, 'oep_gateway'));
+    await assert.rejects(installGatewayRuntime(source, home), (error: unknown) => error instanceof GatewayRuntimeError &&
+      error.step === 'swap' && error.file === 'oep_gateway');
+    assert.notEqual(readFileSync(join(runtime, 'oep_gateway', 'state.py'), 'utf8'), '# refreshed\n');
+    assert.ok(existsSync(join(runtime, 'oep_gateway', 'launcher.py')) && !existsSync(join(runtime, 'oep_gateway.new')));
+    packageHolder.kill();
+    await new Promise(done => packageHolder.once('exit', done));
+    assert.equal(await installGatewayRuntime(source, home), 'current');
+    assert.equal(readFileSync(join(runtime, 'oep_gateway', 'state.py'), 'utf8'), '# refreshed\n');
+  } finally {
+    for (const child of holders) child.kill();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test('a failed runtime install restarts the previous gateway and logs where it stopped', async () => {
+  const lines: string[] = [];
+  const calls: string[][] = [];
+  const cli: GatewayCli = async args => {
+    calls.push(args);
+    if (args[0] === 'status') return { code: 0, json: { ok: true, ours: true, state: 'serving', managed: true, configured: true, port: 4100 } };
+    return { code: 0, json: { ok: true } };
+  };
+  const root = scratch();
+  try {
+    const source = fakeRelease(root, { 'alpha-1.0-py3-none-any.whl': { 'alpha/__init__.py': 'A = 1\n' } });
+    const outcome = await installBuiltinGateway({ source, home: join(root, 'home'), version: '1.0.0', allowLan: false, existing: true, cli,
+      installRuntime: async () => { throw new GatewayRuntimeError('wheel', 'vendor/llm-gateway/wheels/alpha-1.0-py3-none-any.whl', 'EPERM'); },
+      stopRuntimeProcesses: async () => 0, onProgress: progress => lines.push(...formatGatewaySetupProgress(progress).split('\n')) });
+    assert.equal(outcome, 'builtin-failed');
+    assert.deepEqual(calls.map(args => args[0]), ['status', 'stop', 'start']);
+    assert.deepEqual(lines.filter(line => line.startsWith('gateway-runtime-failure')), [
+      'gateway-runtime-failure wheel EPERM vendor/llm-gateway/wheels/alpha-1.0-py3-none-any.whl',
+      'gateway-runtime-failure wheel EPERM vendor/llm-gateway/wheels/alpha-1.0-py3-none-any.whl']);
+    assert.equal(lines.at(-2), 'gateway-step runtime failed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+  const setupScript = readFileSync('scripts/windows/Install-OEPDesktop.ps1', 'utf8');
+  assert.match(setupScript, /-cmatch '\^gateway-runtime-failure \(wheel-list\|python\|wheel\|package\|helper\|swap\) /);
+  assert.match(setupScript, /Security software may have quarantined, locked or changed a gateway runtime file/);
+  assert.match(setupScript, /安全軟體可能隔離、鎖定或修改了 Gateway 執行環境的檔案/);
 });
 
 /** The real Python control commands for init and set; everything that would touch Windows is faked. */
