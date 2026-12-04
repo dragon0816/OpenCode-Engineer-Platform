@@ -35,6 +35,11 @@ import { helperDoctorReason, helperDoctorState, helperReady } from './runs/exter
 import { LoginExchange } from './runs/external-login.ts';
 import { ExternalSources } from './runs/external-sources.ts';
 import { externalProvider, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
+import { loadHelp } from './help/index.ts';
+import { cleanHelperHelpDirectories } from './help/helper-directories.ts';
+import type { HelpBundle } from './help/format.ts';
+import { helpGatewayProbe, helpStatus } from './help/status.ts';
+import { OepHelp } from './help/tools.ts';
 import { externalError, externalWorkspaceInput, folderChoices, hashInput, helperAuth, helperAuthPrompt, helperSettings, identifiers, invalidExternal,
   labelInput, snapshotInput, sourceInput } from './http/external-helpers.ts';
 import { maxSelectedModels } from './opencode/gateway.ts';
@@ -82,7 +87,7 @@ import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
 import { GitReferences, gitReferenceKey, parseGitReference } from './runs/git-references.ts';
 import { isHttpsRepo, ProjectGit, projectCredential } from './runs/project-repository.ts';
-import { jobHelper } from './runs/windows-job-helper.ts';
+import { jobHelper, jobHelperStatus } from './runs/windows-job-helper.ts';
 import { publicReference } from './runs/local-references.ts';
 import { pickLocalReference, type ReferencePicker } from './runs/reference-picker.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './runs/workspace.ts';
@@ -298,8 +303,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
     catalogRefreshMs?: number;
     /** Tests only: Office rendering stand-ins and the Google sharing check without network. */
-    officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe }) {
+    officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe; help?: HelpBundle }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
+  cleanHelperHelpDirectories(root);
   const officePreviews = new OfficePreviews(root, pluginOptions?.officePreview);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {
@@ -789,6 +795,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         docs: productDocs?.release, schema: webLedgerVersion, skills: store.capabilityLibrary().defaultGeneration(),
         channel: releaseManifest?.channel, install: releaseManifest?.variant ?? (releaseManifest ? 'standard' : 'source') } };
   });
+  const helpVersion = releaseManifest?.version ?? pluginOptions?.version ?? '0.0.0';
+  const helpBundle = releaseManifest ? loadHelp(atRepo(), helpVersion) :
+    pluginOptions?.help ?? loadHelp(atRepo('.phase0'), helpVersion, 'public');
+  const helpProbe = helpGatewayProbe(builtinGateway);
+  const help = new OepHelp(helpBundle, recent => helpStatus({
+    doctor, probe: helpProbe, selected: Boolean(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup),
+    configured: runtime.credentialsConfigured, version: helpVersion, jobHelper: jobHelperStatus(),
+    modelHealthy: runtime.gatewayObservation().at === undefined ? undefined : runtime.aliasHealth().find(row => row.alias === runtime.alias)?.healthy,
+    projects: new Set(store.agents().filter(agent => agent.state === 'active')
+      .flatMap(({ id }) => store.assistantProjects?.get(id)?.path ?? [])).size,
+    recent: [...recent, ...store.recentRunErrors(Date.now() - 24 * 60 * 60_000)],
+  }));
+  chat.useHelp(help);
+  externalOptions?.executor?.useHelp(help);
   const doctorReports = new Map<string, { owner: string; expires: number; report: ReturnType<Doctor['report']> }>();
 
   let restarting = false;
@@ -3107,6 +3127,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         return;
       }
       const detail = error instanceof HttpError ? error : error instanceof DelegationError ? externalError(error) : new HttpError(503, 'unavailable');
+      help.observe(detail.detail.code);
       send(response, detail.status, { error: detail.message, errorDetail: detail.detail });
     }).finally(() => {
       if (request.method === 'POST' && response.headersSent && response.statusCode < 300 &&

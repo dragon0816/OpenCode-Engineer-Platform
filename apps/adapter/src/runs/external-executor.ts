@@ -9,6 +9,8 @@ import type { OutputDirectory } from './workspace-write.ts';
 import type { ExternalTiming } from './external-timing.ts';
 import type { WorkingCopy } from './external-turn-copy.ts';
 import type { WriterJob } from './project-writer-jobs.ts';
+import { startHelperHelp } from '../help/helper-mcp.ts';
+import type { OepHelp } from '../help/tools.ts';
 
 type Copy = WorkspaceTask['stageCopy']['result']['staged'];
 export type CliReceipt = {
@@ -26,7 +28,8 @@ export type HelperCli = {
   prepare?(): Promise<void>;
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
-  run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>>, signal: AbortSignal,
+  run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>> &
+    { helpEnvironment?: Record<string, string>; helpPrepare?: string[] }, signal: AbortSignal,
     release: (guardedJob?: boolean) => void | Promise<void>, timeoutMs?: number, streaming?: {
       stdout?: ReturnType<typeof cliTextStream>;
       onJob?: HelperProcessStarted;
@@ -56,8 +59,11 @@ export class ExternalExecutor {
   readonly #ready = new Map<Provider, HelperCli>();
   readonly #workingFiles = new Map<string, WorkingCopy>();
   #authenticating = false;
+  #help?: OepHelp;
 
   constructor(root: string, launcher?: ExternalLauncher) { this.#root = root; this.#launcher = launcher; }
+
+  useHelp(help: OepHelp) { this.#help = help; }
 
   status(provider: Provider) { return this.#status.get(provider) ?? unavailableHelper; }
 
@@ -147,6 +153,7 @@ export class ExternalExecutor {
     };
     let released = false;
     let receipt: CliReceipt | undefined;
+    let help: Awaited<ReturnType<typeof startHelperHelp>>;
     const resumable = provider === 'codex_cli' || provider === 'claude_code';
     try {
       // Wait for both steps to settle before returning, so a retry cannot overlap a partially reconciled copy.
@@ -155,9 +162,10 @@ export class ExternalExecutor {
       if (copyResult.status === 'rejected') throw copyResult.reason;
       const copy = copyResult.value;
       const cli = cliResult.value;
-      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, this.status(provider).version);
+      help = this.#help && await startHelperHelp(this.#help, provider, this.#root, signal, copy.work.root);
+      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, this.status(provider).version, help?.args);
       let launchedAt: number | undefined;
-      receipt = await cli.run(args, copy, signal, async guardedJob => {
+      receipt = await cli.run(args, { ...copy, helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async guardedJob => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
@@ -176,6 +184,7 @@ export class ExternalExecutor {
       });
       if (launchedAt !== undefined && timing.values.cliMs === undefined) timing.add('cliMs', performance.now() - launchedAt);
       stopped(receipt);
+      await help?.close();
       signal.throwIfAborted();
       if (receipt.reason === 'external-cli-start-failed' || receipt.exit !== 0) this.#ready.delete(provider);
       if (receipt.reason) throw new DelegationError(receipt.reason);
@@ -203,6 +212,8 @@ export class ExternalExecutor {
       if (error instanceof ExternalExecutionUnknown || released && !receipt) throw new ExternalExecutionUnknown();
       signal.throwIfAborted();
       throw error;
+    } finally {
+      await help?.close();
     }
   }
 
@@ -218,7 +229,7 @@ export class ExternalExecutor {
       throw this.unavailable(provider);
     }
     if (discardResult) await validate();
-    const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version);
+    let help: Awaited<ReturnType<typeof startHelperHelp>>;
     let run: OutputDirectory | undefined;
     let released = false;
     let zero = false;
@@ -227,7 +238,9 @@ export class ExternalExecutor {
       run = copy.run;
       const { work, inputs, scratch, prompt } = copy.staged;
       check();
-      const receipt = await candidate.run(args, { work, inputs, scratch, prompt }, signal, async () => {
+      help = this.#help && await startHelperHelp(this.#help, provider, this.#root, signal, work.root);
+      const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version, help?.args);
+      const receipt = await candidate.run(args, { work, inputs, scratch, prompt, helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async () => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
@@ -238,6 +251,7 @@ export class ExternalExecutor {
       }, limits.timeoutMs);
       stopped(receipt);
       zero = true;
+      await help?.close();
       audit('external-job-stopped', receipt.members);
       check();
       if (receipt.reason) throw new DelegationError(receipt.reason);
@@ -264,6 +278,8 @@ export class ExternalExecutor {
         }
       } catch { throw new ExternalExecutionUnknown(); }
       throw error;
+    } finally {
+      await help?.close();
     }
   }
 }

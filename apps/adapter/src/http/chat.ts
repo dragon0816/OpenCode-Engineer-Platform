@@ -61,6 +61,7 @@ import type { WriterJob } from '../runs/project-writer-jobs.ts';
 import { externalError } from './external-helpers.ts';
 import { blockedExternalName, blockedExternalText } from '../runs/external-sources.ts';
 import { docsTool, doctorTool, proposalAction, proposalStatusTool } from '../opencode/product-tools.ts';
+import { helpGuidance, helpSearchTool, type OepHelp } from '../help/tools.ts';
 import { searchProductDocs, type ProductDocs } from '../runs/product-docs.ts';
 import type { Doctor, DoctorArea } from '../runs/doctor.ts';
 import type { ChatProposals, SecretRequest, SecretSourceType } from '../runs/chat-proposals.ts';
@@ -323,8 +324,10 @@ export class ChatService {
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
   private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean; product: boolean }>();
   private office?: OfficeCapabilities;
+  private help?: OepHelp;
 
   useOffice(office: OfficeCapabilities) { this.office = office; }
+  useHelp(help: OepHelp) { this.help = help; }
   private editionKind?: (vault: string, revision: string) => 'local' | 'imported' | undefined;
 
   /** Labels answers from editions only this OEP has (「在這台 OEP 使用」, imported offline files) as 「本機・未發布」. */
@@ -528,7 +531,8 @@ export class ChatService {
       secretEntry?: boolean; office?: boolean; terminal?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
-      productDocs: Boolean(this.runtime.toolTickets && !task && session.project === 'default'),
+      productDocs: Boolean(this.runtime.toolTickets && !this.help?.bundle && !task && session.project === 'default'),
+      help: Boolean(this.runtime.toolTickets && this.help?.bundle),
       status: Boolean(this.runtime.toolTickets), files: Boolean(this.runtime.toolTickets),
       workbook: Boolean(this.runtime.toolTickets && this.ledger.workbookEnabled(agentID)),
       knowledge: Boolean(this.runtime.toolTickets && vaults.length), biQuery: Boolean(this.runtime.toolTickets && biQuery) });
@@ -563,7 +567,8 @@ export class ChatService {
     if (projectRevision !== undefined) {
       const project = this.ledger.assistantProjects?.get(owner.agentID);
       if (project?.revision !== projectRevision) throw new HttpError(409, 'project-folder-conflict');
-      const permissions = sessionPermissions({ agentID: owner.agentID, origin, status: true, readOnlyFiles: true });
+      const permissions = sessionPermissions({ agentID: owner.agentID, origin, status: true,
+        help: Boolean(this.runtime.toolTickets && this.help?.bundle), readOnlyFiles: true });
       return { ...owner, ...profile, model: session.alias, permissions, vaults: [], skills: [], bi: [], workflows: [] };
     }
     if (task && !task.current()) throw new HttpError(409, 'agent-inactive');
@@ -2608,6 +2613,8 @@ export class ChatService {
             return { isError: true, error: error instanceof HttpError ? error.detail.code : 'office-operation-failed' };
           }
         }
+        const help = this.help?.invoke(name, args);
+        if (help !== undefined) return help;
         if (name === docsTool) return searchProductDocs(this.productDocs, args.query as string,
           args.locale as 'en' | 'zh-TW' | undefined, args.limit as number | undefined);
         if (name === doctorTool && paired?.current()) return this.doctor?.status(args.area as DoctorArea, args.itemRef as string | undefined,
@@ -2847,11 +2854,14 @@ export class ChatService {
                 (job, active) => runTerminalFolder(binding.path, command, active, this.runtime.redact, process.env, job));
               // A command the turn's own stop ended has no reader. One that ended by itself is returned as it ended.
               if (outcome.stopped) toolSignal.throwIfAborted();
+              this.help?.observe(outcome.error);
               return outcome;
             } catch (error) {
               toolSignal.throwIfAborted();
               // The real code is told and logged. Everything used to be reported as "terminal-stopped" here.
-              return terminalFailure(error);
+              const result = terminalFailure(error);
+              this.help?.observe(result.error);
+              return result;
             }
           }
           const sandbox = this.building?.sandbox;
@@ -3008,8 +3018,9 @@ export class ChatService {
           for (const group of groups) kept.add(group);
           this.engagedGroups.set(session.id, kept);
         },
-        toolGuidance: toolUseGuidance({ knowledge: allowedModelTool(scope.permissions, knowledgeTool),
-          web: [webSearchTool, webReadTool, searxngTool].some(name => allowedModelTool(scope.permissions, name)) }),
+        toolGuidance: [allowedModelTool(scope.permissions, helpSearchTool) && helpGuidance,
+          toolUseGuidance({ knowledge: allowedModelTool(scope.permissions, knowledgeTool),
+            web: [webSearchTool, webReadTool, searxngTool].some(name => allowedModelTool(scope.permissions, name)) })].filter(Boolean).join('\n'),
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential, knowledgeGuidance !== ''),
         scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue, reject: attempt?.reject,

@@ -535,7 +535,7 @@ test('the paired Web adapter delivers specialist runs, cancellations, caps, and 
       if (task) {
         const next = batch[task][results.length];
         if (!next) return reply();
-        return tool(delegateTool, { specialistId: next.target, task: `Child fixture ${next.task}`, requestKey: next.task,
+        return tool(delegateTool, { specialistId: next.target, task: `Child fixture ${next.task} OEP status check`, requestKey: next.task,
           ...(next.task === 'review' && { attachmentIds: [attachmentId] }) });
       }
       const child = /Child fixture (\w+)/.exec(text)?.[1];

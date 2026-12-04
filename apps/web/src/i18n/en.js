@@ -1,4 +1,5 @@
 export default {
+  'capabilities.mcp': 'MCP',
   'tools.mcp-default-working-folder': "Defaults to the executable's folder",
   'secretEntry.title': "Enter a secret",
   'secretEntry.intro': "Type or paste the value here. It is stored securely on this computer and never appears in the conversation.",

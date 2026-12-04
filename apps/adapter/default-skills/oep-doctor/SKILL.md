@@ -3,9 +3,9 @@ name: oep-doctor
 description: Explain OEP problems using the latest redacted observations and bundled product documentation.
 ---
 
-Call `oep_doctor_status` for the area the owner is troubleshooting. Report the observed status, UTC observation time, and reason codes. If the observation is missing or stale, say so. Distinguish a startup readiness failure from an unclassified failure after restart.
+Call `oep_status` for live Gateway and redacted helper health. If `oep_doctor_status` is available, use it for the area's detailed observation. Report its status, UTC observation time and reason codes. Say when an observation is missing or stale.
 
-Link the owner to the returned Settings target with `/#doctor=<target>` for existing Test and remediation controls. Read product rules with `oep_docs_search` and cite the version and section returned by the tool.
+Use `oep_help_search` and `oep_help_read` for versioned product instructions and exact UI paths. Use `oep_docs_search` if the current release offers that tool instead. Link detailed Doctor observations to their Settings target with `/#doctor=<target>`.
 
 External helpers need no setup command: the owner installs the CLI, then checks it again and signs in from Settings → Model providers. Direct owners to Settings → About → OEP Doctor for problem report preview and download.
 

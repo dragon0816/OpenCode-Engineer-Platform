@@ -287,7 +287,8 @@ export function helperState(prepare: () => Promise<Prepared>, waitMs = readyWait
       return undefined;
     })]);
   };
-  return { get, now: current, failed };
+  const status = () => settled ? 'ready' as const : done || waitedOut ? 'fallback' as const : 'unknown' as const;
+  return { get, now: current, failed, status };
 }
 
 let state: ReturnType<typeof helperState> | undefined;
@@ -320,6 +321,7 @@ export function jobHelperFailed(reason = 'start') {
  * something earlier on its way has waited for `jobHelper()`.
  */
 export const jobHelperNow = () => state?.now();
+export const jobHelperStatus = () => state?.status() ?? 'unknown';
 
 /** "-" stands for an argument that is not given (see the entry point in helper-process-job.cs). */
 export const helperArgument = (value?: string) => value || '-';

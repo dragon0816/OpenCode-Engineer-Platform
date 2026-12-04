@@ -2,11 +2,12 @@ import { docsTool, ownerProductTools } from './product-tools.ts';
 import { secretRequestTool } from '../runs/secret-entry.ts';
 import { officeToolNames } from './office-tools.ts';
 import { terminalTool } from './terminal-tools.ts';
+import { helpReadTool, helpSearchTool, statusTool } from '../help/tools.ts';
+export { statusTool } from '../help/tools.ts';
 
 export type SessionOrigin = 'web' | 'channel' | 'delegation' | 'schedule';
 export type Permission = { action: string; resource: string; effect: 'allow' | 'deny' };
 export const brokerMcpName = 'oep';
-export const statusTool = 'oep_status';
 export const readFileTool = 'oep_file_read';
 export const writeFileTool = 'oep_file_write';
 export const writeWorkbookTool = 'oep_workbook_write';
@@ -28,9 +29,9 @@ export const builderToolNames = ['oep_capability_catalog', 'oep_capability_forma
 export const pythonTool = 'oep_python';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
   workflowTool, listSpecialistsTool, delegateTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
-  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool];
+  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool, helpSearchTool, helpReadTool];
 
-type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
+type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean; help?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean; builder?: boolean; python?: boolean;
   custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean;
@@ -48,9 +49,14 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   const rules: Permission[] = [{ action: '*', resource: '*', effect: 'deny' }];
   if (!scope) return rules;
   const allow = (action: string, resource = '*') => rules.push({ action, resource, effect: 'allow' });
+  if (scope.help) {
+    allow(helpSearchTool);
+    allow(helpReadTool);
+    allow(statusTool);
+  }
   if (scope.origin !== 'web' && scope.origin !== 'channel' &&
       !(scope.origin === 'delegation' && scope.agentID !== 'main')) return rules;
-  if (scope.status) allow(statusTool);
+  if (scope.status && !scope.help) allow(statusTool);
   if (scope.files || scope.readOnlyFiles) allow(readFileTool);
   if (scope.files) allow(writeFileTool);
   if (scope.workbook) allow(writeWorkbookTool);
