@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
 import type { GatewayTrace } from '../../apps/adapter/src/opencode/gateway.ts';
-import { builderToolNames, knowledgeTool, pythonTool, samePermissions, statusTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { builderToolNames, delegateTool, knowledgeTool, listSpecialistsTool, pythonTool, samePermissions, statusTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts';
 import { estimateTokens, promptParts } from '../../apps/adapter/src/opencode/prompt-size.ts';
 import { compactSkillCatalog, toolUseGuidance, withheldGuidance, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
@@ -77,6 +77,14 @@ test('an identical repeated lookup is answered from its first result; actions al
   await run('oep_browser', { action: 'snapshot' }, signal);
   await run('oep_browser', { action: 'snapshot' }, signal);
   assert.deepEqual(ran, [webSearchTool, webSearchTool, knowledgeTool, 'oep_browser', 'oep_browser']);
+
+  // A delegation changes what the specialist listing reports: the listing after it runs again.
+  ran.length = 0;
+  await run(listSpecialistsTool, {}, signal);
+  assert.equal((await run(listSpecialistsTool, {}, signal) as Record<string, unknown>).repeated, repeatNote);
+  await run(delegateTool, { specialistId: 'synthetic', task: 'x', requestKey: 'k' }, signal);
+  assert.equal((await run(listSpecialistsTool, {}, signal) as Record<string, unknown>).repeated, undefined);
+  assert.deepEqual(ran, [listSpecialistsTool, delegateTool, listSpecialistsTool]);
 
   let attempts = 0;
   const flaky = answerRepeats(async () => { if (attempts++ === 0) throw new Error('synthetic failure'); return { ok: true }; });
