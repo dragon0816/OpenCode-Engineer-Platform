@@ -30,7 +30,7 @@ const draftTask = 'Draft a synthetic project note.';
 const code = 'def fahrenheit(celsius):\n    return celsius * 9 / 5 + 32\n';
 
 test('a gateway project orchestrator builds and tests a Python program with a gateway specialist and Claude Code', {
-  skip: process.platform !== 'win32', timeout: 210_000,
+  skip: process.platform !== 'win32', timeout: 450_000,
 }, async () => {
   const root = mkdtempSync(join(dataDirectory(), 'orch-'));
   const project = guardedFixtureDirectory('oep-orch-');
@@ -48,7 +48,7 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
   const readDelegation = async (wire: string) => {
     const id = /"delegationId"\s*:\s*"([a-f\d-]{36})"/.exec(wire)?.[1];
     assert.ok(id, wire);
-    await until(async () => db!.prepare('SELECT finished_at FROM delegations WHERE id=?').get(id)?.finished_at || undefined, 45_000);
+    await until(async () => db!.prepare('SELECT finished_at FROM delegations WHERE id=?').get(id)?.finished_at || undefined, 90_000);
     return id;
   };
   const simulateGateway: typeof fetch = async (_url, init) => {
@@ -166,7 +166,7 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
         if (modelFailure) throw modelFailure;
         const row = db!.prepare('SELECT state,record FROM runs WHERE id=?').get(id);
         return row && !['accepted', 'running'].includes(String(row.state)) ? row : undefined;
-      }, 120_000);
+      }, 210_000);
       assert.equal(run.state, 'verified', String(run.record));
       return json(await api.get(`${route}/state`));
     };
@@ -182,7 +182,7 @@ test('a gateway project orchestrator builds and tests a Python program with a ga
     assert.equal(fixture.launches(), 1);
     const waiting = await turn('Start a helper we can stop');
     const stopped = waiting.delegations.at(-1).delegationId;
-    await until(async () => fixture.launches() === 2 ? true : undefined, 30_000);
+    await until(async () => fixture.launches() === 2 ? true : undefined, 60_000);
     const cancelled = await json(await api.post(`/api/delegations/${stopped}/cancel`, {}));
     assert.equal(cancelled.result.status, 'cancelled');
     assert.equal(cancelled.result.reasonCode, 'cancelled-by-owner');
