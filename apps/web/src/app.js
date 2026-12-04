@@ -637,10 +637,10 @@ function render(context) {
     void syncForkSessions(context);
     appendRunTimings(state.runs, anchors, priorTurnTimings, priorTimings);
     if (!readOnly && assistant?.projectFolder) for (const update of state.projectMemoryUpdates ?? []) {
-      const names = [['tasks', 'project.memory-tasks-count'], ['decisions', 'project.memory-decisions-count'],
-        ['handoff', 'project.memory-handoff'], ['plan', 'project.memory-plan'], ['architecture', 'project.memory-architecture'],
-        ['requirements', 'project.memory-requirements']];
-      const changes = names.filter(([key]) => update.changes[key]).map(([key, label]) => message(label, { count: formatNumber(update.changes[key]) }));
+      const changes = [update.changes.tasks && message('project.memory-tasks-count', { count: formatNumber(update.changes.tasks) }),
+        update.changes.decisions && message('project.memory-decisions-count', { count: formatNumber(update.changes.decisions) }),
+        update.changes.handoff && message('project.memory-handoff'), update.changes.plan && message('project.memory-plan'),
+        update.changes.architecture && message('project.memory-architecture'), update.changes.requirements && message('project.memory-requirements')].filter(Boolean);
       const note = node('p', message('project.memory-updated', { changes: joinText(changes, ' · ') }), 'project-memory-notice');
       note.setAttribute('role', 'status');
       note.dataset.projectMemoryUpdate = update.revision;
@@ -2588,8 +2588,10 @@ async function regenerateHelper(agentId, change) {
 }
 
 const projectMemoryPath = agentId => '/api/agents/' + agentId + '/project-documents';
-const projectDocuments = [['HANDOFF', 'project.memory-handoff'], ['TASKS', 'project.memory-tasks'], ['DECISIONS', 'project.memory-decisions'],
-  ['PLAN', 'project.memory-plan'], ['ARCHITECTURE', 'project.memory-architecture'], ['REQUIREMENTS', 'project.memory-requirements']];
+const projectDocuments = [['HANDOFF', message('project.memory-handoff')], ['TASKS', message('project.memory-tasks')],
+  ['DECISIONS', message('project.memory-decisions')], ['PLAN', message('project.memory-plan')],
+  ['ARCHITECTURE', message('project.memory-architecture')], ['REQUIREMENTS', message('project.memory-requirements')]];
+const projectTaskStatus = { todo: message('project.memory-task-todo'), doing: message('project.memory-task-doing'), blocked: message('project.memory-task-blocked') };
 
 function memoryComparison(name, before, after) {
   return renderProjectDiff(name + '.md', { kind: 'diff', before, after });
@@ -2641,7 +2643,7 @@ async function openProjectMemory(agentId, opener, continueWork = false) {
     for (const item of state.items) {
       const row = node('li', item.text);
       row.dataset.memoryItem = item.id;
-      row.append(' ', node('small', message('project.memory-task-' + item.status)));
+      row.append(' ', node('small', projectTaskStatus[item.status]));
       row.append(' ', action(message('project.memory-continue'), () => void start(item)));
       row.append(' ', source(item.session));
       items.append(row);
@@ -2660,7 +2662,7 @@ async function openProjectMemory(agentId, opener, continueWork = false) {
   };
   const issued = new Map();
   const panels = projectDocuments.map(([name, label]) => {
-    const tab = node('button', message(label));
+    const tab = node('button', label);
     tab.type = 'button';
     tab.id = `project-doc-tab-${agentId}-${name}`;
     tab.dataset.projectDocument = name;
