@@ -5,7 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import { convertPolicy, importConvertSkill, validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
+import { convertPolicy, gatewayConversionRequestLimit, importConvertSkill, validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
+import { conversionEditSections, conversionEditorMarkdown, editedSegments, stripConversionMarkers } from '../../apps/adapter/src/bi/conversion-markdown.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { convertAssetReceiver, convertImageLimit, documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
@@ -74,13 +75,62 @@ test('BI conversion checks coverage, table dimensions, hyperlinks, media and emb
 
 test('BI blocks raw scripts and event attributes while leaving ordinary HTML reviewable', () => {
   const text = '<SCRIPT\ntype="text/plain">fixture</SCRIPT>\n' +
-    '<img src="assets/image-1.png" oNeRrOr = "fixture">\n<div title="test onclick=example">Label</div>';
+    '<img src="assets/image-1.png" oNeRrOr = "fixture">\n<div title="Synthetic example">Label</div>';
   const check = (text: string) => validateConversion([{ locator: 'page:1', text }], ['page:1'], new Set(['assets/image-1.png']));
   assert.deepEqual(check(text), [{ code: 'unsafe-markup', detail: 'page:1' }, { code: 'markup', detail: 'page:1', severity: 'warning' }]);
-  assert.deepEqual(check('<div title="test onclick=example">Label</div>'), [{ code: 'markup', detail: 'page:1', severity: 'warning' }]);
-  assert.deepEqual(check('`<script>literal</script>`\n\n~~~html\n<div onclick="example">Literal</div>\n~~~'), []);
+  assert.deepEqual(check('<div title="Synthetic example">Label</div>'), [{ code: 'markup', detail: 'page:1', severity: 'warning' }]);
+  assert.deepEqual(check('~~~html\n<div onclick="example">Literal</div>\n~~~~'), []);
+  assert.deepEqual(check('````html\n```\n<script>Literal</script>\n````'), []);
+  for (const markup of ['`<script>literal</script>`', '<svg onload="fixture">', '<svg/onload="fixture">',
+    '<svg title="caption"onload="fixture">', '<svg title=">"onload="fixture">', '<svg\nonload="fixture">',
+    '| Example |\n| --- |\n| <svg onload="fixture"> |', '<div>\n```\n<svg onload="fixture">\n```']) {
+    assert.ok(check(markup).some(({ code }) => code === 'unsafe-markup'), markup);
+  }
   assert.deepEqual(validateConversion([{ locator: 'page:1', text: '<div' }, { locator: 'page:2', text: 'onclick="fixture">' }],
     ['page:1', 'page:2'], new Set()), [{ code: 'unsafe-markup', detail: 'converted.md' }]);
+});
+
+for (const [context, markup] of [
+  ['escaped backslash', '\\\\<img src=x onerror=fixture>'],
+  ['link label', '[<img src=x onerror=fixture>](https://example.invalid)'],
+  ['escaped backtick', '\\`<img src=x onerror=fixture>`'],
+  ['quote in an unquoted attribute', '<img src=x" onerror=fixture>'],
+  ['invalid backtick fence', '```x`\n``` <img onerror=fixture>\n```'],
+]) {
+  test(`BI blocks raw event handlers in Markdown (${context})`, () => {
+    const issues = validateConversion([{ locator: 'page:1', text: markup }], ['page:1'], new Set());
+    assert.ok(issues.some(({ code, severity }) => code === 'unsafe-markup' && !severity));
+  });
+}
+
+test('BI checks normalized Office visual references and reports missing references by section', () => {
+  const chart = 'chart on slide 3: Revenue, fiscal year; Series \\*Alpha\\*';
+  const drawing = 'drawing on slide 3';
+  const source = [{ locator: 'slide:3', text: `${chart}\n\n${drawing}`, visuals: [`"${chart}"`, drawing] }];
+  const text = 'CHART on slide 3:   Revenue, fiscal\nyear; Series *Alpha*\n\nDrawing on slide 3';
+  const check = (body: string) => validateConversion([{ locator: 'slide:3', text: body }], ['slide:3'], new Set(), source);
+  assert.deepEqual(check(text), []);
+  assert.deepEqual(check('Drawing on slide 3'), [{ code: 'visual-reference', detail: 'slide:3' }]);
+});
+
+test('BI preserves source text that resembles an editor marker and ignores markers inside real fences', () => {
+  const literal = '<!-- oep:section example -->';
+  const source = [{ locator: 'page:1', text: `\`\`\`md\n${literal}\n\`\`\`\n\n${literal}` },
+    { locator: 'page:2', text: 'Synthetic notes.' }];
+  const editor = conversionEditorMarkdown(source);
+  assert.ok(editor.includes(`\n${literal}\n`));
+  assert.ok(editor.includes(`\n\\${literal}\n`));
+  const parsed = conversionEditSections(editor, source);
+  assert.deepEqual(parsed.map(({ locator }) => locator), ['page:1', 'page:2']);
+  assert.equal(parsed[0].text, source[0].text.replace(/\n(?=<!--[^\n]+$)/, '\n\\'));
+  const reader = stripConversionMarkers(editor);
+  assert.equal(reader, parsed.map(({ text }) => text).join('\n\n'));
+  assert.ok(editedSegments(editor, 'fixture', 1).some(({ text }) => text.includes(literal)));
+  assert.equal(stripConversionMarkers(conversionEditorMarkdown([{ locator: 'page:1', text: literal }])), '\\' + literal);
+  assert.equal(stripConversionMarkers(`- Sample\n  ~~~\n  Example\n${literal}\n\nBody`), '- Sample\n  ~~~\n  Example\nBody');
+  const unclosed = [{ locator: 'page:1', text: '~~~\n' + literal }, source[1]];
+  const unclosedEditor = conversionEditorMarkdown(unclosed);
+  assert.deepEqual(conversionEditSections(unclosedEditor, unclosed).map(({ locator }) => locator), ['page:1', 'page:2']);
 });
 
 test('Markdown revisions keep blocking issues until the original sections, table, link and image are restored', async t => {
@@ -311,6 +361,133 @@ test('the Gateway merges bounded groups, splits an oversized section and retries
     assert.deepEqual(requests.slice(0, 3), [['paragraph:1', 'paragraph:2'], ['paragraph:1'], ['paragraph:2']]);
     assert.equal(extraction.conversionMarkdown(id).markdown, source.toString());
     assert.equal(extraction.conversionMarkdown(id).manifest?.sections.length, paragraphs.length);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('the Gateway repeats table headers for a 600-row XLSX and merges only the continuation rows', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const header = '| Sample | Reading |\n| --- | --- |';
+  const rows = Array.from({ length: 600 }, (_, index) => [
+    { value: `Synthetic sample ${index + 1} from the calibration bench` }, { value: index + 1 },
+  ]);
+  const workbook = Buffer.from(syntheticWorkbook([{ name: 'Readings', rows: [
+    [{ value: 'Sample' }, { value: 'Reading' }], ...rows,
+  ] }]));
+  let continuations = 0;
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async (prompt: string,
+    { sections }: { sections: { locator: string; text: string; tableContinuation?: true }[] }) => {
+    assert.ok(Buffer.byteLength(JSON.stringify(sections)) <= 12_000);
+    assert.match(prompt, /lines starting with chart, drawing, shape or image/);
+    assert.match(prompt, /Return only that table's data rows/);
+    const [{ locator, text, tableContinuation }] = sections;
+    assert.equal(locator, 'sheet:1');
+    if (tableContinuation) {
+      assert.ok(text.startsWith(header + '\n'));
+      if (++continuations === 1) return { truncated: true };
+    } else assert.ok(text.startsWith('Sheet: Readings\n\n' + header + '\n'));
+    // Return a repeated header on some replies to exercise both accepted model outputs.
+    const output = tableContinuation && continuations % 2 === 0 ? text.slice(header.length + 1) : text;
+    return { content: JSON.stringify({ sections: [{ locator, text: output + '\n' }] }) };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  try {
+    const { id } = extraction.start({ ref: 'readings.xlsx', bytes: workbook }, extraction.choices()[0].id, true,
+      { worker: documentWorker, signal: AbortSignal.timeout(30_000), bundles: true, mode: 'step', choices: { agent: 'gateway:fake' } });
+    const run = await until(async () => !extraction.busy() ? extraction.status(id) : undefined);
+    assert.equal(run.state, 'converted');
+    assert.ok(continuations >= 3);
+    const result = extraction.conversionMarkdown(id);
+    assert.ok(Buffer.byteLength(result.markdown) > 12_000);
+    assert.deepEqual(result.markdown.trim().split('\n'), ['Sheet: Readings', '', ...header.split('\n'),
+      ...rows.map(([sample, reading]) => `| ${sample.value} | ${reading.value} |`)]);
+    assert.deepEqual(result.manifest?.issues, []);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('the Gateway deduplicates image assets and warns when an image is skipped across replies', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async (_prompt: string,
+    { sections }: { sections: { locator: string; text: string }[] }) => {
+    assert.equal(sections.length, 1);
+    const [{ locator, text }] = sections;
+    const start = locator === 'paragraph:1' ? 1 : 3;
+    const images = Array.from({ length: 11 }, (_, offset) => ({
+      asset: `image:${start + offset}`, urls: [], chart: false,
+      embedded: { mime: 'image/png', base64: syntheticPng(start + offset).toString('base64') },
+    }));
+    return { content: JSON.stringify({ images, sections: [{ locator,
+      text: text + '\n\n' + images.map(({ asset }) => `![Reading](bi-asset:${asset})`).join('\n') }] }) };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  try {
+    const input = Buffer.from('a'.repeat(8_000) + '\n\n' + 'b'.repeat(8_000));
+    const { id } = extraction.start({ ref: 'images.txt', bytes: input }, extraction.choices()[0].id, true,
+      { worker: documentWorker, signal: AbortSignal.timeout(30_000), bundles: true, mode: 'step', choices: { agent: 'gateway:fake' } });
+    const run = await until(async () => !extraction.busy() ? extraction.status(id) : undefined);
+    assert.equal(run.state, 'needs-attention');
+    const warning = { code: 'images-skipped', detail: '1', severity: 'warning' };
+    assert.deepEqual(run.conversionIssues?.find(({ code }) => code === 'images-skipped'), warning);
+    const result = extraction.conversionMarkdown(id);
+    assert.deepEqual(result.manifest?.assets.map(({ path }) => path), Array.from({ length: 12 }, (_, i) => `assets/image-${i + 1}.png`));
+    assert.match(result.markdown, /assets\/image-13\.unavailable/);
+    assert.deepEqual(extraction.reviseConversion(id, 0, result.editorMarkdown + '\n\nEdited.').run.conversionIssues
+      ?.find(({ code }) => code === 'images-skipped'), warning);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('the Gateway shares its 100-request limit across retries and reports it on the failed run', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  let requests = 0;
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async (_prompt: string,
+    { sections }: { sections: { locator: string; text: string }[] }) => {
+    requests++;
+    return sections.length > 1 ? { truncated: true } : { content: JSON.stringify({ sections }) };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  try {
+    const input = Buffer.from(Array.from({ length: 64 }, (_, index) => `Synthetic reading ${index + 1}.`).join('\n\n'));
+    const { id } = extraction.start({ ref: 'retry.txt', bytes: input }, extraction.choices()[0].id, true,
+      { worker: documentWorker, signal: AbortSignal.timeout(30_000), bundles: true, mode: 'step', choices: { agent: 'gateway:fake' } });
+    const run = await until(async () => !extraction.busy() ? extraction.status(id) : undefined);
+    assert.equal(requests, gatewayConversionRequestLimit);
+    assert.equal(run.state, 'failed');
+    assert.equal(run.issue, 'gateway-request-limit');
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('BI caches conversion checks until a revision changes and isolates a bad projection in run listings', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const path = join(root, 'bi-documents.sqlite');
+  const extraction = new DocumentExtraction(path, { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>,
+    () => new Set());
+  const options = { worker: documentWorker, signal: AbortSignal.timeout(30_000), bundles: true, mode: 'step' as const };
+  try {
+    const { id: base } = extraction.choices()[0];
+    extraction.createWorkspace('Synthetic list', base, false, []);
+    const target = extraction.choices(true).find(({ title }) => title === 'Synthetic list')!;
+    const good = extraction.start({ ref: 'good.txt', bytes }, target.id, false, options);
+    await until(async () => !extraction.busy() || undefined);
+    const bad = extraction.start({ ref: 'bad.txt', bytes: Buffer.from('Synthetic secondary measurement.') }, target.id, false, options);
+    await until(async () => !extraction.busy() || undefined);
+    const edited = extraction.reviseConversion(bad.id, 0, 'Synthetic revised reading.');
+    assert.equal(edited.run.state, 'converted');
+    assert.deepEqual(edited.run.conversionIssues, []);
+
+    const db = new DatabaseSync(path);
+    try { db.prepare('DELETE FROM documents WHERE id=?').run(edited.run.source.documentId!); }
+    finally { db.close(); }
+    const recent = () => extraction.recent(true).find(({ id }) => id === bad.id);
+    assert.deepEqual(recent()?.conversionIssues, []);
+    const scope = sha256(JSON.stringify([edited.run.vault, edited.run.source.ref, edited.run.source.documentId]));
+    store.reviseConversion(scope, 1, 'Synthetic second revision.', []);
+    assert.deepEqual(recent()?.conversionIssues, [{ code: 'projection-unavailable', detail: 'converted.md' }]);
+    const page = extraction.sourcePage(target.id, undefined);
+    assert.ok(page.runs.some(({ id, state }) => id === good.id && state === 'converted'));
+    assert.ok(page.runs.some(({ id, state }) => id === bad.id && state === 'needs-attention'));
   } finally { await extraction.close(); store.close(); }
 });
 

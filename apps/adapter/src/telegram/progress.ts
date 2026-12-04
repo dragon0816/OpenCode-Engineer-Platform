@@ -24,8 +24,8 @@ export function withConversionWarnings(text: string, locale: ChannelLocale, warn
   const en = locale === 'en';
   const title = en ? `Conversion warnings (${warnings.length})` : `轉檔警告（${warnings.length} 項）`;
   const wording: Partial<Record<ConvertIssue['code'], string>> = en ?
-    { asset: 'Unavailable image', markup: 'Raw HTML', unsupported: 'Unsupported content' } :
-    { asset: '無法取得的圖片', markup: '原始 HTML', unsupported: '不支援的內容' };
+    { asset: 'Unavailable image', markup: 'Raw HTML', unsupported: 'Unsupported content', 'images-skipped': 'Images skipped at the limit' } :
+    { asset: '無法取得的圖片', markup: '原始 HTML', unsupported: '不支援的內容', 'images-skipped': '已達上限，略過圖片' };
   const items = warnings.slice(0, 3).map(({ code, detail }) =>
     `• ${wording[code] ?? (en ? 'Check conversion' : '請檢查轉檔結果')} · ${detail.replace(/\s+/g, ' ').slice(0, 120).toWellFormed()}`);
   return [text, title, ...items].join('\n');

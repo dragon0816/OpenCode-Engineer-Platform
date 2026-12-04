@@ -7,6 +7,7 @@ import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.t
 import { parseSkill, readSkillFolder, readSkillZip } from '../runs/capability-library.ts';
 import { checkDirectory, openWorkspaceFile } from '../runs/workspace.ts';
 import { conversionMarkdownLimit } from './conversion-markdown.ts';
+import { markdownLines } from '../../../web/src/conversion-markers.js';
 import type { Projection, Segment } from './document-worker.ts';
 import type { OfficeFile } from '../runs/attachments.ts';
 
@@ -15,7 +16,8 @@ export const convertRevisionFormat = 'oep.bi.convert/v1';
 export type ConvertChoice = { skill?: string; agent?: string };
 export type ConvertPolicy = { skill: string; agent: string };
 export type ConvertIssue = { code: 'coverage' | 'table' | 'link' | 'asset' | 'limit' | 'video' | 'agent-skipped' |
-  'unsupported' | 'office-projection' | 'markup' | 'unsafe-markup'; detail: string; severity?: 'warning' | 'notice' };
+  'unsupported' | 'office-projection' | 'markup' | 'unsafe-markup' | 'visual-reference' | 'images-skipped' | 'projection-unavailable';
+  detail: string; severity?: 'warning' | 'notice' };
 export const conversionBlocked = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ code, severity }) => code !== 'agent-skipped' && !severity));
 export const conversionNeedsAck = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ severity }) => severity === 'warning'));
 export type ConvertAsset = { path: string; mime: string; sha256: string; bytes: number };
@@ -26,28 +28,66 @@ export type SkillPackage = { id: string; name: string; instructions: string; fil
 export type ConvertAgent = { id: string; label: string; provider: string };
 export type ConvertAgentOutput = { sections: { locator: string; text: string }[]; images?: Projection['images'] };
 type AgentSection = ConvertAgentOutput['sections'][number];
-type SectionPart = AgentSection & { separator: string };
+type GatewaySection = AgentSection & { tableContinuation?: true };
+type SectionPart = GatewaySection & { separator: string; tableContinues?: true };
 
-function splitSection({ locator, text }: AgentSection): [SectionPart, SectionPart] {
+function splitSection({ locator, text, tableContinuation, tableContinues }: SectionPart): [SectionPart, SectionPart] | undefined {
   let middle = Math.floor(text.length / 2);
   if (!text.slice(0, middle).isWellFormed()) middle--;
   const nearby = text.slice(middle, Math.min(text.length - 1, middle + 256));
   const boundary = /\n[ \t]*\n\s*/u.exec(nearby) ?? /\n\s*/u.exec(nearby) ?? /\s+/u.exec(nearby);
-  const separator = boundary && boundary.index < middle / 2 ? boundary[0] : '';
+  let separator = boundary && boundary.index < middle / 2 ? boundary[0] : '';
   if (separator) middle += boundary!.index;
-  return [{ locator, text: text.slice(0, middle), separator }, { locator, text: text.slice(middle + separator.length), separator: '' }];
+  let header = '';
+  for (const { lines, index, offset, fenced, openingFence } of markdownLines(text)) {
+    if (offset > middle + separator.length) break;
+    if (fenced || openingFence || !tableHeader(lines[index], lines[index + 1])) continue;
+    let rowOffset = offset + lines[index].length + lines[index + 1].length + 2;
+    const rows: number[] = [];
+    for (let row = index + 2; lines[row]?.includes('|'); row++) {
+      rows.push(rowOffset);
+      rowOffset += lines[row].length + 1;
+    }
+    if (middle >= rowOffset - 1 || middle + separator.length <= offset) continue;
+    const nextRow = rows.slice(1).find(start => start > middle) ?? rows.at(-1);
+    if (rows.length >= 2 && nextRow !== undefined) {
+      middle = nextRow - 1;
+      separator = '\n';
+      header = lines[index] + '\n' + lines[index + 1] + '\n';
+    } else if (offset > 0) {
+      middle = offset - 1;
+      separator = '\n';
+    } else if (rowOffset < text.length) {
+      middle = rowOffset - 1;
+      separator = '\n';
+    } else return;
+    break;
+  }
+  const left = text.slice(0, middle);
+  const right = text.slice(middle + separator.length);
+  // A single oversized row cannot be divided while preserving the table.
+  if (!left || !right || header.length + right.length >= text.length) return;
+  return [{ locator, text: left, separator, tableContinuation, ...(header && { tableContinues: true }) },
+    { locator, text: header + right, separator: '', tableContinues, ...(header && { tableContinuation: true }) }];
 }
 
 // Use serialized bytes as a conservative proxy for tokens, including escaping and locator overhead.
 const gatewaySectionBudget = 12_000;
+export const gatewayConversionRequestLimit = 100;
+export class GatewayConversionRequestLimitError extends Error {
+  constructor() { super(`Gateway conversion exceeded ${gatewayConversionRequestLimit} requests`); }
+}
+const conversionImageLimit = 12;
+
 function gatewaySectionGroups(sections: AgentSection[]) {
   const groups: SectionPart[][] = [];
   let size = 2;
   const append = (part: SectionPart) => {
-    const { locator, text, separator } = part;
-    const bytes = Buffer.byteLength(JSON.stringify({ locator, text })) + 1;
-    if (bytes + 2 > gatewaySectionBudget && text.length > 2) {
-      const [left, right] = splitSection(part);
+    const { locator, text, separator, tableContinuation } = part;
+    const bytes = Buffer.byteLength(JSON.stringify({ locator, text, tableContinuation })) + 1;
+    const split = bytes + 2 > gatewaySectionBudget && text.length > 2 ? splitSection(part) : undefined;
+    if (split) {
+      const [left, right] = split;
       append(left);
       append({ ...right, separator });
       return;
@@ -63,33 +103,53 @@ function gatewaySectionGroups(sections: AgentSection[]) {
   return groups;
 }
 
-export async function convertGatewaySections(sections: AgentSection[], complete: (sections: AgentSection[], whole: boolean) =>
+function continuationRows(text: string) {
+  const lines = text.trim().split('\n');
+  return (tableHeader(lines[0], lines[1]) ? lines.slice(2) : lines).join('\n');
+}
+
+export async function convertGatewaySections(sections: AgentSection[], complete: (sections: GatewaySection[], whole: boolean) =>
   Promise<ConvertAgentOutput | undefined>) {
   const groups = gatewaySectionGroups(sections);
   const images: NonNullable<Projection['images']> = [];
-  const request = async (group: AgentSection[], whole: boolean): Promise<ConvertAgentOutput> => {
-    const result = await complete(group, whole);
-    if (result) return result;
+  const seenImages = new Set<string>();
+  let requests = 0;
+  const request = async (group: SectionPart[], whole: boolean): Promise<AgentSection[]> => {
+    if (requests >= gatewayConversionRequestLimit) throw new GatewayConversionRequestLimitError();
+    requests++;
+    const result = await complete(group.map(({ locator, text, tableContinuation }) =>
+      ({ locator, text, ...(tableContinuation && { tableContinuation }) })), whole);
+    if (result) {
+      for (const image of result.images ?? []) {
+        if (seenImages.has(image.asset)) continue;
+        seenImages.add(image.asset);
+        if (images.length < conversionImageLimit) images.push(image);
+      }
+      const byLocator = new Map(group.map(part => [part.locator, part]));
+      return result.sections.map(({ locator, text }) => {
+        const part = byLocator.get(locator);
+        const converted = part?.tableContinuation ? continuationRows(text) : text;
+        return { locator, text: part?.tableContinues ? converted.trimEnd() : converted };
+      });
+    }
     if (group.length > 1) {
       const middle = Math.floor(group.length / 2);
       const left = await request(group.slice(0, middle), false);
       const right = await request(group.slice(middle), false);
-      return { sections: [...left.sections, ...right.sections], images: [...left.images ?? [], ...right.images ?? []] };
+      return [...left, ...right];
     }
     const [section] = group;
-    if (section.text.length <= 256) throw new Error('Gateway conversion response was truncated');
-    const [first, second] = splitSection(section);
-    const left = await request([{ locator: first.locator, text: first.text }], false);
-    const right = await request([{ locator: second.locator, text: second.text }], false);
-    return { sections: left.sections.length && right.sections.length ?
-      [{ locator: section.locator, text: left.sections[0].text + first.separator + right.sections[0].text }] : [],
-    images: [...left.images ?? [], ...right.images ?? []] };
+    const split = section.text.length > 256 ? splitSection(section) : undefined;
+    if (!split) throw new Error('Gateway conversion response was truncated');
+    const [first, second] = split;
+    const left = await request([first], false);
+    const right = await request([second], false);
+    return left.length && right.length ? [{ locator: section.locator, text: left[0].text + first.separator + right[0].text }] : [];
   };
   const merged = new Map<string, string | undefined>();
   for (const group of groups) {
-    const result = await request(group.map(({ locator, text }) => ({ locator, text })), groups.length === 1);
-    images.push(...result.images ?? []);
-    const byLocator = new Map(result.sections.map(({ locator, text }) => [locator, text]));
+    const result = await request(group, groups.length === 1);
+    const byLocator = new Map(result.map(({ locator, text }) => [locator, text]));
     for (const { locator, separator } of group) {
       const text = byLocator.get(locator);
       const previous = merged.has(locator) ? merged.get(locator) : '';
@@ -99,7 +159,7 @@ export async function convertGatewaySections(sections: AgentSection[], complete:
   return { sections: sections.flatMap(({ locator }) => {
     const text = merged.get(locator);
     return text === undefined ? [] : [{ locator, text }];
-  }), images };
+  }), images, skippedImages: seenImages.size - images.length };
 }
 
 export function importConvertSkill(input: string | Uint8Array): SkillPackage {
@@ -144,23 +204,30 @@ function tableCells(line: string) {
   return cells.map(value => value.trim());
 }
 
-function* markdownLines(markdown: string) {
-  const lines = markdown.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const fence = /^ {0,3}(\x60{3,}|~{3,})/.exec(line)?.[1];
-    if (fence) {
-      const close = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*$`);
-      while (++i < lines.length && !close.test(lines[i])) { /* Fenced examples are literal. */ }
-      continue;
-    }
-    yield { lines, index: i, line };
-  }
+function tableHeader(header: string, separator?: string) {
+  if (!header.includes('|') || !separator?.includes('|')) return false;
+  const columns = tableCells(separator);
+  return tableCells(header).length === columns.length && columns.every(value => /^:?-{3,}:?$/.test(value));
+}
+
+const scriptMarkup = /<\/?script\b/i;
+const eventAttribute = /[\s\/"'\x60]on[a-z][\w:-]*\s*=/i;
+const htmlTags = /<\/?[a-z][\w-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+const unsafeTag = (tag: string) => scriptMarkup.test(tag) || eventAttribute.test(tag);
+
+export function unsafeConversionMarkup(markdown: string) {
+  const raw = Array.from(markdownLines(markdown), ({ line, fenced }) => fenced ? '' : line).join('\n');
+  if (scriptMarkup.test(raw)) return true;
+  // Check malformed tags as well as tags containing quoted angle brackets.
+  for (const [tag] of raw.matchAll(/<[a-z][^>]*/gi)) if (eventAttribute.test(tag)) return true;
+  for (const [tag] of raw.matchAll(htmlTags)) if (eventAttribute.test(tag)) return true;
+  return false;
 }
 
 function linkDefinitions(segments: Segment[]) {
   const refs = new Map<string, string>();
-  for (const segment of segments) for (const { line } of markdownLines(segment.text)) {
+  for (const segment of segments) for (const { line, fenced, openingFence } of markdownLines(segment.text)) {
+    if (fenced || openingFence) continue;
     const definition = definitions.exec(line);
     if (definition && !refs.has(referenceKey(definition[1]))) refs.set(referenceKey(definition[1]), destination(definition[2]));
   }
@@ -171,7 +238,8 @@ function structure(markdown: string, refs: ReadonlyMap<string, string>) {
   const tables: string[] = [];
   const links: { image: boolean; href: string; definition?: boolean }[] = [];
   const proseLines: string[] = [];
-  for (const { lines, index: i, line } of markdownLines(markdown)) {
+  for (const { lines, index: i, line, fenced, openingFence } of markdownLines(markdown)) {
+    if (fenced || openingFence) continue;
     const definition = definitions.exec(line);
     if (definition) {
       links.push({ image: false, href: destination(definition[2]), definition: true });
@@ -190,8 +258,7 @@ function structure(markdown: string, refs: ReadonlyMap<string, string>) {
     if (!separator) continue;
     const width = tableCells(line).length;
     let rows = 0;
-    let valid = Boolean(lines[i - 1]?.includes('|') && tableCells(lines[i - 1]).length === width &&
-      tableCells(line).every(value => /^:?-{3,}:?$/.test(value)));
+    let valid = tableHeader(lines[i - 1] ?? '', line);
     for (let j = i + 1; lines[j]?.includes('|'); j++) {
       rows++;
       if (tableCells(lines[j]).length !== width) valid = false;
@@ -199,17 +266,19 @@ function structure(markdown: string, refs: ReadonlyMap<string, string>) {
     tables.push(valid ? `${width}x${rows}` : 'invalid');
   }
   let markup = false;
-  let unsafeMarkup = false;
-  for (const [tag, name, attributes] of proseLines.join('\n').matchAll(/(?<!\\)<\/?([a-z][\w-]*)(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi)) {
-    if (name.toLowerCase() === 'script' || [...attributes.matchAll(/[^\s/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g)]
-      .some(([attribute]) => /^on[a-z][\w:-]*\s*=/i.test(attribute))) unsafeMarkup = true;
-    else markup = true;
+  const prose = proseLines.join('\n');
+  for (const { 0: tag, index } of prose.matchAll(htmlTags)) {
+    if (prose[index - 1] === '\\') continue;
+    if (!unsafeTag(tag)) markup = true;
     for (const [, name, double, single, bare] of tag.matchAll(/\s(href|src|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
       links.push({ image: name.toLowerCase() !== 'href', href: double ?? single ?? bare });
     }
   }
-  return { tables, links, markup, unsafeMarkup };
+  return { tables, links, markup };
 }
+
+const normalizeVisualReference = (text: string) =>
+  text.replace(/\\([!-\/:-@\[-\x60{-~])/g, '$1').replace(/"/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 export function referencedConversionAssets(sections: AgentSection[]) {
   const refs = linkDefinitions(sections);
@@ -251,8 +320,8 @@ export function validateConversion(segments: Segment[], inventory: readonly stri
     if (!expectedLocators.has(locator) || locators.has(locator) || !unit && !text.trim()) report('coverage', locator);
     if (unit === 'unsupported') report('unsupported', locator, 'warning');
     locators.add(locator);
-    const { tables, links, markup, unsafeMarkup } = structure(text, refs);
-    if (unsafeMarkup) report('unsafe-markup', locator);
+    const { tables, links, markup } = structure(text, refs);
+    if (unsafeConversionMarkup(text)) report('unsafe-markup', locator);
     if (markup) report('markup', locator, 'warning');
     if (tables.includes('invalid')) report('table', locator);
     for (const { image, href } of links) {
@@ -276,12 +345,15 @@ export function validateConversion(segments: Segment[], inventory: readonly stri
     for (const video of before.text.matchAll(/video at original (?:page|slide) \d+/g)) {
       if (!text.includes(video[0])) report('video', locator);
     }
-    if (before.visuals?.some(visual => !text.includes(visual))) report('coverage', locator);
+    if (before.visuals?.length) {
+      const normalized = normalizeVisualReference(text);
+      if (before.visuals.some(visual => !normalized.includes(normalizeVisualReference(visual)))) report('visual-reference', locator);
+    }
   }
   for (const locator of inventory) if (!locators.has(locator)) report('coverage', locator);
   if (!segments.length) report('coverage', 'source');
   if (segments.length > 1 && segments.some(({ text }) => /<\/?[a-z]/i.test(text)) &&
-      !issues.some(({ code }) => code === 'unsafe-markup') && structure(segments.map(({ text }) => text).join('\n\n'), refs).unsafeMarkup) {
+      !issues.some(({ code }) => code === 'unsafe-markup') && unsafeConversionMarkup(segments.map(({ text }) => text).join('\n\n'))) {
     report('unsafe-markup', 'converted.md');
   }
   if (segments.length > 1500 || segments.reduce((total, item) => total + Buffer.byteLength(item.text) + 2, 0) > conversionMarkdownLimit) {
@@ -299,7 +371,7 @@ export function convertAgentOutput(value: unknown, segments: readonly AgentSecti
         !section.text.isWellFormed() || section.text.length > conversionMarkdownLimit)) {
     throw new Error('Invalid conversion sections');
   }
-  if (images !== undefined && (!Array.isArray(images) || images.length > 12 || images.some(image =>
+  if (images !== undefined && (!Array.isArray(images) || images.length > conversionImageLimit || images.some(image =>
     !/^image:[1-9]\d{0,2}$/.test(image?.asset) || !image.embedded || !mediaExt.has(image.embedded.mime) ||
       image.embedded.mime === 'image/svg+xml' || typeof image.embedded.base64 !== 'string' || image.embedded.base64.length > 11_184_812))) {
     throw new Error('Invalid conversion assets');

@@ -3,10 +3,21 @@ const sectionMarker = /^<!-- oep:section (\S+) -->[ \t]*$/;
 export function* markdownLines(markdown) {
   const lines = markdown.split(/\r\n?|\n/);
   let fence;
+  let fenceIndent = 0;
   let htmlEnd;
+  const listIndents = [];
   for (let index = 0, offset = 0; index < lines.length; index++) {
     const line = lines[index];
-    if (htmlEnd === null && /^[ \t]*$/.test(line)) htmlEnd = undefined;
+    const blank = /^[ \t]*$/.test(line);
+    const indent = /^ */.exec(line)[0].length;
+    // A code block belonging to a list item ends when nonblank content leaves that item.
+    if (fence && !blank && indent < fenceIndent) fence = undefined;
+    if (!fence && !blank) {
+      while (listIndents.length && indent < listIndents.at(-1)) listIndents.pop();
+      const item = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?=\S)|(?=[ \t]|$))/.exec(line)?.[0];
+      if (item) listIndents.push(item.endsWith(' ') ? item.length : item.length + 1);
+    }
+    if (htmlEnd === null && blank) htmlEnd = undefined;
     const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     const openingFence = htmlEnd === undefined && !fence && delimiter &&
       (delimiter[1][0] === '~' || !delimiter[2].includes('`')) ? delimiter[1] : undefined;
@@ -14,7 +25,10 @@ export function* markdownLines(markdown) {
       delimiter[1].length >= fence.length && /^[ \t]*$/.test(delimiter[2]));
     yield { lines, index, line, offset, fenced: Boolean(fence), openingFence, closingFence };
     if (closingFence) fence = undefined;
-    else if (openingFence) fence = openingFence;
+    else if (openingFence) {
+      fence = openingFence;
+      fenceIndent = listIndents.at(-1) ?? 0;
+    }
     else if (!fence) {
       // A fence-looking line in a raw HTML block does not start a code block.
       if (htmlEnd === undefined) {
@@ -47,8 +61,8 @@ export function escapeSourceMarkers(markdown, closeFence) {
   let escaped = '';
   let fence;
   for (const { line, offset, fenced, openingFence, closingFence } of markdownLines(markdown)) {
-    if (openingFence) fence = openingFence;
-    if (closingFence) fence = undefined;
+    if (!fenced) fence = openingFence ? /^ */.exec(line)[0] + openingFence : undefined;
+    else if (closingFence) fence = undefined;
     if (!fenced && sectionMarker.test(line)) {
       escaped += markdown.slice(start, offset) + '\\';
       start = offset;
