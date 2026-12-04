@@ -6,6 +6,7 @@ import { skillResourceArgs } from './capability-library.ts';
 import { openWorkspaceFile, scopedPath } from './workspace.ts';
 import { createWorkspaceOutput, writeWorkspaceFile } from './workspace-write.ts';
 import type { OutputDirectory } from './workspace-write.ts';
+import { validDocumentRoot } from './project-document-paths.ts';
 
 export const fileWriteLimit = 64 * 1024;
 export const workbookInput = 'workbook.json';
@@ -20,6 +21,14 @@ export function validOutputName(value: unknown): value is string {
 export function fileReadArgs(args: Record<string, unknown>) {
   if ('reference' in args) return referenceReadArgs(args);
   if ('skill' in args) return skillResourceArgs(args);
+  if ('historyQuery' in args || 'historyAfter' in args) {
+    const { projectPath, historyQuery, historyAfter, ...extra } = args;
+    const path = typeof projectPath === 'string' ? projectPath.split('/') : [];
+    return !Object.keys(extra).length && validDocumentRoot(path[0]) &&
+      /^(?:(?:HANDOFF|TASKS|DECISIONS|PLAN|ARCHITECTURE|REQUIREMENTS)\.md|history(?:\/(?:\d{4}-(?:0[1-9]|1[0-2])|DECISIONS-\d{4})\.md)?)$/.test(path.slice(1).join('/')) &&
+      (historyQuery === undefined || typeof historyQuery === 'string' && historyQuery.length > 0 && historyQuery.length <= 200) &&
+      (historyAfter === undefined || typeof historyAfter === 'number' && Number.isSafeInteger(historyAfter) && historyAfter >= 0);
+  }
   if (Object.keys(args).length !== 1) return false;
   return validOutputName(args.name) ||
     typeof args.projectPath === 'string' && args.projectPath.length <= 240 ||

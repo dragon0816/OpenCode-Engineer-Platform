@@ -12,6 +12,7 @@ import type { OutputDirectory } from './workspace-write.ts';
 import { UnverifiedWorkspaceCleanup } from './workspace-task.ts';
 import { projectSkills } from './capability-library.ts';
 import { checkDirectory, scopedPath } from './workspace.ts';
+import { projectMemoryFile, projectMemoryGit } from './project-memory-worker.ts';
 
 type Staged = ReturnType<ExternalCopy['stage']>;
 type WithoutCheck<T extends unknown[]> = T extends [...infer Args, unknown] ? Args : never;
@@ -55,6 +56,8 @@ const tasks = {
   exploreProjectFolder: (...args: WithoutCheck<Parameters<typeof exploreProjectFolder>>) => exploreProjectFolder(...args, check),
   checkProjectPreview: (...args: WithoutCheck<Parameters<typeof checkProjectPreview>>) => checkProjectPreview(...args, check),
   projectProposal: (...args: WithoutCheck<Parameters<typeof verifyProjectProposal>>) => verifyProjectProposal(...args, check),
+  projectMemoryFile: (...args: WithoutCheck<Parameters<typeof projectMemoryFile>>) => projectMemoryFile(...args, cancellation),
+  projectMemoryGit: (...args: WithoutCheck<Parameters<typeof projectMemoryGit>>) => projectMemoryGit(...args, cancellation),
   prepareProjectEdit: (...args: WithoutCheck<Parameters<typeof prepareProjectEdit>>) => prepareProjectEdit(...args, check),
   writeProjectEdit: (...args: WithoutCheck<Parameters<typeof writeProjectEdit>>) => writeProjectEdit(...args, check),
   stageCopy(root: string, runId: string, snapshot: Snapshot, dedicatedRoot: boolean) {
@@ -73,18 +76,18 @@ const tasks = {
   },
   discardCopy(run: OutputDirectory) { new ExternalCopy(run).discard(check); },
 };
-export type WorkspaceTask = { [K in keyof typeof tasks]: { args: Parameters<(typeof tasks)[K]>; result: ReturnType<(typeof tasks)[K]> } };
+export type WorkspaceTask = { [K in keyof typeof tasks]: { args: Parameters<(typeof tasks)[K]>; result: Awaited<ReturnType<(typeof tasks)[K]>> } };
 export type WorkspaceRequest = { operation: keyof WorkspaceTask; args: unknown[]; cancellation: Int32Array };
 export type WorkspaceTaskReply = { result: unknown } | { status: number; code: HttpError['detail']['code']; params: HttpError['detail']['params'] } |
   { code: DelegationError['code']; item: DelegationError['item'] } | { failed: true } | { unverifiedCleanup: true };
 
-function execute(request: WorkspaceRequest): WorkspaceTaskReply {
+async function execute(request: WorkspaceRequest): Promise<WorkspaceTaskReply> {
   try {
     const { operation, args } = request;
     cancellation = request.cancellation;
     check();
     const task = tasks[operation as keyof WorkspaceTask] as (...values: typeof args) => unknown;
-    return { result: task(...args) };
+    return { result: await task(...args) };
   } catch (error) {
     if (error instanceof UnverifiedWorkspaceCleanup) return { unverifiedCleanup: true };
     if (error instanceof HttpError) return { status: error.status, code: error.detail.code, params: error.detail.params };
@@ -93,5 +96,6 @@ function execute(request: WorkspaceRequest): WorkspaceTaskReply {
   }
 }
 
-if (workerData) parentPort!.postMessage(execute(workerData));
-else parentPort!.on('message', (request: WorkspaceRequest) => parentPort!.postMessage(execute(request)));
+const reply = async (request: WorkspaceRequest) => parentPort!.postMessage(await execute(request));
+if (workerData) void reply(workerData);
+else parentPort!.on('message', reply);

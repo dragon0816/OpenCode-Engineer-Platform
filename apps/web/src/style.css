@@ -767,6 +767,12 @@ summary { cursor: pointer; }
 .project-rail-open[aria-current="true"] { border-color: var(--link); color: var(--link); background: var(--selected); }
 .project-rail-open :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-rail-open small { color: var(--muted); }
+.project-memory-editor { box-sizing: border-box; font-family: ui-monospace, monospace; }
+.project-document-tabs { display: flex; gap: var(--space-1); overflow: auto; margin-block-end: var(--space-2); }
+.project-document-tabs button { flex: none; }
+.project-document-tabs [aria-selected="true"] { background: var(--selected); color: var(--link); }
+.project-memory-items li { margin-block: var(--space-2); overflow-wrap: anywhere; }
+.project-memory-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 #archived-projects { margin-block-start: var(--space-2); }
 #archived-project-list { display: grid; gap: var(--space-1); margin-block-start: var(--space-1); }
 .archived-project-name { min-inline-size: 0; }

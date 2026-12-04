@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { relative, isAbsolute, sep } from 'node:path';
+import { join, relative, isAbsolute, sep } from 'node:path';
 import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import type { ChatService } from '../http/chat.ts';
@@ -18,7 +18,8 @@ const isInside = (root: string, path: string) => {
   const tail = relative(root, path);
   return !isAbsolute(tail) && tail !== '..' && !tail.startsWith('..' + sep);
 };
-export const blockedExternalName = /(?:^|\/)(?:\.(?:git|env|ssh|claude|codex)(?:[./]|$)|(?:AGENTS|CLAUDE)\.md(?:\/|$)|\.mcp\.json$|(?:credentials|secrets)(?:[./]|$))|\.(?:pem|pfx|key)$/i;
+export const reservedProjectMemoryPath = /(?:^|[\\/])\.oep(?:[\\/]|$)/i;
+export const blockedExternalName = /(?:^|\/)(?:\.(?:git|env|ssh|claude|codex)(?:[./]|$)|\.oep(?:\/|$)|(?:AGENTS|CLAUDE)\.md(?:\/|$)|\.mcp\.json$|(?:credentials|secrets)(?:[./]|$))|\.(?:pem|pfx|key)$/i;
 export const blockedExternalText = /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:^|[\s"'=])(?:sk-(?:proj-|ant-)?[a-z\d_-]{24,}|gh[pousr]_[a-z\d]{30,})\b/i;
 const sourceVersion = (file: SnapshotFile): string =>
   sha256(canonical([file.sourceId, file.sha256, file.projection?.sha256 ?? null, file.parents.map(sourceVersion)]));
@@ -29,18 +30,20 @@ export const externalExtension = (name: string) => /\.[a-z0-9]{1,8}$/i.exec(name
 
 // Classification labels no longer stop work from reaching a helper (DECISIONS 2026-11-30); only secrets are held back.
 export function collectExternalReferences(references: LocalReferences | undefined, session: string, ids: string[],
-  workspaceLabel: Classification, room: number, projectLabel?: (path: string) => Classification | undefined) {
+  workspaceLabel: Classification, room: number, projectLabel?: (path: string) => Classification | undefined,
+  reserved?: (path: string) => boolean) {
   const entries: Resolved[] = [];
   const revisions: string[] = [];
   for (const id of ids) {
     const reference = references?.get(session, id);
     if (!reference || !references) throw new DelegationError('external-changed', id);
-    if (blockedExternalName.test(reference.name)) throw new DelegationError('external-secret', reference.name);
+    if (blockedExternalName.test(reference.name) || reservedProjectMemoryPath.test(reference.path) || reserved?.(reference.path)) throw new DelegationError('external-secret', reference.name);
     const classification = projectLabel?.(reference.path);
     const label = strictest([workspaceLabel, reference.classification, ...(classification ? [classification] : [])]);
     const selection = references.externalSelection(reference, room, maxUpload, maxReferences - entries.length);
     if ('error' in selection) throw new DelegationError(selection.error === 'external-input-limit' ? selection.error : 'external-changed', reference.name);
     for (const { path, identity, data: encoded } of selection.files) {
+      if (path && (reservedProjectMemoryPath.test(path) || reserved?.(join(reference.path, path)))) continue;
       const displayName = path ? `${reference.name}/${path}` : reference.name;
       const data = Buffer.from(encoded, 'base64');
       if (blockedExternalName.test(displayName) || blockedExternalText.test(data.toString('utf8'))) {
@@ -202,7 +205,7 @@ export class ExternalSources {
     if (remaining < 0) throw new DelegationError('external-input-limit');
     const originLabel = this.store.external.workspace(this.workspace(session)) ?? 'unclassified';
     const references = collectExternalReferences(this.chat.references, session.id, referenceIds, originLabel, remaining,
-      (path) => this.store.assistantProjects?.classificationForPath(path));
+      path => this.store.assistantProjects?.classificationForPath(path), path => Boolean(this.store.assistantProjects?.reservedDocumentReference(path)));
     for (const { file, data } of references.entries) { files.push(file); buffers.push(data); }
     if (taskFile.bytes > 16_000 || new Set(files.map(({ name }) => name.toLowerCase())).size !== files.length) {
       throw new DelegationError('external-invalid-input');
@@ -247,6 +250,7 @@ export class ExternalSources {
       let path: string;
       try { path = scopedPath(folder, descriptor.path); }
       catch { throw new DelegationError('external-changed'); }
+      if (this.store.assistantProjects?.reservedDocumentReference(path)) throw new DelegationError('external-provenance-missing');
       rootLabel = this.store.assistantProjects?.classificationForPath(path) ?? 'public';
       try {
         checkDirectory(folder);

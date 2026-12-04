@@ -75,7 +75,7 @@ async function encodeAvatar(file) {
   return btoa(Array.from(new Uint8Array(await file.arrayBuffer()), (byte) => String.fromCharCode(byte)).join(''));
 }
 
-export function bindAgents({ onChange, close, afterCreate, openProjectChanges, openProjectWorkflow, openChannels, manageChannel,
+export function bindAgents({ onChange, close, afterCreate, openProjectChanges, openProjectWorkflow, openProjectMemory, openChannels, manageChannel,
   openMcp, openSkills, openDelegationBudgets, deleteAgent, restoreAgent, archiveProject, unarchiveProject, openSecretEntry }) {
   const view = document.getElementById('agent-view');
   const title = document.getElementById('agent-title');
@@ -221,6 +221,11 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
 
   function projectFolder(parent) {
     const current = entry?.projectFolder;
+    function memoryButtons(container) {
+      const memory = agentButton(message('project.memory'), () => void openProjectMemory(entry.id, memory));
+      const continueWork = agentButton(message('project.memory-continue'), () => void openProjectMemory(entry.id, continueWork, true));
+      container.append(memory, continueWork);
+    }
     if (entry?.id === 'main') {
       parent.append(node('p', message('server.project-main-binding')));
       if (!current) return;
@@ -229,6 +234,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       parent.append(location);
       const review = agentButton(message('project.changes'), () => openProjectChanges(entry.id, review));
       parent.append(review);
+      memoryButtons(parent);
       const targets = snapshot.projectHandoverTargets;
       if (!targets?.length) {
         parent.append(node('p', message('project.handover-empty')));
@@ -340,6 +346,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       const review = agentButton(message('project.changes'), () => openProjectChanges(entry.id, review));
       review.id = 'agent-project-changes';
       group.append(review);
+      memoryButtons(group);
       if (entry.workflows.includes(codingChangeWorkflow)) {
         const coding = agentButton(message('capabilities.title-coding-change'), () => openProjectWorkflow(entry.id, coding));
         group.append(coding);

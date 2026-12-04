@@ -4,6 +4,7 @@ import base64
 import ctypes as c
 from ctypes import wintypes as w
 from contextlib import ExitStack, contextmanager
+from datetime import date
 import hashlib
 import json
 import ntpath
@@ -15,7 +16,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from windows_write import REPARSE, api, check, child, flush, inode, pinned, publish, set_info, verify, win, write_file
+from windows_write import REPARSE, api, check, child, flush, inode, pinned, publish, publish_relative, rename, set_info, verify, win, write_file
 
 
 FILE_LIMIT = 512 * 1024
@@ -133,6 +134,236 @@ def read_chunk(handle, data, length):
     if count.value != length:
         raise ValueError("Incomplete read")
     return data.raw[:length]
+
+
+def memory_version(info):
+    return ':'.join(map(str, (info.volume, inode(info), info.modified.dwHighDateTime, info.modified.dwLowDateTime)))
+
+
+task_lines = re.compile(rb'[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$')
+# Match the whitespace and line terminators used by the TypeScript task parser.
+task_space = r'[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]'
+task_text = rf'((?!{task_space})[^\r\n\u2028\u2029]+)'
+task_trim = re.compile(rf'^{task_space}+|{task_space}+$')
+task_session = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
+typed_task = re.compile(r'^- \[([\da-z_-]{1,80})\] \[(todo|doing|done|blocked)\] \[([\da-z_-]{1,80})\] '
+                        rf'\[(\d{{4}}-\d{{2}}-\d{{2}})\] \[([\da-f-]+)\] {task_text}$', re.I | re.ASCII)
+checkbox_task = re.compile(rf'^{task_space}*[-*] \[([ xX])\] (?:\[?([a-z][a-z\d_-]*-\d+)\]?[: ]+)?{task_text}$',
+                           re.I | re.ASCII)
+
+
+def task_status(line, item_limit):
+    text = line.decode('utf-8', 'replace')
+    typed = typed_task.fullmatch(text) if len(line) <= item_limit else None
+    if (typed and typed[1][0].isalnum() and typed[3][0].isalnum()
+            and (typed[5] == '-' or task_session.fullmatch(typed[5]))):
+        try:
+            # Python dates start at year 1. Leap year 2000 has the same calendar as ISO year 0000.
+            date.fromisoformat('2000' + typed[4][4:] if typed[4].startswith('0000-') else typed[4])
+            return typed[1].lower(), typed[2].lower()
+        except ValueError:
+            pass
+    checkbox = checkbox_task.fullmatch(text)
+    if checkbox:
+        stable = re.sub(r'^([-*] )\[[ xX]\]', r'\1[ ]', task_trim.sub('', text))
+        key = checkbox[2].lower() if checkbox[2] else 'task-' + hashlib.sha256(stable.encode('utf-8')).hexdigest()[:16]
+        return key, 'todo' if checkbox[1] == ' ' else 'done'
+
+
+def memory_tasks(handle, size, maximum, request, head, target=None):
+    scan = request['scan']
+    item_limit = request['item']
+    ranges = [(0, size)] if size <= scan else [(0, scan // 2), (size - scan // 2, scan // 2)]
+    rows = {}
+    for start, length in ranges:
+        check(seek(handle, start, None, 0))
+        block = read_chunk(handle, c.create_string_buffer(length), length)
+        for match in task_lines.finditer(block):
+            if start and match.start() == 0 or start + length < size and match.end() == length:
+                continue
+            line = match[0].rstrip(b'\r\n')
+            task = task_status(line, item_limit)
+            if task and (target is None or task[0] == target):
+                key, status = task
+                rows.pop(key, None)
+                rows[key] = (status, line, start + match.end() <= maximum)
+    if target is not None:
+        if target not in rows:
+            return {'issue': 'size'} if size > scan else {'data': None}
+        _, line, editable = rows[target]
+        if len(line) > maximum:
+            return {'issue': 'size'}
+        return {'data': base64.b64encode(line).decode('ascii'), 'editable': editable and size <= scan}
+    heading, _, rest = head.partition(b'\n')
+    heading = heading[:maximum // 8].decode('utf-8', 'ignore').encode('utf-8')
+    sample = bytearray(heading + b'\n')
+    # Keep the most recent open rows first. Superseded rows never re-enter through the head notes.
+    selected = []
+    occupied = len(sample)
+    for done in (False, True):
+        for status, line, _ in reversed(rows.values()):
+            if (status == 'done') == done and occupied + len(line) < maximum:
+                selected.append(line)
+                occupied += len(line) + 1
+    sample.extend(b''.join(line + b'\n' for line in reversed(selected)))
+    for line in rest.splitlines():
+        if not task_status(line, item_limit) and len(sample) + len(line) < maximum:
+            sample.extend(line + b'\n')
+    return sample
+
+
+def memory_sample(handle, size, maximum, request):
+    mode = request['sample']
+    buffer = c.create_string_buffer(maximum)
+    if mode == 'tail':
+        check(seek(handle, size - maximum, None, 0))
+        return read_chunk(handle, buffer, maximum).partition(b'\n')[2]
+    head = read_chunk(handle, buffer, maximum)
+    head = head.rpartition(b'\n')[0] + b'\n' if b'\n' in head else head
+    if mode != 'tasks':
+        return head
+    return memory_tasks(handle, size, maximum, request, head)
+
+
+def memory_append(handle, info, size, request, data):
+    offset = request['size']
+    before = request['before']
+    if not isinstance(offset, int) or not 0 <= offset <= size or size > offset + len(data):
+        return {'issue': 'conflict'}
+    version = memory_version(info)
+    check(seek(handle, offset, None, 0))
+    if size != offset:
+        # Recover a committed or interrupted append without duplicating it.
+        suffix = read_chunk(handle, c.create_string_buffer(size - offset), size - offset)
+        if version.split(':')[:2] != before.split(':')[:2] or not data.startswith(suffix):
+            return {'issue': 'conflict'}
+        data = data[len(suffix):]
+    elif version != before:
+        return {'issue': 'conflict'}
+    if data:
+        count = w.DWORD()
+        check(write_file(handle, data, len(data), c.byref(count), None))
+        if count.value != len(data):
+            raise ValueError('Incomplete append')
+        check(flush(handle))
+    return {}
+
+
+def project_memory(root, expected, relative, request):
+    operation = request['operation']
+    guidance = operation == 'read' and relative in ('AGENTS.md', 'CLAUDE.md')
+    if not guidance and not re.fullmatch(r'(?:\.oep|docs)/(?:HANDOFF\.md|TASKS\.md|DECISIONS\.md|PLAN\.md|ARCHITECTURE\.md|REQUIREMENTS\.md|'
+                                         r'diffs\.json|documents\.json|transaction\.json|history(?:/(?:\d{4}-\d{2}|DECISIONS-\d{4})\.md)?)', relative):
+        raise ValueError('Invalid project memory path')
+    maximum = request.get('maximum', 0)
+    if not isinstance(maximum, int) or not 0 <= maximum <= 256 * 1024 * 1024:
+        raise ValueError('Invalid project memory size')
+    with ExitStack() as stack:
+        parent = stack.enter_context(pinned(root, expected))
+        *parts, name = relative.split('/')
+        directory = root
+        try:
+            for part in parts:
+                try:
+                    parent = stack.enter_context(child(parent, part, True))
+                except FileNotFoundError:
+                    if operation != 'write':
+                        raise
+                    parent = stack.enter_context(child(parent, part, True, create=True))
+                directory = ntpath.join(directory, part)
+                verify(parent, directory, True, exact=True)
+            path = ntpath.join(directory, name)
+            if operation == 'list' and name == 'history':
+                with child(parent, name, True) as history:
+                    verify(history, path, True, exact=True)
+                    return {'names': sorted((name for name in os.listdir('\\\\?\\' + path)
+                                             if re.fullmatch(r'(?:\d{4}-\d{2}|DECISIONS-\d{4})\.md', name)), reverse=True)}
+            mutable = operation in ('append', 'quarantine')
+            try:
+                original = stack.enter_context(child(parent, name, False, read=not mutable, modify=mutable, replace=operation == 'write'))
+            except FileNotFoundError:
+                original = None
+            before = None
+            if original is not None:
+                info = verify(original, path, False, exact=True)
+                size = info.size_hi << 32 | info.size_lo
+                if operation == 'quarantine':
+                    if relative not in ('.oep/documents.json', '.oep/transaction.json'):
+                        raise ValueError('Invalid quarantine path')
+                    stamp = request['stamp']
+                    if not re.fullmatch(r'\d+-[a-f0-9]{32}', stamp):
+                        raise ValueError('Invalid quarantine timestamp')
+                    rename(original, parent, name.removesuffix('.json') + '.corrupt-' + stamp + '.json')
+                    return {}
+                if operation == 'append':
+                    if not relative.startswith('docs/') or not name.endswith('.md') or len(parts) != 1:
+                        raise ValueError('Invalid append path')
+                    data = base64.b64decode(request['data'], validate=True)
+                    if len(data) > maximum:
+                        return {'issue': 'size'}
+                    return memory_append(original, info, size, request, data)
+                if operation == 'contains':
+                    token = request['id'].encode('ascii')
+                    if not relative.endswith('/DECISIONS.md') or not re.fullmatch(rb'[a-z0-9][a-z0-9_-]*', token, re.I) or not maximum:
+                        raise ValueError('Invalid decision lookup')
+                    pattern = re.compile(rb'(?:^|\n)## \d{4}-\d{2}-\d{2} \xc2\xb7 ' + re.escape(token) + rb' \xc2\xb7 ', re.I)
+                    buffer = c.create_string_buffer(maximum)
+                    prefix = b''
+                    left = size
+                    while left:
+                        length = min(left, maximum)
+                        data = prefix + read_chunk(original, buffer, length)
+                        if pattern.search(data):
+                            return {'found': True}
+                        prefix = data[-(len(token) + 32):]
+                        left -= length
+                    return {'found': False}
+                if operation == 'task':
+                    target = request['id']
+                    if not relative.endswith('/TASKS.md') or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', target):
+                        raise ValueError('Invalid task lookup')
+                    result = memory_tasks(original, size, maximum, request, b'', target)
+                    return {**result, 'version': memory_version(info)}
+                if operation == 'read' and request.get('sample') and size > maximum:
+                    sample = memory_sample(original, size, maximum, request)
+                    return {'data': base64.b64encode(sample).decode('ascii'), 'size': size, 'version': memory_version(info), 'partial': True}
+                if size > maximum:
+                    return {'issue': 'size'}
+                before = read_chunk(original, c.create_string_buffer(min(maximum, size)), size)
+            if operation in ('read', 'task'):
+                return ({'data': None} if before is None else
+                        {'data': base64.b64encode(before).decode('ascii'), 'size': size, 'version': memory_version(info)})
+            if operation == 'contains':
+                return {'found': False}
+            if operation == 'append':
+                return {'issue': 'conflict'}
+            if operation == 'quarantine':
+                return {}
+            if operation != 'write':
+                raise ValueError('Invalid project memory operation')
+            digest = None if before is None else hashlib.sha256(before).hexdigest()
+            if digest != request['before']:
+                return {'issue': 'conflict'}
+            data = base64.b64decode(request['data'], validate=True)
+            if len(data) > maximum:
+                return {'issue': 'size'}
+
+            def check_current():
+                if original is not None:
+                    with child(parent, name, False, read=True, replace=True) as current:
+                        if inode(verify(current, path, False, exact=True)) != inode(info):
+                            raise ValueError('Project memory changed')
+
+            publish_relative(parent, directory, name, data, check_current, replace=original is not None)
+            return {}
+        except FileNotFoundError:
+            if operation in ('read', 'task'):
+                return {'data': None}
+            if operation == 'list':
+                return {'names': []}
+            if operation == 'contains':
+                return {'found': False}
+            raise
 
 
 def preview(root, expected_inode, relative):
@@ -334,6 +565,16 @@ def verify_permissions(path, identity, grant):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ['memory']:
+            for line in sys.stdin.buffer:
+                path, identity, relative, request = json.loads(line)
+                try:
+                    fixed_ntfs(path)
+                    result = project_memory(path, project_inode(identity), relative, request)
+                except (OSError, ValueError):
+                    result = {'issue': 'unavailable'}
+                print(json.dumps(result), flush=True)
+            sys.exit(0)
         action, path, identity, *rest = sys.argv[1:]
         fixed_ntfs(path)
         if action == "validate" and not rest:

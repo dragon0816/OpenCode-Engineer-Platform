@@ -2,6 +2,7 @@ import { docsTool, ownerProductTools } from './product-tools.ts';
 import { secretRequestTool } from '../runs/secret-entry.ts';
 import { officeToolNames } from './office-tools.ts';
 import { terminalTool } from './terminal-tools.ts';
+import { projectDocumentsTool } from '../runs/project-memory-format.ts';
 import { helpReadTool, helpSearchTool, statusTool } from '../help/tools.ts';
 export { statusTool } from '../help/tools.ts';
 
@@ -31,13 +32,13 @@ export const builderToolNames = ['oep_capability_catalog', 'oep_capability_forma
 export const pythonTool = 'oep_python';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
   workflowTool, workflowPreviewTool, listSpecialistsTool, delegateTool, delegationResultTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
-  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool, helpSearchTool, helpReadTool];
+  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool, helpSearchTool, helpReadTool, projectDocumentsTool];
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean; help?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean; builder?: boolean; python?: boolean;
   custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean;
-  secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean };
+  secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean; projectDocuments?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -61,6 +62,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.status && !scope.help) allow(statusTool);
   if (scope.files || scope.readOnlyFiles) allow(readFileTool);
   if (scope.files) allow(writeFileTool);
+  if (scope.projectDocuments) allow(projectDocumentsTool);
   if (scope.workbook) allow(writeWorkbookTool);
   if (scope.knowledge) allow(knowledgeTool);
   for (const name of scope.skills ?? []) allow('skill', name);

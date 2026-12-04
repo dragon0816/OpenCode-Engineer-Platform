@@ -4,7 +4,7 @@ import { officeToolNames, officeToolTarget } from '../opencode/office-tools.ts';
 import type { OfficeCapabilities } from '../runs/office-capabilities.ts';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as background, setTimeout as delay } from 'node:timers/promises';
 import type { ModelCall, RunRecord, RunState, WorkflowRound } from '../../../../packages/contracts/src/run.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import type { AskRequest } from '../../../../packages/knowledge/src/ask.ts';
@@ -92,6 +92,9 @@ import { terminalGitExecutable } from '../runs/terminal-git.ts';
 import { type BusyInputMode, type RouteReason } from '../runs/turn-routing.ts';
 import type { RoutedMessage } from '../runs/routed-messages.ts';
 import { deliveryProven } from '../opencode/merged-messages.ts';
+import { ProjectMemory, projectCommandFingerprint } from '../runs/project-memory.ts';
+import { isProjectTestCommand, progressSummary, projectDocumentsTool } from '../runs/project-memory-format.ts';
+import { reservedDocumentPath } from '../runs/project-document-paths.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
@@ -318,10 +321,13 @@ type SubmitResult = (ReturnType<typeof publicRun> & { modelFallback?: string }) 
 /** Why a turn has not started yet: all turn seats are taken, or another turn is changing the same project folder. */
 type QueueReason = 'pool' | 'project' | 'model';
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
+const projectMemories = new WeakMap<WebStore, ProjectMemory>();
 
 export class ChatService {
   readonly attachments: AttachmentService;
   readonly references?: LocalReferences;
+  readonly projectMemory?: ProjectMemory;
+  private readonly memoryWrites = new Map<string, Promise<void>>();
   private readonly store: WebStore;
   private readonly ledger: WebStore;
   private readonly runtime: RuntimeConnection;
@@ -465,6 +471,11 @@ export class ChatService {
     this.productDocs = productDocs;
     this.doctor = doctor;
     this.proposals = proposals;
+    if (ledger.assistantProjects) {
+      // Web and Telegram share the physical writer and recovery notifications.
+      this.projectMemory = projectMemories.get(ledger) ?? new ProjectMemory(ledger.assistantProjects, runtime.redact);
+      projectMemories.set(ledger, this.projectMemory);
+    }
     if (!dispatcher) {
       const shared = standaloneDispatchers.get(ledger) ?? { dispatcher: new Dispatcher(ledger.workItems), users: 0 };
       standaloneDispatchers.set(ledger, shared);
@@ -534,6 +545,32 @@ export class ChatService {
       }
       if (this.standalone) void this.dispatcher.start();
     });
+    if (this.projectMemory) void this.replayProjectMemory().catch(() => console.error('OEP could not replay project document updates'));
+  }
+
+  private async replayProjectMemory() {
+    await background();
+    if (this.stop.signal.aborted) return;
+    const activeAgents = new Set(this.ledger.agents().filter(agent => agent.state === 'active').map(agent => agent.id));
+    const candidates: { session: WebSession; run: RunRecord }[] = [];
+    for (const session of this.store.sessions(true)) {
+      const owner = this.store.sessionOwner(session);
+      if (!owner || !activeAgents.has(owner.agentID)) continue;
+      for (const run of this.store.turns(session.id)) {
+        const memory = run.projectMemory;
+        if (!memory || !run.finishedAt || run.unsubmitted || run.projectMemoryUpdate || run.projectMemorySettled ||
+            !memory.helperOutcome && (run.state !== 'verified' || !memory.operations?.length && !progressSummary(memory.evidence))) continue;
+        candidates.push({ session, run });
+      }
+      await background();
+      if (this.stop.signal.aborted) return;
+    }
+    candidates.sort((a, b) => a.run.finishedAt! - b.run.finishedAt!);
+    for (const { session, run } of candidates) {
+      if (this.stop.signal.aborted) return;
+      await this.saveProjectMemory(session, run);
+      await background();
+    }
   }
 
   projectRoot(project: ProjectID) {
@@ -565,7 +602,7 @@ export class ChatService {
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
     browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean;
-      secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean } = {}) {
+      secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean; projectDocuments?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !this.help?.bundle && !task && session.project === 'default'),
@@ -648,6 +685,7 @@ export class ChatService {
         Boolean(this.office && this.runtime.toolTickets) && skillNames.includes(officeSkill),
       python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)),
       projectDelegation: projectBound && (canDelegate || Boolean(delegation?.project?.writable)),
+      projectDocuments: !task && projectBound && Boolean(this.runtime.toolTickets),
       terminal: grantsTerminal({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
         available: Boolean(this.building && this.runtime.toolTickets), agent: owner.agentID,
         projectBound, projectDelegation: delegation?.project?.writable }),
@@ -1028,6 +1066,9 @@ export class ChatService {
     const knowledgeAllowed = Boolean(owner && this.ledger.agentModelSource(owner.agentID) === 'gateway' && this.runtime.toolTickets &&
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
     const projectChanges = owner && this.ledger.assistantProjects?.pendingHelperChanges(owner.agentID, session.id);
+    const memoryBinding = owner && this.ledger.assistantProjects?.get(owner.agentID);
+    const projectMemoryUpdates = memoryBinding && runs.flatMap(run => run.projectMemoryUpdate &&
+      run.projectMemory?.identity === memoryBinding.identity ? [{ ...run.projectMemoryUpdate, run: run.id }] : []);
     return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail,
       ...(previewMessages.length && { previewMessages }),
       runs: runs.map(run => ({ ...publicRun(run), ...(this.queued.has(run.id) && { queued: this.queued.get(run.id) }),
@@ -1038,7 +1079,7 @@ export class ChatService {
       // A conversation OEP opened for a routed message links back to the conversation and message it came from.
       ...(this.store.runStore === 'web' && this.forkedFrom(session.id)),
       attachments: this.store.attachments(session.id).map(publicAttachment), annotations: this.store.annotations(session.id), projectChanges,
-      browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since };
+      projectMemoryUpdates, browserHandoff: readOnly ? undefined : this.runtime.webEdge?.handoff()?.since };
   }
 
   modelSwitchPending(id: string) { return this.switching.has(id); }
@@ -1693,6 +1734,7 @@ export class ChatService {
       this.notify(session.id);
       if (onWorkflowProgress) onWorkflowProgress(workflowConclusions(latest));
     }
+    if (!task) void this.saveProjectMemory(session, this.store.get(run.id));
     // The owner's Stop closed the turn before OpenCode confirmed it: OEP keeps asking in the background.
     if (lateStop && this.stopUnsettled(this.store.get(run.id))) this.stopLate(session, this.store.get(run.id));
     // A turn that is being reconciled keeps its pending messages until the dispatcher records its outcome.
@@ -1701,6 +1743,30 @@ export class ChatService {
     if (state === 'verified') return 'succeeded';
     if (state === 'cancelled' || state === 'indeterminate') return state;
     return 'failed';
+  }
+
+  private saveProjectMemory(session: WebSession, run: RunRecord) {
+    const memory = this.projectMemory;
+    const owner = this.store.sessionOwner(session);
+    if (!memory || !owner || !run.projectMemory || !run.finishedAt || run.projectMemoryUpdate || run.projectMemorySettled ||
+        run.state !== 'verified' && !run.projectMemory.helperOutcome) return;
+    const existing = this.memoryWrites.get(run.id);
+    if (existing) return existing;
+    if (!memory.hasBinding(owner.agentID, run.projectMemory)) {
+      this.store.markProjectMemoryUpdate(run.id, undefined);
+      return;
+    }
+    const saving = memory.record(owner.agentID, session.id, run, this.stop.signal).then(update => {
+      if (this.stop.signal.aborted) return;
+      this.store.markProjectMemoryUpdate(run.id, update ? { revision: update.revision, changes: update.changes } : undefined);
+      if (update) this.notify(session.id);
+    }).catch(error => {
+      if (this.stop.signal.aborted) return;
+      const issue = memory.noteWriteFailure(run.projectMemory!.identity, error);
+      if (issue !== 'project-memory-unavailable') this.store.markProjectMemoryUpdate(run.id, undefined);
+    }).finally(() => this.memoryWrites.delete(run.id));
+    this.memoryWrites.set(run.id, saving);
+    return saving;
   }
 
   private releaseRouted(session: WebSession, runId: string) {
@@ -1841,6 +1907,7 @@ export class ChatService {
     const started = performance.now();
     const timing = new ExternalTiming();
     let executionSignal = signal;
+    let documentEvidence: NonNullable<RunRecord['projectMemory']> | undefined;
     Object.assign(timing.values, item.timings);
     const acceptedMs = timing.values.totalMs;
     timing.add('queueMs', Date.now() - run.createdAt);
@@ -1884,6 +1951,7 @@ export class ChatService {
           active.throwIfAborted();
           delegation?.beforeRequest();
           start();
+          if (project) documentEvidence = (await this.projectMemory?.capture(project.assistant, false, signal))?.capture;
           const helperJob = writerJob ? { id: writerJob.id, projectIdentity } : guardedJob ? { projectIdentity } : undefined;
           this.store.change(run.id, 'running', helperJob ? { external: { ...item, helperJob } } : {});
           this.notify(session.id);
@@ -1922,17 +1990,24 @@ export class ChatService {
         const folders = this.ledger.assistantProjects!;
         const files = proposed.map(({ path, before, after }) => ({ path, before, after: after && Buffer.from(after) }));
         const regeneration = { sessionId: session.id, projectFiles: input.projectFiles ?? [], task: this.runtime.redact(input.text), runId: run.id };
-        if (project.drafts) await folders.continueHelperDraft(project.assistant, project.revision, project.drafts, files, signal, regeneration);
+        if (project.drafts) {
+          await folders.continueHelperDraft(project.assistant, project.revision, project.drafts, files, signal, regeneration);
+          if (documentEvidence) documentEvidence.evidence.staged = folders.pendingHelperChanges(project.assistant, session.id)
+            .some(change => change.runId === run.id) ? 1 : 0;
+        }
         else {
           if (delegation?.project?.current() === false) throw new DelegationError('external-settings-changed');
           const change = await folders.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local',
             files, project.revision, signal, regeneration, run.id);
-          if (change.state === 'applied') applied = files.filter(({ after }) => after !== null).map(({ path }) => path);
-          if (change.state === 'pending') pendingReview = { assistantId: project.assistant, ids: [change.id] };
+          if (change?.state === 'applied') applied = change.files.filter(({ after }) => after !== null).map(({ path }) => path);
+          if (change?.state === 'pending') pendingReview = { assistantId: project.assistant, ids: [change.id] };
+          if (documentEvidence && change?.state === 'applied') documentEvidence.evidence.applied = 1;
+          if (documentEvidence && change?.state === 'pending') documentEvidence.evidence.staged = 1;
         }
       });
       check();
       this.store.change(run.id, 'verified', { finishedAt: Date.now(),
+        ...(documentEvidence && { projectMemory: { ...documentEvidence, helperOutcome: 'completed' } }),
         ...(delegation && { ...this.delegatedReply(result.reply, applied), delegationProjectReviews: pendingReview }),
         external: { ...item, reply, copyDirectory, manifestSha256, timings: report(),
           ...(result.session && { helperSession: { id: result.session, scope } }),
@@ -1959,6 +2034,8 @@ export class ChatService {
       const partial = this.externalReplies.get(run.id);
       const prior = this.store.get(run.id);
       this.store.change(run.id, state, { finishedAt: Date.now(), ...(state === 'failed' && prior.state === 'accepted' && { unsubmitted: true }),
+        ...(documentEvidence && state !== 'indeterminate' && prior.state !== 'accepted' &&
+          { projectMemory: { ...documentEvidence, helperOutcome: state } }),
         external: { ...prior.external!, issue, timings: report(),
         ...(partial && { reply: partial }) } });
     } finally { this.externalReplies.delete(run.id); }
@@ -2132,6 +2209,10 @@ export class ChatService {
     this.ownerStops.delete(run.id);
     this.modelSeat.release(item.id);
     this.ledger.assistantProjects?.writers.release(run.id);
+    if (outcome === 'succeeded') {
+      const session = this.store.sessions().find(({ upstreamID }) => upstreamID === run.sessionID);
+      if (session) void this.saveProjectMemory(session, this.store.get(run.id));
+    }
     this.endedHelpers.delete(run.id);
     clearInterval(this.helperRechecks.get(item.id));
     this.helperRechecks.delete(item.id);
@@ -2619,6 +2700,13 @@ export class ChatService {
       if (startup) startup.phase('prompt');
       if (startup && this.runtime.toolTickets) this.doctor?.event('mcp', 'broker-ready');
       const files = runFiles(run.workspace, run.id);
+      const memory = !task ? this.projectMemory : undefined;
+      let projectMemory: Awaited<ReturnType<ProjectMemory['capture']>>;
+      const recordMemoryChange = (kind: 'applied' | 'staged' | 'commands' | 'tests') => {
+        if (!projectMemory) return;
+        projectMemory.capture.evidence[kind] = (projectMemory.capture.evidence[kind] ?? 0) + 1;
+        this.store.recordProjectMemory(run.id, projectMemory.capture);
+      };
       const selected = this.pendingFiles(session, input.attachments, scope.origin === 'web');
       const parts = this.attachments.prompt(session.id, this.workspace(session), selected.uploads);
       const referenceContext = selected.references.size ? [
@@ -2701,7 +2789,8 @@ export class ChatService {
       }
       // What belongs to this turn, then what is sent again with every turn (left out of earlier turns' messages when a
       // later request carries them as history: see withoutStandingContext).
-      const additional = turnContext([quote, parts.text, fileReferences, referenceContext, output, resultContext],
+      const additional = (projection: string | undefined) => turnContext(
+        [quote, parts.text, fileReferences, referenceContext, output, resultContext, projection],
         [earlierFiles, assistant, knowledgeGuidance, biQuerySkill(scope.bi), earlierResults, workflowContext, previewContext, docsGuidance, proposalGuidance, secretGuidance]);
       signal.throwIfAborted();
       let writerQueue = Promise.resolve();
@@ -2800,6 +2889,15 @@ export class ChatService {
           url: this.runtime.redact(result.url) };
       };
       const invoke: import('../opencode/tool-tickets.ts').RunTools = async (name, args, toolSignal) => {
+        if (name === projectDocumentsTool) {
+          if (!memory || !projectMemory || !liveScope()) return { isError: true, error: 'project-memory-unavailable' };
+          try {
+            const operation = await memory.operation(scope.agentID, projectMemory.capture, args, toolSignal);
+            (projectMemory.capture.operations ??= []).push({ ...operation });
+            this.store.recordProjectMemory(run.id, projectMemory.capture);
+            return { status: 'queued-for-verified-settlement' };
+          } catch (error) { return projectReadFailure(error); }
+        }
         if (startup) startup.phase('tools');
         const officeTarget = officeToolTarget(name);
         if (officeTarget) {
@@ -3072,9 +3170,18 @@ export class ChatService {
             if (!binding || !projects) return { isError: true, error: 'terminal-project-unavailable' };
             try {
               const folder = binding.path;
+              const tracksMemory = projectMemory?.capture.identity === binding.identity && projectMemory.capture.bindingRevision === binding.revision;
               const outcome = await projects.writerJobs.run(binding.identity, writer,
-                { kind: 'command', project: scope.agentID, session: session.id }, toolSignal,
-                (job, active) => runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job));
+                { kind: 'command', project: scope.agentID, session: session.id }, toolSignal, async (job, active) => {
+                  const before = tracksMemory ? await projectCommandFingerprint(folder, active) : undefined;
+                  const outcome = await runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job);
+                  if (!outcome.isError && !outcome.stopped && before) {
+                    const after = await projectCommandFingerprint(folder, active);
+                    if (after && after !== before) recordMemoryChange('commands');
+                  }
+                  if (tracksMemory && !outcome.isError && !outcome.stopped && isProjectTestCommand(command.program, command.args)) recordMemoryChange('tests');
+                  return outcome;
+                });
               // A command the turn's own stop ended has no reader. One that ended by itself is returned as it ended.
               if (outcome.stopped) toolSignal.throwIfAborted();
               this.help?.observe(outcome.error);
@@ -3125,11 +3232,25 @@ export class ChatService {
               }
             }
             current();
-            return await sandbox.runTerminal(environment, command, inputs, toolSignal, current, this.runtime.redact, {
+            const skipped: { path: string; reason: string }[] = [];
+            let proposed = false;
+            const outcome = await sandbox.runTerminal(environment, command, inputs, toolSignal, current, this.runtime.redact, {
               git, ...(projects && useProject && { propose: async (id, changes, active) => {
                 current();
-                const proposal = await projects.stage(scope.agentID, id, 'terminal', 'local', changes, revision, active, undefined, writer);
-                if (delegation && proposal.state === 'applied') for (const { path, after } of changes) {
+                const eligible = changes.filter(({ path }) => {
+                  if (!reservedDocumentPath(path, binding?.documentRoots)) return true;
+                  skipped.push({ path: this.safeReply(path), reason: `Reserved project documents path. Use ${projectDocumentsTool} for document updates.` });
+                  return false;
+                });
+                if (!eligible.length) return;
+                const proposal = await projects.stage(scope.agentID, id, 'terminal', 'local', eligible, revision, active, undefined, writer);
+                if (!proposal) return;
+                proposed = true;
+                if (binding && projectMemory?.capture.identity === binding.identity && projectMemory.capture.bindingRevision === binding.revision) {
+                  if (proposal.state === 'applied') recordMemoryChange('applied');
+                  if (proposal.state === 'pending') recordMemoryChange('staged');
+                }
+                if (delegation && proposal.state === 'applied') for (const { path, after } of proposal.files) {
                   if (after === null) projectFiles.delete(path);
                   else projectFiles.add(path);
                 }
@@ -3137,6 +3258,10 @@ export class ChatService {
                 this.notify(session.id);
               } }),
             });
+            if (binding && useProject && projectMemory?.capture.identity === binding.identity &&
+                projectMemory.capture.bindingRevision === binding.revision && outcome.exitCode === 0 &&
+                isProjectTestCommand(command.program, command.args)) recordMemoryChange('tests');
+            return skipped.length ? { ...outcome, proposal: proposed ? outcome.proposal : undefined, skipped } : outcome;
           } catch (error) {
             toolSignal.throwIfAborted();
             return terminalFailure(error);
@@ -3152,6 +3277,11 @@ export class ChatService {
         }, toolSignal);
         if (typeof args.projectPath === 'string') {
           const path = args.projectPath;
+          if (memory && projectMemory && liveScope() && memory.canRead(scope.agentID, path)) {
+            try { return await memory.readReference(scope.agentID, path, typeof args.historyQuery === 'string' ? args.historyQuery : undefined,
+              typeof args.historyAfter === 'number' ? args.historyAfter : undefined, projectMemory.capture, toolSignal); }
+            catch (error) { return projectReadFailure(error); }
+          }
           if ((projectRevision === undefined && (!pairing?.current() || !this.ledger.assistantProjects?.get(scope.agentID))) ||
               !liveScope() || path.split('/').some(part => blockedExternalName.test(part))) {
             return { isError: true, error: 'project-folder-invalid' };
@@ -3256,14 +3386,18 @@ export class ChatService {
         addTools,
       });
       boundarySet = true;
-      const text = input.text + marker + additional + nonceMarker(nonce);
       // A late Stop of an earlier turn of this conversation may be on its way to OpenCode. It stops whatever the session
       // is doing, so this turn's message is submitted only once that request is over (see stopLate).
       await this.lateInterruptsOver(sessionID, signal);
       signal.throwIfAborted();
+      projectMemory = await memory?.capture(scope.agentID, !this.store.turns(session.id).some(prior =>
+        prior.id !== run.id && prior.projectMemory && !prior.external && !prior.unsubmitted), signal);
+      signal.throwIfAborted();
+      const text = input.text + marker + additional(projectMemory?.projection) + nonceMarker(nonce);
       clock.mark('prompt');
       start();
       update('running');
+      if (projectMemory) this.store.recordProjectMemory(run.id, projectMemory.capture);
       sent = true;
       submitted = true;
       reachedSubmission = true;
@@ -3470,6 +3604,6 @@ export class ChatService {
     }
     await Promise.allSettled([...this.executing.values()].map(({ done }) => done));
     await Promise.allSettled([...this.reconciling.values()].map(({ done }) => done));
-    await Promise.allSettled([...this.draining.values(), ...this.forkTasks, ...this.lateStops]);
+    await Promise.allSettled([...this.draining.values(), ...this.forkTasks, ...this.lateStops, ...this.memoryWrites.values()]);
   }
 }

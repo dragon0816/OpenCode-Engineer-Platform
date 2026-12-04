@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -14,7 +15,8 @@ const windows = process.platform === 'win32';
 
 function folder(t: TestContext) {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'helper-direct-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Windows can retain an open handle briefly after a test confirms the helper tree has exited.
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   return root;
 }
 

@@ -2,6 +2,13 @@
 
 更新 2026-12-04（Asia/Taipei）。舊內容見 `git log -p docs/HANDOFF.md`。
 
+## 專案文件第一階段（`t3/project-memory`）
+
+- 從 1.0.47 候選版 `a09f5a5` 開發。專案設定及專案列提供「專案文件」與「繼續未完成工作」。預設文件資料夾為 `.oep/`，可在交接頁籤切換。舊文件保留於原處。
+- 五份 Markdown 各自儲存與檢查版本。助理可透過 `oep_file_read` 查閱文件及歷史，並用 `oep_project_docs_update` 登錄待核實的文件變更。已驗證的回合更新交接與月檔。對話的變更對照使用附加資料面板。
+- 驗證全部使用合成資料。完整合約在 `.phase0/` 內以獨立安裝根與測試設定檔重跑，併行度 6，共 916 通過、1 略過。Chromium 驗證包含繁中 390 px 與英文 1440 px 的更新對照、儲存衝突和續做流程。
+- [格式、容量與保留規則](DECISIONS.md#2026-12-04-use-the-standard-project-document-set-for-project-memory) · [任務與驗證](TASKS.md#專案文件第一階段2026-12-04)
+
 ## 1.0.47 整合候選版
 
 - 本機分支 `t3/integrate-1047` 從已發行 1.0.46 的 main 建立，依序合併 `t3/integrate-1046`、`t3/orchestration-phase1-fixes` 和 `t3/chat-workflow-test-run`。

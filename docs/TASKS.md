@@ -10,6 +10,14 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 專案文件第一階段（2026-12-04）
+
+- [x] 使用架構、計畫、任務、決策及交接五份文件，支援每個實體專案設定文件資料夾、版本檢查、Git 本機排除、月檔與決策年檔。
+- [x] 依核實的執行結果寫入交接，提供內部助理的結構化更新工具與唯讀歷史查詢，保留外部幫手的來源邊界。
+- [x] 提供繁中及英文文件頁籤、對話差異、衝突後保留草稿、新會話續做及原會話入口。
+- [x] Windows 合約共 917 項，916 項通過，1 項桌面登入測試依既有條件略過。升級與精簡候選版相容性檢查通過。Chromium 專案文件 3 項、建置助理對話 1 項、專案終端機 5 項通過。敏感資料掃描 0 筆。
+- [ ] 第二階段另評估 Gateway 摘要、同專案內部子助理傳遞，以及可供外部幫手使用的公開交接。
+
 ### Windows 背景工作與防毒軟體回報（2026-12-04）
 
 - [x] 內建 Gateway 改用 SSPI 續期，保留缺少 pywin32 時的已封裝 PowerShell 指令碼。依原始 HTTPS 網域與連接埠驗證重新導向。
@@ -1749,3 +1757,32 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Public setup published to the share; company setup in the internal ops folder.
 - [ ] TP401555 acceptance: multi-provider orchestrator, self-help, SDE weekly v2 live run. Needs the T3 link reconnected and the repository list from the owner.
 - [ ] Project documents (project memory) go into 1.0.48, after the review fixes and a re-review.
+
+## 2026-12-05 Resolve the project-memory implementation review
+
+- [x] Move file work and Git checks off the adapter event loop. Bound replay and test timer drift during settlement.
+- [x] Preserve owner Markdown, including CRLF and decomposed Unicode. Verify partial reads and append updates on large repository documents and keep Git tracking available.
+- [x] Reserve only the active documentation root alongside private OEP state. Filter mixed sandbox proposals and support undo of changes applied before a root switch.
+- [x] Record dated decision corrections, include project-bound Telegram and specialist turns, rebase queued operations, recover damaged state and retain the source conversation reference in continuation drafts.
+- [x] Pass Windows verification with fixtures under .phase0. Lint, typecheck and build passed, and the scan found zero hits. The full contract suite passed 922 cases with four workers and one opt-in desktop sign-in case skipped. Project Documents passed three consecutive Chromium runs in both locales. Builder chat passed 1 test and project terminal passed 5.
+
+## 2026-12-05 Fix the project document settlement re-review findings
+
+[Decision record](DECISIONS.md#2026-12-05-recover-interrupted-project-document-updates)
+
+- [x] Propagate Windows sharing violations, preserve the journal and owner bytes, and confirm replay writes one decision and one receipt without quarantining state.
+- [x] Keep large handoffs compact, project the current verification, resolve the latest task statuses, and settle safe operations when an owner line prevents an edit.
+- [x] Reuse the workspace workers, retire terminal replay candidates, report skipped terminal paths, preserve history through a root switch, retain original decisions, and defer Git maintenance on timeout.
+- [x] Wait for the broker, composer and persisted document update in Chromium. Pass Project Documents three consecutive times in both locales, builder chat once, and all five project terminal cases.
+- [x] Run lint, typecheck, build and source scan on Windows. The scan found zero hits. Across the full run and targeted reruns, 924 contracts passed and the opt-in desktop sign-in case was skipped. The reference and host-grant fixtures used separate source and data folders under `.phase0/`.
+- [x] Measure ten settlements with a 20 ms event-loop monitor. The 99th percentile and maximum were both 34.8 ms, and the maximum timer drift was 14.9 ms during the focused contract run.
+
+## 2026-12-05 Close the project memory follow-up findings
+
+[Decision record](DECISIONS.md#2026-12-05-scope-project-history-to-projects-that-used-docs-mode)
+
+- [x] Preserve tracked owner history in projects that use only `.oep/`. Verify normal document settlement, stable Git exclusions, and helper input and proposals for an owner file under `docs/history/`.
+- [x] Append task updates at the 1 MiB boundary and retain in-place updates for eligible smaller files. Verify the original bytes and the latest task status.
+- [x] Block project document writes when Git output overflows, while still deferring maintenance on a timeout. Verify that startup records lasting failures once and retries temporary unavailability.
+- [x] Run the TypeScript and Windows Python task parsers against the same fixture of malformed session fields and unusual Unicode lines.
+- [x] Pass lint, typecheck and build, three consecutive Project Documents Chromium runs in both locales, builder chat, and all five project terminal cases.

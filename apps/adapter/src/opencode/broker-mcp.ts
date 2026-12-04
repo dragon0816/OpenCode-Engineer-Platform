@@ -3,6 +3,7 @@ import { biQueryTool, brokerMcpName, builderToolNames, knowledgeTool, readFileTo
 import { stripTransport, transportField } from './tool-transport.ts';
 import type { RejectedCall, ToolTickets } from './tool-tickets.ts';
 import { fileReadArgs, fileWriteArgs, fileWriteLimit, workbookInput } from '../runs/controlled-files.ts';
+import { handoffFields, parseDocsOperation, projectDocumentsTool, taskStatuses } from '../runs/project-memory-format.ts';
 import { referenceReadSchema } from '../runs/local-references.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import { parseBiQuery } from '../../../../packages/knowledge/src/bi/query.ts';
@@ -59,6 +60,10 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
   const capabilityTools = [...builderTools, pythonToolDefinition, ...officeTools, terminalToolDefinition];
   tickets.register(readFileTool, fileReadArgs);
   tickets.register(writeFileTool, fileWriteArgs);
+  tickets.register(projectDocumentsTool, args => {
+    try { parseDocsOperation(args); return true; }
+    catch { return false; }
+  });
   tickets.register(writeWorkbookTool, args => Object.keys(args).length === 1 && fileWriteArgs({ name: workbookInput, content: args.content }));
   tickets.register(knowledgeTool, (args) => Boolean(parseAsk(args)));
   tickets.register(biQueryTool, (args) => Boolean(parseBiQuery(args)));
@@ -82,11 +87,19 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
       name: localName(name), description, inputSchema: schema(properties, required), annotations: readOnly,
     })), {
       name: localName(readFileTool),
-      description: 'Read a session attachment ID, artifact ID, current output name, or an enabled Skill resource (provide skill and relative resource). In a bound project, pass projectPath for a relative file. For a selected local reference, pass reference and optional byte offset and length. Folder references accept list:true with optional relative path and after cursor, or a relative file path to read. For PDF extraction use page (1-based); next is the next byte offset within the text or page.',
+      description: 'Read a session attachment, artifact, current output or Skill resource. In a bound project, pass projectPath to read a relative file. Under the project document root, use history to list archives, a listed path to read an archive, or historyQuery to search. Use historyAfter with the returned next offset to continue. For local references pass reference and optional byte offset and length. Folder references accept list:true and optional path and after cursor. For PDF extraction use page (1-based).',
       inputSchema: schema({ attachment: { type: 'string' }, artifact: { type: 'string' }, name: { type: 'string' },
         skill: { type: 'string', maxLength: 64 }, resource: { type: 'string', maxLength: 200 },
-        projectPath: { type: 'string', maxLength: 240 }, ...referenceReadSchema }),
+        projectPath: { type: 'string', maxLength: 240 }, historyQuery: { type: 'string', maxLength: 200 },
+        historyAfter: { type: 'integer', minimum: 0 }, ...referenceReadSchema }),
       annotations: readOnly,
+    }, {
+      name: localName(projectDocumentsTool),
+      description: 'Record concise project facts when this turn verifies. Read the target document first for its revision. task requires id, status and text. decision appends id, title, decision, reason and alternatives. plan and requirements set markdown. architecture sets one named section with markdown. handoff sets one field with markdown. Use done only for verified work. Keep transcripts, tool output, attachments and secrets out of these documents.',
+      inputSchema: schema({ action: { type: 'string', enum: ['task', 'decision', 'plan', 'requirements', 'architecture', 'handoff'] },
+        revision: { type: 'string' }, id: { type: 'string' }, status: { type: 'string', enum: taskStatuses }, text: { type: 'string' },
+        title: { type: 'string' }, decision: { type: 'string' }, reason: { type: 'string' }, alternatives: { type: 'string' },
+        section: { type: 'string' }, field: { type: 'string', enum: handoffFields }, markdown: { type: 'string' } }, ['action', 'revision']),
     }, {
       name: localName(writeFileTool), description: 'Create a new UTF-8 file in the current run output.',
       inputSchema: schema({ name: { type: 'string', maxLength: 96 }, content: { type: 'string', maxLength: fileWriteLimit } },

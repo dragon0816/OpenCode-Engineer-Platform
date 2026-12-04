@@ -13,6 +13,7 @@ import { scheduleHistory } from './scheduled-tasks.js';
 import { agentAvatar, agentIntroduction, agentName, bindAgents, codingChangeWorkflow } from './agents.js';
 import { refreshAssistantsNotes } from './bi-publication.js';
 import { bindProjectDialog } from './project-dialog.js';
+import { bindTabs } from './tabs.js';
 import { openProjectExplorer } from './project-explorer.js';
 import { renderProjectDiff } from './project-diff.js';
 import { bindChannels, channelName } from './channels.js';
@@ -635,6 +636,22 @@ function render(context) {
     appendEvents(Infinity);
     void syncForkSessions(context);
     appendRunTimings(state.runs, anchors, priorTurnTimings, priorTimings);
+    if (!readOnly && assistant?.projectFolder) for (const update of state.projectMemoryUpdates ?? []) {
+      const changes = [update.changes.tasks && message('project.memory-tasks-count', { count: formatNumber(update.changes.tasks) }),
+        update.changes.decisions && message('project.memory-decisions-count', { count: formatNumber(update.changes.decisions) }),
+        update.changes.handoff && message('project.memory-handoff'), update.changes.plan && message('project.memory-plan'),
+        update.changes.architecture && message('project.memory-architecture'), update.changes.requirements && message('project.memory-requirements'),
+        update.changes.skipped && message('project.memory-skipped', { count: formatNumber(update.changes.skipped) }),
+        update.changes.limited && message('project.memory-limited')].filter(Boolean);
+      const note = node('p', message('project.memory-updated', { changes: joinText(changes, ' · ') }), 'project-memory-notice');
+      note.setAttribute('role', 'status');
+      note.dataset.projectMemoryUpdate = update.revision;
+      const comparison = action(message('project.memory-compare'), () => void openProjectMemoryDiff(assistant.id, update.revision, comparison));
+      note.append(' ', comparison);
+      const anchor = lastOfRun.get(update.run) ?? anchors.get(update.run);
+      if (anchor) anchor.after(note);
+      else fragment.append(note);
+    }
     if (!readOnly && assistant) for (const change of state.projectChanges ?? []) {
       const card = helperChangeNotice(context, assistant, change, priorChanges.get(change.id));
       const anchor = anchors.get(change.runId);
@@ -2450,7 +2467,7 @@ let agentOpener;
 const agentView = find('agent-view');
 const agentHome = agentView.parentNode;
 const agentSettingsTab = 'assistant-settings';
-const agentEditor = bindAgents({ onChange: refreshAgents, openProjectChanges, openProjectWorkflow, close: () => find('close-agent').click(),
+const agentEditor = bindAgents({ onChange: refreshAgents, openProjectChanges, openProjectWorkflow, openProjectMemory, close: () => find('close-agent').click(),
   openSecretEntry: options => openSecretEntry(options),
   afterCreate: () => {
     find('chat-view').hidden = false;
@@ -2570,6 +2587,181 @@ async function regenerateHelper(agentId, change) {
   find('composer-project-files').value = files.join('\n');
   setControls();
   prompt.focus();
+}
+
+const projectMemoryPath = agentId => '/api/agents/' + agentId + '/project-documents';
+const projectDocuments = [['HANDOFF', message('project.memory-handoff')], ['TASKS', message('project.memory-tasks')],
+  ['DECISIONS', message('project.memory-decisions')], ['PLAN', message('project.memory-plan')],
+  ['ARCHITECTURE', message('project.memory-architecture')], ['REQUIREMENTS', message('project.memory-requirements')]];
+const projectTaskStatus = { todo: message('project.memory-task-todo'), doing: message('project.memory-task-doing'), blocked: message('project.memory-task-blocked') };
+
+function memoryComparison(name, before, after) {
+  return renderProjectDiff(name + '.md', { kind: 'diff', before, after });
+}
+
+async function openProjectMemoryDiff(agentId, revision, opener) {
+  const preview = openFeaturePreview('project-memory-diff-' + revision, message('project.memory-compare'), opener);
+  try {
+    const diff = await request(projectMemoryPath(agentId) + '/' + revision, { signal: preview.signal });
+    const currentMemory = action(message('project.memory-current'), () => void openProjectMemory(agentId, opener));
+    if (!diff) preview.body.replaceChildren(node('p', message('project.memory-expired')), currentMemory);
+    else {
+      preview.body.replaceChildren(...diff.files.map(file => memoryComparison(file.name, file.before, file.after)), currentMemory);
+      if (diff.files.some(file => file.clipped)) preview.body.prepend(node('p', message('project.memory-clipped')));
+    }
+  } catch (error) {
+    if (!preview.signal.aborted) preview.body.replaceChildren(node('p', errorText(error)));
+  }
+}
+
+async function openProjectMemory(agentId, opener, continueWork = false) {
+  const preview = openFeaturePreview('project-memory-' + agentId, message('project.memory'), opener);
+  if (preview.memoryTabs) {
+    if (continueWork) preview.memoryTabs(true);
+    return;
+  }
+  const tabs = node('div', undefined, 'project-document-tabs');
+  tabs.setAttribute('role', 'tablist');
+  setAttribute(tabs, 'aria-label', message('project.memory'));
+  const endpoint = projectMemoryPath(agentId);
+  const source = id => {
+    if (!id) return '';
+    if (!knownSessions.has(id)) return node('small', message('project.memory-source-missing'));
+    return action(message('project.memory-reopen'), () => {
+      find('open-chat').click();
+      if (!chatView.hidden) select(id);
+    });
+  };
+  const start = async item => {
+    const session = await createAgentSession(agentId);
+    if (!session || !item) return;
+    const reference = item.session && t('project.memory-source-reference', { id: item.session });
+    prompt.value = joinLines(item.text, reference || '', prompt.value);
+    prompt.dispatchEvent(new Event('input', { bubbles: true }));
+    prompt.focus();
+  };
+  const renderItems = (listing, state) => {
+    listing.replaceChildren(node('h3', message('project.memory-continue')));
+    const items = node('ul');
+    for (const item of state.items) {
+      const row = node('li', item.text);
+      row.dataset.memoryItem = item.id;
+      row.append(' ', node('small', projectTaskStatus[item.status]));
+      row.append(' ', action(message('project.memory-continue'), () => void start(item)));
+      row.append(' ', source(item.session));
+      items.append(row);
+    }
+    listing.append(state.items.length ? items : node('p', message('project.memory-no-open')));
+    if (!state.items.length) listing.append(action(message('project.memory-new'), () => void start()));
+    if (state.sessions.length) {
+      const recent = node('ul');
+      for (const item of state.sessions) {
+        const row = node('li', joinText([formatDate(item.at), item.text], ' · '));
+        row.append(' ', source(item.session));
+        recent.append(row);
+      }
+      listing.append(node('h3', message('project.memory-recent')), recent);
+    }
+  };
+  const issued = new Map();
+  const panels = projectDocuments.map(([name, label]) => {
+    const tab = node('button', label);
+    tab.type = 'button';
+    tab.id = `project-doc-tab-${agentId}-${name}`;
+    tab.dataset.projectDocument = name;
+    tab.hidden = name === 'REQUIREMENTS';
+    tab.setAttribute('role', 'tab');
+    const panel = node('div');
+    panel.id = `project-doc-pane-${agentId}-${name}`;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', tab.id);
+    tab.setAttribute('aria-controls', panel.id);
+    tabs.append(tab);
+    issued.set(name, { tab, panel });
+    return panel;
+  });
+  preview.body.replaceChildren(tabs, ...panels);
+
+  async function load(name) {
+    const { panel } = issued.get(name);
+    if (panel.childElementCount) return;
+    const path = `${endpoint}/${name}`;
+    const status = node('p');
+    status.setAttribute('role', 'status');
+    const listing = node('div', undefined, 'project-memory-items');
+    const draft = node('textarea', undefined, 'project-memory-editor');
+    draft.rows = 13;
+    draft.spellcheck = false;
+    setAttribute(draft, 'aria-label', message('project.memory-markdown'));
+    const comparison = node('div');
+    let state, saving = false;
+    const refreshControls = () => {
+      draft.readOnly = saving || Boolean(state?.issue || state?.partial);
+      save.disabled = saving || Boolean(state?.issue || state?.partial) || draft.value === state?.markdown.replace(/\r\n?/g, '\n');
+    };
+    const save = action(message('project.memory-save'), async () => {
+      saving = true;
+      refreshControls();
+      setText(status, '');
+      try {
+        state = await request(path, { data: { revision: state.revision, markdown: draft.value }, signal: preview.signal });
+        draft.value = state.markdown;
+        if (name === 'TASKS') renderItems(listing, state);
+        comparison.replaceChildren();
+        setText(status, state.warning ? serverText({ code: state.warning }) : message('project.memory-saved'));
+      } catch (error) {
+        if (preview.signal.aborted) return;
+        setText(status, errorText(error));
+        if (error.detail?.code === 'project-memory-conflict') {
+          try {
+            state = await request(path, { signal: preview.signal });
+            if (name === 'TASKS') renderItems(listing, state);
+            const diff = await request(`${endpoint}/compare-${name}`, { data: { markdown: draft.value }, signal: preview.signal });
+            comparison.replaceChildren(node('h3', message('project.memory-compare')), memoryComparison(name, diff.before, diff.after));
+          } catch (refreshError) { if (!preview.signal.aborted) setText(status, errorText(refreshError)); }
+        }
+      } finally {
+        saving = false;
+        refreshControls();
+      }
+    });
+    draft.addEventListener('input', refreshControls);
+    panel.replaceChildren(status);
+    try {
+      state = await request(path, { signal: preview.signal });
+      issued.get('REQUIREMENTS').tab.hidden = !state.hasRequirements;
+      draft.value = state.markdown;
+      refreshControls();
+      if (name === 'HANDOFF') {
+        const root = node('select');
+        root.append(optionText('.oep/', '.oep'), optionText('docs/', 'docs'));
+        root.value = state.root;
+        const label = node('label', message('project.memory-root'));
+        label.append(root);
+        const switchRoot = action(message('project.memory-set-root'), async () => {
+          switchRoot.disabled = true;
+          try {
+            await request(`${endpoint}/root`, { data: { revision: state.revision, root: root.value.trim() }, signal: preview.signal });
+            for (const { panel } of issued.values()) panel.replaceChildren();
+            await load(name);
+          } catch (error) { if (!preview.signal.aborted) setText(status, errorText(error)); }
+          finally { switchRoot.disabled = false; }
+        });
+        panel.append(label, switchRoot);
+      }
+      if (name === 'TASKS') { renderItems(listing, state); panel.append(listing, node('small', message('project.memory-task-format'))); }
+      if (name === 'DECISIONS') panel.append(node('small', message('project.memory-decision-format')));
+      panel.append(draft, save, comparison);
+      if (state.issue || state.warning || state.partial) setText(status, joinText([
+        (state.issue || state.warning) && serverText({ code: state.issue || state.warning }),
+        state.partial && message('project.memory-partial'),
+      ].filter(Boolean), ' '));
+      if (name === 'TASKS' && continueWork) listing.querySelector('button')?.focus();
+    } catch (error) { if (!preview.signal.aborted) setText(status, errorText(error)); }
+  }
+  const selectDoc = bindTabs(tabs, { onSelect: tab => void load(tab.dataset.projectDocument) });
+  preview.memoryTabs = tasks => selectDoc(issued.get(tasks ? 'TASKS' : 'HANDOFF').tab, tasks);
+  preview.memoryTabs(continueWork);
 }
 
 function openProjectChanges(agentId, opener, changeId) {
@@ -2759,6 +2951,8 @@ function renderProjectRail() {
     const settings = action(message('ui.settings'), () => queueMicrotask(() => openAgent(entry.id, false, open, 'project')));
     const changes = action(message('project.changes'), () => queueMicrotask(() => openProjectChanges(entry.id, open)));
     changes.className = 'project-rail-changes';
+    const memory = action(message('project.memory'), () => queueMicrotask(() => void openProjectMemory(entry.id, open)));
+    const continueWork = action(message('project.memory-continue'), () => queueMicrotask(() => void openProjectMemory(entry.id, open, true)));
     const remove = action(message('project.remove-binding'), async () => {
       if (!confirm(t('project.remove-confirm', { name: folder }))) return;
       try {
@@ -2773,7 +2967,7 @@ function renderProjectRail() {
     archive.className = 'project-rail-archive';
     archive.dataset.archiveProject = '';
     const options = node('div', undefined, 'menu-actions');
-    const actions = [openFromMenu, settings, changes, archive, remove];
+    const actions = [openFromMenu, settings, memory, continueWork, changes, archive, remove];
     options.append(...actions);
     menu.append(trigger, options);
     bindRowMenu(menu, trigger, actions);
