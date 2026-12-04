@@ -8,6 +8,7 @@ param(
     [switch]$VerifiedPayload,
     [switch]$SetupProgress
 )
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . "$PSScriptRoot/OEP-Maintenance.ps1"
 . "$PSScriptRoot/OEP-Snapshot.ps1"
 . "$PSScriptRoot/OEP-Upgrade.ps1"
