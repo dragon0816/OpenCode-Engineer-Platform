@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { checkServerIdentity } from 'node:tls';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { unzipSync } from 'fflate';
+import { strToU8, unzipSync, zipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
@@ -25,7 +25,6 @@ import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import type { Snapshot } from '../../packages/knowledge/src/snapshot.ts';
 import type { Candidate, ChangeSet } from '../../packages/knowledge/src/ingest.ts';
 import { assertNoForbiddenShellText } from './forbidden-shell-text.ts';
-import { memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { syntheticDocx, syntheticPptx } from '../fixtures/knowledge/office.ts';
 import { discardedQuote, flightQuote, flightSummary, packSource, promoQuote, stageQuote, syntheticDomainPacks } from '../fixtures/knowledge/domain-packs.ts';
@@ -678,7 +677,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await click(browser, '#bi-builder-edit-conversion');
       await visible(panel('source'));
       const markdown = await value(panel('source'));
-      assert.equal(markdown.match(/\]\(bi-asset:image:\d+\)/g)?.length, 7);
+      assert.equal(markdown.match(/\]\(assets\/image-\d+\.[a-z]+\)/g)?.length, 7);
       assert.match(markdown, /output count is 42 units/);
       assert.equal(await nodeText(browser, originalPage), zh ? '原始網頁' : 'Original page');
       assert.equal(await nodeText(browser, savedCopyView), zh ? '保存的網頁' : 'Saved copy');
@@ -957,7 +956,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
       await closePreview(browser);
       await click(browser, '#bi-builder-verify-dashboard-settings');
       await visible('#chat-files #bi-builder-save-dashboard');
-      assert.match(await browser.evaluate<string>('document.querySelector("#chat-files #bi-builder-review-dashboard-configuration").innerText'), zh ? /AI 協助/ : /AI assist/i);
+      assert.equal(await browser.evaluate('Boolean(document.querySelector("#bi-builder-ai-dashboard-assist"))'), false);
       await closePreview(browser);
       await click(browser, '#bi-builder-failed-questions');
       await chooseScope(browser, 'robotics');
@@ -982,7 +981,8 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
     cpSync('tests/fixtures/knowledge/owner-trend.html', upload);
     await selectFile(browser, '#bi-builder-file', upload);
     await click(browser, '#bi-builder-run');
-    await visible('#bi-builder-run-ingest');
+    await browser.ready('document.querySelectorAll("#bi-builder-source-preview [data-conversion-check=asset]").length === 4');
+    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-run-ingest").hidden'), true);
     await browser.ready('[...document.querySelectorAll("#bi-builder-source-preview img")].filter(img => img.naturalWidth).length === 3');
     await click(browser, '#bi-builder-edit-conversion');
     await visible(savedCopyView);
@@ -1112,7 +1112,8 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await assertEditorRoom('source');
         assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(activePanel + ' > h2')}).textContent`), 'synthetic-markdown.md');
         assert.match(await editorValue('source'), /13 mm/);
-        await fill(browser, panel('source'), '# Calibration\n\n' + editedQuote + '\n' + context);
+        const originalMarkdown = await editorValue('source');
+        await fill(browser, panel('source'), originalMarkdown.replace(originalQuote, editedQuote + '\n' + context));
         await clickEditor('preview');
         assert.equal(await browser.evaluate('document.querySelector("#chat-files .bi-markdown-preview strong")?.textContent'), 'verified context');
         await clickEditor('save-source');
@@ -1388,7 +1389,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     await consentPlugin(browser, archive);
     api = await webAPI(adapter.pairURL());
     const [updated] = await (await api.get('/api/plugins')).json();
-    assert.equal(updated.version, '1.6.5');
+    assert.equal(updated.version, '1.7.0');
     assert.equal(updated.previousVersion, '1.3.0');
     await verifyReviewDomain(api, previousReview.id);
     await openBuilder(browser);
@@ -1594,7 +1595,7 @@ test('installs BI Knowledge and publishes cited PDF and HTTPS evidence through o
           await browser.evaluate(`${update}.click()`);
           await consentPlugin(browser, archive);
           const [upgraded] = await (await api.get('/api/plugins')).json();
-          assert.equal(upgraded.version, '1.6.5');
+          assert.equal(upgraded.version, '1.7.0');
           assert.equal(upgraded.previousVersion, '1.2.3');
           assert.equal(await browser.evaluate('document.querySelector("#bi-document-panel").hidden'), true);
           await openBuilder(browser);
@@ -1937,8 +1938,8 @@ test('installs BI Knowledge and publishes cited PDF and HTTPS evidence through o
   } finally { await web.close(); }
 });
 
-test('loads imported domain packs and repairs candidate evidence in both Chromium locales after upgrading from 1.4.1',
-  { timeout: 300_000 }, async () => {
+test('loads imported domain packs and repairs candidate evidence in both Chromium locales after upgrading through 1.5.0',
+  { timeout: 420_000 }, async () => {
     const root = dataDirectory();
     const profile = join(root, 'profile');
     const audit = join(root, 'audit');
@@ -2039,16 +2040,37 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
       await browser.ready(`${update}?.checkVisibility()`);
       await browser.evaluate(`${update}.click()`);
-      await consentPlugin(browser, archive);
-      const [installed] = await (await api.get('/api/plugins')).json();
-      assert.equal(installed.previousVersion, '1.4.1');
-      assert.equal(installed.version, '1.6.5');
-      const kept = await (await api.post(endpoint, { action: 'compare', id: legacyReview.id })).json();
-      assert.deepEqual(kept.candidate, oldDraft.candidate);
+      await consentPlugin(browser, previousPackage(root, '1.5.0'));
+      assert.equal((await (await api.get('/api/plugins')).json())[0].version, '1.5.0');
       await openBuilder(browser);
-      assert.match(await builderText(browser, 'schema'), /Synthetic 1\.4\.1 KB/);
       await visible('run-ingest');
       assert.match(await builderText(browser, 'source-preview'), /SYN-ALPHA/);
+      await showStage(browser, 'sources');
+      if (!await browser.evaluate('document.querySelector("#bi-builder-consent").checked')) await click(browser, '#bi-builder-consent');
+      await click(browser, '#bi-builder-import-workspace');
+      await sourceFeedback(browser, 'Synthetic domain packs', 60_000);
+      await showStage(browser, 'testing');
+      await click(browser, '#bi-builder-prepare-workspace');
+      await visible('submit');
+      const review150 = await stage(browser, api);
+      const draft150 = await (await api.post(endpoint, { action: 'compare', id: review150.id })).json();
+      assert.equal(draft150.candidate.cards.length, 3);
+      await click(browser, '#open-capabilities');
+      await browser.ready(`${update}?.checkVisibility()`);
+      await browser.evaluate(`${update}.click()`);
+      await consentPlugin(browser, archive);
+      const [installed] = await (await api.get('/api/plugins')).json();
+      assert.equal(installed.previousVersion, '1.5.0');
+      assert.equal(installed.version, '1.7.0');
+      const kept = await (await api.post(endpoint, { action: 'compare', id: legacyReview.id })).json();
+      assert.deepEqual(kept.candidate, oldDraft.candidate);
+      const kept150 = await (await api.post(endpoint, { action: 'compare', id: review150.id })).json();
+      assert.deepEqual(kept150.candidate, draft150.candidate);
+      await openBuilder(browser);
+      assert.match(await builderText(browser, 'schema'), /Synthetic domain packs/);
+      const legacySchema = await browser.evaluate<string>(`[...document.querySelector('#bi-builder-schema').options]
+        .find(option => option.textContent.includes('Synthetic 1.4.1 KB')).value`);
+      await chooseOption(browser, '#bi-builder-schema', legacySchema);
       await showStage(browser, 'testing');
       await openSettings(browser, 'testing');
       await chooseScope(browser, 'aerospace');
@@ -2637,7 +2659,7 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
   const audit = join(root, 'audit');
   mkdirSync(profile);
   mkdirSync(audit);
-  const file = pdf([stream('Synthetic calibration index.'), stream(pdfFact)]);
+  const file = pdf([stream('Synthetic calibration index. <em>Measurements</em>'), stream(pdfFact)]);
   const chat = { type: 'private', id: 42 };
   const from = { id: 42 };
   const updates = [
@@ -2653,7 +2675,8 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
       signal.throwIfAborted();
       if (method === 'getMe') return { id: 72, is_bot: true, username: 'synthetic_bi' } as T;
       if (method === 'getUpdates') return (collecting ? updates.filter(({ update_id }) => update_id >= (body.offset ?? 0)) : []) as T;
-      if (method === 'sendChatAction' || method === 'editMessageText') return true as T;
+      if (method === 'sendChatAction') return true as T;
+      if (method === 'editMessageText') { replies.push(body.text!); return true as T; }
       assert.equal(method, 'sendMessage');
       replies.push(body.text!);
       return { message_id: replies.length } as T;
@@ -2727,13 +2750,24 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
           assert.ok(reviews.every((row: { vault: string; status: string; publication: unknown }) =>
             row.vault === reviews[0].vault && row.status === 'pending' && row.publication === null));
           const evidence = [];
+          let warnedReview: string | undefined;
           for (const { id } of reviews) {
-            const compared = await (await api.post(endpoint, { action: 'compare', id })).json();
+            const compared = await (await api.post(endpoint, { action: 'compare', id, domains: true })).json();
             evidence.push(...compared.candidate.passages.map(({ locator, text }: { locator: string; text: string }) => [locator, text]));
+            if (compared.conversionWarnings?.length) {
+              assert.deepEqual(compared.conversionWarnings, [{ code: 'markup', detail: 'page:1', severity: 'warning' }]);
+              warnedReview = id;
+            }
           }
           assert.deepEqual(evidence.sort(), [['#limit', webFact], ['page:2', pdfFact]].sort());
+          assert.ok(warnedReview);
+          await until(async () => replies.some(text => /轉檔警告（1 項）[\s\S]*原始 HTML · page:1/.test(text)) || undefined, 30_000);
           await click(browser, '#open-review');
           await browser.ready('document.querySelector("#review-view")?.checkVisibility()');
+          const warningEntry = `[data-feature-focus="review-${warnedReview}"]`;
+          await browser.ready(`document.querySelector(${JSON.stringify(warningEntry)})`);
+          await click(browser, warningEntry);
+          await browser.ready('document.querySelector("[data-review-conversion-warnings]")?.textContent.includes("Conversion warnings (1)")');
           assert.equal((await (await api.get('/api/jobs')).json()).occurrences.length, 1);
           assert.equal((await (await api.get('/api/jobs')).json()).pausedBiInbox, null);
           assert.equal(replies.filter(text => text.includes('已暫停')).length, 1);
@@ -3177,367 +3211,133 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
   await counts('Accepted 3');
   await browser.ready('Boolean(document.querySelector("#review-cards-history"))');
 });
-test('authors BI Skill, benchmark and Dashboard proposals with review, revisions and confidentiality', { timeout: 300_000 }, async () => {
-  const root = dataDirectory();
+test('uses a custom conversion Skill and a fake Gateway model, compares a retained original and adopts a trial', { timeout: 240_000 }, async context => {
+  const root = mkdtempSync(join(dataDirectory(), 'cv-'));
   const profile = join(root, 'profile');
-  const audit = join(root, 'audit');
+  const audit = join(root, 'runtime');
   mkdirSync(profile);
   mkdirSync(audit);
-  const fixture = syntheticDomainPacks(join(root, 'synthetic-export'));
-  const workspaceData = join(root, 'plugin-data', plugin);
-  mkdirSync(workspaceData, { recursive: true });
-  {
-    // Open a pre-chat audit database so the host also exercises the additive migration.
-    using db = new DatabaseSync(join(workspaceData, 'workspaces.sqlite'));
-    db.exec(`CREATE TABLE assist_audit (id INTEGER PRIMARY KEY, scope TEXT NOT NULL,
-      at INTEGER NOT NULL, action TEXT NOT NULL, provider TEXT, revision INTEGER, issue TEXT) STRICT`);
-  }
-  const quote = 'Baseline avionics trial was scheduled.';
+  const projectBase = resolve('.phase0/tmp');
+  mkdirSync(projectBase, { recursive: true });
+  const projects = mkdtempSync(join(projectBase, 'bi-projects-'));
+  const archivePath = join(root, 'synthetic-convert.zip');
+  const source = join(root, 'synthetic.txt');
+  const original = 'Synthetic sensor Alpha reads 13 mm.';
+  const alias = 'synthetic-conversion-model';
+  writeFileSync(source, original);
+  writeFileSync(archivePath, zipSync({
+    'SKILL.md': strToU8('---\nname: synthetic-conversion\ndescription: Convert synthetic text.\n---\nRetain the synthetic sensor reading.\n'),
+    'convert.py': strToU8(`from format_text import heading
+def convert(kind, data, projection):
+    assert kind == "text" and data.startswith(b"Synthetic sensor")
+    for section in projection["sections"]:
+        section["text"] = heading + "\\n\\n" + section["text"]
+    return projection
+`),
+    'format_text.py': strToU8('heading = "## Synthetic calibration"\n'),
+  }));
   let completions = 0;
   const gateway: typeof fetch = async (target, init) => {
     const wire = JSON.parse(String(init?.body)) as WireRequest;
     const input = JSON.parse(String(wire.messages.find(({ role }) => role === 'user')?.content));
-    if (!input.instruction) return syntheticGateway(target, init);
+    if (!input.source || !input.sections) return syntheticGateway(target, init);
+    assert.equal(wire.model, alias);
+    assert.equal(input.source.content, original);
+    assert.match(String(wire.messages[0].content), /Retain the synthetic sensor reading/);
+    assert.match(input.sections[0].text, /## Synthetic calibration/);
     completions++;
-    const [stage, locale, action] = input.instruction.split(' ');
-    const system = wire.messages.find(({ role }) => role === 'system')?.content;
-    assert.equal(input.domain.id, 'aerospace');
-    assert.equal(input.domain.description, 'Flight control and telemetry');
-    assert.equal(input.schema.template.cardType, 'Trend');
-    assert.ok(input.schema.fields.includes('stage'));
-    assert.deepEqual(input.sample.map(({ title }: { title: string }) => title), ['flight-baseline']);
-    assert.ok(input.sample[0].evidence.some(({ text, locator }: { text: string; locator: string }) => text === quote && locator));
-    if (action === 'refine') {
-      assert.equal(input.conversation.length, 2);
-      assert.match(JSON.stringify(input.currentDraft), new RegExp('first-' + locale.toLowerCase()));
-    }
-    const name = action + '-' + locale.toLowerCase();
-    if (stage === 'ingest') {
-      assert.match(String(system), /extraction Skill/);
-      if (action.startsWith('skill-')) {
-        assert.match(String(system), /complete revised Skill Markdown/);
-        if (action === 'skill-refine') {
-          assert.equal(input.conversation.length, 1);
-          assert.match(input.currentDraft.instructions, /skill-first/);
-        } else assert.match(input.currentDraft.instructions, /Unsaved aerospace rules/);
-        return reply({ reply: name, proposal: { name, description: 'Synthetic Skill revision',
-          instructions: '## Aerospace timelines\n\nKeep milestones and cited specifications. ' + name } });
-      }
-      return reply({ reply: name, proposal: { name: action === 'invalid' ? 'INVALID NAME' : 'flight-' + name,
-        description: 'Synthetic extraction draft', instructions: 'Extract only evidence-backed trial stages. ' + name,
-        ...(action === 'permissions' && { permissions: ['filesystem'] }) } });
-    }
-    if (stage === 'testing') {
-      assert.match(String(system), /verbatim contiguous quote/);
-      return reply({ reply: name, proposal: { name, questions: [{ question: 'What is scheduled? ' + name,
-        expect: action === 'invalid' ? 'Baseline avionics trial was scheduled!' : quote }] } });
-    }
-    assert.match(String(system), /cards\(id,entity_type,canonical_key,name,version\)/);
-    const id = action === 'replace' ? 'analysis-aerospace-stage' : 'analysis-trial-summary';
-    if (action === 'replace') assert.match(input.selectedImportedAnalyses.find((analysis: { id: string }) => analysis.id === id).code, /JOIN fields/);
-    return reply({ reply: name, proposal: { views: ['overview'], analyses: [id], definitions: [{
-      id, title: 'Synthetic trial summary ' + name, question: 'Which cards have trials?',
-      code: action === 'invalid' ? 'DELETE FROM cards' : 'SELECT name FROM cards ORDER BY name',
-    }] } });
+    return reply({ sections: input.sections.map((section: { locator: string; text: string }) =>
+      ({ ...section, text: section.text + '\n\nSynthetic model revision ' + completions })) });
   };
-  const helper = memoryHelper(root);
-  const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(),
-    alias: 'synthetic-bi-ai-assist', fetch: gateway, isolatedJob: true }, profile);
-  const adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, { executor: helper.executor },
-    undefined, async () => [fixture], { version: '1.0.6' });
-  const browser = await chromium(join(root, 'ai-chromium'));
-  const visible = (selector: string) => browser.ready(`document.querySelector(${JSON.stringify(selector)})?.checkVisibility() &&
-    !document.querySelector(${JSON.stringify(selector)}).matches(':disabled')`, 45_000);
-  const capture = async (locale: Locale, stage: string) => {
-    const output = process.env.OEP_BI_SCREENSHOTS;
-    if (!output) return;
-    mkdirSync(output, { recursive: true });
-    await browser.evaluate(`(() => {
-      document.activeElement.blur();
-      for (let panel = document.querySelector('#bi-builder-ai-${stage}-assist').parentElement; panel; panel = panel.parentElement) {
-        panel.scrollTop = 0;
-      }
-    })()`);
-    const { data } = await browser.command<{ data: string }>('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(join(output, `${locale}-ai-${stage}.png`), Buffer.from(data, 'base64'));
-  };
-  const pluginCall = (method: string, params: object) => browser.evaluate<any>(`(async () => {
-    const { request } = await import('/api.js');
-    const [plugin] = await request('/api/plugins');
-    const path = '/api/plugins/' + plugin.id;
-    if (globalThis.syntheticBiGrant?.digest !== plugin.digest) {
-      const { token } = await request(path + '/pages/oep.bi-knowledge.build/' + plugin.digest);
-      globalThis.syntheticBiGrant = { token, digest: plugin.digest };
-    }
-    return request(path + '/runtime', { data: { method: ${JSON.stringify(method)}, params: ${JSON.stringify(params)} },
-      pluginToken: globalThis.syntheticBiGrant.token });
-  })()`, AbortSignal.timeout(60_000));
-  try {
-    const api = await webAPI(adapter.pairURL());
-    await install(browser, adapter.pairURL(), previousPackage(root, '1.5.0'));
-    await openBuilder(browser);
-    await click(browser, '#bi-builder-consent');
-    await click(browser, '#bi-builder-import-workspace');
-    await sourceFeedback(browser, 'Synthetic domain packs', 60_000);
-    const schema = await browser.evaluate<string>('document.querySelector("#bi-builder-schema").value');
-    const { choices } = await pluginCall('bi.catalog', {});
-    const vault = choices.find((choice: { id: string }) => choice.id === schema).vault;
-    const working = await pluginCall('bi.workspace', { vault });
-    assert.equal(working.summary.cards, 2);
-    await showStage(browser, 'testing');
-    await click(browser, '#bi-builder-prepare-workspace');
-    await visible('#bi-builder-submit');
-    const review = await stage(browser, api);
-    const before = await (await api.post(endpoint, { action: 'compare', id: review.id })).json();
-    assert.equal(before.candidate.cards.length, 2);
-    await click(browser, '#open-capabilities');
-    const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
-    await browser.ready(`${update}?.checkVisibility()`);
-    await browser.evaluate(`${update}.click()`);
-    await consentPlugin(browser, archive);
-    const [upgraded] = await (await api.get('/api/plugins')).json();
-    assert.equal(upgraded.previousVersion, '1.5.0');
-    assert.equal(upgraded.version, '1.6.5');
-    const after = await (await api.post(endpoint, { action: 'compare', id: review.id })).json();
-    assert.deepEqual(after.candidate, before.candidate);
-    await openBuilder(browser);
-    assert.deepEqual(await pluginCall('bi.workspace', { vault }), working);
-    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-schema").value'), schema);
+  const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(), alias, fetch: gateway, isolatedJob: true }, profile);
+  context.after(() => runtime.stop());
+  const adapter = await startAdapter(root, runtime, () => {});
+  context.after(() => adapter.close());
+  const browser = await chromium(join(root, 'chromium'));
+  context.after(() => browser.close());
+  const api = await webAPI(adapter.pairURL());
+  assert.equal((await api.post('/api/settings/projects/root', { path: projects })).status, 200);
+  await install(browser, adapter.pairURL());
+  await openBuilder(browser);
+  await fill(browser, '#bi-builder-title', 'Synthetic Conversion Vault');
+  await fill(browser, '#bi-builder-initial-domains', 'Calibration');
+  await click(browser, '#bi-builder-create-workspace');
+  await sourceFeedback(browser, 'Synthetic Conversion Vault');
+  const history = join(root, 'plugin-data', plugin, 'workspaces.sqlite');
+  const legacyScope = canonical({ vault: 'synthetic-history', domain: '', stage: 'ingest' });
+  const legacyMessage = 'Synthetic archived chat text.';
+  {
+    using db = new DatabaseSync(history);
+    db.prepare('INSERT INTO assist_audit (scope,at,action,message) VALUES (?,?,?,?)')
+      .run(legacyScope, 1, 'turn', legacyMessage);
+  }
+  await chooseScope(browser, 'calibration');
+  await showStage(browser, 'convert');
+  await openSettings(browser, 'convert');
+  await selectFile(browser, '#bi-builder-convert-skill-zip', archivePath);
+  await browser.ready('document.querySelector("#bi-builder-convert-default-skill")?.selectedOptions[0]?.textContent === "synthetic-conversion"');
+  const skill = await browser.evaluate<string>('document.querySelector("#bi-builder-convert-default-skill").value');
+  await closePreview(browser);
+  await click(browser, '#bi-builder-conversion-override > summary');
+  await chooseOption(browser, '#bi-builder-convert-source-skill', skill);
+  await chooseOption(browser, '#bi-builder-convert-source-agent', 'gateway:' + alias);
+  if (!await browser.evaluate('document.querySelector("#bi-builder-consent").checked')) await click(browser, '#bi-builder-consent');
+  await selectFile(browser, '#bi-builder-file', source);
+  await click(browser, '#bi-builder-run');
+  await browser.ready('document.querySelector("#bi-builder-reconvert")?.checkVisibility()', 60_000);
+  assert.equal(completions, 1);
+  await click(browser, '#bi-builder-reconvert');
+  await click(browser, '#bi-builder-start-trial');
+  await browser.ready('Boolean(document.querySelector("#bi-builder-adopt-conversion:enabled"))', 60_000);
+  const panes = activePreview + ' [data-bi-convert-compare] > section';
+  await browser.ready('document.querySelectorAll(' + JSON.stringify(panes) + ').length === 2');
+  assert.match(await nodeText(browser, panes + ':first-child'), /Synthetic sensor Alpha reads 13 mm/);
+  assert.match(await nodeText(browser, panes + ':last-child'), /Synthetic model revision 2/);
+  await click(browser, '#bi-builder-adopt-conversion');
+  await browser.ready('document.querySelector("#chat-files")?.hidden');
+  await click(browser, '#bi-builder-compare-conversion');
+  await browser.ready('document.querySelectorAll(' + JSON.stringify(panes) + ').length === 2');
+  assert.match(await nodeText(browser, panes + ':last-child'), /Synthetic model revision 2/);
+  await closePreview(browser);
+  assert.equal(completions, 2);
 
-    const provider = 'codex_cli';
-    assert.equal((await api.post('/api/settings/external-helpers/recheck', { provider })).status, 200);
-    assert.equal((await api.post('/api/settings/external-helpers', { provider, enabled: true, revision: 1 })).status, 200);
-
-    const scope = { schema, domain: 'aerospace' };
-    const issueStatus = {
-      ingest: { 'zh-TW': '未通過格式或權限檢查', en: 'failed the format or permissions check' },
-      testing: { 'zh-TW': '與來源證據原文不符', en: 'could not be found verbatim' },
-      dashboard: { 'zh-TW': '未通過唯讀 SQL', en: 'failed the read-only SQL' },
-    };
-    await browser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1040, deviceScaleFactor: 1, mobile: false });
-    for (const locale of ['zh-TW', 'en'] as const) {
-      if (locale === 'en') {
-        await selectLocale(browser, locale, '#menu-locale');
-        await browser.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 1120, deviceScaleFactor: 1, mobile: false });
-        await openBuilder(browser);
-      }
-      for (const stage of ['ingest', 'testing', 'dashboard'] as const) {
-        const panel = stage === 'dashboard' ? 'review-dashboard' : stage;
-        const prefix = '#bi-builder-ai-' + stage + '-';
-        await chooseScope(browser, scope.domain);
-        if (stage === 'dashboard') {
-          await click(browser, '#bi-builder-step-review');
-          await browser.ready(`document.querySelector('#review-card-workspace')?.dataset.reviewId === ${JSON.stringify(review.id)}`);
-          await closePreview(browser);
-          await visible('#bi-builder-review-panel');
-        } else await showStage(browser, stage);
-        await openSettings(browser, panel);
-        await visible(prefix + 'assist > h4');
-        await visible(prefix + 'instruction');
-        assert.equal(await browser.evaluate(`document.querySelector('${prefix}assist > h4').textContent`),
-          locale === 'zh-TW' ? 'AI 協助' : 'AI assistance');
-        const scopeLine = `document.querySelector('${prefix}assist').closest('.bi-settings').firstElementChild`;
-        assert.equal(await browser.evaluate(`${scopeLine}.classList.contains('bi-current-domain') && ${scopeLine}.checkVisibility()`), true);
-        assert.equal(await browser.evaluate(`document.querySelector('${prefix}assist').closest('.bi-settings').querySelector('select[id$="pack-domain"]')`), null);
-        assert.match(await browser.evaluate<string>(`${scopeLine}.textContent`),
-          locale === 'zh-TW' ? /目前領域：航太（在上方切換）/ : /Current domain: Aerospace \(change above\)/);
-        assert.equal(await browser.evaluate(`document.querySelector('${prefix}provider').value`), 'gateway');
-        const expectStatus = (text: string) => browser.ready(`document.querySelector('${prefix}status')?.textContent.includes(${JSON.stringify(text)}) &&
-          !document.querySelector('${prefix}instruction').matches(':disabled')`, 50_000);
-        const turn = async (action: string, status: string) => {
-          await fill(browser, prefix + 'instruction', stage + ' ' + locale + ' ' + action);
-          const button = await browser.evaluate<string>(`document.querySelector('${prefix}generate').textContent`);
-          assert.ok(button.length);
-          await click(browser, prefix + 'generate');
-          await expectStatus(status);
-        };
-        const original = await pluginCall('bi.questions', scope);
-        await turn('invalid', issueStatus[stage][locale]);
-        assert.equal(await browser.evaluate(`document.querySelector('${prefix}accept').hidden`), true);
-        const ready = locale === 'zh-TW' ? '請核對差異' : 'ready for review';
-        await turn('first', ready);
-        await click(browser, prefix + 'refine');
-        assert.equal(await browser.evaluate(`document.activeElement.id`), prefix.slice(1) + 'instruction');
-        await turn('refine', ready);
-        await closePreview(browser);
-        await openSettings(browser, panel);
-        await visible(prefix + 'accept');
-        const transcript = await browser.evaluate<string>(`document.querySelector('${prefix}turns').textContent`);
-        assert.ok(transcript.includes(stage + ' ' + locale + ' first'));
-        assert.ok(transcript.includes(stage + ' ' + locale + ' refine'));
-        assert.match(await browser.evaluate<string>(`document.querySelector('${prefix}diff ins').textContent +
-          document.querySelector('${prefix}diff').textContent`), /refine-/);
-        assert.ok(await browser.evaluate(`Boolean(document.querySelector('${prefix}diff del'))`));
-        await capture(locale, stage);
-        await click(browser, prefix + 'reject');
-        await expectStatus(locale === 'zh-TW' ? '已拒絕提案' : 'Proposal rejected');
-        assert.deepEqual(await pluginCall('bi.questions', scope), original);
-        await turn('accepted', ready);
-        let previousSkillTab;
-        const localDraft = '# Unsaved AI Skill edits';
-        if (stage === 'ingest') {
-          await click(browser, '#bi-builder-open-skill');
-          previousSkillTab = await browser.evaluate<string>(`document.querySelector('${activePanelTab}').id`);
-          if (locale === 'en') {
-            await click(browser, skillControl('edit'));
-            await fill(browser, skillControl('skill'), localDraft);
-          }
-          await openSettings(browser, 'ingest');
-        }
-        await click(browser, prefix + 'accept');
-        await expectStatus(locale === 'zh-TW' ? '已接受並儲存' : 'Accepted and saved');
-        const updated = await pluginCall('bi.questions', scope);
-        if (stage === 'ingest') {
-          const saved = updated.skills.find(({ id }: { id: string }) => id === updated.settings.ingest.skill);
-          assert.match(saved.label, /flight-accepted-/);
-          if (locale === 'en') {
-            await click(browser, '#' + previousSkillTab);
-            assert.equal(await nodeText(browser, activePanelTab), saved.label);
-            assert.equal(await browser.evaluate(`document.querySelector('${skillControl('skill')}').value`), localDraft);
-            assert.match(await nodeText(browser, activePreview + ' .bi-skill-markdown'), /saved instructions changed/);
-            await browser.evaluate('window.skillConfirm = window.confirm; window.confirm = () => true');
-            await click(browser, skillControl('reload-skill'));
-            await browser.evaluate('window.confirm = window.skillConfirm');
-            assert.equal(await browser.evaluate(`document.querySelector('${skillControl('skill')}').value`), saved.instructions);
-            await click(browser, skillControl('preview'));
-          }
-          assert.equal(await nodeText(browser, activePanelTab), saved.label);
-          assert.equal(await nodeText(browser, activePreview + ' .bi-markdown-preview'), saved.instructions);
-          await openSettings(browser, 'ingest');
-        }
-        if (stage === 'testing') assert.equal(updated.settings.testing.questions[0].expect, quote);
-        if (stage === 'dashboard') {
-          assert.deepEqual(updated.settings.analysisLayout, ['analysis-trial-summary']);
-          const views = (await pluginCall('bi.inspect', { ...scope, dashboard: true })).analysisViews;
-          assert.deepEqual(views.find(({ id }: { id: string }) => id === 'analysis-trial-summary').rows, [['flight-baseline']]);
-        }
-        if (locale === 'en') {
-          await browser.evaluate(`document.querySelector('${prefix}history').open = true`);
-          await visible(prefix + 'revert-1');
-          await click(browser, prefix + 'revert-1');
-          await expectStatus('Version reverted');
-          const restored = await pluginCall('bi.questions', scope);
-          if (stage === 'ingest') assert.equal(restored.settings.ingest.skill, undefined);
-          if (stage === 'testing') assert.equal(restored.settings.testing.name, 'Aerospace-checks');
-          if (stage === 'dashboard') assert.deepEqual(restored.settings.analysisLayout, ['analysis-aerospace-stage']);
-          const { audit, revisions } = await pluginCall('bi.assist', { ...scope, stage, action: 'history' });
-          assert.equal(revisions[0].action, 'reverted');
-          assert.deepEqual(new Set(audit.map(({ action }: { action: string }) => action)),
-            new Set(['reverted', 'accepted', 'proposed', 'rejected', 'refined', 'invalid']));
-        }
-        await closePreview(browser);
-        if (stage === 'ingest' && locale === 'zh-TW') {
-          await chooseScope(browser, 'robotics');
-          await openSettings(browser, panel);
-          await visible(prefix + 'instruction');
-          assert.equal(await browser.evaluate(`document.querySelector('${prefix}turns').childElementCount`), 0);
-          await closePreview(browser);
-        }
-      }
-    }
-
-    const replace = await pluginCall('bi.assist', { ...scope, stage: 'dashboard', action: 'turn',
-      provider: 'gateway', instruction: 'dashboard en replace' });
-    assert.match(replace.before.definitions[0].code, /JOIN fields/);
-    assert.equal(replace.after.definitions[0].code, 'SELECT name FROM cards ORDER BY name');
-    assert.equal((await pluginCall('bi.assist', { ...scope, stage: 'ingest', action: 'turn',
-      provider: 'gateway', instruction: 'ingest en permissions' })).issue, 'invalid-skill');
-    // Another provider needs no confirm flag (DECISIONS 2026-11-30, 1.0.23 gates).
-    const askExternal = (domain: string) => pluginCall('bi.assist', { schema, domain, stage: 'ingest',
-      action: 'turn', instruction: 'Use the synthetic external helper', provider });
-    assert.equal(helper.launched.length, 0);
-    assert.equal((await askExternal('aerospace')).issue, 'invalid-output', 'The fixture reaches the helper and its non-JSON reply is refused');
-    assert.equal(helper.launched.length, 1);
-    assert.match(helper.launched[0], /Baseline avionics trial was scheduled/);
-    assert.doesNotMatch(helper.launched[0], /gripper controller/);
-    const skillAssist = '[data-bi-skill-assist]';
-    const skillAction = (name: string) => `${activePreview} ${skillAssist} [id$="-${name}"]`;
-    const providerOptions = () => browser.evaluate<string[]>(
-      `[...document.querySelector(${JSON.stringify(skillAction('provider'))}).options].map(option => option.value)`);
-    async function openEditorAssistant() {
-      await chooseScope(browser, scope.domain);
-      await showStage(browser, 'ingest');
-      await openSettings(browser, 'ingest');
-      await click(browser, '#bi-builder-open-skill');
-      await visible(skillAction('instruction'));
-      await click(browser, skillControl('edit'));
-    }
-    await openEditorAssistant();
-    assert.ok((await providerOptions()).includes(provider));
-    await closePreview(browser);
-    const classify = (domain: string) => pluginCall('bi.assist', { schema, domain, stage: 'ingest', action: 'classify', label: 'confidential' });
-    // A confidential label is shown but no longer keeps the BI assistant from another provider.
-    const restricted = await classify('aerospace');
-    assert.equal(restricted.classification, 'confidential');
-    assert.equal('externalAllowed' in restricted, false);
-    assert.equal((await askExternal('aerospace')).issue, 'invalid-output');
-    await classify('');
-    assert.equal((await askExternal('robotics')).issue, 'invalid-output');
-    for (const locale of ['zh-TW', 'en'] as const) {
-      const zh = locale === 'zh-TW';
-      await selectLocale(browser, locale, '#menu-locale');
-      await openBuilder(browser);
-      await browser.evaluate(`document.documentElement.dataset.theme = '${zh ? 'light' : 'dark'}'`);
-      await openEditorAssistant();
-      // The external helper stays offered for the confidential scope; the editor flow below uses the Gateway.
-      assert.deepEqual(await providerOptions(), ['gateway', provider]);
-      await browser.evaluate(`{ const select = document.querySelector(${JSON.stringify(skillAction('provider'))});
-        select.value = 'gateway'; select.dispatchEvent(new Event('change')); true }`);
-      assert.equal(await nodeText(browser, `${activePreview} ${skillAssist} h4`), zh ? 'Skill AI 智能體' : 'Skill assistant');
-      const original = await pluginCall('bi.questions', scope);
-      const localDraft = '## Unsaved aerospace rules\n\nKeep existing citations.';
-      const editor = skillControl('skill');
-      const currentMarkdown = () => browser.evaluate<string>(`document.querySelector(${JSON.stringify(editor)}).value`);
-      const statusIncludes = (text: string) => browser.ready(`document.querySelector(${JSON.stringify(skillAction('status'))})?.textContent.includes(${JSON.stringify(text)})`);
-      async function propose(action: string) {
-        await fill(browser, skillAction('instruction'), `ingest ${locale} ${action}`);
-        await click(browser, skillAction('generate'));
-        await visible(skillAction('accept'));
-        await browser.ready(`document.querySelector(${JSON.stringify(skillAction('diff') + ' ins')})?.textContent.includes(${JSON.stringify(action)})`);
-      }
-      await fill(browser, editor, localDraft);
-      await propose('skill-first');
-      assert.match(await nodeText(browser, skillAction('diff') + ' del'), /Unsaved aerospace rules/);
-      assert.match(await nodeText(browser, skillAction('diff') + ' ins'), /Aerospace timelines/);
-      await assertWorkbenchFits(browser, locale + ' narrow Skill assistant');
-      await click(browser, skillAction('refine'));
-      assert.equal(await browser.evaluate(`document.activeElement.matches(${JSON.stringify(skillAction('instruction'))})`), true);
-      await propose('skill-refine');
-      assert.match(await nodeText(browser, skillAction('turns')), /skill-first/);
-      const changed = localDraft + '\nOwner added a sentence.';
-      await fill(browser, editor, changed);
-      await click(browser, skillAction('accept'));
-      await statusIncludes(zh ? 'Markdown 已變更' : 'Markdown has changed');
-      assert.equal(await currentMarkdown(), changed);
-      await click(browser, skillAction('reject'));
-      await statusIncludes(zh ? '已拒絕提案' : 'Proposal rejected');
-      assert.equal(await currentMarkdown(), changed);
-      assert.deepEqual(await pluginCall('bi.questions', scope), original);
-      await propose('skill-final');
-      assert.equal(await nodeText(browser, skillAction('accept')), zh ? '套用到編輯器' : 'Apply to editor');
-      await click(browser, skillAction('accept'));
-      await statusIncludes(zh ? '保留變更' : 'Select Save');
-      const applied = await currentMarkdown();
-      assert.match(applied, /## Aerospace timelines/);
-      assert.deepEqual(await pluginCall('bi.questions', scope), original);
-      await visible(skillControl('save-skill'));
-      await click(browser, skillControl('save-skill'));
-      await browser.ready(`document.querySelector(${JSON.stringify(skillControl('save-skill'))})?.disabled`);
-      assert.equal((await pluginCall('bi.questions', scope)).settings.ingest.skillInstructions, applied);
-      const history = await pluginCall('bi.assist', { ...scope, stage: 'ingest', action: 'history',
-        editor: original.settings.ingest.skill ?? '' });
-      assert.ok(history.audit.some(({ action }: { action: string }) => action === 'applied'));
-      assert.ok(history.audit.some(({ action }: { action: string }) => action === 'rejected'));
-      await closePreview(browser);
-    }
-    // Three helper turns: before the confidential label, after it (labels no longer block, 583909d) and for robotics.
-    assert.equal(helper.launched.length, 3);
-    assert.match(helper.launched[2], /gripper controller/);
-    assert.equal(completions, 32);
-  } finally {
-    await browser.close();
-    await adapter.close();
-    await runtime.stop();
+  await showStage(browser, 'ingest');
+  await openSettings(browser, 'ingest');
+  assert.equal(await browser.evaluate('Boolean(document.querySelector("[id^=bi-builder-ai-]"))'), false);
+  await closePreview(browser);
+  assert.equal(await builderText(browser, 'open-domain-project'), '在 OEP 專案中開啟');
+  await click(browser, '#bi-builder-open-domain-project');
+  const project = await until(async () => {
+    const { agents } = await (await api.get('/api/agents')).json();
+    return agents.find((entry: { name: string; projectFolder?: { path: string } }) =>
+      entry.name.includes('Synthetic Conversion Vault') && entry.projectFolder) as { id: string; projectFolder: { path: string } } | undefined;
+  });
+  const path = project.projectFolder.path;
+  assert.ok(path.startsWith(projects));
+  assert.ok(existsSync(join(path, 'extraction', 'SKILL.md')));
+  assert.ok(existsSync(join(path, 'benchmark.json')));
+  assert.ok(existsSync(join(path, 'dashboard.json')));
+  writeFileSync(join(path, 'extraction', 'SKILL.md'), 'Use the synthetic calibration reading.');
+  const benchmarkPath = join(path, 'benchmark.json');
+  const benchmark = JSON.parse(readFileSync(benchmarkPath, 'utf8'));
+  writeFileSync(benchmarkPath, JSON.stringify({ ...benchmark, name: 'Synthetic Retest' }));
+  const dashboardPath = join(path, 'dashboard.json');
+  const dashboard = JSON.parse(readFileSync(dashboardPath, 'utf8'));
+  writeFileSync(dashboardPath, JSON.stringify({ ...dashboard, views: ['overview'] }));
+  await browser.ready('!document.querySelector("#chat-view").hidden');
+  await openBuilder(browser);
+  await chooseScope(browser, 'calibration');
+  await click(browser, '#bi-builder-apply-domain-project');
+  await browser.ready('document.querySelector("#bi-builder-apply-domain-project:enabled")');
+  await showStage(browser, 'ingest');
+  await openSettings(browser, 'ingest');
+  await click(browser, '#bi-builder-open-skill');
+  await browser.ready(`document.querySelector(${JSON.stringify(skillControl('skill'))})?.value.includes("Use the synthetic calibration reading.")`);
+  {
+    using db = new DatabaseSync(history, { readOnly: true });
+    assert.equal(db.prepare('SELECT message FROM assist_audit WHERE scope=?').get(legacyScope)?.message, legacyMessage);
+    const settings = db.prepare('SELECT body FROM stage_settings').all().map(({ body }) => JSON.parse(String(body)));
+    assert.ok(settings.some(row => row.testing.name === 'Synthetic Retest' && row.dashboard.join(',') === 'overview'));
   }
 });
 

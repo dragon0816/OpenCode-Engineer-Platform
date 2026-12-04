@@ -10,7 +10,7 @@ import { findBuiltinGateway, readGatewayKey } from './detect.ts';
 import { importGatewayUpstream, startConfiguredGateway } from './import-upstream.ts';
 import type { GatewayHomes } from './detect.ts';
 import type { CommandRunner, FirewallRemovalPolicy, FirewallRemovalReport, FirewallRuleState, LanOutcome } from './lan.ts';
-import { changeFirewallRule, firewallHelperScript, firewallRuleState, powerShellPath, powerShellSwitches, removeGatewayFirewallRule, runCommand } from './lan.ts';
+import { changeFirewallRule, firewallHelperScript, firewallRuleState, gatewayRuleExists, powerShellPath, powerShellSwitches, rememberLanUse, removeGatewayFirewallRule, runCommand } from './lan.ts';
 import { chooseGatewayPort, validGatewayPort } from './port.ts';
 import { gatewaySetupInProgress } from './runtime.ts';
 import { builtinGatewayHome, gatewayUpstreamUrl, masterKeyName } from './setup-config.ts';
@@ -405,6 +405,7 @@ export class BuiltinGateway {
         }
         if (outcome !== 'ok') return { outcome, status: current };
       }
+      if (current.allowLan || on || gatewayRuleExists(current.firewallRule)) await rememberLanUse(this.home);
       if (current.allowLan !== on) {
         await this.run(['set', '--allow-lan', on ? 'on' : 'off']);
         if (current.ours && current.state !== 'stopped') await this.run(['restart']);

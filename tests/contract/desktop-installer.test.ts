@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
@@ -67,6 +68,67 @@ test('matching setup exits before opening the archive unless repairing or recove
   } finally { fixture.cleanup(); }
 });
 
+test('a tail without share-write cannot fail setup or hide the package failure reason', { skip: !windows }, () => {
+  const fixture = setupFixture();
+  try {
+    const archive = join(fixture.root, 'synthetic.zip');
+    const failure = join(fixture.root, 'reason.txt');
+    writeFileSync(archive, 'synthetic invalid archive');
+    const script = join(fixture.root, 'locked-log.ps1');
+    writeFileSync(script, `
+$held = [IO.File]::Open($env:FIXTURE_LOG, 'Open', 'Read', 'Read')
+try {
+    & $env:FIXTURE_SETUP -CheckOnly -Log $env:FIXTURE_LOG -InstallRoot $env:FIXTURE_INSTALL
+    if ($LASTEXITCODE -ne 10) { exit 101 }
+    $params = @{ Source = $env:FIXTURE_ARCHIVE; PackageSha256 = '0' * 64; Log = $env:FIXTURE_LOG; InstallerLanguage = 1033
+        InstallRoot = $env:FIXTURE_INSTALL; SetupFailureFile = $env:FIXTURE_FAILURE }
+    & $env:FIXTURE_SETUP @params
+    exit $LASTEXITCODE
+} finally { $held.Dispose() }
+`);
+    writeFileSync(fixture.log, '');
+    const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], {
+      encoding: 'utf8', timeout: 15_000, env: { ...fixture.env, FIXTURE_LOG: fixture.log, FIXTURE_SETUP: setup, FIXTURE_ARCHIVE: archive,
+        FIXTURE_INSTALL: fixture.install, FIXTURE_FAILURE: failure },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(readFileSync(failure, 'utf16le'), 'The installation archive failed SHA-256 verification.');
+    assert.ok(existsSync(failure + '.no-log'));
+    assert.equal(readFileSync(fixture.log, 'utf8'), '');
+  } finally { fixture.cleanup(); }
+});
+
+test('setup logs a missing maintenance script and omits the placeholder diagnostic on an unspecified failure', { skip: !windows }, () => {
+  const fixture = setupFixture();
+  try {
+    const bootstrap = join(fixture.root, 'Install-OEPDesktop.ps1');
+    const maintenance = join(fixture.root, 'OEP-Maintenance.ps1');
+    const reason = join(fixture.root, 'reason.txt');
+    copyFileSync(setup, bootstrap);
+    const args = ['-CheckOnly', '-InstallerLanguage', '1033', '-SetupFailureFile', reason];
+    fixture.run(args, 1, bootstrap);
+    assert.equal(readFileSync(reason, 'utf16le'), 'Setup could not load the OEP maintenance script.');
+    assert.match(readFileSync(fixture.log, 'utf8'), /Setup could not load the OEP maintenance script/);
+    assert.equal(existsSync(reason + '.no-log'), false);
+
+    const original = readFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), 'utf8');
+    writeFileSync(maintenance, original + "\nfunction Root-OEP { throw 'Synthetic unspecified failure' }\n", 'utf8');
+    rmSync(reason);
+    fixture.run(args, 1, bootstrap);
+    assert.equal(existsSync(reason), false);
+    assert.match(readFileSync(fixture.log, 'utf8'), /RuntimeException/);
+
+    const policy = 'Script cannot be loaded because running scripts is disabled on this system.';
+    writeFileSync(maintenance, original + "\nfunction Root-OEP { throw '" + policy + "' }\n", 'utf8');
+    fixture.run(args, 1, bootstrap);
+    assert.match(readFileSync(reason, 'utf16le'), /^PowerShell execution policy blocked/);
+    const log = readFileSync(fixture.log, 'utf8');
+    assert.ok(log.includes(policy));
+    assert.doesNotMatch(log, /blocked-by-security-software/);
+  } finally { fixture.cleanup(); }
+});
+
 test('interactive setup collects the gateway mode in a native NSIS page before installing', () => {
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
   const script = readFileSync(setup, 'utf8');
@@ -87,7 +149,8 @@ test('interactive setup collects the gateway mode in a native NSIS page before i
   assert.match(finish, /Call ReadGatewaySetupResult[\s\S]*StrCpy \$0 "\$\(InstalledText\)"/);
   assert.match(finish, /\$1 == "unknown"\s+StrCpy .+\$\(FirewallUnknownText\)/);
   assert.doesNotMatch(finish, /\$\\r\$\\n\$\\r\$\\n/);
-  assert.match(nsis, /Function FailSetup\s+MessageBox [\s\S]+?SetErrorLevel 1\s+Quit\s+FunctionEnd/);
+  assert.match(nsis, /Function FailSetup\s+[\s\S]+?FileReadUTF16LE[\s\S]+?MessageBox MB_OK[\s\S]+?SetErrorLevel 1\s+Quit\s+FunctionEnd/);
+  assert.match(nsis, /\$\{AndIfNot\} \$\{FileExists\} "\$PLUGINSDIR\\setup-failure\.txt\.no-log"\s+MessageBox MB_YESNO\|MB_ICONSTOP "\$2[^"]+\$\(OpenSetupLog\)"/);
   assert.match(nsis, /!ifdef COMPANY_GATEWAY_CONFIG\s+\$\{If\} \$ExtractTo == ""\s+File \/oname=oep-gateway\.json "\$\{COMPANY_GATEWAY_CONFIG\}"/);
   assert.match(nsis, /-File "\$PLUGINSDIR\\Get-OEPDesktopGatewayChoice\.ps1" -SetupDirectory .+ \$\{SetupGateway\} -Log/);
   assert.match(nsis, /\$\{SetupTarget\} \$\{SetupGateway\} -ProgressWindow/);
@@ -98,7 +161,7 @@ const companyConfig = {
   models: [{ name: 'fixture-company-model', upstream: 'fixture-company-upstream' }], mode: 'local',
 };
 
-test('desktop build rejects invalid, repository and linked repository company config paths before packaging', () => {
+test('desktop build rejects invalid, repository and linked repository company input paths before packaging', () => {
   const base = resolve('.phase0');
   mkdirSync(base, { recursive: true });
   const root = mkdtempSync(join(base, 'company-build-'));
@@ -135,6 +198,9 @@ test('desktop build rejects invalid, repository and linked repository company co
     const link = join(root, 'repo-link');
     symlinkSync(checkout, link, windows ? 'junction' : 'dir');
     assert.match(run(['--company-config', join(link, 'package.json')]), /must be outside the repository and its worktrees/);
+    assert.match(run(['--company-help', 'docs/help']), /Use an absolute path for the company help folder/);
+    assert.match(run(['--company-help', checkout]), /must be outside the repository and its worktrees/);
+    assert.match(run(['--company-help', link]), /must be outside the repository and its worktrees/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -150,6 +216,7 @@ test('company preflight honors config mode and a real sidecar overrides the embe
     copyFileSync(setup, script);
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(privateDir, 'OEP-Maintenance.ps1'));
     copyFileSync(resolve('scripts/windows/Get-OEPDesktopGatewayChoice.ps1'), join(privateDir, 'Get-OEPDesktopGatewayChoice.ps1'));
+    copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(privateDir, 'OEP-Maintenance.ps1'));
     Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: '' });
     writeFileSync(join(privateDir, 'oep-gateway.json'), JSON.stringify(companyConfig));
     const files = {
@@ -217,7 +284,7 @@ const wizardScenarios = [
   { config: 'sidecar', saved: 'lan', timedOut: true }, { config: 'sidecar', saved: 'remote', timedOut: true },
 ];
 for (const { config, saved, timedOut } of wizardScenarios) {
-  test(`gateway wizard defaults with ${config} config, ${saved || 'no'} saved mode and ${timedOut ? 'a timeout' : 'a completed preflight'}`, { skip: !windows }, () => {
+  test(`gateway wizard defaults with ${config} config, ${saved || 'no'} saved mode and ${timedOut ? 'a timeout' : 'a completed preflight'}`, { skip: !windows }, async () => {
     const fixture = setupFixture();
     try {
       const sidecar = join(fixture.root, 'setup-exe');
@@ -241,27 +308,44 @@ for (const { config, saved, timedOut } of wizardScenarios) {
       // Apply the native wizard's timeout contract independently of the worker's eventual selection.
       const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
       const partial = /Function UsePartialGatewayChoice\s+([\s\S]*?)FunctionEnd/.exec(nsis)![1];
-      assert.match(nsis, /\$\{AndIf\} \$\{FileExists\} "\$PLUGINSDIR\\gateway-choice\.txt"[\s\S]*?FileRead \$0 \$GatewayMode/);
+      assert.match(nsis, /gateway-choice\.txt"[\s\S]*?FileRead \$0 \$2[\s\S]*?\$GatewayChoiceTouched != 1[\s\S]*?StrCpy \$GatewayMode \$2/);
       if (timedOut) {
         const worker = join(fixture.root, 'Get-OEPDesktopGatewayChoice.ps1');
         const checkpoint = saved ? "    $existing = Invoke-PreflightPhase 'loopback-health'" : '    $current = Invoke-PreflightPhase';
         assert.ok(readFileSync(worker, 'utf8').includes(checkpoint));
-        const source = readFileSync(worker, 'utf8').replace(checkpoint, '    Start-Sleep -Seconds 60\n' + checkpoint);
+        const paused = join(fixture.root, 'fixture-paused');
+        const source = readFileSync(worker, 'utf8').replace(checkpoint,
+          '    [IO.File]::WriteAllText((Join-Path $PSScriptRoot "fixture-paused"), "")\n    Start-Sleep -Seconds 60\n' + checkpoint);
         writeFileSync(worker, source);
-        const stopped = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+        const child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
           '-Log', fixture.log, '-DataRoot', fixture.data, ...args],
-        { env: fixture.env, timeout: 2500, windowsHide: true });
-        assert.equal((stopped.error as NodeJS.ErrnoException)?.code, 'ETIMEDOUT');
+        { env: fixture.env, stdio: 'ignore', windowsHide: true });
+        const exited = once(child, 'exit');
+        try {
+          const deadline = performance.now() + 10_000;
+          while (!existsSync(paused)) {
+            assert.equal(child.exitCode, null, 'the worker exited before the simulated timeout');
+            assert.ok(performance.now() < deadline, 'the worker never reached the simulated timeout');
+            await pause(25);
+          }
+        } finally {
+          if (child.exitCode === null) child.kill();
+          await exited;
+        }
         assert.ok(!existsSync(join(fixture.root, 'gateway-choice.txt')));
-        const savedFile = join(fixture.root, 'gateway-saved-mode.txt');
-        if (saved) assert.equal(readFileSync(savedFile, 'utf8'), saved);
-        else assert.ok(!existsSync(savedFile));
-        assert.deepEqual(partial.match(/StrCpy \$GatewayMode "([^"]+)"/g), ['StrCpy $GatewayMode "local"']);
-        assert.match(partial, /gateway-saved-mode\.txt[\s\S]*?\$1 == "lan"[\s\S]*?\$1 == "remote"/);
+        const defaultFile = join(fixture.root, 'gateway-default-mode.txt');
+        if (saved) assert.equal(readFileSync(defaultFile, 'utf8'), saved);
+        else assert.ok(!existsSync(defaultFile));
+        assert.match(partial, /\$GatewayChoiceTouched == 1\s+Return/);
+        assert.match(partial, /gateway-company-mode\.txt[\s\S]*?gateway-default-mode\.txt[\s\S]*?\$1 == "lan"[\s\S]*?\$1 == "remote"/);
+        const company = join(fixture.root, 'gateway-company-mode.txt');
+        if (config !== 'no') assert.equal(readFileSync(company, 'utf8'), 'lan');
+        else assert.ok(!existsSync(company));
         assert.doesNotMatch(partial, /gateway-choice\.txt|COMPANY_GATEWAY_CONFIG/);
       } else {
         fixture.run(args, 0, script);
         assert.equal(readFileSync(join(fixture.root, 'gateway-choice.txt'), 'utf8').split(/\r?\n/)[0], saved || 'local');
+        assert.equal(readFileSync(join(fixture.root, 'gateway-default-mode.txt'), 'utf8'), saved || 'local');
       }
     } finally { fixture.cleanup(); }
   });
@@ -277,15 +361,16 @@ test('a failed saved-address lookup does not report LAN before remote precedence
     const remote = 'https://remote.example.invalid/v1';
     Object.assign(fixture.env, { OEP_LITELLM_BASE_URL: remote });
     const worker = join(fixture.root, gatewayChoiceScript);
+    copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(fixture.root, 'OEP-Maintenance.ps1'));
     const original = readFileSync(resolve('scripts/windows', gatewayChoiceScript), 'utf8');
     const lookup = '        $address = ConvertTo-PreflightGatewayUri (Read-PreflightGatewayAddress)';
     assert.ok(original.includes(lookup));
     writeFileSync(worker, original.replace(lookup, "        throw 'Synthetic saved-address failure'"));
     fixture.run(['-SetupDirectory', fixture.root], 1, worker);
-    assert.ok(!existsSync(join(fixture.root, 'gateway-saved-mode.txt')));
+    assert.ok(!existsSync(join(fixture.root, 'gateway-default-mode.txt')));
     writeFileSync(worker, original);
     fixture.run(['-SetupDirectory', fixture.root], 0, worker);
-    assert.equal(readFileSync(join(fixture.root, 'gateway-saved-mode.txt'), 'utf8'), 'remote');
+    assert.equal(readFileSync(join(fixture.root, 'gateway-default-mode.txt'), 'utf8'), 'remote');
   } finally { fixture.cleanup(); }
 });
 
@@ -293,14 +378,19 @@ test('gateway preflight shows the choices without advancing and the Install acti
   const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
   const functionBody = (name: string) => nsis.match(new RegExp('^Function ' + name + '\\r?\\n([\\s\\S]*?)^FunctionEnd$', 'm'))![1];
   const progressPage = functionBody('ShowGatewayPreflight');
-  assert.match(progressPage, /NSD_CreateProgressBar[\s\S]+?NSD_CreateTimer\} PollGatewayPreflight 100[\s\S]+?nsDialogs::Show/);
+  assert.match(progressPage, /Call InitialGatewayChoice[\s\S]+?Call ShowGatewayChoices[\s\S]+?NSD_CreateTimer\} PollGatewayPreflight 100[\s\S]+?nsDialogs::Show/);
   const start = functionBody('StartGatewayPreflight');
   assert.match(start, /-File "\$PLUGINSDIR\\Get-OEPDesktopGatewayChoice\.ps1"/);
-  assert.doesNotMatch(start, /PrepareSetup|Maintenance\.ps1|Install-OEPDesktop\.ps1/);
+  assert.doesNotMatch(start, /Call PrepareSetup|Install-OEPDesktop\.ps1/);
   assert.match(start, /CreateProcessW/);
   assert.match(functionBody('PollGatewayPreflight'), /WaitForSingleObject\(p \$PreflightProcess, i 0\)/);
   assert.match(functionBody('PollGatewayPreflight'), /Call UsePartialGatewayChoice[\s\S]*Call FinishGatewayPreflight/);
-  assert.match(functionBody('FinishGatewayPreflight'), /Call ShowGatewayChoices/);
+  assert.match(functionBody('FinishGatewayPreflight'), /\$GatewayChoiceTouched != 1\s+Call DisplayGatewaySelection/);
+  assert.match(functionBody('TouchGatewayChoice'), /StrCpy \$GatewayChoiceTouched 1\s+Call SaveGatewayChoice/);
+  assert.match(functionBody('ShowGatewayChoices'), /Call FocusGatewaySelection[\s\S]+?NSD_OnClick\} \$GatewayLocalRadio TouchGatewayChoice/);
+  for (const radio of ['Local', 'Lan', 'Remote']) {
+    assert.ok(functionBody('ShowGatewayChoices').includes('${NSD_OnClick} $Gateway' + radio + 'Radio TouchGatewayChoice'));
+  }
   const observe = functionBody('ObserveGatewayPreflightPhase');
   assert.match(observe, /FileExists\} "\$PLUGINSDIR\\gateway-phase-company-config"/);
   assert.doesNotMatch(observe, /FileOpen|FileRead/);
@@ -316,12 +406,27 @@ test('gateway preflight shows the choices without advancing and the Install acti
   assert.match(functionBody('ShowGatewayChoices'), /NSD_CreateLabel\} [^\n]+"\$\(GatewayLocalDetail\)"/);
   assert.doesNotMatch(functionBody('ShowGatewayChoices'), /GatewayLocalInfo|FirewallRemovalText/);
   assert.match(functionBody('ClickGatewayInstall'), /GetKeyState\(i 0x0D\)[\s\S]+?GetFocus\(\)[\s\S]+?\$1 != \$GatewayInstallButton\s+Return[\s\S]+?InstallConfirmed 1[\s\S]+?NotifyOuterNext/);
+  assert.doesNotMatch(functionBody('ClickGatewayInstall'), /StrCpy \$GatewayChoiceTouched/);
+  assert.match(nsis, /\$\{ElseIf\} \$GatewayChoiceTouched == 1\s+\$\{OrIf\} \$GatewayDefaultKnown == 1\s+StrCpy \$1 "\$1 -GatewayMode \$GatewayMode"/);
   assert.match(functionBody('ConfirmGatewayInstall'), /\$InstallConfirmed != 1\s+Abort/);
   assert.match(nsis, /Section "-Install"\s+\$\{IfNot\} \$\{Silent\}\s+\$\{AndIf\} \$InstallConfirmed != 1\s+Call FailSetup/);
   assert.match(nsis, /Section "-Install"[\s\S]+?Call ExtractSetupArchive[\s\S]+?nsExec::ExecToLog .+SetupRelease/);
+  assert.match(nsis, /nsExec::ExecToLog '\$\{SetupPowerShell\} \$1 \$Repair -NativeWizard \$\{SetupRelease\}/);
+  assert.doesNotMatch(nsis, /nsExec::ExecToLog .*-(GatewayPortFile|GatewayFirewallPendingFile|SetupFailureFile)/);
+  assert.match(nsis, /\$\{If\} \$\{Silent\}\s+Call CheckInstalled/);
   assert.equal([...nsis.matchAll(/Call ExtractSetupArchive/g)].length, 1);
   assert.match(functionBody('SetupLogPath'), /\$\{If\} \$LogPath == ""[\s\S]+?OEP-setup-\$\{VERSION\}-\$0\.log/);
   assert.doesNotMatch(nsis, /Delete "\$LogPath"/);
+});
+
+test('preflight moves radio focus with its selection without counting the focus notification as a choice', () => {
+  const nsis = readFileSync(resolve('scripts/release/desktop-installer.nsi'), 'utf8');
+  const body = (name: string) => nsis.match(new RegExp('^Function ' + name + '\\r?\\n([\\s\\S]*?)^FunctionEnd$', 'm'))![1];
+  assert.match(body('DisplayGatewaySelection'), /GetFocus\(\)[\s\S]+?\$0 == \$GatewayRemoteRadio\s+Call FocusGatewaySelection/);
+  const focus = body('FocusGatewaySelection');
+  for (const option of ['Local', 'Lan', 'Remote']) assert.ok(focus.includes('StrCpy $0 $Gateway' + option + 'Radio'));
+  assert.match(focus, /StrCpy \$GatewayChangingFocus 1[\s\S]+?SetFocus\(p r0\)[\s\S]+?StrCpy \$GatewayChangingFocus 0/);
+  assert.match(body('TouchGatewayChoice'), /\$GatewayChangingFocus == 1\s+Return[\s\S]+?StrCpy \$GatewayChoiceTouched 1/);
 });
 
 test('the installer progress range for staging advances from inventory through copying and verification', () => {

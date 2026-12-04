@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
 import { webMessage } from '../../apps/adapter/src/http/messages.ts';
+import { externalCopyUnsafe } from '../../apps/adapter/src/runs/delegation-ledger.ts';
 
 const web = new URL('../../apps/web/', import.meta.url);
 const source = new URL('src/', web);
@@ -82,4 +83,6 @@ test('workbench catalogs cover every UI and adapter key in both languages', () =
   assert.deepEqual(webMessage('upload-too-large', { size: 20 }), {
     code: 'upload-too-large', params: { size: 20 }, text: '檔案超過 20 MiB。',
   });
+  assert.equal(webMessage(externalCopyUnsafe).text, zh.get('server.' + externalCopyUnsafe));
+  assert.equal(en.get('server.' + externalCopyUnsafe), 'The external helper’s working copy could not be verified.');
 });

@@ -1,18 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
-import { DelegationError, type DelegationFile, type DelegationParent, type DelegationResult } from './delegation-ledger.ts';
+import { DelegationError, externalCopyUnsafe, type DelegationFile, type DelegationParent, type DelegationResult } from './delegation-ledger.ts';
 import type { Dispatcher } from './dispatcher.ts';
 import { helperReady, unavailableHelper, type HelperAuthAction, type HelperStatus } from './external-cli.ts';
 import { ExternalExecutionUnknown, type ExternalExecutor } from './external-executor.ts';
 import type { HelperInstaller, HelperInstallResult, InstallableHelper, InstallStage } from './external-install.ts';
 import type { LoginRelay } from './external-login.ts';
-import { externalProvider, helpers, type Provider, type Snapshot } from './external-ledger.ts';
-import { blockedExternalText, maxExternalInput, type ExternalSources } from './external-sources.ts';
-import type { AssistModel } from '../bi/assist.ts';
+import { externalProvider, helpers, isProvider, type Provider, type Snapshot, type SnapshotFile } from './external-ledger.ts';
+import { blockedExternalText, externalExtension, maxExternalInput, type ExternalSources } from './external-sources.ts';
+import { verifiedExternalChanges, verifiedExternalOutput } from './external-copy.ts';
 import type { ExternalDelegationInput } from '../opencode/delegation-tools.ts';
 import type { DelegationInput } from '../opencode/delegation-tools.ts';
 import type { WebSession, WebStore } from './web-store.ts';
 import type { WorkOutcome } from './work-items.ts';
+import { delegationSummaryText } from './local-path-redaction.ts';
 
 export type ExternalWorkerOptions = {
   executor?: ExternalExecutor;
@@ -47,6 +48,8 @@ export class ExternalDelegations {
     this.options = options;
     const ledger = store.delegations;
     const landed = new Map<string, Omit<DelegationResult, 'delegationId'>>();
+    // What the helper itself reported for a failed delegation, kept until the outcome is recorded.
+    const details = new Map<string, { detail?: string; output?: DelegationResult['helperOutput'] }>();
     dispatcher.register('external-delegation', {
       available: () => Boolean(options.executor || options.synthetic),
       recoverBeforeStart: true,
@@ -103,13 +106,19 @@ export class ExternalDelegations {
               ledger.event(id, 'running', reason, members === undefined ? undefined : { members, orphans: 0 });
             }, validate);
           const files = exportChanges?.(id, result.copyDirectory, result.changes.manifestSha256);
-          landed.set(id, { status: 'succeeded', summary: redact(result.reply).slice(0, 4000).toWellFormed() || result.summary,
+          const reply = delegationSummaryText(result.reply, redact);
+          landed.set(id, { status: 'succeeded', summary: reply.slice(0, 2000).toWellFormed() || result.summary, reply,
             changes: result.changes, files });
           return { state: 'succeeded' };
         } catch (error) {
           if (error instanceof ExternalExecutionUnknown) return { state: 'indeterminate', reason: 'external-stop-unverified' };
           const reason = shutdown.aborted ? 'service-stopping' : stopped.signal.aborted ? String(stopped.signal.reason) :
             error instanceof DelegationError ? error.code : 'external-cli-failed';
+          if (error instanceof DelegationError && (error.detail || error.diagnostics) && !signal.aborted) {
+            const { exit = null, ...tails } = error.diagnostics ?? {};
+            details.set(id, { ...(error.detail && { detail: redact(error.detail) }), ...(error.diagnostics && { output: { exit,
+              ...Object.fromEntries(Object.entries(tails).map(([key, value]) => [key, redact(String(value))])) } }) });
+          }
           ledger.event(id, 'running', reason);
           return { state: signal.aborted ? 'cancelled' : 'failed', reason };
         } finally {
@@ -120,7 +129,9 @@ export class ExternalDelegations {
       finish: (item, outcome) => {
         const result = landed.get(item.sourceKey);
         landed.delete(item.sourceKey);
-        const done = ledger.finish(item, outcome.state, outcome.reason, result);
+        const detail = details.get(item.sourceKey);
+        details.delete(item.sourceKey);
+        const done = ledger.finish(item, outcome.state, outcome.reason, result, outcome.state === 'failed' ? detail : undefined);
         if (done) this.changed(item.sourceKey);
         return done;
       },
@@ -155,34 +166,57 @@ export class ExternalDelegations {
     return this.options.executor.executeTurn(snapshot, signal, start, validate, options);
   }
 
-  biModel(redact: (text: string) => string): AssistModel {
-    const available = () => (Object.keys(helpers) as Provider[]).filter(provider =>
-      Boolean(this.options.executor && this.store.external.settings(provider).enabled && helperReady(this.status(provider))));
-    return { available, external: async (provider, _classification, text, parent, check) => {
-      const state = () => {
-        check();
-        const settings = this.store.external.settings(provider);
-        if (!settings.enabled || !available().includes(provider)) throw new DelegationError('external-disabled');
-        return { settings };
-      };
-      const initial = state();
+  biConversion() {
+    const list = () => this.store.agents().flatMap(({ id, name, modelSource, state }) =>
+      state === 'active' && isProvider(modelSource) && modelSource !== 'gemini_cli' ? [{ id, label: name, provider: modelSource }] : []);
+    return { list, run: async (assistant: string, prompt: string,
+      input: { ref: string; bytes: Buffer; segments: { locator: string; text: string }[] }, signal: AbortSignal) => {
+      const agent = this.store.agents().find(({ id }) => id === assistant);
+      const provider = agent?.modelSource;
+      if (!agent || !isProvider(provider) || provider === 'gemini_cli' || agent.state !== 'active') throw new DelegationError('external-disabled');
+      const settings = this.store.external.settings(provider);
       const validate = () => {
-        if (canonical(initial) !== canonical(state())) throw new DelegationError('external-settings-changed');
+        signal.throwIfAborted();
+        const current = this.store.agents().find(({ id }) => id === assistant);
+        if (!current || current.state !== 'active' || current.revision !== agent.revision) throw new DelegationError('external-settings-changed');
+        if (!this.store.external.settings(provider).enabled) throw new DelegationError('external-disabled');
+        if (this.store.external.settings(provider).revision !== settings.revision) throw new DelegationError('external-settings-changed');
+        this.requiresReady(provider);
       };
-      if (blockedExternalText.test(text)) throw new DelegationError('external-secret');
+      validate();
+      if (!this.options.executor) throw new DelegationError('external-helper-unavailable');
       const id = randomUUID();
-      const content = Buffer.from(text);
+      const task = Buffer.from(prompt + '\nWrite the JSON result to conversion.json in the working copy and leave the inputs untouched.');
+      const sections = Buffer.from(JSON.stringify({ sections: input.segments }));
+      const content = Buffer.concat([task, input.bytes, sections]);
       if (content.length > maxExternalInput) throw new DelegationError('external-input-limit');
-      const manifest = { task: { sourceId: id, kind: 'owner_text' as const, name: 'message.txt',
-        sha256: sha256(content), bytes: content.length, provenance: { operation: 'bi-ai-assist' }, parents: [] }, inputs: [] };
-      const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider, settingsRevision: initial.settings.revision,
-        digest: sha256(canonical({ manifest, provider, ...initial })), manifest, content };
-      // One bounded reply inside the owner's BI settings request (not a chat turn).
-      const timeoutMs = 90_000;
-      const signal = AbortSignal.any([parent, AbortSignal.timeout(timeoutMs)]);
-      const result = await this.options.executor!.execute(snapshot, id, { maxTurns: 1, timeoutMs }, signal, () => signal.throwIfAborted(),
-        validate, () => {}, validate, true);
-      return { content: redact(result.reply) };
+      if (blockedExternalText.test(task.toString()) || blockedExternalText.test(sections.toString())) throw new DelegationError('external-secret');
+      const describe = (name: string, bytes: Buffer, kind: SnapshotFile['kind']): SnapshotFile =>
+        ({ sourceId: randomUUID(), kind, name, bytes: bytes.length, sha256: sha256(bytes), provenance: { operation: 'bi-conversion' }, parents: [] });
+      const manifest = { task: describe('message.txt', task, 'owner_text'),
+        inputs: [describe('source' + externalExtension(input.ref), input.bytes, 'attachment'), describe('projection.json', sections, 'derived')] };
+      const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider, settingsRevision: settings.revision,
+        digest: sha256(canonical({ manifest, provider, settingsRevision: settings.revision })), manifest, content };
+      const timeoutMs = Math.min(300_000, 120_000 + Math.ceil(input.bytes.length / (1024 * 1024)) * 1500 + input.segments.length * 1250);
+      let output: unknown;
+      const launch = () => this.options.executor!.execute(snapshot, id, { timeoutMs, purpose: 'bi-conversion' }, signal, validate, validate, () => {}, validate, true,
+        (directory, digest) => {
+          const index = verifiedExternalChanges(directory, digest).findIndex(({ path }) => path === 'conversion.json');
+          const file = index >= 0 ? verifiedExternalOutput(directory, digest, index) : undefined;
+          if (!file || file.data.length > 2 * 1024 * 1024) throw new DelegationError(externalCopyUnsafe);
+          output = JSON.parse(file.data.toString('utf8'));
+        });
+      const folders = this.store.assistantProjects!;
+      try {
+        if (folders.get(assistant)) await folders.withWriter(assistant, id, signal, launch);
+        else await folders.writers.run('bi-convert:' + assistant, id, signal, launch);
+      } catch (error) {
+        if (error instanceof ExternalExecutionUnknown) throw new DelegationError('external-stop-unverified');
+        signal.throwIfAborted();
+        if (error instanceof DelegationError) throw error;
+        throw new DelegationError('external-cli-failed');
+      }
+      return output;
     } };
   }
 
@@ -193,7 +227,7 @@ export class ExternalDelegations {
   }
 
   async refresh(provider: Provider, signal = this.closing.signal) {
-    await this.check(provider, signal);
+    await this.check(provider, signal, true);
     return this.status(provider);
   }
 
@@ -221,10 +255,10 @@ export class ExternalDelegations {
 
   // Checks run one at a time, so 「全部重新檢查」 does not start every helper CLI at once on a slow computer. Each check
   // gets its own deadline when its turn comes.
-  private check(provider: Provider, signal = this.closing.signal) {
+  private check(provider: Provider, signal = this.closing.signal, again = false) {
     if (this.options.executor) this.pendingChecks.set(provider, (this.pendingChecks.get(provider) ?? 0) + 1);
     const turn = this.checks.then(() => signal.aborted ? undefined :
-      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal])));
+      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal]), again));
     this.checks = turn.catch(() => {});
     return turn.finally(() => {
       if (!this.options.executor) return;

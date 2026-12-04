@@ -14,7 +14,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { historyLimitDefaults, savedHistoryLimits } from '../opencode/turn-limits.ts';
 import type { HistoryLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
+import { agentOrchestrationVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
   terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
@@ -58,6 +58,8 @@ export type AgentSettings = {
   modelSource?: ModelSource;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
   skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
+  /** A project assistant the owner designated to orchestrate others (Main orchestrates by its delegation setting). */
+  orchestrationEnabled?: boolean;
   webRead?: boolean; webSearch?: boolean;
 };
 type WebOwner = { agentId: string; workspaceID: string; origin?: 'delegation' };
@@ -244,6 +246,8 @@ export class WebStore extends Ledger {
         if (version < terminalProjectChangesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/036_terminal_project_changes.sql'), 'utf8'));
         if (!telegram && version < routedMessagesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/037_routed_messages.sql'), 'utf8'));
         if (version < sessionModelUpdatesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/038_session_model_updates.sql'), 'utf8'));
+        if (version < agentOrchestrationVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/039_agent_orchestration.sql'), 'utf8'));
+        if (!telegram && version < chatWorkflowPreviewsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/040_chat_workflow_previews.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -279,6 +283,8 @@ export class WebStore extends Ledger {
           HostGrants.verify(db);
           RoutedMessages.verify(db);
           db.prepare('SELECT session_id, revision, alias FROM web_session_model_updates LIMIT 0');
+          db.prepare('SELECT agent_id, enabled FROM agent_orchestration_settings LIMIT 0');
+          db.prepare('SELECT run_id, session_id FROM chat_workflow_previews LIMIT 0');
         }
       },
     });
@@ -509,6 +515,14 @@ export class WebStore extends Ledger {
     }));
   }
 
+  recentRunErrors(since: number) {
+    return this.db.prepare(`SELECT code.value AS code FROM (
+      SELECT record FROM runs WHERE state IN ('failed', 'cancelled') ORDER BY rowid DESC LIMIT 100
+    ) AS recent, json_each(recent.record, '$.errors') AS code
+    WHERE json_extract(recent.record, '$.finishedAt') >= ? AND code.type = 'text' LIMIT 100`)
+      .all(since).map(({ code }) => code);
+  }
+
   agentStatus(agentID: string) {
     const rows = this.db.prepare(`SELECT DISTINCT r.state FROM session_ownership o JOIN web_turns t ON t.session_id=o.session_id
       JOIN runs r ON r.id=t.run_id WHERE o.agent_id=? AND r.state NOT IN ('verified','failed','cancelled')`).all(agentID);
@@ -593,6 +607,7 @@ export class WebStore extends Ledger {
       messageTrigger: this.messageTrigger(id),
       ...this.agentWebSettings(id),
       delegationEnabled: this.db.prepare('SELECT enabled FROM agent_delegation_settings WHERE agent_id=?').get(id)?.enabled !== 0,
+      orchestrationEnabled: this.db.prepare('SELECT enabled FROM agent_orchestration_settings WHERE agent_id=?').get(id)?.enabled === 1,
       skills: this.capabilityLibrary().grants(id).map(({ name }) => name),
       workflows: this.workflowStore().grants(id),
       knowledgeReads: this.db.prepare('SELECT vault_id AS id FROM agent_knowledge_reads WHERE agent_id=? ORDER BY id')
@@ -615,6 +630,8 @@ export class WebStore extends Ledger {
       ON CONFLICT(agent_id) DO UPDATE SET message_enabled=excluded.message_enabled`).run(id, Number(settings.messageTrigger));
     if (settings.delegationEnabled !== undefined) this.db.prepare(`INSERT INTO agent_delegation_settings VALUES (?,?)
       ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.delegationEnabled));
+    if (settings.orchestrationEnabled !== undefined) this.db.prepare(`INSERT INTO agent_orchestration_settings VALUES (?,?)
+      ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.orchestrationEnabled));
     for (const [kind, grants] of [['skill', settings.skills], ['workflow', settings.workflows]] as const) {
       if (!grants) continue;
       this.db.prepare('DELETE FROM agent_capabilities WHERE agent_id=? AND kind=?').run(id, kind);

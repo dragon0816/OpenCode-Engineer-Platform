@@ -404,7 +404,15 @@ test('setup defaults to the built-in gateway or the current remote connection', 
   writeFileSync(join(builtin, 'gateway.env'), '');
   const builtInChoice = () => inspectGatewayChoice(root, path, 'http://127.0.0.1:4100', { oep: builtin }, fetchGateway);
   writeFileSync(join(builtin, 'gateway.json'), '{"port":4100,"allow_lan":false}');
-  assert.equal((await builtInChoice()).defaultMode, 'local');
+  const loopback = await builtInChoice();
+  assert.equal(loopback.defaultMode, 'local');
+  assert.equal(loopback.previouslySharedLan, false);
+  writeFileSync(join(builtin, 'handoff.json'), JSON.stringify({ ...handoff, baseUrl: 'http://127.0.0.1:4100',
+    healthUrl: 'http://127.0.0.1:4100/health/liveliness', installDir: builtin, keyFile: join(builtin, 'gateway.env'),
+    keyName: 'LITELLM_MASTER_KEY' }));
+  const legacyLan = await builtInChoice();
+  assert.equal(legacyLan.defaultMode, 'local');
+  assert.equal(legacyLan.previouslySharedLan, true);
   writeFileSync(join(builtin, 'gateway.json'), '{"port":4100,"allow_lan":true}');
   assert.equal((await builtInChoice()).defaultMode, 'lan');
 });
@@ -477,8 +485,9 @@ const [action, setup] = process.argv.slice(2);
 appendFileSync(join(process.env.LOCALAPPDATA, 'calls.txt'), action + '\\n');
 if (action === 'inspect') {
   const health = async () => new Response(null, { status: process.env.FIXTURE_OTHER === '1' ? 200 : 503 });
-  console.log(JSON.stringify(await inspectGatewayChoice(setup, join(setup, 'handoff.json'),
-    process.env.FIXTURE_REMOTE, {}, health)));
+  const choice = await inspectGatewayChoice(setup, join(setup, 'handoff.json'),
+    process.env.FIXTURE_REMOTE, { oep: join(process.env.LOCALAPPDATA, 'fixture-gateway') }, health);
+  console.log(JSON.stringify(choice));
 } else if (action === 'install-builtin') {
   if (process.env.FIXTURE_NO_TICKET === '1') {
     console.log('gateway-step sign-in failed no_kerberos_ticket');
@@ -493,8 +502,10 @@ if (action === 'inspect') {
     console.log('firewall-removal-skipped defer-to-settings');
     console.log('builtin-firewall-removal-pending');
   } else console.log('builtin-sign-in-pending');
-}
-else if (action === 'builtin-port') console.log('4100');
+} else if (action === 'refresh-builtin') {
+  if (process.argv[4] !== 'keep' || process.argv[5] !== 'keep') throw new Error('Unexpected LAN or Gateway change');
+  console.log('builtin-ready');
+} else if (action === 'builtin-port') console.log('4100');
 else if (action === 'select-local' || action === 'apply' && process.argv.at(-1) === 'local') console.log('not-running');
 else if (action === 'apply' && process.argv.at(-1) === 'existing') console.log('configured');
 else throw new Error('Unexpected Gateway write');
@@ -505,7 +516,8 @@ else throw new Error('Unexpected Gateway write');
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(root, 'OEP-Maintenance.ps1'));
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 
-    for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'unknown-rule', 'silent-preset', 'silent-keep',
+    for (const scenario of ['fresh-remote', 'keep-remote', 'early-remote', 'early-lan', 'choose-local', 'unknown-rule', 'unknown-rule-after-lan',
+      'unknown-rule-legacy-settings', 'unknown-rule-legacy-status', 'silent-preset', 'silent-keep',
       'existing-local', 'existing-lan', 'existing-adopt', 'no-ticket-en', 'no-ticket-zh', 'security-block-en', 'security-block-zh'] as const) {
       await t.test(scenario, async () => {
         const dir = join(root, scenario);
@@ -513,22 +525,48 @@ else throw new Error('Unexpected Gateway write');
         const data = join(dir, 'data');
         const log = join(dir, 'setup.log');
         const silent = scenario.startsWith('silent');
-        const unknownRule = scenario === 'unknown-rule';
+        const unknownRule = scenario.startsWith('unknown-rule');
         const noTicket = scenario.startsWith('no-ticket-');
         const securityBlock = scenario.startsWith('security-block-');
         const zh = scenario === 'keep-remote' || scenario.endsWith('-zh');
         const chooseLocal = scenario === 'choose-local' || unknownRule;
         const adoptOther = scenario.startsWith('existing-');
-        const hasRemote = scenario === 'keep-remote' || scenario === 'silent-keep' || chooseLocal;
-        const remote = hasRemote ? 'https://gateway.example.invalid:8443/private/path' : '';
+        const early = scenario.startsWith('early-');
+        const hasRemote = scenario === 'keep-remote' || scenario === 'early-remote' || scenario === 'silent-keep' || chooseLocal;
+        const remote = hasRemote ? 'https://gateway.example.invalid:8443/private/path' :
+          scenario === 'early-lan' ? 'http://127.0.0.1:4100/v1' : '';
         const install = join(dir, 'app');
-        if (hasRemote) {
+        if (hasRemote || early) {
           mkdirSync(install);
           writeFileSync(join(install, 'current.json'), '{"version":"0.9.0"}');
+        }
+        if (early) {
+          mkdirSync(data);
+          writeFileSync(join(dir, 'oep-gateway.json'), JSON.stringify({ mode: 'local' }));
+          if (scenario === 'early-remote') writeFileSync(join(data, gatewayRemoteSetupFile), 'remote');
+          else {
+            const home = join(dir, 'fixture-gateway');
+            mkdirSync(join(home, 'runtime'), { recursive: true });
+            writeFileSync(join(home, 'runtime', 'runtime.json'), '{}');
+            writeFileSync(join(home, 'gateway.json'), '{"port":4100,"allow_lan":true}');
+          }
         }
         if (chooseLocal) {
           mkdirSync(data);
           writeFileSync(join(data, gatewayHandoffStatusFile), 'existing-kept');
+        }
+        if (scenario === 'unknown-rule-after-lan') {
+          const home = join(dir, 'fixture-gateway');
+          mkdirSync(home);
+          writeFileSync(join(home, 'lan-used'), '');
+        }
+        if (scenario === 'unknown-rule-legacy-settings') {
+          const home = join(dir, 'fixture-gateway');
+          mkdirSync(home);
+          writeFileSync(join(home, 'gateway.json'), '{"port":4100,"allow_lan":true}');
+        }
+        if (scenario === 'unknown-rule-legacy-status') {
+          writeFileSync(join(data, 'gateway-builtin.status'), 'builtin-firewall-removal-pending');
         }
         if (scenario === 'silent-preset') {
           writeFileSync(join(dir, 'oep-gateway.json'), JSON.stringify({ mode: 'remote' }));
@@ -552,8 +590,8 @@ else throw new Error('Unexpected Gateway write');
           encoding: 'utf16le' as const, windowsHide: true, cwd: root, timeout: 30_000,
         };
         const mode = scenario === 'existing-lan' ? 'lan' : chooseLocal || noTicket || securityBlock || scenario === 'existing-local'
-          ? 'local' : scenario === 'silent-keep' ? 'keep' : 'remote';
-        if (!silent) args.push('-GatewayMode', mode);
+          ? 'local' : scenario === 'silent-keep' || early ? 'keep' : 'remote';
+        if (!silent && !early) args.push('-GatewayMode', mode);
         const { stdout, stderr } = await exec(powerShell, args, options);
         const setupLog = readFileSync(log, 'utf8');
         assert.equal(existsSync(join(root, 'payload')), false);
@@ -561,13 +599,19 @@ else throw new Error('Unexpected Gateway write');
         assert.match(setupLog, /(?:Verifying the installation package SHA-256…|正在核對安裝套件的 SHA-256…) 100%/);
         assert.match(setupLog, /package extract: \d+ ms/);
         assert.match(setupLog, new RegExp('gateway choice ' + mode));
-        assert.match(setupLog, hasRemote ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
+        assert.match(setupLog, hasRemote || early ? /> Upgrade-OEP.ps1/ : /> Install-OEP.ps1/);
         assert.ok(![setupLog, stdout, stderr].some(output => output.includes('gateway.example.invalid')));
         if (securityBlock) {
           assert.match(setupLog, /gateway-step sign-in failed blocked-by-security-software/);
           assert.match(setupLog, zh ? /公司防毒軟體阻擋了 OEP 的背景工作/ : /Security software blocked an OEP background task/);
           assert.doesNotMatch(setupLog, /no_kerberos_ticket/);
           assert.equal(readFileSync(join(dir, 'gateway-setup-result.txt'), 'utf8').trim(), 'sign-in-security-blocked');
+          return;
+        }
+        if (early) {
+          assert.equal(readFileSync(join(dir, 'calls.txt'), 'utf8'), scenario === 'early-lan' ? 'inspect\nrefresh-builtin\n' : 'inspect\n');
+          assert.equal(existsSync(join(data, gatewayRemoteSetupFile)), hasRemote);
+          assert.equal(existsSync(join(data, gatewayBuiltinSetupFile)), false);
           return;
         }
         if (noTicket) {
@@ -580,7 +624,8 @@ else throw new Error('Unexpected Gateway write');
         }
         if (unknownRule) {
           assert.match(setupLog, /gateway firewall-removal-failed rule-query-unavailable\r?\ngateway install-builtin builtin-sign-in-pending/);
-          assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');
+          if (scenario !== 'unknown-rule') assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');
+          else assert.equal(existsSync(firewallPending), false);
           assert.equal(existsSync(join(dir, 'gateway-setup-result.txt')), false, 'a generic stage does not establish a sign-in failure');
         } else if (chooseLocal) {
           assert.match(setupLog, /gateway firewall-removal-skipped defer-to-settings\r?\ngateway install-builtin builtin-firewall-removal-pending/);

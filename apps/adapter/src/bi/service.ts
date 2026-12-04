@@ -12,6 +12,7 @@ import { codeForFallback, webMessage } from '../http/messages.ts';
 import { maxUpload } from '../runs/attachments.ts';
 import { legacyBiReviewKey } from './source-ownership.ts';
 import { biDocumentFile, documentFileLimit, type BiProgress, type DocumentInput, type InboxBuild } from './document-extraction.ts';
+import type { ConvertIssue } from './convert-bundle.ts';
 import type { IntakeDispatcher, IntakeFile } from '../plugins/intake.ts';
 
 const extensions = new Set(['.txt', '.md', '.csv', '.png', '.jpg', '.jpeg', '.pdf', '.xlsx']);
@@ -61,6 +62,7 @@ type DelegatedSource = { id: string; runId: string; workId: string; model: strin
   files: { name: string; data: Buffer }[] };
 export type BiPluginStatus = 'enabled' | 'disabled' | 'missing';
 export type ScheduledPipeline = { status(): BiPluginStatus; available(): boolean;
+  conversionWarnings?: (review: string) => ConvertIssue[];
   run(input: DocumentInput, target: string, review: string, provenance: BiProvenance, signal: AbortSignal,
     options?: InboxBuild): Promise<string | undefined> };
 
@@ -314,6 +316,11 @@ export class BiService {
     const task = this.stageSource(id, signal, workId, undefined, progress).finally(() => this.staging.delete(id));
     this.staging.set(id, task);
     return task;
+  }
+
+  conversionWarnings(id: number) {
+    const source = this.source(id);
+    return source?.state === 'awaiting_review' ? this.pipeline?.conversionWarnings?.(String(source.source_key)) ?? [] : [];
   }
 
   private source(id: number) {

@@ -2,6 +2,13 @@
 // Source: dragon0816/agentic-engineering-platform@861d0c0ca0813073f3944d4aff88818980beff2a
 import { message, setText } from './i18n.js';
 
+export function workflowRuntimeFields({ fields = [], trialFiles = [] }) {
+  const uploads = new Map(trialFiles.map(({ parameter, name }) => [parameter, name]));
+  return fields.filter(field => field.scope === 'runtime' && field.channels.includes('web')).map(field =>
+    field.kind === 'upload' && !field.multiple && uploads.has(field.name)
+      ? { ...field, default: 'trial-attachment:' + field.name, trialFile: uploads.get(field.name) } : field);
+}
+
 export function renderWorkflowFields(container, fields, values, chooseFolder, uploadFiles, resolveChoices) {
   container.replaceChildren();
   const ordered = fields.map((field, index) => ({ field, index })).sort((a, b) =>

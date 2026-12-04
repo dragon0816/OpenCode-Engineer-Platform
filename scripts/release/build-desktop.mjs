@@ -1,4 +1,4 @@
-// npm run build:desktop [-- <version> [<output folder>] [--company-config <absolute file>]]
+// npm run build:desktop [-- <version> [<output folder>] [--company-config <absolute file>] [--company-help <absolute folder>]]
 // Builds dist/OEP-<version>-windows-x64-desktop.zip (portable copy and upgrade source) and
 // dist/OEP-<version>-windows-x64-desktop-setup.exe (NSIS), then extracts the
 // finished installer and checks every extracted file against the release manifest.
@@ -27,7 +27,7 @@ function repositoryDirectories() {
       try { return [resolve(directory), realpathSync.native(directory)]; }
       catch (error) { if (error.code === 'ENOENT') return [resolve(directory)]; throw error; }
     }))];
-  } catch { throw new Error('Could not verify that the company gateway config is outside the repository.'); }
+  } catch { throw new Error('Could not verify that the company input is outside the repository.'); }
 }
 
 function insideRepository(path, directories) {
@@ -37,16 +37,21 @@ function insideRepository(path, directories) {
   });
 }
 
-function readCompanyConfig(path, directories) {
+function companyInput(path, directories, label) {
   if (!isAbsolute(path) || (process.platform === 'win32' && parse(path).root.length === 1)) {
-    throw new Error('Use an absolute path for the company gateway config.');
+    throw new Error('Use an absolute path for the ' + label + '.');
   }
-  const outside = 'The company gateway config must be outside the repository and its worktrees.';
+  const outside = 'The ' + label + ' must be outside the repository and its worktrees.';
   if (insideRepository(resolve(path), directories)) throw new Error(outside);
   let physical;
   try { physical = realpathSync.native(path); }
-  catch { throw new Error('Could not open the company gateway config file.'); }
+  catch { throw new Error('Could not open the ' + label + '.'); }
   if (insideRepository(physical, directories)) throw new Error(outside);
+  return physical;
+}
+
+function readCompanyConfig(path, directories) {
+  const physical = companyInput(path, directories, 'company gateway config');
   let bytes;
   try {
     if (!statSync(physical).isFile()) throw new Error();
@@ -113,16 +118,19 @@ export function verifyInstallerPayload(folder) {
 async function main() {
   let args;
   try {
-    args = parseArgs({ options: { 'company-config': { type: 'string' } }, allowPositionals: true });
+    args = parseArgs({ options: { 'company-config': { type: 'string' }, 'company-help': { type: 'string' } }, allowPositionals: true });
     if (args.positionals.length > 2) throw new Error();
-  } catch { throw new Error('Use npm run build:desktop -- <version> [output folder] [--company-config <absolute file>].'); }
+  } catch { throw new Error('Use npm run build:desktop -- <version> [output folder] [--company-config <absolute file>] [--company-help <absolute folder>].'); }
   const [version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version, output = join(root, 'dist')] = args.positionals;
   if (!/^\d+\.\d+\.\d+$/.test(version) || !process.env.npm_execpath) {
     throw new Error('Use npm run build:desktop with a three-part version.');
   }
   const companyPath = args.values['company-config'] ?? process.env.OEP_COMPANY_GATEWAY_CONFIG;
-  const repository = companyPath === undefined ? [] : repositoryDirectories();
+  const companyHelpPath = args.values['company-help'];
+  const repository = companyPath === undefined && companyHelpPath === undefined ? [] : repositoryDirectories();
   const companyConfig = companyPath === undefined ? undefined : readCompanyConfig(companyPath, repository);
+  const companyHelpFolder = companyHelpPath === undefined ? undefined : companyInput(companyHelpPath, repository, 'company help folder');
+  const companyHelp = companyHelpFolder && (await import('../help/build-help.mjs')).readHelpTopics(companyHelpFolder, 'company');
   if (companyConfig) console.log('company config: present/valid');
   const out = resolve(output);
   execFileSync(process.execPath, [join(root, 'scripts/release/build-release.mjs'), version, out, '--desktop'], { stdio: 'inherit' });
@@ -138,12 +146,11 @@ async function main() {
     const makensis = join(nsis, 'nsis-' + nsisPin.version, 'makensis.exe');
     const icon = join(scratch, 'oep.ico');
     writeFileSync(icon, desktopIcon());
-    const zipSha256 = sha256(zip);
-    const compile = async (name, defines = []) => {
+    const compile = async (name, payload, zipSha256, manifestHash, defines = []) => {
       const setup = join(scratch, name);
       const started = Date.now();
-      const compilerArgs = ['-V2', '-INPUTCHARSET', 'UTF8', '-DVERSION=' + version, '-DPAYLOAD=' + zipPath,
-        '-DPAYLOAD_SHA256=' + zipSha256, '-DMANIFEST_SHA256=' + manifestSha256, '-DWINDOWS_SCRIPTS=' + join(root, 'scripts/windows'),
+      const compilerArgs = ['-V2', '-INPUTCHARSET', 'UTF8', '-DVERSION=' + version, '-DPAYLOAD=' + payload,
+        '-DPAYLOAD_SHA256=' + zipSha256, '-DMANIFEST_SHA256=' + manifestHash, '-DWINDOWS_SCRIPTS=' + join(root, 'scripts/windows'),
         '-DOUTFILE=' + setup, '-DICON=' + icon, ...defines, join(root, 'scripts/release/desktop-installer.nsi')];
       const code = await new Promise((resolve, reject) => {
         const compiler = spawn(makensis, compilerArgs, { stdio: 'inherit', windowsHide: true });
@@ -158,17 +165,33 @@ async function main() {
       return verifyInstallerPayload(check);
     };
     const companyName = 'OEP-' + version + '-windows-x64-desktop-company-setup.exe';
-    const editions = [[setupName]];
-    if (companyConfig) {
+    const zipSha256 = sha256(zip);
+    const editions = [[setupName, zipPath, zipSha256, manifestSha256]];
+    if (companyConfig || companyHelp) {
       if (insideRepository(realpathSync.native(scratch), repository)) {
-        throw new Error('The temporary directory for the company gateway config must be outside the repository and its worktrees.');
+        throw new Error('The temporary directory for company input must be outside the repository and its worktrees.');
       }
-      const embedded = join(scratch, gatewaySetupConfigFile);
-      writeFileSync(embedded, companyConfig, { mode: 0o600 });
-      editions.push([companyName, ['-DCOMPANY_GATEWAY_CONFIG=' + embedded]]);
+      let payload = zipPath;
+      let zipHash = zipSha256;
+      let manifestHash = manifestSha256;
+      if (companyHelp) {
+        payload = join(scratch, 'company-release.zip');
+        const company = (await import('./company-help.mjs')).companyHelpZip(zip, companyHelp);
+        writeFileSync(payload, company.zip, { mode: 0o600 });
+        zipHash = sha256(company.zip);
+        manifestHash = company.manifestSha256;
+      }
+      const defines = [];
+      if (companyConfig) {
+        const embedded = join(scratch, gatewaySetupConfigFile);
+        writeFileSync(embedded, companyConfig, { mode: 0o600 });
+        const mode = parseGatewaySetupConfig(JSON.parse(companyConfig.toString('utf8').replace(/^\uFEFF/, ''))).mode ?? 'local';
+        defines.push('-DCOMPANY_GATEWAY_CONFIG=' + embedded, '-DCOMPANY_GATEWAY_MODE=' + mode);
+      }
+      editions.push([companyName, payload, zipHash, manifestHash, defines]);
     }
-    // Both compilers read the same ZIP. Wait for both before removing their temporary inputs.
-    const compiled = await Promise.allSettled(editions.map(([name, defines]) => compile(name, defines)));
+    // Wait for both compilers before removing their temporary inputs.
+    const compiled = await Promise.allSettled(editions.map(edition => compile(...edition)));
     const [{ setup, compressSeconds }, company] = compiled.map(result => {
       if (result.status === 'rejected') throw result.reason;
       return result.value;
@@ -195,7 +218,10 @@ async function main() {
     const mib = (bytes) => (bytes / 1048576).toFixed(1) + ' MiB';
     console.log(setupName + ' ' + mib(installer.length) + '; installed ' + mib(installedBytes) + '; payload matches the release manifest.');
     if (company) {
-      verify(company.setup, join(scratch, 'check-company'));
+      const companyCheck = join(scratch, 'check-company');
+      verify(company.setup, companyCheck);
+      const help = JSON.parse(readFileSync(join(companyCheck, 'help', 'v1.json'), 'utf8'));
+      if (help.edition !== (companyHelp ? 'company' : 'public')) throw new Error('Installer help edition differs from the requested edition.');
       const companyInstaller = signFile(readFileSync(company.setup), 'company-setup.exe');
       writeFileSync(join(out, companyName), companyInstaller);
       console.log(companyName + ' SHA-256 ' + sha256(companyInstaller) + ' (internal distribution only)');

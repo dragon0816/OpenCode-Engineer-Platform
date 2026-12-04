@@ -2,16 +2,26 @@ import { digestPattern, identifier, sha256 } from '../../../../packages/knowledg
 import { uuid } from '../runs/attachments.ts';
 import { DelegationError, type Classification } from '../runs/delegation-ledger.ts';
 import { helpers, isProvider, type SourceSubmission } from '../runs/external-ledger.ts';
+import type { HelperFailureCode } from '../runs/external-failure.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
 import type { HelperAuthAction } from '../runs/external-cli.ts';
 import { isBrowserCode } from '../runs/external-login.ts';
 
 const namedGate = new Set(['external-confidential', 'external-secret', 'external-changed']);
+// Failures whose message can quote what the helper CLI itself reported, and the message that does.
+const quoted: Record<HelperFailureCode | 'external-cli-failed' | 'external-cli-invalid-output', WebMessageCode> = {
+  'external-cli-arguments': 'external-cli-arguments-detail', 'external-cli-quota': 'external-cli-quota-detail',
+  'external-cli-sign-in': 'external-cli-sign-in-detail', 'external-cli-rate-limited': 'external-cli-rate-limited-detail',
+  'external-cli-model-error': 'external-cli-model-error-detail', 'external-cli-network': 'external-cli-network-detail',
+  'external-cli-failed': 'external-cli-failed-detail', 'external-cli-invalid-output': 'external-cli-invalid-output-detail',
+};
 export const externalError = (error: DelegationError) => {
   const named = error.item && namedGate.has(error.code);
+  const reported = !named && error.detail && Object.hasOwn(quoted, error.code) ? quoted[error.code as keyof typeof quoted] : undefined;
   return new HttpError(error.code === 'external-invalid-input' ? 400 : 409,
-    (named ? error.code + '-item' : error.code) as WebMessageCode, named ? { name: error.item! } : undefined);
+    (named ? error.code + '-item' : reported ?? error.code) as WebMessageCode,
+    named ? { name: error.item! } : reported ? { detail: error.detail! } : undefined);
 };
 export const invalidExternal = () => new HttpError(400, 'external-invalid-input');
 export const labelInput = (value: unknown): value is Classification => value === 'unclassified' || value === 'public' || value === 'confidential';

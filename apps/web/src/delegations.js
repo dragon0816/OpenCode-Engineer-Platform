@@ -52,17 +52,41 @@ const reasons = {
   'external-cli-output-limit': () => message('externalHelpers.event.outputLimit'),
   'external-cli-invalid-output': () => message('externalHelpers.event.invalidOutput'),
   'external-cli-failed': () => message('externalHelpers.event.cliFailed'),
+  // What the helper CLI itself reported (see external-failure.ts in the adapter).
+  'external-cli-quota': () => message('externalHelpers.event.quota'),
+  'external-cli-sign-in': () => message('externalHelpers.event.sign-in'),
+  'external-cli-rate-limited': () => message('externalHelpers.event.rate-limited'),
+  'external-cli-model-error': () => message('externalHelpers.event.model-error'),
+  'external-cli-network': () => message('externalHelpers.event.network'),
+  'external-cli-arguments': () => message('externalHelpers.event.arguments'),
   'external-stop-unverified': () => message('externalHelpers.event.stopUnverified'),
 };
 const statusText = (status) => statuses[status] ?? message('delegations.status.indeterminate');
 const route = (id) => '/api/delegations/' + id;
 const pending = (status) => status === 'running' || status === 'queued' || status === 'awaiting_confirmation';
 
-export function bindDelegationResults({ node, action, openPreview, openRunTab, openReview, toolCard, showError, refresh }) {
+export function bindDelegationResults({ node, action, openPreview, openRunTab, openReview, openProjectChanges, toolCard, showError, refresh }) {
   function control(label, id, key, handler) {
     const button = action(label, handler);
     button.dataset.featureFocus = 'delegation-' + id + '-' + key;
     return button;
+  }
+
+  function appendProjectChanges(container, item) {
+    if (item.projectFiles?.length) {
+      const paths = node('ul', undefined, 'delegation-files');
+      for (const path of item.projectFiles) {
+        const file = node('li', path);
+        file.setAttribute('data-ui-content', '');
+        paths.append(file);
+      }
+      container.append(node('p', message('project.files')), paths);
+    }
+    if (item.projectReviews) {
+      const { assistantId, ids } = item.projectReviews;
+      for (const id of ids) container.append(control(message('project.changes'), id, 'project-review',
+        event => openProjectChanges(assistantId, event.currentTarget, id)));
+    }
   }
 
   function appendFiles(container, item, context) {
@@ -115,6 +139,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
       }
     }
     if (result?.reviewRef) body.append(reviewControl(result, context, signal));
+    appendProjectChanges(body, result ?? receipt);
     appendFiles(body, result ?? receipt, context);
     body.append(node('h3', message('delegations.timeline')));
     const timeline = node('ol', undefined, 'delegation-timeline');
@@ -202,6 +227,16 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
       section.append(status);
     }
     if (item.completedDuringCancellation) section.append(node('p', message('delegations.event.completed-during-cancellation')));
+    // Why a helper did not finish: the kind of failure, and what the helper itself reported.
+    if (item.status === 'failed' && Object.hasOwn(reasons, item.reasonCode) && String(item.reasonCode).startsWith('external-cli-')) {
+      const reason = node('p', reasons[item.reasonCode](), 'delegation-reason');
+      reason.dataset.reason = item.reasonCode;
+      section.append(reason);
+    }
+    if (item.status === 'failed' && typeof item.reasonDetail === 'string' && item.reasonDetail) {
+      const reported = node('p', message('externalHelpers.event.reported', { detail: item.reasonDetail }), 'delegation-reason-detail');
+      section.append(reported);
+    }
     if (item.reviewRef) section.append(node('p', message('delegations.submitted')));
     else if (item.changes) section.append(node('p', item.changes.count
       ? message('externalHelpers.result.changes', { count: item.changes.count }) : message('externalHelpers.result.noChanges')));
@@ -215,6 +250,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
       publication.setAttribute('role', 'status');
       section.append(publication);
     }
+    appendProjectChanges(section, item);
     appendFiles(section, item, context);
     const actions = node('div', undefined, 'delegation-actions');
     const open = control(message('delegations.view-run'), id, 'run', () => {

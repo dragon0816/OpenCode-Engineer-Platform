@@ -1,5 +1,5 @@
 import { uuid } from '../runs/attachments.ts';
-import { delegateTool, listSpecialistsTool } from './permissions.ts';
+import { delegateTool, delegationResultTool, listSpecialistsTool } from './permissions.ts';
 import { externalProvider } from '../runs/external-ledger.ts';
 
 export type DelegationInput = { specialistId: string; task: string; requestKey: string; attachmentIds?: string[] };
@@ -24,6 +24,10 @@ export function externalDelegationArgs(args: Record<string, unknown>): args is E
     typeof args.publicInputId === 'string' && uuid.test(args.publicInputId) && bounded(args.requestKey, 64);
 }
 
+export function delegationResultArgs(args: Record<string, unknown>): args is { delegationId: string } {
+  return Object.keys(args).length === 1 && typeof args.delegationId === 'string' && uuid.test(args.delegationId);
+}
+
 export const delegationTools = [{
   name: listSpecialistsTool,
   description: 'List OEP specialists and their availability for work requested by the user.',
@@ -33,7 +37,7 @@ export const delegationTools = [{
   readOnly: true,
 }, {
   name: delegateTool,
-  description: 'Queue a specialist task. Project specialists accept read-only requests such as reviewing code or explaining tests. For a native specialist, pass task and optional attachmentIds. For an external-source specialist, pass publicInputId for the user input selected for this message, with no task or attachmentIds. Reuse requestKey when retrying.',
+  description: 'Queue a specialist task with task and optional attachmentIds. In a shared project you can write tasks for helper specialists, and specialists with write access follow the project edit setting; run their tests with oep_terminal cwd project and the files listed. For an external selection, pass publicInputId for this message instead. Reuse requestKey when retrying.',
   properties: {
     specialistId: { type: 'string', pattern: agentPattern },
     task: { type: 'string', minLength: 1, maxLength: 4000 },
@@ -48,4 +52,12 @@ export const delegationTools = [{
   ],
   validate: (args: Record<string, unknown>) => externalDelegationArgs(args) || delegationArgs(args),
   readOnly: false,
+}, {
+  // Offered once the conversation has a finished delegation (see tool-groups.ts), so a plain turn does not carry it.
+  name: delegationResultTool,
+  description: 'Read a delegation from this conversation by ID: full reply, applied project paths, exported files, or failure reason.',
+  properties: { delegationId: { type: 'string', pattern: uuid.source } },
+  required: ['delegationId'],
+  validate: delegationResultArgs,
+  readOnly: true,
 }];

@@ -9,7 +9,7 @@ import type { Runtime } from '../../../launcher/src/runtime.ts';
 import { readSkillFolder, readSkillZip, skillZipLimit } from '../runs/capability-library.ts';
 import type { ReferencePicker } from '../runs/reference-picker.ts';
 import type { WebStore } from '../runs/web-store.ts';
-import { workflowCatalog } from '../runs/workflow-definition.ts';
+import { workflowCatalog, workflowDigest } from '../runs/workflow-definition.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
 import type { WorkflowAuthoring } from '../runs/workflow-authoring.ts';
 import { documentFileLimit } from '../bi/document-ocr.ts';
@@ -78,7 +78,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
   }
 
   return async (path: string, request: IncomingMessage, body: () => Promise<Record<string, unknown>>, signal: AbortSignal,
-    artifact?: ProposalPlan['artifact']) => {
+    artifact?: ProposalPlan['artifact'], chatPreview?: { session: string; notify: () => void }) => {
     const [, , , section, action, ...rest] = path.split('/');
     const get = request.method === 'GET';
     const missing = () => new HttpError(404, 'route-not-found');
@@ -191,7 +191,7 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           const job = workflows.resume(run, input.prompt, parameters, (assistant, gateway) =>
             store.agents().some(({ id, state }) => id === assistant && state === 'active') &&
             (store.agentModelSource(assistant) === 'gateway') === gateway &&
-            (!source || store.workflowStore().grants(assistant).includes(source)));
+            (!source || store.workflowStore().grants(assistant).includes(source)), undefined, undefined, chatPreview?.notify);
           return { id: job.id };
         }
         if (action === 'approve') return workflows.approve(id, preview);
@@ -221,8 +221,10 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           return { enabled };
         }
         if (action === 'preview' || action === 'run') {
+          if (chatPreview && input.digest !== workflowDigest(workflow)) throw new HttpError(409, 'workflow-preview-changed');
           const job = workflows.startOwner(workflow, action, stageTrialFiles(workflow.id, parameters), budget,
-            { assistant: agent.id, defaultModel: defaultModel(), fromChat: input.fromChat === true, ownerClick: true });
+            { assistant: agent.id, defaultModel: defaultModel(), fromChat: input.fromChat === true, ownerClick: true,
+              ...(chatPreview && { admit: (run: string) => grants.linkChatPreview(chatPreview.session, run), onProgress: chatPreview.notify }) });
           return { id: job.id };
         }
         throw missing();

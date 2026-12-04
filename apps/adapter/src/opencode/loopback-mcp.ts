@@ -7,6 +7,7 @@ const supportedVersions = ['2025-11-25', '2025-06-18', '2025-03-26'];
 
 export async function startLoopbackMcp(options: {
   name: string; tools: unknown[] | (() => unknown[]); timeout: number; invalidArguments: string; failed: string; maxInput?: number;
+  instructions?: string;
   invoke: (name: unknown, args: unknown, signal: AbortSignal) => unknown | Promise<unknown>;
 }) {
   const key = randomBytes(32).toString('hex');
@@ -43,7 +44,8 @@ export async function startLoopbackMcp(options: {
         case 'initialize': {
           const { protocolVersion } = (input.params ?? {}) as { protocolVersion?: string };
           reply({ protocolVersion: protocolVersion && supportedVersions.includes(protocolVersion) ? protocolVersion : supportedVersions[0],
-            capabilities: { tools: {} }, serverInfo: { name: options.name, version: '1.0.0' } });
+            capabilities: { tools: {} }, serverInfo: { name: options.name, version: '1.0.0' },
+            ...(options.instructions && { instructions: options.instructions }) });
           return;
         }
         case 'ping': reply({}); return;

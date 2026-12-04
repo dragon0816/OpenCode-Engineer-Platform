@@ -52,6 +52,7 @@ type Args = Record<string, unknown>;
 type Context = { assistant: string; model: string; signal?: AbortSignal; current?: () => boolean;
   onCodingRound?: (round: WorkflowRound) => void;
   beforeModel?: () => void; beforeStep?: () => void; read?: (args: Args, signal: AbortSignal) => Promise<unknown> | unknown;
+  onProgress?: () => void;
   write?: (name: string, content: string) => ReturnType<ControlledFiles['write']> | Promise<ReturnType<ControlledFiles['write']>>;
   workspace?: (id: string) => ReadonlyMap<string, Uint8Array>; gateway?: boolean; channel?: string; inTurn?: boolean; pluginEvent?: boolean;
   sources?: WorkflowSource[]; skills?: readonly string[]; origin?: WorkflowRun['origin']; hostOwner?: boolean;
@@ -458,10 +459,10 @@ export class WorkflowService {
     return this.run(run.id);
   }
 
-  download(id: string, name: string) {
+  download(id: string, name: string, mode: WorkflowRun['mode'] = 'run') {
     if (!uuid.test(id) || !validOutputName(name)) throw unavailable();
     const run = this.run(id);
-    const receipt = run.status === 'succeeded' && run.mode === 'run' &&
+    const receipt = run.status === 'succeeded' && run.mode === mode &&
       run.log.flatMap(item => item.files ?? []).find(file => file.name === name);
     if (!receipt) throw unavailable();
     try {
@@ -473,7 +474,8 @@ export class WorkflowService {
   }
 
   startOwner(workflow: Workflow, mode: WorkflowRun['mode'], values: unknown, budget: unknown,
-    { assistant, defaultModel, fromChat = false, signal, current, admit, ownerClick = false }: Pick<Context, 'assistant' | 'signal' | 'current'> & {
+    { assistant, defaultModel, fromChat = false, signal, current, admit, ownerClick = false, onProgress }:
+    Pick<Context, 'assistant' | 'signal' | 'current' | 'onProgress'> & {
       defaultModel: string; fromChat?: boolean; admit?: (id: string) => void; ownerClick?: boolean;
     }) {
     const active = () => this.web.agents().find(({ id, state }) => id === assistant && state === 'active');
@@ -482,7 +484,7 @@ export class WorkflowService {
     if (!agent || fromChat && (mode !== 'run' || !granted())) throw unavailable();
     const source = this.web.agentModelSource(assistant);
     return this.start(workflow, mode, values, budget, { assistant, model: agent.defaultModel ?? defaultModel,
-      gateway: source === 'gateway', hostOwner: true, signal, approveOnRun: ownerClick && !fromChat && mode === 'run',
+      gateway: source === 'gateway', hostOwner: true, signal, onProgress, approveOnRun: ownerClick && !fromChat && mode === 'run',
       current: () => current?.() !== false && !!active() && this.web.agentModelSource(assistant) === source && (!fromChat || granted()),
     }, 'owner', admit);
   }
@@ -542,7 +544,7 @@ export class WorkflowService {
   }
 
   resume(id: unknown, prompt: unknown, values: unknown, current: (assistant: string, gateway?: boolean) => boolean,
-    channel?: string, signal?: AbortSignal) {
+    channel?: string, signal?: AbortSignal, onProgress?: () => void) {
     const run = this.run(id);
     if (this.closed || this.active.size >= 3 || this.active.has(run.id)) throw new HttpError(409, 'workflow-busy');
     const waiting = this.store.waiting(run.id);
@@ -573,7 +575,7 @@ export class WorkflowService {
     this.store.append(run.id, { step: waiting.prompt.step, target: pausedAt, state: 'succeeded' });
     return this.launch(run.id, checked, waiting.arguments, run.mode, waiting.limits,
       { assistant: run.assistant, model: waiting.model, gateway: waiting.gateway, channel, signal, sources: waiting.sources,
-        skills: waiting.skills, origin: run.origin, hostOwner: !channel,
+        skills: waiting.skills, origin: run.origin, hostOwner: !channel, onProgress,
         current: () => current(run.assistant, waiting.gateway) },
       waiting.manifest, waiting);
   }
@@ -585,8 +587,9 @@ export class WorkflowService {
     const signal = AbortSignal.any([cancel.signal, timeout, ...(context.signal ? [context.signal] : [])]);
     signal.throwIfAborted();
     const done = this.execute(id, checked, bound, mode, limits, context, signal, timeout, manifest, continuation, officeTrial)
-      .finally(() => this.active.delete(id));
+      .finally(() => { this.active.delete(id); context.onProgress?.(); });
     this.active.set(id, { cancel, done });
+    context.onProgress?.();
     // Owner requests get a durable run ID immediately and poll the log.
     void done.catch(() => {});
     return { id, done };
@@ -668,6 +671,7 @@ export class WorkflowService {
           running = { ...entry, state: 'running' };
           current = undefined;
           this.store.append(id, running);
+          context.onProgress?.();
           context.beforeStep?.();
           const inputs = Object.fromEntries(Object.entries(step.inputs).map(([key, ref]) => [key,
             step.target === salesWorkbookTarget && key === 'sample' && mode === 'run' ? [] : selectWorkflowValue(ref, values, results)]));
@@ -1074,6 +1078,7 @@ export class WorkflowService {
           results.set(index, result);
           this.store.append(id, { ...entry, state, ...(exported.length && { files: officeOutputs
             ? exported.map(file => ({ ...file, classification: 'confidential' as const })) : exported }) });
+          context.onProgress?.();
           running = undefined;
           return null;
       };

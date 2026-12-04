@@ -13,6 +13,7 @@ import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
+import { helperDoctorReason, helperDoctorState, helperReady } from '../../apps/adapter/src/runs/external-cli.ts';
 import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
@@ -127,6 +128,18 @@ for (const provider of ['codex_cli', 'claude_code'] as const) {
       assert.equal(different.state, 'verified');
       assert.ok(different.external?.helperSession?.id);
       assert.notEqual(different.external.helperSession.id, initial.external.helperSession.id);
+
+      // A helper whose plan is used up says so, and the turn shows that reason with the helper's own words instead of
+      // only "could not complete this message" (1.0.44 field report).
+      const exhausted = await helper.submit('Report quota', other);
+      const failed = await exhausted.complete;
+      assert.equal(failed.state, 'failed');
+      assert.equal(failed.external?.issue?.code, 'external-cli-quota');
+      assert.match(String(failed.external?.issue?.detail), /usage limit/);
+      const shown = (await helper.chat.state(other)).runs.find(run => run.id === exhausted.id)!;
+      assert.equal(shown.errorDetail?.code, 'external-cli-quota-detail');
+      assert.match(String(shown.errorDetail?.params?.detail), /usage limit/);
+      assert.match(String(shown.error), /用量額度已用完/);
     } finally { await helper.close(); }
   });
 }
@@ -458,7 +471,7 @@ test('external helpers stage only selected pinned references and ignore classifi
   assert.equal((await snapshot()).manifest.inputs.length, 1);
 });
 
-test('external CLIs run directly as the owner in the work folder and settle the delegation lease', { timeout: 420_000 }, async (t) => {
+test('external CLIs run directly as the owner in the work folder and settle the delegation lease', { timeout: 720_000 }, async (t) => {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'helper-suite-')));
   const root = join(folder, 'web');
   const project = join(folder, 'project');
@@ -545,6 +558,37 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         // A turn count saved by an older version is no longer passed to Claude Code.
         store.external.saveSettings({ ...store.external.settings(provider), enabled: true,
           ...(provider === 'claude_code' && { maxTurns: 64 }) });
+      }
+    });
+
+    // 1.0.44 field report: Codex and Cursor failed on every turn while their status said "signed in". A signed-in CLI is
+    // asked whether it accepts a run's arguments, without a model call, so that is known before the first turn.
+    await t.test('a signed-in CLI that does not accept a run’s arguments is flagged before the first turn, and still offered', async () => {
+      for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const) {
+        assert.equal((await external.refresh(provider)).arguments, undefined, provider);
+      }
+      // A CLI that checks its arguments first (Codex) rejects one it does not know.
+      fake.mode('rejects-arguments');
+      const rejected = await external.refresh('codex_cli');
+      assert.match(String(rejected.arguments), /unexpected argument '--ask-for-approval' found/);
+      assert.equal(rejected.login, 'signedIn');
+      assert.equal(helperDoctorReason(rejected), 'arguments-rejected');
+      assert.equal(helperDoctorState(rejected), 'degraded');
+      // It is a note, not a gate: the helper stays ready, and the run says what the CLI answers.
+      assert.equal(helperReady(rejected), true);
+      external.requiresReady('codex_cli');
+      // A CLI that prints its help whatever it was given (Cursor, Claude Code, Gemini) must list every option OEP passes.
+      fake.mode('unlisted-option');
+      assert.equal((await external.refresh('cursor_agent')).arguments, 'Not listed by --help: --output-format');
+      assert.equal((await external.refresh('gemini_cli')).arguments, 'Not listed by --help: --output-format');
+      // A settings value this Codex does not know is found by loading the run's settings with its status command.
+      fake.mode('rejects-settings');
+      assert.match(String((await external.refresh('codex_cli')).arguments), /Error loading configuration: unknown variant .mxc./);
+      fake.mode('normal');
+      for (const provider of ['codex_cli', 'cursor_agent', 'gemini_cli'] as const) {
+        const status = await external.refresh(provider);
+        assert.equal(status.arguments, undefined);
+        assert.equal(helperDoctorState(status), 'ok');
       }
     });
 
@@ -649,6 +693,26 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         const job = intake('codex_cli', task);
         const result = (await settle(job)).result;
         assert.equal(result && result.reasonCode, reason);
+        assert.equal(existsSync(job.copy), false);
+        assert.equal(fake.receipts.at(-1)?.orphans, 0);
+      }
+    });
+
+    // 1.0.44 field report: a Cursor failure only said that the helper could not complete the message.
+    await t.test('a helper that reports why it failed passes the reason and its own sanitized words on', async () => {
+      const cases = [['codex_cli', 'quota', 'external-cli-quota', /usage limit/], ['claude_code', 'sign-in', 'external-cli-sign-in', /Authentication required/],
+        ['cursor_agent', 'rate limit', 'external-cli-rate-limited', /rate limit reached/], ['cursor_agent', 'quota', 'external-cli-quota', /usage limit/],
+        ['gemini_cli', 'model error', 'external-cli-model-error', /does not exist/]] as const;
+      for (const [helper, kind, reason, words] of cases) {
+        const job = intake(helper, 'reports ' + kind);
+        const { result } = await settle(job);
+        assert.equal(result && result.status, 'failed');
+        assert.equal(result && result.reasonCode, reason, helper + ' ' + kind);
+        const detail = String(result && result.reasonDetail);
+        assert.match(detail, words);
+        // Nothing the fixture marked as private is shown: token, query string, local path, opaque request ID.
+        assert.doesNotMatch(detail, /synthetic-session-value|syntheticbearervalue123|synthetic-owner|0123456789abcdef0123456789abcdef|cli.js/);
+        assert.ok(store.delegations.inspect(job.id)?.events.some(({ reasonCode }) => reasonCode === reason));
         assert.equal(existsSync(job.copy), false);
         assert.equal(fake.receipts.at(-1)?.orphans, 0);
       }

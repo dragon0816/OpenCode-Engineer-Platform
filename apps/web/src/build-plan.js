@@ -17,9 +17,7 @@ function content(node, tag, text, className) {
 }
 
 /** The plan and outcome cards. `send` posts a message as the owner; `openWorkflow` opens the draft's run panel. */
-export function bindBuildCards({ node, button, send, openWorkflow }) {
-  const cache = new Map();
-
+export function bindBuildCards({ node, button, send, openWorkflow, workflowOffer }) {
   function planCard(plan, readOnly) {
     const card = node('section', undefined, 'build-plan-card');
     card.dataset.buildPlan = plan.build + ':' + plan.revision;
@@ -112,7 +110,7 @@ export function bindBuildCards({ node, button, send, openWorkflow }) {
     return message('buildPlan.assemble-failed', { reason: failure.reason ?? '' });
   }
 
-  function resultCard(result, readOnly) {
+  function resultCard(result, readOnly, context, toolID) {
     const card = node('section', undefined, 'build-result-card');
     card.dataset.buildResult = result.result;
     card.dataset.stage = result.stage;
@@ -122,11 +120,14 @@ export function bindBuildCards({ node, button, send, openWorkflow }) {
     if (result.result === 'pass') {
       setText(status, message('buildPlan.passed'));
       if (result.workflow && !readOnly) {
-        const run = button(message('buildPlan.run'), () => void openWorkflow(result.workflow.id, run));
-        run.dataset.buildPlanAction = 'run';
-        card.append(run);
+        if (result.stage !== 'trial') {
+          const run = button(message('buildPlan.run'), () => void openWorkflow(result.workflow.id, run));
+          run.dataset.buildPlanAction = 'run';
+          card.append(run);
+        }
+        card.append(workflowOffer(context, result.workflow, toolID));
       }
-      card.append(node('p', message('buildPlan.compare-hint'), 'build-plan-hint'));
+      if (result.stage !== 'trial') card.append(node('p', message('buildPlan.compare-hint'), 'build-plan-hint'));
     } else if (result.result === 'skipped') {
       setText(status, message('buildPlan.trial-skipped', { values: (result.needs ?? []).join(', ') }));
     } else {
@@ -142,13 +143,14 @@ export function bindBuildCards({ node, button, send, openWorkflow }) {
 
   return {
     /** The card for a tool of a chat message, or undefined. Unchanged cards are reused so focus stays put. */
-    render(tool, readOnly) {
+    render(tool, readOnly, context) {
       const data = tool.buildPlan ?? tool.buildResult;
       if (!data || tool.status === 'running') return undefined;
+      const cache = context.buildCards ??= new Map();
       const signature = JSON.stringify([tool.buildPlan, tool.buildResult, readOnly]);
       const previous = cache.get(tool.id);
       if (previous?.signature === signature) return previous.card;
-      const card = tool.buildPlan ? planCard(tool.buildPlan, readOnly) : resultCard(tool.buildResult, readOnly);
+      const card = tool.buildPlan ? planCard(tool.buildPlan, readOnly) : resultCard(tool.buildResult, readOnly, context, tool.id);
       cache.set(tool.id, { signature, card });
       return card;
     },

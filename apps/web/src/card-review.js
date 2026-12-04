@@ -1,4 +1,5 @@
 import { errorText, request, RequestError } from './api.js';
+import { conversionCheckList } from './bi-convert.js';
 import { assignmentReason, domainName, domainOptions } from './bi-inspection.js';
 import { formatDate, joinText, message, optionText, setText } from './i18n.js';
 import { reviewMarkdownEditor } from './bi-review-markdown.js';
@@ -188,6 +189,11 @@ export function drawCardReview(workspace, right, comparison, row, state, tab, dr
   if (state.notice?.until > Date.now()) setText(feedback, state.notice.text);
   delete state.notice;
   if (publication) body.prepend(publication);
+  if (comparison.conversionWarnings?.length) {
+    const warnings = conversionCheckList({ conversionIssues: comparison.conversionWarnings }, true);
+    warnings.dataset.reviewConversionWarnings = '';
+    body.prepend(warnings);
+  }
   workspace.replaceChildren(header, body);
   workspace.hidden = false;
   workspace.dataset.reviewId = row.id;

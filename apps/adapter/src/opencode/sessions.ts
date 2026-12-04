@@ -15,10 +15,13 @@ export const promptID = () => `msg_${randomBytes(16).toString('hex')}`;
 export async function createSession(client: OpenCodeClient, directory: string, agent: Agent, alias: string, permissions?: Permission[],
   parent?: AbortSignal) {
   const { signal } = call();
-  const session = await client.session.create({
+  // A new connection's peer check can run out of time on a busy computer (two delegations starting together each run
+  // their own). That happens before any request byte is sent, so no session exists yet and the request goes out again
+  // on a connection checked anew. Every other failure stays terminal: a create that may have arrived is not repeated.
+  const session = await withReadyPeer(active => client.session.create({
     title: `OEP ${permissions ? 'Web' : 'synthetic'} ${agent}`, location: { directory }, model: { id: alias, providerID }, agent,
     permissions: permissions ?? nativeContractPermissions(agent === 'workbook'),
-  }, { signal: parent ? AbortSignal.any([parent, signal]) : signal });
+  }, { signal: active }), parent ? AbortSignal.any([parent, signal]) : signal);
   validateSessionProfile(session, directory, agent, alias);
   return session.id;
 }

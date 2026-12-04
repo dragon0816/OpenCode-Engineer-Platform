@@ -191,6 +191,16 @@ if (import.meta.main) {
   const [profile, provider, ...args] = process.argv.slice(2) as [string, Provider, ...string[]];
   // OEP's own variables, such as its gateway credentials, never reach a helper.
   assert.equal(Object.keys(process.env).some((key) => key.toUpperCase().startsWith('OEP_')), false);
+  // OEP asks a signed-in CLI whether it accepts a run's arguments: the arguments ended with --help, and for Codex the
+  // run's settings with `login status`. This CLI accepts them.
+  if (args.at(-1) === '--help') {
+    console.log('Usage: synthetic [options]');
+    process.exit(0);
+  }
+  if (provider === 'codex_cli' && args.length > codexConfig.length + 2 && json(args.slice(-2)) === json(['login', 'status'])) {
+    console.error('Logged in using ChatGPT');
+    process.exit(0);
+  }
   const name = operation(provider, args);
   if (name === 'cli' || name === 'device') cli(profile, provider, name);
   else {

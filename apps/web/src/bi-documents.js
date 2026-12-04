@@ -29,6 +29,7 @@ export const biDocumentIssues = {
   'office-timeout': message('biDocument.issue.office-timeout'),
   'link': message('biDocument.issue.link'),
   'model': message('biDocument.issue.model'),
+  'gateway-request-limit': message('biDocument.issue.gateway-request-limit'),
   'interrupted': message('biDocument.issue.interrupted'),
   'base-changed': message('biDocument.issue.base-changed'),
   'no-candidates': message('biDocument.issue.no-candidates'),

@@ -407,31 +407,6 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 .bi-skill-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2); }
 .bi-skill-controls label { flex: 1 1 12rem; min-width: 0; }
 .bi-skill-markdown > [role="status"]:empty { display: none; }
-.bi-skill-markdown .bi-ai-assist { margin-block-start: var(--space-3); }
-.bi-skill-markdown .bi-ai-assist input:not([type="checkbox"], [type="radio"]) { inline-size: 100%; min-inline-size: 0; }
-.bi-ai-assist {
-  display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3);
-  border: 1px solid var(--line); border-radius: var(--radius-control);
-}
-.bi-ai-assist :is(h4, h5, p) { margin: 0; }
-.bi-ai-assist fieldset { display: grid; gap: var(--space-2); border: 0; padding: 0; margin: 0; min-width: 0; }
-.bi-ai-assist .bi-ai-composer { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
-.bi-ai-assist .bi-ai-transcript {
-  display: grid; gap: var(--space-2); max-block-size: 16rem; overflow: auto; min-width: 0;
-  margin: 0; padding: var(--space-2); list-style: none; background: var(--canvas); border-radius: var(--radius-control);
-}
-.bi-ai-transcript:empty { display: none; }
-.bi-ai-transcript li { display: grid; gap: var(--space-1); min-width: 0; }
-.bi-ai-user, .bi-ai-reply { max-width: 100%; padding: var(--space-2); border-radius: var(--radius-control); }
-.bi-ai-user { justify-self: end; background: var(--user); }
-.bi-ai-reply { display: grid; gap: var(--space-2); min-width: 0; background: var(--assistant); }
-.bi-ai-assist ul { padding-inline-start: var(--space-5); }
-.bi-ai-assist { overflow-wrap: anywhere; }
-.bi-ai-classification[open] > :not(summary) { margin-block-start: var(--space-2); }
-.bi-ai-diff pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.bi-ai-diff :is(del, ins) { display: block; text-decoration: none; padding: var(--space-1) var(--space-2); }
-.bi-ai-diff del { background: color-mix(in srgb, #c64040 16%, transparent); }
-.bi-ai-diff ins { background: color-mix(in srgb, #26854b 18%, transparent); }
 .bi-settings [role="status"]:empty { display: none; }
 .bi-candidate-passage { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bi-dashboard-views { display: grid; gap: var(--space-2); }
@@ -744,7 +719,7 @@ summary { cursor: pointer; }
 .turn-timing { margin-block: var(--space-1) 0; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
 .turn-timing p { margin: var(--space-1) 0 0; }
 .message-unsent { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-1) 0 0; color: var(--error-text); font-size: var(--text-sm); }
-.build-plan-card, .build-result-card {
+.build-plan-card, .build-result-card, .chat-workflow-result {
   margin-block: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: 8px;
   background: var(--surface); min-width: 0; overflow-wrap: anywhere;
 }
@@ -763,6 +738,14 @@ summary { cursor: pointer; }
 .build-plan-actions p { margin: 0; }
 .build-result-card[data-build-result="fail"] { border-color: var(--danger); }
 .build-result-card p { margin-block: var(--space-1); }
+.chat-workflow-offer { margin-block: var(--space-2); }
+.chat-workflow-offer p:empty, .chat-workflow-form p:empty { display: none; }
+.chat-workflow-form { margin-block: var(--space-2); }
+.chat-workflow-form fieldset { min-width: 0; margin-block-end: var(--space-2); }
+.chat-workflow-form label { display: grid; gap: var(--space-1); margin-block: var(--space-1); }
+.chat-workflow-form :is(input, select, textarea) { min-width: 0; max-width: 100%; }
+.chat-workflow-result :is(h3, h4, p) { margin-block: var(--space-1); }
+.chat-workflow-result pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 #new-session { margin: 0; color: var(--link); background: var(--surface); border-color: transparent; }
 .navigation { align-self: stretch; }
@@ -2040,3 +2023,10 @@ li[data-important] .attention-flag:last-child { background: var(--danger); color
 #secret-entry-details dd, .secret-card dd { margin: 0; overflow-wrap: anywhere; }
 .project-secrets ul { padding-left: 0; list-style: none; }
 .project-secrets li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; }
+.bi-convert-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.bi-convert-compare > section { min-width: 0; overflow-wrap: anywhere; }
+.bi-convert-compare > section > div { overflow: auto; max-height: 66vh; }
+.bi-convert-compare pre { white-space: pre-wrap; }
+@media (max-width: 720px) {
+  .bi-convert-compare { grid-template-columns: minmax(0, 1fr); }
+}

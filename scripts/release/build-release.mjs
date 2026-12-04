@@ -17,6 +17,8 @@ import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } fro
 import { upstreamBlockingHits, upstreamReleaseText } from './release-scan.mjs';
 import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
 import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
+import { helpPath } from '../../apps/adapter/src/help/format.ts';
+import { buildHelp } from '../help/build-help.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = (path) => readFileSync(join(root, path));
@@ -244,6 +246,7 @@ async function main() {
     const manifestPath = 'config/release.manifest.json';
     const corpusCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
     files[docsIndexPath] = json(buildProductDocs(root, version, corpusCommit));
+    files[helpPath] = Buffer.from(JSON.stringify(buildHelp(version)) + '\n');
     files[manifestPath] = json({ format: 1, version, platform: 'windows-x64', ...(variant ? { variant } : {}),
       ...(/^1\.0\.\d+$/.test(version) ? { channel: 'colleague-preview' } : {}),
       documentation: { path: docsIndexPath, sha256: sha256(files[docsIndexPath]), corpusCommit },

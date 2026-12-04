@@ -99,11 +99,11 @@ try {
         const { id } = await created.json() as { id: string };
         await waitForFixtureBroker(runtime.client, join(root, 'model-work', id));
         const route = '/api/sessions/' + id;
-        await turn(route, scenario === 'plain' ? 'OK' : 'TOOL-TURN warm-up');
+        await turn(route, scenario === 'plain' ? 'OK' : 'TOOL-TURN OEP status warm-up');
         latency = ms;
         const samples: Awaited<ReturnType<typeof turn>>[] = [];
         for (let index = 0; index < runs; index++) {
-          samples.push(await turn(route, scenario === 'plain' ? 'OK' : 'TOOL-TURN ' + index, scenario === 'plain' && ms > 0));
+          samples.push(await turn(route, scenario === 'plain' ? 'OK' : 'TOOL-TURN OEP status ' + index, scenario === 'plain' && ms > 0));
         }
         const expectedCalls = scenario === 'plain' ? 1 : 3;
         for (const sample of samples) assert.equal(sample.calls, expectedCalls, `${scenario} made ${sample.calls} model calls`);

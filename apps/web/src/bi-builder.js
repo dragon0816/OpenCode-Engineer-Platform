@@ -2,7 +2,7 @@ import { errorText, request } from './api.js';
 import { openBrowserLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
-import { biAiAssist } from './bi-ai-assist.js';
+import { canAcknowledgeConversion, conversionControls, conversionCheckList, showConversionComparison } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
 import { appendConversionMarkdown, conversionEditor, skillMarkdownEditor } from './bi-markdown-editor.js';
@@ -46,6 +46,7 @@ const pageStates = {
   local: message('biOcr.status.local-ocr'),
   model: message('biOcr.status.model'),
   failed: message('biOcr.status.failed'),
+  blank: message('biConvert.blank'),
 };
 const pageWarnings = {
   'render-failed': message('biOcr.warning.render-failed'),
@@ -115,7 +116,7 @@ function integer(id, min, max) {
   return input;
 }
 
-export async function openBiBuilder(area, api, signal, openReview, draft, openPanel, openKnowledge) {
+export async function openBiBuilder(area, api, signal, openReview, draft, openPanel, openKnowledge, openProject) {
   const form = element('div', undefined, 'form');
   form.className = 'bi-builder';
   area.replaceChildren(form);
@@ -465,7 +466,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const skillOrigin = element('p', undefined, 'skill-origin');
   let skillDefaults = new Map();
   const skillTabs = new Map();
-  let skillAssistPanels = 0;
   const skillScope = () => JSON.stringify([schema.value, packDomain, settingsSchema?.template?.reference]);
   const skillTabKey = id => 'bi-ingest-skill:' + JSON.stringify([skillScope(), id]);
   const openSkill = button(message('biBuilder.openSkill'), 'open-skill', () => openSkillTab(skill.value, openSkill));
@@ -483,7 +483,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   });
   function drawSkillTabs(replaceDraft) {
     for (const [key, tab] of skillTabs) {
-      const { id, scope, scopeLabel, editor, authoring, assistAllowed } = tab;
+      const { id, scope, scopeLabel, editor } = tab;
       const inScope = scope === skillScope();
       const available = !inScope || skillDefaults.has(id);
       const label = skillDefaults.get(id)?.label;
@@ -496,7 +496,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         busy, inScope, available, scope: scopeLabel, canSelect: id !== savedSkillId(),
         canRevert: Boolean(id || savedSkillId() || skillOverride(id)),
       }, key === replaceDraft);
-      authoring.update(aiAvailable && assistAllowed, busy || !inScope || !available);
     }
   }
   function openSkillTab(id, opener) {
@@ -514,15 +513,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         save: (markdown, status) => saveSkill(id, markdown, status),
         revert: status => saveSkill('', undefined, status, true),
       });
-      const assistScope = { schema: schema.value, domain: packDomain };
-      const authoring = biAiAssist({ stage: 'ingest', api, element, button, field, scope: () => assistScope,
-        draft: () => ({ markdown: editor.markdown() }), perform,
-        editor: { skill: id, signal: panel.signal, panelId: 'skill-' + ++skillAssistPanels, apply: editor.apply },
-      });
-      panel.body.append(authoring.section);
-      panel.onActivate = authoring.open;
-      skillTabs.set(key, { id, scope, scopeLabel, editor, authoring, label: skillDefaults.get(id).label,
-        assistAllowed: Boolean(target && !target.vault.startsWith('bi-document-')) });
+      skillTabs.set(key, { id, scope, scopeLabel, editor, label: skillDefaults.get(id).label });
       panel.signal.addEventListener('abort', () => skillTabs.delete(key), { once: true });
     }
     drawSkillTabs();
@@ -535,7 +526,6 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         skill.value = savedSkillId();
         drawSkillOrigin();
         drawSkillTabs(key);
-        void skillTabs.get(key)?.authoring.open();
         if (revert && id) openSkillTab('', openSkill);
         setText(status, message('biBuilder.settingsSaved'));
       }, { status });
@@ -612,8 +602,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       row.append(element('strong', question.question), element('p', message('biBuilder.questionExpected', { value: expectedAnswer(question) })));
       return row;
     }));
-    if (!questions.length) savedQuestionList.append(element('li', aiAvailable ?
-      message('biBuilder.createQuestionsHint') : message('biBuilder.enterQuestionsHint')));
+    if (!questions.length) savedQuestionList.append(element('li', message('biBuilder.enterQuestionsHint')));
   }
   const testModel = element('select', undefined, 'test-model');
   const threshold = integer('threshold', 1, 100);
@@ -730,22 +719,97 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     trigger.setAttribute('aria-expanded', 'false');
     return trigger;
   }
-  let aiAvailable = false;
-  const aiPanels = Object.fromEntries(['ingest', 'testing', 'dashboard'].map(stage => [stage, biAiAssist({
-    stage, api, element, button, field, scope: () => ({ schema: schema.value, domain: packDomain }),
-    draft: inputs[stage], perform, saved: async () => {
-      const previousSkill = skill.value;
-      const skillWasOpen = stage === 'ingest' && skillTabs.has(skillTabKey(previousSkill));
-      await loadSettings(stage);
-      if (skillWasOpen && skill.value !== previousSkill) openSkillTab(skill.value, openSkill);
-      if (stage === 'testing') await refreshBenchmark();
-      if (stage === 'dashboard' && activeView === 'dashboard') inspection.open(activeView);
-    },
-  })]));
+  let conversionAvailable = false;
+  let repairAvailable = false;
+  let conversionOptions;
+  const defaultsForConversion = conversionControls('default');
+  const overrideForConversion = conversionControls('source');
+  const conversionOverride = element('details', undefined, 'conversion-override');
+  conversionOverride.append(element('summary', message('biConvert.sourceChoices')), overrideForConversion.group);
+  const saveConversionChoice = button(message('biConvert.saveDefaults'), 'save-conversion-defaults', () => perform(async () => {
+    await api.call('bi.configureconversion', { schema: schema.value, domain: packDomain, choice: defaultsForConversion.read() });
+    await loadConversionOptions();
+  }));
+  const zip = element('input', undefined, 'convert-skill-zip');
+  zip.type = 'file';
+  zip.accept = '.zip,application/zip';
+  zip.addEventListener('change', () => {
+    const selected = zip.files[0];
+    zip.value = '';
+    if (selected) void importConverter(selected);
+  });
+  const importFolder = button(message('biConvert.importFolder'), 'import-converter-folder', () => importConverter());
+  const converterSettings = element('div');
+  converterSettings.append(defaultsForConversion.group, saveConversionChoice,
+    field(message('biConvert.importZip'), zip), importFolder);
+  const projectOpen = button(message('biConvert.openProject'), 'open-domain-project', () => perform(async () => {
+    const { project } = await api.call('bi.projectsettings', { schema: schema.value, domain: packDomain, action: 'open', locale: getLocale() });
+    await openProject?.(project);
+  }));
+  const applyProject = button(message('biConvert.applyProject'), 'apply-domain-project', () => perform(async () => {
+    await api.call('bi.projectsettings', { schema: schema.value, domain: packDomain, action: 'apply', locale: getLocale() });
+    await loadSettings();
+    await refreshBenchmark();
+    refreshInspection();
+  }));
+  const syncProject = button(message('biConvert.syncProject'), 'sync-domain-project', event => {
+    const panel = openPanel('bi-domain-sync-' + schema.value + ':' + packDomain, message('biConvert.syncProject'), event.currentTarget);
+    const { body, signal } = panel;
+    if (body.childElementCount) return;
+    const status = element('p', message('biBuilder.working'));
+    status.setAttribute('role', 'status');
+    body.append(status);
+    const scope = { schema: schema.value, domain: packDomain, locale: getLocale() };
+    void api.call('bi.projectsettings', { ...scope, action: 'preview-sync' }, signal).then(({ changes, token }) => {
+      if (signal.aborted) return;
+      status.remove();
+      for (const { path, before, after } of changes) {
+        const panel = element('div');
+        panel.className = 'bi-convert-compare';
+        for (const [label, content] of [[message('biConvert.projectBefore'), before], [message('biConvert.projectAfter'), after]]) {
+          const section = element('section');
+          const code = element('pre');
+          code.textContent = content ?? '';
+          section.append(element('h4', label), code);
+          panel.append(section);
+        }
+        body.append(element('h3', path), panel);
+      }
+      const result = element('p', changes.length ? '' : message('biConvert.projectInSync'));
+      result.setAttribute('role', 'status');
+      body.append(button(message('biConvert.applySync'), 'confirm-project-sync', () => perform(async () => {
+        await api.call('bi.projectsettings', { ...scope, action: 'sync', confirmation: token }, signal);
+        if (!signal.aborted) panel.close();
+      }, { status: result })), result);
+    }).catch(error => { if (!signal.aborted) setText(status, errorText(error)); });
+  });
+
+  async function loadConversionOptions() {
+    if (!conversionAvailable) return;
+    const target = schema.value;
+    const domain = packDomain;
+    const options = await api.call('bi.convertoptions', { schema: target, domain });
+    if (signal.aborted || schema.value !== target || packDomain !== domain) return;
+    const prior = conversionOptions?.scope === target + ':' + domain ? overrideForConversion.read() : undefined;
+    conversionOptions = { ...options, scope: target + ':' + domain };
+    defaultsForConversion.update({ ...options, effective: options.inherited }, options.choice, Boolean(domain));
+    overrideForConversion.update(options, prior ?? {}, true);
+  }
+
+  function importConverter(file) {
+    return perform(async () => {
+      const source = file ? (await api.source(file)).id : undefined;
+      const imported = await api.call('bi.importconverter', { schema: schema.value, domain: packDomain, source, locale: getLocale() });
+      if (!imported.cancelled) {
+        await loadConversionOptions();
+        defaultsForConversion.selectSkill(imported.id);
+      }
+    });
+  }
   const convertSettings = stageSettings('convert', message('biBuilder.convertSettings'), [
     field(message('biBuilder.reader'), reader), field(message('biBuilder.removeClutter'), removeClutter),
     field(message('biOcr.language'), language), field(message('biOcr.mode'), ocrMode),
-    element('p', message('biOcr.gateway')), saveConvert, inbox]);
+    element('p', message('biOcr.gateway')), saveConvert, converterSettings, inbox]);
   const manageDomains = stageSettings('domains', message('biBuilder.manageDomains'), [
     element('p', message('biBuilder.domainEvidencePolicy')),
     field(message('biBuilder.initialDomains'), initialDomains), domainManager]);
@@ -766,16 +830,16 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   pathActions.className = 'bi-actions bi-folder-path';
   pathActions.append(field(message('biBuilder.folderPath'), folderPath), useFolderPath);
   areas[0].append(element('p', message('biBuilder.convertHint')), field(message('biDocument.file'), file), pickActions, pickedStatus,
-    pathActions, field(message('biDocument.url'), url), convertActions, batchSection, deleteSources, sourceSplit, moreSources);
+    pathActions, field(message('biDocument.url'), url), conversionOverride, convertActions, batchSection, deleteSources, sourceSplit, moreSources);
   bindFilePicker(file);
   const pickerButton = file.nextElementSibling.querySelector('button');
   const ingestSettings = stageSettings('ingest', message('biBuilder.ingestSettings'), [
-    scopeLines[0], aiPanels.ingest.section, schemaOrigin, schemaFields, importSchemas,
+    scopeLines[0], schemaOrigin, schemaFields, importSchemas,
     field(message('biBuilder.schemaTemplate'), templates), field(message('biBuilder.schemaHistory'), showSchemaHistory),
     applyTemplate, schemaStatus, skillControls, skillOrigin, field(message('biBuilder.fieldRules'), fieldRules),
     field(message('biBuilder.method'), method), field(message('biBuilder.model'), model),
     field(message('biBuilder.duplicates'), duplicates), field(message('biBuilder.minEvidence'), minEvidence),
-    element('p', message('biDocument.gateway')), saveIngest], aiPanels.ingest.open);
+    element('p', message('biDocument.gateway')), saveIngest]);
   const ingestActions = element('div');
   ingestActions.className = 'bi-actions';
   ingestActions.append(continueIngest, testingRun, nextTesting);
@@ -784,11 +848,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   areas[1].append(element('p', message('biBuilder.ingestHint')), candidateActions, candidateList, discardedGroup, extractionReport, ingestActions);
   const testingSettings = stageSettings('testing', message('biBuilder.testingSettings'), [
     scopeLines[1], field(message('biBuilder.savedQuestions'), savedQuestions),
-    element('h4', message('biBuilder.savedQuestionList')), savedQuestionList, aiPanels.testing.section,
+    element('h4', message('biBuilder.savedQuestionList')), savedQuestionList,
     field(message('biBuilder.questionSet'), benchmarkName), field(message('biBuilder.questions'), questionSet),
     element('p', message('biBuilder.questionTermHelp')),
     field(message('biBuilder.model'), testModel), field(message('biBuilder.threshold'), threshold), field(message('biBuilder.evidenceChecks'), evidenceChecks),
-    saveTesting], aiPanels.testing.open);
+    saveTesting]);
   const testingActions = element('div');
   testingActions.className = 'bi-actions';
   const verifyRun = button(message('biBuilder.runTesting'), 'verify-run', () => perform(() => runCheckpoint('bi.benchmark')));
@@ -796,12 +860,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   stageHeading(areas[2], steps[3], testingSettings);
   areas[2].append(element('p', message('biBuilder.testingHint')), testingActions);
   const reviewArea = element('section', undefined, 'review-panel');
+  const reviewConversionWarnings = element('div', undefined, 'review-conversion-warnings');
   const reviewActions = element('div');
   reviewActions.className = 'bi-actions';
   const reviewTestingSettings = settingsTrigger('testing', 'review-testing');
   const dashboardSettings = stageSettings('review-dashboard', message('biBuilder.dashboardSettings'), [
-    scopeLines[2], aiPanels.dashboard.section, element('p', message('biBuilder.dashboardSettingsHint')), dashboardEditor, saveDashboard,
-  ], aiPanels.dashboard.open);
+    scopeLines[2], element('p', message('biBuilder.dashboardSettingsHint')), dashboardEditor, saveDashboard,
+  ]);
   const verifyDashboardSettings = settingsTrigger('review-dashboard', 'verify-dashboard', message('biBuilder.verifyDashboardSettings'));
   const verifyQuestions = element('ol', undefined, 'verify-questions');
   const ratingLabels = {
@@ -855,7 +920,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   reviewSettings.append(reviewTestingSettings, dashboardSettings);
   const benchmarkStale = element('p', message('biBuilder.benchmarkStale'), 'benchmark-stale');
   reviewActions.append(reviewBenchmark, submit);
-  reviewArea.append(element('h3', steps[4]), element('p', message('biBuilder.reviewHint')), reviewSettings, benchmarkStale, reviewActions);
+  reviewArea.append(element('h3', steps[4]), element('p', message('biBuilder.reviewHint')), reviewConversionWarnings,
+    reviewSettings, benchmarkStale, reviewActions);
   const publishArea = element('section', undefined, 'publish-panel');
   const publishActions = element('div');
   publishActions.className = 'bi-actions';
@@ -1037,7 +1103,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   topRow.append(field(message('biBuilder.knowledgeBase'), schema), stageButtons[0], sharing);
   const domainRow = element('div');
   domainRow.className = 'bi-domain-row';
-  domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains);
+  domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains, projectOpen, applyProject, syncProject);
   const buildBar = element('div');
   buildBar.className = 'bi-build-bar';
   buildBar.append(stageNav, auto);
@@ -1327,6 +1393,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     selectedCandidates.clear();
     progress.value = 0;
     validation.replaceChildren();
+    reviewConversionWarnings.replaceChildren();
     extractionReport.replaceChildren();
     pageReport.replaceChildren();
     setText(produced, '');
@@ -1537,6 +1604,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       drawTemplates();
       applySettings(settings, stage);
       if (!stage || stage === 'testing') drawQuestionSets(names);
+      if (!stage || stage === 'convert') await loadConversionOptions();
       controls();
     }
   }
@@ -1655,8 +1723,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     for (const control of sourcePreview.querySelectorAll('#bi-builder-reconvert, #bi-builder-edit-source-hint, #bi-builder-edit-conversion')) {
       control.disabled = busy;
     }
-    const allowed = aiAvailable && Boolean(selectedTarget() && !selectedTarget().vault.startsWith('bi-document-'));
-    for (const authoring of Object.values(aiPanels)) authoring.update(allowed, busy);
+    const projectAvailable = conversionAvailable && selectedTarget() && !selectedTarget().vault.startsWith('bi-document-');
+    projectOpen.hidden = applyProject.hidden = syncProject.hidden = !projectAvailable;
+    projectOpen.disabled = applyProject.disabled = syncProject.disabled = busy;
+    converterSettings.hidden = conversionOverride.hidden = !conversionAvailable;
   }
 
   function labelRun() {
@@ -1697,11 +1767,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         message('biBuilder.verifyFailedHint') :
       result.benchmark?.state === 'skipped' && state === 'validated' ? benchmarkLabels.skipped() :
       result.repository && state === 'validated' ? message('biBuilder.validatedRepository') :
+      result.conversionIssues?.length ? message('biConvert.checks') :
       result.issue ? joinText([biDocumentIssues[result.issue], message('biBuilder.retryHint')]) : result.state === 'extracting' ?
       message('biDocument.progress', { completed: result.completedChunks, total: result.totalChunks }) :
       states[state] || states[result.state];
     if (feedback.textContent !== resolveText(detail)) setText(feedback, detail);
     validation.replaceChildren();
+    if (result.conversionIssues?.length || result.helperIssue) validation.append(conversionCheckList(result));
+    reviewConversionWarnings.replaceChildren(conversionCheckList(result, true));
     extractionReport.replaceChildren();
     if (result.repository) {
       const { digestVerified, sizeVerified, ...details } = result.repository;
@@ -1733,7 +1806,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
             finding.append(issueActions(result, candidate, issue, (action, opener) => {
               if (action === 'delete') return deleteWorking('candidate', [candidate.id], result.id);
               return openCandidate(candidate, opener, issue, action);
-            }));
+            }, repairAvailable));
             issues.append(finding);
           }
           row.append(issues);
@@ -1802,7 +1875,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       }
       if (current?.id === result.id) draw(result, false);
       else { ledger.set(result.id, result); drawSources(); }
-    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)), savedFirst);
+    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)),
+    savedFirst, conversionCheckList);
   }
 
   async function reconvertSource(run) {
@@ -1817,9 +1891,77 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     let result;
     await perform(async () => {
       const source = local ? (await api.source(local)).id : undefined;
-      result = await watch(await api.call('bi.reconvert', { id: run.id, source }));
+      result = await watch(await api.call('bi.reconvert', { id: run.id, source, allowModel: consent.checked }));
     });
     return result;
+  }
+
+  function openCompare(run, opener) {
+    const panel = openPanel('bi-compare-' + run.id + ':' + (run.conversion?.revision ?? 0), message('biConvert.compare'), opener);
+    if (panel.body.childElementCount) return;
+    panel.body.append(conversionCheckList(run));
+    void showConversionComparison(api, panel, run).catch(error => {
+      if (!panel.signal.aborted) panel.body.append(element('p', errorText(error)));
+    });
+  }
+
+  function openTrial(run, opener) {
+    const panel = openPanel('bi-trial-' + run.id, message('biConvert.trial'), opener);
+    const { body, signal: stop } = panel;
+    if (body.childElementCount) return;
+    const status = element('p');
+    status.setAttribute('role', 'status');
+    body.append(status);
+    const replace = next => {
+      sourceRenderKey = undefined;
+      if (current?.id === run.id) draw(next, false);
+      else { ledger.set(run.id, next); drawSources(); }
+    };
+    async function show(trial) {
+      while (working.has(trial.state)) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+        signal.throwIfAborted();
+        trial = await api.call('bi.status', { id: trial.id });
+      }
+      const parent = await api.call('bi.status', { id: run.id });
+      if (signal.aborted) return;
+      replace(parent);
+      if (stop.aborted) return;
+      setText(status, trial.conversion ? '' : states[trial.state]);
+      body.append(conversionCheckList(trial));
+      const canAcknowledge = canAcknowledgeConversion(trial);
+      const decide = decision => perform(async () => {
+        const result = await api.call('bi.decidetrial', { id: trial.id, decision, acknowledged: decision === 'adopt' && canAcknowledge });
+        if (signal.aborted) return;
+        replace(result);
+        if (!stop.aborted) panel.close();
+        setText(feedback, decision === 'adopt' ? message('biConvert.adopted') : message('biConvert.discarded'));
+      }, { status });
+      const actions = element('div');
+      actions.className = 'bi-actions';
+      const adopt = button(canAcknowledge ? message('biConvert.adoptAcknowledged') : message('biConvert.adopt'),
+        'adopt-conversion', () => decide('adopt'));
+      adopt.disabled = trial.state !== 'converted' && !canAcknowledge;
+      actions.append(adopt, button(message('biConvert.discard'), 'discard-conversion', () => decide('discard')));
+      body.append(actions);
+      if (trial.conversion) await showConversionComparison(api, panel, trial);
+    }
+    if (run.activeTrial) {
+      void api.call('bi.status', { id: run.activeTrial }, stop).then(show).catch(error => {
+        if (!stop.aborted) setText(status, errorText(error));
+      });
+      return;
+    }
+    if (!conversionOptions) return;
+    const choices = conversionControls('trial');
+    choices.update(conversionOptions, run.convertOverride ?? {}, true);
+    const start = button(message('biBuilder.reconvert'), 'start-trial', () => perform(async () => {
+      const next = await api.call('bi.reconvert', { id: run.id, choices: choices.read(), allowModel: consent.checked });
+      start.remove();
+      choices.group.remove();
+      await show(next);
+    }, { status, pending: states.converting }));
+    body.append(choices.group, start);
   }
 
   function openSourceReader(run, opener) {
@@ -1886,7 +2028,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const selected = sources.find(({ id }) => id === previewSource) ?? sources[0];
     const key = JSON.stringify([packDomain, current?.id, selected.id, selected.state, selected.source.domainHint, selected.source.originalPDF,
       selected.source.originalHTML, selected.conversion?.revision, selected.conversion?.stale, selected.conversion?.segments,
-      selected.pages?.length, sources.map(({ id, source }) => [id, Boolean(source.domainHint)])]);
+      selected.pages?.length, selected.activeTrial, sources.map(({ id, source }) => [id, Boolean(source.domainHint)])]);
     if (sourceRenderKey === key) return;
     sourceRenderKey = key;
     sourceList.replaceChildren(...sources.map(item => {
@@ -1914,7 +2056,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const pages = element('ul');
     for (const page of selected.pages ?? []) pages.append(element('li', joinText([
       (page.locator.startsWith('image:') ? message('biOcr.image', { page: page.locator.slice(6), status: pageStates[page.status] }) :
-        message('biOcr.page', { page: page.locator.slice(5), status: pageStates[page.status] })),
+        message('biOcr.page', { page: page.locator.slice(5), status: pageStates[page.unit ?? page.status] })),
       page.ocr?.engine, pageWarnings[page.warning],
     ])));
     pageReport.replaceChildren(pages);
@@ -1922,6 +2064,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     sourcePreview.replaceChildren(element('h4', sourceName(selected)),
       element('p', joinText([message('biBuilder.sourceDomain'), selected.source.domainHint ? domainName(selected.source.domainHint) :
         message('biBuilder.autoDomain')])), pageReport);
+    if (selected.conversionIssues?.length || selected.helperIssue) sourcePreview.append(conversionCheckList(selected));
+    if (!selected.scheduled && canAcknowledgeConversion(selected)) {
+      sourcePreview.append(button(message('biConvert.continueAcknowledged'), 'ack-conversion', () => perform(async () => {
+        const result = await api.call('bi.ackconversion', { id: selected.id });
+        sourceRenderKey = undefined;
+        draw(result, false);
+      })));
+    }
     if (selected.source.originalPDF) sourcePreview.append(button(message('preview.pdfDocument'), 'original-pdf', async (event) => {
       const panel = openPanel('bi-original-pdf-' + selected.id, sourceName(selected), event.currentTarget);
       if (panel.body.childElementCount) return;
@@ -1940,9 +2090,14 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (selected.conversion && !selected.scheduled) {
       if (selected.conversion.edited) sourcePreview.append(element('p', message('biMarkdown.editedSource')));
       if (selected.conversion.stale) sourcePreview.append(element('p', message('biMarkdown.stale')));
-      sourcePreview.append(button(selected.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource'),
+      const needsEdit = selected.state === 'needs-attention' && selected.stage === 'convert';
+      sourcePreview.append(button(selected.source.originalHTML && !needsEdit ? message('biSource.viewSource') : message('biMarkdown.editSource'),
         'edit-conversion', event => openConversion(selected, event.currentTarget)));
-      sourcePreview.append(button(message('biBuilder.reconvert'), 'reconvert', () => reconvertSource(selected)));
+      if (selected.source.retained) {
+        sourcePreview.append(button(message('biConvert.compare'), 'compare-conversion', event => openCompare(selected, event.currentTarget)));
+      }
+      sourcePreview.append(button(message(selected.activeTrial ? 'biConvert.trial' : 'biBuilder.reconvert'), 'reconvert',
+        event => selected.source.retained ? openTrial(selected, event.currentTarget) : reconvertSource(selected)));
     }
     const excerpts = selected.conversion?.preview ?? [];
     for (const [index, { locator, text, title, ocr, segment }] of excerpts.entries()) {
@@ -2129,7 +2284,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const target = settingsSchema ?? selectedTarget();
     const fields = run.sourceFields?.fields ?? target?.fields ?? [];
     const required = run.sourceFields?.required ?? target?.template?.required ?? fields;
-    candidatePanel({ api, panel: preview, run, item, fields, required, domains: target?.domains, draw, openPanel,
+    candidatePanel({ api, panel: preview, run, item, fields, required, domains: target?.domains, draw, openPanel, repairAvailable,
       remove: (run, item, close) => deleteWorking('candidate', [item.id], run.id, close),
       candidateDetails, active: () => !busy && scope === packDomain && current?.id === run.id &&
         scopedCandidates(current).some(candidate => candidate.id === (preview.body.dataset.repairedCandidate ?? item.id)) });
@@ -2469,13 +2624,18 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     });
   }
 
+  function sourceConversionOverride() {
+    const choice = overrideForConversion.read();
+    return conversionAvailable && (choice.skill || choice.agent) ? choice : undefined;
+  }
+
   async function startBatch() {
     const selection = picked;
     clearPicked();
     selectStep(1);
     const domain = packDomain || undefined;
     let status = await api.call('bi.startbatch', { selection: selection.id, schema: schema.value, allowModel: consent.checked,
-      domain, packDomain: domain, title: selectedWorkspace() ? undefined : title.value.trim() || undefined });
+      domain, packDomain: domain, choices: sourceConversionOverride(), title: selectedWorkspace() ? undefined : title.value.trim() || undefined });
     activeBatch = status.id;
     try {
       drawBatch(status);
@@ -2519,7 +2679,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     progress.removeAttribute('value');
     const source = selected ? (await api.source(selected)).id : undefined;
     const params = { schema: schema.value, mode, allowModel: consent.checked,
-      domain, packDomain: domain,
+      domain, packDomain: domain, choices: sourceConversionOverride(),
       title: selectedWorkspace() ? undefined : title.value.trim() || undefined,
       ...(source ? { source } : { url: link }) };
     const result = await api.call('bi.start', params);
@@ -2552,8 +2712,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }
 
   await perform(async () => {
-    const { choices, runs, aliases, modelNotes, aiAssist } = await api.call('bi.catalog');
-    aiAvailable = aiAssist;
+    const { choices, runs, aliases, modelNotes, candidateRepair, bundles } = await api.call('bi.catalog');
+    conversionAvailable = bundles;
+    repairAvailable = candidateRepair;
     for (const input of [model, testModel]) input.replaceChildren(optionText(message('biBuilder.defaultModel'), ''),
       ...aliases.map(alias => gatewayModelOption(alias, modelNotes)));
     choose(choices);

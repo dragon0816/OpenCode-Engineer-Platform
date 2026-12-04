@@ -1,8 +1,9 @@
 import { officeSkill } from '../runs/office-input.ts';
 import { officeToolNames } from './office-tools.ts';
-import { builderToolNames, pythonTool } from './permissions.ts';
+import { builderToolNames, delegateTool, delegationResultTool, listSpecialistsTool, pythonTool } from './permissions.ts';
 import { proposalStatusTool, proposalTools } from './product-tools.ts';
 import { objectRecord } from './tool-transport.ts';
+import { helpTools, helpTriggers } from '../help/tools.ts';
 
 /**
  * Tool groups that are offered to the model only when the conversation needs them, so an ordinary turn does not send
@@ -17,9 +18,18 @@ export const toolGroups = [
     triggers: /\blogs?\b|csv|python|script|test results?|analy[sz]|日誌|記錄檔|測試結果|分析|腳本|統計/i },
   { name: 'office', skills: [officeSkill], tools: officeToolNames,
     triggers: /excel|\.xlsx?\b|\bword\b|\.docx?\b|outlook|e-?mail|draft|spreadsheet|workbook|郵件|信件|草稿|試算表|活頁簿|文件|表格/i },
+  // Listing specialists and delegating (about 300 tokens): offered when the owner's message is about delegation or work
+  // with other agents, or while the conversation has delegations. Main always keeps them (kept by the chat service).
+  { name: 'delegation', skills: [], tools: [listSpecialistsTool, delegateTool],
+    triggers: /delegat|specialist|orchestrat|multi-?agent|sub-?agent|other (?:assistants?|agents?)|\bhelpers?\b|claude code|codex|cursor|gemini|交辦|委派|分派|分工|協作|協調|多智能體|多個智能體|其他智能體|專家|幫手/i },
+  // Reading a delegation's result again: offered while the conversation has a finished delegation (kept by the chat
+  // service) or when the owner's message is about one. It has no Skill.
+  { name: 'delegation-results', skills: [], tools: [delegationResultTool], triggers: /delegat|交辦|委派/i },
   // Main's install and project proposals have no Skill: they are offered when the owner's message is about them.
   { name: 'install', skills: [], tools: [...proposalTools.map(({ name }) => name), proposalStatusTool],
     triggers: /install|marketplace|plugin|\bmcp\b|connector|knowledge|project|import|package|\.zip\b|\.oepplugin\b|skill|workflow|安裝|裝|外掛|插件|市集|知識庫|專案|匯入|套件|連接器|技能|工作流程/i },
+  { name: 'help', skills: [], tools: helpTools.map(({ name }) => name),
+    triggers: helpTriggers },
 ] as const;
 
 type Message = { role?: unknown; content?: unknown; tool_calls?: unknown };
@@ -67,8 +77,14 @@ export function withheldTools(messages: readonly Message[], ownText: string, kee
   const offered = new Set<string>();
   const engaged: string[] = [];
   for (const group of toolGroups) {
+    if (group.name === 'help') {
+      // A past help call does not add its schemas to unrelated turns in the same conversation.
+      if (group.triggers.test(ownText)) offered.add(group.name);
+      continue;
+    }
     if (group.skills.some(skill => loaded.has(skill)) || group.tools.some(tool => used.has(tool))) engaged.push(group.name);
-    if (engaged.includes(group.name) || keep.has(group.name) || group.triggers.test(ownText)) offered.add(group.name);
+    if (engaged.includes(group.name) || keep.has(group.name) || group.triggers.test(ownText) ||
+        group.name === 'delegation-results' && used.has(delegateTool)) offered.add(group.name);
   }
   // Sandbox Python is part of building Workflows.
   if (offered.has('builder')) offered.add('python');

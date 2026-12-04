@@ -2,13 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { Destination } from '../channels/transport.ts';
 import type { ChatService, DelegatedTurnLease, Turn } from '../http/chat.ts';
+import { HttpError } from '../http/errors.ts';
 import type { BiService } from '../bi/service.ts';
 import type { IntakeDispatcher } from '../plugins/intake.ts';
-import { delegationArgs, externalDelegationArgs } from '../opencode/delegation-tools.ts';
+import { delegationArgs, delegationResultArgs, externalDelegationArgs } from '../opencode/delegation-tools.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
-import { delegateTool, listSpecialistsTool } from '../opencode/permissions.ts';
+import { delegateTool, delegationResultTool, listSpecialistsTool } from '../opencode/permissions.ts';
 import { MiB, type AttachmentService } from './attachments.ts';
-import { DelegationError, type DelegationResult } from './delegation-ledger.ts';
+import { DelegationError, type DelegationResult, type ProjectDelegation } from './delegation-ledger.ts';
 import type { Dispatcher } from './dispatcher.ts';
 import type { WorkLease, WorkOutcome } from './work-items.ts';
 import { DelegationHandoff } from './delegation-handoff.ts';
@@ -16,6 +17,7 @@ import type { WebSession, WebStore } from './web-store.ts';
 import type { ExternalDelegations } from './external-delegations.ts';
 import { externalProvider, type Provider } from './external-ledger.ts';
 import { helperReady } from './external-cli.ts';
+import { blockedExternalText } from './external-sources.ts';
 import { verifiedExternalChanges, verifiedExternalOutput } from './external-copy.ts';
 import { validOutputName } from './controlled-files.ts';
 
@@ -75,7 +77,8 @@ export class DelegationService {
         const { fileId, name, bytes, sha256, mime } = file;
         return { fileId, name, bytes, sha256, mime };
       });
-      return { status: 'succeeded', summary: run.delegationSummary, files };
+      return { status: 'succeeded', summary: run.delegationSummary, reply: run.delegationReply, files,
+        projectFiles: run.delegationProjectFiles, projectReviews: run.delegationProjectReviews };
     };
     this.dispatcher.register('delegation', {
       async execute(item, start, stop) {
@@ -87,8 +90,12 @@ export class DelegationService {
         try { verified = landed(item); }
         catch { return this.changed(item.sourceKey, this.ledger.finish(item, 'indeterminate', 'export-verification-unavailable')); }
         const state = verified ? 'succeeded' : result.state === 'succeeded' ? 'indeterminate' : result.state;
-        return this.changed(item.sourceKey,
-          this.ledger.finish(item, state, result.reason ?? (state === 'indeterminate' ? 'child-receipt-unavailable' : undefined), verified));
+        const row = this.ledger.get(item.sourceKey);
+        const issue = row?.childSessionId && row.childRunId && store.turn(row.childSessionId, row.childRunId)?.run.external?.issue;
+        const reason = (state === 'failed' || state === 'indeterminate') && issue ? issue.code : result.reason ??
+          (state === 'indeterminate' ? 'child-receipt-unavailable' : undefined);
+        return this.changed(item.sourceKey, this.ledger.finish(item, state, reason, verified,
+          state === 'failed' && issue ? { detail: issue.detail, output: issue.diagnostics } : undefined));
       },
       expireInTransaction: (item) => this.ledger.expire(item),
       expired: (item) => this.changed(item.sourceKey, true),
@@ -122,22 +129,27 @@ export class DelegationService {
       this.stopped.set(id, stopped);
       // The delegation budget the owner set bounds a delegated turn; OEP adds no turn limit of its own.
       const limitMs = row.reservedMs;
-      const deadline = performance.now() + limitMs;
+      const deadline = limitMs ? performance.now() + limitMs : Infinity;
       let reason: string | undefined;
       const abort = (code: string) => {
         reason ??= code;
         stopped.abort();
       };
-      const timer = setTimeout(() => abort('execution-deadline'), limitMs);
+      const timer = limitMs ? setTimeout(() => abort('execution-deadline'), limitMs) : undefined;
       const signal = AbortSignal.any([stop, stopped.signal]);
       const projectRevision = item.payload.projectRevision;
+      const project = item.payload.project as ProjectDelegation | undefined;
+      const agentId = project?.agentId ?? row.targetAgentId;
+      const currentProject = () => project && this.ledger.activeOrchestrator(project.parentAgentId) &&
+        JSON.stringify(this.projectDelegation(project.parentAgentId, row.targetAgentId)) === JSON.stringify(project);
       const check = () => {
         if (performance.now() >= deadline) abort('execution-deadline');
         signal.throwIfAborted();
-        this.ledger.checkTarget(row.targetAgentId);
-        if (store.agentModelSource(row.targetAgentId) !== 'gateway') throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
-        const project = row.targetAgentId === 'bi' ? undefined : this.central.assistantProjects?.get(row.targetAgentId);
-        if (project?.revision !== projectRevision) throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
+        this.ledger.checkTarget(row.targetAgentId, Boolean(project?.provider));
+        if (project ? !currentProject() : store.agentModelSource(row.targetAgentId) !== 'gateway' ||
+            (row.targetAgentId === 'bi' ? undefined : this.central.assistantProjects?.get(row.targetAgentId)?.revision) !== projectRevision) {
+          throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
+        }
       };
       const meter = (kind: 'tools' | 'requests', cap: number) => {
         check();
@@ -155,14 +167,14 @@ export class DelegationService {
         await Promise.race([ready.promise, preparation]);
         check();
         if (row.targetAgentId === 'bi' && !bi) return { state: 'failed', reason: 'bi-delegation-unavailable' };
-        const workspaceID = store.defaultWorkspace(row.targetAgentId);
+        const workspaceID = store.defaultWorkspace(agentId);
         if (!workspaceID || !item.runId) throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
         const inbound = this.ledger.files(id, 'inbound');
         if (inbound.length > 4 || inbound.reduce((n, file) => n + file.bytes + (file.projection?.bytes ?? 0), 0) > 40 * MiB) {
           throw new DelegationError('DELEGATION_ATTACHMENT_LIMIT');
         }
         const session = await chat.create('inspector', 'default', undefined, undefined,
-          { agentId: row.targetAgentId, workspaceID, origin: 'delegation' }, signal);
+          { agentId, workspaceID, origin: 'delegation' }, signal);
         this.ledger.bindChild(id, session.id);
         const normalizePath = (text: string) => text.toLowerCase().replaceAll('\\', '/');
         const privateRoot = normalizePath(dirname(dirname(chat.workspace(session))));
@@ -173,7 +185,12 @@ export class DelegationService {
         const context: DelegatedTurnLease = {
           id: item.id, start: check, signal, delegation: {
             id, toolCap, projectRevision: typeof projectRevision === 'number' ? projectRevision : undefined,
-            beforeTool: () => meter('tools', toolCap), beforeRequest: () => meter('requests', row.reservedRequests),
+            ...(project && { project: { writable: project.writable, provider: project.provider, current: () => Boolean(currentProject()) } }),
+            beforeTool: () => meter('tools', toolCap), beforeRequest: () => {
+              if (!project?.provider) return meter('requests', row.reservedRequests);
+              check();
+              this.ledger.chargeExternal(id);
+            },
             result: (files) => {
               check();
               if (files.some(({ data }) => normalizePath(data.toString('utf8')).includes(privateRoot))) {
@@ -207,7 +224,7 @@ export class DelegationService {
           }
           store.change(input.id, signal.aborted ? 'cancelled' : 'failed', { finishedAt: Date.now() });
           if (!signal.aborted) return { state: 'failed', reason: 'bi-proposal-unavailable' };
-        } else if (intake && sources.length <= 1 && intake.accepts(intakeContext, pluginInput)) {
+        } else if (!project?.provider && intake && sources.length <= 1 && intake.accepts(intakeContext, pluginInput)) {
           chat.acceptDelegatedDomainRun(session, input, context);
           store.change(input.id, 'running');
           release.resolve();
@@ -241,7 +258,8 @@ export class DelegationService {
           return { state: 'indeterminate', reason: 'child-outcome-unknown' };
         }
         if (childState === 'accepted') chat.resolveTurn(item, 'cancelled');
-        if (!signal.aborted) return { state: 'failed', reason: error instanceof DelegationError ? error.code : 'child-execution-unavailable' };
+        if (!signal.aborted) return { state: 'failed', reason: error instanceof DelegationError ? error.code :
+          project?.provider && error instanceof HttpError ? error.detail.code : 'child-execution-unavailable' };
       } finally {
         release.resolve();
         clearTimeout(timer);
@@ -261,6 +279,30 @@ export class DelegationService {
     active?.abort();
     if (active || this.external?.cancel(id)) await this.dispatcher.wait(row.workId);
     return this.ledger.inspect(id);
+  }
+
+  /**
+   * The owner's Stop of a parent turn ends what it delegated: queued delegations are cancelled and running ones,
+   * helper runs included, are stopped like the card's Stop (Tech Lead decision 2026-12-04). Never throws.
+   */
+  async cancelForParent(store: WebStore['runStore'], runId: string) {
+    await this.cancelAll(() => this.ledger.openForParent(store, runId));
+  }
+
+  /** Archiving or deleting an assistant ends the delegations of its conversations, wherever their child runs. */
+  async cancelForAgent(agentId: string) {
+    await this.cancelAll(() => this.ledger.openForAgent(agentId));
+  }
+
+  private async cancelAll(open: () => readonly string[]) {
+    let ids: readonly string[];
+    try { ids = open(); }
+    catch {
+      console.error('OEP could not list the delegations of a stopped turn');
+      return;
+    }
+    const results = await Promise.allSettled(ids.map((id) => this.cancel(id)));
+    if (results.some(({ status }) => status === 'rejected')) console.error('OEP could not stop every delegation of a stopped turn');
   }
 
   private changed(id: string, committed: boolean) {
@@ -292,29 +334,58 @@ export class DelegationService {
 
   allows(id: string, store: WebStore['runStore']) {
     const work = this.dispatcher.items.byRun(store, id);
-    return work?.state === 'running' && work.source === 'direct' && work.agentId === 'main';
+    return work?.state === 'running' && work.source === 'direct' && this.ledger.activeOrchestrator(work.agentId) &&
+      (work.agentId === 'main' || store === 'web' && Boolean(this.central.assistantProjects?.get(work.agentId))) ? work.agentId : undefined;
+  }
+
+  private projectDelegation(parentAgentId: string, target: string): ProjectDelegation | undefined {
+    const folders = this.central.assistantProjects;
+    const parent = folders?.get(parentAgentId);
+    if (!folders || !parent || target === parentAgentId || target === 'bi' || this.central.agentModelSource(parentAgentId) !== 'gateway') return;
+    const standing = externalProvider(target);
+    // Standing specialists take the folder's configured writer and settings. Named specialists keep their own binding.
+    const writer = standing && folders.writerFor(parent.identity);
+    const agentId = standing ? writer ?? parentAgentId : target;
+    const binding = folders.get(agentId);
+    if (!binding || binding.identity !== parent.identity || !this.central.defaultWorkspace(agentId)) return;
+    const source = standing ?? this.central.agentModelSource(target);
+    return { parentAgentId, parentRevision: parent.revision, agentId, revision: binding.revision,
+      writable: binding.access === 'write', ...(source !== 'gateway' && { provider: source }) };
   }
 
   invoke(name: string, args: Record<string, unknown>, turn: ParentTurn, signal: AbortSignal) {
-    if (name !== listSpecialistsTool && name !== delegateTool) return;
+    if (name !== listSpecialistsTool && name !== delegateTool && name !== delegationResultTool) return;
     try {
       signal.throwIfAborted();
       const { store, session, input, channel } = turn;
       const owner = store.sessionOwner(session);
       const run = store.turn(session.id, input.id);
-      if (!owner || owner.agentID !== 'main' || !this.ledger.activeOrchestrator() ||
+      if (!owner ||
           owner.origin !== (channel ? 'channel' : 'web') || store.runStore !== (channel ? 'channel' : 'web') ||
           channel && (owner.channelAccount !== channel.accountId || owner.conversationKey !== channel.conversationKey ||
             owner.bindingRevision !== channel.bindingRevision || channel.agentId !== owner.agentID) ||
           run?.run.sessionID !== session.upstreamID || run.run.state !== 'running' ||
-          run.hash !== this.requestHash(input) || !this.allows(input.id, store.runStore)) {
+          run.hash !== this.requestHash(input) || this.allows(input.id, store.runStore) !== owner.agentID) {
         throw new DelegationError('DELEGATION_FORBIDDEN');
+      }
+      if (name === delegationResultTool) {
+        // The orchestrator reads a result of its own conversation again, whenever it needs it. Reading changes nothing.
+        if (!delegationResultArgs(args)) throw new DelegationError('DELEGATION_ARGUMENTS_INVALID');
+        return this.ledger.resultFor(store.runStore, session.id, args.delegationId) ?? { errorCode: 'DELEGATION_NOT_FOUND' };
       }
       const external = channel ? undefined : this.external;
       if (name === listSpecialistsTool && !Object.keys(args).length) {
         return this.ledger.specialists(Boolean(external)).flatMap<Record<string, unknown>>((item) => {
           const provider = externalProvider(item.id) ?? this.central.agentModelSource(String(item.id));
           const project = this.central.assistantProjects?.get(String(item.id));
+          const shared = !channel && this.projectDelegation(owner.agentID, String(item.id));
+          // A helper always proposes changes. With a read-only binding they could only be staged as a change the owner
+          // cannot apply, so such a helper is not offered (F8).
+          if (shared && (provider === 'gateway' || shared.writable && external && helperReady(external.status(provider)) &&
+              this.central.external.settings(provider).enabled)) {
+            return [{ ...item, project: true, readOnly: !shared.writable, ...(provider !== 'gateway' && { external: true, provider }) }];
+          }
+          if (owner.agentID !== 'main') return [];
           if (project && item.id !== 'bi') return provider === 'gateway' ? [{ ...item, project: true, readOnly: true }] : [];
           if (provider === 'gateway') return [item];
           const target = this.central.defaultWorkspace(String(item.id));
@@ -324,7 +395,7 @@ export class DelegationService {
         });
       }
       if (name === delegateTool && externalDelegationArgs(args)) {
-        if (!external) throw new DelegationError('DELEGATION_ARGUMENTS_INVALID');
+        if (!external || owner.agentID !== 'main') throw new DelegationError('DELEGATION_ARGUMENTS_INVALID');
         return external.admit(session, input.id, args);
       }
       if (name !== delegateTool || !delegationArgs(args)) throw new DelegationError('DELEGATION_ARGUMENTS_INVALID');
@@ -332,14 +403,21 @@ export class DelegationService {
       if (refs.some((id) => !input.attachments.includes(id))) throw new DelegationError('DELEGATION_ATTACHMENT_UNAVAILABLE');
       const provider = externalProvider(args.specialistId) ?? this.central.agentModelSource(args.specialistId);
       const project = args.specialistId === 'bi' ? undefined : this.central.assistantProjects?.get(args.specialistId);
-      if (project && provider !== 'gateway') {
+      const shared = !channel ? this.projectDelegation(owner.agentID, args.specialistId) : undefined;
+      if (!shared && (owner.agentID !== 'main' || project && provider !== 'gateway')) {
         throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
       }
-      if (provider !== 'gateway') {
+      if (provider !== 'gateway' && !shared) {
         if (!external) throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
         this.ledger.checkTarget(args.specialistId, true);
         if (!input.text.includes(args.task)) throw new DelegationError('external-reference-unverified');
         return external.admitTurn(session, input.id, provider, args);
+      }
+      if (shared?.provider) {
+        if (!shared.writable) throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
+        if (!external || !this.central.external.settings(shared.provider).enabled) throw new DelegationError('external-disabled');
+        external.requiresReady(shared.provider);
+        if (blockedExternalText.test(args.task)) throw new DelegationError('external-secret');
       }
       const parent = { store: store.runStore, runId: input.id, sessionId: session.id, channel };
       let bytes = 0;
@@ -353,18 +431,17 @@ export class DelegationService {
         }
       }
       const hashes = files.map(({ record }) => [record.original.sha256, record.projection?.sha256 ?? '']);
-      const hash = this.requestHash([args.specialistId, args.task, hashes.sort()]);
+      const hash = this.requestHash(shared ? [args.specialistId, args.task, hashes.sort(), shared] : [args.specialistId, args.task, hashes.sort()]);
       const prior = this.ledger.atomic(() => this.ledger.replay(parent, args.requestKey, hash));
       if (prior) return prior;
-      this.ledger.checkTarget(args.specialistId);
-      if (this.central.agentModelSource(args.specialistId) !== 'gateway') throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
-      this.ledger.checkBudget(parent);
+      this.ledger.checkTarget(args.specialistId, Boolean(shared?.provider));
+      this.ledger.checkBudget(parent, Boolean(shared?.provider));
       const id = randomUUID();
       try {
         const manifest = this.handoff.stage(id, files);
         signal.throwIfAborted();
         const receipt = this.ledger.atomic(() => this.ledger.replay(parent, args.requestKey, hash) ??
-          this.ledger.admit(id, randomUUID(), parent, args, hash, manifest, undefined, project?.revision));
+          this.ledger.admit(id, randomUUID(), parent, args, hash, manifest, undefined, shared?.revision ?? project?.revision, shared));
         this.changed(receipt.delegationId, true);
         return receipt;
       } finally {

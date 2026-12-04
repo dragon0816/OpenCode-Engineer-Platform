@@ -126,6 +126,7 @@ const messages = {
   'workflow-busy': "工作流程正在執行。請等目前的執行結束後再試。",
   'workflow-not-approved': "請先在能力頁按「執行」跑一次此工作流程草稿，再從對話或排程使用。",
   'workflow-preview-required': "核准前，請先成功試跑此版本。",
+  'workflow-preview-changed': '工作流程已變更。請重新開啟試跑表單。',
   'workflow-input-unavailable': "工作流程的步驟無法讀取或使用輸入。",
   'company-workflow-input': "請確認公司工作流程的輸入、來源資料和規則。",
   'company-workflow-connector': "無法使用公司連接器或驗證其回覆。請檢查設定與連接器的執行紀錄。",
@@ -256,6 +257,8 @@ const messages = {
   'plugin-event-state': '事件狀態已變更。請重新整理信箱。',
   'plugin-runtime-input': '外掛輸入無效或超出大小限制。',
   'plugin-runtime-busy': '外掛工作已達上限，請在工作結束後再試。',
+  'bi-project-binding': '請在 OEP 中開啟此領域，以建立或重新連結專案。',
+  'bi-project-stale': 'BI 領域設定或專案檔案已變更。請重新檢視並同步專案。',
   'plugin-runtime-failed': 'OEP 無法完成外掛操作。',
   'external-invalid-input': "請檢查外部幫手輸入。",
   'external-confidential': "機密來源不可交辦給外部幫手。",
@@ -272,6 +275,20 @@ const messages = {
   'external-cli-login-unavailable': "請使用支援的供應商帳號登入，再重新檢查幫手狀態。",
   'external-model-execution-unavailable': "此外部模型來源目前無法執行。請在「設定 → 模型提供者」查看狀態。",
   'external-cli-failed': "外部幫手未能完成這則訊息。",
+  'external-cli-quota': "外部幫手的用量額度已用完。請向供應商確認方案與用量，或改用其他模型來源。",
+  'external-cli-quota-detail': "外部幫手的用量額度已用完。請向供應商確認方案與用量，或改用其他模型來源。幫手回報：{detail}",
+  'external-cli-sign-in': "外部幫手需要重新登入。請在「設定 → 模型提供者」登入後再試一次。",
+  'external-cli-sign-in-detail': "外部幫手需要重新登入。請在「設定 → 模型提供者」登入後再試一次。幫手回報：{detail}",
+  'external-cli-rate-limited': "外部幫手的供應商暫時限制了請求。請稍後再試一次。",
+  'external-cli-rate-limited-detail': "外部幫手的供應商暫時限制了請求。請稍後再試一次。幫手回報：{detail}",
+  'external-cli-model-error': "外部幫手的模型服務回報錯誤，未能完成這則訊息。",
+  'external-cli-model-error-detail': "外部幫手的模型服務回報錯誤，未能完成這則訊息。幫手回報：{detail}",
+  'external-cli-network': "外部幫手連不上它的服務。請檢查網路或代理設定。",
+  'external-cli-network-detail': "外部幫手連不上它的服務。請檢查網路或代理設定。幫手回報：{detail}",
+  'external-cli-arguments': "這個版本的外部幫手不接受 OEP 傳給它的參數或設定。請更新這個命令列程式，或到「設定 → 模型提供者」重新檢查。",
+  'external-cli-arguments-detail': "這個版本的外部幫手不接受 OEP 傳給它的參數或設定。請更新這個命令列程式，或到「設定 → 模型提供者」重新檢查。幫手回報：{detail}",
+  'external-cli-failed-detail': "外部幫手未能完成這則訊息。幫手回報：{detail}",
+  'external-cli-invalid-output-detail': "無法驗證外部幫手的回覆。幫手回報：{detail}",
   'external-cli-start-failed': "無法啟動外部幫手。",
   'external-cli-invalid-output': "無法驗證外部幫手的回覆。",
   'external-cli-output-limit': "外部幫手的回覆超過容量上限。",
@@ -674,4 +691,8 @@ const recordedTurns = new Map<string, WebMessageCode>([
 export function describeTurnError(text: string) {
   const code = Object.hasOwn(messages, text) ? text as WebMessageCode : recordedTurns.get(text) ?? codeForFallback(text);
   return webMessage(code ?? 'turn-failed');
+}
+
+export function describeWorkflowError(code: string, params: MessageParams) {
+  return webMessage(Object.hasOwn(messages, code) ? code as WebMessageCode : 'workflow-run-failed', params);
 }

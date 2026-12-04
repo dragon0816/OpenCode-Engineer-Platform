@@ -192,6 +192,9 @@ const bundledRefreshes: readonly BundledRefresh[] = [{
   marker: 'oep-doctor-direct-helpers-v1', name: 'oep-doctor', source: 'OEP · Doctor',
   original: { 'SKILL.md': '90285c0c8a8bdfbb598ab26df292cba7e86a0b084d058c2a42252791c4151e1f' },
 }, {
+  marker: 'oep-doctor-help-v1', name: 'oep-doctor', source: 'OEP · Doctor',
+  original: { 'SKILL.md': '07ac4c5433e27c41dc968582f2cc1665fbc2b07cd55bd45ce9cab273ef52eae7' },
+}, {
   // 1.0.21 teaches the Workflow builder Office steps (B1-A) and OCR, field extraction and website steps (B1-B).
   // Only the untouched 1.0.18 copy is refreshed.
   marker: 'oep-workflow-builder-ocr-web-v1', name: 'oep-workflow-builder', source: 'OEP · Capability builder',

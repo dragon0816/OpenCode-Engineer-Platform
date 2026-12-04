@@ -24,7 +24,7 @@ import type { WorkflowService } from '../runs/workflow-service.ts';
 import { channelText } from '../channels/catalog.ts';
 import { topicKey } from './channel-migration.ts';
 import type { WebEvents } from '../http/events.ts';
-import { TurnProgress } from './progress.ts';
+import { TurnProgress, withConversionWarnings } from './progress.ts';
 import type { IntakeDispatcher, IntakeReceipt } from '../plugins/intake.ts';
 import type { Destination } from '../channels/transport.ts';
 import { TelegramSalesNotes } from './sales-notes.ts';
@@ -89,7 +89,11 @@ export function startTelegram(root: string, runtime: Runtime, enabledForLaunch: 
       const result = state === 'interrupted' && stop.signal.aborted ? 'cancelled' : biProgressResult(state);
       const progress = scheduledProgress.get(id);
       scheduledProgress.delete(id);
-      inbox.progress.finish(destination.accountId, id, locale, result, progress?.finish(result));
+      const text = progress?.finish(result);
+      const warnings = state === 'awaiting_review' ? router.bi.conversionWarnings(id) : [];
+      inbox.progress.finish(destination.accountId, id, locale, result, text && withConversionWarnings(text, locale, warnings));
+      if (!text && warnings.length) inbox.enqueueOutbound({ ...destination, locale, effectKey: 'bi-conversion-warnings-' + id,
+        text: router.biReply(locale, id, state) });
     },
   });
   const scheduler = knowledge && new BiScheduler(inbox.db, knowledge, bi.occurrence,

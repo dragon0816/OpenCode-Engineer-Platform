@@ -1,10 +1,10 @@
-export function pdf(contents: string[]) {
+export function pdf(contents: string[], additions: string[] = []) {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count ' + contents.length + ' /Kids [' + contents.map((_, i) => (4 + i * 2) + ' 0 R').join(' ') + '] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
   for (const [i, text] of contents.entries()) {
     objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ' +
-      (5 + i * 2) + ' 0 R >>', '<< /Length ' + Buffer.byteLength(text) + ' >>\nstream\n' + text + '\nendstream');
+      (5 + i * 2) + ' 0 R ' + (additions[i] ?? '') + ' >>', '<< /Length ' + Buffer.byteLength(text) + ' >>\nstream\n' + text + '\nendstream');
   }
   let result = '%PDF-1.4\n';
   const offsets = [0];

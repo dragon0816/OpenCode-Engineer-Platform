@@ -1,5 +1,3 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { skillDiscovery } from '../../adapter/src/runs/capability-library.ts';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -18,7 +16,6 @@ import { StartupFailure, atStartupStage } from './startup-failure.ts';
 
 
 const pin = () => JSON.parse(readFileSync(atRepo('config/opencode.pin.json'), 'utf8'));
-const execVersion = promisify(execFile);
 export type Supervisor = Awaited<ReturnType<typeof supervise>>;
 
 async function freePort() {
@@ -86,7 +83,7 @@ function config(relay: { baseURL: string; key: string }, web: boolean, mcp?: Mcp
 }
 
 export async function supervise(root: string, relay: { baseURL: string; key: string; redact?(text: string): string }, aliases: readonly string[], profile?: string,
-  isolatedJob = false, mcp?: McpRegistration, startupSignal?: AbortSignal) {
+  isolatedJob = false, mcp?: McpRegistration, startupSignal?: AbortSignal, startupTiming?: (phase: string, started: number) => void) {
   if (process.platform !== 'win32' || process.arch !== 'x64' || process.versions.node.split('.')[0] !== '24') {
     throw new Error('OEP runtime requires Windows x64 and Node.js 24');
   }
@@ -94,6 +91,7 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
   const exe = atRepo(release ? 'vendor/opencode/opencode.exe' : '.phase0/assets/unpacked/opencode.exe');
   const openapi = atRepo(release ? 'vendor/opencode/openapi.json' : '.phase0/source/openapi.json');
   let expected: ReturnType<typeof pin>;
+  const pinStarted = performance.now();
   try {
     expected = pin();
     const installed = JSON.parse(readFileSync(atRepo('node_modules/@opencode/client/package.json'), 'utf8'));
@@ -103,29 +101,16 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
         installed.version !== expected.client.version || locked.integrity !== expected.client.integrity ||
         locked.version !== expected.client.version) throw new Error('OpenCode pin verification failed');
   } catch (error) { throw atStartupStage(error, 'pin-verify'); }
+  startupTiming?.('opencode-pin', pinStarted);
   const system = process.env.SystemRoot!;
   const baseEnv = { SystemRoot: system, WINDIR: system, SystemDrive: process.env.SystemDrive,
     COMSPEC: join(system, 'System32', 'cmd.exe'), PATH: [dirname(process.execPath), join(system, 'System32'), system].join(delimiter) };
-  let checkedVersion: string | undefined;
-  async function checkVersion() {
-    let version: string;
-    try {
-      const { stdout } = await execVersion(exe, ['--version'], {
-        encoding: 'utf8', env: baseEnv, windowsHide: true, timeout: 120_000, maxBuffer: 64 * 1024, signal: startupSignal,
-      });
-      version = stdout.trim().replace(/^opencode v?/, '');
-    } catch (error) {
-      startupSignal?.throwIfAborted();
-      throw atStartupStage(error, (error as { killed?: boolean }).killed ? 'opencode-version-timeout' : 'opencode-version-failed');
-    }
-    if (`v${version}` !== expected.tag) throw new StartupFailure({ stage: 'opencode-version-failed' });
-    return version;
-  }
+  // The pinned binary reports its version on the authenticated endpoint used for readiness.
+  const version = expected.tag.slice(1);
 
   const testScope = isolatedJob ? randomBytes(16).toString('hex') : undefined;
   async function launch() {
     startupSignal?.throwIfAborted();
-    const version = checkedVersion ??= await checkVersion();
     const control = mkdtempSync(join(root, 'server-'));
     const folder = (name: string) => { const path = join(control, name); mkdirSync(path); return path; };
     const persistent = (name: string) => {
@@ -152,6 +137,7 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
       const local = redactLocal(text);
       return relay.redact?.(local) ?? local;
     };
+    const jobStarted = performance.now();
     const job = startJob(control, workspace, {
       ...baseEnv, HOME: profile ?? control, USERPROFILE: profile ?? control, APPDATA: persistent('roaming'), LOCALAPPDATA: persistent('local'), TEMP: temp, TMP: temp,
       XDG_CONFIG_HOME: persistent('config'), XDG_DATA_HOME: persistent('data'), XDG_CACHE_HOME: persistent('cache'), XDG_STATE_HOME: persistent('state'),
@@ -197,6 +183,7 @@ export async function supervise(root: string, relay: { baseURL: string; key: str
         throw new Error('Authenticated readiness mismatch');
       }
       if (!job.alive()) throw await job.startupError();
+      startupTiming?.('opencode-ready', jobStarted);
       starting = false;
       job.finishStartup();
       return { endpoint, control, version, pid, members, unauthorized, stop: job.stop, finished: job.finished,

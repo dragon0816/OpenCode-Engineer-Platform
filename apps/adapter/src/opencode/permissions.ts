@@ -2,19 +2,22 @@ import { docsTool, ownerProductTools } from './product-tools.ts';
 import { secretRequestTool } from '../runs/secret-entry.ts';
 import { officeToolNames } from './office-tools.ts';
 import { terminalTool } from './terminal-tools.ts';
+import { helpReadTool, helpSearchTool, statusTool } from '../help/tools.ts';
+export { statusTool } from '../help/tools.ts';
 
 export type SessionOrigin = 'web' | 'channel' | 'delegation' | 'schedule';
 export type Permission = { action: string; resource: string; effect: 'allow' | 'deny' };
 export const brokerMcpName = 'oep';
-export const statusTool = 'oep_status';
 export const readFileTool = 'oep_file_read';
 export const writeFileTool = 'oep_file_write';
 export const writeWorkbookTool = 'oep_workbook_write';
 export const knowledgeTool = 'oep_knowledge_ask';
 export const biQueryTool = 'oep_bi_query';
 export const workflowTool = 'oep_workflow_run';
+export const workflowPreviewTool = 'oep_workflow_preview';
 export const listSpecialistsTool = 'oep_list_specialists';
 export const delegateTool = 'oep_delegate_to_specialist';
+export const delegationResultTool = 'oep_delegation_result';
 export const webReadTool = 'oep_web_read';
 export const webSearchTool = 'oep_web_search';
 export const browserTool = 'oep_browser';
@@ -27,14 +30,14 @@ export const builderToolNames = ['oep_capability_catalog', 'oep_capability_forma
   'oep_build_assemble'] as const;
 export const pythonTool = 'oep_python';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
-  workflowTool, listSpecialistsTool, delegateTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
-  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool];
+  workflowTool, workflowPreviewTool, listSpecialistsTool, delegateTool, delegationResultTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
+  docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool, helpSearchTool, helpReadTool];
 
-type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
+type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean; help?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean; builder?: boolean; python?: boolean;
   custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean;
-  secretEntry?: boolean; office?: boolean; terminal?: boolean };
+  secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -48,9 +51,14 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   const rules: Permission[] = [{ action: '*', resource: '*', effect: 'deny' }];
   if (!scope) return rules;
   const allow = (action: string, resource = '*') => rules.push({ action, resource, effect: 'allow' });
+  if (scope.help) {
+    allow(helpSearchTool);
+    allow(helpReadTool);
+    allow(statusTool);
+  }
   if (scope.origin !== 'web' && scope.origin !== 'channel' &&
       !(scope.origin === 'delegation' && scope.agentID !== 'main')) return rules;
-  if (scope.status) allow(statusTool);
+  if (scope.status && !scope.help) allow(statusTool);
   if (scope.files || scope.readOnlyFiles) allow(readFileTool);
   if (scope.files) allow(writeFileTool);
   if (scope.workbook) allow(writeWorkbookTool);
@@ -58,6 +66,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   for (const name of scope.skills ?? []) allow('skill', name);
   if (scope.biQuery) allow(biQueryTool);
   if (scope.workflow) allow(workflowTool);
+  if (scope.workflowPreview && scope.origin === 'web') allow(workflowPreviewTool);
   if (scope.webRead) allow(webReadTool);
   if (scope.webSearch) allow(webSearchTool);
   if (scope.browser) allow(browserTool);
@@ -70,13 +79,15 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   // Builder submissions are bound to the paired owner browser that sent the turn, so channel turns get sandbox Python only.
   if (scope.builder && scope.origin === 'web') for (const name of builderToolNames) allow(name);
   if (scope.office && scope.origin === 'web') for (const name of officeToolNames) allow(name);
-  if (scope.terminal && scope.origin === 'web') allow(terminalTool);
+  if (scope.terminal && (scope.origin === 'web' || scope.origin === 'delegation' && scope.projectDelegation)) allow(terminalTool);
   if (scope.python && (scope.origin === 'web' || scope.origin === 'channel')) allow(pythonTool);
   // Secret entry shows a masked dialog in the paired browser that sent the turn, so only paired web turns get it.
   if (scope.secretEntry && scope.origin === 'web') allow(secretRequestTool);
-  if (scope.delegation && scope.agentID === 'main' && (scope.origin === 'web' || scope.origin === 'channel')) {
+  if (scope.delegation && (scope.origin === 'web' && (scope.agentID === 'main' || scope.projectDelegation) ||
+      scope.origin === 'channel' && scope.agentID === 'main')) {
     allow(listSpecialistsTool);
     allow(delegateTool);
+    allow(delegationResultTool);
   }
   for (const name of scope.custom ?? []) {
     if (/^oep_custom_[a-f0-9]{32}_[a-z0-9_]{1,120}$/.test(name)) allow(name);

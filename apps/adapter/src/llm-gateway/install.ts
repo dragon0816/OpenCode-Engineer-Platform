@@ -7,7 +7,7 @@ import { gatewayRefreshError, gatewayToken, gatewayTokenDue, gatewayTokenValid, 
 import type { GatewayCli } from './control.ts';
 import type { GatewayHomes } from './detect.ts';
 import { findLocalGatewayUpstream } from './import-upstream.ts';
-import { changeFirewallRule, firewallHelperScript, firewallRuleState, querySetupFirewall, removeGatewayFirewallRule } from './lan.ts';
+import { changeFirewallRule, firewallHelperScript, firewallRuleState, gatewayRuleExists, querySetupFirewall, rememberLanUse, removeGatewayFirewallRule } from './lan.ts';
 import type { CommandRunner, FirewallRemovalReport } from './lan.ts';
 import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from './port.ts';
 import { GatewayRuntimeError, installGatewayRuntime, runtimeAvailable, withGatewaySetup } from './runtime.ts';
@@ -59,6 +59,7 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   }
   const wasRunning = previous?.ours === true && previous.state !== 'stopped';
   if (previous?.managed === false) { report('settings', 'failed'); return 'builtin-not-ours'; }
+  if (previous?.allow_lan === true) await rememberLanUse(home);
   if (wasRunning) {
     if ((await run(['stop']))?.ok !== true) { report('stop', 'failed'); return 'builtin-start-failed'; }
     report('stop', 'ok');
@@ -110,12 +111,14 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   if (options.allowLan) {
     const outcome = await changeFirewallRule('add', port, join(source, firewallHelperScript), options.firewall, !options.silent);
     if (outcome === 'ok') {
+      await rememberLanUse(home);
       const result = await cli(['set', '--allow-lan', 'on']).catch(() => undefined);
       if (result?.json?.ok !== true) lan = 'builtin-lan-failed';
     } else lan = outcome === 'declined' ? 'builtin-lan-declined' : 'builtin-lan-failed';
   } else if (options.onFirewallRemoval) {
     const query = options.firewall ?? querySetupFirewall;
     const rule = await firewallRuleState(query);
+    if (gatewayRuleExists(rule)) await rememberLanUse(home);
     const removal = await removeGatewayFirewallRule(rule, port, join(source, firewallHelperScript),
       options.silent ? 'silent-setup' : 'defer-to-settings', query, options.onFirewallRemoval);
     if (removal === 'skipped') lan = 'builtin-firewall-removal-pending';

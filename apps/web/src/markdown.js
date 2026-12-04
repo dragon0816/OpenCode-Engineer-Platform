@@ -18,13 +18,13 @@ function inlineMarkdown(target, text, allowLinks = true, renderImage) {
   const stack = [];
   const parent = () => stack.at(-1)?.element ?? target;
   let offset = 0;
-  for (const match of text.matchAll(/\\[\\`*_[\]()!|]|(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|!\[((?:\\.|[^\\\]])*)\]\(bi-asset:(image:\d{1,3})\)|\[([^\[\]\n]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)|\*+|_+/g)) {
-    const [token, ticks, code, alt, asset, label, href] = match;
+  for (const match of text.matchAll(/\\[\\`*_[\]()!|<]|(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)|!\[((?:\\.|[^\\\]])*)\]\((?:bi-asset:(image:\d{1,3})|(assets\/image-\d{1,3}\.(?:png|jpg|gif|webp|svg)))\)|\[([^\[\]\n]+)\]\(([^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)|\*+|_+/g)) {
+    const [token, ticks, code, alt, asset, assetPath, label, href] = match;
     parent().append(text.slice(offset, match.index));
     offset = match.index + token.length;
     if (token.startsWith('\\')) parent().append(token.slice(1));
     else if (ticks) parent().append(node('code', /^ .*\S.* $/.test(code) ? code.slice(1, -1) : code));
-    else if (asset) parent().append(renderImage?.(alt.replace(/\\([\\[\]|])/g, '$1'), asset) ?? token);
+    else if (asset || assetPath) parent().append(renderImage?.(alt.replace(/\\([\\[\]|])/g, '$1'), asset || assetPath) ?? token);
     else if (label) {
       let url;
       try { url = new URL(href); }
@@ -96,7 +96,7 @@ function appendMarkdownList(target, lines, start, renderImage) {
 
 function tableCells(line) {
   const cells = [''];
-  for (const token of line.trim().match(/\\.|[^|\\]+|\\|\|/g) ?? []) {
+  for (const token of line.trim().match(/(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)|\\.|[^|\\\x60]+|[\\|\x60]/g) ?? []) {
     if (token === '|') cells.push('');
     else cells[cells.length - 1] += token;
   }

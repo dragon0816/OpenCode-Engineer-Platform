@@ -2,7 +2,7 @@ import { errorText, request } from './api.js';
 import { agentName } from './agents.js';
 import { assistantsNote } from './bi-publication.js';
 import { getLocale, message, setText, t } from './i18n.js';
-import { renderWorkflowFields } from './workflow-form.js';
+import { renderWorkflowFields, workflowRuntimeFields } from './workflow-form.js';
 import { bindSharePlatform } from './share-platform.js';
 import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityGroup, nameFromSlug } from './capability-cards.js';
 import { bindSkillDetails } from './skill-details.js';
@@ -511,10 +511,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
       }
       const fields = state.fields ?? [];
       // An upload the assistant's passing trial filled starts with that conversation attachment; the owner can pick another.
-      const trialFiles = new Map((state.trialFiles ?? []).map(({ parameter, name }) => [parameter, name]));
-      const runtimeFields = fields.filter(field => field.scope === 'runtime' && field.channels.includes('web')).map(field =>
-        field.kind === 'upload' && !field.multiple && trialFiles.has(field.name)
-          ? { ...field, default: 'trial-attachment:' + field.name, trialFile: trialFiles.get(field.name) } : field);
+      const runtimeFields = workflowRuntimeFields(state);
       const staticFields = fields.filter(field => field.scope === 'static');
       readParameters = renderWorkflowFields(input, runtimeFields, readParameters(), chooseWorkspace, uploadFiles, resolveChoices);
       input.prepend(element('legend', message('capabilities.workflow-input')));
