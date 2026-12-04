@@ -79,6 +79,7 @@ import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
+import { delegationSummaryText, redactLocalPaths } from '../runs/local-path-redaction.ts';
 import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
 import { toolUseGuidance } from '../opencode/tool-groups.ts';
@@ -251,11 +252,11 @@ function toolText(value: unknown, redact: (text: string) => string): string {
         ? '已遮蔽' : toolText(key, redact) + ' · ' + toolText(entry, redact)).join('\n');
     return String(value);
   }
-  return hideWebEvidence(stripTransportText(redact(value)))
+  // Only real local paths are masked: a slash in arithmetic or in a route is not a path (see local-path-redaction.ts).
+  return redactLocalPaths(hideWebEvidence(stripTransportText(redact(value)))
     .replace(/\b(?:https?|wss?|file):[^\s"'<>]+/gi, '〔網址已遮蔽〕')
     .replace(/\b(?:bearer\s+|(?:api[-_ ]?key|access[-_ ]?token|token|secret|password|authorization)[\"']?\s*[:=]\s*)[^\r\n]+/gi, '〔憑證已遮蔽〕')
-    .replace(/\b(?:sk[-_]|gh[pousr]_|xox[baprs]-)[a-z0-9_-]+\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/gi, '〔憑證已遮蔽〕')
-    .replace(/(?:[a-z]:[\\/]|\\\\|(?<![\w./])\/)[^\r\n"'<>]*/gi, '〔路徑已遮蔽〕');
+    .replace(/\b(?:sk[-_]|gh[pousr]_|xox[baprs]-)[a-z0-9_-]+\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/gi, '〔憑證已遮蔽〕'));
 }
 
 export function publicRun(run: RunRecord) {
@@ -3072,7 +3073,8 @@ export class ChatService {
           clock.mark('workbook');
         }
         if (delegation && answer) {
-          const whole = toolText(answer.trim(), text => this.safeReply(text));
+          // The orchestrator works with this text, so code, arithmetic and public URLs in it stay as written.
+          const whole = delegationSummaryText(answer.trim(), text => hideWebEvidence(stripTransportText(this.safeReply(text))));
           const summary = this.safeReply(whole.slice(0, 2000));
           const outputs: (OpenFile & { name: string; mime?: string })[] = files.outputs().filter(({ name }) => name !== workbookInput);
           if (result.artifact?.identity) outputs.push({ name: workbookName, mime: workbookMime,
