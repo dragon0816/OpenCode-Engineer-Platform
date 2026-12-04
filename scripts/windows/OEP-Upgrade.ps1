@@ -144,6 +144,10 @@ function Stage-RepairOEP($Release, $Target, $Ready) {
     $progress = Start-MaintenanceProgress 'repair-copy' $changes.Count
     $done = 0
     foreach ($file in $changes) {
+        if ((Test-OptionalHelperOEP $file.path) -and ![IO.File]::Exists((Entry-OEP $Release.root $file.path))) {
+            Write-HelperMissingOEP $file.path
+            continue
+        }
         $destination = Entry-OEP $Ready $file.path
         Check-OEP '複製修復檔案失敗。' $file.path
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
