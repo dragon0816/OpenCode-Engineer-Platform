@@ -37,6 +37,7 @@ import { bindBuildCards } from './build-plan.js';
 import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriterLabel } from './project-terminal.js';
 import { bindCommandBlocks } from './command-block.js';
 import { enteredMarker, routedEntry, steerFollowUp, steerFollowUpLabel, visibleRouted, waitingRouted } from './routed-messages.js';
+import { submitWithResend } from './turn-submit.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -4501,16 +4502,11 @@ find('composer').addEventListener('submit', async (event) => {
   }
 });
 // The server queues a message behind a running turn. While the previous turn is still being reconciled it answers
-// turn-pending; the same message (same ID) is resent quietly for up to 30 seconds instead of showing an error.
-async function submitTurn(route, data, attempts = 30) {
-  for (let attempt = 1; ; attempt++) {
-    try { return await request(route, { data }); }
-    catch (error) {
-      if (!(error instanceof RequestError) || error.status !== 409 || error.detail?.code !== 'turn-pending' ||
-          attempt >= attempts || stopped) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-  }
+// turn-pending; the same message (same ID) is resent quietly for up to 30 seconds instead of showing an error. A
+// connection reset or a service that is restarting answers nothing readable: the same message is then sent again too
+// (see turn-submit.js), because the server answers a repeated ID with the turn it already has.
+function submitTurn(route, data, attempts = 30) {
+  return submitWithResend(() => request(route, { data }), { stopped: () => stopped, pendingAttempts: attempts });
 }
 
 find('turn-continue-button').addEventListener('click', () => {
