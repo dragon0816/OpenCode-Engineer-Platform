@@ -197,7 +197,7 @@ export class DocumentExtraction {
     this.fetchPage = fetchPage;
     this.model = model;
     this.workspaces = new BiWorkspaces(pluginRoot ?? dirname(path));
-    this.assist = new BiAssist(this.workspaces, (target, domain, stage) => this.assistContext(target, domain, stage));
+    this.assist = new BiAssist(this.workspaces);
     this.convertFiles = new ConvertFiles(dirname(path));
   }
 
