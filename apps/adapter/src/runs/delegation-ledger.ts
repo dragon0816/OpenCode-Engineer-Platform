@@ -431,7 +431,7 @@ export class DelegationLedger {
     if (!row || !(resolving ? row.status === 'indeterminate' : row.status === 'queued' || row.status === 'running')) {
       throw new DelegationError('DELEGATION_LEASE_UNAVAILABLE');
     }
-    // An owner-confirmed external helper delegation reserves 0 ms: it has no deadline, so its whole elapsed time is recorded.
+    // An external helper delegation reserves 0 ms: it has no deadline, so its whole elapsed time is recorded.
     const elapsedMs = resolving ? row.elapsedMs : row.reservedMs > 0 ? Math.min(row.reservedMs, this.elapsed(id)) : this.elapsed(id);
     const { status, reasonCode } = result;
     const response = { ...result, delegationId: id };
@@ -504,10 +504,9 @@ export class DelegationLedger {
       request_hash,status,reserved_requests,reserved_tools,reserved_ms,created_at,destination)
       VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)`).run(id, item.id, parent.store, parent.sessionId, parent.runId, input.specialistId,
       input.requestKey, hash, budget.modelRequestsPerDelegation, budget.toolCallsPerDelegation,
-      // A helper task the orchestrator wrote has the owner's time per delegation, as a Gateway specialist has: the
-      // model, not the owner, started it (Tech Lead decision 2026-12-04). An owner-confirmed external selection keeps
-      // the 0 ms of the owner decision of 2026-12-01 (no OEP deadline).
-      external?.executionMs ?? budget.executionMsPerDelegation, now,
+      // A helper delegation reserves 0 ms: OEP sets no time limit on helper work (owner decision 2026-12-01). The way
+      // out is Stop: the card's Stop, and the parent turn's Stop, which cancels its delegations.
+      project?.provider ? 0 : external?.executionMs ?? budget.executionMsPerDelegation, now,
       JSON.stringify(parent.channel ?? { sessionId: parent.sessionId }));
     this.addKey(parent, input.requestKey, id);
     this.addFiles(id, 'inbound', files);

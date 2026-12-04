@@ -87,8 +87,8 @@ test('project helper delegation records model-written tasks and verifies the exi
   assert.deepEqual(projectTurn.invoke(delegateTool, args), receipt);
   const row = f.store.delegations.get(receipt.delegationId)!;
   assert.equal(row.targetAgentId, helperId);
-  // F3: a helper task the orchestrator wrote has the owner's time per delegation instead of no deadline.
-  assert.equal(row.reservedMs, f.store.delegations.budgets().executionMsPerDelegation);
+  // A helper delegation has no time limit (owner rule: OEP sets no turn or time limits); Stop is the way out.
+  assert.equal(row.reservedMs, 0);
   const work = f.store.workItems.get(row.workId)!;
   assert.equal(work.payload.task, task);
   assert.equal(work.effectClass, 'write');
