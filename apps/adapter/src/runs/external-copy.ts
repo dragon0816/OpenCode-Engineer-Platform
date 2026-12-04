@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { maxUpload, MiB, uuid } from './attachments.ts';
-import { DelegationError } from './delegation-ledger.ts';
+import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
 import { helpers, type Snapshot } from './external-ledger.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from './workspace.ts';
 import { createWorkspaceOutput, writeWorkspaceFile, type OutputDirectory } from './workspace-write.ts';
@@ -35,7 +35,7 @@ export function externalCopyInputs(snapshot: Snapshot, check: () => void) {
   const files = [];
   for (const entry of snapshot.manifest.inputs) {
     const workspace = entry.kind === 'workspace';
-    if (workspace && /^oep-inputs(?:\/|$)/i.test(entry.name)) throw new DelegationError('external-copy-unsafe');
+    if (workspace && /^oep-inputs(?:\/|$)/i.test(entry.name)) throw new DelegationError(externalCopyUnsafe);
     files.push({ name: entry.name, workspace, ...read(entry) });
     if (!workspace) {
       const location = externalInputsFolder + '/' + entry.name;
@@ -75,7 +75,7 @@ function readChangedFile(directory: string, selection: Change) {
 export function checkedCopyPath(root: string, path: string) {
   const parts = path.split('/');
   if (parts.length > 16 || parts.some((part) => part.length > 120 || blocked.test(part) || /^staging-/i.test(part))) {
-    throw new DelegationError('external-copy-unsafe');
+    throw new DelegationError(externalCopyUnsafe);
   }
   return scopedPath(root, path);
 }
@@ -90,11 +90,11 @@ export function ensureCopyDirectory(parent: string | OutputDirectory, name: stri
 }
 
 function verifyDirectory({ root, inode }: OutputDirectory) {
-  if (String(checkDirectory(root).ino) !== inode) throw new DelegationError('external-copy-unsafe');
+  if (String(checkDirectory(root).ino) !== inode) throw new DelegationError(externalCopyUnsafe);
 }
 
 export function createExternalCopy(root: string, runId: string, provider: Snapshot['provider'], dedicatedRoot = false) {
-  if (!uuid.test(runId)) throw new DelegationError('external-copy-unsafe');
+  if (!uuid.test(runId)) throw new DelegationError(externalCopyUnsafe);
   if (dedicatedRoot) return new ExternalCopy(createWorkspaceOutput(root, runId));
   const agents = ensureCopyDirectory(root, 'agents');
   const target = ensureCopyDirectory(agents, helpers[provider].id);
@@ -107,9 +107,9 @@ function removeTree(folder: OutputDirectory, check: () => void) {
   const entries: { path: string; folder?: OutputDirectory }[] = [];
   const inspect = (path: string, depth: number) => {
     check();
-    if (entries.length >= maxFiles * 2 || depth > 16) throw new DelegationError('external-copy-unsafe');
+    if (entries.length >= maxFiles * 2 || depth > 16) throw new DelegationError(externalCopyUnsafe);
     const info = lstatSync(path);
-    if (!info.isDirectory() && !info.isFile()) throw new DelegationError('external-copy-unsafe');
+    if (!info.isDirectory() && !info.isFile()) throw new DelegationError(externalCopyUnsafe);
     const directory = info.isDirectory() ? { root: path, inode: String(checkDirectory(path).ino) } : undefined;
     entries.push({ path, folder: directory });
     if (directory) for (const name of readdirSync(path)) inspect(scopedPath(path, name), depth + 1);
@@ -137,7 +137,7 @@ export class ExternalCopy {
     const fixedInputs = new Map<string, ReturnType<typeof writeWorkspaceFile>>();
     const put = (folder: OutputDirectory, path: string, data: Buffer) => {
       const target = checkedCopyPath(folder.root, path);
-      if (paths.has(target.toLowerCase())) throw new DelegationError('external-copy-unsafe');
+      if (paths.has(target.toLowerCase())) throw new DelegationError(externalCopyUnsafe);
       paths.add(target.toLowerCase());
       const parts = path.split('/');
       const name = parts.pop()!;
@@ -169,10 +169,10 @@ export class ExternalCopy {
       // The boundary may change Windows security metadata while mounting the read-only input tree.
       const { identity } = openWorkspaceFile(copy.inputs.root, path, maxUpload);
       if (identity.device !== before.device || identity.inode !== before.inode || identity.created !== before.created ||
-          identity.bytes !== before.bytes || identity.sha256 !== before.sha256) throw new DelegationError('external-copy-unsafe');
+          identity.bytes !== before.bytes || identity.sha256 !== before.sha256) throw new DelegationError(externalCopyUnsafe);
     }
     const baseline = openWorkspaceFile(this.run.root, 'baseline.json', maxUpload, copy.baselineIdentity);
-    if (baseline.data.toString('utf8') !== JSON.stringify(copy.baseline)) throw new DelegationError('external-copy-unsafe');
+    if (baseline.data.toString('utf8') !== JSON.stringify(copy.baseline)) throw new DelegationError(externalCopyUnsafe);
     const before = new Map(copy.baseline.map(({ path, sha256: hash }) => [path, hash]));
     const changes: Change[] = [];
     const seen = new Set<string>();
@@ -191,7 +191,7 @@ export class ExternalCopy {
         total += file.data.length;
         const prior = before.get(relative) ?? null;
         if (prior !== file.identity.sha256) {
-          if (file.data.includes(0)) throw new DelegationError('external-copy-unsafe');
+          if (file.data.includes(0)) throw new DelegationError(externalCopyUnsafe);
           utf8.decode(file.data);
           changes.push({ path: relative, before: prior, after: file.identity.sha256 });
         }

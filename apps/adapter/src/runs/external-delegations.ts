@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
-import { DelegationError, type DelegationFile, type DelegationParent, type DelegationResult } from './delegation-ledger.ts';
+import { DelegationError, externalCopyUnsafe, type DelegationFile, type DelegationParent, type DelegationResult } from './delegation-ledger.ts';
 import type { Dispatcher } from './dispatcher.ts';
 import { helperReady, unavailableHelper, type HelperAuthAction, type HelperStatus } from './external-cli.ts';
 import { ExternalExecutionUnknown, type ExternalExecutor } from './external-executor.ts';
@@ -192,7 +192,7 @@ export class ExternalDelegations {
         (directory, digest) => {
           const index = verifiedExternalChanges(directory, digest).findIndex(({ path }) => path === 'conversion.json');
           const file = index >= 0 ? verifiedExternalOutput(directory, digest, index) : undefined;
-          if (!file || file.data.length > 2 * 1024 * 1024) throw new DelegationError('external-copy-unsafe');
+          if (!file || file.data.length > 2 * 1024 * 1024) throw new DelegationError(externalCopyUnsafe);
           output = JSON.parse(file.data.toString('utf8'));
         });
       const folders = this.store.assistantProjects!;

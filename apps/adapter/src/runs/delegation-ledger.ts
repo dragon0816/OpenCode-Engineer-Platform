@@ -75,6 +75,8 @@ export function parseDelegationBudgets(input: Record<string, unknown>) {
   return budget;
 }
 
+export const externalCopyUnsafe = 'external-copy-unsafe';
+
 export class DelegationError extends Error {
   readonly code: string;
   readonly item?: string;

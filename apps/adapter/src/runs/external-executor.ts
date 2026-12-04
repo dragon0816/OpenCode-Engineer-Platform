@@ -1,4 +1,4 @@
-import { DelegationError } from './delegation-ledger.ts';
+import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
 import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
   type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
@@ -191,7 +191,7 @@ export class ExternalExecutor {
       if (verified.status === 'rejected') throw verified.reason;
       if (changeResult.status === 'rejected') {
         const error = changeResult.reason;
-        throw error instanceof DelegationError ? error : new DelegationError('external-copy-unsafe');
+        throw error instanceof DelegationError ? error : new DelegationError(externalCopyUnsafe);
       }
       const { index, ...changes } = changeResult.value;
       this.#workingFiles.delete(key);
@@ -248,7 +248,7 @@ export class ExternalExecutor {
         try { return await workspaceTask('collectCopy', [copy.run, copy.staged], signal); }
         catch (error) {
           check();
-          throw error instanceof DelegationError ? error : new DelegationError('external-copy-unsafe');
+          throw error instanceof DelegationError ? error : new DelegationError(externalCopyUnsafe);
         }
       })();
       await validate();

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { maxUpload, MiB, uuid } from './attachments.ts';
-import { DelegationError } from './delegation-ledger.ts';
+import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
 import { checkedCopyPath, createExternalCopy, ensureCopyDirectory, externalCopyInputs, externalInputsFolder } from './external-copy.ts';
 import { helpers, type Snapshot } from './external-ledger.ts';
 import { batchWorkspaceChecks, checkDirectory, sameFileMetadata } from './workspace.ts';
@@ -26,7 +26,7 @@ function desiredFiles(snapshot: Snapshot, check: () => void) {
   const desired = new Map(files.map(({ name, workspace, data, sha256 }) => {
     const path = workspace ? name : externalInputsFolder + '/' + name;
     const key = path.toLowerCase();
-    if (paths.has(key)) throw new DelegationError('external-copy-unsafe');
+    if (paths.has(key)) throw new DelegationError(externalCopyUnsafe);
     paths.add(key);
     return [path, { data, sha256 }];
   }));
@@ -59,12 +59,12 @@ function scan(work: OutputDirectory, previous: FileIndex, allowedPaths: number, 
       names.add(key);
       if (entry.isDirectory() && !entry.isSymbolicLink()) { folders.push(name); walk(name); }
       else if (entry.isFile()) files.set(name, full);
-      else throw new DelegationError('external-copy-unsafe');
+      else throw new DelegationError(externalCopyUnsafe);
     }
   };
   walk();
   const verified = batchWorkspaceChecks([work.root, ...folders.map(name => join(work.root, name)), ...files.values()]);
-  if (String(verified.directory(work.root).ino) !== work.inode) throw new DelegationError('external-copy-unsafe');
+  if (String(verified.directory(work.root).ino) !== work.inode) throw new DelegationError(externalCopyUnsafe);
   for (const name of folders) verified.path(join(work.root, name));
   const inputs = folders.includes(externalInputsFolder) ? String(verified.directory(join(work.root, externalInputsFolder)).ino) : undefined;
   const index: FileIndex = new Map();
@@ -88,7 +88,7 @@ function scan(work: OutputDirectory, previous: FileIndex, allowedPaths: number, 
 }
 
 function workingDirectory(root: string, provider: Snapshot['provider'], session: string) {
-  if (!uuid.test(session)) throw new DelegationError('external-copy-unsafe');
+  if (!uuid.test(session)) throw new DelegationError(externalCopyUnsafe);
   const agents = ensureCopyDirectory(root, 'agents');
   const target = ensureCopyDirectory(agents, helpers[provider].id);
   return ensureCopyDirectory(ensureCopyDirectory(target, 'external-sessions'), session);
@@ -133,7 +133,7 @@ export function stageHelperTurn(root: string, snapshot: Snapshot, previous: Work
 
 export function collectHelperTurn(root: string, snapshot: Pick<Snapshot, 'provider' | 'id'>, staged: Staged, check: () => void) {
   const project = scan(staged.work, staged.baseline, staged.pathCount + maxExtraPaths, check);
-  if (project.inputs !== staged.inputs.inode) throw new DelegationError('external-copy-unsafe');
+  if (project.inputs !== staged.inputs.inode) throw new DelegationError(externalCopyUnsafe);
   const proposed: { path: string; before: string | null; after: Buffer | null }[] = [];
   const outputs: CopyOperation[] = [];
   const changes: { path: string; before: string | null; after: string | null }[] = [];
@@ -144,13 +144,13 @@ export function collectHelperTurn(root: string, snapshot: Pick<Snapshot, 'provid
     const after = project.index.get(path);
     if (inputPath(path)) {
       if (before && (!after || before.device !== after.device || before.inode !== after.inode || before.created !== after.created ||
-          before.sha256 !== after.sha256)) throw new DelegationError('external-copy-unsafe');
+          before.sha256 !== after.sha256)) throw new DelegationError(externalCopyUnsafe);
       continue;
     }
     if (before?.sha256 === after?.sha256) continue;
     const data = after ? project.changed.get(path)! : null;
     if (data) {
-      if (data.includes(0)) throw new DelegationError('external-copy-unsafe');
+      if (data.includes(0)) throw new DelegationError(externalCopyUnsafe);
       decoder.decode(data);
       outputs.push({ kind: 'write', path: 'work/' + path, data });
     }
