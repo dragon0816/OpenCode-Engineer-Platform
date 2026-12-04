@@ -7,7 +7,7 @@ import { projectDocumentNames, type ProjectDocumentName } from './project-docume
 export const projectMemoryLimits = {
   file: 48 * 1024, sessions: 20, projectedSessions: 3, completedTasks: 20, decisionTitles: 5, summary: 768, item: 512,
   evidenceEntries: 2048, evidenceBytes: 16 * 1024 * 1024, evidenceFileBytes: 512 * 1024, evidenceDepth: 16,
-  docsScan: 16 * 1024 * 1024, gitBytes: 256 * 1024, gitTimeout: 15_000, transactionTimeout: 30_000,
+  docsScan: 16 * 1024 * 1024, taskInPlaceBytes: 1024 * 1024, gitBytes: 256 * 1024, gitTimeout: 15_000, transactionTimeout: 30_000,
   projection: 4 * 1024, repositoryGuidance: 1024, diffs: 20, diffBytes: 64 * 1024, archiveFile: 16 * 1024 * 1024, receipts: 128,
 };
 export const memoryDiffPath = '.oep/diffs.json';

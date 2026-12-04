@@ -481,6 +481,29 @@ test('large docs prioritize open tasks and newest decisions and append updates w
     assert.deepEqual(await memory.readReference('one', 'docs/history'), { files: ['docs/history/2026-01.md'] });
   });
 
+test('task changes at the 1 MiB in-place limit append even when the original row is near the top',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { memory, path } = fixture(t);
+    await memory.configure('one', (await memory.read('one')).revision, 'docs', blankSignal);
+    mkdirSync(join(path, 'docs'));
+    const file = join(path, 'docs/TASKS.md');
+    const heading = '# Owner tasks\n- [ ] WORK-1: Open work\n';
+    const padding = 'Owner background detail\n';
+    const remaining = 1024 * 1024 - Buffer.byteLength(heading);
+    const original = heading + padding.repeat(Math.floor(remaining / padding.length)) + padding.slice(0, remaining % padding.length);
+    writeFileSync(file, original);
+    const { revision } = await memory.read('one', 'TASKS');
+    const run = await verified(memory, { operations: [{ action: 'task', revision, id: 'work-1', status: 'doing', text: 'Work started' }] });
+    const update = await memory.record('one', randomUUID(), run, blankSignal);
+    assert.equal(update?.changes.tasks, 2);
+    assert.equal(update?.changes.limited, true);
+    const updated = readFileSync(file, 'utf8');
+    assert.equal(updated.slice(0, original.length), original);
+    assert.match(updated.slice(original.length), /\[work-1\] \[doing\].*Work started/);
+    const task = (await memory.read('one', 'TASKS')).items.find(row => row.id === 'work-1');
+    assert.equal(task?.status, 'doing');
+  });
+
 test('decision text corrections append dated notes and queued operations rebase or report a skip',
   { skip: process.platform !== 'win32' }, async t => {
     const { memory } = fixture(t);

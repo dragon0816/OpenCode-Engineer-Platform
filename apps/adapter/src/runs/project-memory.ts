@@ -667,9 +667,10 @@ export class ProjectMemory {
       if (existing && (onlyNew || existing.status === task.status && (existing.text === task.text || !prior.editable))) return;
       const line = taskLine(task);
       if (prior.line && removedUnsafeContent(prior.line, line, this.redact)) { skip(true); return; }
-      if (draft.before.partial && compatible && prior.editable) {
+      const { size } = draft.before;
+      if (draft.before.partial && compatible && prior.editable && size !== undefined && size < projectMemoryLimits.taskInPlaceBytes) {
         const path = documentPath(binding.root, 'TASKS');
-        const maximum = projectMemoryLimits.docsScan;
+        const maximum = projectMemoryLimits.taskInPlaceBytes;
         const full = await read(binding, path, maximum);
         if (full.data === null || full.version !== draft.before.version) throw memoryConflict();
         draft.before = { ...draft.before, markdown: full.data, hash: full.hash, partial: false, maximum };
