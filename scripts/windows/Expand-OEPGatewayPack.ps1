@@ -20,6 +20,7 @@ try {
     $zip = [IO.Compression.ZipArchive]::new($file, [IO.Compression.ZipArchiveMode]::Read, $true)
     try {
         $entries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $scripts = [Collections.Generic.List[string]]::new()
         foreach ($entry in $zip.Entries) {
             $name = $entry.FullName.Replace('\', '/')
             $directory = $name.EndsWith('/')
@@ -36,7 +37,11 @@ try {
             } else {
                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path)
+                if ([IO.Path]::GetExtension($path) -in '.ps1', '.psm1', '.psd1') { $scripts.Add($path) }
             }
         }
+        # The legacy pack is an explicit companion artifact supplied by the trusted distributor.
+        # Unblock only the PowerShell files created by this verified extraction.
+        foreach ($script in $scripts) { Unblock-File -LiteralPath $script -ErrorAction Stop }
     } finally { $zip.Dispose() }
 } finally { $file.Dispose() }

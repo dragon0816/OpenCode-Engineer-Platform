@@ -32,6 +32,34 @@ const gatewayTool = new URL('../../apps/adapter/src/opencode/gateway.ts', import
 const fixtureUrl = 'http://127.0.0.1:4000';
 const defaultModel = 'synthetic-default';
 const installDir = 'C:\\Gateway Fixture';
+
+test('the verified legacy pack supports RemoteSigned without unblocking unrelated files', { skip: process.platform !== 'win32' }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'oep-pack-zone-'));
+  try {
+    const archive = join(root, 'gateway.zip');
+    const destination = join(root, 'expanded');
+    mkdirSync(destination);
+    const own = join(destination, 'installer.ps1');
+    const unrelated = join(destination, 'unrelated.ps1');
+    const zone = '[ZoneTransfer]\r\nZoneId=3\r\n';
+    const bytes = zipSync({ 'installer.ps1': Buffer.from("[Console]::WriteLine('synthetic installer')\n") });
+    writeFileSync(archive, bytes);
+    writeFileSync(archive + ':Zone.Identifier', zone);
+    writeFileSync(unrelated, 'exit 1\n');
+    writeFileSync(unrelated + ':Zone.Identifier', zone);
+    const ps = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const switches = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File'];
+    const expand = resolve('scripts/windows/Expand-OEPGatewayPack.ps1');
+    const options = { cwd: root, windowsHide: true, timeout: 30_000 };
+    await assert.rejects(exec(ps, [...switches, expand, archive, '0'.repeat(64), destination], options),
+      { code: 11 });
+    assert.equal(existsSync(own), false);
+    await exec(ps, [...switches, expand, archive, createHash('sha256').update(bytes).digest('hex'), destination], options);
+    assert.equal((await exec(ps, [...switches, own], options)).stdout.trim(), 'synthetic installer');
+    assert.equal(readFileSync(unrelated + ':Zone.Identifier', 'utf8'), zone);
+    assert.equal(readFileSync(archive + ':Zone.Identifier', 'utf8'), zone);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 const keyName = 'GATEWAY_KEY';
 const handoff = {
   formatVersion: 1, baseUrl: fixtureUrl, healthUrl: fixtureUrl + '/health/liveliness',
