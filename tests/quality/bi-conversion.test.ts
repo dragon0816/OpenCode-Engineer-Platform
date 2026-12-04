@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { bundleFromProjection, convertPolicy } from '../../apps/adapter/src/bi/convert-bundle.ts';
+import { projectOfficeText } from '../../apps/adapter/src/runs/attachments.ts';
 import { documentOcr } from '../../apps/adapter/src/bi/document-ocr.ts';
 import { documentWorker, type Projection } from '../../apps/adapter/src/bi/document-worker.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
@@ -40,6 +41,12 @@ const video = Buffer.from([
   'ccAAQ8o4AAgF4A==',
 ].join(''), 'base64');
 const link = 'https://example.invalid/manual';
+const chartNamespace = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+const drawingNamespace = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+const chartPart = `<c:chartSpace xmlns:c="${chartNamespace}" xmlns:a="${drawingNamespace}"><c:chart>
+  <c:title><c:tx><c:rich><a:p><a:r><a:t>Calibration trend</a:t></a:r></a:p></c:rich></c:tx></c:title>
+  <c:plotArea><c:barChart><c:ser><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>Series Alpha</c:v></c:pt></c:strCache>
+  </c:strRef></c:tx></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>`;
 
 async function convert(kind: string, data: Uint8Array) {
   const projection = await documentWorker<Projection>(['convert-bundle', kind, ''], Buffer.from(data), AbortSignal.timeout(40_000),
@@ -131,6 +138,46 @@ test('XLSX retains both sheets and preserves table rows and columns', async () =
   assert.deepEqual(result.manifest.sections.map(({ locator }) => locator), ['sheet:1', 'sheet:2']);
   assert.match(result.markdown, /Sheet: Readings\n\n\| Sensor \| Result \|\n\| --- \| --- \|\n\| Alpha \| 13 \|/);
   assert.match(result.markdown, /Sheet: Review\n\n\| Check \| Status \|\n\| --- \| --- \|\n\| Beta \| Pass \|/);
+});
+
+test('PPTX retains a chart-only slide and a slide with an unnamed drawing', async () => {
+  const files = unzipSync(syntheticPptx([{ lines: [] }, { lines: [] }]));
+  const chart = `<p:graphicFrame xmlns:r="${relations}"><a:graphic><a:graphicData uri="${chartNamespace}">
+    <c:chart xmlns:c="${chartNamespace}" r:id="chart"/></a:graphicData></a:graphic></p:graphicFrame>`;
+  for (const [path, visual] of [['ppt/slides/slide2.xml', chart], ['ppt/slides/slide1.xml', '<p:cxnSp/>']]) {
+    files[path] = strToU8(strFromU8(files[path]).replace(/<p:sp>.*?<\/p:sp>/s, visual));
+  }
+  files['ppt/slides/_rels/slide2.xml.rels'] = strToU8(wrapper(
+    `<Relationship Id="chart" Type="${relations}/chart" Target="../charts/chart1.xml"/>`));
+  files['ppt/charts/chart1.xml'] = strToU8(chartPart);
+  const bytes = zipSync(files);
+  const result = await convert('pptx', bytes);
+  assert.deepEqual(result.manifest.sections.map(({ locator, status }) => [locator, status]), [['slide:1', 'converted'], ['slide:2', 'converted']]);
+  assert.match(result.markdown, /chart on slide 1: Calibration trend; Series Alpha/);
+  assert.match(result.markdown, /shape on slide 2/);
+  assert.match((await projectOfficeText(Buffer.from(bytes), 'pptx', 10_000, undefined, true)).toString(), /chart on slide 1: Calibration trend/);
+});
+
+test('XLSX retains a drawing-only sheet and reads its shape and chart metadata', async () => {
+  const files = unzipSync(syntheticWorkbook([{ name: 'Visuals', rows: [] }, { name: 'Truly blank', rows: [] }]));
+  const path = 'xl/worksheets/sheet1.xml';
+  files[path] = strToU8(strFromU8(files[path]).replace('</worksheet>', `<drawing xmlns:r="${relations}" r:id="drawing"/></worksheet>`));
+  files['xl/worksheets/_rels/sheet1.xml.rels'] = strToU8(wrapper(
+    `<Relationship Id="drawing" Type="${relations}/drawing" Target="../drawings/drawing1.xml"/>`));
+  files['xl/drawings/drawing1.xml'] = strToU8(`<xdr:wsDr xmlns:xdr="${drawingNamespace.replace(/\/main$/, '/spreadsheetDrawing')}"
+    xmlns:a="${drawingNamespace}" xmlns:c="${chartNamespace}" xmlns:r="${relations}"><xdr:twoCellAnchor>
+    <xdr:sp><xdr:nvSpPr><xdr:cNvPr id="1" name="Calibration arrow"/></xdr:nvSpPr></xdr:sp>
+    <xdr:graphicFrame><a:graphic><a:graphicData uri="${chartNamespace}"><c:chart r:id="chart"/></a:graphicData></a:graphic>
+    </xdr:graphicFrame></xdr:twoCellAnchor></xdr:wsDr>`);
+  files['xl/drawings/_rels/drawing1.xml.rels'] = strToU8(wrapper(
+    `<Relationship Id="chart" Type="${relations}/chart" Target="../charts/chart1.xml"/>`));
+  files['xl/charts/chart1.xml'] = strToU8(chartPart);
+  const bytes = zipSync(files);
+  const result = await convert('xlsx', bytes);
+  assert.deepEqual(result.manifest.sections.map(({ status }) => status), ['converted', 'blank']);
+  assert.match(result.markdown, /drawing on sheet 1[\s\S]*shape on sheet 1: Calibration arrow/);
+  assert.match(result.markdown, /chart on sheet 1: Calibration trend; Series Alpha/);
+  assert.match((await projectOfficeText(Buffer.from(bytes), 'xlsx', 10_000, undefined, true)).toString(), /drawing on sheet 1/);
 });
 
 test('HTML retains content sections and directly linked, embedded, and relative videos', async () => {

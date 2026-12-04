@@ -149,8 +149,11 @@ function validImage(type: string, bytes: Buffer) {
 
 function officeProjection(bytes: Buffer, sha256: string): Projection {
   const text = bytes.toString('utf8').replace(/\r\n?/g, '\n').replace(/[^\S\n]+$/gm, '').trim();
-  const segments = text.split(/\n[ \t]*\n+/).flatMap((body, index) =>
-    body.trim() ? [{ locator: `paragraph:${index + 1}`, text: body }] : []);
+  const segments = text.split(/\n[ \t]*\n+/).flatMap((body, index) => {
+    if (!body.trim()) return [];
+    const visuals = body.split('\n').filter(line => /^"?(?:chart|drawing|image|shape) on (?:slide|sheet) \d+\b/.test(line));
+    return [{ locator: `paragraph:${index + 1}`, text: body, ...(visuals.length && { visuals }) }];
+  });
   return { title: '', sha256, segments, pages: [] };
 }
 const conversionPreview = (segments: Projection['segments']) => ({
@@ -2297,7 +2300,7 @@ export class DocumentExtraction {
           kind = type;
         } else {
           if (rich) source.retained = await this.convertFiles.retain(original, signal);
-          bytes = await projectOfficeText(original, type, 60_000, signal).catch(error => {
+          bytes = await projectOfficeText(original, type, 60_000, signal, rich).catch(error => {
             signal.throwIfAborted();
             throw new ExtractionError(error instanceof OfficeProjectionError ? error.issue : 'office-invalid');
           });

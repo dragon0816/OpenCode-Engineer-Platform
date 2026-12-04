@@ -120,7 +120,8 @@ function convertOfficeAttachment(data: Buffer, format: OfficeFormat): Promise<Bu
 }
 
 /** Projects an Office Open XML file to bounded UTF-8 text without opening Office: CSV rows, Word paragraphs or slides. */
-export function projectOfficeText(data: Buffer | OfficeFile, format: OfficeFormat, timeout = 10_000, signal?: AbortSignal): Promise<Buffer> {
+export function projectOfficeText(data: Buffer | OfficeFile, format: OfficeFormat, timeout = 10_000, signal?: AbortSignal,
+  biVisuals = false): Promise<Buffer> {
   const buffered = Buffer.isBuffer(data);
   const deadline = AbortSignal.timeout(timeout);
   const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
@@ -128,7 +129,7 @@ export function projectOfficeText(data: Buffer | OfficeFile, format: OfficeForma
     stop.throwIfAborted();
     const worker = spawn(process.env.OEP_PYTHON || 'python',
       ['-I', '-B', atRepo('workers/office/xlsx_to_text.py'), ...format === 'docx' ? ['--word'] : format === 'pptx' ? ['--pptx'] : [],
-        ...buffered ? [] : ['--file-stdin']], {
+        ...buffered ? [] : ['--file-stdin'], ...biVisuals ? ['--bi-visuals'] : []], {
       windowsHide: true, signal: stop, stdio: [buffered ? 'pipe' : data.fd, 'pipe', 'ignore'],
       env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH },
     });

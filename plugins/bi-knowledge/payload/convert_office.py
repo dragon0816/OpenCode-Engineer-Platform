@@ -4,13 +4,16 @@ import io
 import posixpath
 import re
 
-from convert_media import Media, link
+from convert_media import Media, label, link
 from html_media import markdown_table
 from office_reader import DOC, NS, REL, ConversionLimit, OfficeArchive, cell_value, validate_archive
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+CX = "{http://schemas.microsoft.com/office/drawing/2014/chartex}"
+XDR = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
 R = "{" + DOC + "}"
 SHEET = "xl/workbook.xml"
 DECK = "ppt/presentation.xml"
@@ -27,13 +30,74 @@ def relationships(archive, names, part):
 def target(part, relation, names):
     if relation.get("TargetMode", "Internal") != "Internal":
         return None
-    address = relation["Target"]
+    address = relation.get("Target")
+    if not address:
+        return None
     path = posixpath.normpath(address[1:] if address.startswith("/") else posixpath.join(posixpath.dirname(part), address))
     return path if path in names and path.split("/")[0] == part.split("/")[0] else None
 
 
 def text(node, namespace):
     return "".join(item.text or "" for item in node.iter(namespace + "t"))
+
+
+def chart_description(archive, part, relation, names, location):
+    description = f"chart on {location}"
+    if not (path := target(part, relation, names)):
+        return description
+    try:
+        root = archive.xml(path)
+    except (ValueError, SyntaxError, OSError):
+        # The relationship still identifies a chart and its source location.
+        return description
+    titles = [" ".join(item.text or "" for item in node.iter() if item.tag in (A + "t", C + "v", CX + "v"))
+              for node in root.iter() if node.tag in (C + "title", CX + "title")]
+    series = [" ".join(item.text or "" for item in node.iter() if item.tag in (A + "t", C + "v", CX + "v"))
+              for node in root.iter() if node.tag in (C + "tx", CX + "tx")]
+    metadata = list(dict.fromkeys(label(value[:300]) for value in [*titles, *series] if value.strip()))[:12]
+    return description + (": " + "; ".join(metadata) if metadata else "")
+
+
+def slide_visuals(archive, part, root, relations, names, number):
+    location = f"slide {number}"
+    result = []
+    for node in root.iter():
+        if node.tag in (C + "chart", CX + "chart"):
+            result.append(chart_description(archive, part, relations.get(node.get(R + "id"), {}), names, location))
+        elif node.tag in (P + "sp", P + "cxnSp") and not text(node, A).strip() and node.find(f".//{P}ph") is None:
+            info = next(node.iter(P + "cNvPr"), None)
+            name = (info.get("descr") or info.get("name")) if info is not None else None
+            result.append(f"shape on {location}" + (": " + label(name[:300]) if name else ""))
+        elif node.tag == A + "graphicData" and not any(child.tag in (A + "tbl", C + "chart", CX + "chart") for child in node):
+            result.append(f"drawing on {location}")
+    return result
+
+
+def sheet_visuals(archive, part, root, relations, names, number):
+    location = f"sheet {number}"
+    result = []
+    for item in root:
+        if item.tag not in (NS + "drawing", NS + "legacyDrawing", NS + "legacyDrawingHF"):
+            continue
+        drawing = f"drawing on {location}"
+        result.append(drawing)
+        path = target(part, relations.get(item.get(R + "id"), {}), names)
+        if path is None or item.tag != NS + "drawing":
+            continue
+        try:
+            contents = archive.xml(path)
+            links = relationships(archive, names, path)
+        except (ValueError, SyntaxError, OSError):
+            continue
+        for node in contents.iter():
+            if node.tag in (C + "chart", CX + "chart"):
+                result.append(chart_description(archive, path, links.get(node.get(R + "id"), {}), names, location))
+            elif node.tag in (XDR + "sp", XDR + "cxnSp", XDR + "pic"):
+                info = next(node.iter(XDR + "cNvPr"), None)
+                name = text(node, A) or ((info.get("descr") or info.get("name")) if info is not None else None)
+                kind = "image" if node.tag == XDR + "pic" else "shape"
+                result.append(f"{kind} on {location}" + (": " + label(name[:300]) if name else ""))
+    return result
 
 
 def table(rows):
@@ -53,7 +117,7 @@ def read(kind, data):
 
         def picture(part, relation, caption):
             path = target(part, relation, names) if relation else None
-            if path and archive.getinfo(path).file_size <= min(media.remaining, 8 * 1024 * 1024):
+            if path and archive.getinfo(path).file_size <= 8 * 1024 * 1024:
                 return media.image(caption, archive.read(path))
             return media.unavailable(caption)
 
@@ -129,8 +193,8 @@ def read(kind, data):
                         blips = list(node.iter(A + "blip"))
                         for blip in blips:
                             body.append(picture(part, relations_on_slide.get(blip.get(R + "embed")), caption))
-                        if not blips and caption != "Image":
-                            body.append(f"[Image: {caption}]")
+                        if not blips:
+                            body.append(media.unavailable(caption))
                 videos = set()
                 for relation in relations_on_slide.values():
                     rel_kind = relation["Type"].rsplit("/", 1)[-1]
@@ -143,8 +207,10 @@ def read(kind, data):
                         if notes:
                             body.append("Notes: " + " ".join(notes))
                 body.extend(sorted(videos))
+                visuals = slide_visuals(archive, part, root, relations_on_slide, names, number)
+                body.extend(visuals)
                 segments.append({"locator": f"slide:{number}", "text": "\n\n".join([f"Slide {number}", *body]),
-                                 **({"unit": "blank"} if not body else {})})
+                                 **({"visuals": visuals} if visuals else {}), **({"unit": "blank"} if not body else {})})
             return segments, media.images
 
         shared = []
@@ -180,6 +246,8 @@ def read(kind, data):
                 if values:
                     rows.append(values)
             title = sheet.attrib["name"]
-            segments.append({"locator": f"sheet:{number}", "title": title, **({"unit": "blank"} if not rows else {}),
-                             "text": "\n\n".join([f"Sheet: {title}", table(rows)]).strip()})
+            visuals = sheet_visuals(archive, part, root, sheet_links, names, number)
+            body = [value for value in [table(rows), *visuals] if value]
+            segments.append({"locator": f"sheet:{number}", "title": title, **({"unit": "blank"} if not body else {}),
+                             **({"visuals": visuals} if visuals else {}), "text": "\n\n".join([f"Sheet: {title}", *body])})
         return segments, media.images
