@@ -19,8 +19,10 @@ XPStyle on
 !include FileFunc.nsh
 !include LogicLib.nsh
 !include TextFunc.nsh
+!include StrFunc.nsh
 !include WinMessages.nsh
 !include nsDialogs.nsh
+${StrStr}
 
 ; NSIS 3.11's InstFiles progress control uses positions 0 through 30000.
 !define InstallProgressControl 1004
@@ -120,12 +122,8 @@ LangString Failed ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成，詳細�
 LangString Failed ${LANG_ENGLISH} "OEP setup did not complete. See the setup log for details.$\r$\n$LogPath$\r$\n$\r$\nOpen the log now?"
 LangString GatewayTitle ${LANG_TRADCHINESE} "選擇 LLM Gateway"
 LangString GatewayTitle ${LANG_ENGLISH} "Choose an LLM gateway"
-LangString PreflightTitle ${LANG_TRADCHINESE} "正在檢查安裝前的設定"
-LangString PreflightTitle ${LANG_ENGLISH} "Checking setup settings"
-LangString PreflightConfig ${LANG_TRADCHINESE} "正在讀取目前的 Gateway 設定…"
-LangString PreflightConfig ${LANG_ENGLISH} "Reading the current gateway settings…"
-LangString PreflightGateway ${LANG_TRADCHINESE} "正在檢查是否已有 LLM Gateway…"
-LangString PreflightGateway ${LANG_ENGLISH} "Checking for an existing LLM gateway…"
+LangString FailedReason ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成。$\r$\n$\r$\n"
+LangString FailedReason ${LANG_ENGLISH} "OEP setup did not complete.$\r$\n$\r$\n"
 LangString GatewayInstall ${LANG_TRADCHINESE} "安裝"
 LangString GatewayInstall ${LANG_ENGLISH} "Install"
 LangString GatewayInstallHint ${LANG_TRADCHINESE} "按一下「安裝」，或在按鈕上按 Enter 或空白鍵。"
@@ -162,19 +160,19 @@ Var GatewayLocalRadio
 Var GatewayLanRadio
 Var GatewayRemoteRadio
 Var GatewayInstallButton
-Var GatewayLocalInfo
+Var GatewayRemoteLabel
 Var GatewayRemoteInfo
 Var GatewayPrepared
+Var GatewayChoiceTouched
 Var InstallConfirmed
 Var PreflightProcess
 Var PreflightStarted
-Var PreflightBar
-Var PreflightStatus
 Var PreflightPhase
 Var PreflightPageOpened
 Var ComponentsOpened
 Var ComponentsShowMs
 Var ArchiveStarted
+Var SetupLogDisabled
 
 Function .onInit
   ${GetParameters} $R0
@@ -236,13 +234,8 @@ Function ExtractSetupArchive
   File /oname=release.zip "${PAYLOAD}"
   System::Call 'kernel32::GetTickCount() i .r1'
   IntOp $1 $1 - $ArchiveStarted
-  ClearErrors
-  FileOpen $2 "$LogPath" a
-  ${IfNot} ${Errors}
-    FileSeek $2 0 END
-    FileWrite $2 "setup timing nsis-payload: $1 ms$\r$\n"
-    FileClose $2
-  ${EndIf}
+  Push "setup timing nsis-payload: $1 ms$\r$\n"
+  Call AppendSetupLog
   SetDetailsPrint both
 FunctionEnd
 
@@ -265,28 +258,92 @@ Function ComponentsShown
   IntOp $ComponentsShowMs $0 - $ComponentsOpened
 FunctionEnd
 
+Function InitialGatewayChoice
+  StrCpy $GatewayMode "local"
+  ${IfNot} ${FileExists} "$EXEDIR\oep-gateway.json"
+    !ifdef COMPANY_GATEWAY_MODE
+      StrCpy $GatewayMode "${COMPANY_GATEWAY_MODE}"
+    !endif
+    Return
+  ${EndIf}
+  ; Read the short mode field for the initial display. The worker validates the complete config.
+  ClearErrors
+  FileOpen $0 "$EXEDIR\oep-gateway.json" r
+  ${If} ${Errors}
+    Return
+  ${EndIf}
+  FileSeek $0 0 END $1
+  ${If} $1 > 65536
+    FileClose $0
+    Return
+  ${EndIf}
+  FileSeek $0 0 SET
+  StrCpy $4 0
+  ${Do}
+    ClearErrors
+    FileRead $0 $1
+    ${If} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    ${If} $4 == 0
+      ${StrStr} $1 $1 '$\"mode$\"'
+      ${If} $1 == ""
+        ${Continue}
+      ${EndIf}
+      StrCpy $1 $1 "" 6
+      StrCpy $4 1
+    ${EndIf}
+    ${Do}
+      StrCpy $2 $1 1
+      ${If} $2 == " "
+      ${OrIf} $2 == "$\t"
+      ${OrIf} $2 == "$\r"
+      ${OrIf} $2 == "$\n"
+        StrCpy $1 $1 "" 1
+        ${Continue}
+      ${EndIf}
+      ${If} $4 == 1
+      ${AndIf} $2 == ":"
+        StrCpy $4 2
+        StrCpy $1 $1 "" 1
+        ${Continue}
+      ${EndIf}
+      ${ExitDo}
+    ${Loop}
+    ${If} $1 == ""
+      ${Continue}
+    ${EndIf}
+    ${If} $4 == 2
+      StrCpy $2 $1 5
+      StrCpy $3 $1 8
+      ${If} $2 == '$\"lan$\"'
+        StrCpy $GatewayMode "lan"
+      ${ElseIf} $3 == '$\"remote$\"'
+        StrCpy $GatewayMode "remote"
+      ${EndIf}
+    ${EndIf}
+    ${ExitDo}
+  ${Loop}
+  FileClose $0
+FunctionEnd
+
 Function ShowGatewayPreflight
   System::Call 'kernel32::GetTickCount() i .s'
   Pop $PreflightPageOpened
   StrCpy $InstallConfirmed 0
-  !insertmacro MUI_HEADER_TEXT "$(PreflightTitle)" "$(GatewaySubtitle)"
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == error
     Call SetupLogPath
     Call FailSetup
   ${EndIf}
-  ${NSD_CreateLabel} 0 16u 100% 16u "$(PreflightConfig)"
-  Pop $PreflightStatus
-  ${NSD_CreateProgressBar} 0 36u 100% 12u ""
-  Pop $PreflightBar
   GetDlgItem $0 $HWNDPARENT 1
   EnableWindow $0 0
-  GetDlgItem $0 $HWNDPARENT 3
-  EnableWindow $0 0
-  ${If} $GatewayPrepared == 1
-    Call ShowGatewayChoices
-  ${Else}
+  ${If} $GatewayMode == ""
+    Call InitialGatewayChoice
+  ${EndIf}
+  Call ShowGatewayChoices
+  ${If} $GatewayPrepared != 1
     ${NSD_CreateTimer} PollGatewayPreflight 100
   ${EndIf}
   nsDialogs::Show
@@ -299,9 +356,12 @@ Function StartGatewayPreflight
   Pop $PreflightStarted
   StrCpy $0 "page displayed"
   Call LogGatewayPage
+  StrCpy $0 "choices displayed"
+  Call LogGatewayPage
   StrCpy $PreflightPhase "worker-startup"
   SetOutPath "$PLUGINSDIR"
   File "${WINDOWS_SCRIPTS}\Get-OEPDesktopGatewayChoice.ps1"
+  File "${WINDOWS_SCRIPTS}\OEP-Maintenance.ps1"
   !insertmacro ExtractEmbeddedGatewayConfig
   StrCpy $0 "worker files prepared"
   Call LogGatewayPage
@@ -341,6 +401,7 @@ Function PollGatewayPreflight
     Return
   ${EndIf}
   Call ObserveGatewayPreflightPhase
+  Call UsePartialGatewayChoice
   System::Call 'kernel32::WaitForSingleObject(p $PreflightProcess, i 0) i .r0'
   ${If} $0 == 258 ; WAIT_TIMEOUT
     System::Call 'kernel32::GetTickCount() i .r0'
@@ -348,7 +409,7 @@ Function PollGatewayPreflight
     ${If} $1 < ${PreflightTimeoutMs}
       Return
     ${EndIf}
-    ; A slow configuration check must not hold the gateway choice indefinitely.
+    ; A slow worker never holds the page or the selected choice.
     System::Call 'kernel32::TerminateProcess(p $PreflightProcess, i 1)'
     StrCpy $0 "timed out"
   ${ElseIf} $0 == 0 ; WAIT_OBJECT_0
@@ -368,15 +429,15 @@ Function PollGatewayPreflight
   ${If} $0 == 0
   ${AndIf} ${FileExists} "$PLUGINSDIR\gateway-choice.txt"
     FileOpen $0 "$PLUGINSDIR\gateway-choice.txt" r
-    FileRead $0 $GatewayMode
-    FileRead $0 $GatewayLocalInfo
+    FileRead $0 $2
+    FileRead $0 $1 ; local detail is reserved by the worker format
     FileRead $0 $GatewayRemoteInfo
     FileClose $0
-    ${TrimNewLines} $GatewayMode $GatewayMode
-    ${TrimNewLines} $GatewayLocalInfo $GatewayLocalInfo
+    ${TrimNewLines} $2 $2
+    ${If} $GatewayChoiceTouched != 1
+      StrCpy $GatewayMode $2
+    ${EndIf}
     ${TrimNewLines} $GatewayRemoteInfo $GatewayRemoteInfo
-  ${Else}
-    Call UsePartialGatewayChoice
   ${EndIf}
   Call FinishGatewayPreflight
 FunctionEnd
@@ -412,32 +473,27 @@ Function ObserveGatewayPreflightPhase
     Pop $1
   ${EndIf}
   StrCpy $PreflightPhase $1
-  ${If} $1 == "loopback-health"
-  ${OrIf} $1 == "loopback-probe"
-  ${OrIf} $1 == "write-choice"
-    ${NSD_SetText} $PreflightStatus "$(PreflightGateway)"
-    SendMessage $PreflightBar ${PBM_SETPOS} 66 0
-  ${Else}
-    SendMessage $PreflightBar ${PBM_SETPOS} 33 0
-  ${EndIf}
 FunctionEnd
 
 Function UsePartialGatewayChoice
-  StrCpy $GatewayMode "local"
-  StrCpy $GatewayLocalInfo "unknown"
-  StrCpy $GatewayRemoteInfo "new"
+  ${If} $GatewayChoiceTouched == 1
+    Return
+  ${EndIf}
+  StrCpy $2 "$PLUGINSDIR\gateway-company-mode.txt"
   ${If} ${FileExists} "$PLUGINSDIR\gateway-saved-mode.txt"
+    StrCpy $2 "$PLUGINSDIR\gateway-saved-mode.txt"
+  ${EndIf}
+  ${If} ${FileExists} "$2"
     ClearErrors
-    FileOpen $0 "$PLUGINSDIR\gateway-saved-mode.txt" r
+    FileOpen $0 "$2" r
     ${IfNot} ${Errors}
       FileRead $0 $1
       FileClose $0
       ${If} $1 == "lan"
+      ${OrIf} $1 == "remote"
+      ${OrIf} $1 == "local"
         StrCpy $GatewayMode $1
-        StrCpy $GatewayLocalInfo "deferred"
-      ${ElseIf} $1 == "remote"
-        StrCpy $GatewayMode $1
-        StrCpy $GatewayRemoteInfo "remote"
+        Call DisplayGatewaySelection
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -445,36 +501,62 @@ FunctionEnd
 
 Function FinishGatewayPreflight
   StrCpy $GatewayPrepared 1
-  Call ShowGatewayChoices
-  StrCpy $0 "choices displayed"
-  Call LogGatewayPage
+  ${If} $GatewayChoiceTouched != 1
+    Call DisplayGatewaySelection
+  ${EndIf}
+  Call GatewayRemoteDetail
+  ${NSD_SetText} $GatewayRemoteLabel $0
 FunctionEnd
 
 Function LogGatewayPage
   System::Call 'kernel32::GetTickCount() i .r1'
   IntOp $1 $1 - $PreflightPageOpened
-  ClearErrors
-  FileOpen $2 "$LogPath" a
-  ${IfNot} ${Errors}
-    FileSeek $2 0 END
-    ${If} $0 == "page displayed"
-      FileWrite $2 "setup components page: controls shown after $ComponentsShowMs ms$\r$\n"
-    ${EndIf}
-    FileWrite $2 "gateway setup page: $0 after $1 ms$\r$\n"
-    FileClose $2
+  ${If} $0 == "page displayed"
+    Push "setup components page: controls shown after $ComponentsShowMs ms$\r$\n"
+    Call AppendSetupLog
   ${EndIf}
+  Push "gateway setup page: $0 after $1 ms$\r$\n"
+  Call AppendSetupLog
 FunctionEnd
 
 Function LogGatewayPreflight
   System::Call 'kernel32::GetTickCount() i .r1'
   IntOp $1 $1 - $PreflightStarted
-  ClearErrors
-  FileOpen $2 "$LogPath" a
-  ${IfNot} ${Errors}
-    FileSeek $2 0 END
-    FileWrite $2 "gateway preflight wizard: $1 ms ($0, last phase: $PreflightPhase)$\r$\n"
-    FileClose $2
+  Push "gateway preflight wizard: $1 ms ($0, last phase: $PreflightPhase)$\r$\n"
+  Call AppendSetupLog
+FunctionEnd
+
+Function AppendSetupLog
+  ; Native timing lines are ASCII. FILE_APPEND_DATA writes at EOF and shares read, write and delete access.
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  ${If} $SetupLogDisabled != 1
+    StrCpy $2 0
+    ${Do}
+      System::Call 'kernel32::CreateFileW(t "$LogPath", i 4, i 7, p 0, i 4, i 0x80, p 0) p .r1'
+      ${If} $1 != -1
+        StrLen $3 $0
+        System::Call 'kernel32::WriteFile(p r1, m r0, i r3, *i .r2, p 0) i .r3'
+        System::Call 'kernel32::CloseHandle(p r1)'
+        ${If} $3 == 0
+          StrCpy $SetupLogDisabled 1
+        ${EndIf}
+        ${ExitDo}
+      ${EndIf}
+      IntOp $2 $2 + 1
+      ${If} $2 >= 3
+        StrCpy $SetupLogDisabled 1
+        ${ExitDo}
+      ${EndIf}
+      Sleep 40
+    ${Loop}
   ${EndIf}
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
 FunctionEnd
 
 Function AppendGatewayPreflightLog
@@ -482,27 +564,22 @@ Function AppendGatewayPreflightLog
   ClearErrors
   FileOpen $2 "$PLUGINSDIR\gateway-preflight.log" r
   ${IfNot} ${Errors}
-    ClearErrors
-    FileOpen $3 "$LogPath" a
-    ${IfNot} ${Errors}
-      FileSeek $3 0 END
-      ${Do}
-        ClearErrors
-        FileRead $2 $1
-        ${If} ${Errors}
-          ${ExitDo}
-        ${EndIf}
-        FileWrite $3 $1
-      ${Loop}
-      FileClose $3
-    ${EndIf}
+    ${Do}
+      ClearErrors
+      FileRead $2 $1
+      ${If} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      Push $1
+      Call AppendSetupLog
+    ${Loop}
     FileClose $2
   ${EndIf}
 FunctionEnd
 
 Function CancelGatewayPreflight
+  ${NSD_KillTimer} PollGatewayPreflight
   ${If} $PreflightProcess != ""
-    ${NSD_KillTimer} PollGatewayPreflight
     System::Call 'kernel32::TerminateProcess(p $PreflightProcess, i 1)'
     System::Call 'kernel32::CloseHandle(p $PreflightProcess)'
     StrCpy $PreflightProcess ""
@@ -514,8 +591,6 @@ FunctionEnd
 
 Function ShowGatewayChoices
   !insertmacro MUI_HEADER_TEXT "$(GatewayTitle)" "$(GatewaySubtitle)"
-  ShowWindow $PreflightStatus ${SW_HIDE}
-  ShowWindow $PreflightBar ${SW_HIDE}
   ${NSD_CreateRadioButton} 0 0 100% 12u "$(GatewayLocal)"
   Pop $GatewayLocalRadio
   ${NSD_CreateLabel} 12u 14u 92% 23u "$(GatewayLocalDetail)"
@@ -526,6 +601,27 @@ Function ShowGatewayChoices
   Pop $0
   ${NSD_CreateRadioButton} 0 85u 100% 12u "$(GatewayRemote)"
   Pop $GatewayRemoteRadio
+  Call GatewayRemoteDetail
+  ${NSD_CreateLabel} 12u 99u 92% 24u "$0"
+  Pop $GatewayRemoteLabel
+  Call DisplayGatewaySelection
+  ${NSD_CreateLabel} 0 125u 70% 14u "$(GatewayInstallHint)"
+  Pop $0
+  ${NSD_CreateButton} 72% 124u 28% 15u "$(GatewayInstall)"
+  Pop $GatewayInstallButton
+  ${NSD_OnClick} $GatewayInstallButton ClickGatewayInstall
+  GetFunctionAddress $0 LeaveGatewayPage
+  nsDialogs::OnBack $0
+  GetDlgItem $0 $HWNDPARENT 3
+  EnableWindow $0 1
+  System::Call 'user32::SetFocus(p $GatewayLocalRadio)'
+  ; Windows can send a button notification when focus is assigned during page creation.
+  ${NSD_OnClick} $GatewayLocalRadio TouchGatewayChoice
+  ${NSD_OnClick} $GatewayLanRadio TouchGatewayChoice
+  ${NSD_OnClick} $GatewayRemoteRadio TouchGatewayChoice
+FunctionEnd
+
+Function GatewayRemoteDetail
   ${If} $GatewayRemoteInfo == "existing"
     StrCpy $0 "$(GatewayRemoteExisting)"
   ${ElseIf} $GatewayRemoteInfo == "remote"
@@ -533,8 +629,12 @@ Function ShowGatewayChoices
   ${Else}
     StrCpy $0 "$(GatewayRemoteNew)"
   ${EndIf}
-  ${NSD_CreateLabel} 12u 99u 92% 24u "$0"
-  Pop $0
+FunctionEnd
+
+Function DisplayGatewaySelection
+  ${NSD_Uncheck} $GatewayLocalRadio
+  ${NSD_Uncheck} $GatewayLanRadio
+  ${NSD_Uncheck} $GatewayRemoteRadio
   ${If} $GatewayMode == "lan"
     ${NSD_Check} $GatewayLanRadio
   ${ElseIf} $GatewayMode == "remote"
@@ -542,16 +642,17 @@ Function ShowGatewayChoices
   ${Else}
     ${NSD_Check} $GatewayLocalRadio
   ${EndIf}
-  ${NSD_CreateLabel} 0 125u 70% 14u "$(GatewayInstallHint)"
+FunctionEnd
+
+Function TouchGatewayChoice
   Pop $0
-  ${NSD_CreateButton} 72% 124u 28% 15u "$(GatewayInstall)"
-  Pop $GatewayInstallButton
-  ${NSD_OnClick} $GatewayInstallButton ClickGatewayInstall
-  GetFunctionAddress $0 SaveGatewayChoice
-  nsDialogs::OnBack $0
-  GetDlgItem $0 $HWNDPARENT 3
-  EnableWindow $0 1
-  System::Call 'user32::SetFocus(p $GatewayLocalRadio)'
+  StrCpy $GatewayChoiceTouched 1
+  Call SaveGatewayChoice
+FunctionEnd
+
+Function LeaveGatewayPage
+  ${NSD_KillTimer} PollGatewayPreflight
+  Call SaveGatewayChoice
 FunctionEnd
 
 Function ClickGatewayInstall
@@ -566,7 +667,9 @@ Function ClickGatewayInstall
     ${EndIf}
   ${EndIf}
   ${If} $InstallConfirmed == 0
+    StrCpy $GatewayChoiceTouched 1
     StrCpy $InstallConfirmed 1
+    Call CancelGatewayPreflight
     System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${NotifyOuterNext}, p 1, p 0)'
   ${EndIf}
 FunctionEnd
@@ -591,6 +694,15 @@ Function SaveGatewayChoice
 FunctionEnd
 
 Function FailSetup
+  ${If} ${FileExists} "$PLUGINSDIR\setup-failure.txt"
+    FileOpen $0 "$PLUGINSDIR\setup-failure.txt" r
+    FileReadUTF16LE $0 $1
+    FileClose $0
+    ${If} $1 != ""
+      MessageBox MB_OK|MB_ICONSTOP "$(FailedReason)$1" /SD IDOK
+      Goto close
+    ${EndIf}
+  ${EndIf}
   MessageBox MB_YESNO|MB_ICONSTOP "$(Failed)" /SD IDNO IDNO close
   ExecShell "open" "$LogPath"
   close:
@@ -616,8 +728,8 @@ Section "-Install"
       ; Allocate the first quarter of the bar to NSIS extraction.
       SendMessage $ProgressWindow ${PBM_SETRANGE32} 0 ${SetupProgressMaximum}
     ${EndIf}
-    ${If} $GatewayPrepared != 1
-    ${OrIf} $GatewayLocalInfo == "unknown"
+    ; Interactive Install confirms a choice even when the preflight has not returned.
+    ${If} ${Silent}
       Call CheckInstalled
       ${If} $0 == 0
         StrCpy $SkipLaunch 1
@@ -649,7 +761,7 @@ Section "-Install"
   ${EndIf}
   DetailPrint "$(Installing)"
   ; The installer is a 32-bit program. Sysnative starts the 64-bit Windows PowerShell.
-  nsExec::ExecToLog '${SetupPowerShell} ${SetupRelease} ${SetupTarget} ${SetupGateway} -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" $1 $Repair'
+  nsExec::ExecToLog '${SetupPowerShell} ${SetupRelease} ${SetupTarget} ${SetupGateway} -ProgressWindow $ProgressWindow -GatewayPortFile "$PLUGINSDIR\gateway-port.txt" -GatewayFirewallPendingFile "$PLUGINSDIR\gateway-firewall-pending.txt" -SetupFailureFile "$PLUGINSDIR\setup-failure.txt" $1 $Repair'
   Pop $0
   ${If} ${FileExists} "$PLUGINSDIR\gateway-port.txt"
     FileOpen $1 "$PLUGINSDIR\gateway-port.txt" r

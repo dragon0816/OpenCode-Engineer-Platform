@@ -165,7 +165,8 @@ async function main() {
       }
       const embedded = join(scratch, gatewaySetupConfigFile);
       writeFileSync(embedded, companyConfig, { mode: 0o600 });
-      editions.push([companyName, ['-DCOMPANY_GATEWAY_CONFIG=' + embedded]]);
+      const mode = parseGatewaySetupConfig(JSON.parse(companyConfig.toString('utf8').replace(/^\uFEFF/, ''))).mode ?? 'local';
+      editions.push([companyName, ['-DCOMPANY_GATEWAY_CONFIG=' + embedded, '-DCOMPANY_GATEWAY_MODE=' + mode]]);
     }
     // Both compilers read the same ZIP. Wait for both before removing their temporary inputs.
     const compiled = await Promise.allSettled(editions.map(([name, defines]) => compile(name, defines)));

@@ -7,9 +7,16 @@ param(
 )
 # Read only the state displayed on the native setup page. The verified release reads it again before applying a choice.
 $ErrorActionPreference = 'Stop'
-$utf8 = [Text.UTF8Encoding]::new($false)
 $clock = [Diagnostics.Stopwatch]::StartNew()
-function Write-SetupLog([string]$Text) { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
+. "$PSScriptRoot/OEP-Maintenance.ps1"
+function Write-SetupLog([string]$Text) { Add-OEPLog $Log $Text }
+function Publish-PreflightMode([string]$Name, [string]$Mode) {
+    if (!$Mode) { return }
+    $path = Join-Path $PSScriptRoot "gateway-$Name-mode.txt"
+    [IO.File]::WriteAllText("$path.tmp", $Mode)
+    if ([IO.File]::Exists($path)) { [IO.File]::Replace("$path.tmp", $path, [NullString]::Value) }
+    else { [IO.File]::Move("$path.tmp", $path) }
+}
 function Invoke-PreflightPhase([string]$Name, [scriptblock]$Work) {
     $started = $clock.ElapsedMilliseconds
     # Setup checks existence only. It never opens a file that the worker is writing.
@@ -195,6 +202,7 @@ try {
         $config = Read-PreflightJson $configPath
         if (Test-PreflightCompanyConfig $config) { $config.mode }
     }
+    Publish-PreflightMode 'company' $companyMode
     $builtin = Invoke-PreflightPhase 'builtin-settings' {
         $customHome = ([string]$env:OEP_GATEWAY_HOME).Trim()
         $homePath = if ($customHome -and $env:OEP_TEST_ISOLATED_INSTALL -ne '1') { $customHome }
@@ -217,7 +225,7 @@ try {
         }
     }
     $savedMode = if ($current -eq 'remote') { 'remote' } elseif ($builtin.allowLan) { 'lan' }
-    if ($savedMode) { [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'gateway-saved-mode.txt'), $savedMode) }
+    Publish-PreflightMode 'saved' $savedMode
     $defaultMode = if ($savedMode) { $savedMode } elseif ($companyMode) { $companyMode } else { 'local' }
     $existing = Invoke-PreflightPhase 'loopback-health' {
         $current -eq 'existing' -or ($current -ne 'remote' -and (Find-PreflightLocalGateway $builtin.home $builtin.port))

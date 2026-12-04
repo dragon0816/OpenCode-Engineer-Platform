@@ -11,7 +11,7 @@ import { builtinGatewayConnection, findBuiltinGateway, findGateway, findOtherLoc
 import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { findLocalGatewayUpstream, importGatewayUpstream, startConfiguredGateway } from '../../apps/adapter/src/llm-gateway/import-upstream.ts';
-import { firewallHelperScript, firewallRuleState, lanHistoryFile, querySetupFirewall } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import { firewallHelperScript, lanHistoryFile, querySetupFirewall } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner, FirewallRemovalReport } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, runtimeAvailable, runtimeChanged, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
@@ -290,8 +290,7 @@ if (import.meta.main) {
       if (silent && home && !choice.presetMode && !choice.hasSetupConfig && (!choice.currentMode || choice.currentMode === 'local')) {
         choice.hasSetupConfig = Boolean(await findLocalGatewayUpstream(home, homes).catch(() => undefined));
       }
-      const firewallOpen = !silent && choice.installed && await firewallRuleState() === 'present';
-      console.log(JSON.stringify({ ...choice, firewallOpen }));
+      console.log(JSON.stringify(choice));
     } else if (action === 'refresh-builtin') {
       // refresh-builtin <release folder> <yes|no|keep for LAN access> <start|keep> <silent|interactive> [setup folder]
       console.log(home ? await refreshBuiltinGateway({ source: location, home, start: rest[0] === 'start', silent: rest[1] === 'silent',
