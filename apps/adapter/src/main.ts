@@ -82,7 +82,7 @@ import type { CredentialEnvironment } from './runs/custom-mcp-credentials.ts';
 import { foldersOverlap, validateProjectFolder } from './runs/project-folders.ts';
 import { GitReferences, gitReferenceKey, parseGitReference } from './runs/git-references.ts';
 import { isHttpsRepo, ProjectGit, projectCredential } from './runs/project-repository.ts';
-import { checkJobHelper } from './runs/windows-job-helper.ts';
+import { checkJobHelper, removeLegacyJobHelper } from './runs/windows-job-helper.ts';
 import { publicReference } from './runs/local-references.ts';
 import { pickLocalReference, type ReferencePicker } from './runs/reference-picker.ts';
 import { canonicalWorkspaceDirectory, checkDirectory, openWorkspaceFile } from './runs/workspace.ts';
@@ -580,6 +580,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   // The Job helper is started once now, in the background, so a Python that cannot start here (blocked by antivirus,
   // removed or broken) is in the log before the first command or terminal needs it.
   void checkJobHelper();
+  removeLegacyJobHelper();
   const terminalBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
     const binding = store.assistantProjects?.view(id);

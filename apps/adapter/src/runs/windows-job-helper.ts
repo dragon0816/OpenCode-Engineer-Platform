@@ -9,6 +9,8 @@
 // The script is part of the installed release like every other source file, so there is no cache folder to protect and
 // no build to verify. One start costs about 0.05 s on the development machine.
 import { execFile } from 'node:child_process';
+import { lstatSync, rmSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { isWindowsSecurityBlock, securityBlockReason } from '../../../../packages/contracts/src/windows-security-block.ts';
 import { pythonHelper } from '../../../launcher/src/paths.ts';
@@ -51,6 +53,22 @@ export function checkJobHelper() {
       jobHelperFailed(isWindowsSecurityBlock(error.message, error.errno) ? securityBlockReason : 'start');
       return false;
     });
+}
+
+/**
+ * OEP 1.0.43 to 1.0.45 kept a compiled program in `<data folder>\job-helper`. It is unsigned, so antivirus goes on
+ * finding it there, and nothing uses it any more: the folder is removed. Only a plain directory of exactly that name is
+ * removed. A link in its place and the `job-helper.rejected-*` folders an earlier version set aside are left alone:
+ * they may hold, or point to, something that is not OEP's. An older OEP that is started again builds its own cache.
+ */
+export function removeLegacyJobHelper(env: NodeJS.ProcessEnv = process.env) {
+  const data = env.OEP_DATA_DIR || (env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'OEP'));
+  if (process.platform !== 'win32' || !data || !isAbsolute(data)) return;
+  const folder = join(data, 'job-helper');
+  try {
+    const entry = lstatSync(folder, { throwIfNoEntry: false });
+    if (entry?.isDirectory() && !entry.isSymbolicLink()) rmSync(folder, { recursive: true, force: true });
+  } catch { /* Held open or not removable: it is only a leftover, and the next start tries again. */ }
 }
 
 /** "-" stands for an argument that is not given (see `given` in oep_job.py). */

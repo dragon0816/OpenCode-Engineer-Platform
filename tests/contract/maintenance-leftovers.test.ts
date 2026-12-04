@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pythonHelper } from '../../apps/launcher/src/paths.ts';
 
 const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
@@ -22,12 +23,23 @@ test("maintenance ends only this installation's leftover starters", { skip: proc
       pids.push(child.pid!);
       return child;
     };
+    // Since 1.0.46 the runtime supervisor is a script on the bundled Python (scripts/windows/runtime-job.py).
+    const supervisor = (script: string) => {
+      const child = spawn(pythonHelper('oep_job.py').file, ['-I', '-S', '-B', '-c', 'import time; time.sleep(300)', script],
+        { stdio: 'ignore', windowsHide: true });
+      pids.push(child.pid!);
+      return child;
+    };
     const ours = [
+      supervisor(join(install, '1.0.46', 'scripts', 'windows', 'runtime-job.py')),
       idle(join(install, '1.0.15', 'scripts', 'windows', 'runtime-job.ps1')),
       idle(`"${join(install, '1.0.15', 'scripts', 'windows', 'Start-OEP.ps1')}" -DataRoot "${join(root, 'data')}"`),
       idle(join(install, '1.0.14', 'scripts/windows/Start-Bundled-OEP.vbs').replaceAll('\\', '/')),
     ];
     const theirs = [
+      supervisor(join(other, '1.0.46', 'scripts', 'windows', 'runtime-job.py')),
+      // Another helper of this installation is no starter: it ends with the program it runs.
+      supervisor(join(install, '1.0.46', 'scripts', 'windows', 'oep_job.py')),
       idle(join(other, '1.0.15', 'scripts', 'windows', 'runtime-job.ps1')),
       idle(join(install, '1.0.15', 'scripts', 'windows', 'Start-OEP.ps1.bak')),
       idle(join(install, '1.0.15', 'nested', 'scripts', 'windows', 'runtime-job.ps1')),
@@ -49,7 +61,7 @@ test("maintenance ends only this installation's leftover starters", { skip: proc
     })));
     const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
     for (const child of theirs) assert.ok(alive(child.pid!));
-    assert.match(readFileSync(join(install, 'maintenance.log'), 'utf8'), /STOPPED LEFTOVER PROCESSES powershell\.exe=3\r?\n$/);
+    assert.match(readFileSync(join(install, 'maintenance.log'), 'utf8'), /STOPPED LEFTOVER PROCESSES powershell\.exe=3, python\.exe=1\r?\n$/);
   } finally {
     for (const pid of pids) spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(pid), '/f']);
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
