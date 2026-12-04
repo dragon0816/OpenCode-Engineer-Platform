@@ -3247,6 +3247,7 @@ def convert(kind, data, projection):
   await click(browser, '#bi-builder-conversion-override > summary');
   await chooseOption(browser, '#bi-builder-convert-source-skill', skill);
   await chooseOption(browser, '#bi-builder-convert-source-agent', 'gateway:' + alias);
+  if (!await browser.evaluate('document.querySelector("#bi-builder-consent").checked')) await click(browser, '#bi-builder-consent');
   await selectFile(browser, '#bi-builder-file', source);
   await click(browser, '#bi-builder-run');
   await browser.ready('document.querySelector("#bi-builder-reconvert")?.checkVisibility()', 60_000);

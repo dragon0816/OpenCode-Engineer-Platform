@@ -1854,7 +1854,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     let result;
     await perform(async () => {
       const source = local ? (await api.source(local)).id : undefined;
-      result = await watch(await api.call('bi.reconvert', { id: run.id, source }));
+      result = await watch(await api.call('bi.reconvert', { id: run.id, source, allowModel: consent.checked }));
     });
     return result;
   }
@@ -1902,7 +1902,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       const actions = element('div');
       actions.className = 'bi-actions';
       const adopt = button(message('biConvert.adopt'), 'adopt-conversion', () => decide('adopt'));
-      adopt.disabled = trial.state !== 'converted' || Boolean(trial.conversionIssues?.length);
+      adopt.disabled = trial.state !== 'converted';
       actions.append(adopt, button(message('biConvert.discard'), 'discard-conversion', () => decide('discard')));
       body.append(actions);
       if (trial.conversion) await showConversionComparison(api, panel, trial);
@@ -1917,7 +1917,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const choices = conversionControls('trial');
     choices.update(conversionOptions, run.convertOverride ?? {}, true);
     const start = button(message('biBuilder.reconvert'), 'start-trial', () => perform(async () => {
-      const next = await api.call('bi.reconvert', { id: run.id, choices: choices.read() });
+      const next = await api.call('bi.reconvert', { id: run.id, choices: choices.read(), allowModel: consent.checked });
       start.remove();
       choices.group.remove();
       await show(next);

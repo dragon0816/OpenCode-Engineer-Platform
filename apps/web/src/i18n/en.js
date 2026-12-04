@@ -1084,6 +1084,7 @@ export default {
   'biConvert.issue.asset': 'Missing image asset ({detail})',
   'biConvert.issue.limit': 'Conversion limit reached ({detail})',
   'biConvert.issue.video': 'Missing video reference ({detail})',
+  'biConvert.issue.agentSkipped': 'The conversion agent was skipped because Use model was off.',
   'server.bi-project-binding': 'Open the BI authoring project before applying changes.',
   'server.bi-project-stale': 'BI domain settings changed after this project was opened.',
   'biBuilder.settingsSaved': "Stage settings saved",

@@ -676,7 +676,7 @@ export class PluginRuntime {
           // A file converted from a folder is named by its path inside the folder; the owner re-chooses the file itself.
           const ref = source && status.source.ref.split('/').pop() === source.name ? status.source.ref : source?.name;
           const result = extraction.reconvert(key, source && { ref: ref!, bytes: source.bytes },
-            { worker: run, signal, bundles, choices: params.choices });
+            { worker: run, signal, bundles, choices: params.choices, conversionConsent: params.allowModel === true });
           if (source) grant.sources.delete(source.id);
           return result;
         }

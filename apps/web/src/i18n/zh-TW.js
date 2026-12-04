@@ -1084,6 +1084,7 @@ export default {
   'biConvert.issue.asset': '缺少圖片檔案（{detail}）',
   'biConvert.issue.limit': '已達轉換限制（{detail}）',
   'biConvert.issue.video': '缺少影片參照（{detail}）',
+  'biConvert.issue.agentSkipped': '「使用模型」未開啟，已略過轉換助理。',
   'server.bi-project-binding': '請先開啟 BI 編輯專案，再套用變更。',
   'server.bi-project-stale': '開啟此專案後，BI 領域設定已變更。',
   'biBuilder.settingsSaved': "已儲存此階段設定",

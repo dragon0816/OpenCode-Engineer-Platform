@@ -135,3 +135,46 @@ test('BI registers project authoring and standalone repair without the settings 
   assert.match(ui, /biConvert\.openProject/);
   assert.match(ui, /bi\.projectsettings/);
 });
+
+test('interactive conversion requires current model consent while unattended conversion uses its chosen provider', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const requests: string[] = [];
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async () => {
+    requests.push('gateway');
+    return { content: JSON.stringify({ sections: [{ locator: 'paragraph:1', text: 'Reviewed synthetic measurement.' }] }) };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const worker: typeof documentWorker = async <T>(_args: string[], input: Buffer) =>
+    ({ sha256: sha256(input), title: '', segments: [{ locator: 'paragraph:1', text: input.toString() }] }) as T;
+  const options = { worker, signal: new AbortController().signal, bundles: true, mode: 'step' as const };
+  try {
+    const base = extraction.choices()[0];
+    extraction.createWorkspace('Synthetic model preferences', base.id, true);
+    const target = extraction.choices(true).find(choice => choice.title === 'Synthetic model preferences')!;
+    extraction.configureConversion(target.id, undefined, { agent: 'gateway:fake' });
+    const ready = (id: string) => until(async () => {
+      const run = extraction.status(id);
+      return run && run.state !== 'converting' && !extraction.busy() ? run : undefined;
+    });
+    const input = { ref: 'consent.txt', bytes };
+    const initial = await ready(extraction.start(input, target.id, false, options).id);
+    assert.equal(initial.state, 'converted');
+    assert.deepEqual(requests, []);
+    assert.equal(extraction.conversionMarkdown(initial.id).manifest?.issues[0].code, 'agent-skipped');
+    const allowed = await ready(extraction.reconvert(initial.id, undefined, { ...options, conversionConsent: true }).id);
+    assert.equal(allowed.state, 'converted');
+    assert.deepEqual(requests, ['gateway']);
+    extraction.decideTrial(allowed.id, 'adopt');
+    const denied = await ready(extraction.reconvert(initial.id, undefined, options).id);
+    assert.equal(denied.state, 'converted');
+    assert.deepEqual(requests, ['gateway']);
+    assert.equal(extraction.conversionMarkdown(denied.id).manifest?.issues[0].code, 'agent-skipped');
+    for (const origin of ['telegram', 'schedule'] as const) {
+      const run = await ready(extraction.start(input, target.id, false, { ...options, scheduled: { id: origin, provenance: { origin } } }).id);
+      assert.equal(run.state, 'converted');
+      assert.deepEqual(run.conversionIssues, []);
+    }
+    assert.deepEqual(requests, ['gateway', 'gateway', 'gateway']);
+  } finally { await extraction.close(); store.close(); }
+});

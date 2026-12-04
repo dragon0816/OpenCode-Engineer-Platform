@@ -12,6 +12,7 @@ const checkLabels = {
   asset: detail => message('biConvert.issue.asset', { detail }),
   limit: detail => message('biConvert.issue.limit', { detail }),
   video: detail => message('biConvert.issue.video', { detail }),
+  'agent-skipped': () => message('biConvert.issue.agentSkipped'),
 };
 
 function element(tag, text) {
