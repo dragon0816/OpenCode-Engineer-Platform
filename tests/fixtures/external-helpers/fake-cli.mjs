@@ -27,7 +27,28 @@ if (provider === 'grandchild') {
   if (mode === 'no-version') console.log('synthetic unrecognized version');
   else console.log(cursor ? '2026.11.22-e9042b2' : provider === 'codex_cli' ? (legacyCodex ? 'codex-cli 0.81.0' : 'codex-cli 1.2.3') :
     gemini ? (legacyGemini ? '0.59.0' : '0.72.0') : '2.1.248 (Claude Code)');
+} else if (flags.includes('--help')) {
+  // OEP asks whether this version accepts a run's arguments. A CLI that checks them first rejects one it does not
+  // know; the others print their help, which lists the options they have.
+  const passed = flags.filter(flag => /^--[a-z]/.test(flag) && flag !== '--help');
+  if (mode === 'rejects-arguments' && passed.length) {
+    console.error(`error: unexpected argument '${passed[0]}' found\n\n  tip: a similar argument exists\n\nUsage: synthetic [OPTIONS]`);
+    process.exitCode = 2;
+  } else {
+    // Every option OEP passes to any of the four CLIs; `unlisted-option` is a version that no longer has one of them.
+    const known = ['--print', '--output-format', '--sandbox', '--approval-mode', '--skip-trust', '--extensions', '--exclude-tools',
+      '--input-format', '--verbose', '--include-partial-messages', '--no-session-persistence', '--safe-mode', '--restricted',
+      '--permission-mode', '--tools', '--allowedTools', '--disallowedTools', '--ask-for-approval', '--json', '--ephemeral',
+      '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check'];
+    const listed = mode === 'unlisted-option' ? known.filter(option => option !== '--output-format') : known;
+    console.log(['Usage: synthetic [options]', '', 'Options:', ...listed.map(flag => `  ${flag}  Synthetic option`), '  -h, --help  Display help'].join('\n'));
+  }
 } else if (flags.includes('status')) {
+  if (mode === 'rejects-settings' && flags.length > 6) {
+    // A settings value this version does not know: the status command loads the same configuration as a run.
+    console.error('Error loading configuration: unknown variant `mxc`, expected one of `elevated`, `unelevated`\nin `windows.sandbox`');
+    process.exit(1);
+  }
   // OEP answers Gemini's status itself, from the files Gemini keeps in the owner's profile.
   assert.equal(gemini, false);
   assert.equal(Object.keys(process.env).some((key) => key.toUpperCase().startsWith('OEP_')), false);

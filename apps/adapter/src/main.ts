@@ -1601,7 +1601,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { provider, ...extra } = await body(request);
       if (!isProvider(provider) || Object.keys(extra).length) throw invalidExternal();
       const result = await external.refresh(provider);
-      doctor.observe('helpers', { status: helperReady(result) ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
+      doctor.observe('helpers', { status: helperDoctorState(result) === 'ok' ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
       send(response, 200, result);
       return;
     }

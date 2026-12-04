@@ -268,6 +268,8 @@ export function publicRun(run: RunRecord) {
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
     ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
     helperTiming: run.external?.timings, ...(run.timing && { timing: run.timing }),
+    // What was kept of a failed helper run, for the owner and for whoever looks into it later.
+    ...(run.external?.issue?.diagnostics && { helperFailure: run.external.issue.diagnostics }),
     ...((run.state === 'cancelled' || run.state === 'failed') && run.partialBuilds?.length && { partialBuilds: run.partialBuilds }),
     artifact: run.state === 'verified' && run.artifact
       ? { name: workbookName, mime: workbookMime, bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
@@ -1813,9 +1815,20 @@ export class ChatService {
       const state = error instanceof ExternalExecutionUnknown ? 'indeterminate' : executionSignal.aborted ? 'cancelled' : 'failed';
       const issue = error instanceof ExternalExecutionUnknown ? { code: 'external-stop-unverified' } :
         error instanceof DelegationError ? { code: error.code, item: error.item,
-          // The helper's own words, once more without the secrets this OEP knows.
-          ...(error.detail && { detail: this.runtime.redact(error.detail) }) } :
+          // The helper's own words and what is kept of its output, once more without the secrets this OEP knows.
+          ...(error.detail && { detail: this.runtime.redact(error.detail) }),
+          ...(error.diagnostics && { diagnostics: { exit: error.diagnostics.exit,
+            ...Object.fromEntries(Object.entries(error.diagnostics).filter(([key]) => key !== 'exit')
+              .map(([key, value]) => [key, this.runtime.redact(String(value))])) } }) } :
           { code: error instanceof HttpError && error.detail.code.startsWith('project-') ? error.detail.code : 'external-cli-failed' };
+      if ('diagnostics' in issue && issue.diagnostics && state === 'failed') {
+        // One line per failed helper run, so the cause can still be found when nobody was looking at the turn. It holds
+        // the same sanitized record as the run: never the message, the reply or a tool transcript.
+        try {
+          appendFileSync(this.audit, JSON.stringify({ event: 'external-helper-failed', runID: run.id, provider: item.provider,
+            code: issue.code, ...(issue.detail && { detail: issue.detail }), ...issue.diagnostics }) + '\n');
+        } catch { /* The run record keeps the same information. */ }
+      }
       const partial = this.externalReplies.get(run.id);
       const prior = this.store.get(run.id);
       this.store.change(run.id, state, { finishedAt: Date.now(), ...(state === 'failed' && prior.state === 'accepted' && { unsubmitted: true }),

@@ -48,7 +48,7 @@ export class ExternalDelegations {
     const ledger = store.delegations;
     const landed = new Map<string, Omit<DelegationResult, 'delegationId'>>();
     // What the helper itself reported for a failed delegation, kept until the outcome is recorded.
-    const details = new Map<string, string>();
+    const details = new Map<string, { detail?: string; output?: DelegationResult['helperOutput'] }>();
     dispatcher.register('external-delegation', {
       available: () => Boolean(options.executor || options.synthetic),
       recoverBeforeStart: true,
@@ -112,7 +112,11 @@ export class ExternalDelegations {
           if (error instanceof ExternalExecutionUnknown) return { state: 'indeterminate', reason: 'external-stop-unverified' };
           const reason = shutdown.aborted ? 'service-stopping' : stopped.signal.aborted ? String(stopped.signal.reason) :
             error instanceof DelegationError ? error.code : 'external-cli-failed';
-          if (error instanceof DelegationError && error.detail && !signal.aborted) details.set(id, redact(error.detail));
+          if (error instanceof DelegationError && (error.detail || error.diagnostics) && !signal.aborted) {
+            const { exit = null, ...tails } = error.diagnostics ?? {};
+            details.set(id, { ...(error.detail && { detail: redact(error.detail) }), ...(error.diagnostics && { output: { exit,
+              ...Object.fromEntries(Object.entries(tails).map(([key, value]) => [key, redact(String(value))])) } }) });
+          }
           ledger.event(id, 'running', reason);
           return { state: signal.aborted ? 'cancelled' : 'failed', reason };
         } finally {

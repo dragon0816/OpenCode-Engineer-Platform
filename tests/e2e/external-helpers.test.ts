@@ -13,6 +13,7 @@ import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
+import { helperDoctorReason, helperDoctorState, helperReady } from '../../apps/adapter/src/runs/external-cli.ts';
 import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
@@ -557,6 +558,37 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         // A turn count saved by an older version is no longer passed to Claude Code.
         store.external.saveSettings({ ...store.external.settings(provider), enabled: true,
           ...(provider === 'claude_code' && { maxTurns: 64 }) });
+      }
+    });
+
+    // 1.0.44 field report: Codex and Cursor failed on every turn while their status said "signed in". A signed-in CLI is
+    // asked whether it accepts a run's arguments, without a model call, so that is known before the first turn.
+    await t.test('a signed-in CLI that does not accept a run’s arguments is flagged before the first turn, and still offered', async () => {
+      for (const provider of ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const) {
+        assert.equal((await external.refresh(provider)).arguments, undefined, provider);
+      }
+      // A CLI that checks its arguments first (Codex) rejects one it does not know.
+      fake.mode('rejects-arguments');
+      const rejected = await external.refresh('codex_cli');
+      assert.match(String(rejected.arguments), /unexpected argument '--ask-for-approval' found/);
+      assert.equal(rejected.login, 'signedIn');
+      assert.equal(helperDoctorReason(rejected), 'arguments-rejected');
+      assert.equal(helperDoctorState(rejected), 'degraded');
+      // It is a note, not a gate: the helper stays ready, and the run says what the CLI answers.
+      assert.equal(helperReady(rejected), true);
+      external.requiresReady('codex_cli');
+      // A CLI that prints its help whatever it was given (Cursor, Claude Code, Gemini) must list every option OEP passes.
+      fake.mode('unlisted-option');
+      assert.equal((await external.refresh('cursor_agent')).arguments, 'Not listed by --help: --output-format');
+      assert.equal((await external.refresh('gemini_cli')).arguments, 'Not listed by --help: --output-format');
+      // A settings value this Codex does not know is found by loading the run's settings with its status command.
+      fake.mode('rejects-settings');
+      assert.match(String((await external.refresh('codex_cli')).arguments), /Error loading configuration: unknown variant .mxc./);
+      fake.mode('normal');
+      for (const provider of ['codex_cli', 'cursor_agent', 'gemini_cli'] as const) {
+        const status = await external.refresh(provider);
+        assert.equal(status.arguments, undefined);
+        assert.equal(helperDoctorState(status), 'ok');
       }
     });
 

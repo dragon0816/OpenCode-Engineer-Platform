@@ -58,6 +58,7 @@ const reasons = {
   'external-cli-rate-limited': () => message('externalHelpers.event.rate-limited'),
   'external-cli-model-error': () => message('externalHelpers.event.model-error'),
   'external-cli-network': () => message('externalHelpers.event.network'),
+  'external-cli-arguments': () => message('externalHelpers.event.arguments'),
   'external-stop-unverified': () => message('externalHelpers.event.stopUnverified'),
 };
 const statusText = (status) => statuses[status] ?? message('delegations.status.indeterminate');

@@ -1,8 +1,8 @@
 import { DelegationError } from './delegation-ledger.ts';
-import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
+import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
   type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
-import { helperFailure } from './external-failure.ts';
+import { helperFailure, helperFailureDetail, sanitizeHelperMessage } from './external-failure.ts';
 import type { LoginRelay } from './external-login.ts';
 import { UnverifiedWorkspaceCleanup, workspaceTask } from './workspace-task.ts';
 import type { WorkspaceTask } from './workspace-task-worker.ts';
@@ -52,8 +52,8 @@ export class ExternalExecutionUnknown extends Error {
  */
 function cliReply<T>(provider: Provider, receipt: CliReceipt, released: boolean, parse: () => T): T {
   const failed = (fallback: string) => {
-    const { code, message } = helperFailure(provider, receipt);
-    return new DelegationError(code ?? fallback, undefined, message);
+    const failure = helperFailure(provider, receipt);
+    return new DelegationError(failure.code ?? fallback, undefined, helperFailureDetail(failure), failure.diagnostics);
   };
   if (!released || receipt.exit !== 0) throw released ? failed('external-cli-failed') : new DelegationError('external-cli-failed');
   try { return parse(); }
@@ -142,7 +142,18 @@ export class ExternalExecutor {
     if (auth.reason || auth.exit === null) return record(detected);
     let details = cliLoginDetails(provider, auth.exit, auth.stdout);
     if (details.login === 'probeFailed' && auth.stderr) details = cliLoginDetails(provider, auth.exit, auth.stderr);
-    return record({ ...detected, ...details }, details.login === 'signedIn' ? candidate : undefined);
+    const status: HelperStatus = { ...detected, ...details };
+    if (details.login !== 'signedIn') return record(status);
+    // A signed-in helper is asked whether it accepts what OEP passes on a run, so a CLI that changed is found before
+    // the owner's first turn and not as a failure of every turn. The answer is a note on the status, never a gate.
+    for (const check of cliArgumentChecks(provider, version)) {
+      const receipt = await candidate.probe(check.args, signal).catch(() => undefined);
+      signal.throwIfAborted();
+      if (!receipt || receipt.reason) continue;
+      const issue = cliArgumentIssue(check, receipt);
+      if (issue) { status.arguments = sanitizeHelperMessage(issue); break; }
+    }
+    return record(status, candidate);
   }
 
   private unavailable(provider: Provider) {

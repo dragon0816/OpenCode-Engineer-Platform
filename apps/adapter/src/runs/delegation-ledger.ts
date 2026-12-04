@@ -14,7 +14,9 @@ type Terminal = 'succeeded' | 'needs_input' | 'failed' | 'timed_out' | 'cancelle
 export type DelegationResult = { delegationId: string; status: Terminal; summary?: string; files?: DelegationFile[];
   reviewRef?: { reviewId: string }; changes?: { count: number; manifestSha256: string }; reasonCode?: string;
   /** What an external helper itself reported when it failed, sanitized (see external-failure.ts). */
-  reasonDetail?: string };
+  reasonDetail?: string;
+  /** What OEP kept of a failed helper run: exit code and sanitized output tails. */
+  helperOutput?: { exit: number | null; stderr?: string; stdout?: string; frames?: string } };
 type Metrics = { requests?: number; tools?: number; elapsedMs?: number; version?: string; settingsRevision?: number;
   sourceCount?: number; members?: number; orphans?: number };
 type EventRow = { sequence: number; at: number; state: string; reasonCode: string | null; metrics: string | null };
@@ -82,12 +84,15 @@ export class DelegationError extends Error {
   readonly item?: string;
   /** A helper CLI's own sanitized error text, for the failures that carry one (see external-failure.ts). */
   readonly detail?: string;
+  /** What OEP keeps of the failed helper run (exit code, sanitized output tails). */
+  readonly diagnostics?: DelegationResult['helperOutput'];
 
-  constructor(code: string, item?: string, detail?: string) {
+  constructor(code: string, item?: string, detail?: string, diagnostics?: DelegationResult['helperOutput']) {
     super(code);
     this.code = code;
     this.item = item;
     this.detail = detail;
+    this.diagnostics = diagnostics;
   }
 }
 
@@ -307,12 +312,14 @@ export class DelegationLedger {
     return typeof start === 'number' ? Math.max(0, Date.now() - start) : 0;
   }
 
-  finish(item: WorkLease, state: WorkOutcome, reason?: string, landed?: Omit<DelegationResult, 'delegationId'>, detail?: string) {
+  finish(item: WorkLease, state: WorkOutcome, reason?: string, landed?: Omit<DelegationResult, 'delegationId'>,
+    failure?: { detail?: string; output?: DelegationResult['helperOutput'] }) {
     return this.atomic(() => {
       if (!this.work.finish(item, state, reason)) return false;
       if (landed && this.db.prepare("SELECT 1 FROM delegation_events WHERE delegation_id=? AND reason_code='cancellation-requested'")
         .get(item.sourceKey)) this.event(item.sourceKey, 'running', 'completed-during-cancellation');
-      this.settle(item.sourceKey, landed ?? { status: state, reasonCode: reason, ...(detail && { reasonDetail: detail }) });
+      this.settle(item.sourceKey, landed ?? { status: state, reasonCode: reason, ...(failure?.detail && { reasonDetail: failure.detail }),
+        ...(failure?.output && { helperOutput: failure.output }) });
       return true;
     });
   }

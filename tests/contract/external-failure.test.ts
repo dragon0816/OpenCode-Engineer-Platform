@@ -4,7 +4,8 @@ import { externalError } from '../../apps/adapter/src/http/external-helpers.ts';
 import { webMessage, type WebMessageCode } from '../../apps/adapter/src/http/messages.ts';
 import { publicRun } from '../../apps/adapter/src/http/chat.ts';
 import { DelegationError } from '../../apps/adapter/src/runs/delegation-ledger.ts';
-import { helperFailure, helperFailureCodes, sanitizeHelperMessage } from '../../apps/adapter/src/runs/external-failure.ts';
+import { cliArgumentChecks, cliArgumentIssue } from '../../apps/adapter/src/runs/external-cli.ts';
+import { helperFailure, helperFailureCodes, helperFailureDetail, sanitizeHelperMessage } from '../../apps/adapter/src/runs/external-failure.ts';
 import { credentialMarker, pathMarker } from '../../apps/adapter/src/runs/local-path-redaction.ts';
 import type { RunRecord } from '../../packages/contracts/src/run.ts';
 
@@ -55,17 +56,98 @@ test('a helper that ran out of usage is told from one that needs sign-in, is rat
 });
 
 test('a failure the helper did not explain keeps the general code, and a reply is never quoted', () => {
-  assert.deepEqual(helperFailure('codex_cli', { exit: 4, stdout: '' }), {});
-  assert.deepEqual(helperFailure('cursor_agent', { exit: 0, stdout: '{broken' }), {});
+  // The exit code is always kept, also when the helper said nothing.
+  assert.deepEqual(helperFailure('codex_cli', { exit: 4, stdout: '' }), { diagnostics: { exit: 4 } });
+  assert.equal(helperFailureDetail(helperFailure('codex_cli', { exit: 4, stdout: '' })), 'exit code 4');
+  assert.deepEqual(helperFailure('cursor_agent', { exit: 0, stdout: '{broken' }), { diagnostics: { exit: 0 } });
   // An unknown reason still shows what the helper said.
   assert.deepEqual(helperFailure('cursor_agent', { exit: 1, stdout: '', stderr: 'Error: workspace index is corrupted' }),
-    { message: 'Error: workspace index is corrupted' });
-  // Assistant text and tool transcripts are not errors: only the error frame is read.
+    { message: 'Error: workspace index is corrupted', diagnostics: { exit: 1, stderr: 'Error: workspace index is corrupted' } });
+  // Assistant text and tool transcripts are not errors: only the error frame is read, and of the protocol output only
+  // the kinds of frames are kept.
   const stdout = [line({ type: 'thread.started' }), line({ type: 'item.completed', item: { type: 'agent_message', text: 'The quota section of the document says 401.' } }),
     line({ type: 'error', message: 'stream disconnected before completion' })].join('\n');
   const failure = helperFailure('codex_cli', { exit: 1, stdout });
   assert.equal(failure.message, 'stream disconnected before completion');
   assert.notEqual(failure.code, 'external-cli-quota');
+  assert.deepEqual(failure.diagnostics, { exit: 1, frames: 'thread.started, item.completed, error' });
+  assert.equal(JSON.stringify(failure).includes('quota section'), false);
+  assert.equal(helperFailureDetail(failure), 'stream disconnected before completion · exit code 1');
+});
+
+test('real outputs: Codex without a usable sign-in, a rejected argument, a rejected setting', () => {
+  // Codex 0.171.0 with OEP's arguments and no credentials in the selected store (captured on the development computer):
+  // it tries again several times and reports each attempt; the reason is its last word.
+  const attempt = (count: string, transport: string) => line({ type: 'error', message:
+    `Reconnecting... ${count} (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: ${transport}://api.openai.com/v1/responses, cf-ray: 0000000000000000-TPE)` });
+  const last = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: 0000000000000000-TPE, request id: req_0123456789abcdef0123456789abcdef';
+  const stdout = [line({ type: 'thread.started', thread_id: '01a23ee5-601d-7e50-a968-269844098ba7' }), line({ type: 'turn.started' }),
+    attempt('2/5', 'wss'), attempt('3/5', 'wss'), attempt('4/5', 'wss'), attempt('5/5', 'wss'),
+    line({ type: 'error', message: last }), line({ type: 'turn.failed', error: { message: last } })].join('\n');
+  const stderr = Array.from({ length: 7 }, () =>
+    '2026-12-04T02:32:29.617393Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown').join('\n');
+  const unsigned = helperFailure('codex_cli', { exit: 1, stdout, stderr });
+  assert.equal(unsigned.code, 'external-cli-sign-in');
+  assert.match(String(unsigned.message), /^unexpected status 401 Unauthorized: Missing bearer/);
+  assert.doesNotMatch(String(unsigned.message), /Reconnecting|req_0123456789abcdef/);
+  assert.equal(unsigned.diagnostics.exit, 1);
+  assert.equal(unsigned.diagnostics.frames, 'thread.started, turn.started, error×5, turn.failed');
+  assert.match(String(unsigned.diagnostics.stderr), /failed to connect to Responses WebSocket/);
+  assert.ok([...String(unsigned.diagnostics.stderr)].length <= 800);
+
+  // Codex (clap) on an option this version does not have: plain text on the error stream, exit code 2.
+  const flag = helperFailure('codex_cli', { exit: 2, stdout: '', stderr:
+    "error: unexpected argument '--ignore-rules' found\n\n  tip: a similar argument exists: '--ignore-user-config'\n\nUsage: codex exec [OPTIONS] [PROMPT]\n\nFor more information, try '--help'." });
+  assert.equal(flag.code, 'external-cli-arguments');
+  assert.match(String(helperFailureDetail(flag)), /unexpected argument '--ignore-rules' found.*exit code 2/);
+  // Codex on a setting value this version does not know.
+  const setting = helperFailure('codex_cli', { exit: 1, stdout: '', stderr:
+    'Error loading configuration: unknown variant `mxc`, expected one of `elevated`, `unelevated`\nin `windows.sandbox`' });
+  assert.equal(setting.code, 'external-cli-arguments');
+  // Cursor Agent (commander) and Gemini CLI (yargs) on an option or value they do not know.
+  assert.equal(helperFailure('cursor_agent', { exit: 1, stdout: '', stderr: "error: option '--sandbox <mode>' argument 'off' is invalid. Allowed choices are enabled, disabled." }).code,
+    'external-cli-arguments');
+  assert.equal(helperFailure('cursor_agent', { exit: 1, stdout: '', stderr: "error: unknown option '--sandbox'" }).code, 'external-cli-arguments');
+  const gemini = helperFailure('gemini_cli', { exit: 1, stdout: '', stderr: 'Usage: gemini [options] [command]\n\nOptions:\n  -d, --debug\n\nUnknown arguments: exclude-tools, excludeTools' });
+  assert.equal(gemini.code, 'external-cli-arguments');
+  // Cursor Agent without a sign-in (captured on the development computer).
+  assert.equal(helperFailure('cursor_agent', { exit: 1, stdout: '', stderr:
+    "Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY environment variable." }).code, 'external-cli-sign-in');
+});
+
+test('the argument checks use a run’s own arguments and read only what speaks against them', () => {
+  const codex = cliArgumentChecks('codex_cli', '0.171.0');
+  assert.deepEqual(codex.map(({ kind }) => kind), ['config', 'help', 'help']);
+  assert.deepEqual(codex[0].args.slice(-2), ['login', 'status']);
+  assert.ok(codex[0].args.includes('windows.sandbox="mxc"'));
+  for (const check of codex.slice(1)) {
+    assert.equal(check.args.at(-1), '--help');
+    assert.ok(check.args.includes('exec') && check.args.includes('--ignore-rules') && !check.args.includes('-'));
+  }
+  const cursor = cliArgumentChecks('cursor_agent');
+  assert.deepEqual(cursor, [{ kind: 'options', args: ['--help'], listed: ['--print', '--output-format', '--sandbox'] },
+    { kind: 'help', args: ['--print', '--output-format', 'json', '--sandbox', 'disabled', '--help'], listed: [] }]);
+  const help = 'Usage: agent [options]\n\nOptions:\n  -p, --print  Print\n  --output-format <format>  Format\n  --sandbox <mode>  Sandbox\n  -h, --help  Help';
+  assert.equal(cliArgumentIssue(cursor[0], { exit: 0, stdout: help }), undefined);
+  assert.equal(cliArgumentIssue(cursor[0], { exit: 0, stdout: help.replace('  --sandbox <mode>  Sandbox\n', '') }), 'Not listed by --help: --sandbox');
+  // `--sandboxed` is another option.
+  assert.equal(cliArgumentIssue(cursor[0], { exit: 0, stdout: help.replace('--sandbox <mode>', '--sandboxed') }), 'Not listed by --help: --sandbox');
+  assert.match(String(cliArgumentIssue(cursor[1], { exit: 1, stdout: '', stderr: "error: option '--sandbox <mode>' argument 'disabled' is invalid." })), /is invalid/);
+  // The run's own arguments with --help are read for a rejection only, never for the options the help lists.
+  assert.equal(cliArgumentIssue(cursor[1], { exit: 0, stdout: 'Usage: agent [options]\n  -h, --help  Help' }), undefined);
+  // An answer that is no help text, a check that could not run, and a sign-in answer say nothing about arguments.
+  assert.equal(cliArgumentIssue(cursor[0], { exit: 0, stdout: '{"status":"authenticated"}' }), undefined);
+  assert.equal(cliArgumentIssue(cursor[0], { exit: null, stdout: '' }), undefined);
+  assert.equal(cliArgumentIssue(codex[0], { exit: 1, stdout: '', stderr: 'Not logged in' }), undefined);
+  assert.equal(cliArgumentIssue(codex[0], { exit: 0, stdout: '', stderr: 'Logged in using ChatGPT' }), undefined);
+  assert.match(String(cliArgumentIssue(codex[0], { exit: 1, stdout: '', stderr: 'Error loading configuration: unknown variant `mxc`, expected one of `elevated`, `unelevated`\nin `windows.sandbox`' })),
+    /unknown variant/);
+  assert.match(String(cliArgumentIssue(codex[1], { exit: 2, stdout: '', stderr: "error: unexpected argument '--ignore-rules' found" })), /--ignore-rules/);
+  for (const provider of ['claude_code', 'gemini_cli'] as const) {
+    const [options, ...runs] = cliArgumentChecks(provider);
+    assert.ok(options.kind === 'options' && options.listed.length > 2 && options.args.length === 1);
+    assert.ok(runs.length && runs.every(check => check.kind === 'help' && check.args.at(-1) === '--help' && check.args.length > 3));
+  }
 });
 
 test('the helper’s message is sanitized: no secret, token, long opaque string, query string, local path or account', () => {

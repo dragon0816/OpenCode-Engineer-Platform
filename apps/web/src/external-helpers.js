@@ -592,10 +592,11 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     const meta = node('small');
     if (check.installation === 'unknown' && setting.checking) detected.unknown = message('externalHelpers.status.checking');
     meta.append(node('span', check.installation === 'detected' ? loginLabel(check) : detected[check.installation]));
-    if (check.issue || check.installation === 'unsupported') {
+    if (check.issue || check.installation === 'unsupported' || check.arguments) {
       const warning = node('span', '⚠');
       warning.className = 'provider-warning';
-      const warningText = check.issue ? joinText([detected[check.installation], checkIssues[check.issue]]) : detected[check.installation];
+      const warningText = check.issue ? joinText([detected[check.installation], checkIssues[check.issue]]) :
+        check.installation === 'unsupported' ? detected[check.installation] : message('externalHelpers.issue.arguments', { detail: check.arguments });
       setAttribute(warning, 'title', warningText);
       setAttribute(warning, 'aria-label', warningText);
       warning.setAttribute('role', 'img');
@@ -643,6 +644,12 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
       const issue = node('p', checkIssues[check.issue]);
       issue.dataset.checkIssue = check.issue;
       group.append(issue);
+    }
+    // The CLI does not accept what OEP passes on a run: said here before the first turn fails for that reason.
+    if (typeof check.arguments === 'string' && check.arguments) {
+      const rejected = node('p', message('externalHelpers.issue.arguments', { detail: check.arguments }));
+      rejected.dataset.checkIssue = 'arguments';
+      group.append(rejected);
     }
     if (!installed) group.append(node('p', message('externalHelpers.settings.installHelp', { name: setting.name })));
     const guide = installGuides[provider]();

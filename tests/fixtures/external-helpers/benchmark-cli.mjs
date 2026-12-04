@@ -8,6 +8,7 @@ const [provider, ...flags] = process.argv.slice(2);
 const claude = provider === 'claude_code';
 const emit = value => console.log(JSON.stringify(value));
 if (flags.includes('--version')) console.log(claude ? '1.2.3 (Claude Code)' : 'codex-cli 1.2.3');
+else if (flags.includes('--help')) console.log('Usage: synthetic [options]');
 else if (flags.includes('status')) console.log(claude ? '{"loggedIn":true,"authMethod":"api_key"}' : 'Logged in using ChatGPT');
 else {
   const task = readFileSync(0, 'utf8');
