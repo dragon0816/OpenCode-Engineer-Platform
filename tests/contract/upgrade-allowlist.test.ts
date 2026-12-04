@@ -60,7 +60,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   new KnowledgeStore(knowledge).close();
   const historical = [
     { file: web, prior: 26, latest: webLedgerVersion,
-      tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+      tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
     { file: knowledge, prior: 6, latest: 9, tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
   for (const { file, prior, latest, tables } of historical) {
@@ -708,7 +708,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV21Empty'), ...allowedEmptyTables('webV22Empty'), ...allowedEmptyTables('webV23Empty'), ...allowedEmptyTables('webV24Empty'), ...allowedEmptyTables('webV26Empty'),
       ...allowedEmptyTables('webV27Empty'), ...allowedEmptyTables('webV28Empty'), ...allowedEmptyTables('webV29Empty'), ...allowedEmptyTables('webV30Empty'),
       ...allowedEmptyTables('webV31Empty'), ...allowedEmptyTables('webV33Empty'), ...allowedEmptyTables('webV34Empty'), ...allowedEmptyTables('webV35Empty'),
-      ...allowedEmptyTables('webV37Empty'), ...allowedEmptyTables('webV38Empty'),
+      ...allowedEmptyTables('webV37Empty'), ...allowedEmptyTables('webV38Empty'), ...allowedEmptyTables('webV39Empty'),
       'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');

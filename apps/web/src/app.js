@@ -34,6 +34,7 @@ import { officeFile, renderOffice } from './office-preview.js';
 import { showBrowserHandoff } from './browser-handoff.js';
 import { bindBuilderReview } from './builder-review.js';
 import { bindBuildCards } from './build-plan.js';
+import { bindChatWorkflows } from './chat-workflow.js';
 import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriterLabel } from './project-terminal.js';
 import { bindCommandBlocks } from './command-block.js';
 import { enteredMarker, routedEntry, steerFollowUp, steerFollowUpLabel, visibleRouted, waitingRouted } from './routed-messages.js';
@@ -352,7 +353,7 @@ function toolCard(tool, previous) {
     edition.dataset.knowledgeEdition = tool.knowledgeEdition.kind;
     fields.append(edition);
   }
-  if (tool.workflow) {
+  if (tool.workflow && tool.workflow.mode !== 'preview') {
     const open = sessionButton(message('capabilities.workflow-manage'), () => void plugins.openWorkflow(tool.workflow.id, open, tool.workflow));
     fields.append(open);
     card.open = true;
@@ -384,7 +385,9 @@ function toolCard(tool, previous) {
 }
 
 // The SOP plan card's button sends its sentence as the owner's next message, like typing it.
+const chatWorkflows = bindChatWorkflows({ node, refresh });
 const buildCards = bindBuildCards({ node, button: sessionButton, openWorkflow: (id, opener) => plugins.openWorkflow(id, opener),
+  workflowOffer: chatWorkflows.offer,
   send: (text) => {
     if (send.disabled) return false;
     prompt.value = text;
@@ -486,8 +489,11 @@ function render(context) {
     updateSessionAlias();
   }
   if (state.messages) context.transcript = state.messages;
-  const transcript = context.transcript ?? [];
-  if (context.transcript || state.routed?.length) {
+  const transcript = state.previewMessages
+    ? [...(context.transcript ?? []).filter(item => !item.workflowPreview), ...state.previewMessages]
+      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+    : context.transcript ?? [];
+  if (context.transcript || state.previewMessages || state.routed?.length) {
     const follow = !context.renderedMessages || (!transcriptNavigation.isJumping() && atTranscriptEnd(messages));
     const readOnly = sessionAgent(id)?.state === 'archived';
     const offset = messages.scrollTop;
@@ -602,10 +608,12 @@ function render(context) {
         if (item.runId) placeEntered(item.runId, tool.startedAt, entry);
         if (item.runId) placeConclusions(item.runId, tool.startedAt, entry);
         entry.append(toolCard(tool, previous.get(tool.id)));
-        const buildCard = buildCards.render(tool, readOnly);
+        if (tool.workflow?.mode === 'preview' && !readOnly) entry.append(chatWorkflows.offer(context, tool.workflow, tool.id));
+        const buildCard = buildCards.render(tool, readOnly, context);
         if (buildCard) entry.append(buildCard);
       }
-      if (!readOnly && !item.unsent) {
+      if (item.workflowPreview) entry.append(chatWorkflows.result(context, item.workflowPreview, readOnly));
+      if (!readOnly && !item.unsent && !item.workflowPreview) {
         entry.append(messageActions(context, item, (reference) => {
           replies.set(id, reference);
           renderReply();

@@ -1,10 +1,11 @@
 import { companyIds } from '../runs/company-workflows.ts';
-import { workflowTool } from './permissions.ts';
+import { workflowPreviewTool, workflowTool } from './permissions.ts';
 
 type Availability = {
   workflows: readonly { id: string; approved: boolean }[];
   grantedWorkflows: readonly string[];
   workflowTools: boolean;
+  workflowPreview?: boolean;
   installedSkills: readonly string[];
   grantedSkills: readonly string[];
   availableSkills: readonly string[];
@@ -21,7 +22,7 @@ function names(items: readonly string[]) {
 }
 
 /** This turn's capability inventory comes from the local library and grants, independent of the owner's wording. */
-export function workflowChatGuidance({ workflows, grantedWorkflows, workflowTools, installedSkills, grantedSkills, availableSkills }: Availability) {
+export function workflowChatGuidance({ workflows, grantedWorkflows, workflowTools, workflowPreview, installedSkills, grantedSkills, availableSkills }: Availability) {
   const granted = new Set(grantedWorkflows);
   const imported = new Set(workflows.map(({ id }) => id));
   const missing = companyWorkflows.filter(id => !imported.has(id));
@@ -38,6 +39,9 @@ export function workflowChatGuidance({ workflows, grantedWorkflows, workflowTool
     'identify the missing step or error, and give the relevant GUI path below. Never fabricate a substitute result from chat history, search, or general knowledge.',
     `Call ${workflowTool} only for an authorized Workflow, with its exact ID and the supplied parameters. For a Workflow with an owner form, offer it before asking for form inputs. ` +
     'When the tool returns workflow_form, tell the owner to select Open Workflow (開啟工作流程) on the tool card to complete it. The card is a form offer and does not mean a run has completed.',
+    workflowPreview && `If the owner asks to test, preview, or 試跑 a Workflow, call ${workflowPreviewTool} with its exact ID, including a draft ID, and ` +
+    'the runtime parameters already provided in this conversation. Tell the owner to select Test run (試跑) to edit and submit the inline form. ' +
+    'Use recorded owner test results from this conversation to explain outcomes or plan revisions.',
     'SDE weekly report (SDE 週報) uses engineering/sde-weekly-report@1.0.0 or engineering/sde-weekly-report-v2@1.0.0. ' +
     'Use the requested variant, or an available variant if none was specified. The Skill alone cannot produce the report.',
     'The following capability names and states are local inventory data. An omitted name alone does not establish its status.',

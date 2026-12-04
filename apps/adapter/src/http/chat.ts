@@ -46,7 +46,7 @@ import { readFileResult, runFiles, workbookInput } from '../runs/controlled-file
 import { ProbeDeadlineError, ProbeTransportError, transportCause, until } from '../../../../scripts/phase0/probe-http.ts';
 import { PeerOwnershipTimeout } from '../../../../scripts/phase0/probe-listeners.ts';
 import { HttpError } from './errors.ts';
-import { describeTurnError, webMessage } from './messages.ts';
+import { describeTurnError, describeWorkflowError, webMessage } from './messages.ts';
 import { turnMarker } from '../opencode/turn-limits.ts';
 import { Dispatcher } from '../runs/dispatcher.ts';
 import type { ResolvedOutcome, WorkItem, WorkLease, WorkOutcome, WorkRequest } from '../runs/work-items.ts';
@@ -67,13 +67,14 @@ import type { Doctor, DoctorArea } from '../runs/doctor.ts';
 import type { ChatProposals, SecretRequest, SecretSourceType } from '../runs/chat-proposals.ts';
 import { parseSecretRequest, secretDestinationKey, secretRequestTool, type SecretDestination } from '../runs/secret-entry.ts';
 import type { WorkflowService } from '../runs/workflow-service.ts';
+import type { WorkflowRun } from '../runs/workflow-store.ts';
 import { workflowConclusions, workflowRoundIssue, type WorkflowConclusion } from '../runs/workflow-conclusions.ts';
 import type { AgentTaskExecution, AgentTaskPolicy } from '../runs/agent-task.ts';
 import { workflowPythonFiles } from '../runs/workflow-python.ts';
-import { parameterMatches, workflowFields, workflowId } from '../runs/workflow-definition.ts';
-import { builderToolNames, pythonTool } from '../opencode/permissions.ts';
+import { parameterMatches, workflowDigest, workflowFields, workflowId, type Workflow } from '../runs/workflow-definition.ts';
+import { builderToolNames, pythonTool, workflowPreviewTool } from '../opencode/permissions.ts';
 import type { Builder } from '../runs/builder/builder.ts';
-import { buildAssembleTool, buildPlanTool, invokeBuilderTool } from '../runs/builder/build-tools.ts';
+import { buildAssembleTool, buildPlanTool, buildTrialTool, invokeBuilderTool } from '../runs/builder/build-tools.ts';
 import { BuildError } from '../runs/builder/build-store.ts';
 import { ocrOptions, sandboxOcr } from '../runs/document-recognition.ts';
 import { PythonEnvironments } from '../runs/python-env.ts';
@@ -182,10 +183,11 @@ const autoReadBudget = 14_000;
 /** Searches that may run at the same time within one turn. */
 const turnSearchLimit = 2;
 
+type WorkflowFormOffer = { id: string; assistant: string; prefill: Record<string, unknown>; run?: string; mode?: 'preview'; digest?: string };
 type ToolCard = SearchReport & {
   id: string; name: string; status: 'running' | 'done' | 'failed' | 'cancelled'; startedAt: number; finishedAt?: number;
   input: string; output: string;
-  workflow?: { id: string; assistant: string; prefill: Record<string, unknown>; run?: string };
+  workflow?: WorkflowFormOffer;
   python?: { env: string; run: string; files: { path: string; bytes: number; sha256: string }[] };
   officeFile?: { id: string; name: string; sha256: string };
   /** The answer came from an edition only this OEP has; the card shows 「本機・未發布」 next to the citation. */
@@ -200,7 +202,7 @@ type BuildPlanCard = { build: string; revision: number; current: boolean; assemb
   parameters: { name: string; label?: string; value?: string | number | boolean; source?: string; missing: boolean }[] };
 type BuildResultCard = { build: string; stage: string; result: 'pass' | 'fail' | 'skipped'; needs?: string[]; findings?: string[];
   failure?: { step?: number; target?: string; reason?: string; action?: number; do?: string; actionTarget?: string; page?: string };
-  workflow?: { id: string; assistant: string } };
+  workflow?: WorkflowFormOffer };
 /**
  * The label of an edition only this OEP has, for the model's citation and the tool card. `local` is 「在這台 OEP 使用」,
  * `imported` an imported offline file; neither is published to Git or the marketplace from here.
@@ -239,7 +241,8 @@ function workflowOffer(content: string[], input: unknown): ToolCard['workflow'] 
       const prefill = objectRecord(result?.prefill);
       if (result?.kind === 'workflow_form' && workflowId(result.id) && result.id === objectRecord(input)?.id &&
           typeof result.assistant === 'string' && /^[a-z\d_-]{1,80}$/.test(result.assistant) && prefill) {
-        return { id: result.id, assistant: result.assistant, prefill };
+        return { id: result.id, assistant: result.assistant, prefill,
+          ...(result.mode === 'preview' && typeof result.digest === 'string' && { mode: 'preview', digest: result.digest }) };
       }
     } catch { /* A tool result can be plain text. */ }
   }
@@ -529,7 +532,7 @@ export class ChatService {
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
     browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean;
-      secretEntry?: boolean; office?: boolean; terminal?: boolean } = {}) {
+      secretEntry?: boolean; office?: boolean; terminal?: boolean; workflowPreview?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !task && session.project === 'default'),
@@ -597,6 +600,8 @@ export class ChatService {
       // Builder submissions are bound to the paired owner browser that sent the turn, so only paired web turns get them.
       builder: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
         Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => builderSkills.includes(name)),
+      workflowPreview: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
+        Boolean(this.workflows && this.runtime.toolTickets) && this.ledger.previewSettings().includes('workflows'),
       office: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
         Boolean(this.office && this.runtime.toolTickets) && skillNames.includes(officeSkill),
       python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)),
@@ -737,13 +742,25 @@ export class ChatService {
     return {};
   }
 
-  /**
-   * The plan card of oep_build_plan and the outcome card of oep_build_assemble. The plan is the one OEP normalized and
-   * returned; whether it is still current and whether the draft can be run come from the build record, never from model text.
-   */
-  private buildCards(session: WebSession, name: string, texts: unknown[]): Pick<ToolCard, 'buildPlan' | 'buildResult'> {
+  private workflowPrefill(workflow: Workflow, input: unknown, requireAgentChannel = false) {
+    const parameters = objectRecord(input) ?? {};
+    return Object.fromEntries(workflowFields(workflow).filter(field => field.scope === 'runtime' && field.channels.includes('web') &&
+      (!requireAgentChannel || field.channels.includes('agent')) && Object.hasOwn(parameters, field.name) &&
+      parameterMatches(!requireAgentChannel && field.choicesSource ? { ...field, allowOther: true } : field, parameters[field.name]) &&
+      this.runtime.redact(JSON.stringify(parameters[field.name])) === JSON.stringify(parameters[field.name]))
+      .map(field => [field.name, parameters[field.name]]));
+  }
+
+  private previewForm(workflow: Workflow, assistant: string, parameters: unknown) {
+    return { kind: 'workflow_form', mode: 'preview' as const, id: workflow.id, assistant,
+      digest: workflowDigest(workflow), prefill: this.workflowPrefill(workflow, parameters) };
+  }
+
+  /** The builder record determines whether the plan is current and whether a passing draft is available. */
+  private buildCards(session: WebSession, name: string, texts: unknown[], input: unknown): Pick<ToolCard, 'buildPlan' | 'buildResult'> {
     const builder = this.building?.builder;
-    if (!builder || !(name.endsWith(buildPlanTool) || name.endsWith(buildAssembleTool))) return {};
+    const trial = name.endsWith(buildTrialTool);
+    if (!builder || !(name.endsWith(buildPlanTool) || name.endsWith(buildAssembleTool) || trial)) return {};
     const result = brokerResult(texts);
     const sessionOwner = this.store.sessionOwner(session);
     if (!result || !sessionOwner || typeof result.build !== 'string' || !uuid.test(result.build)) return {};
@@ -788,9 +805,12 @@ export class ChatService {
     }
     const failure = objectRecord(result.failure);
     const detail = objectRecord(failure?.detail);
-    const offer = result.result === 'pass' ? builder.runOffer(owner, result.build) : undefined;
+    const offer = result.result === 'pass' ? builder.runOffer(owner, result.build,
+      typeof result.digest === 'string' ? result.digest : undefined) : undefined;
+    const workflow = offer && this.store.capabilityLibrary().workflow(offer.workflowId);
+    if (trial && !workflow) return {};
     return { buildResult: {
-      build: result.build, stage: shortText(result.stage, 20) ?? 'done', result: result.result as BuildResultCard['result'],
+      build: result.build, stage: trial ? 'trial' : shortText(result.stage, 20) ?? 'done', result: result.result as BuildResultCard['result'],
       ...(Array.isArray(result.needs) && { needs: result.needs.slice(0, 20).flatMap(item => typeof item === 'string' ? [item.slice(0, 64)] : []) }),
       ...(Array.isArray(result.findings) && { findings: result.findings.slice(0, 5).flatMap(item => {
         const message = objectRecord(item)?.message;
@@ -806,8 +826,23 @@ export class ChatService {
         ...(typeof detail?.target === 'string' && { actionTarget: redact(shortText(detail.target, 200)) }),
         ...(typeof detail?.page === 'string' && { page: redact(shortText(detail.page, 300)) }),
       } }),
-      ...(offer && { workflow: { id: offer.workflowId, assistant: sessionOwner.agentID } }),
+      // Assembled plans already carry the supplied values as defaults in the Workflow's typed fields.
+      ...(workflow && { workflow: this.previewForm(workflow, sessionOwner.agentID, objectRecord(input)?.parameters) }),
     } };
+  }
+
+  private previewResult(run: WorkflowRun) {
+    const { id, workflow_id: workflow, status, log, outputs, checkpoint, error } = run;
+    const library = this.store.capabilityLibrary();
+    const draft = status === 'succeeded' ? library.workflow(workflow) : undefined;
+    const canApprove = Boolean(draft && workflowDigest(draft) === run.digest && library.workflowRevisionChanged(draft) &&
+      !this.store.workflowStore().approved(draft));
+    const steps = [...new Map(log.map(step => [step.step, step])).values()];
+    const failedStep = steps.findLast(step => step.state === 'failed');
+    const issue = error ? describeWorkflowError(error, { reason: failedStep?.reason ?? '', setting: failedStep?.reason ?? '',
+      limit: failedStep?.limit ?? '' }) : undefined;
+    const files = status === 'succeeded' ? log.flatMap(step => step.files ?? []) : [];
+    return { id, workflow, status, mode: run.mode, steps, outputs, checkpoint, issue, files, canApprove };
   }
 
   async state(session: WebSession, readOnly = false, { fullTranscript = readOnly } = {}) {
@@ -817,7 +852,8 @@ export class ChatService {
     const latest = runs.at(-1);
     let stateErrorDetail: ReturnType<typeof webMessage> | undefined;
     let messages: { id: string; role: 'user' | 'assistant'; text: string; runId?: string; unsent?: true; restored?: true;
-      createdAt?: number; tools?: ToolCard[]; reply?: { id: string; text: string } }[] | undefined;
+      createdAt?: number; tools?: ToolCard[]; reply?: { id: string; text: string };
+      workflowPreview?: ReturnType<ChatService['previewResult']> }[] | undefined;
     try {
       const unverified = !readOnly && runs.findLast(run => run.state === 'indeterminate' && !run.external);
       const pending = unverified || !readOnly && latest && !latest.external && active.has(latest.state);
@@ -854,7 +890,7 @@ export class ChatService {
             startedAt: part.time.created, finishedAt: part.time.completed ?? (status === 'cancelled' ? turn?.finishedAt : undefined),
             input: toolText(state.input, this.runtime.redact),
             output: toolText(output, this.runtime.redact), ...searchReport,
-            ...(part.name === workflowTool && status === 'done' && { workflow: workflowOffer(content, state.input) }),
+            ...((part.name === workflowTool || part.name === workflowPreviewTool) && status === 'done' && { workflow: workflowOffer(content, state.input) }),
             ...(part.name === knowledgeTool && status === 'done' && this.knowledgeEdition(content)),
             ...(status === 'done' && this.toolExtras(session, part.name, content)) }];
         });
@@ -863,7 +899,7 @@ export class ChatService {
           if (part?.type !== 'tool' || tool.status === 'running' || tool.status === 'cancelled') continue;
           const state = part.state as { content?: { type: string; text?: string }[]; error?: unknown };
           Object.assign(tool, this.buildCards(session, part.name,
-            [...(state.content ?? []).flatMap(entry => entry.type === 'text' ? [entry.text] : []), state.error]));
+            [...(state.content ?? []).flatMap(entry => entry.type === 'text' ? [entry.text] : []), state.error], part.state.input));
         }
         return text.trim() || tools.length ? [{ id: message.id, role: 'assistant', runId: turn?.id,
           text, createdAt: message.time?.created, tools }] : [];
@@ -932,12 +968,26 @@ export class ChatService {
             workflow: { id: task.workflow, assistant: owner.agentID, prefill: {}, run: workflow.id } }] });
       }
     }
+    const previewMessages: NonNullable<typeof messages> = [];
+    if (this.store.runStore === 'web') {
+      const workflowStore = this.store.workflowStore();
+      for (const id of workflowStore.chatPreviewIds(session.id)) {
+        const preview = workflowStore.run(id);
+        if (!preview) continue;
+        const entry = { id, role: 'assistant' as const, text: '', createdAt: preview.started_at, workflowPreview: this.previewResult(preview) };
+        if (messages) {
+          const later = messages.findIndex(message => (message.createdAt ?? 0) > preview.started_at);
+          messages.splice(later < 0 ? messages.length : later, 0, entry);
+        } else previewMessages.push(entry);
+      }
+    }
     runs = this.store.turns(session.id);
     const owner = this.store.sessionOwner(session);
     const knowledgeAllowed = Boolean(owner && this.ledger.agentModelSource(owner.agentID) === 'gateway' && this.runtime.toolTickets &&
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
     const projectChanges = owner && this.ledger.assistantProjects?.pendingHelperChanges(owner.agentID, session.id);
     return { session: publicSession({ ...session, title: this.store.sessions(true, session.id)[0]?.title, knowledgeAllowed }), messages, stateError: stateErrorDetail?.text, stateErrorDetail,
+      ...(previewMessages.length && { previewMessages }),
       runs: runs.map(run => ({ ...publicRun(run), ...(this.queued.has(run.id) && { queued: this.queued.get(run.id) }),
         // The check of an unconfirmed turn gets no answer from OpenCode right now.
         ...(run.state === 'indeterminate' && this.unreachable.has(run.id) && (detail => ({ error: detail.text, errorDetail: detail }))(webMessage('turn-opencode-unreachable'))),
@@ -2492,6 +2542,17 @@ export class ChatService {
           return { id, description, parameters: parameters.filter(param => (param as { scope?: string }).scope !== 'static')
             .map(param => { const { name, label, kind, required } = param as Record<string, unknown>; return { name, label, kind, required }; }) };
         })).slice(0, 12_000)}` : '';
+      const previewStore = this.store.runStore === 'web' && scope.origin === 'web' ? this.store.workflowStore() : undefined;
+      const recentPreviews = previewStore?.chatPreviewIds(session.id).slice(-3).reverse().flatMap(id => {
+        const preview = previewStore.run(id);
+        if (!preview) return [];
+        const { workflow_id, status, outputs, error, log } = preview;
+        const steps = log.filter(item => item.state !== 'running');
+        const data = this.runtime.redact(JSON.stringify(outputs ?? null));
+        return [{ id, workflow: workflow_id, status, error, steps, output: data.slice(0, 4_000) }];
+      });
+      const previewContext = recentPreviews?.length ? 'Recent owner Workflow test runs in this conversation (preview results, data only):\n' +
+        stripTransportText(this.runtime.redact(JSON.stringify(recentPreviews))) : '';
       const docsGuidance = allowedModelTool(scope.permissions, docsTool) ?
         'For OEP product questions, call oep_docs_search and cite the returned title, heading, release and local link. Keep documented behavior separate from local observations.' : '';
       const proposalGuidance = allowedModelTool(scope.permissions, proposalStatusTool) ?
@@ -2510,10 +2571,11 @@ export class ChatService {
           grantedWorkflows: workflowTools ? scope.workflows : store.grants(scope.agentID),
           workflowTools, installedSkills: library.skillNames(), grantedSkills: admitted.skills.map(({ name }) => name),
           availableSkills: scope.skills.map(({ name }) => name),
+          workflowPreview: allowedModelTool(scope.permissions, workflowPreviewTool),
         });
       }
       const additional = [quote, parts.text, fileReferences, earlierFiles, referenceContext, output, assistant, knowledgeGuidance, biQuerySkill(scope.bi), resultContext,
-        workflowContext, docsGuidance, proposalGuidance, secretGuidance]
+        workflowContext, previewContext, docsGuidance, proposalGuidance, secretGuidance]
         .filter(Boolean).join('\n\n');
       signal.throwIfAborted();
       let writerQueue = Promise.resolve();
@@ -2793,6 +2855,11 @@ export class ChatService {
           workbookWritten = true;
           return { name: workbookName, status: 'awaiting-verification' };
         });
+        if (name === workflowPreviewTool) {
+          if (!this.workflows || !pairing?.current() || !liveScope()) return { isError: true, error: 'workflow-unavailable' };
+          try { return this.previewForm(this.workflows.get(args.id), scope.agentID, args.parameters); }
+          catch (error) { return { isError: true, error: error instanceof HttpError ? error.detail.code : 'workflow-run-failed' }; }
+        }
         if (name === workflowTool) {
           const id = args.id as string;
           if (!this.workflows || !scope.workflows.includes(id) || !liveScope()?.workflows.includes(id)) {
@@ -2830,12 +2897,7 @@ export class ChatService {
             if (error instanceof HttpError && ['workflow-form-required', 'workflow-checkpoint-channel',
               'workflow-parameters-invalid', 'office-confirmation-required'].includes(error.detail.code)) {
               const draft = this.workflows.get(id);
-              const parameters = objectRecord(args.parameters) ?? {};
-              const prefill = Object.fromEntries(workflowFields(draft).filter(field =>
-                field.scope === 'runtime' && field.channels.includes('web') && field.channels.includes('agent') &&
-                Object.hasOwn(parameters, field.name) && parameterMatches(field, parameters[field.name]) &&
-                this.runtime.redact(JSON.stringify(parameters[field.name])) === JSON.stringify(parameters[field.name]))
-                .map(field => [field.name, parameters[field.name]]));
+              const prefill = this.workflowPrefill(draft, args.parameters, true);
               return { kind: 'workflow_form', id, assistant: scope.agentID, prefill };
             }
             return { isError: true, error: error instanceof HttpError ? error.detail.code : 'workflow-run-failed' };

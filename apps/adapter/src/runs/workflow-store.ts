@@ -36,6 +36,20 @@ export class WorkflowStore {
     db.prepare('SELECT workflow_key, values_json FROM workflow_settings LIMIT 0');
     db.prepare('SELECT run_id, prompt_id, sha256, continuation FROM workflow_inputs LIMIT 0');
     db.prepare('SELECT binding_key, state FROM workflow_channel_forms LIMIT 0');
+    db.prepare('SELECT run_id, session_id FROM chat_workflow_previews LIMIT 0');
+  }
+
+  linkChatPreview(session: string, run: string) {
+    this.db.prepare('INSERT INTO chat_workflow_previews (session_id, run_id) VALUES (?, ?)').run(session, run);
+  }
+
+  chatPreviewIds(session: string) {
+    return this.db.prepare(`SELECT r.id FROM chat_workflow_previews p JOIN workflow_runs r ON r.id=p.run_id
+      WHERE p.session_id=? ORDER BY r.started_at, r.rowid`).all(session).map(row => String(row.id));
+  }
+
+  hasChatPreview(session: string, run: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM chat_workflow_previews WHERE session_id=? AND run_id=?').get(session, run));
   }
 
   settings(id: string) {

@@ -42,7 +42,8 @@ export const hostGrantsVersion = 35;
 export const terminalProjectChangesVersion = 36;
 export const routedMessagesVersion = 37;
 export const sessionModelUpdatesVersion = 38;
-export const webLedgerVersion = sessionModelUpdatesVersion;
+export const chatWorkflowPreviewsVersion = 39;
+export const webLedgerVersion = chatWorkflowPreviewsVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

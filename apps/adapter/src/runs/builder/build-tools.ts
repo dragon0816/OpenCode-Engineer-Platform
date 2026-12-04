@@ -144,7 +144,9 @@ export const builderTools = [{
     inputs: { type: 'array', maxItems: 20, items: { type: 'object', properties: { name: string(400), content: string(contentLimit) }, required: ['name', 'content'] },
       description: 'Synthetic test files staged under input/ (Skill and plugin tests)' },
     expect: string(500, 'Text that must appear in the outputs for the case to pass') },
-  description: 'Trial a checked build with synthetic or test inputs. A Workflow runs as a preview (writes are only planned). A Skill or plugin runs its tests/test_*.py in the sandbox with the build under input/build/. Results go into the proof bundle.',
+  description: 'Trial a checked build with synthetic or test inputs. A Workflow runs as a preview (writes are only planned). ' +
+    'When the owner has already supplied Workflow parameters for the trial, pass those values so the inline Test run form can start with them. ' +
+    'A Skill or plugin runs its tests/test_*.py in the sandbox with the build under input/build/. Results go into the proof bundle.',
   validate: (args: Args) => only(args, ['build', 'case', 'parameters', 'uploads', 'inputs', 'expect']) && typeof args.build === 'string' && uuid.test(args.build) &&
     caseName(args.case) &&
     optional(args.parameters, value => !!objectRecord(value) && boundedWorkflowValue(value, 64 * 1024)) &&

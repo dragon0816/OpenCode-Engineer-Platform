@@ -161,6 +161,7 @@ const assets = new Map([
   ['/host-grants.js', ['src/host-grants.js', 'text/javascript; charset=utf-8']],
   ['/builder-review.js', ['src/builder-review.js', 'text/javascript; charset=utf-8']],
   ['/build-plan.js', ['src/build-plan.js', 'text/javascript; charset=utf-8']],
+  ['/chat-workflow.js', ['src/chat-workflow.js', 'text/javascript; charset=utf-8']],
   ['/tabs.js', ['src/tabs.js', 'text/javascript; charset=utf-8']],
   ['/capability-cards.js', ['src/capability-cards.js', 'text/javascript; charset=utf-8']],
   ['/skill-details.js', ['src/skill-details.js', 'text/javascript; charset=utf-8']],
@@ -2708,12 +2709,40 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (!session || !sessionOwner(session, agentID, workspaceID) || trailing !== undefined ||
         (extra !== undefined && extra !== 'preview' && !(resource === 'references' && extra === 'document') &&
           !(extra === 'render' && (resource === 'references' || resource === 'attachments' || resource === 'artifacts')) &&
-          (resource !== 'external-files' || !/^\d{1,3}$/.test(extra)))) {
+          (resource !== 'external-files' || !/^\d{1,3}$/.test(extra)) &&
+          !(resource === 'workflow-preview' && /^[a-z\d._-]+$/.test(extra)))) {
       throw new HttpError(404, 'session-route-not-found');
     }
     const execution = store.executionProfile(agentID, workspaceID);
     if (method === 'POST' && !execution) {
       throw new HttpError(409, 'agent-inactive');
+    }
+    if (resource === 'workflow-preview') {
+      if (!enabledPreviews().includes('workflows')) throw new HttpError(404, 'route-not-found');
+      const linked = (run: unknown): run is string => typeof run === 'string' && uuid.test(run) &&
+        store.workflowStore().hasChatPreview(id, run);
+      if (method === 'GET' && linked(item) && extra) {
+        const bytes = workflows.download(item, extra, 'preview');
+        response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytes.length,
+          'Content-Disposition': `attachment; filename="${extra}"` }).end(bytes);
+        return;
+      }
+      if (method !== 'POST' || item !== undefined) throw new HttpError(404, 'session-route-not-found');
+      const { action, id: workflow, digest, parameters, run, prompt } = await body(request);
+      const notify = () => events.notify(id);
+      const preview = { session: id, notify };
+      const invoke = (operation: string, input: Record<string, unknown>) => capabilities(
+        `/api/capabilities/workflows/${operation}`, request, () => Promise.resolve(input), new AbortController().signal, undefined, preview);
+      if (action === 'start') {
+        send(response, 202, await invoke('preview', { id: workflow, digest, parameters, assistant: agentID }));
+      } else if (action === 'resume' && linked(run)) {
+        send(response, 202, await invoke('resume', { run, prompt, parameters }));
+      } else if (action === 'approve' && linked(run)) {
+        const result = await invoke('approve', { id: workflows.run(run).workflow_id, preview: run });
+        notify();
+        send(response, 200, result);
+      } else throw new HttpError(404, 'workflow-unavailable');
+      return;
     }
     const references = chat.references!;
     const referenceView = (file: ReturnType<typeof references.list>[number]) =>

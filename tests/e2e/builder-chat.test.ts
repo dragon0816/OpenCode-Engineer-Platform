@@ -1,5 +1,5 @@
 // A Workflow built from chat end to end: the built-in agent drafts, checks, trials and submits through the builder tools,
-// and the test then acts as the owner in Chromium: it opens the consent card, previews and approves in the existing panel.
+// and the owner in Chromium can test it in the transcript, then approve it through the existing review panel.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync } from 'node:fs';
@@ -151,21 +151,36 @@ test('a Workflow built from chat goes through draft, check, trial and submit, an
         await page.ready("location.hash === '' && !document.querySelector('#new-session')?.disabled");
         await page.ready(`document.querySelector('[data-session="${session}"]') !== null`);
         await page.evaluate(`document.querySelector('[data-session="${session}"]').click()`);
+        const testRun = '[data-build-plan-action=test-run]';
+        const inlineForm = '.chat-workflow-offer form';
+        const result = '.chat-workflow-result[data-workflow-result=succeeded]';
+        await page.ready(`document.querySelector('${testRun}')`, 30_000);
+        await press(page, testRun);
+        await page.ready(`document.querySelector('${inlineForm} [data-workflow-field=value]')?.value === 'ALDER-17'`);
+        await page.evaluate(`document.querySelector('${inlineForm} [data-workflow-field=value]').value = 'BIRCH-2'`);
+        await press(page, `${inlineForm} button[type=submit]`);
+        await page.ready(`document.querySelector('${result} pre')?.textContent.includes('BIRCH-2')`, 30_000);
+        assert.equal(await page.evaluate(`document.querySelector('${result} [data-workflow-action=approve]')?.disabled`), false);
+        assert.equal(await page.evaluate("document.querySelector('.workflow-preview')"), null, 'the preview ran in the chat');
+        const beforeReload = await page.evaluate<number>('performance.timeOrigin');
+        await page.command('Page.reload');
+        await page.ready(`performance.timeOrigin !== ${beforeReload} && document.querySelector('${result} pre')?.textContent.includes('BIRCH-2')`, 30_000);
         await page.ready(`document.querySelector('[data-proposal-open="${card!.requestId}"]') !== null`, 30_000);
         await press(page, `[data-proposal-open="${card!.requestId}"]`);
         await page.ready("document.querySelector('.workflow-preview [data-builder-proof]') !== null", 30_000);
         assert.match(await page.evaluate<string>("document.querySelector('[data-builder-proof]').innerText"), /normal value[\s\S]*real instrument data/);
         // No 「預覽試跑」 first: Approve is available at once and Run is the main action.
-        await page.ready("document.querySelector('[data-workflow-field=value]') !== null && " +
-          "!document.querySelector('[data-workflow-action=approve]').disabled && " +
-          "document.querySelector('[data-workflow-action=run]').classList.contains('button-primary')", 30_000)
+        await page.ready("document.querySelector('.workflow-preview [data-workflow-field=value]') !== null && " +
+          "!document.querySelector('.workflow-preview [data-workflow-action=approve]').disabled && " +
+          "document.querySelector('.workflow-preview [data-workflow-action=run]').classList.contains('button-primary')", 30_000)
           .catch(async error => {
             const panel = await page.evaluate<string>("document.querySelector('.workflow-preview')?.innerText ?? 'no panel'");
             throw new Error('The trial did not count as the preview: ' + panel.slice(0, 1500), { cause: error });
           });
-        await page.evaluate("window.confirm = () => true; document.querySelector('[data-workflow-action=approve]').click()");
+        await page.evaluate("window.confirm = () => true; document.querySelector('.workflow-preview [data-workflow-action=approve]').click()");
         // Run is shown on drafts too, so wait for the install (Approve hides) rather than for Run.
-        await page.ready("document.querySelector('[data-workflow-action=approve]').hidden && !document.querySelector('[data-workflow-action=run]').hidden", 30_000);
+        await page.ready("document.querySelector('.workflow-preview [data-workflow-action=approve]').hidden && " +
+          "!document.querySelector('.workflow-preview [data-workflow-action=run]').hidden", 30_000);
       } finally { await page.close(); }
 
       const approved = await json(await api.post('/api/capabilities/workflows/inspect', { id: draft.id }));
