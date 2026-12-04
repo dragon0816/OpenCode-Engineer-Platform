@@ -1550,3 +1550,11 @@ An independent review of the branch at `ba5638c` found nothing that blocks the r
 - [x] `npm test` (822 cases, run in parallel), three runs on the final code: 820, 820 and 818 passed, with 1 skipped each time (the opt-in bundled desktop sign-in case). The known llm-gateway-python "repair CLI bytecode" case failed in all three. The third run also failed the two cases of `local-api.test.ts` that start the whole adapter; that file took 91 s there, takes 24 s alone and passed alone twice.
 - [ ] `npm test` is not stable in parallel on this machine while other work runs on it. Across the runs of this round, one or two timing cases failed in some runs and changed from run to run; each passes alone: `opencode-delivery` (a request that is given up), `plugins` (developer packaging), `chat-turn-routing` (an interrupt that retries a Stop), `local-api`. Whether the base commit behaves the same under that load was not measured. Two failures were this branch's own and are fixed above: the cache set aside by a check that could not run, and the helper timing test.
 - [ ] Not run in this round: the same as in the section above.
+
+## 1.0.46 release (2026-12-04)
+
+- [x] Built from main `ae25f74` with no-unsigned-helpers, hotfix-signin-redirect, workflow-availability-guidance, workflow-round-conclusions and keyboard zoom. Gates: lint, typecheck, build and scan pass (0 hits); Python gateway suite OK; test:llm-gateway 79/80 (1 skipped); desktop 70/70; contracts 829/830 (1 skipped); upgrade-rollback 7/7; install 1/1. The release has no OEP-built executables (128 binaries, all on the allowlist).
+- [x] Public setup published to the share; company setup in the internal ops folder.
+- [ ] Colleague field check: no Symantec SONAR/Heur events, gateway shows 已驗證, and `klist` lists the identity provider's HTTP ticket.
+- [ ] Try keyboard zoom (Ctrl+=, Ctrl+-, Ctrl+0, number pad) in the installed window.
+- [ ] Owner check: SDE weekly form opens from chat. A Workflow revision shows a conclusion for each round.
