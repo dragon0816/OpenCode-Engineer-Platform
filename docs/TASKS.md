@@ -1786,3 +1786,10 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Block project document writes when Git output overflows, while still deferring maintenance on a timeout. Verify that startup records lasting failures once and retries temporary unavailability.
 - [x] Run the TypeScript and Windows Python task parsers against the same fixture of malformed session fields and unusual Unicode lines.
 - [x] Pass lint, typecheck and build, three consecutive Project Documents Chromium runs in both locales, builder chat, and all five project terminal cases.
+
+## 1.0.48 release (2026-12-05)
+
+- [x] Built from main `be90397`: 1.0.47 + project documents (project memory), after three independent reviews and their fixes. Gates: scan 0 hits; Python gateway OK; test:llm-gateway 84/85 (1 opt-in skip); desktop 73/73; contracts 932/948 in the first run, where 15 failures came from my TEMP override inside the repo (`project-folder-invalid`) — the 7 affected files rerun with normal TEMP pass 73/73; BI quality OK; e2e project-documents 3/3, company-workflows 8/8, builder-chat 1/1, bi-plugin 15/15; packaged upgrade-rollback 8/8, install 1/1, external-helpers 26/26, project-terminal 5/5. 128 binaries, all allowlisted.
+- [x] Public setup published to the share; company setup in the internal ops folder.
+- [ ] Owner trial of project documents in the installed GUI (`.oep/` default; switch to `docs/`; Continue unfinished work).
+- [ ] Phase 2: give helpers a public-only HANDOFF, add a Gateway summarizer, and resume the same helper across conversations in a project.
