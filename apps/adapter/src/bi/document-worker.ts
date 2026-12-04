@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { ocrFrameLimit, ocrMethods } from './document-ocr.ts';
 import type { DocumentOcr, OcrProvenance } from './document-ocr.ts';
@@ -21,17 +22,25 @@ export const convertAssetBudget = 32 * 1024 * 1024;
 /** Handles belong to one worker invocation. The result returns metadata and the worker streams image bytes separately. */
 export function convertAssetReceiver() {
   const assets = new Map<number, { mime: string; base64: string }>();
+  const handles = new Map<string, number>();
   let total = 0;
   return {
     accept(params: Record<string, unknown>) {
       const { mime, base64 } = params;
       if (typeof mime !== 'string' || !/^image\/(png|jpeg|gif|webp|svg\+xml)$/.test(mime) ||
-          typeof base64 !== 'string' || base64.length > Math.ceil(convertImageLimit / 3) * 4 ||
-          assets.size >= 100 || (total += Buffer.byteLength(base64, 'base64')) > convertAssetBudget) {
+          typeof base64 !== 'string' || base64.length > Math.ceil(convertImageLimit / 3) * 4) {
         throw new DocumentWorkerError('limit');
       }
+      const bytes = Buffer.from(base64, 'base64');
+      if (!bytes.length || bytes.length > convertImageLimit) throw new DocumentWorkerError('limit');
+      const digest = mime + ':' + createHash('sha256').update(bytes).digest('hex');
+      const existing = handles.get(digest);
+      if (existing !== undefined) return { handle: existing };
+      if (assets.size >= 100 || total + bytes.length > convertAssetBudget) throw new DocumentWorkerError('limit');
+      total += bytes.length;
       const handle = assets.size + 1;
       assets.set(handle, { mime, base64 });
+      handles.set(digest, handle);
       return { handle };
     },
     restore<T>(value: T) {
@@ -40,7 +49,6 @@ export function convertAssetReceiver() {
         if (image.handle === undefined) continue;
         const asset = assets.get(image.handle);
         if (!asset) throw new DocumentWorkerError('invalid');
-        assets.delete(image.handle);
         image.embedded = asset;
         delete image.handle;
       }

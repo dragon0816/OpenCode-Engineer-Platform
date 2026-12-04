@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 import runpy
 import sys
 from pathlib import Path
@@ -51,9 +52,11 @@ def process(operation, args, data, call, stream_assets=False):
         else:
             raise ValueError("format")
         if stream_assets and operation in ("convert-bundle", "convert-custom"):
+            markdown = "\n".join(section["text"] for section in result.get("sections", result.get("segments", [])))
+            referenced = set(re.findall(r"(?:bi-asset:image:|assets/image-)([1-9][0-9]{0,2})(?=[.)>\s])", markdown))
             for image in result.get("images", []):
                 embedded = image.pop("embedded", None)
-                if embedded:
+                if embedded and image["asset"].removeprefix("image:") in referenced:
                     try:
                         image["handle"] = call("bi.asset", **embedded)["handle"]
                     except Exception:

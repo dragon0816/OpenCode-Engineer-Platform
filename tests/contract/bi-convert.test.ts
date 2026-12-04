@@ -9,7 +9,7 @@ import { convertPolicy, importConvertSkill, validateConversion } from '../../app
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { withConversionWarnings } from '../../apps/adapter/src/telegram/progress.ts';
-import { documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
+import { convertAssetReceiver, convertImageLimit, documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
@@ -293,6 +293,21 @@ test('unattended conversion carries warnings through submission and summarizes t
   } finally { await extraction.close(); store.close(); }
 });
 
+test('image accounting counts accepted image bytes once and leaves room after a rejected image', () => {
+  const receiver = convertAssetReceiver();
+  const accept = (byte: number, bytes = convertImageLimit) => receiver.accept({ mime: 'image/png', base64: Buffer.alloc(bytes, byte).toString('base64') });
+  const first = accept(1);
+  assert.deepEqual(accept(1), first);
+  accept(2);
+  accept(3);
+  accept(4, convertImageLimit - 32);
+  assert.throws(() => accept(5), /limit/);
+  const last = accept(6, 32);
+  const restored = receiver.restore({ images: [{ ...first }, { ...first }, { ...last }] });
+  for (const image of restored.images) assert.equal(Object.hasOwn(image, 'embedded'), true);
+  assert.throws(() => accept(7, 1), /limit/);
+});
+
 test('BI reuses rich source projections by digest, Skill and agent while a trial still calls its model', async t => {
   const root = scratch(t);
   const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
@@ -370,7 +385,8 @@ test('large image bundles, unsupported art, and empty source units remain review
       target.id, false, options).id);
     assert.equal(document!.state, 'needs-attention');
     const manifest = extraction.conversionMarkdown(document!.id).manifest!;
-    assert.equal(manifest.assets.length, 3);
+    assert.equal(manifest.assets.length, 1);
+    assert.equal(extraction.conversionMarkdown(document!.id).markdown.match(/assets\/image-1\.png/g)?.length, 3);
     assert.ok(manifest.assets.every(({ bytes }) => bytes === png.length));
     assert.deepEqual(manifest.issues.map(({ code, severity }) => [code, severity]), [['unsupported', 'warning']]);
     assert.equal(extraction.acknowledgeConversion(document!.id).state, 'converted');

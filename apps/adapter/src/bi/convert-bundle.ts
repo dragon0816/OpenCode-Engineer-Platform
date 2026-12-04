@@ -128,6 +128,12 @@ const destination = (value: string) => value.startsWith('<') && value.endsWith('
 const mediaExt = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/gif', 'gif'], ['image/webp', 'webp'], ['image/svg+xml', 'svg']]);
 export const relativeAsset = /^assets\/image-(\d{1,3})\.(?:png|jpg|gif|webp|svg)$/;
 
+export function conversionAssetPath(asset: string, mime: string) {
+  const number = /^image:(\d{1,3})$/.exec(asset)?.[1];
+  const extension = mediaExt.get(mime);
+  return number && extension ? `assets/image-${number}.${extension}` : undefined;
+}
+
 function tableCells(line: string) {
   const cells = [''];
   for (const token of line.trim().match(/(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)|\\.|[^|\\\x60]+|[\\|\x60]/g) ?? []) {
@@ -201,6 +207,13 @@ function structure(markdown: string, refs: ReadonlyMap<string, string>) {
     }
   }
   return { tables, links, markup };
+}
+
+export function referencedConversionAssets(sections: AgentSection[]) {
+  const refs = linkDefinitions(sections);
+  return new Set(sections.flatMap(({ text }) => structure(text, refs).links
+    .filter(({ href, definition }) => !definition && (relativeAsset.test(href) || /^bi-asset:image:\d{1,3}$/.test(href)))
+    .map(({ href }) => href)));
 }
 
 function sectionAnchors(segments: Segment[]) {
@@ -291,9 +304,8 @@ export function bundleFromProjection(projection: Projection, policy: ConvertPoli
   assetInfo: (digest: string) => { mime: string; bytes: Uint8Array }, expected?: Segment[], baseUrl?: string) {
   const assets = Object.entries(projection.assets ?? {}).flatMap(([asset, digest]) => {
     const info = assetInfo(digest);
-    const number = /^image:(\d{1,3})$/.exec(asset)?.[1];
-    const extension = mediaExt.get(info.mime);
-    return number && extension ? [{ path: `assets/image-${number}.${extension}`, mime: info.mime, sha256: digest, bytes: info.bytes.length }] : [];
+    const path = conversionAssetPath(asset, info.mime);
+    return path ? [{ path, mime: info.mime, sha256: digest, bytes: info.bytes.length }] : [];
   });
   const segments = projection.segments.map(segment => {
     const text = markdownForAssetPaths(segment.text.replace(/\r\n?/g, '\n'), assets);

@@ -353,7 +353,8 @@ def read(data, declared="", remove_clutter=True, rich=False):
     segments = []
     assets = []
     image_limit = (8 * MAX_INLINE_BYTES) if rich else MAX_INLINE_BYTES
-    embedded_limit = 4 * ((32 * MAX_INLINE_BYTES if rich else MAX_INLINE_BYTES) // 3 + 1)
+    embedded_limit = 32 * MAX_INLINE_BYTES if rich else MAX_INLINE_BYTES
+    embedded_images = set()
     images = {image["asset"]: image for image in reader.images}
     asset_ids = {}
     for level, bullet, anchor, text in kept:
@@ -373,9 +374,14 @@ def read(data, declared="", remove_clutter=True, rich=False):
             if len(assets) < (100 if rich else 12):
                 if not embedded:
                     embedded = next((decoded for url in inline if (decoded := inline_image(url, image_limit))), None)
-                if embedded and len(embedded["base64"]) <= embedded_limit:
-                    embedded_limit -= len(embedded["base64"])
-                    image["embedded"] = embedded
+                if embedded:
+                    encoded = embedded["base64"]
+                    size = len(encoded) * 3 // 4 - len(encoded) + len(encoded.rstrip("="))
+                    if encoded in embedded_images or size <= embedded_limit:
+                        if encoded not in embedded_images:
+                            embedded_limit -= size
+                            embedded_images.add(encoded)
+                        image["embedded"] = embedded
                 assets.append({**image, "asset": replacement})
         text = _ASSET_REF.sub(lambda match: f"](bi-asset:{asset_ids.get(match[1], match[1])})", text)
         if tables:

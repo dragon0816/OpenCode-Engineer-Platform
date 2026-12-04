@@ -1,6 +1,7 @@
 """Markdown media helpers for the built-in conversion skill."""
 
 import base64
+import hashlib
 import re
 import struct
 import zlib
@@ -31,6 +32,7 @@ class Media:
     def __init__(self):
         self.images = []
         self.remaining = 32 * 1024 * 1024
+        self.by_digest = {}
 
     @staticmethod
     def unavailable(alt):
@@ -44,10 +46,16 @@ class Media:
         ) if data.startswith(signature)), None)
         if not mime and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
             mime = "image/webp"
-        if not mime or len(data) > min(self.remaining, 8 * 1024 * 1024) or len(self.images) == 100:
+        if not mime or len(data) > 8 * 1024 * 1024:
+            return self.unavailable(alt)
+        digest = hashlib.sha256(data).digest()
+        if asset := self.by_digest.get(digest):
+            return f"![{label(alt)}](bi-asset:{asset})"
+        if len(data) > self.remaining or len(self.images) == 100:
             return self.unavailable(alt)
         self.remaining -= len(data)
         asset = f"image:{len(self.images) + 1}"
+        self.by_digest[digest] = asset
         self.images.append({"asset": asset, "urls": [], "chart": False, "embedded": {
             "mime": mime, "base64": base64.b64encode(data).decode("ascii"),
         }})

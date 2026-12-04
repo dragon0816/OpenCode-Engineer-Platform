@@ -25,7 +25,7 @@ import { checkProposal, consolidate, modelCandidates, readingField, verifyCandid
 import { candidateDeletionKey, cardFingerprint, removeWorkingItems } from './working-deletions.ts';
 import type { BiWorkingDeletion } from '../../../../packages/knowledge/src/store.ts';
 import type { CandidateDecision, DocumentCandidate } from './document-validation.ts';
-import { convertImageLimit, documentWorker, DocumentWorkerError } from './document-worker.ts';
+import { convertAssetBudget, convertImageLimit, documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
 import { defaults, ingestSkillSettings, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
 import { runBenchmark, type BenchmarkRating, type BenchmarkRatings, type BenchmarkReport } from './pipeline-benchmark.ts';
@@ -40,8 +40,8 @@ import { parseCardMarkdown, verifyCardMarkdown } from './card-markdown.ts';
 import type { MarkdownIssue } from './card-markdown.ts';
 import { editReviewCard, reviewCardDocument } from './review-card-markdown.ts';
 import { atRepo } from '../../../launcher/src/paths.ts';
-import { bundleFromProjection, builtinConvertSkill, conversionBlocked, conversionNeedsAck, convertAgentOutput, convertGatewaySections, convertPolicy, ConvertFiles,
-  importConvertSkill, relativeAsset, validateConversion,
+import { bundleFromProjection, builtinConvertSkill, conversionAssetPath, conversionBlocked, conversionNeedsAck, convertAgentOutput, convertGatewaySections, convertPolicy, ConvertFiles,
+  importConvertSkill, referencedConversionAssets, relativeAsset, validateConversion,
   type ConvertAgent, type ConvertAgentOutput, type ConvertChoice, type ConvertIssue, type ConvertPolicy, type SkillPackage } from './convert-bundle.ts';
 import { DelegationError } from '../runs/delegation-ledger.ts';
 import { checkDirectory, openWorkspaceFile } from '../runs/workspace.ts';
@@ -2420,12 +2420,26 @@ export class DocumentExtraction {
 
     const apply = (output: unknown) => {
       const result = convertAgentOutput(output, projection.segments);
-      for (const { asset, embedded } of result.images ?? []) {
-        const data = Buffer.from(embedded!.base64, 'base64');
-        if (Object.hasOwn(projection.assets ?? {}, asset) || !validImage(embedded!.mime, data)) throw new ExtractionError('invalid');
-        const digest = sha256(data);
-        db.prepare('INSERT OR IGNORE INTO document_assets VALUES (?,?,?)').run(digest, embedded!.mime, data);
-        (projection.assets ??= Object.create(null) as Record<string, string>)[asset] = digest;
+      if (result.images?.length) {
+        const existing = new Set(Object.values(projection.assets ?? {}));
+        let imageBytes = [...existing].reduce((total, digest) => total + this.assetInfo(digest).bytes.length, 0);
+        const referenced = referencedConversionAssets(result.sections);
+        for (const { asset, embedded } of result.images) {
+          const path = conversionAssetPath(asset, embedded!.mime);
+          if (!referenced.has(`bi-asset:${asset}`) && (!path || !referenced.has(path))) continue;
+          const data = Buffer.from(embedded!.base64, 'base64');
+          const digest = sha256(data);
+          const earlier = projection.assets?.[asset];
+          if (earlier ? earlier !== digest : !validImage(embedded!.mime, data)) throw new ExtractionError('invalid');
+          if (earlier) continue;
+          if (!existing.has(digest)) {
+            if (imageBytes + data.length > convertAssetBudget) continue;
+            existing.add(digest);
+            imageBytes += data.length;
+          }
+          db.prepare('INSERT OR IGNORE INTO document_assets VALUES (?,?,?)').run(digest, embedded!.mime, data);
+          (projection.assets ??= Object.create(null) as Record<string, string>)[asset] = digest;
+        }
       }
       const sections = new Map(result.sections.map(({ locator, text }) => [locator, text]));
       projection.segments = projection.segments.map(segment => ({ ...segment, text: sections.get(segment.locator) ?? '' }));
@@ -2522,12 +2536,19 @@ export class DocumentExtraction {
       }
     }));
     let textBytes = projection.segments.reduce((sum, segment) => sum + Buffer.byteLength(segment.text), 0);
+    let imageBytes = 0;
+    const embedded = new Set<string>();
     for (const [index, { asset, chart, urls }] of images.entries()) {
       signal.throwIfAborted();
       const image = downloaded[index];
       if (!image) continue;
       const { type, bytes } = image;
       const digest = sha256(bytes);
+      if (!embedded.has(digest)) {
+        if (imageBytes + bytes.length > convertAssetBudget) continue;
+        imageBytes += bytes.length;
+        embedded.add(digest);
+      }
       db.prepare('INSERT OR IGNORE INTO document_assets VALUES (?,?,?)').run(digest, type, bytes);
       assets[asset] = digest;
       if (validImage(type, bytes) && urls.length) (projection.imageSources ??= []).push({ asset, urls });
