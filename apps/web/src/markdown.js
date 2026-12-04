@@ -96,7 +96,7 @@ function appendMarkdownList(target, lines, start, renderImage) {
 
 function tableCells(line) {
   const cells = [''];
-  for (const token of line.trim().match(/\\.|[^|\\]+|\\|\|/g) ?? []) {
+  for (const token of line.trim().match(/(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)|\\.|[^|\\\x60]+|[\\|\x60]/g) ?? []) {
     if (token === '|') cells.push('');
     else cells[cells.length - 1] += token;
   }

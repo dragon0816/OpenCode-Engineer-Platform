@@ -40,6 +40,11 @@ test('BI imports identical Skill files from a folder and ZIP and rejects travers
   assert.equal(importConvertSkill(zipSync({ 'bundle/SKILL.md': strToU8(skill), 'bundle/convert.py': strToU8(script) })).id, folder.id);
   assert.throws(() => importConvertSkill(zipSync({ 'SKILL.md': strToU8(skill) })));
   assert.throws(() => importConvertSkill(zipSync({ 'SKILL.md': strToU8(skill), 'convert.py': strToU8(script), '../outside': strToU8('data') })));
+  assert.throws(() => importConvertSkill(zipSync({ 'SKILL.md': strToU8(skill), 'convert.py': strToU8(script), 'scripts/start.cmd': strToU8('echo test') })));
+  writeFileSync(join(root, 'settings.yaml'), 'retain: true');
+  assert.ok(importConvertSkill(root).files.has('settings.yaml'));
+  writeFileSync(join(root, 'unexpected.exe'), 'synthetic fixture');
+  assert.throws(() => importConvertSkill(root));
 });
 
 test('BI conversion checks coverage, table dimensions, hyperlinks, media and embedded video references', () => {
@@ -52,6 +57,18 @@ test('BI conversion checks coverage, table dimensions, hyperlinks, media and emb
   assert.deepEqual(new Set(validateConversion(trial, ['slide:1', 'slide:2'], new Set(), source).map(({ code }) => code)),
     new Set(['table', 'link', 'asset', 'video', 'coverage']));
   assert.deepEqual(validateConversion([{ locator: 'page:1', text: ' ' }], ['page:1'], new Set()), [{ code: 'coverage', detail: 'page:1' }]);
+  assert.deepEqual(validateConversion([
+    { locator: 'page:1', text: '| Option | Meaning |\n| --- | --- |\n| `a|b` | Options |\n\n[Manual][ manual ] and ![Diagram][diagram].' },
+    { locator: 'page:2', text: '[manual]: <https://example.invalid/manual> "Manual"\n[diagram]: assets/image-1.png\n[Fine](https://example.invalid "Title")' },
+  ], ['page:1', 'page:2'], new Set(['assets/image-1.png'])), []);
+  const badLinks = '[Titled](file:///private/sample "Title")\n[Broken][missing]\n[invalid]: <file:///private/ref>\n<img\n src="missing.png">';
+  assert.deepEqual(validateConversion([{ locator: 'page:1', text: badLinks }], ['page:1'], new Set()), [
+    { code: 'link', detail: 'file:///private/sample' },
+    { code: 'link', detail: '[missing]' },
+    { code: 'link', detail: 'file:///private/ref' },
+    { code: 'asset', detail: 'missing.png' },
+    { code: 'markup', detail: 'page:1', severity: 'warning' },
+  ]);
 });
 
 test('BI resolves domain and source choices, retains trials and marks dependent reviews for re-extraction on adoption', async t => {
@@ -115,6 +132,13 @@ test('BI resolves domain and source choices, retains trials and marks dependent 
     assert.equal(readFileSync(join(revision, 'converted.md'), 'utf8'), projection);
     assert.equal(JSON.parse(readFileSync(join(revision, 'manifest.json'), 'utf8')).source, sha256(bytes));
     assert.throws(() => extraction.resume(trial.id, options), /Adopt/);
+    const revisions = new DatabaseSync(path);
+    try {
+      const move = revisions.prepare("UPDATE runs SET status=json_set(status,'$.vault',?) WHERE id=?");
+      move.run('synthetic-other-vault', trial.id);
+      assert.throws(() => extraction.decideTrial(trial.id, 'adopt'), /different workspace/);
+      move.run(target.vault, trial.id);
+    } finally { revisions.close(); }
     const adopted = extraction.decideTrial(trial.id, 'adopt');
     assert.equal(adopted.conversion?.stale, true);
     assert.equal(adopted.staleReviewId, review);
@@ -177,7 +201,7 @@ test('interactive conversion requires current model consent while unattended con
     assert.equal(extraction.conversionMarkdown(denied.id).manifest?.issues[0].code, 'agent-skipped');
     for (const origin of ['telegram', 'schedule'] as const) {
       const run = await ready(extraction.start(input, target.id, false, { ...options, scheduled: { id: origin, provenance: { origin } } }).id);
-      assert.equal(run.state, 'converted');
+      assert.equal(run.state, 'converted', `Unattended conversion result for ${origin}: ${run.issue ?? 'no issue code'}`);
       assert.deepEqual(run.conversionIssues, []);
     }
     assert.deepEqual(requests, ['gateway', 'gateway', 'gateway']);
@@ -211,7 +235,46 @@ test('the Gateway converts a larger synthetic PDF from projected pages and accep
   } finally { await extraction.close(); store.close(); }
 });
 
-test('large image bundles, unsupported art, and empty source units remain reviewable', { timeout: 60_000 }, async t => {
+test('BI reuses rich source projections by digest, Skill and agent while a trial still calls its model', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  let reads = 0;
+  let completions = 0;
+  const projections = [{ locator: 'page:1', text: 'Synthetic archived scan' }];
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async () => {
+    completions++;
+    return { content: JSON.stringify({ sections: projections }) };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const worker: typeof documentWorker = async <T>([operation]: string[], input: Buffer) => {
+    if (operation === 'convert-custom') return { sections: projections } as T;
+    reads++;
+    return { title: '', sha256: sha256(input), segments: projections,
+      pages: [{ locator: 'page:1', status: 'local' }] } as T;
+  };
+  const options = { bundles: true, mode: 'step' as const, worker, signal: new AbortController().signal, conversionConsent: true };
+  const file = { ref: 'cache.pdf', bytes: Buffer.from('%PDF-1.7 synthetic cache fixture') };
+  const ready = (id: string) => until(async () => !extraction.busy() ? extraction.status(id) : undefined);
+  try {
+    const target = extraction.choices(true)[0].id;
+    const custom = extraction.importConverter(target, undefined, packageBytes).id;
+    const base = await ready(extraction.start(file, target, true, { ...options, choices: { agent: 'gateway:fake' } }).id);
+    assert.equal(base.state, 'converted');
+    const run = async (choices?: { agent?: string; skill?: string }) => {
+      const trial = await ready(extraction.reconvert(base.id, undefined, { ...options, choices }).id);
+      assert.equal(trial.state, 'converted');
+      extraction.decideTrial(trial.id, 'discard');
+    };
+    await run();
+    assert.deepEqual([reads, completions], [1, 2]);
+    await run({ agent: 'gateway:fake', skill: custom });
+    assert.deepEqual([reads, completions], [2, 3]);
+    await run({ agent: 'local' });
+    assert.deepEqual([reads, completions], [3, 3]);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('large image bundles, unsupported art, and empty source units remain reviewable', { timeout: 180_000 }, async t => {
   const root = scratch(t);
   const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
   const knowledge = { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>;

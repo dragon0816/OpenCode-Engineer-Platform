@@ -1937,8 +1937,8 @@ test('installs BI Knowledge and publishes cited PDF and HTTPS evidence through o
   } finally { await web.close(); }
 });
 
-test('loads imported domain packs and repairs candidate evidence in both Chromium locales after upgrading from 1.4.1',
-  { timeout: 300_000 }, async () => {
+test('loads imported domain packs and repairs candidate evidence in both Chromium locales after upgrading through 1.5.0',
+  { timeout: 420_000 }, async () => {
     const root = dataDirectory();
     const profile = join(root, 'profile');
     const audit = join(root, 'audit');
@@ -2039,16 +2039,37 @@ test('loads imported domain packs and repairs candidate evidence in both Chromiu
       const update = '[...document.querySelectorAll("#plugins-list button")].find(button => button.textContent === "從檔案更新")';
       await browser.ready(`${update}?.checkVisibility()`);
       await browser.evaluate(`${update}.click()`);
+      await consentPlugin(browser, previousPackage(root, '1.5.0'));
+      assert.equal((await (await api.get('/api/plugins')).json())[0].version, '1.5.0');
+      await openBuilder(browser);
+      await visible('run-ingest');
+      assert.match(await builderText(browser, 'source-preview'), /SYN-ALPHA/);
+      await showStage(browser, 'sources');
+      if (!await browser.evaluate('document.querySelector("#bi-builder-consent").checked')) await click(browser, '#bi-builder-consent');
+      await click(browser, '#bi-builder-import-workspace');
+      await sourceFeedback(browser, 'Synthetic domain packs', 60_000);
+      await showStage(browser, 'testing');
+      await click(browser, '#bi-builder-prepare-workspace');
+      await visible('submit');
+      const review150 = await stage(browser, api);
+      const draft150 = await (await api.post(endpoint, { action: 'compare', id: review150.id })).json();
+      assert.equal(draft150.candidate.cards.length, 3);
+      await click(browser, '#open-capabilities');
+      await browser.ready(`${update}?.checkVisibility()`);
+      await browser.evaluate(`${update}.click()`);
       await consentPlugin(browser, archive);
       const [installed] = await (await api.get('/api/plugins')).json();
-      assert.equal(installed.previousVersion, '1.4.1');
+      assert.equal(installed.previousVersion, '1.5.0');
       assert.equal(installed.version, '1.7.0');
       const kept = await (await api.post(endpoint, { action: 'compare', id: legacyReview.id })).json();
       assert.deepEqual(kept.candidate, oldDraft.candidate);
+      const kept150 = await (await api.post(endpoint, { action: 'compare', id: review150.id })).json();
+      assert.deepEqual(kept150.candidate, draft150.candidate);
       await openBuilder(browser);
-      assert.match(await builderText(browser, 'schema'), /Synthetic 1\.4\.1 KB/);
-      await visible('run-ingest');
-      assert.match(await builderText(browser, 'source-preview'), /SYN-ALPHA/);
+      assert.match(await builderText(browser, 'schema'), /Synthetic domain packs/);
+      const legacySchema = await browser.evaluate<string>(`[...document.querySelector('#bi-builder-schema').options]
+        .find(option => option.textContent.includes('Synthetic 1.4.1 KB')).value`);
+      await chooseOption(browser, '#bi-builder-schema', legacySchema);
       await showStage(browser, 'testing');
       await openSettings(browser, 'testing');
       await chooseScope(browser, 'aerospace');

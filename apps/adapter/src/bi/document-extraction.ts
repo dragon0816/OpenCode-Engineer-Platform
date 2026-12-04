@@ -81,6 +81,7 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   linkTimedOut?: boolean;
   helperIssue?: string;
   convertPolicy?: ConvertPolicy;
+  convertVault?: string;
   convertOverride?: ConvertChoice;
   trial?: { parent: string; expected: number; disposed?: 'adopted' | 'discarded' };
   activeTrial?: string;
@@ -208,6 +209,8 @@ export class DocumentExtraction {
     try {
       db.exec(`CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, projection TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS document_assets (id TEXT PRIMARY KEY, mime TEXT NOT NULL, bytes BLOB NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS convert_projections (id TEXT PRIMARY KEY, source TEXT NOT NULL, projection TEXT NOT NULL) STRICT;
+        CREATE INDEX IF NOT EXISTS convert_projections_source ON convert_projections(source);
         CREATE TABLE IF NOT EXISTS pdf_originals (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS html_originals (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS schemas (digest TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
@@ -993,7 +996,11 @@ export class DocumentExtraction {
     db.exec('BEGIN IMMEDIATE');
     try {
       const removeAsset = db.prepare(`DELETE FROM document_assets WHERE id=? AND NOT EXISTS (
-        SELECT 1 FROM documents, json_each(projection,'$.assets') WHERE value=?)`);
+        SELECT 1 FROM documents, json_each(projection,'$.assets') WHERE value=?
+        UNION ALL SELECT 1 FROM convert_projections, json_each(projection,'$.assets') WHERE value=?)`);
+      const releaseAssets = (body: unknown) => {
+        for (const asset of Object.values((JSON.parse(String(body)) as Projection).assets ?? {})) removeAsset.run(asset, asset, asset);
+      };
       for (const run of runs) {
         const { id, trial, source: { documentId, sha256: digest, retained } } = run;
         if (!(trial ? deleted.has(trial.parent) : deleted.has(id))) continue;
@@ -1002,10 +1009,11 @@ export class DocumentExtraction {
         if (retained && !liveOriginals.has(retained)) this.convertFiles.removeOriginal(retained);
         if (documentId && !liveDocuments.has(documentId)) {
           const row = db.prepare('DELETE FROM documents WHERE id=? RETURNING projection').get(documentId);
-          const assets = row ? Object.values((JSON.parse(String(row.projection)) as Projection).assets ?? {}) : [];
-          for (const asset of assets) removeAsset.run(asset, asset);
+          if (row) releaseAssets(row.projection);
         }
         if (digest && !liveOriginals.has(digest)) {
+          const projected = db.prepare('DELETE FROM convert_projections WHERE source=? RETURNING projection').all(digest);
+          for (const { projection } of projected) releaseAssets(projection);
           db.prepare('DELETE FROM pdf_originals WHERE digest=?').run(digest);
           db.prepare('DELETE FROM html_originals WHERE digest=?').run(digest);
         }
@@ -1396,6 +1404,7 @@ export class DocumentExtraction {
     const parent = this.load(trial.trial.parent);
     const scope = this.conversionKey(parent);
     if (!scope || parent.sourceRemoved) throw new Error('BI source has been removed');
+    if (parent.vault !== trial.vault) throw new Error('BI conversion trial belongs to a different workspace');
     const store = this.knowledge.reviewStore;
     if (decision === 'adopt') {
       const needsAck = conversionNeedsAck(trial.conversionIssues);
@@ -1405,7 +1414,8 @@ export class DocumentExtraction {
       if (store.conversionRevision(scope)?.artifact !== trial.source.documentId) {
         store.reviseConversion(scope, trial.trial.expected, null, this.conversionReviews(parent, scope), trial.source.documentId);
       }
-      if (trial.convertOverride) this.saveConvertSource(parent.vault!, parent.source.requestedUrl ?? parent.source.ref, trial.convertOverride);
+      if (trial.convertOverride) this.saveConvertSource(trial.convertVault ?? parent.convertVault ?? parent.vault!,
+        parent.source.requestedUrl ?? parent.source.ref, trial.convertOverride);
       if (parent.stage === 'convert' && parent.state === 'needs-attention') {
         parent.state = 'converted';
         parent.mode = 'step';
@@ -1688,12 +1698,14 @@ export class DocumentExtraction {
     if (this.running) throw new Error('Extraction already active');
     let target = typeof schema === 'string' ? this.targets(Boolean(options)).get(schema) : undefined;
     if (!target || !(target.schema.document.fields as string[]).length) throw new Error('Schema unavailable');
-    const policyVault = target.vault;
+    const parent = options?.trial && this.load(options.trial.parent);
+    const policyVault = parent ? parent.convertVault ?? target.vault : target.vault;
     const working = options && this.workspaces.get(target.vault);
     if (options?.title !== undefined && !working) {
       const title = string(options.title, 'title', 100).trim();
       target = { ...target, title, vault: 'bi-build-' + sha256(canonical([title, target.schema.sha256])), install: true };
     }
+    if (parent?.vault) target = { ...target, vault: parent.vault, title: parent.title ?? target.title };
     const ref = options?.retained?.ref ?? ('url' in input ? this.publicUrl(input.url) : input.ref);
     string(ref, 'source', 2048);
     if ('ref' in input) {
@@ -1730,7 +1742,7 @@ export class DocumentExtraction {
       schema: target.schema.id, state: 'converting',
       completedChunks: 0, totalChunks: 0, candidates: [], checkpoint,
       ...(options?.trial && { trial: options.trial }),
-      ...(convertSelection && { convertPolicy: convertSelection, convertOverride }),
+      ...(convertSelection && { convertPolicy: convertSelection, convertOverride, convertVault: policyVault }),
       ...(packDomain && { reviewDomain: packDomain.id }),
       ...(options && { vault: target.vault, title: target.title, mode: options.mode ?? 'automatic', stage: 'convert' as const,
         settingsKey: String(schema) }),
@@ -2310,15 +2322,26 @@ export class DocumentExtraction {
     const db = this.database();
     const existing = db.prepare('SELECT projection FROM documents WHERE id=?').get(id);
     const cached = existing && JSON.parse(String(existing.projection)) as Projection;
+    const skill = status.convertPolicy && this.converter(policyVault!, status.convertPolicy.skill);
     const rasterCapable = kind === 'pdf' || kind === 'image';
+    const vision = this.knowledge.ocrVision;
+    const preferred = this.model?.();
+    const visionAlias = (rasterCapable ? agentAllowed : allowVision) && settings.ocr.mode !== 'local' ? vision?.select(preferred) : undefined;
+    const richKey = skill && (rasterCapable || kind === 'html') ? sha256(canonical([
+      'rich-reader-v1', kind, charset, source.sha256, skill.files.size ? skill.id : sha256(skill.instructions),
+      status.convertPolicy!.agent, source.url ?? '', [...imageOrigins].sort(),
+      htmlExtractorVersion, settings.ocr, visionAlias ?? '', allowVision, agentAllowed, removeClutter,
+    ])) : undefined;
+    const richCached = richKey && db.prepare('SELECT projection FROM convert_projections WHERE id=?').get(richKey);
     const recognize = rasterCapable ? documentOcr(
       rich && !agentAllowed ? { ...settings.ocr, mode: 'local' } : settings.ocr,
-      !rich || agentAllowed ? this.knowledge.ocrVision : undefined, this.model?.()) : undefined;
+      !rich || agentAllowed ? vision : undefined, preferred) : undefined;
     const reuse = !rich && !reconvert && cached && (kind !== 'html' || cached.htmlVersion === htmlExtractorVersion) &&
       (!rasterCapable || (cached.pages?.length && cached.pages.every(({ status }) => status === 'text-layer')));
     const args = [rich ? 'convert-bundle' : 'convert', kind, charset, ...(kind === 'html' && !removeClutter ? ['keep-clutter'] : [])];
     // Office has already been projected to bounded UTF-8 on the host. Preserve its slide/paragraph blocks.
-    const projection = reuse ? cached : office ? officeProjection(bytes, source.sha256) : await worker<Projection>(args, bytes, signal, recognize &&
+    const projection = richCached ? JSON.parse(String(richCached.projection)) as Projection : reuse ? cached :
+      office ? officeProjection(bytes, source.sha256) : await worker<Projection>(args, bytes, signal, recognize &&
       (async (params, workerSignal) => {
         const { status: pageStatus, warning, ocr, ...result } = await recognize(params, workerSignal);
         const page = { locator: `page:${params.page}`, status: pageStatus, warning, ocr };
@@ -2327,15 +2350,22 @@ export class DocumentExtraction {
         return { status: pageStatus, warning, ocr, ...result };
       }));
     if (projection.sha256 !== source.sha256) throw new ExtractionError('invalid');
-    if ((kind === 'html' || rich) && !reuse) await this.convertImages(projection, source.url, imageOrigins, settings.ocr, allowVision, signal);
+    if ((kind === 'html' || rich) && !reuse && !richCached) {
+      const images = projection.images?.length ?? 0;
+      await this.convertImages(projection, source.url, imageOrigins, settings.ocr, allowVision, signal);
+      if (richKey && projection.segments.length && projection.segments.every(({ unit }) => unit !== 'unsupported') &&
+          !projection.pages?.some(({ status }) => status === 'failed') && images === Object.keys(projection.assets ?? {}).length) {
+        db.prepare('INSERT OR IGNORE INTO convert_projections VALUES (?,?,?)').run(richKey, source.sha256, JSON.stringify(projection));
+      }
+    }
     status.pages = projection.pages?.length ? projection.pages : undefined;
     source.title = projection.title || source.ref;
     if (!projection.segments.length && !rich) throw new ExtractionError('ocr');
     const recognized = projection.pages?.some(({ status }) => status !== 'text-layer');
     const legacyHtml = kind === 'html' && projection.htmlVersion !== htmlExtractorVersion;
     const extractor = kind === 'html' ? (legacyHtml ? 'html-legacy' : htmlExtractor) : kind;
-    if (status.convertPolicy) {
-      await this.finishConversion(projection, status, policyVault!, kind, bytes, worker, signal, agentAllowed, options?.inbox?.beforeRequest, office);
+    if (skill) {
+      await this.finishConversion(projection, status, skill, kind, bytes, worker, signal, agentAllowed, options?.inbox?.beforeRequest, office);
       return { segments: projection.segments, extractor, removedBlocks: projection.removedBlocks };
     }
     const body = JSON.stringify(projection);
@@ -2364,12 +2394,11 @@ export class DocumentExtraction {
     return { mime: String(row.mime), bytes: row.bytes };
   }
 
-  private async finishConversion(projection: Projection, status: StoredStatus, vault: string, kind: FileKind, bytes: Buffer,
+  private async finishConversion(projection: Projection, status: StoredStatus, skill: SkillPackage, kind: FileKind, bytes: Buffer,
     worker: typeof documentWorker, signal: AbortSignal, agentAllowed: boolean, authorized?: () => void, limited = false) {
     const policy = status.convertPolicy!;
     const { source } = status;
     const db = this.database();
-    const skill = this.converter(vault, policy.skill);
     projection.sha256 = source.retained!;
     const inventory = [...new Set([
       ...projection.segments.map(({ locator }) => locator),

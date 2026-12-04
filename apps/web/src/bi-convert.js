@@ -15,6 +15,7 @@ const checkLabels = {
   'agent-skipped': () => message('biConvert.issue.agentSkipped'),
   'unsupported': detail => message('biConvert.issue.unsupported', { detail }),
   'office-projection': () => message('biConvert.issue.officeProjection'),
+  markup: detail => message('biConvert.issue.markup', { detail }),
 };
 
 export function canAcknowledgeConversion(run) {

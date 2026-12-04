@@ -3211,3 +3211,12 @@ Branch `t3/fix-1043-terminal`, on top of the entry above. An independent review 
 - Share custom conversion Skills as local ZIP files. Marketplace delivery and citation anchors more detailed than page, slide or sheet are future work.
 
 The MVP ships as BI Knowledge 1.7.0. Conversion starts with the built-in script and runs a Gateway model or external assistant when one is selected. The owner applies changes from the linked project in BI.
+
+## 2026-12-04 BI Convert MVP release review
+
+- Interactive conversions use the current 「使用模型」 checkbox. The bundle records when the selected agent was skipped, and scans can still use local OCR. Unattended intake uses the configured provider.
+- The built-in converter records blank and unsupported pages, slides, sheets, and images. Asset bytes travel in separate worker messages. The owner can acknowledge warnings and continue, or edit the converted Markdown. Broken references, missing sections, and invalid tables still block adoption. Large Office files can use the existing Office text projection.
+- Gateway conversion accepts fenced JSON and uses a longer completion deadline. Large inputs send extracted sections and asset metadata. The reader caches reusable OCR and image results by source, Skill, agent, and recognition settings. A new trial can still ask its agent for a fresh conversion.
+- Opening domain authoring replaces a dead project binding. Resynchronization previews the changes from the current BI settings and requires confirmation against that diff.
+- Source deletion removes unreferenced originals, conversion artifacts, and trials. Published editions retain their cited evidence.
+- Conversion uses Cursor's sandbox and disables Codex web search. The helper deadline increases with input size and section count. Standalone candidate repair continues to use the existing Gateway flow.
