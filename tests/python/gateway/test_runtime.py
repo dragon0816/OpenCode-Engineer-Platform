@@ -317,6 +317,16 @@ class TokenRefresh(HomeCase):
                                         platform="win32")
         self.assertEqual(expired.code, "expired_token")
 
+    def test_broken_pywin32_uses_the_shipped_compatibility_script(self) -> None:
+        token = fake_jwt(20 * 86400)
+        with mock_patch.object(token_refresh, "load_sspi", side_effect=ImportError("synthetic DLL load failure")):
+            result = token_refresh.refresh(self.paths, settings(), runner=self.runner(0, "OEP-TOKEN:" + token),
+                                           platform="win32")
+        self.assertEqual(result.code, "renewed")
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.calls[0][5], "-File")
+        self.assertTrue(self.calls[0][6].endswith("refresh-token.ps1"))
+
     def test_not_due_and_no_upstream(self) -> None:
         secrets_file.set_value(self.paths.secrets, TOKEN_VARIABLE, fake_jwt(20 * 86400))
         self.assertEqual(token_refresh.refresh(self.paths, settings(), runner=self.runner(0), platform="win32").code,

@@ -164,7 +164,7 @@ def acquire(service: str, sign_in_path: str, runner: Runner) -> tuple[int, str]:
         return ticket, ""
     try:
         sspi = load_sspi()
-    except ModuleNotFoundError:
+    except ImportError:
         return compatibility_token(service, sign_in_path, runner, 120.0)
     result, token = negotiate.get_token(service, sign_in_path, sspi)
     if result in {negotiate.EXIT_REJECTED, negotiate.EXIT_PROXY}:
@@ -221,8 +221,6 @@ def refresh(
         if isinstance(error, SecurityBlock) or security_blocked(str(error), getattr(error, "winerror", None)):
             return _failed(paths, BLOCKED, BLOCKED_MESSAGE)
         return _failed(paths, "script_failed", "Windows sign-in did not finish.")
-    except ImportError:
-        return _failed(paths, "script_failed", "Windows sign-in could not load its required components.")
     except subprocess.TimeoutExpired:
         return _failed(paths, "script_failed", "Windows sign-in timed out.")
     if result:
