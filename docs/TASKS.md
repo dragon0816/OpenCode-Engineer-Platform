@@ -1545,3 +1545,13 @@ An independent review of the branch at `ba5638c` found nothing that blocks the r
 - [x] Derive the saved HTML flag from the retained copy, use the catalogued unsafe external copy code, and account for accepted image bytes once.
 - [x] Windows verification passed for lint, typecheck, build, and the source scan with zero hits in 1,827 files. Passed 27 BI contracts, the web i18n contract, and all eight standalone conversion-quality fixtures.
 - [x] All 15 BI Chromium tests passed in three groups with separate data directories under `.phase0/`. The scheduled Telegram test verified the warning count and finding in Telegram and in the review screen. The Markdown test verified editing and publishing an immutable citation in both locales.
+
+### Follow-up review
+
+- [x] Check raw Markdown for script tags and event-handler attributes, including the five cases from the follow-up review. Verify that valid fences, literal section markers, and editor previews preserve the source text.
+- [x] Normalize Office chart and drawing references during validation, localize missing references, and update the conversion prompt. Verify that blank connectors and header or footer logos do not count as content and legacy text comments still count.
+- [x] Verify Gateway requests and retries preserve a synthetic 600-row workbook. Deduplicate returned images, warn when additional images are skipped, and report the 100-request cap.
+- [x] Cache conversion checks by revision and keep both run lists available when a projection is missing.
+- [x] Build the standalone BI plugin and pass all nine synthetic conversion-quality fixtures. Pass all 15 Chromium cases across three groups and targeted reruns of the two Telegram cases.
+- [x] Diagnose the review checkout's `pin-verify` failure. The checkout had the OpenCode client but lacked `.phase0/assets/unpacked/opencode.exe` and `.phase0/source/openapi.json`. After `npm ci`, `scripts/phase0/fetch-pins.ps1 -WindowsOnly` verified the Windows archive, executable, OpenAPI document, and client lockfile against the 2.3.2 pin. Chromium started OpenCode 2.3.2 with the native Windows profile and disposable OEP data under `.phase0/`.
+- [x] Pass lint on 970 files, typecheck, build, and the source scan with zero hits across 1,829 files. Pass 152 BI, Telegram, external helper, knowledge, attachment, plugin, and web i18n contracts, plus 87 document, delegation, and related contracts. The supplemental secret routes fixture passed with its synthetic project under the checkout's allowed `.phase0/tmp` directory.
