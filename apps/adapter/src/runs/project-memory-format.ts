@@ -6,6 +6,8 @@ import { projectDocumentNames, type ProjectDocumentName } from './project-docume
 
 export const projectMemoryLimits = {
   file: 48 * 1024, sessions: 20, completedTasks: 20, decisionTitles: 5, summary: 768, item: 512,
+  evidenceEntries: 2048, evidenceBytes: 16 * 1024 * 1024, evidenceFileBytes: 512 * 1024, evidenceDepth: 16,
+  docsScan: 16 * 1024 * 1024, gitBytes: 256 * 1024, gitTimeout: 5000, transactionTimeout: 30_000,
   projection: 4 * 1024, repositoryGuidance: 1024, diffs: 20, diffBytes: 64 * 1024, archiveFile: 16 * 1024 * 1024, receipts: 128,
 };
 export const memoryDiffPath = '.oep/diffs.json';
@@ -16,6 +18,7 @@ export const projectDocumentsTool = 'oep_project_docs_update';
 export const memoryHash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 export const invalidMemory = () => new HttpError(400, 'project-memory-invalid');
 export const oversizedMemory = () => new HttpError(400, 'project-memory-size');
+export const ownerContent = () => new HttpError(409, 'project-memory-owner-content');
 export const memoryConflict = () => new HttpError(409, 'project-memory-conflict');
 export const memoryRevisionPattern = /^[a-f\d]{64}$/;
 export const archiveMonthPattern = /^(?:\d{4}-(?:0[1-9]|1[0-2])|DECISIONS-\d{4})\.md$/;
@@ -23,7 +26,7 @@ export type MemoryRedact = (text: string) => string;
 export type MemorySource = { session: string; run: string; at: number };
 export type MemorySummary = MemorySource & { text: string };
 export type MemoryDiff = { revision: string; files: { name: ProjectDocumentName; before: string; after: string; clipped: boolean }[] };
-export type MemoryChanges = { tasks?: number; decisions?: number; handoff?: true; plan?: true; architecture?: true; requirements?: true };
+export type MemoryChanges = { tasks?: number; decisions?: number; handoff?: true; plan?: true; architecture?: true; requirements?: true; skipped?: number; limited?: true };
 export type MemoryEvidence = { applied: number; staged: number; commands: number; tests?: number };
 export const taskStatuses = ['todo', 'doing', 'done', 'blocked'] as const;
 export type TaskStatus = (typeof taskStatuses)[number];
@@ -68,9 +71,69 @@ export function withinMemoryBytes(value: string, maximum: number) {
   return value.slice(0, end);
 }
 
+const privateKeyBlock = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gi;
+
 export function safeMarkdown(value: string, redact: MemoryRedact) {
-  return value.replace(/\r\n?/g, '\n').replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gi, '')
+  return value.replace(/\r\n?/g, '\n').replace(privateKeyBlock, '')
     .split('\n').map(line => cleanMemoryText(line, redact)).join('\n');
+}
+
+export const memoryLines = (text: string) => text.match(/[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+$/g) ?? [];
+export const lineText = (line: string) => line.replace(/\r\n$|[\r\n]$/, '');
+export const documentEol = (text: string) => /\r\n|\n|\r/.exec(text)?.[0] ?? '\n';
+export const appendMarkdown = (markdown: string, added: string) => {
+  const eol = documentEol(markdown);
+  return markdown + (!markdown || /[\r\n]$/.test(markdown) ? '' : eol) + eol + added.replace(/\r\n?|\n/g, eol) + eol;
+};
+
+export function removedUnsafeContent(before: string, after: string, redact: MemoryRedact) {
+  const remaining = new Map<string, number>();
+  for (const line of memoryLines(after).map(lineText)) remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  for (const line of memoryLines(before).map(lineText)) {
+    const count = remaining.get(line) ?? 0;
+    if (count) remaining.set(line, count - 1);
+    else if (safeMarkdown(line, redact) !== line.normalize('NFC')) return true;
+  }
+  return false;
+}
+
+export function editedMarkdown(before: string, draft: string, redact: MemoryRedact) {
+  const eol = documentEol(before);
+  if (memoryLines(before).map(lineText).join('\n') === memoryLines(draft).map(lineText).join('\n') &&
+      /[\r\n]$/.test(before) === /[\r\n]$/.test(draft)) return before;
+  const original = new Map<string, string[]>();
+  for (const line of memoryLines(before)) {
+    const text = lineText(line);
+    const endings = original.get(text) ?? [];
+    endings.push(line.slice(text.length));
+    original.set(text, endings);
+  }
+  const retained = original;
+  // Keep all unchanged lines intact, while sanitizing contiguous newly edited text as a unit.
+  const blocks = new Set(before.replace(/\r\n?/g, '\n').match(privateKeyBlock) ?? []);
+  const lines = memoryLines(draft.replace(privateKeyBlock, value => blocks.has(value.replace(/\r\n?/g, '\n')) ? value : ''));
+  const output: string[] = [];
+  let added = '';
+  const flush = () => {
+    if (!added) return;
+    output.push(safeMarkdown(added, redact).replaceAll('\n', eol));
+    added = '';
+  };
+  for (const [index, line] of lines.entries()) {
+    const text = lineText(line);
+    const known = retained.get(text);
+    if (!known?.length) {
+      added += text + (line.length > text.length ? '\n' : '');
+      continue;
+    }
+    flush();
+    const ending = known.shift()!;
+    output.push(text + (index === lines.length - 1 && line.length === text.length ? '' : ending || eol));
+  }
+  flush();
+  const result = output.join('');
+  if (removedUnsafeContent(before, result, redact)) throw ownerContent();
+  return result;
 }
 
 export const taskLine = (task: ProjectTask) => `- [${task.id}] [${task.status}] [${task.owner}] [${task.date}] [${task.session ?? '-'}] ${task.text}`;
@@ -87,24 +150,26 @@ export function parseTaskLine(line: string, compatible = false): ProjectTask | u
 }
 
 export function tasks(markdown: string, compatible = false): ProjectTask[] {
-  const seen = new Set<string>();
-  return markdown.split('\n').slice(1).filter(line => line.trim()).flatMap(line => {
-    const task = parseTaskLine(line, compatible);
-    if (!task && compatible) return [];
-    if (!task || seen.has(task.id)) throw invalidMemory();
-    seen.add(task.id);
-    return [task];
-  });
+  const rows = new Map<string, ProjectTask>();
+  for (const line of memoryLines(markdown).slice(1)) {
+    if (!line.trim()) continue;
+    const task = parseTaskLine(lineText(line), compatible);
+    if (!task && compatible) continue;
+    if (!task || rows.has(task.id) && !compatible) throw invalidMemory();
+    rows.delete(task.id);
+    rows.set(task.id, task);
+  }
+  return [...rows.values()];
 }
 
 export const decisionBlock = (entry: ProjectDecision) => `## ${entry.date} · ${entry.id} · ${entry.title}\nDecision: ${entry.decision}\nReason: ${entry.reason}\nAlternatives: ${entry.alternatives}`;
 export function decisions(markdown: string, compatible = false): ProjectDecision[] {
-  const body = markdown.split('\n').slice(1).join('\n').trim();
+  const body = markdown.replace(/\r\n?/g, '\n').split('\n').slice(1).join('\n').trim();
   if (!body) return [];
   const seen = new Set<string>();
-  return body.split(/\n\n(?=## )/).flatMap(block => {
-    const match = /^## (\d{4}-\d{2}-\d{2}) · ([\da-z_-]+) · (.+)\nDecision: (.+)\nReason: (.+)\nAlternatives: (.+)$/i.exec(block);
-    if (!match && compatible) return [];
+  return body.split(/\n+(?=#{2,3} )/).flatMap(block => {
+    const match = /^## (\d{4}-\d{2}-\d{2}) · ([\da-z_-]+) · (.+)\nDecision: (.+)\nReason: (.+)\nAlternatives: (.+)(?:\n|$)/i.exec(block);
+    if (!match && (compatible || /^### \d{4}-\d{2}-\d{2} · 修正 \/ Correction\b/.test(block))) return [];
     if (!match || !safeId.test(match[2]) || !validDay(match[1]) || seen.has(match[2].toLowerCase())) throw invalidMemory();
     const id = match[2].toLowerCase();
     seen.add(id);
@@ -133,19 +198,25 @@ export function validateDocument(name: ProjectDocumentName, value: string, redac
 }
 
 export function sectionUpdate(markdown: string, heading: string, body: string) {
-  const lines = markdown.trimEnd().split('\n');
+  const lines = memoryLines(markdown);
+  const eol = documentEol(markdown);
   const marker = '## ' + heading;
-  const index = lines.indexOf(marker);
-  const end = index < 0 ? -1 : lines.findIndex((line, at) => at > index && line.startsWith('## '));
-  const section = [marker, ...(body.trim() ? ['', body.trim()] : []), ''];
-  if (index < 0) lines.push('', ...section);
-  else lines.splice(index, (end < 0 ? lines.length : end) - index, ...section);
-  return lines.join('\n').trimEnd() + '\n';
+  const index = lines.findIndex(line => lineText(line) === marker);
+  if (index < 0) return appendMarkdown(markdown, [marker, body.trim()].filter(Boolean).join('\n\n'));
+  const next = lines.findIndex((line, at) => at > index && /^## /.test(line));
+  let end = next < 0 ? lines.length : next;
+  while (end > index + 1 && !lineText(lines[end - 1]).trim()) end--;
+  if (end === index + 1 && !body.trim()) return markdown;
+  const header = lines[index].slice(marker.length) ? lines[index] : lines[index] + eol;
+  const replacement = body.trim() ? eol + body.trim().replace(/\r\n?|\n/g, eol) + eol : '';
+  const tail = lines.slice(end).join('');
+  return lines.slice(0, index).join('') + header + replacement + (tail && /^## /.test(tail) ? eol : '') + tail;
 }
 
-export function sectionContent(markdown: string, heading: string) {
-  const sections = markdown.split(/\n(?=## )/);
-  return sections.find(section => section.split('\n', 1)[0] === '## ' + heading) ?? '';
+export function sectionContent(markdown: string, heading: string, latest = false) {
+  const sections = markdown.replace(/\r\n?/g, '\n').split(/\n(?=## )/);
+  const matches = (section: string) => section.split('\n', 1)[0] === '## ' + heading;
+  return (latest ? sections.findLast(matches) : sections.find(matches)) ?? '';
 }
 
 export function parseDocsOperation(args: Record<string, unknown>, redact: MemoryRedact = value => value): DocsOperation {
@@ -193,12 +264,13 @@ export function memoryProjection(root: string, docs: Pick<Record<ProjectDocument
     'record decisions with reasons and alternatives, and refresh handoff when a stage finishes or work stops.\n' +
     (rules ? '\nRepository-authored conventions for project documents (read-only reference). Use these before historical entries.\n' +
       withinMemoryBytes(rules, projectMemoryLimits.repositoryGuidance) + '\n' : '');
-  const compatible = root === 'docs';
   const decisionTitles = docs.DECISIONS.split('\n').filter(line => /^#{2,3} /.test(line)).slice(-projectMemoryLimits.decisionTitles)
     .reverse().map(line => line.replace(/^#+ /, ''));
   const groupBudget = Math.floor((projectMemoryLimits.projection - Buffer.byteLength(intro)) / 3) - 32;
+  const openTasks = tasks(docs.TASKS, true).filter(task => task.status !== 'done');
   const groups = [
-    ['Open tasks', ...tasks(docs.TASKS, compatible).filter(task => task.status !== 'done').map(task => task.date ? taskLine(task) : `${task.id} · ${task.text}`)],
+    ['Open tasks', ...openTasks.map(task => task.date ? taskLine(task) : `${task.id} · ${task.text}`),
+      ...(root === 'docs' ? docs.TASKS.split('\n').slice(1).filter(line => line.trim() && !parseTaskLine(line, true)) : [])],
     ['Handoff', ...docs.HANDOFF.split('\n').slice(1).filter(Boolean)],
     ['Recent decisions', ...decisionTitles.map(title => withinMemoryBytes(title, Math.floor(groupBudget / projectMemoryLimits.decisionTitles) - 1))],
   ];

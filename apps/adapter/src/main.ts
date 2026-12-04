@@ -1479,13 +1479,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!memory || !store.agents().some(agent => agent.id === assistant && agent.state === 'active')) throw new HttpError(404, 'agent-not-found');
       const comparison = key?.startsWith('compare-');
       const name = (comparison ? key!.slice(8) : key ?? 'HANDOFF') as ProjectDocumentName;
-      if (method === 'GET' && key && /^[a-f\d]{64}$/.test(key)) return send(response, 200, memory.diff(assistant, key));
+      if (method === 'GET' && key && /^[a-f\d]{64}$/.test(key)) return send(response, 200, await memory.diff(assistant, key));
       if (!projectDocumentNames.includes(name) && key !== 'root') throw invalidMemory();
-      if (method === 'GET' && key !== 'root') return send(response, 200, memory.read(assistant, name));
+      if (method === 'GET' && key !== 'root') return send(response, 200, await memory.read(assistant, name));
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const { revision, markdown, root, ...extra } = await body(request, projectMemoryLimits.file * 6 + 1024);
       if (comparison && typeof markdown === 'string' && revision === undefined && root === undefined && !Object.keys(extra).length) {
-        return send(response, 200, memory.compare(assistant, name, markdown));
+        return send(response, 200, await memory.compare(assistant, name, markdown));
       }
       if (typeof revision !== 'string' || !/^[a-f\d]{64}$/.test(revision) || Object.keys(extra).length) throw invalidMemory();
       if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');

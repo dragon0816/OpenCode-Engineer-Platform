@@ -1729,3 +1729,11 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Pass the isolated install and destructive-action guard case against the same desktop ZIP.
 - [x] Pass all 26 external-helper e2e cases in a standalone rerun. The first run reached its seven-minute aggregate timeout. The e2e parent timeout now allows twelve minutes for the serial cases.
 - [x] After dropping the helper time limit (owner rule: OEP sets no turn or time limits): lint 973 files and typecheck pass; project-delegation and product-docs contracts 10 of 10; acceptance e2e 1 of 1; delegation e2e 4 of 4 in the third full run. The first two full runs failed the known flaky case above; that case alone then passed 3 of 3.
+
+## 2026-12-05 Resolve the project-memory implementation review
+
+- [x] Move file work and Git checks off the adapter event loop. Bound replay and test timer drift during settlement.
+- [x] Preserve owner Markdown, including CRLF and decomposed Unicode. Verify partial reads and append updates on large repository documents and keep Git tracking available.
+- [x] Reserve only the active documentation root alongside private OEP state. Filter mixed sandbox proposals and support undo of changes applied before a root switch.
+- [x] Record dated decision corrections, include project-bound Telegram and specialist turns, rebase queued operations, recover damaged state and retain the source conversation reference in continuation drafts.
+- [x] Pass Windows verification with fixtures under .phase0. Lint, typecheck and build passed, and the scan found zero hits. The full contract suite passed 922 cases with four workers and one opt-in desktop sign-in case skipped. Project Documents passed three consecutive Chromium runs in both locales. Builder chat passed 1 test and project terminal passed 5.

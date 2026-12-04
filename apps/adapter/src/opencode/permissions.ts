@@ -62,7 +62,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.status && !scope.help) allow(statusTool);
   if (scope.files || scope.readOnlyFiles) allow(readFileTool);
   if (scope.files) allow(writeFileTool);
-  if (scope.projectDocuments && scope.origin === 'web') allow(projectDocumentsTool);
+  if (scope.projectDocuments) allow(projectDocumentsTool);
   if (scope.workbook) allow(writeWorkbookTool);
   if (scope.knowledge) allow(knowledgeTool);
   for (const name of scope.skills ?? []) allow('skill', name);

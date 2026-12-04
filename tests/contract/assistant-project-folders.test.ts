@@ -123,7 +123,7 @@ test('project permissions, writer reservation, explicit apply, remote staging an
       source: 'workflow' | 'helper' = 'workflow') => settings.stage(who, id, source, origin,
       [{ path: 'example.txt', before: hash(before), after: Buffer.from(next) }]);
     const copied = randomUUID();
-    assert.equal((await stage(copied, 'local', 'original', 'helper change', writer, 'helper')).state, 'pending');
+    assert.equal((await stage(copied, 'local', 'original', 'helper change', writer, 'helper'))!.state, 'pending');
     assert.equal(read(), 'original');
     const readOnly = randomUUID();
     await stage(readOnly, 'local', 'original', 'read-only change', 'bi');
@@ -173,16 +173,35 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     assert.deepEqual(settings.view(writer)?.repository, { url: 'https://example.invalid/team/synthetic.git', origin: 'existing' });
     assert.ok(!JSON.stringify(record.prepare('SELECT * FROM assistant_project_locations').all()).includes('synthetic-secret'));
     const remote = randomUUID();
-    assert.equal((await stage(remote, 'remote', 'original', 'remote proposal')).state, 'pending');
+    assert.equal((await stage(remote, 'remote', 'original', 'remote proposal'))!.state, 'pending');
     assert.equal(read(), 'original');
     const auto = randomUUID();
-    assert.equal((await stage(auto, 'local', 'original', 'direct change')).state, 'applied');
+    assert.equal((await stage(auto, 'local', 'original', 'direct change'))!.state, 'applied');
     assert.equal(read(), 'direct change');
     await assert.rejects(() => settings.apply(writer, remote, 'apply'), error('project-file-conflict'));
     assert.equal((await settings.apply(writer, auto, 'revert')).state, 'reverted');
     assert.equal(read(), 'original');
     assert.equal((await settings.apply(writer, remote, 'apply')).state, 'applied');
     assert.equal(read(), 'remote proposal');
+
+    mkdirSync(join(folder, 'docs'));
+    const tracker = join(folder, 'docs/TASKS.md');
+    writeFileSync(tracker, 'owner task');
+    const edit = { path: 'docs/TASKS.md', before: hash('owner task'), after: Buffer.from('old proposal') };
+    const historical = randomUUID();
+    assert.equal((await settings.stage(writer, historical, 'terminal', 'local', [edit]))?.state, 'applied');
+    settings.setDocumentRoot(identity, 'docs');
+    const mixed = await settings.stage(writer, randomUUID(), 'terminal', 'remote', [
+      { ...edit, before: hash('old proposal') },
+      { path: 'example.txt', before: hash('remote proposal'), after: Buffer.from('sandbox change') },
+    ]);
+    assert.deepEqual(mixed?.files.map(({ path }) => path), ['example.txt']);
+    assert.equal(await settings.stage(writer, randomUUID(), 'terminal', 'remote', [edit]), null);
+    assert.equal((await settings.apply(writer, historical, 'revert')).state, 'reverted');
+    assert.equal(readFileSync(tracker, 'utf8'), 'owner task');
+    settings.setDocumentRoot(identity, '.oep');
+    assert.deepEqual(settings.documentRoots(identity), ['.oep']);
+    assert.equal((await settings.stage(writer, randomUUID(), 'terminal', 'remote', [edit]))?.files[0].path, 'docs/TASKS.md');
 
     // Model an existing main binding created before C9, with a verified grant and applied proposal.
     record.prepare('UPDATE assistant_project_folders SET agent_id=\'main\' WHERE agent_id=?').run(writer);

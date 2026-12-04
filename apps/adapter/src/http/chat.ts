@@ -4,7 +4,7 @@ import { officeToolNames, officeToolTarget } from '../opencode/office-tools.ts';
 import type { OfficeCapabilities } from '../runs/office-capabilities.ts';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as background, setTimeout as delay } from 'node:timers/promises';
 import type { ModelCall, RunRecord, RunState, WorkflowRound } from '../../../../packages/contracts/src/run.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import type { AskRequest } from '../../../../packages/knowledge/src/ask.ts';
@@ -93,7 +93,7 @@ import { type BusyInputMode, type RouteReason } from '../runs/turn-routing.ts';
 import type { RoutedMessage } from '../runs/routed-messages.ts';
 import { deliveryProven } from '../opencode/merged-messages.ts';
 import { ProjectMemory, projectCommandFingerprint } from '../runs/project-memory.ts';
-import { isProjectTestCommand, projectDocumentsTool, projectMemoryLimits } from '../runs/project-memory-format.ts';
+import { isProjectTestCommand, progressSummary, projectDocumentsTool, projectMemoryLimits } from '../runs/project-memory-format.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
@@ -320,6 +320,7 @@ type SubmitResult = (ReturnType<typeof publicRun> & { modelFallback?: string }) 
 /** Why a turn has not started yet: all turn seats are taken, or another turn is changing the same project folder. */
 type QueueReason = 'pool' | 'project' | 'model';
 const standaloneDispatchers = new WeakMap<WebStore, { dispatcher: Dispatcher; users: number }>();
+const projectMemories = new WeakMap<WebStore, ProjectMemory>();
 
 export class ChatService {
   readonly attachments: AttachmentService;
@@ -469,7 +470,11 @@ export class ChatService {
     this.productDocs = productDocs;
     this.doctor = doctor;
     this.proposals = proposals;
-    if (store.runStore === 'web' && ledger.assistantProjects) this.projectMemory = new ProjectMemory(ledger.assistantProjects, runtime.redact);
+    if (ledger.assistantProjects) {
+      // Web and Telegram share the physical writer and recovery notifications.
+      this.projectMemory = projectMemories.get(ledger) ?? new ProjectMemory(ledger.assistantProjects, runtime.redact);
+      projectMemories.set(ledger, this.projectMemory);
+    }
     if (!dispatcher) {
       const shared = standaloneDispatchers.get(ledger) ?? { dispatcher: new Dispatcher(ledger.workItems), users: 0 };
       standaloneDispatchers.set(ledger, shared);
@@ -521,7 +526,6 @@ export class ChatService {
       // an attempt on record stays claimed: it is retired only if OpenCode's transcript proves the delivery (see
       // proveDeliveries) and is never sent again by OEP itself.
       this.store.routedMessages().unclaim(this.store.routedMessages().unconfirmed());
-      const memoryReplay = new Map<string, { session: WebSession; run: RunRecord }[]>();
       for (const session of this.store.sessions()) {
         const owner = this.store.sessionOwner(session);
         if (!owner || !activeAgents.has(owner.agentID)) continue;
@@ -534,21 +538,39 @@ export class ChatService {
         }
         for (const run of this.store.turns(session.id).filter(run => !active.has(run.state) && run.state !== 'indeterminate')) {
           this.releaseRouted(session, run.id);
-          if (run.projectMemory && (run.state === 'verified' || run.projectMemory.helperOutcome) && !run.projectMemoryUpdate) {
-            const candidates = memoryReplay.get(run.projectMemory.identity) ?? [];
-            candidates.push({ session, run });
-            memoryReplay.set(run.projectMemory.identity, candidates);
-          }
           // A turn the owner stopped before OpenCode confirmed: whether its message arrived is still to be settled.
           if (this.stopUnsettled(run)) this.stopLate(session, run);
         }
       }
-      for (const candidates of memoryReplay.values()) {
-        candidates.sort((a, b) => (a.run.finishedAt ?? 0) - (b.run.finishedAt ?? 0));
-        for (const { session, run } of candidates.slice(-projectMemoryLimits.receipts)) void this.saveProjectMemory(session, run);
-      }
       if (this.standalone) void this.dispatcher.start();
     });
+    if (this.projectMemory) void this.replayProjectMemory().catch(() => console.error('OEP could not replay project document updates'));
+  }
+
+  private async replayProjectMemory() {
+    await background();
+    if (this.stop.signal.aborted) return;
+    const activeAgents = new Set(this.ledger.agents().filter(agent => agent.state === 'active').map(agent => agent.id));
+    const candidates: { session: WebSession; run: RunRecord }[] = [];
+    for (const session of this.store.sessions(true)) {
+      const owner = this.store.sessionOwner(session);
+      if (!owner || !activeAgents.has(owner.agentID)) continue;
+      for (const run of this.store.turns(session.id)) {
+        const memory = run.projectMemory;
+        if (!memory || !run.finishedAt || run.unsubmitted || run.projectMemoryUpdate ||
+            !memory.helperOutcome && (run.state !== 'verified' || !memory.operations?.length && !progressSummary(memory.evidence))) continue;
+        candidates.push({ session, run });
+      }
+      candidates.sort((a, b) => (b.run.finishedAt ?? 0) - (a.run.finishedAt ?? 0));
+      candidates.length = Math.min(candidates.length, projectMemoryLimits.receipts);
+      await background();
+      if (this.stop.signal.aborted) return;
+    }
+    for (const { session, run } of candidates.reverse()) {
+      if (this.stop.signal.aborted) return;
+      await this.saveProjectMemory(session, run);
+      await background();
+    }
   }
 
   projectRoot(project: ProjectID) {
@@ -663,7 +685,7 @@ export class ChatService {
         Boolean(this.office && this.runtime.toolTickets) && skillNames.includes(officeSkill),
       python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)),
       projectDelegation: projectBound && (canDelegate || Boolean(delegation?.project?.writable)),
-      projectDocuments: !task && !delegated && origin === 'web' && projectBound && Boolean(this.runtime.toolTickets),
+      projectDocuments: !task && projectBound && Boolean(this.runtime.toolTickets),
       terminal: grantsTerminal({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
         available: Boolean(this.building && this.runtime.toolTickets), agent: owner.agentID,
         projectBound, projectDelegation: delegation?.project?.writable }),
@@ -1712,8 +1734,8 @@ export class ChatService {
       this.notify(session.id);
       if (onWorkflowProgress) onWorkflowProgress(workflowConclusions(latest));
     }
+    if (!task) void this.saveProjectMemory(session, this.store.get(run.id));
     // The owner's Stop closed the turn before OpenCode confirmed it: OEP keeps asking in the background.
-    if (!channel && !task && (!delegation || run.external)) void this.saveProjectMemory(session, this.store.get(run.id));
     if (lateStop && this.stopUnsettled(this.store.get(run.id))) this.stopLate(session, this.store.get(run.id));
     // A turn that is being reconciled keeps its pending messages until the dispatcher records its outcome.
     if (!channel && !delegation && !task && !reconciling) this.releaseRouted(session, run.id);
@@ -1727,7 +1749,7 @@ export class ChatService {
     const memory = this.projectMemory;
     const owner = this.store.sessionOwner(session);
     if (!memory || !owner || !run.projectMemory || run.projectMemoryUpdate ||
-        (owner.origin !== 'web' || run.state !== 'verified') && !run.projectMemory.helperOutcome) return;
+        run.state !== 'verified' && !run.projectMemory.helperOutcome) return;
     const existing = this.memoryWrites.get(run.id);
     if (existing) return existing;
     const saving = memory.record(owner.agentID, session.id, run, this.stop.signal).then(update => {
@@ -1923,7 +1945,7 @@ export class ChatService {
           active.throwIfAborted();
           delegation?.beforeRequest();
           start();
-          if (project && !channel) documentEvidence = this.projectMemory?.capture(project.assistant, false)?.capture;
+          if (project) documentEvidence = (await this.projectMemory?.capture(project.assistant, false, signal))?.capture;
           const helperJob = writerJob ? { id: writerJob.id, projectIdentity } : guardedJob ? { projectIdentity } : undefined;
           this.store.change(run.id, 'running', helperJob ? { external: { ...item, helperJob } } : {});
           this.notify(session.id);
@@ -1971,10 +1993,10 @@ export class ChatService {
           if (delegation?.project?.current() === false) throw new DelegationError('external-settings-changed');
           const change = await folders.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local',
             files, project.revision, signal, regeneration, run.id);
-          if (change.state === 'applied') applied = files.filter(({ after }) => after !== null).map(({ path }) => path);
-          if (change.state === 'pending') pendingReview = { assistantId: project.assistant, ids: [change.id] };
-          if (documentEvidence && change.state === 'applied') documentEvidence.evidence.applied = 1;
-          if (documentEvidence && change.state === 'pending') documentEvidence.evidence.staged = 1;
+          if (change?.state === 'applied') applied = change.files.filter(({ after }) => after !== null).map(({ path }) => path);
+          if (change?.state === 'pending') pendingReview = { assistantId: project.assistant, ids: [change.id] };
+          if (documentEvidence && change?.state === 'applied') documentEvidence.evidence.applied = 1;
+          if (documentEvidence && change?.state === 'pending') documentEvidence.evidence.staged = 1;
         }
       });
       check();
@@ -2672,8 +2694,8 @@ export class ChatService {
       if (startup) startup.phase('prompt');
       if (startup && this.runtime.toolTickets) this.doctor?.event('mcp', 'broker-ready');
       const files = runFiles(run.workspace, run.id);
-      const memory = !channel && !delegation && !task && scope.origin === 'web' ? this.projectMemory : undefined;
-      let projectMemory: ReturnType<ProjectMemory['capture']>;
+      const memory = !task ? this.projectMemory : undefined;
+      let projectMemory: Awaited<ReturnType<ProjectMemory['capture']>>;
       const recordMemoryChange = (kind: 'applied' | 'staged' | 'commands' | 'tests') => {
         if (!projectMemory) return;
         projectMemory.capture.evidence[kind] = (projectMemory.capture.evidence[kind] ?? 0) + 1;
@@ -2864,7 +2886,7 @@ export class ChatService {
         if (name === projectDocumentsTool) {
           if (!memory || !projectMemory || !liveScope()) return { isError: true, error: 'project-memory-unavailable' };
           try {
-            const operation = memory.operation(scope.agentID, projectMemory.capture, args);
+            const operation = await memory.operation(scope.agentID, projectMemory.capture, args, toolSignal);
             (projectMemory.capture.operations ??= []).push({ ...operation });
             this.store.recordProjectMemory(run.id, projectMemory.capture);
             return { status: 'queued-for-verified-settlement' };
@@ -3208,11 +3230,12 @@ export class ChatService {
               git, ...(projects && useProject && { propose: async (id, changes, active) => {
                 current();
                 const proposal = await projects.stage(scope.agentID, id, 'terminal', 'local', changes, revision, active, undefined, writer);
+                if (!proposal) return;
                 if (binding && projectMemory?.capture.identity === binding.identity && projectMemory.capture.bindingRevision === binding.revision) {
                   if (proposal.state === 'applied') recordMemoryChange('applied');
                   if (proposal.state === 'pending') recordMemoryChange('staged');
                 }
-                if (delegation && proposal.state === 'applied') for (const { path, after } of changes) {
+                if (delegation && proposal.state === 'applied') for (const { path, after } of proposal.files) {
                   if (after === null) projectFiles.delete(path);
                   else projectFiles.add(path);
                 }
@@ -3240,8 +3263,8 @@ export class ChatService {
         if (typeof args.projectPath === 'string') {
           const path = args.projectPath;
           if (memory && projectMemory && liveScope() && memory.canRead(scope.agentID, path)) {
-            try { return memory.readReference(scope.agentID, path, typeof args.historyQuery === 'string' ? args.historyQuery : undefined,
-              typeof args.historyAfter === 'number' ? args.historyAfter : undefined, projectMemory.capture); }
+            try { return await memory.readReference(scope.agentID, path, typeof args.historyQuery === 'string' ? args.historyQuery : undefined,
+              typeof args.historyAfter === 'number' ? args.historyAfter : undefined, projectMemory.capture, toolSignal); }
             catch (error) { return projectReadFailure(error); }
           }
           if ((projectRevision === undefined && (!pairing?.current() || !this.ledger.assistantProjects?.get(scope.agentID))) ||
@@ -3352,8 +3375,9 @@ export class ChatService {
       // is doing, so this turn's message is submitted only once that request is over (see stopLate).
       await this.lateInterruptsOver(sessionID, signal);
       signal.throwIfAborted();
-      projectMemory = memory?.capture(scope.agentID, !this.store.turns(session.id).some(prior =>
-        prior.id !== run.id && prior.projectMemory && !prior.external && !prior.unsubmitted));
+      projectMemory = await memory?.capture(scope.agentID, !this.store.turns(session.id).some(prior =>
+        prior.id !== run.id && prior.projectMemory && !prior.external && !prior.unsubmitted), signal);
+      signal.throwIfAborted();
       const text = input.text + marker + additional(projectMemory?.projection) + nonceMarker(nonce);
       clock.mark('prompt');
       start();

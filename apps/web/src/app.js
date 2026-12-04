@@ -640,7 +640,9 @@ function render(context) {
       const changes = [update.changes.tasks && message('project.memory-tasks-count', { count: formatNumber(update.changes.tasks) }),
         update.changes.decisions && message('project.memory-decisions-count', { count: formatNumber(update.changes.decisions) }),
         update.changes.handoff && message('project.memory-handoff'), update.changes.plan && message('project.memory-plan'),
-        update.changes.architecture && message('project.memory-architecture'), update.changes.requirements && message('project.memory-requirements')].filter(Boolean);
+        update.changes.architecture && message('project.memory-architecture'), update.changes.requirements && message('project.memory-requirements'),
+        update.changes.skipped && message('project.memory-skipped', { count: formatNumber(update.changes.skipped) }),
+        update.changes.limited && message('project.memory-limited')].filter(Boolean);
       const note = node('p', message('project.memory-updated', { changes: joinText(changes, ' · ') }), 'project-memory-notice');
       note.setAttribute('role', 'status');
       note.dataset.projectMemoryUpdate = update.revision;
@@ -2633,7 +2635,8 @@ async function openProjectMemory(agentId, opener, continueWork = false) {
   const start = async item => {
     const session = await createAgentSession(agentId);
     if (!session || !item) return;
-    prompt.value = joinLines(item.text, prompt.value);
+    const reference = item.session && t('project.memory-source-reference', { id: item.session });
+    prompt.value = joinLines(item.text, reference || '', prompt.value);
     prompt.dispatchEvent(new Event('input', { bubbles: true }));
     prompt.focus();
   };
@@ -2693,8 +2696,8 @@ async function openProjectMemory(agentId, opener, continueWork = false) {
     const comparison = node('div');
     let state, saving = false;
     const refreshControls = () => {
-      draft.readOnly = saving || Boolean(state?.issue);
-      save.disabled = saving || Boolean(state?.issue) || draft.value === state?.markdown;
+      draft.readOnly = saving || Boolean(state?.issue || state?.partial);
+      save.disabled = saving || Boolean(state?.issue || state?.partial) || draft.value === state?.markdown.replace(/\r\n?/g, '\n');
     };
     const save = action(message('project.memory-save'), async () => {
       saving = true;
@@ -2705,7 +2708,7 @@ async function openProjectMemory(agentId, opener, continueWork = false) {
         draft.value = state.markdown;
         if (name === 'TASKS') renderItems(listing, state);
         comparison.replaceChildren();
-        setText(status, message('project.memory-saved'));
+        setText(status, state.warning ? serverText({ code: state.warning }) : message('project.memory-saved'));
       } catch (error) {
         if (preview.signal.aborted) return;
         setText(status, errorText(error));
@@ -2749,7 +2752,10 @@ async function openProjectMemory(agentId, opener, continueWork = false) {
       if (name === 'TASKS') { renderItems(listing, state); panel.append(listing, node('small', message('project.memory-task-format'))); }
       if (name === 'DECISIONS') panel.append(node('small', message('project.memory-decision-format')));
       panel.append(draft, save, comparison);
-      if (state.issue || state.warning) setText(status, serverText({ code: state.issue || state.warning }));
+      if (state.issue || state.warning || state.partial) setText(status, joinText([
+        (state.issue || state.warning) && serverText({ code: state.issue || state.warning }),
+        state.partial && message('project.memory-partial'),
+      ].filter(Boolean), ' '));
       if (name === 'TASKS' && continueWork) listing.querySelector('button')?.focus();
     } catch (error) { if (!preview.signal.aborted) setText(status, errorText(error)); }
   }

@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from windows_write import REPARSE, api, check, child, flush, inode, pinned, publish, publish_relative, set_info, verify, win, write_file
+from windows_write import REPARSE, api, check, child, flush, inode, pinned, publish, publish_relative, rename, set_info, verify, win, write_file
 
 
 FILE_LIMIT = 512 * 1024
@@ -135,6 +135,68 @@ def read_chunk(handle, data, length):
     return data.raw[:length]
 
 
+def memory_version(info):
+    return ':'.join(map(str, (info.volume, inode(info), info.modified.dwHighDateTime, info.modified.dwLowDateTime)))
+
+
+def memory_sample(handle, size, maximum, request):
+    mode = request['sample']
+    buffer = c.create_string_buffer(maximum)
+    if mode == 'tail':
+        check(seek(handle, size - maximum, None, 0))
+        return read_chunk(handle, buffer, maximum).partition(b'\n')[2]
+    head = read_chunk(handle, buffer, maximum)
+    head = head.rpartition(b'\n')[0] + b'\n' if b'\n' in head else head
+    if mode != 'tasks':
+        return head
+    # Scan in bounded chunks for open checkboxes and typed tasks, even after a large completed section.
+    check(seek(handle, 0, None, 0))
+    open_task = re.compile(rb'^\s*[-*] \[ \] |^- \[[\w-]+\] \[(?:todo|doing|blocked)\] ', re.I)
+    rows, pending = bytearray(), b''
+    heading, _, rest = head.partition(b'\n')
+    heading = heading[:maximum // 8].decode('utf-8', 'ignore').encode('utf-8')
+    limit = max(0, maximum - len(heading) - 2)
+    left = min(size, request['scan'])
+    while left and len(rows) < limit:
+        length = min(left, maximum)
+        lines = (pending + read_chunk(handle, buffer, length)).split(b'\n')
+        left -= length
+        pending = lines.pop() if left else b''
+        for line in lines:
+            if open_task.match(line) and len(rows) + len(line) < limit:
+                rows.extend(line + b'\n')
+        if len(pending) > maximum:
+            pending = b''
+    remaining = max(0, limit - len(rows))
+    head_notes = b'\n'.join(line for line in rest.splitlines() if not open_task.match(line))
+    return heading + b'\n' + rows + head_notes[:remaining].rpartition(b'\n')[0] + b'\n'
+
+
+
+def memory_append(handle, info, size, request, data):
+    offset = request['size']
+    before = request['before']
+    if not isinstance(offset, int) or not 0 <= offset <= size or size > offset + len(data):
+        return {'issue': 'conflict'}
+    version = memory_version(info)
+    check(seek(handle, offset, None, 0))
+    if size != offset:
+        # Recover a committed or interrupted append without duplicating it.
+        suffix = read_chunk(handle, c.create_string_buffer(size - offset), size - offset)
+        if version.split(':')[:2] != before.split(':')[:2] or not data.startswith(suffix):
+            return {'issue': 'conflict'}
+        data = data[len(suffix):]
+    elif version != before:
+        return {'issue': 'conflict'}
+    if data:
+        count = w.DWORD()
+        check(write_file(handle, data, len(data), c.byref(count), None))
+        if count.value != len(data):
+            raise ValueError('Incomplete append')
+        check(flush(handle))
+    return {}
+
+
 def project_memory(root, expected, relative, request):
     operation = request['operation']
     guidance = operation == 'read' and relative in ('AGENTS.md', 'CLAUDE.md')
@@ -164,19 +226,61 @@ def project_memory(root, expected, relative, request):
                     verify(history, path, True, exact=True)
                     return {'names': sorted((name for name in os.listdir('\\\\?\\' + path)
                                              if re.fullmatch(r'(?:\d{4}-\d{2}|DECISIONS-\d{4})\.md', name)), reverse=True)}
+            mutable = operation in ('append', 'quarantine')
             try:
-                original = stack.enter_context(child(parent, name, False, read=True, replace=operation == 'write'))
+                original = stack.enter_context(child(parent, name, False, read=not mutable, modify=mutable, replace=operation == 'write'))
             except FileNotFoundError:
                 original = None
             before = None
             if original is not None:
                 info = verify(original, path, False, exact=True)
                 size = info.size_hi << 32 | info.size_lo
+                if operation == 'quarantine':
+                    if relative not in ('.oep/documents.json', '.oep/transaction.json'):
+                        raise ValueError('Invalid quarantine path')
+                    stamp = request['stamp']
+                    if not re.fullmatch(r'\d+-[a-f0-9]{32}', stamp):
+                        raise ValueError('Invalid quarantine timestamp')
+                    rename(original, parent, name.removesuffix('.json') + '.corrupt-' + stamp + '.json')
+                    return {}
+                if operation == 'append':
+                    if not relative.startswith('docs/') or not name.endswith('.md') or len(parts) != 1:
+                        raise ValueError('Invalid append path')
+                    data = base64.b64decode(request['data'], validate=True)
+                    if len(data) > maximum:
+                        return {'issue': 'size'}
+                    return memory_append(original, info, size, request, data)
+                if operation == 'contains':
+                    token = request['id'].encode('ascii')
+                    if not relative.endswith('/DECISIONS.md') or not re.fullmatch(rb'[a-z0-9][a-z0-9_-]*', token, re.I) or not maximum:
+                        raise ValueError('Invalid decision lookup')
+                    pattern = re.compile(rb'(?:^|\n)## \d{4}-\d{2}-\d{2} \xc2\xb7 ' + re.escape(token) + rb' \xc2\xb7 ', re.I)
+                    buffer = c.create_string_buffer(maximum)
+                    prefix = b''
+                    left = size
+                    while left:
+                        length = min(left, maximum)
+                        data = prefix + read_chunk(original, buffer, length)
+                        if pattern.search(data):
+                            return {'found': True}
+                        prefix = data[-(len(token) + 32):]
+                        left -= length
+                    return {'found': False}
+                if operation == 'read' and request.get('sample') and size > maximum:
+                    sample = memory_sample(original, size, maximum, request)
+                    return {'data': base64.b64encode(sample).decode('ascii'), 'size': size, 'version': memory_version(info), 'partial': True}
                 if size > maximum:
                     return {'issue': 'size'}
                 before = read_chunk(original, c.create_string_buffer(min(maximum, size)), size)
             if operation == 'read':
-                return {'data': None if before is None else base64.b64encode(before).decode('ascii')}
+                return ({'data': None} if before is None else
+                        {'data': base64.b64encode(before).decode('ascii'), 'size': size, 'version': memory_version(info)})
+            if operation == 'contains':
+                return {'found': False}
+            if operation == 'append':
+                return {'issue': 'conflict'}
+            if operation == 'quarantine':
+                return {}
             if operation != 'write':
                 raise ValueError('Invalid project memory operation')
             digest = None if before is None else hashlib.sha256(before).hexdigest()
@@ -199,6 +303,8 @@ def project_memory(root, expected, relative, request):
                 return {'data': None}
             if operation == 'list':
                 return {'names': []}
+            if operation == 'contains':
+                return {'found': False}
             raise
 
 
@@ -417,8 +523,15 @@ if __name__ == "__main__":
             print(json.dumps(explore(path, project_inode(identity), json.load(sys.stdin))))
         elif action == "preview" and len(rest) == 1:
             preview(path, project_inode(identity), rest[0])
-        elif action == 'memory' and len(rest) == 1:
-            print(json.dumps(project_memory(path, project_inode(identity), rest[0], json.load(sys.stdin))))
+        elif action == 'memory' and not rest:
+            expected = project_inode(identity)
+            for line in sys.stdin.buffer:
+                relative, request = json.loads(line)
+                try:
+                    result = project_memory(path, expected, relative, request)
+                except (OSError, ValueError):
+                    result = {'issue': 'unavailable'}
+                print(json.dumps(result), flush=True)
         else:
             sys.exit(1)
     except (OSError, ValueError, subprocess.SubprocessError):

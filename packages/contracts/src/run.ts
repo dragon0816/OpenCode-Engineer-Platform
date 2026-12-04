@@ -116,7 +116,7 @@ export type RunRecord = {
     operations?: Record<string, string>[];
     helperOutcome?: 'completed' | 'failed' | 'cancelled';
   };
-  projectMemoryUpdate?: { revision: string; changes: { tasks?: number; decisions?: number; handoff?: true; plan?: true; architecture?: true; requirements?: true } };
+  projectMemoryUpdate?: { revision: string; changes: { tasks?: number; decisions?: number; handoff?: true; plan?: true; architecture?: true; requirements?: true; skipped?: number; limited?: true } };
   /** The owner took the unsent message back into the composer; the value names the request that did. */
   restored?: string;
   /** Builder drafts this turn wrote before the owner stopped it or it failed; they stay available to continue. */

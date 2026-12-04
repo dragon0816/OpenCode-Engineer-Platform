@@ -96,7 +96,11 @@ test('project documents settle, compare, preserve a conflicted draft and continu
             const origin = await page.evaluate<string>("localStorage.getItem('oep.activeSession')");
             await fill('#prompt', 'Finish synthetic part one and leave part two open.');
             await page.evaluate("document.querySelector('#composer').requestSubmit(document.querySelector('#send'))");
-            await page.ready("!!document.querySelector('[data-project-memory-update]') || document.querySelector('#messages')?.textContent.includes('Fixture tool catalog')", 55_000);
+            await page.ready("!!document.querySelector('[data-project-memory-update]') || document.querySelector('#messages')?.textContent.includes('Fixture tool catalog')",
+              90_000).catch(async cause => {
+              const transcript = await page.evaluate<string>("document.querySelector('#messages')?.textContent ?? ''");
+              throw new Error('Project documents did not settle in Chromium: ' + transcript, { cause });
+            });
             assert.equal(await page.evaluate<boolean>("!!document.querySelector('[data-project-memory-update]')"), true,
               await page.evaluate<string>("document.querySelector('#messages').textContent"));
             const notice = await page.evaluate<string>(query('[data-project-memory-update]') + '.textContent');
@@ -122,7 +126,7 @@ test('project documents settle, compare, preserve a conflicted draft and continu
             await ready('[data-memory-item=next]');
             const next = '[data-memory-item=next] button';
             await action(next, locale === 'en' ? 'Continue unfinished work' : '繼續未完成工作');
-            await page.ready(`${query('#prompt')}?.value === 'Continue synthetic part two'`);
+            await page.ready(`${query('#prompt')}?.value.startsWith('Continue synthetic part two') && ${query('#prompt')}?.value.includes(${JSON.stringify(origin)})`);
             const continued = await page.evaluate<string>("localStorage.getItem('oep.activeSession')");
             assert.notEqual(continued, origin);
             await page.evaluate("document.querySelector('#composer').requestSubmit(document.querySelector('#send'))");

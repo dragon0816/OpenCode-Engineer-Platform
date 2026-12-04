@@ -489,7 +489,7 @@ export function prepareProjectEdit(binding: BindingWithDocuments, dataRoot: stri
     check();
     const current = readImage(root, file.path)?.sha256 ?? null;
     if (interrupted && current === (file[after]?.sha256 ?? null)) return false;
-    if (reservedDocumentPath(file.path, binding.documentRoots) || current !== (file[before]?.sha256 ?? null)) throw new HttpError(409, 'project-file-conflict', { path: file.path });
+    if ((action === 'apply' && reservedDocumentPath(file.path, binding.documentRoots)) || current !== (file[before]?.sha256 ?? null)) throw new HttpError(409, 'project-file-conflict', { path: file.path });
     return true;
   });
 }
@@ -584,9 +584,9 @@ export class ProjectFolders {
 
   documentRoots(identity: string) {
     const prefix = `project-documents-root:${identity}:`;
-    const roots = this.db.prepare('SELECT section FROM web_settings_audit WHERE section LIKE ? ORDER BY id DESC')
-      .all(prefix + '%').map(row => String(row.section).slice(prefix.length)).filter(validDocumentRoot);
-    return [...new Set([...roots, defaultDocumentRoot])];
+    const current = this.db.prepare('SELECT section FROM web_settings_audit WHERE section LIKE ? ORDER BY id DESC LIMIT 1').get(prefix + '%');
+    const root = current && String(current.section).slice(prefix.length);
+    return root === 'docs' ? [root, defaultDocumentRoot] : [defaultDocumentRoot];
   }
 
   setDocumentRoot(identity: string, root: string) {
@@ -1164,7 +1164,10 @@ export class ProjectFolders {
     if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision) {
       throw conflict();
     }
-    if (!proposed.length || proposed.length > 48 || proposed.some(({ path }) => reservedDocumentPath(path, binding.documentRoots))) throw invalid();
+    if (!proposed.length) throw invalid();
+    proposed = proposed.filter(({ path }) => !reservedDocumentPath(path, binding.documentRoots));
+    if (!proposed.length) return null;
+    if (proposed.length > 48) throw invalid();
     const prior = this.db.prepare('SELECT * FROM assistant_project_changes WHERE agent_id=? AND id=?').get(agent, id) as Proposal | undefined;
     if (prior) {
       const files = JSON.parse(prior.files) as ProjectFile[];
