@@ -174,3 +174,28 @@ test('stopping a parent turn or archiving its assistant cancels the delegations 
   assert.deepEqual([status(later), status(unrelated)], ['cancelled', 'queued']);
   assert.equal((f.store.delegations.inspect(later)!.result || undefined)?.reasonCode, 'cancelled-before-dispatch');
 });
+
+test('a helper is neither offered nor delegated to when its binding is read-only', {
+  skip: process.platform !== 'win32',
+}, () => {
+  // F8: a helper always proposes changes. With a read-only binding they could only become a pending change the owner
+  // cannot apply, so such a helper is not a target. A read-only Gateway specialist still reviews and answers.
+  using f = fixture();
+  const project = guardedFixtureDirectory('oep-project-readonly-contract-');
+  f.create('project-writer', project);
+  f.create('project-lead', project);
+  f.create('helper-reader', project);
+  const revision = (id: string) => f.store.agents().find(agent => agent.id === id)!.revision;
+  f.store.updateAgent('helper-reader', revision('helper-reader'), { modelSource: provider }, 'available', false);
+  assert.equal(f.folders.get('helper-reader')!.access, 'read');
+  const lead = f.start('project-lead');
+  const targets = () => (lead.invoke(listSpecialistsTool, {}) as { id: string; readOnly: boolean }[])
+    .map(({ id, readOnly }) => [id, readOnly]).sort();
+  assert.deepEqual(targets(), [[helperId, false], ['project-writer', false]]);
+  const task = (specialistId: string) => ({ specialistId, requestKey: specialistId, task: 'Synthetic read-only task' });
+  assert.deepEqual(lead.invoke(delegateTool, task('helper-reader')), { errorCode: 'DELEGATION_TARGET_UNAVAILABLE' });
+  // Without an active writer the standing helper would run under the lead's read-only binding.
+  f.store.updateAgent('project-writer', revision('project-writer'), null, 'available', false);
+  assert.deepEqual(targets(), []);
+  assert.deepEqual(lead.invoke(delegateTool, task(helperId)), { errorCode: 'DELEGATION_TARGET_UNAVAILABLE' });
+});

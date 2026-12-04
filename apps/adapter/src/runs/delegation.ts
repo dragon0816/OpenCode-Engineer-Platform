@@ -379,7 +379,10 @@ export class DelegationService {
           const provider = externalProvider(item.id) ?? this.central.agentModelSource(String(item.id));
           const project = this.central.assistantProjects?.get(String(item.id));
           const shared = !channel && this.projectDelegation(owner.agentID, String(item.id));
-          if (shared && (provider === 'gateway' || external && helperReady(external.status(provider)) && this.central.external.settings(provider).enabled)) {
+          // A helper always proposes changes. With a read-only binding they could only be staged as a change the owner
+          // cannot apply, so such a helper is not offered (F8).
+          if (shared && (provider === 'gateway' || shared.writable && external && helperReady(external.status(provider)) &&
+              this.central.external.settings(provider).enabled)) {
             return [{ ...item, project: true, readOnly: !shared.writable, ...(provider !== 'gateway' && { external: true, provider }) }];
           }
           if (owner.agentID !== 'main') return [];
@@ -411,6 +414,7 @@ export class DelegationService {
         return external.admitTurn(session, input.id, provider, args);
       }
       if (shared?.provider) {
+        if (!shared.writable) throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
         if (!external || !this.central.external.settings(shared.provider).enabled) throw new DelegationError('external-disabled');
         external.requiresReady(shared.provider);
         if (blockedExternalText.test(args.task)) throw new DelegationError('external-secret');
