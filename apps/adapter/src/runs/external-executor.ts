@@ -52,9 +52,12 @@ export class ExternalExecutionUnknown extends Error {
  * The reply of a run that ended, or the reason it has none. A CLI that left with an error, or with output that is not
  * its protocol, is asked what it reported: the kind of failure becomes the code and its own sanitized text the detail.
  */
-function cliReply<T>(provider: Provider, receipt: CliReceipt, released: boolean, parse: () => T): T {
+export function cliReply<T>(provider: Provider, receipt: CliReceipt, released: boolean, parse: () => T,
+  redact: (text: string) => string = text => text): T {
   const failed = (fallback: string) => {
-    const failure = helperFailure(provider, receipt);
+    // The secrets OEP knows are removed from the whole output first. What is kept of it is cut afterwards: a secret that
+    // the cut ran through would leave a piece no later removal recognizes.
+    const failure = helperFailure(provider, receipt, redact);
     return new DelegationError(failure.code ?? fallback, undefined, helperFailureDetail(failure), failure.diagnostics);
   };
   if (!released || receipt.exit !== 0) throw released ? failed('external-cli-failed') : new DelegationError('external-cli-failed');
@@ -80,10 +83,13 @@ export class ExternalExecutor {
   readonly #arguments = new Map<string, { issue?: string }>();
   readonly #argumentChecks = new Map<string, Promise<void>>();
   readonly #argumentCheckMs: number;
+  // Removes the secrets OEP knows from what a helper printed, before any of it is cut or kept.
+  readonly #redact: (text: string) => string;
 
-  constructor(root: string, launcher?: ExternalLauncher, options: { argumentCheckMs?: number } = {}) {
+  constructor(root: string, launcher?: ExternalLauncher, options: { argumentCheckMs?: number; redact?: (text: string) => string } = {}) {
     this.#root = root;
     this.#launcher = launcher;
+    this.#redact = options.redact ?? (text => text);
     this.#argumentCheckMs = options.argumentCheckMs ?? 20_000;
   }
 
@@ -190,7 +196,7 @@ export class ExternalExecutor {
         // A check that could not be run or did not finish says nothing, and is asked again another time.
         if (budget.aborted || !receipt || receipt.reason || receipt.exit === null) return;
         const said = cliArgumentIssue(item, receipt);
-        if (said) { issue = sanitizeHelperMessage(said); break; }
+        if (said) { issue = sanitizeHelperMessage(said, this.#redact); break; }
       }
       this.#arguments.set(key, { issue });
       const current = this.#status.get(provider);
@@ -261,7 +267,7 @@ export class ExternalExecutor {
       if (receipt.reason === 'external-cli-start-failed' || receipt.exit !== 0) this.#ready.delete(provider);
       if (receipt.reason) throw new DelegationError(receipt.reason);
       const output = receipt;
-      const result = cliReply(provider, output, released, () => parsedCliResult(provider, output.stdout, provider === 'claude_code'));
+      const result = cliReply(provider, output, released, () => parsedCliResult(provider, output.stdout, provider === 'claude_code'), this.#redact);
       const collected = await Promise.allSettled([
         timing.measure('collectMs', () => workspaceTask('collectHelperTurn',
           [this.#root, { provider, id: snapshot.id }, copy], signal)),
@@ -322,7 +328,7 @@ export class ExternalExecutor {
       audit('external-job-stopped', receipt.members);
       check();
       if (receipt.reason) throw new DelegationError(receipt.reason);
-      const reply = cliReply(provider, receipt, released, () => checkCliResult(provider, receipt.stdout));
+      const reply = cliReply(provider, receipt, released, () => checkCliResult(provider, receipt.stdout), this.#redact);
       const changes = await (async () => {
         try { return await workspaceTask('collectCopy', [copy.run, copy.staged], signal); }
         catch (error) {

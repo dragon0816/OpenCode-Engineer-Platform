@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { helperDoctorState, helperReady } from '../../apps/adapter/src/runs/external-cli.ts';
-import { ExternalExecutor, type CliReceipt, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
+import { DelegationError } from '../../apps/adapter/src/runs/delegation-ledger.ts';
+import { cliReply, ExternalExecutor, type CliReceipt, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
+import type { Snapshot } from '../../apps/adapter/src/runs/external-ledger.ts';
+import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
 
 // Review of 9a90d4f: the argument check ran inside the status check, so a check that was slow or failed marked a
 // working helper unavailable and made a turn wait for it.
@@ -103,6 +107,45 @@ test('the argument check is asked once per version and program, and its note nev
     path = 'C:/synthetic/b/cursor-agent.cmd';
     await third.refresh('cursor_agent', AbortSignal.timeout(10_000));
     assert.equal(moved.helps(), 4);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('a failed run’s output loses the secrets OEP knows before it is cut', async () => {
+  // Review of 9a90d4f: the executor read a failed run without the removal of known secrets. The kept tail was cut
+  // first, and a secret the cut ran through left a piece that the later removal could not recognize.
+  const secret = 'synthetic known secret alpha beta gamma delta';
+  const redact = (text: string) => text.replaceAll(secret, '[redacted]');
+  // The last 800 characters start inside the secret.
+  const stderr = 'Error: usage limit reached. The key was ' + secret + ' ' + 'word '.repeat(156).trim();
+  const failed = (run: () => unknown) => { try { run(); } catch (error) { return error as DelegationError; } throw new Error('no failure'); };
+  const reply = { exit: 1, stdout: '', stderr, members: 1, orphans: 0 };
+  const cut = failed(() => cliReply('cursor_agent', reply, true, () => 'unused', redact));
+  assert.equal(cut.code, 'external-cli-quota');
+  assert.ok(cut.diagnostics?.stderr && [...cut.diagnostics.stderr].length <= 800);
+  for (const piece of ['alpha', 'gamma', 'delta']) assert.ok(!JSON.stringify([cut.detail, cut.diagnostics]).includes(piece), piece);
+  // Without the removal the cut leaves such a piece: this is what the executor did.
+  assert.ok(failed(() => cliReply('cursor_agent', reply, true, () => 'unused')).diagnostics?.stderr?.includes('delta'));
+
+  // The executor hands its own removal to every failed run.
+  const folder = root();
+  try {
+    const cli: ExternalLauncher = { connect: async () => ({
+      async probe(args) { return receipt(args[0] === '--version' ? '2026.11.22-e9042b2' : '{"status":"authenticated","isAuthenticated":true}'); },
+      async run(_args, _copy, _signal, release) { await release(); return reply; },
+    }) };
+    const executor = new ExternalExecutor(folder, cli, { redact });
+    const id = randomUUID();
+    const content = Buffer.from('Synthetic owner task');
+    const manifest = { task: { sourceId: id, kind: 'owner_text' as const, name: 'message.txt', sha256: sha256(content), bytes: content.length,
+      provenance: { operation: 'synthetic' }, parents: [] }, inputs: [] };
+    const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider: 'cursor_agent', settingsRevision: 1,
+      digest: sha256(canonical({ manifest })), manifest, content };
+    const signal = AbortSignal.timeout(60_000);
+    const error = await executor.execute(snapshot, id, {}, signal, () => {}, () => {}, () => {}, () => {}).then(() => undefined, failure => failure);
+    assert.ok(error instanceof DelegationError, String(error));
+    assert.equal(error.code, 'external-cli-quota');
+    assert.ok(error.diagnostics?.stderr);
+    for (const piece of ['alpha', 'gamma', 'delta']) assert.ok(!JSON.stringify([error.detail, error.diagnostics]).includes(piece), piece);
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
