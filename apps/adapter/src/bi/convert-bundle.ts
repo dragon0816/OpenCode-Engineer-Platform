@@ -26,6 +26,83 @@ export type SkillPackage = { id: string; name: string; instructions: string; fil
 export type ConvertAgent = { id: string; label: string; provider: string };
 export type ConvertAgentOutput = { sections: { locator: string; text: string }[]; images?: Projection['images'] };
 
+type AgentSection = ConvertAgentOutput['sections'][number];
+type SectionPart = AgentSection & { separator: string };
+
+function splitSection({ locator, text }: AgentSection): [SectionPart, SectionPart] {
+  let middle = Math.floor(text.length / 2);
+  if (!text.slice(0, middle).isWellFormed()) middle--;
+  const nearby = text.slice(middle, Math.min(text.length - 1, middle + 256));
+  const boundary = /\n[ \t]*\n\s*/u.exec(nearby) ?? /\n\s*/u.exec(nearby) ?? /\s+/u.exec(nearby);
+  const separator = boundary && boundary.index < middle / 2 ? boundary[0] : '';
+  if (separator) middle += boundary!.index;
+  return [{ locator, text: text.slice(0, middle), separator }, { locator, text: text.slice(middle + separator.length), separator: '' }];
+}
+
+// Use serialized bytes as a conservative proxy for tokens, including escaping and locator overhead.
+const gatewaySectionBudget = 12_000;
+function gatewaySectionGroups(sections: AgentSection[]) {
+  const groups: SectionPart[][] = [];
+  let size = 2;
+  const append = (part: SectionPart) => {
+    const { locator, text, separator } = part;
+    const bytes = Buffer.byteLength(JSON.stringify({ locator, text })) + 1;
+    if (bytes + 2 > gatewaySectionBudget && text.length > 2) {
+      const [left, right] = splitSection(part);
+      append(left);
+      append({ ...right, separator });
+      return;
+    }
+    if (!groups.length || size + bytes > gatewaySectionBudget || groups.at(-1)!.at(-1)?.locator === locator) {
+      groups.push([]);
+      size = 2;
+    }
+    groups.at(-1)!.push(part);
+    size += bytes;
+  };
+  for (const section of sections) append({ ...section, separator: '' });
+  return groups;
+}
+
+export async function convertGatewaySections(sections: AgentSection[], complete: (sections: AgentSection[], whole: boolean) =>
+  Promise<ConvertAgentOutput | undefined>) {
+  const groups = gatewaySectionGroups(sections);
+  const images: NonNullable<Projection['images']> = [];
+  const request = async (group: AgentSection[], whole: boolean): Promise<ConvertAgentOutput> => {
+    const result = await complete(group, whole);
+    if (result) return result;
+    if (group.length > 1) {
+      const middle = Math.floor(group.length / 2);
+      const left = await request(group.slice(0, middle), false);
+      const right = await request(group.slice(middle), false);
+      return { sections: [...left.sections, ...right.sections], images: [...left.images ?? [], ...right.images ?? []] };
+    }
+    const [section] = group;
+    if (section.text.length <= 256) throw new Error('Gateway conversion response was truncated');
+    const [first, second] = splitSection(section);
+    const left = await request([{ locator: first.locator, text: first.text }], false);
+    const right = await request([{ locator: second.locator, text: second.text }], false);
+    return { sections: left.sections.length && right.sections.length ?
+      [{ locator: section.locator, text: left.sections[0].text + first.separator + right.sections[0].text }] : [],
+    images: [...left.images ?? [], ...right.images ?? []] };
+  };
+  const merged = new Map<string, string | undefined>();
+  for (const group of groups) {
+    const result = await request(group.map(({ locator, text }) => ({ locator, text })), groups.length === 1);
+    images.push(...result.images ?? []);
+    const byLocator = new Map(result.sections.map(({ locator, text }) => [locator, text]));
+    for (const { locator, separator } of group) {
+      const text = byLocator.get(locator);
+      const previous = merged.has(locator) ? merged.get(locator) : '';
+      merged.set(locator, text === undefined || previous === undefined ? undefined : previous + text + separator);
+    }
+  }
+  return { sections: sections.flatMap(({ locator }) => {
+    const text = merged.get(locator);
+    return text === undefined ? [] : [{ locator, text }];
+  }), images };
+}
+
 export function importConvertSkill(input: string | Uint8Array): SkillPackage {
   const files = typeof input === 'string' ? readSkillFolder(input) : readSkillZip(input);
   const { name } = parseSkill(files);

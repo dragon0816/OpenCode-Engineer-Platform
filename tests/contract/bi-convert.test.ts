@@ -235,6 +235,36 @@ test('the Gateway converts a larger synthetic PDF from projected pages and accep
   } finally { await extraction.close(); store.close(); }
 });
 
+test('the Gateway merges bounded groups, splits an oversized section and retries a truncated reply', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const paragraphs = ['Alpha '.repeat(700).trim(), 'Beta '.repeat(700).trim(), '測試量測🧪'.repeat(2000),
+    ...Array.from({ length: 20 }, (_, index) => `${index} ` + 'Synthetic readings. '.repeat(120).trim()), 'End of report.'];
+  const source = Buffer.from(paragraphs.join('\n\n'));
+  const requests: string[][] = [];
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async (_prompt: string,
+    input: { source: { encoding: string }; sections: { locator: string; text: string }[] }, _signal: AbortSignal,
+    _alias: string, _check: unknown, tokens: number) => {
+    assert.equal(tokens, 16_384);
+    assert.equal(input.source.encoding, 'projection');
+    assert.ok(Buffer.byteLength(JSON.stringify(input.sections)) <= 12_000);
+    requests.push(input.sections.map(({ locator }) => locator));
+    return requests.length === 1 ? { content: '{"sections":[', truncated: true } : { content: JSON.stringify({ sections: input.sections }) };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  try {
+    const { id } = extraction.start({ ref: 'long.txt', bytes: source }, extraction.choices()[0].id, true,
+      { worker: documentWorker, signal: AbortSignal.timeout(30_000), bundles: true, mode: 'step', choices: { agent: 'gateway:fake' } });
+    const run = await until(async () => !extraction.busy() ? extraction.status(id) : undefined);
+    assert.equal(run.state, 'converted');
+    assert.ok(requests.length > 8);
+    assert.ok(requests.filter(group => group.includes('paragraph:3')).length > 1);
+    assert.deepEqual(requests.slice(0, 3), [['paragraph:1', 'paragraph:2'], ['paragraph:1'], ['paragraph:2']]);
+    assert.equal(extraction.conversionMarkdown(id).markdown, source.toString());
+    assert.equal(extraction.conversionMarkdown(id).manifest?.sections.length, paragraphs.length);
+  } finally { await extraction.close(); store.close(); }
+});
+
 test('BI reuses rich source projections by digest, Skill and agent while a trial still calls its model', async t => {
   const root = scratch(t);
   const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));

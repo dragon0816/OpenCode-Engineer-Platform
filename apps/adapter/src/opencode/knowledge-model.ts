@@ -34,8 +34,10 @@ export async function knowledgeCompletion(relay: { baseURL: string; key: string 
       }
       return { failure: 'unavailable', retryable: response.status === 429 || response.status >= 500 };
     }
-    const reply = await response.json() as { choices?: { message?: { content?: unknown } }[] };
-    const content = reply.choices?.[0]?.message?.content;
+    const reply = await response.json() as { choices?: { message?: { content?: unknown }; finish_reason?: string }[] };
+    const choice = reply.choices?.[0];
+    const content = choice?.message?.content;
+    if (choice?.finish_reason === 'length') return { content: typeof content === 'string' ? content : '', truncated: true };
     return typeof content === 'string' && content.trim() ? { content } : { failure: 'empty', retryable: true };
   } catch {
     return { failure: 'unavailable', retryable: !signal.aborted };
