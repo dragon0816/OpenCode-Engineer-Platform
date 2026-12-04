@@ -10,4 +10,4 @@
 
 工作流預設啟用。到「能力 → Workflow」匯入名片或工程工作流，試跑並核准後即可執行。到「能力 → Marketplace（市集）」連線並安裝 Skill、Workflow 或知識庫。外部幫手與自我成長可從「設定 → 關於 → 預覽功能」個別開啟。
 
-[完整安裝與使用指南](OEP_同事安裝與使用指南.md) · [發行說明](../releases/1.0.1-preview.md)
+[完整安裝與使用指南](OEP_Colleague_Guide.md) · [發行說明](../releases/1.0.1-preview.md)

@@ -259,6 +259,23 @@ function Update-MaintenanceProgress($State, $Phase, [int]$Done, [int]$Total) {
         $State.clock.Restart()
     }
 }
+# Packaged helper executables OEP can run without: the application uses the shipped source when one is missing
+# (windows-release-helper.ts). Security software can quarantine them right after extraction, so a missing helper is
+# logged and skipped. A helper that is present but altered still fails verification.
+function Test-OptionalHelperOEP([string]$Relative) {
+    ($Relative -replace '\\', '/') -cin @('vendor/oep/oep-job-helper.exe', 'vendor/oep/oep-system-proxy.exe')
+}
+function Write-HelperMissingOEP([string]$Relative) {
+    $line = "helper-missing-after-extract (possibly quarantined by security software): $($Relative -replace '\\', '/')"
+    if (Get-Command Write-SetupLog -ErrorAction SilentlyContinue) { Write-SetupLog $line } else { [Console]::Out.WriteLine($line) }
+}
+function Get-AlteredFileMessageOEP($Relative) {
+    # Extraction checks every CRC, so a release binary that changes afterwards was most likely changed by security software.
+    if ((Test-OptionalHelperOEP $Relative) -or $Relative -match '\.(?:exe|dll|pyd)$') {
+        '檔案大小或 SHA-256 不符，安全軟體可能已修改或隔離此檔案。請洽 IT 檢查防毒軟體的紀錄後重新執行安裝。' +
+            ' Size or SHA-256 mismatch: security software may have changed or quarantined this file. Ask your IT team to review the security software log, then run setup again.'
+    } else { '檔案大小或 SHA-256 不符。' }
+}
 function Verify-OEP($Root, $Files, $Manifest, [switch]$PreviewPythonCache, [string]$SetupPhase,
     [switch]$MetadataOnly, [switch]$Repair) {
     $total = $Files.Count
@@ -284,7 +301,7 @@ function Verify-OEP($Root, $Files, $Manifest, [switch]$PreviewPythonCache, [stri
         }
         [void]$expected.Remove($file.FullName)
         if ($file.Length -ne $entry.size -or (!$MetadataOnly -and (Hash-OEP $file.FullName $Root) -cne $entry.sha256)) {
-            if (!$Repair) { Fail-OEP '檔案大小或 SHA-256 不符。' $file.FullName $Root }
+            if (!$Repair) { Fail-OEP (Get-AlteredFileMessageOEP $entry.path) $file.FullName $Root }
             $entry
         }
         if ($progress -and (((++$done) -band 15) -eq 0 -or $done -eq $total)) {
@@ -295,7 +312,9 @@ function Verify-OEP($Root, $Files, $Manifest, [switch]$PreviewPythonCache, [stri
         $expected.Values
         if ($progress -and $expected.Count) { Update-MaintenanceProgress $progress $SetupPhase $total $total }
     } elseif ($expected.Count) {
-        Fail-OEP '缺少清單列出的檔案。' ($expected.Keys | Sort-Object | Select-Object -First 1) $Root
+        $required = @($expected.Keys | Where-Object { !(Test-OptionalHelperOEP $expected[$_].path) } | Sort-Object)
+        if ($required.Count) { Fail-OEP '缺少清單列出的檔案。' $required[0] $Root }
+        foreach ($entry in @($expected.Values)) { Write-HelperMissingOEP $entry.path }
     }
 }
 function Version-OEP($Value, $Path = 'current.json') {
@@ -775,6 +794,10 @@ function Copy-ReleaseOEP($Release, $Source, $Destination, $CopyPhase, $VerifyPha
     $progress = Start-MaintenanceProgress $CopyPhase $total
     foreach ($relative in $paths) {
         $file = Entry-OEP $Destination $relative
+        if ((Test-OptionalHelperOEP $relative) -and ![IO.File]::Exists((Entry-OEP $Source $relative))) {
+            Write-HelperMissingOEP $relative
+            continue
+        }
         Check-OEP '複製或解除封鎖發行檔案失敗。' $file
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
         [IO.File]::Copy((Entry-OEP $Source $relative), $file)

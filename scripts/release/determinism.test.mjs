@@ -50,7 +50,7 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     assert.match(Buffer.from(files['NOTICE']).toString('utf8'), /pypdfium2 5\.15\.2/);
     assert.ok(JSON.parse(Buffer.from(files['sbom.cdx.json'])).components.some(({ purl }) => purl === 'pkg:pypi/pypdfium2@5.15.2'));
     assert.ok(files['scripts/windows/bi-ocr.ps1']?.length);
-    const releaseDocs = ['docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md'];
+    const releaseDocs = ['docs/guides/OEP_Colleague_Guide.md', 'docs/guides/OEP_Quick_Start.md', 'docs/releases/1.0.1-preview.md'];
     for (const path of [
       'apps/adapter/migrations/013_model_notes.sql', 'apps/adapter/migrations/014_capabilities.sql',
       'apps/adapter/migrations/015_workflow_runs.sql', 'workers/workflows/runner.py', 'workers/workflows/run_python.py',

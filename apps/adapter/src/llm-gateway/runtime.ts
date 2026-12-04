@@ -74,14 +74,52 @@ export function wheelMemberPath(name: string) {
   return name;
 }
 
-async function copyTree(from: string, to: string, skip: (path: string) => boolean) {
+/** Where a runtime install stopped. Setup logs these words and a release-relative file name, never a user path. */
+export type RuntimeFailureStep = 'wheel-list' | 'python' | 'wheel' | 'package' | 'helper' | 'swap';
+
+export class GatewayRuntimeError extends Error {
+  readonly step: RuntimeFailureStep;
+  readonly file: string;
+  readonly code: string;
+  constructor(step: RuntimeFailureStep, file: string, code: string, cause?: unknown) {
+    super(cause instanceof Error ? cause.message : `Gateway runtime ${step} failed: ${code}`, { cause });
+    this.step = step;
+    this.file = file;
+    this.code = code;
+  }
+}
+
+/** `file` relative to `root` with forward slashes, or the bare file name when it lies elsewhere. */
+const releaseName = (root: string, file: string) => {
+  const name = relative(root, file);
+  return (!name || name.startsWith('..') || /^[a-z]:/i.test(name) ? file.split(/[\\/]/).at(-1) ?? '' : name).replace(/\\/g, '/');
+};
+const failureCode = (error: unknown) => {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (typeof code === 'string' && /^E[A-Z]{2,15}$/.test(code)) return code;
+  const message = error instanceof Error ? error.message : '';
+  return /SHA-256/.test(message) ? 'sha256' : /path-too-long/.test(message) ? 'path-too-long'
+    : /layout/.test(message) ? 'layout' : /integrity|manifest/.test(message) ? 'integrity' : 'failed';
+};
+
+/** Runs one install step and tags a failure with the step and the file it was working on. */
+async function step<T>(name: RuntimeFailureStep, root: string, current: () => string, work: () => Promise<T>) {
+  try { return await work(); }
+  catch (error) {
+    if (error instanceof GatewayRuntimeError) throw error;
+    throw new GatewayRuntimeError(name, releaseName(root, current()), failureCode(error), error);
+  }
+}
+
+async function copyTree(from: string, to: string, skip: (path: string) => boolean, visit: (path: string) => void = () => {}) {
   for (const entry of await readdir(from, { withFileTypes: true })) {
     const source = join(from, entry.name);
+    visit(source);
     const target = join(to, entry.name);
     if (skip(source)) continue;
     if (entry.isDirectory()) {
       await mkdir(target, { recursive: true });
-      await copyTree(source, target, skip);
+      await copyTree(source, target, skip, visit);
     } else if (entry.isFile()) {
       await mkdir(dirname(target), { recursive: true });
       await copyFile(source, target);
@@ -89,14 +127,58 @@ async function copyTree(from: string, to: string, skip: (path: string) => boolea
   }
 }
 
-async function copyPackage(source: string, target: string) {
+/** Copy beside the target, then rename over it, so a failed copy never leaves a partial file in the runtime. */
+async function replaceFile(from: string, to: string) {
+  const next = to + '.next';
+  await copyFile(from, next);
+  try { await rename(next, to); }
+  catch (error) { await rm(next, { force: true }).catch(() => {}); throw error; }
+}
+
+/** Move `next` into `target`; the previous folder is restored if that fails and removed (best effort) if it works. */
+async function swapFolder(next: string, target: string) {
+  const previous = target + '.old';
+  await rm(previous, { recursive: true, force: true });
+  const existed = Boolean(await stat(target).catch(() => undefined));
+  if (existed) await rename(target, previous);
+  try { await rename(next, target); }
+  catch (error) {
+    if (existed) await rename(previous, target).catch(() => {});
+    throw error;
+  }
+  if (existed) await rm(previous, { recursive: true, force: true }).catch(() => {});
+}
+
+async function copyPackage(source: string, target: string, swap: boolean) {
   const python = join(source, 'workers', 'python');
-  await mkdir(join(target, 'oep_gateway'), { recursive: true });
-  for (const name of gatewayPackageFiles) await copyFile(join(python, 'oep_gateway', name), join(target, 'oep_gateway', name));
-  await copyFile(join(python, 'oep_gateway_run.py'), join(target, 'oep_gateway_run.py'));
+  let current = join(python, 'oep_gateway');
+  const at = () => current;
+  // A live runtime gets the package folder staged and swapped; a new runtime folder is written directly.
+  const packageFolder = join(target, 'oep_gateway');
+  const staging = swap ? packageFolder + '.new' : packageFolder;
+  await step('package', source, at, async () => {
+    if (swap) await rm(staging, { recursive: true, force: true });
+    await mkdir(staging, { recursive: true });
+    for (const name of gatewayPackageFiles) {
+      current = join(python, 'oep_gateway', name);
+      await copyFile(current, join(staging, name));
+    }
+    current = join(python, 'oep_gateway_run.py');
+    await (swap ? replaceFile : copyFile)(current, join(target, 'oep_gateway_run.py'));
+  });
+  if (swap) {
+    current = packageFolder;
+    await step('swap', target, at, async () => {
+      try { await swapFolder(staging, packageFolder); }
+      catch (error) { await rm(staging, { recursive: true, force: true }).catch(() => {}); throw error; }
+    });
+  }
   // OEP 1.0.45 copied its own WinHTTP program here. The gateway reads the proxy settings in its own process now
   // (system_proxy.py), so a program an earlier version left is removed.
-  for (const name of ['oep-system-proxy.exe', 'oep-system-proxy.sha256']) await rm(join(target, name), { force: true });
+  current = target;
+  await step('helper', target, at, async () => {
+    for (const name of ['oep-system-proxy.exe', 'oep-system-proxy.sha256']) await rm(join(target, name), { force: true });
+  });
 }
 
 export function runtimeAvailable(source: string) {
@@ -119,47 +201,66 @@ export async function runtimeChanged(source: string, home: string) {
  */
 export async function installGatewayRuntime(source: string, home: string): Promise<RuntimeResult> {
   const target = join(home, 'runtime');
-  const listBytes = await readFile(join(source, gatewayVendor, gatewayWheelList));
-  const list = parseWheelList(JSON.parse(listBytes.toString('utf8')));
-  if (!list) throw new Error('Gateway wheel list is invalid');
+  const listFile = join(source, gatewayVendor, gatewayWheelList);
+  const { list, listBytes } = await step('wheel-list', source, () => listFile, async () => {
+    const listBytes = await readFile(listFile);
+    const list = parseWheelList(JSON.parse(listBytes.toString('utf8')));
+    if (!list) throw new Error('Gateway wheel list is invalid');
+    return { list, listBytes };
+  });
   const fingerprint = sha256(listBytes);
-  try {
-    const current = JSON.parse(await readFile(join(target, 'runtime.json'), 'utf8')) as { wheels?: unknown };
-    if (current.wheels === fingerprint && existsSync(join(target, 'python.exe'))) {
-      await copyPackage(source, target);
-      return 'current';
-    }
-  } catch { /* No runtime yet, or an unreadable marker: build a new one. */ }
+  let current: { wheels?: unknown } | undefined;
+  try { current = JSON.parse(await readFile(join(target, 'runtime.json'), 'utf8')) as { wheels?: unknown }; }
+  catch { /* No runtime yet, or an unreadable marker: build a new one. */ }
+  if (current?.wheels === fingerprint && existsSync(join(target, 'python.exe'))) {
+    await copyPackage(source, target, true);
+    return 'current';
+  }
 
+  // Build beside the working runtime and swap at the end: a failure anywhere leaves the previous runtime in place.
   const building = target + '.new';
-  await rm(building, { recursive: true, force: true });
-  await mkdir(building, { recursive: true });
+  let file = building;
+  const at = () => file;
   try {
+    await step('python', home, at, async () => {
+      await rm(building, { recursive: true, force: true });
+      await mkdir(building, { recursive: true });
+    });
     const python = join(source, 'vendor', 'python');
     const bundledPackages = join(python, 'Lib', 'site-packages');
-    await copyTree(python, building, path => path === bundledPackages);
-    for (const name of readdirSync(building).filter(file => /\._pth$/i.test(file))) {
-      // The standard library zip and this folder (for the bootstrap); the bootstrap adds Lib/site-packages itself.
-      await writeFile(join(building, name), name.replace(/\._pth$/i, '.zip') + '\r\n.\r\n');
-    }
+    await step('python', source, at, async () => {
+      await copyTree(python, building, path => path === bundledPackages, path => { file = path; });
+      for (const name of readdirSync(building).filter(entry => /\._pth$/i.test(entry))) {
+        // The standard library zip and this folder (for the bootstrap); the bootstrap adds Lib/site-packages itself.
+        file = join(python, name);
+        await writeFile(join(building, name), name.replace(/\._pth$/i, '.zip') + '\r\n.\r\n');
+      }
+    });
     const packages = join(building, 'Lib', 'site-packages');
     for (const wheel of list.wheels) {
-      const bytes = await readFile(join(source, gatewayVendor, 'wheels', wheel.filename));
-      if (sha256(bytes) !== wheel.sha256) throw new Error('Gateway wheel SHA-256 mismatch: ' + wheel.name);
-      for (const [name, data] of Object.entries(unzipSync(bytes))) {
-        const path = wheelMemberPath(name);
-        if (!path) continue;
-        const file = join(packages, ...path.split('/'));
-        if (relative(packages, file).startsWith('..' + sep)) throw new Error('Unsupported wheel layout');
-        if (join(target, 'Lib', 'site-packages', ...path.split('/')).length > maxPath) throw new Error('runtime-path-too-long');
-        await mkdir(dirname(file), { recursive: true });
-        await writeFile(file, data);
-      }
+      file = join(source, gatewayVendor, 'wheels', wheel.filename);
+      await step('wheel', source, at, async () => {
+        const bytes = await readFile(file);
+        if (sha256(bytes) !== wheel.sha256) throw new Error('Gateway wheel SHA-256 mismatch: ' + wheel.name);
+        for (const [name, data] of Object.entries(unzipSync(bytes))) {
+          const path = wheelMemberPath(name);
+          if (!path) continue;
+          const member = join(packages, ...path.split('/'));
+          if (relative(packages, member).startsWith('..' + sep)) throw new Error('Unsupported wheel layout');
+          if (join(target, 'Lib', 'site-packages', ...path.split('/')).length > maxPath) throw new Error('runtime-path-too-long');
+          file = join(source, gatewayVendor, 'wheels', wheel.filename, ...path.split('/'));
+          await mkdir(dirname(member), { recursive: true });
+          await writeFile(member, data);
+        }
+      });
     }
-    await copyPackage(source, building);
-    await writeFile(join(building, 'runtime.json'), JSON.stringify({ format: 1, wheels: fingerprint, litellm: list.litellm }, null, 2) + '\n');
-    if (await stat(target).catch(() => undefined)) await rm(target, { recursive: true, force: false });
-    await rename(building, target);
+    await copyPackage(source, building, false);
+    file = join(building, 'runtime.json');
+    await step('swap', home, at, async () => {
+      await writeFile(file, JSON.stringify({ format: 1, wheels: fingerprint, litellm: list.litellm }, null, 2) + '\n');
+      file = target;
+      await swapFolder(building, target);
+    });
   } catch (error) {
     await rm(building, { recursive: true, force: true }).catch(() => {});
     throw error;

@@ -26,8 +26,10 @@ import { gatewayHandoffStage } from '../../packages/contracts/src/gateway-handof
 const defaultHealth = 'http://127.0.0.1:4000/health/liveliness';
 export { installBuiltinGateway };
 
-export function formatGatewaySetupProgress({ step, result, port, count, reason }: BuiltinSetupProgress) {
-  return `gateway-step ${step} ${result}` + (port && count ? ` ${port} ${count}` : reason ? ` ${reason}` : '');
+export function formatGatewaySetupProgress({ step, result, port, count, reason, failure }: BuiltinSetupProgress) {
+  const line = `gateway-step ${step} ${result}` + (port && count ? ` ${port} ${count}` : reason ? ` ${reason}` : '');
+  // Setup logs this second line only when it matches its strict pattern; the file is release-relative.
+  return failure ? line + `\ngateway-runtime-failure ${failure.step} ${failure.code} ${failure.file || '-'}` : line;
 }
 export { findGateway, gatewayHomes, parseGatewayHandoff, readGatewayKey } from '../../apps/adapter/src/llm-gateway/detect.ts';
 export type { FoundGateway, GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';

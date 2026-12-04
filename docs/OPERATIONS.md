@@ -4,7 +4,7 @@
 
 ## 準備環境
 
-同事預覽版請使用 bundled ZIP。核對 SHA-256 後解壓，雙擊 **Install OEP.cmd**，再從桌面或開始功能表開啟 **OEP**。安裝、啟動及解除安裝使用 Windows 內建的 Windows PowerShell 5.1，並自動選用套件中的 Node.js 和 Python。 [同事安裝與使用指南](guides/OEP_同事安裝與使用指南.md)
+同事預覽版請使用 bundled ZIP。核對 SHA-256 後解壓，雙擊 **Install OEP.cmd**，再從桌面或開始功能表開啟 **OEP**。安裝、啟動及解除安裝使用 Windows 內建的 Windows PowerShell 5.1，並自動選用套件中的 Node.js 和 Python。 [同事安裝與使用指南](guides/OEP_Colleague_Guide.md)
 
 標準 ZIP 需要官方的 Windows x64 Node.js 24、Python 3.12 和下列 Python 套件。Node.js 可解壓官方 ZIP 到自己的目錄並加入使用者 PATH。Python 可選擇僅為目前使用者安裝。升級、回退和備份仍使用 PowerShell 7。
 

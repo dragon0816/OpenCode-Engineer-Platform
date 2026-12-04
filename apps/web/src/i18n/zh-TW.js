@@ -435,6 +435,8 @@ export default {
   'llmGateway.refresh-tls-failed': "Windows 登入無法與上游服務建立可信任的 TLS 連線。",
   'llmGateway.refresh-https-required': "Windows 登入需要 HTTPS 上游網址。",
   'llmGateway.refresh-proxy-failed': "Windows 登入無法透過系統 Proxy 連線。",
+  'llmGateway.refresh-redirect-blocked': "Windows 登入在轉址到公司登入網域以外的位置時停止。請洽 IT 或 gateway 管理員確認登入位址。",
+  'llmGateway.refresh-negotiate-not-offered': "公司登入服務沒有提供 Windows 登入。請確認該網站在「近端內部網路」區域，並已連上公司網路或 VPN。",
   'llmGateway.refresh-no-upstream': "請先輸入上游服務網址與模型名稱。",
   'llmGateway.refresh-failed': "無法取得登入憑證，請稍後再試。",
   'llmGateway.lan-declined': "你沒有同意系統管理員權限，Gateway 仍只供這台電腦使用。",

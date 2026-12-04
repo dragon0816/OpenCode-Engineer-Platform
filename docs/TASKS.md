@@ -42,6 +42,13 @@
 
 - [x] 將工作流程草稿的檢查、試跑、組裝與程式修改測試結果保存在對話回合。網頁在進行中及重新載入後顯示每輪與最終結論，支援繁體中文和英文。共用的 Telegram 對話工具同步更新進度。
 - [x] 更新隨附的 Workflow builder Skill。合成測試涵蓋失敗後修復、修復次數用完和瀏覽器重新載入。 [決策紀錄](DECISIONS.md#2026-12-04-show-workflow-revision-conclusions-in-chat)
+- [x] 登入重新導向改為可跟隨到同一上層網域（上游主機名稱最後兩段）下的身分識別服務主機，每個主機各自執行 Negotiate；新增 `redirect_blocked` 與 `negotiate_not_offered` 錯誤碼（hotfix `t3/hotfix-signin-redirect`）。 [決策紀錄](DECISIONS.md#2026-12-04-follow-gateway-sign-in-redirects-to-the-sibling-identity-provider)
+- [ ] 在公司電腦以含此修正的版本執行 `refresh-token --force`，確認 `klist` 出現身分識別服務主機的 `HTTP/` 票證且 token 續期成功。
+- [x] 安裝時遭防毒隔離的輔助程式（`vendor/oep/*.exe`）改為記錄後略過；存在但被改動的發行執行檔仍停止安裝，訊息以中英文指出安全軟體。 [決策紀錄](DECISIONS.md#2026-12-04-survive-endpoint-protection-during-setup-helpers-tar-names-and-the-gateway-runtime)
+- [x] 發行 ZIP 檔名限定 ASCII（兩份中文檔名指南改名），建置時以 Windows tar 列出檢查，避免退回 .NET 解壓縮。
+- [x] Gateway 執行環境替換失敗時保留並還原舊執行環境，安裝紀錄寫出失敗步驟、錯誤碼與檔案。
+- [ ] 在裝有端點防護的公司電腦以新版安裝程式重跑 1.0.41 升級，確認解壓縮走 tar、紀錄出現具體的 runtime 失敗步驟（若仍失敗），且舊版可繼續使用。
+- [ ] 將背景使用的 Windows 憑證與資料夾 ACL 輔助程式移至發行時建置的元件（`Invoke-OEPMcpCredentials.ps1`、`Invoke-OEPProjectSecrets.ps1`、`project-folder-acl.ps1`）。
 
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
 
@@ -197,7 +204,7 @@
 - [x] 自動測試：`npm run test:desktop`、`npm run test:e2e:desktop`（打包後的 App、合成 Gateway、外掛安裝、維護停止、無遺留程序）。
 - [x] 打包版測試使用記憶體內的專案憑證，驗證 PowerShell 提示字元、專案路徑及終止程序。發行關卡在缺少 ZIP 或 PowerShell 7 時直接失敗，升級測試支援 standard 與 bundled 瀏覽器 ZIP。 [決策紀錄](DECISIONS.md#2026-11-30-require-the-packaged-desktop-release-gate)
 - [x] 修正 Windows PowerShell 執行原則為 Restricted 時桌面版無法啟動。加入啟動階段代碼、雙語原則提示、Doctor 上次失敗階段，並將 OpenCode 首次版本檢查延長至 30 秒。 [決策紀錄](DECISIONS.md#2026-11-30-fix-windows-powershell-desktop-startup)
-- [x] 桌面版安裝程式依交接契約偵測或安裝本機 Gateway，設定 Windows 認證與預設模型，並在首次設定和 Doctor 顯示交接狀態。含合成 Gateway 與 Windows 套件測試。 [安裝指南](guides/OEP_同事安裝與使用指南.md#使用本機-gateway-套件)
+- [x] 桌面版安裝程式依交接契約偵測或安裝本機 Gateway，設定 Windows 認證與預設模型，並在首次設定和 Doctor 顯示交接狀態。含合成 Gateway 與 Windows 套件測試。 [安裝指南](guides/OEP_Colleague_Guide.md#使用本機-gateway-套件)
 - [x] 將 Gateway 三種選項移到 NSIS 安裝精靈。發行目錄移動遇到檔案鎖時重試，必要時複製並驗證新的暫存目錄。升級時顯示 OEP 已關閉，回退完成後重新開啟前一版。 [決策紀錄](DECISIONS.md#2026-12-02-make-the-gateway-choice-a-native-setup-page)
 - [x] 修正 1.0.38 安裝精靈在 Gateway 選項前無回應。以背景程序執行可取消的 Gateway 檢查，選定 Gateway 後才核對並解開安裝套件，且在紀錄檔留下各階段耗時。 [決策紀錄](DECISIONS.md#2026-12-02-keep-setup-responsive-before-the-gateway-choice)
 - [x] 修正 1.0.38 現場回報。每次安裝保留完整的預檢與安裝紀錄。選擇僅限本機時，安裝程式要求一次 Windows 核准以移除既有的區域網路防火牆規則。內建 Gateway 啟動或測試連線時會更新衍生設定，設定頁與對話顯示診斷和對應的復原動作。 [決策紀錄](DECISIONS.md#2026-12-02-recover-the-built-in-gateway-after-setup)

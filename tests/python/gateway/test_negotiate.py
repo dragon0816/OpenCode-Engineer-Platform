@@ -100,13 +100,14 @@ class Negotiate(HomeCase):
         self.assertEqual(len({row[3] for row in self.requests[1:4]}), 1)
         self.assertEqual(self.requests[-1][1:3], (None, "flow=fixture"))
 
-    def test_redirect_cannot_change_scheme_host_port_or_add_credentials(self):
-        for location in ("http://127.0.0.1/login", "//unrelated.invalid/login", "https://127.0.0.1:1/login",
-                         self.service.replace("https://", "https://user@") + "/login"):
+    def test_redirect_from_an_ip_upstream_cannot_change_scheme_host_port_or_add_credentials(self):
+        for location, refused in (("http://127.0.0.1/login", "http"), ("//unrelated.invalid/login", "outside-suffix"),
+                                  ("https://127.0.0.1:1/login", "ip-literal"),
+                                  (self.service.replace("https://", "https://user@") + "/login", "userinfo")):
             with self.subTest(location=location):
                 self.redirect = location
                 self.requests.clear()
-                self.assertEqual(self.fetch(self.service, "/login", self.sspi), (negotiate.EXIT_NO_COOKIE, ""))
+                self.assertEqual(self.fetch(self.service, "/login", self.sspi), (negotiate.EXIT_REDIRECT_BLOCKED, refused))
                 self.assertEqual([row[0] for row in self.requests], ["/login"])
         self.assertEqual(self.sspi.calls, [])
 
