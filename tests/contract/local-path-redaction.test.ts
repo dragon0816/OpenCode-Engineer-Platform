@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { credentialMarker, delegationSummaryText, pathMarker, redactLocalPaths, urlMarker } from '../../apps/adapter/src/runs/local-path-redaction.ts';
+import { credentialMarker, delegationReplyLimit, delegationSummaryText, keptDelegationReply, pathMarker, redactLocalPaths, urlMarker } from '../../apps/adapter/src/runs/local-path-redaction.ts';
 
 const same = (text: string) => assert.equal(redactLocalPaths(text), text, text);
 const summary = (text: string) => delegationSummaryText(text, value => value);
@@ -225,4 +225,19 @@ test('long lines without a path are handled in linear time', () => {
   assert.equal(redactLocalPaths(line), line);
   assert.equal(redactLocalPaths('C:\\' + 'segment '.repeat(5_000)).startsWith(pathMarker), true);
   assert.ok(performance.now() - started < 2_000);
+});
+
+test('a kept delegation reply is sanitized first and then cut to the helper reply length', () => {
+  // F6: the whole reply was kept without a limit. It is cut like external.reply, after the secrets are removed, so the
+  // cut can never leave the start of a secret that the removal would no longer recognize.
+  const secret = 'synthetic-secret-value-0123456789';
+  const redact = (text: string) => text.replaceAll(secret, '[REDACTED]');
+  const padding = 'x'.repeat(delegationReplyLimit - 10);
+  const kept = keptDelegationReply(padding + secret + ' tail', redact);
+  assert.equal(kept.length, delegationReplyLimit);
+  assert.equal(kept, (padding + '[REDACTED] tail').slice(0, delegationReplyLimit));
+  assert.ok(!kept.includes(secret.slice(0, 10)));
+  assert.equal(keptDelegationReply('Short reply', redact), 'Short reply');
+  // A cut through a surrogate pair leaves well-formed text.
+  assert.ok(keptDelegationReply('a'.repeat(delegationReplyLimit - 1) + '😀', redact).isWellFormed());
 });

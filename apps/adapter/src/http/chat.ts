@@ -80,7 +80,7 @@ import type { PythonSandbox } from '../runs/python-sandbox.ts';
 import { parseTerminalCommand, terminalTool } from '../opencode/terminal-tools.ts';
 import { runTerminalFolder, terminalFailure } from '../runs/terminal-folder.ts';
 import { projectReadFailure } from '../runs/assistant-project-folders.ts';
-import { delegationSummaryText, redactLocalPaths } from '../runs/local-path-redaction.ts';
+import { keptDelegationReply, redactLocalPaths } from '../runs/local-path-redaction.ts';
 import { TurnClock } from '../runs/turn-timing.ts';
 import { answerRepeats } from '../runs/tool-repeats.ts';
 import { toolUseGuidance } from '../opencode/tool-groups.ts';
@@ -345,7 +345,7 @@ export class ChatService {
   private safeReply = (text: string) => safeModelText(text, this.runtime.redact);
 
   private delegatedReply(reply: string, projectFiles?: string[]) {
-    const whole = delegationSummaryText(reply.trim(), text => hideWebEvidence(stripTransportText(this.safeReply(text))));
+    const whole = keptDelegationReply(reply.trim(), text => hideWebEvidence(stripTransportText(this.safeReply(text))));
     return { delegationReply: whole, delegationSummary: whole.slice(0, 2000).toWellFormed(),
       ...(projectFiles?.length && { delegationProjectFiles: projectFiles }) };
   }
