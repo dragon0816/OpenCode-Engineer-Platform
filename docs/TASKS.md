@@ -1457,6 +1457,20 @@ An independent review of the branch at `5294b9b` found nothing that blocks the r
 - [ ] Known limit: a loop that sleeps without printing between two runs of a program is not told from an idle shell (see the decision record).
 - [x] Gates on Windows with synthetic data (data folder `.phase0/td` inside the worktree): lint 946 files, typecheck, build, source scan 1,803 files with zero hits. `npm test` 782 of 784 passed, 1 skipped (the opt-in bundled desktop sign-in case) and 1 failed: the known llm-gateway-python "repair CLI bytecode" case. The routing, relay and Gateway contracts with the terminal and writer contracts (19 files) 252 of 254 passed, with the same skip and the same failure. Chromium routing, plan and archive (1 + 1 + 5), the project-terminal e2e (5), external helpers and helper installers (24 + 8), builder (15), release build and installation (1), and upgrade and rollback (7) against a fresh `dist/OEP-0.0.0-windows-x64.zip`. Installation and upgrade ran with `OEP_TEST_ISOLATED_INSTALL=1` because the installed OEP 1.0.42 was running on the test machine.
 - [ ] Not run in this round: the same as in the section above.
+
+## 2026-12-04 Implement phase 1 of multi-provider project orchestration
+
+[Decision record](DECISIONS.md#2026-12-04-use-standing-specialists-for-phase-1-project-orchestration) · [Proposal](design/PROPOSAL_MULTI_PROVIDER_ORCHESTRATION.md)
+
+- [x] Allow a gateway project orchestrator to author and record a task for a ready helper in the same project. Keep source verification and secret checks.
+- [x] Run project-writing gateway and helper specialists under the existing writer lock and Stop. Apply or stage edits according to the folder setting.
+- [x] Return applied project paths, staged review links, the sanitized full reply, and structured failure reasons from the existing delegation result path.
+- [x] Exercise a gateway orchestrator and gateway programmer with a synthetic Claude Code CLI (`npm run test:e2e:project-orchestration`). The gateway programmer writes the converter, Claude Code adds two unittest cases, and the gateway programmer runs both successfully. Verify cancellation, a quota failure, and review-mode staging in the same fixture.
+- [ ] Phase 2: add `oep_spawn_subagent` and run-scoped agents that the orchestrator can create.
+- [ ] Phase 2: add file handoff by reference across projects.
+- [ ] Phase 3: add the per-run help and Skill bridge for helpers.
+- [ ] Phases 3 and 4: broker helper access to granted Workflows and knowledge bases.
+- [ ] Phase 4: broker granted MCP and instrument tools for helpers, with per-run locks, a quiet time, and emergency stop for hung instrument MCP servers.
 ## 2026-12-03 Resolve the 1.0.42 installer and Sales review findings
 
 [Decision record](DECISIONS.md#2026-12-03-bound-automatic-gateway-recovery-and-address-the-installer-review)
