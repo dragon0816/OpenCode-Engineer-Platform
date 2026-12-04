@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { parseModelJson } from '../../../../packages/knowledge/src/ask.ts';
 import { existsSync, readFileSync, readSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -2318,14 +2319,15 @@ export class DocumentExtraction {
         if (!this.knowledge.benchmarks.has(alias)) throw new ExtractionError('model');
         // Use text for UTF-8 inputs and bound binary attachments in the completion.
         const textual = kind === 'text' || kind === 'html';
-        if (bytes.length > (textual ? 160_000 : 64_000)) throw new ExtractionError('limit');
+        const includeOriginal = bytes.length <= (textual ? 160_000 : 64_000);
         const response = await this.knowledge.propose(prompt, {
-          source: { name: source.ref, format: kind, encoding: textual ? 'utf-8' : 'base64',
-            content: bytes.toString(textual ? 'utf8' : 'base64') },
+          source: { name: source.ref, format: kind, ...(includeOriginal ? {
+            encoding: textual ? 'utf-8' : 'base64', content: bytes.toString(textual ? 'utf8' : 'base64'),
+          } : { encoding: 'projection' }) },
           sections: sections(), assets: scriptOutput.manifest.assets,
-        }, signal, alias, authorized, 16_384);
+        }, signal, alias, authorized, 16_384, 240_000);
         if (!('content' in response)) throw new ExtractionError('model');
-        apply(JSON.parse(response.content));
+        apply(parseModelJson(response.content));
       } else {
         if (!this.conversionAssistant) throw new DelegationError('external-helper-unavailable');
         apply(await this.conversionAssistant.run(policy.agent, prompt, { ref: source.ref, bytes, segments: sections() }, signal));

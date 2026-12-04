@@ -6,11 +6,12 @@ import { test, type TestContext } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
 import { convertPolicy, importConvertSkill, validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
-import type { documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
+import { documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
+import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 
 const skill = '---\nname: synthetic-converter\ndescription: A synthetic test conversion.\n---\nRetain evidence.\n';
 const script = 'def convert(kind, data, projection):\n    return projection\n';
@@ -176,5 +177,32 @@ test('interactive conversion requires current model consent while unattended con
       assert.deepEqual(run.conversionIssues, []);
     }
     assert.deepEqual(requests, ['gateway', 'gateway', 'gateway']);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('the Gateway converts a larger synthetic PDF from projected pages and accepts fenced Markdown JSON', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const source = pdf([stream('First measurement is 13 mm.') + '\n%' + ' '.repeat(70_000), stream('Second measurement is 20 mm.')]);
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async (_prompt: string,
+    input: { source: unknown; sections: { locator: string; text: string }[]; assets: unknown[] }, _signal: AbortSignal,
+    alias: string, _check: unknown, _tokens: number, timeout: number) => {
+    assert.equal(alias, 'fake');
+    assert.ok(timeout >= 120_000);
+    assert.deepEqual(input.source, { name: 'multipage.pdf', format: 'pdf', encoding: 'projection' });
+    assert.deepEqual(input.sections.map(({ locator }) => locator), ['page:1', 'page:2']);
+    assert.deepEqual(input.assets, []);
+    const sections = input.sections.map(section => ({ ...section, text: '## Measured\n\n' + section.text }));
+    return { content: ' \x60\x60\x60json\n' + JSON.stringify({ sections }) + '\n\x60\x60\x60 ' };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  try {
+    const target = extraction.choices()[0];
+    const result = extraction.start({ ref: 'multipage.pdf', bytes: source }, target.id, true,
+      { worker: documentWorker, signal: new AbortController().signal, bundles: true, mode: 'step', choices: { agent: 'gateway:fake' } });
+    await until(async () => !extraction.busy() || undefined);
+    assert.equal(extraction.status(result.id)?.state, 'converted');
+    assert.match(extraction.conversionMarkdown(result.id).markdown, /## Measured\n\nFirst measurement/);
+    assert.match(extraction.conversionMarkdown(result.id).markdown, /## Measured\n\nSecond measurement/);
   } finally { await extraction.close(); store.close(); }
 });
