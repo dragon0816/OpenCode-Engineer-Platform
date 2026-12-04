@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -24,6 +24,74 @@ import { goldFixture } from '../fixtures/knowledge/gold.ts';
 const code = (name: string) => ({ code: 'external-' + name });
 const provider = 'codex_cli';
 const specialistId = helpers[provider].id;
+
+test('BI helper conversion uses the guarded copy, limits capabilities and time, and handles missing output, timeout, and Stop', async () => {
+  const folder = canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-bi-helper-')));
+  const store = new WebStore(join(folder, 'web.sqlite'));
+  const dispatcher = new Dispatcher(store.workItems);
+  const sources = new ExternalSources(store, { attachments: new AttachmentService(store), workspace: () => folder }, folder);
+  const answer = { sections: [{ locator: 'page:1', text: 'Synthetic conversion' }] };
+  const seen: number[] = [];
+  let scenario: 'success' | 'missing' | 'timeout' | 'stop' = 'success';
+  let stop: AbortController;
+  const launcher: ExternalLauncher = {
+    async connect() {
+      return {
+        async probe(args) { return { exit: 0, members: 1, orphans: 0,
+          stdout: args[0] === '--version' ? 'codex-cli 0.100.0' : 'Logged in using ChatGPT' }; },
+        async run(args, { work, inputs, prompt }, signal, release, timeoutMs) {
+          assert.ok(args.includes('web_search="disabled"'));
+          assert.match(prompt, /write the JSON result/i);
+          assert.ok(timeoutMs && timeoutMs > 120_000 && timeoutMs <= 300_000);
+          seen.push(timeoutMs);
+          assert.equal(readFileSync(join(inputs.root, 'source.pdf')).subarray(0, 14).toString(), 'Synthetic file');
+          await release();
+          if (scenario === 'stop') {
+            stop.abort();
+            assert.equal(signal.aborted, true);
+          }
+          if (scenario === 'stop' || scenario === 'timeout') return { exit: null, stdout: '', members: 1, orphans: 0 };
+          if (scenario === 'success') writeFileSync(join(work.root, 'conversion.json'), JSON.stringify(answer));
+          return { exit: 0, members: 1, orphans: 0, stdout: [
+            { type: 'thread.started' }, { type: 'turn.started' },
+            { type: 'item.completed', item: { type: 'agent_message', text: 'Synthetic helper reply' } }, { type: 'turn.completed' },
+          ].map(event => JSON.stringify(event)).join('\n') };
+        },
+      };
+    },
+  };
+  const delegations = new ExternalDelegations(store, dispatcher, sources, () => {}, { executor: new ExternalExecutor(folder, launcher) });
+  try {
+    const id = randomUUID();
+    store.createAgent(store.agentCreation(id, { name: 'Synthetic conversion assistant', modelSource: provider }, () => {}));
+    store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
+    await delegations.refresh(provider);
+    const conversion = delegations.biConversion();
+    assert.ok(conversion.list().some(agent => agent.id === id && agent.provider === provider));
+    const run = (count = 1) => {
+      stop = new AbortController();
+      const segments = Array.from({ length: count }, (_, index) => ({ locator: `page:${index + 1}`, text: 'Synthetic page' }));
+      return conversion.run(id, 'Synthetic conversion task', { ref: 'sample.pdf', bytes: Buffer.from('Synthetic file'), segments }, stop.signal);
+    };
+    assert.deepEqual(await run(), answer);
+    scenario = 'missing';
+    await assert.rejects(run(60), code('copy-unsafe'));
+    assert.ok(seen[1] > seen[0]);
+    scenario = 'timeout';
+    await assert.rejects(run(), code('cli-failed'));
+    scenario = 'stop';
+    await assert.rejects(run(), { name: 'AbortError' });
+    scenario = 'success';
+    assert.deepEqual(await run(), answer);
+    assert.ok(cliArgs('cursor_agent', 'run', undefined, undefined, undefined, 'bi-conversion').includes('enabled'));
+    assert.ok(cliArgs('codex_cli', 'run', undefined, undefined, '0.80.0', 'bi-conversion').includes('features.web_search_request=false'));
+  } finally {
+    await delegations.close();
+    await dispatcher.close();
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
 
 test('external helpers default off and enable in one step without a terms confirmation', () => {
   const folder = mkdtempSync(join(tmpdir(), 'oep-helper-settings-'));

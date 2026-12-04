@@ -207,7 +207,7 @@ export class ExternalExecutor {
   }
 
   // Limits are optional: chat turns and delegations pass none, so the helper decides when to give up (owner decision 2026-12-01).
-  async execute(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs?: number }, signal: AbortSignal, check: () => void,
+  async execute(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs?: number; purpose?: 'bi-conversion' }, signal: AbortSignal, check: () => void,
     start: (version: CliVersion) => void | Promise<void>, audit: (reason: string, members?: number) => void,
     validate: () => void | Promise<unknown>, discardResult = false,
     consume?: (directory: string, digest: string) => void) {
@@ -219,7 +219,7 @@ export class ExternalExecutor {
       throw this.unavailable(provider);
     }
     if (discardResult) await validate();
-    const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version);
+    const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version, limits.purpose);
     let run: OutputDirectory | undefined;
     let released = false;
     let zero = false;

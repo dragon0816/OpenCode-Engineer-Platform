@@ -186,9 +186,9 @@ export class ExternalDelegations {
         inputs: [describe('source' + externalExtension(input.ref), input.bytes, 'attachment'), describe('projection.json', sections, 'derived')] };
       const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider, settingsRevision: settings.revision,
         digest: sha256(canonical({ manifest, provider, settingsRevision: settings.revision })), manifest, content };
-      const timeoutMs = 120_000;
+      const timeoutMs = Math.min(300_000, 120_000 + Math.ceil(input.bytes.length / (1024 * 1024)) * 1500 + input.segments.length * 1250);
       let output: unknown;
-      const launch = () => this.options.executor!.execute(snapshot, id, { timeoutMs }, signal, validate, validate, () => {}, validate, true,
+      const launch = () => this.options.executor!.execute(snapshot, id, { timeoutMs, purpose: 'bi-conversion' }, signal, validate, validate, () => {}, validate, true,
         (directory, digest) => {
           const index = verifiedExternalChanges(directory, digest).findIndex(({ path }) => path === 'conversion.json');
           const file = index >= 0 ? verifiedExternalOutput(directory, digest, index) : undefined;
@@ -201,6 +201,7 @@ export class ExternalDelegations {
         else await folders.writers.run('bi-convert:' + assistant, id, signal, launch);
       } catch (error) {
         if (error instanceof ExternalExecutionUnknown) throw new DelegationError('external-stop-unverified');
+        signal.throwIfAborted();
         if (error instanceof DelegationError) throw error;
         throw new DelegationError('external-cli-failed');
       }

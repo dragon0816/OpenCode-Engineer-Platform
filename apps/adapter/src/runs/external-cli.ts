@@ -77,21 +77,23 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
   return environment;
 }
 
-// Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
-export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion) {
+export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string },
+  version?: CliVersion, purpose?: 'bi-conversion') {
   const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;
+  const converting = purpose === 'bi-conversion';
   if (operation === 'version') return ['--version'];
   // Gemini 0.60 added a resolver and connector that validate direct fetch destinations, including redirects.
   if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun, '--exclude-tools',
     cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools];
   if (provider === 'cursor_agent') {
     if (operation === 'login') return ['status', '--format', 'json'];
-    return ['--print', '--output-format', 'json', '--sandbox', 'disabled'];
+    return ['--print', '--output-format', 'json', '--sandbox', converting ? 'enabled' : 'disabled'];
   }
   if (provider === 'codex_cli') {
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];
     // Native search is hosted separately from the shell sandbox. Codex 0.82 added the top-level search mode.
-    const search = cliBefore(version, 82) ? 'features.web_search_request=true' : 'web_search="live"';
+    const search = cliBefore(version, 82) ? `features.web_search_request=${!converting}` :
+      `web_search="${converting ? 'disabled' : 'live'}"`;
     return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]), '-c', search,
       'exec', '--json', ...(!chat ? ['--ephemeral'] : []), '--ignore-user-config', '--ignore-rules',
       '--sandbox', 'workspace-write', '--skip-git-repo-check', ...(resume ? ['resume', resume] : []), '-'];
