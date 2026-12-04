@@ -1,5 +1,5 @@
 import { startLoopbackMcp } from './loopback-mcp.ts';
-import { biQueryTool, brokerMcpName, builderToolNames, knowledgeTool, readFileTool, statusTool, workflowTool, writeFileTool, writeWorkbookTool } from './permissions.ts';
+import { biQueryTool, brokerMcpName, builderToolNames, knowledgeTool, readFileTool, statusTool, workflowPreviewTool, workflowTool, writeFileTool, writeWorkbookTool } from './permissions.ts';
 import { stripTransport, transportField } from './tool-transport.ts';
 import type { RejectedCall, ToolTickets } from './tool-tickets.ts';
 import { fileReadArgs, fileWriteArgs, fileWriteLimit, workbookInput } from '../runs/controlled-files.ts';
@@ -64,6 +64,8 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
   tickets.register(biQueryTool, (args) => Boolean(parseBiQuery(args)));
   tickets.register(workflowTool, args => Object.keys(args).length === 2 && workflowId(args.id) &&
     !!objectRecord(args.parameters) && boundedWorkflowValue(args.parameters));
+  tickets.register(workflowPreviewTool, args => Object.keys(args).length === 2 && workflowId(args.id) &&
+    !!objectRecord(args.parameters) && boundedWorkflowValue(args.parameters));
   for (const { name, validate } of delegationTools) tickets.register(name, validate);
   for (const { name, validate } of [...webTools, searxngToolDefinition]) tickets.register(name, validate);
   for (const { name, validate } of browserTools) tickets.register(name, validate);
@@ -112,6 +114,11 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
       name: localName(workflowTool), description: 'Run an owner-approved Workflow enabled for this assistant. Supply the exact Workflow ID and declared parameter values.',
       inputSchema: schema({ id: { type: 'string', maxLength: 338 }, parameters: { type: 'object' } }, ['id', 'parameters']),
       annotations: { readOnlyHint: false, destructiveHint: false },
+    }, {
+      name: localName(workflowPreviewTool), description: 'Offer the owner an inline Test run form for an existing Workflow or draft. ' +
+        'Supply the exact ID and the parameter values the owner has already given. This only offers the form. The owner submits it to start Preview.',
+      inputSchema: schema({ id: { type: 'string', maxLength: 338 }, parameters: { type: 'object' } }, ['id', 'parameters']),
+      annotations: readOnly,
     }, ...[...webTools, searxngToolDefinition].map(({ name, description, properties, required }) => ({
       name: localName(name), description, inputSchema: schema(properties, required), annotations: readOnly,
     })), ...browserTools.map(({ name, description, properties, required, readOnly }) => ({

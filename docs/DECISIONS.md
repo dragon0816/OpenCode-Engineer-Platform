@@ -3502,3 +3502,9 @@ Branch `t3/orchestration-phase1-fixes`, on top of the entry above (`763c805`). A
 - **Limits known and accepted.**
   - The on-demand words are a list. A message that asks for delegation in other words, in a conversation without delegations, does not offer the tools; the owner can name delegation or a helper.
   - A helper that never finishes runs until the owner stops it (the parent turn or the card), or until it gives up by itself.
+
+## 2026-12-04 Test Workflow drafts in Web chat
+
+- A passing builder trial or assembly offers Test run for the current draft. An assistant can also prepare a test form when the owner asks. The inline form uses the Workflow's typed fields, known parameters and the trial's conversation attachments where available.
+- Submitting the form starts the same owner Preview used in Capabilities. Steps that require an answer show their existing checkpoint form in the transcript. The transcript shows the step status, output, downloads for files that Preview produced and localized failures. Approve and install uses the existing approval check for the exact previewed draft.
+- Web migration 040 links the preview run to its conversation. The Workflow ledger remains the source for status and outputs, including after reload. The assistant receives recent test results as conversation data so the owner can ask for an explanation or another revision.

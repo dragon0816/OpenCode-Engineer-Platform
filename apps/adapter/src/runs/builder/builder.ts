@@ -155,12 +155,15 @@ export class Builder {
   }
 
   /** The draft of a build when a trial at its current content passed: the owner can run it right away. */
-  runOffer(owner: BuildOwner, id: string) {
+  runOffer(owner: BuildOwner, id: string, digest?: string) {
     try {
       const record = this.deps.store.get(id, owner);
-      const passed = record.trials.some(trial => trial.digest === record.digest && trial.result === 'pass');
-      return record.kind === 'workflow' && record.workflowId && passed && this.deps.library().workflow(record.workflowId)
-        ? { workflowId: record.workflowId } : undefined;
+      if (record.kind !== 'workflow' || !record.workflowId || digest && digest !== record.digest ||
+          !record.trials.some(trial => trial.digest === record.digest && trial.result === 'pass')) return;
+      const workflow = this.deps.library().workflow(record.workflowId);
+      if (workflow && workflowDigest(workflow) === workflowDigest(this.workflowFor(record))) {
+        return { workflowId: record.workflowId };
+      }
     } catch { return undefined; }
   }
 
@@ -329,8 +332,8 @@ export class Builder {
     }
     return { ...status, stage: 'done', result: 'pass', workflowId: record.workflowId,
       next: 'The draft passed the check and a trial with this conversation\'s attachments (a preview: the CRM search and the ' +
-        'workbook write are only planned). OEP shows a Run button on the result card: the owner can run the draft now against ' +
-        'the real systems and compare the workbook with an existing report. Tell the owner that in two lines. ' +
+        'workbook write are only planned). OEP shows Test run to preview with editable inputs in chat and Run to use ' +
+        'the draft against the real systems. Tell the owner about the options in two lines. ' +
         'oep_build_submit is optional (it opens a review card).' };
   }
 
@@ -659,7 +662,7 @@ export class Builder {
     }
     this.deps.store.update(record.id, context.owner, current => ({ ...current, trials: [...current.trials.slice(-19), trial],
       state: trial.result === 'pass' && (current.state === 'checked' || current.state === 'draft') ? 'trialed' : current.state }));
-    return { build: record.id, case: trial.case, result: trial.result, status: trial.status, ...(trial.log && { log: trial.log }),
+    return { build: record.id, digest: record.digest, case: trial.case, result: trial.result, status: trial.status, ...(trial.log && { log: trial.log }),
       ...(trial.output !== undefined && { output: trial.output }), ...(trial.error && { error: trial.error }) };
   }
 

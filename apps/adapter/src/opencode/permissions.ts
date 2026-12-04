@@ -14,6 +14,7 @@ export const writeWorkbookTool = 'oep_workbook_write';
 export const knowledgeTool = 'oep_knowledge_ask';
 export const biQueryTool = 'oep_bi_query';
 export const workflowTool = 'oep_workflow_run';
+export const workflowPreviewTool = 'oep_workflow_preview';
 export const listSpecialistsTool = 'oep_list_specialists';
 export const delegateTool = 'oep_delegate_to_specialist';
 export const delegationResultTool = 'oep_delegation_result';
@@ -29,14 +30,14 @@ export const builderToolNames = ['oep_capability_catalog', 'oep_capability_forma
   'oep_build_assemble'] as const;
 export const pythonTool = 'oep_python';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
-  workflowTool, listSpecialistsTool, delegateTool, delegationResultTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
+  workflowTool, workflowPreviewTool, listSpecialistsTool, delegateTool, delegationResultTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
   docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool, helpSearchTool, helpReadTool];
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean; help?: boolean;
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean; builder?: boolean; python?: boolean;
   custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean;
-  secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean };
+  secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean; workflowPreview?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -65,6 +66,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   for (const name of scope.skills ?? []) allow('skill', name);
   if (scope.biQuery) allow(biQueryTool);
   if (scope.workflow) allow(workflowTool);
+  if (scope.workflowPreview && scope.origin === 'web') allow(workflowPreviewTool);
   if (scope.webRead) allow(webReadTool);
   if (scope.webSearch) allow(webSearchTool);
   if (scope.browser) allow(browserTool);

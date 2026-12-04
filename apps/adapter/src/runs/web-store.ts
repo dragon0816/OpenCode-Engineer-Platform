@@ -14,7 +14,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { historyLimitDefaults, savedHistoryLimits } from '../opencode/turn-limits.ts';
 import type { HistoryLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { agentOrchestrationVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, cursorAgentVersion,
+import { agentOrchestrationVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
   terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
@@ -247,6 +247,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < routedMessagesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/037_routed_messages.sql'), 'utf8'));
         if (version < sessionModelUpdatesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/038_session_model_updates.sql'), 'utf8'));
         if (version < agentOrchestrationVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/039_agent_orchestration.sql'), 'utf8'));
+        if (!telegram && version < chatWorkflowPreviewsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/040_chat_workflow_previews.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -283,6 +284,7 @@ export class WebStore extends Ledger {
           RoutedMessages.verify(db);
           db.prepare('SELECT session_id, revision, alias FROM web_session_model_updates LIMIT 0');
           db.prepare('SELECT agent_id, enabled FROM agent_orchestration_settings LIMIT 0');
+          db.prepare('SELECT run_id, session_id FROM chat_workflow_previews LIMIT 0');
         }
       },
     });

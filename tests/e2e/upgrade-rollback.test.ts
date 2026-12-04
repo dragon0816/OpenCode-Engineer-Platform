@@ -92,7 +92,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
       'assistant_project_grants', 'assistant_project_changes', 'external_helper_limits', 'assistant_project_handovers',
       'kb_git_signer', 'kb_git_publishers', 'kb_git_editions', 'kb_git_subscriptions', 'assistant_project_locations',
       'attention_seen', 'attention_observed', 'attention_preferences', 'web_project_settings', 'web_routed_messages', 'web_session_model_updates',
-      'agent_orchestration_settings'];
+      'agent_orchestration_settings', 'chat_workflow_previews'];
     const pointer = join(fixture.install, 'current.json');
     const journalPath = join(fixture.install, 'upgrade.journal.json');
     const oldRoot = join(fixture.install, oldVersion);
@@ -348,7 +348,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         {
           using db = new DatabaseSync(webDatabase);
           restoreCursorHelperSchema(db, prior >= 24);
-          db.exec(`DROP TABLE agent_orchestration_settings; DROP TABLE web_session_model_updates; DROP TABLE web_routed_messages; DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
+          db.exec(`DROP TABLE chat_workflow_previews; DROP TABLE agent_orchestration_settings; DROP TABLE web_session_model_updates; DROP TABLE web_routed_messages; DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
             DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
             DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
             DROP TABLE plugin_events; DROP TABLE plugin_event_admissions; DROP TABLE plugin_mailbox_settings;
@@ -404,8 +404,8 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         assert.equal(db.prepare('SELECT upstream_id FROM web_sessions WHERE id=?').get('legacy-workbook')?.upstream_id, 'synthetic-upstream');
       });
     }
-    for (const prior of [36, 37]) {
-      await t.test(`migration 037 upgrade and rollback preserve populated Web schema ${prior}`, () => {
+    for (const prior of [36, 37, 38]) {
+      await t.test(`upgrade and rollback preserve populated Web schema ${prior}`, () => {
         unlinkSync(webDatabase);
         const store = new WebStore(webDatabase);
         const sessionId = 'synthetic-routing-session';
@@ -415,7 +415,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
           store.saveTurn(sessionId, { id: 'prior-run', state: 'accepted', createdAt: 2, mode: 'web-chat', workspace: '',
             retries: 0, errors: [] }, 'synthetic-request');
           store.change('prior-run', 'failed');
-          if (prior === 37) {
+          if (prior >= 37) {
             store.routedMessages().insert({ id: input.id, sessionId, targetRun: 'prior-run', decision: 'queue', reason: 'default-queue',
               decidedBy: 'auto', state: 'pending', hash: 'synthetic-routing', input, reply: { id: 'quote', text: 'Synthetic quote' },
               latencyMs: 0, createdAt: 3 });
@@ -423,16 +423,19 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         } finally { store.close(); }
         {
           using db = new DatabaseSync(webDatabase);
-          db.exec('DROP TABLE agent_orchestration_settings; DROP TABLE web_session_model_updates;');
+          db.exec('DROP TABLE chat_workflow_previews; DROP TABLE agent_orchestration_settings;');
+          if (prior < 38) db.exec('DROP TABLE web_session_model_updates;');
+          else db.prepare('INSERT INTO web_session_model_updates (session_id, revision, alias) VALUES (?, ?, ?)').run(sessionId, 1, 'pending-model');
           if (prior === 36) db.exec('DROP TABLE web_routed_messages;');
           db.exec('PRAGMA user_version=' + prior);
         }
         assert.match(upgrade(), /資料比對通過/);
         const { before, after } = read(journalPath).migration['web.sqlite'];
         assert.deepEqual([before.userVersion, after.userVersion], [prior, webLedgerVersion]);
-        assert.equal(after.counts.web_session_model_updates, 0);
+        assert.equal(after.counts.web_session_model_updates, Number(prior === 38));
         assert.equal(after.counts.agent_orchestration_settings, 0);
-        assert.equal(after.counts.web_routed_messages, Number(prior === 37));
+        assert.equal(after.counts.chat_workflow_previews, 0);
+        assert.equal(after.counts.web_routed_messages, Number(prior >= 37));
         {
           using db = new DatabaseSync(webDatabase, { readOnly: true });
           assert.equal(db.prepare("SELECT state FROM runs WHERE id='prior-run'").get()?.state, 'failed');
@@ -440,11 +443,14 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
           if (prior === 36) assert.equal(row, undefined);
           else assert.deepEqual({ ...row }, { state: 'pending', input: JSON.stringify(input),
             reply: '{"id":"quote","text":"Synthetic quote"}' });
+          if (prior === 38) assert.equal(db.prepare('SELECT alias FROM web_session_model_updates WHERE session_id=?').get(sessionId)?.alias, 'pending-model');
         }
         fixture.run('Rollback-OEP', []);
         restoredBackup();
         using restored = new DatabaseSync(webDatabase, { readOnly: true });
         assert.equal(restored.prepare('PRAGMA user_version').get()?.user_version, prior);
+        assert.equal(restored.prepare("SELECT name FROM sqlite_schema WHERE name='chat_workflow_previews'").get(), undefined);
+        if (prior === 38) assert.equal(restored.prepare('SELECT alias FROM web_session_model_updates WHERE session_id=?').get(sessionId)?.alias, 'pending-model');
         if (prior === 36) assert.equal(restored.prepare("SELECT name FROM sqlite_schema WHERE name='web_routed_messages'").get(), undefined);
         else assert.equal(restored.prepare("SELECT input FROM web_routed_messages WHERE id='routed-fixture'").get()?.input, JSON.stringify(input));
       });
