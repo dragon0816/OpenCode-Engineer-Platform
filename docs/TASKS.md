@@ -1060,7 +1060,7 @@ Branch `t3/integ-1023`. [Decision](DECISIONS.md#2026-11-30-remove-the-remaining-
 - [ ] Full gates on 1.0.24 on OpenLab01 (parts 1 and 2), including the packaged desktop e2e with no skips.
 - [ ] Upgrade the colleague PC to 1.0.24, then run these GUI acceptance runs there, with real files kept on that PC only:
   - [ ] BI Knowledge on the owner's seminar folder: convert → ingest → apply cards → testing → push → install knowledge → ask a question.
-  - [ ] SDE weekly report Workflow runs.
+  - [ ] SDE weekly report Workflow runs. (2026-12-04 owner: verify the v2 report — read-only, XLSX + Markdown — on TP401555 right after 1.0.46 is installed there. Needs the T3 link reconnected and the repository list from the owner. The port already matches the latest AEP change, ea466a85 from 2026-10-26.)
   - [ ] Business-card analysis and organization chart run.
   - [ ] SOP plus small supplements produce the Sales OI workbook. The owner copies the SOP and mapping files to `C:\Users\Chi_L\Downloads\OEP-test\`.
   - [ ] Sales OI pivot Workflow runs.
