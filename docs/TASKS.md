@@ -15,7 +15,8 @@
 - [x] 內建 Gateway 改用 SSPI 續期，保留缺少 pywin32 時的已封裝 PowerShell 指令碼。依原始 HTTPS 網域與連接埠驗證重新導向。
 - [x] 發行檔預先建置 WinHTTP 與 Windows Job 輔助程式，執行前核對雜湊。背景工作不再使用編碼命令或 Bypass。
 - [x] 在設定、啟動與安裝紀錄中區分安全軟體阻擋與缺少 Kerberos 票證，並提供英文及繁體中文訊息。 [啟動清單](validation/2026-12-04-windows-shell-inventory.md)
-- [ ] 在受影響的公司電腦重跑安裝及登入，確認 SONAR 判定與網域驗證。
+- [ ] 在受影響的公司電腦重跑安裝及即時網域登入，確認 SONAR 判定與網域驗證。
+- [ ] 將背景使用的 Windows 憑證與資料夾 ACL 輔助程式移至發行時建置的元件（`Invoke-OEPMcpCredentials.ps1`、`Invoke-OEPProjectSecrets.ps1`、`project-folder-acl.ps1`）。
 
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
 

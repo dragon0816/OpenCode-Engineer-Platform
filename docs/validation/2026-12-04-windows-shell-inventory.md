@@ -23,8 +23,8 @@ In the table, **N** means `-NoProfile -NonInteractive`, **L** adds `-NoLogo`, **
 | `Start-OEP.ps1` | First development startup with missing pins | N B File via `pwsh.exe` | N R File | No |
 | `Register-BackupTask.ps1` | Scheduled backup | N B File, hidden | N R File, hidden | No |
 | `browser.ts` | Browser startup, focus and pairing file | N Command, hidden | N R File, hidden | No |
-| `plugins/python.ts` | Plugin job, including periodic work | L N B File, hidden | L N R File, hidden | Yes |
-| `external-direct.ts` Job fallback | Helper probe or run | L N B File, hidden | L N R File, hidden | Yes |
+| `plugins/python.ts` | Plugin job, including periodic work | L N B File, hidden | L N R File, hidden. Packaged runs load the checked Job assembly | Source fallback only |
+| `external-direct.ts` Job fallback | Helper probe or run | L N B File, hidden | L N R File, hidden. Packaged runs load the checked Job assembly | Source fallback only |
 | `external-direct.ts` vendor shim | Helper probe or run when a third-party installation supplies a `.ps1` shim | N B File | N R File | Vendor-defined |
 | `project-writer-jobs.ts` wrappers and observer | User or scheduled project work, status and cleanup | L N B File, hidden | L N R File, hidden. Native Job helper preferred | Fallback only |
 | `mcp-trust.ts` | Local MCP trust and verification | N B File, hidden | N R File, hidden | No |
@@ -43,6 +43,8 @@ In the table, **N** means `-NoProfile -NonInteractive`, **L** adds `-NoLogo`, **
 | `build-release.mjs` | Release build scanner | N Command reads named local environment values | Same | No |
 | `phase0/windows-native-probe.ts`, `phase0/windows-job.ps1` | Explicit development probe | N B File | Same | Yes |
 | `phase0/isolation-benchmark.ts` | Explicit development benchmark | N Command | Same | No |
+
+The background paths that still compile C# in packaged releases are Credential Manager reads or writes via `Invoke-OEPMcpCredentials.ps1` and `Invoke-OEPProjectSecrets.ps1`, and project folder ACL operations via `project-folder-acl.ps1`. An unbundled or missing Job helper can also cause the runtime, plugin, helper or terminal wrappers to compile their shipped Job sources. The source proxy fallback compiles its WinHTTP interop class on first use.
 
 ## cmd.exe and indirect shell use
 

@@ -19,7 +19,8 @@ try {
         catch [Threading.AbandonedMutexException] { $profileLocked = $true }
         if (!$profileLocked) { exit 2 }
     }
-    Add-Type -Path (Join-Path $PSScriptRoot '../phase0/windows-job.cs')
+    if ($env:OEP_JOB_ASSEMBLY) { [void][Reflection.Assembly]::LoadFrom($env:OEP_JOB_ASSEMBLY) }
+    else { Add-Type -Path (Join-Path $PSScriptRoot '../phase0/windows-job.cs') }
     if ($env:OEP_PLUGIN_RECOVER -eq '1') {
         $result = [PhaseZeroJob]::DeleteAppContainerProfile($name)
         if ($result -ne 0 -and $result -ne -2147024894 -and $result -ne -2147023728) { exit 2 }

@@ -15,8 +15,11 @@ $ErrorActionPreference = 'Stop'
 $job = $null
 $code = 251
 try {
-    Add-Type -Path @((Join-Path $PSScriptRoot '../phase0/windows-job.cs'), (Join-Path $PSScriptRoot 'project-terminal-job.cs'),
-        (Join-Path $PSScriptRoot 'helper-process-job.cs'))
+    if ($env:OEP_JOB_ASSEMBLY) { [void][Reflection.Assembly]::LoadFrom($env:OEP_JOB_ASSEMBLY) }
+    else {
+        Add-Type -Path @((Join-Path $PSScriptRoot '../phase0/windows-job.cs'), (Join-Path $PSScriptRoot 'project-terminal-job.cs'),
+            (Join-Path $PSScriptRoot 'helper-process-job.cs'))
+    }
     $line = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($CommandLine))
     if ($WriterJob) {
         $exit = [PhaseZeroJob]::RunTerminalProcess($Executable, $line, $Directory, $OwnerProcess, $null, $WriterJob, $LaunchPermit)
