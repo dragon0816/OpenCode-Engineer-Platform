@@ -3220,3 +3220,11 @@ The MVP ships as BI Knowledge 1.7.0. Conversion starts with the built-in script 
 - Opening domain authoring replaces a dead project binding. Resynchronization previews the changes from the current BI settings and requires confirmation against that diff.
 - Source deletion removes unreferenced originals, conversion artifacts, and trials. Published editions retain their cited evidence.
 - Conversion uses Cursor's sandbox and disables Codex web search. The helper deadline increases with input size and section count. Standalone candidate repair continues to use the existing Gateway flow.
+
+## 2026-12-04 Keep BI conversion warnings visible through review
+
+- Convert chart-only slides and drawing-only sheets into Markdown with their original slide or sheet number. Include chart titles, series names and shape labels when available. Keep the visual reference when metadata is missing. Include these references in the large Office text projection as well.
+- Preserve the trusted reader sections with each conversion. Validate every saved revision against that inventory, including section coverage, tables, links, images and video references. Section markers in the editor keep the locators attached to the text. Invalid revisions remain in history and cannot advance to extraction. Script tags and event-handler attributes block conversion. Other raw HTML produces a warning.
+- Scheduled, Telegram and delegated conversions continue when their checks produce warnings. The review screen and Telegram status report the warning count and the first three findings. Interactive builds can acknowledge warnings through the existing review action.
+- Group Gateway requests within the response budget and merge the returned Markdown in source order. Split an oversized section and retry a Gateway response that reports truncation. Count accepted image bytes once per digest and derive saved HTML availability from the retained copy.
+- Use the synthetic conversion fixtures as a gate for the standalone BI plugin release.

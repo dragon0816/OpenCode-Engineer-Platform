@@ -1533,3 +1533,15 @@ An independent review of the branch at `ba5638c` found nothing that blocks the r
 - [x] All six standalone BI quality samples passed. Lint checked 968 files, typecheck passed, and the source scan had zero hits in 1,827 files. Built the Windows release and passed its isolated installation test.
 - [ ] Full `npm test` reported 828 passed, five failed and one skipped out of 834. Three local reference and host grant tests were blocked by the protected checkout path. The previously recorded Gateway bytecode test failed again. The concurrent project-file test passed on an isolated rerun.
 - [x] Address the release review with the [follow-up decisions](DECISIONS.md#2026-12-04-bi-convert-mvp-release-review). Exercise consent, large and partially readable documents, Gateway output, project recovery, deletion, helper stops, Markdown validation, and rich reader caching. Compare review candidates across the 1.5.0 upgrade.
+
+## 2026-12-04 Resolve BI Convert MVP review findings
+
+[Decision record](DECISIONS.md#2026-12-04-keep-bi-conversion-warnings-visible-through-review)
+
+- [x] Preserve chart-only PPTX slides and drawing-only XLSX sheets in the rich reader and large Office projection. Verify chart titles, series, shapes and blank units with synthetic packages.
+- [x] Revalidate edited Markdown against the stored source sections. Verify missing coverage, malformed tables, removed links and image references, and raw script and event-handler blocking.
+- [x] Continue unattended conversions with warnings and show the count and first three findings in review and Telegram. Verify submission and warning summaries with synthetic input.
+- [x] Split Gateway conversion requests and retry truncated replies. Verify the merged result with a long synthetic document and an oversized Unicode section.
+- [x] Derive the saved HTML flag from the retained copy, use the catalogued unsafe external copy code, and account for accepted image bytes once.
+- [x] Windows verification passed for lint, typecheck, build, and the source scan with zero hits in 1,827 files. Passed 27 BI contracts, the web i18n contract, and all eight standalone conversion-quality fixtures.
+- [x] All 15 BI Chromium tests passed in three groups with separate data directories under `.phase0/`. The scheduled Telegram test verified the warning count and finding in Telegram and in the review screen. The Markdown test verified editing and publishing an immutable citation in both locales.
