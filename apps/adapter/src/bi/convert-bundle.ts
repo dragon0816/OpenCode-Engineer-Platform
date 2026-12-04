@@ -14,11 +14,14 @@ export const builtinConvertSkill = 'bi-document-convert';
 export const convertRevisionFormat = 'oep.bi.convert/v1';
 export type ConvertChoice = { skill?: string; agent?: string };
 export type ConvertPolicy = { skill: string; agent: string };
-export type ConvertIssue = { code: 'coverage' | 'table' | 'link' | 'asset' | 'limit' | 'video' | 'agent-skipped'; detail: string };
-export const conversionBlocked = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ code }) => code !== 'agent-skipped'));
+export type ConvertIssue = { code: 'coverage' | 'table' | 'link' | 'asset' | 'limit' | 'video' | 'agent-skipped' |
+  'unsupported' | 'office-projection'; detail: string; severity?: 'warning' | 'notice' };
+export const conversionBlocked = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ code, severity }) => code !== 'agent-skipped' && !severity));
+export const conversionNeedsAck = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ severity }) => severity === 'warning'));
 export type ConvertAsset = { path: string; mime: string; sha256: string; bytes: number };
 export type ConvertManifest = { format: typeof convertRevisionFormat; source: string; policy: ConvertPolicy;
-  sections: { locator: string; start: number; end: number }[]; assets: ConvertAsset[]; issues: ConvertIssue[] };
+  sections: { locator: string; start: number; end: number; status: 'converted' | 'blank' | 'unsupported' }[];
+  assets: ConvertAsset[]; issues: ConvertIssue[] };
 export type SkillPackage = { id: string; name: string; instructions: string; files: Map<string, Uint8Array> };
 export type ConvertAgent = { id: string; label: string; provider: string };
 export type ConvertAgentOutput = { sections: { locator: string; text: string }[]; images?: Projection['images'] };
@@ -100,20 +103,24 @@ function sectionAnchors(segments: Segment[]) {
 
 export function validateConversion(segments: Segment[], inventory: readonly string[], paths: ReadonlySet<string>, expected?: Segment[]) {
   const issues: ConvertIssue[] = [];
-  const report = (code: ConvertIssue['code'], detail: string) => {
-    if (issues.length < 100 && !issues.some(issue => issue.code === code && issue.detail === detail)) issues.push({ code, detail });
+  const report = (code: ConvertIssue['code'], detail: string, severity?: ConvertIssue['severity']) => {
+    if (!issues.some(issue => issue.code === code && issue.detail === detail && issue.severity === severity)) {
+      issues.push({ code, detail, ...(severity && { severity }) });
+    }
   };
   const locators = new Set<string>();
   const anchors = sectionAnchors(segments);
   const byLocator = new Map(expected?.map(segment => [segment.locator, segment]));
-  for (const { locator, text, empty } of segments) {
-    if (locators.has(locator) || !text.trim() || empty) report('coverage', locator);
+  for (const { locator, text, empty, unit = empty ? 'blank' : undefined } of segments) {
+    if (locators.has(locator) || !unit && !text.trim()) report('coverage', locator);
+    if (unit === 'unsupported') report('unsupported', locator, 'warning');
     locators.add(locator);
     const { tables, links } = structure(text);
     if (tables.includes('invalid')) report('table', locator);
     for (const { image, href } of links) {
       if (paths.has(href)) continue;
-      if (image) report('asset', href);
+      if (image && href === 'assets/unsupported') report('unsupported', locator, 'warning');
+      else if (image) report('asset', href, /^assets\/image-\d{1,3}\.unavailable$/.test(href) ? 'warning' : undefined);
       else if (href.startsWith('#') && anchors.has(href.slice(1))) continue;
       else {
         const url = URL.parse(href);
@@ -135,7 +142,8 @@ export function validateConversion(segments: Segment[], inventory: readonly stri
   if (segments.length > 1500 || segments.reduce((total, item) => total + Buffer.byteLength(item.text) + 2, 0) > conversionMarkdownLimit) {
     report('limit', 'converted.md');
   }
-  return issues;
+  // Always keep at least one blocking issue ahead of notices when returning a bounded report.
+  return issues.sort((a, b) => Number(Boolean(a.severity)) - Number(Boolean(b.severity))).slice(0, 100);
 }
 
 export function convertAgentOutput(value: unknown, segments: Segment[]): ConvertAgentOutput {
@@ -149,7 +157,7 @@ export function convertAgentOutput(value: unknown, segments: Segment[]): Convert
   }
   if (images !== undefined && (!Array.isArray(images) || images.length > 12 || images.some(image =>
     !/^image:[1-9]\d{0,2}$/.test(image?.asset) || !image.embedded || !mediaExt.has(image.embedded.mime) ||
-      image.embedded.mime === 'image/svg+xml' || typeof image.embedded.base64 !== 'string' || image.embedded.base64.length > 1_400_000))) {
+      image.embedded.mime === 'image/svg+xml' || typeof image.embedded.base64 !== 'string' || image.embedded.base64.length > 11_184_812))) {
     throw new Error('Invalid conversion assets');
   }
   return { sections, images };
@@ -177,11 +185,11 @@ export function bundleFromProjection(projection: Projection, policy: ConvertPoli
     }) : text };
   });
   let markdown = '';
-  const sections = segments.map(({ locator, text }) => {
+  const sections = segments.map(({ locator, text, unit, empty }) => {
     if (markdown) markdown += '\n\n';
     const start = markdown.length;
     markdown += text;
-    return { locator, start, end: markdown.length };
+    return { locator, start, end: markdown.length, status: unit ?? (empty ? 'blank' : 'converted') as 'blank' | 'converted' | 'unsupported' };
   });
   const issues = validateConversion(segments, inventory, new Set(assets.map(({ path }) => path)), expected);
   const manifest: ConvertManifest = { format: convertRevisionFormat, source: projection.sha256, policy, assets, sections, issues };

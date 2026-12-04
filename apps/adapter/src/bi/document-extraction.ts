@@ -25,7 +25,7 @@ import { checkProposal, consolidate, modelCandidates, readingField, verifyCandid
 import { candidateDeletionKey, cardFingerprint, removeWorkingItems } from './working-deletions.ts';
 import type { BiWorkingDeletion } from '../../../../packages/knowledge/src/store.ts';
 import type { CandidateDecision, DocumentCandidate } from './document-validation.ts';
-import { documentWorker, DocumentWorkerError } from './document-worker.ts';
+import { convertImageLimit, documentWorker, DocumentWorkerError } from './document-worker.ts';
 import type { Chunk, PageStatus, Plan, Projection, SchemaStructure, WorkerIssue } from './document-worker.ts';
 import { defaults, ingestSkillSettings, stageSettings, type PipelineMode, type PipelineSettings } from './pipeline-settings.ts';
 import { runBenchmark, type BenchmarkRating, type BenchmarkRatings, type BenchmarkReport } from './pipeline-benchmark.ts';
@@ -40,7 +40,8 @@ import { parseCardMarkdown, verifyCardMarkdown } from './card-markdown.ts';
 import type { MarkdownIssue } from './card-markdown.ts';
 import { editReviewCard, reviewCardDocument } from './review-card-markdown.ts';
 import { atRepo } from '../../../launcher/src/paths.ts';
-import { bundleFromProjection, builtinConvertSkill, conversionBlocked, convertAgentOutput, convertPolicy, ConvertFiles, importConvertSkill, relativeAsset,
+import { bundleFromProjection, builtinConvertSkill, conversionBlocked, conversionNeedsAck, convertAgentOutput, convertPolicy, ConvertFiles,
+  importConvertSkill, relativeAsset, validateConversion,
   type ConvertAgent, type ConvertAgentOutput, type ConvertChoice, type ConvertIssue, type ConvertPolicy, type SkillPackage } from './convert-bundle.ts';
 import { DelegationError } from '../runs/delegation-ledger.ts';
 import { checkDirectory, openWorkspaceFile } from '../runs/workspace.ts';
@@ -83,6 +84,7 @@ export type ExtractionStatus = { id: string; source: Source; schema: string; sta
   trial?: { parent: string; expected: number; disposed?: 'adopted' | 'discarded' };
   activeTrial?: string;
   conversionIssues?: ConvertIssue[];
+  conversionAcknowledged?: boolean;
   events?: { state: State; at: string }[];
   conversion?: { segments: number; preview: (Projection['segments'][number] & { segment?: number })[]; extractor?: string; legacy?: boolean;
     removedBlocks?: number;
@@ -136,7 +138,7 @@ function discardDecision(reason: unknown, input: unknown): CandidateDecision {
   return { action: 'discard', at: new Date().toISOString(), reason, ...(note && { note }) };
 }
 function validImage(type: string, bytes: Buffer) {
-  if (bytes.length > 1024 * 1024) return false;
+  if (bytes.length > convertImageLimit) return false;
   if (type === 'image/png') return bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
   if (type === 'image/jpeg') return bytes.subarray(0, 3).toString('hex') === 'ffd8ff';
   if (type === 'image/gif') return /^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('ascii'));
@@ -1274,7 +1276,20 @@ export class DocumentExtraction {
     const markdown = value === null ? null : string(value, 'conversion Markdown', conversionMarkdownLimit).replace(/\r\n?/g, '\n');
     if (markdown !== null && (Buffer.byteLength(markdown) > conversionMarkdownLimit ||
         editedSegments(markdown, scope, 0).length > 1500)) throw new Error('Conversion Markdown exceeds the source limit');
+    const repairing = status.stage === 'convert' && status.state === 'needs-attention' && markdown !== null && markdown !== original;
+    if (repairing) {
+      const projection = this.originalProjection(status);
+      const issues = validateConversion([{ locator: 'owner-edit', text: markdown }], ['owner-edit'],
+        new Set(projection.bundle?.assets.map(({ path }) => path)));
+      if (conversionBlocked(issues) || conversionNeedsAck(issues)) throw new Error('Check the edited Markdown and asset links');
+    }
     this.knowledge.reviewStore.reviseConversion(scope, version, markdown === original ? null : markdown, this.conversionReviews(status, scope));
+    if (repairing) {
+      status.conversionAcknowledged = true;
+      status.state = 'converted';
+      status.mode = 'step';
+      this.save(status);
+    }
     return { conversion: this.conversionMarkdown(id), run: this.status(id)! };
   }
 
@@ -1304,7 +1319,18 @@ export class DocumentExtraction {
     return { ...result, sourceText: sourceText ?? convertedMarkdown(projection.segments), projected: source.format !== 'text' };
   }
 
-  decideTrial(id: string, decision: unknown) {
+  acknowledgeConversion(id: string) {
+    const status = this.load(id);
+    if (this.running || status.trial || status.sourceRemoved || status.stage !== 'convert' || status.state !== 'needs-attention' ||
+        conversionBlocked(status.conversionIssues) || !conversionNeedsAck(status.conversionIssues)) throw new Error('BI conversion cannot continue');
+    status.conversionAcknowledged = true;
+    status.state = 'converted';
+    status.mode = 'step';
+    this.save(status);
+    return this.status(id)!;
+  }
+
+  decideTrial(id: string, decision: unknown, acknowledged = false) {
     const trial = this.load(id);
     if (!trial.trial || this.running || (decision !== 'adopt' && decision !== 'discard')) {
       throw new Error('BI conversion trial cannot be changed');
@@ -1317,12 +1343,22 @@ export class DocumentExtraction {
     if (!scope || parent.sourceRemoved) throw new Error('BI source has been removed');
     const store = this.knowledge.reviewStore;
     if (decision === 'adopt') {
-      if (trial.state !== 'converted' || !trial.source.documentId || conversionBlocked(trial.conversionIssues) ||
+      const needsAck = conversionNeedsAck(trial.conversionIssues);
+      if ((trial.state !== 'converted' && !(acknowledged && needsAck && trial.state === 'needs-attention')) ||
+          needsAck && !acknowledged || !trial.source.documentId || conversionBlocked(trial.conversionIssues) ||
           !this.originalProjection(trial).bundle) throw new Error('BI conversion trial failed its checks');
       if (store.conversionRevision(scope)?.artifact !== trial.source.documentId) {
         store.reviseConversion(scope, trial.trial.expected, null, this.conversionReviews(parent, scope), trial.source.documentId);
       }
       if (trial.convertOverride) this.saveConvertSource(parent.vault!, parent.source.requestedUrl ?? parent.source.ref, trial.convertOverride);
+      if (parent.stage === 'convert' && parent.state === 'needs-attention') {
+        parent.state = 'converted';
+        parent.mode = 'step';
+      }
+      parent.conversionIssues = trial.conversionIssues;
+      parent.conversionAcknowledged = acknowledged;
+      this.save(parent);
+      trial.conversionAcknowledged = acknowledged;
     }
     trial.trial.disposed = disposition;
     this.save(trial);
@@ -1656,7 +1692,7 @@ export class DocumentExtraction {
       status.conversion = { extractor, removedBlocks, ...conversionPreview(segments) };
       const scope = this.conversionKey(status);
       if (scope) status.conversionVersion = this.knowledge.reviewStore.conversionRevision(scope)?.revision;
-      if (conversionBlocked(status.conversionIssues)) {
+      if (conversionBlocked(status.conversionIssues) || !status.scheduled && conversionNeedsAck(status.conversionIssues)) {
         status.state = 'needs-attention';
         this.save(status);
       } else if (intakeVault) {
@@ -1677,7 +1713,8 @@ export class DocumentExtraction {
     const { target, scheduled } = status.checkpoint!;
     const { vault, schema, title } = target;
     const store = this.knowledge.reviewStore;
-    const first = segments[0];
+    const first = segments.find(({ text, unit, empty }) => text.trim() && !unit && !empty);
+    if (!first) throw new ExtractionError('no-candidates');
     const content = first.text.slice(0, 4000).toWellFormed();
     const bytes = Buffer.from(first.text);
     const hash = sha256(bytes);
@@ -1774,7 +1811,8 @@ export class DocumentExtraction {
     const version = status.conversionVersion;
     const revision = scope && version && this.knowledge.reviewStore.conversionRevision(scope, version);
     if (revision && revision.markdown !== null) return editedSegments(revision.markdown, scope, version);
-    return revision && revision.artifact ? this.projection(revision.artifact).segments : this.originalSegments(status);
+    const segments = revision && revision.artifact ? this.projection(revision.artifact).segments : this.originalSegments(status);
+    return segments.filter(({ text, unit, empty }) => text.trim() && !unit && !empty);
   }
 
   candidatePassage(id: string, index: unknown, version?: unknown) {
@@ -2307,7 +2345,7 @@ export class DocumentExtraction {
       }));
     }
     const selectedAgent = policy.agent && policy.agent !== 'local';
-    if (!limited && selectedAgent && agentAllowed) {
+    if (selectedAgent && agentAllowed && (!limited || policy.agent.startsWith('gateway:'))) {
       const scriptOutput = makeBundle();
       projection.segments = scriptOutput.segments;
       const prompt = 'Convert the source to faithful Markdown. Follow the selected skill instructions. ' +
@@ -2319,9 +2357,9 @@ export class DocumentExtraction {
         if (!this.knowledge.benchmarks.has(alias)) throw new ExtractionError('model');
         // Use text for UTF-8 inputs and bound binary attachments in the completion.
         const textual = kind === 'text' || kind === 'html';
-        const includeOriginal = bytes.length <= (textual ? 160_000 : 64_000);
+        const includeOriginal = !limited && bytes.length <= (textual ? 160_000 : 64_000);
         const response = await this.knowledge.propose(prompt, {
-          source: { name: source.ref, format: kind, ...(includeOriginal ? {
+          source: { name: source.ref, format: source.format ?? kind, ...(includeOriginal ? {
             encoding: textual ? 'utf-8' : 'base64', content: bytes.toString(textual ? 'utf8' : 'base64'),
           } : { encoding: 'projection' }) },
           sections: sections(), assets: scriptOutput.manifest.assets,
@@ -2335,8 +2373,11 @@ export class DocumentExtraction {
     }
     signal.throwIfAborted();
     const final = makeBundle(original.segments);
-    if (selectedAgent && !agentAllowed) final.manifest.issues.push({ code: 'agent-skipped', detail: policy.agent });
-    if (limited) final.manifest.issues.push({ code: 'limit', detail: source.format ?? kind });
+    if (selectedAgent && !agentAllowed) final.manifest.issues.push({ code: 'agent-skipped', detail: policy.agent, severity: 'notice' });
+    if (limited) {
+      final.manifest.issues = final.manifest.issues.filter(({ code }) => code !== 'limit');
+      final.manifest.issues.push({ code: 'office-projection', detail: source.format ?? kind, severity: 'notice' });
+    }
     status.conversionIssues = final.manifest.issues;
     projection.segments = final.segments;
     projection.bundle = final.manifest;
@@ -2426,6 +2467,7 @@ export class DocumentExtraction {
   private async ingest(segments: ConvertedSegment[], checkpoint: Checkpoint, status: StoredStatus, signal: AbortSignal,
     worker: typeof documentWorker, inbox?: InboxBuild, groups = [segments]) {
     signal.throwIfAborted();
+    if (!segments.length) throw new ExtractionError('no-candidates');
     const { target, consent, settings } = checkpoint;
     let config = settings.ingest;
     const pluginBuild = Boolean(status.mode);

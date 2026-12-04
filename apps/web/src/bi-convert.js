@@ -13,7 +13,15 @@ const checkLabels = {
   limit: detail => message('biConvert.issue.limit', { detail }),
   video: detail => message('biConvert.issue.video', { detail }),
   'agent-skipped': () => message('biConvert.issue.agentSkipped'),
+  'unsupported': detail => message('biConvert.issue.unsupported', { detail }),
+  'office-projection': () => message('biConvert.issue.officeProjection'),
 };
+
+export function canAcknowledgeConversion(run) {
+  const issues = run.conversionIssues ?? [];
+  return run.state === 'needs-attention' && run.stage === 'convert' && issues.some(({ severity }) => severity === 'warning') &&
+    issues.every(({ code, severity }) => severity || code === 'agent-skipped');
+}
 
 function element(tag, text) {
   const node = document.createElement(tag);

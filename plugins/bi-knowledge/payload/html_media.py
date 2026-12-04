@@ -14,15 +14,15 @@ _INLINE_IMAGE = re.compile(r"data:(image/(?:png|jpeg|gif|webp));base64,([A-Za-z0
 _ASSET_MARKER = re.compile(r"(!\[(?:\\.|[^\\\]])*\]\(bi-asset:image:\d+\))")
 
 
-def inline_image(source):
+def inline_image(source, limit=MAX_INLINE_BYTES):
     match = _INLINE_IMAGE.fullmatch(source)
-    if not match or len(source) > MAX_INLINE_BYTES * 2:
+    if not match or len(source) > limit * 2:
         return None
     try:
         data = base64.b64decode(re.sub(r"\s+", "", match[2]), validate=True)
     except binascii.Error:
         return None
-    if len(data) <= MAX_INLINE_BYTES:
+    if len(data) <= limit:
         return {"mime": match[1].lower(), "base64": base64.b64encode(data).decode("ascii")}
 
 

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 
-def process(operation, args, data, call):
+def process(operation, args, data, call, stream_assets=False):
     from catalog import project
     from convert import SOURCE_BYTES, ConversionError, convert
     from dashboard import run as dashboard
@@ -50,6 +50,15 @@ def process(operation, args, data, call):
             result = dashboard(**json.loads(data))
         else:
             raise ValueError("format")
+        if stream_assets and operation in ("convert-bundle", "convert-custom"):
+            for image in result.get("images", []):
+                embedded = image.pop("embedded", None)
+                if embedded:
+                    try:
+                        image["handle"] = call("bi.asset", **embedded)["handle"]
+                    except Exception:
+                        # Retain the reference. The host will report the unavailable asset.
+                        pass
         payload = {"result": result}
     except ConversionError as error:
         payload = {"error": str(error)}
@@ -65,4 +74,4 @@ def process(operation, args, data, call):
 def run(input):
     from oep_plugin import call, read_source
 
-    return process(input["operation"], input["args"], read_source(input["source"]), call)
+    return process(input["operation"], input["args"], read_source(input["source"]), call, input.get("streamAssets", False))

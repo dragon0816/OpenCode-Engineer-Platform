@@ -12,7 +12,7 @@ import { biDocumentFile, type DocumentExtraction, type DocumentInput } from '../
 import { ocrFrameLimit, ocrMethods, parseOcr } from '../bi/document-ocr.ts';
 import type { DocumentOcr } from '../bi/document-ocr.ts';
 import type { BiProvenance } from '../../../../packages/knowledge/src/bi/ownership.ts';
-import { documentResult, type CustomConvert, type documentWorker } from '../bi/document-worker.ts';
+import { convertAssetMethod, convertAssetReceiver, documentResult, type CustomConvert, type documentWorker } from '../bi/document-worker.ts';
 import { SourceBatch, sourceFolder, type BatchConverter, type PickedRoot } from '../bi/source-batch.ts';
 import { workingRepositoryLimit } from '../bi/working-repository.ts';
 import { HttpError } from '../http/errors.ts';
@@ -251,7 +251,8 @@ export class PluginRuntime {
 
   private launch(grant: Grant, worker: VerifiedPlugin['manifest']['components']['pythonWorkers'][number], input: unknown,
     sources: Map<string, Source>, parent?: AbortSignal, resultLimit?: number, recognize?: DocumentOcr, dashboardRead?: true,
-    intake?: { progress: (percent: number) => void; beforeRequest?: () => void }, convertFiles?: ReadonlyMap<string, Uint8Array>) {
+    intake?: { progress: (percent: number) => void; beforeRequest?: () => void }, convertFiles?: ReadonlyMap<string, Uint8Array>,
+    assets?: ReturnType<typeof convertAssetReceiver>) {
     const active = [...this.jobs.values()].filter(({ update }) => !terminal(update.state));
     requirePlugin(active.length < 3 && !active.some(job => job.plugin === grant.id && job.dashboardRead === dashboardRead), 'runtime-busy');
     if (this.jobs.size >= 32) {
@@ -281,9 +282,14 @@ export class PluginRuntime {
           signal.throwIfAborted();
           return recognize(params, signal);
         }
+        if (assets && method === convertAssetMethod) {
+          this.active(grant);
+          signal.throwIfAborted();
+          return Promise.resolve(assets.accept(params));
+        }
         requirePlugin(!documentJob || method === 'sources.read', 'runtime-forbidden');
         return this.call(grant, method, params, job);
-      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize ? ocrFrameLimit : undefined, environment, convertFiles);
+      }, resultLimit ?? (documentJob ? 2 * 1024 * 1024 : undefined), recognize || assets ? ocrFrameLimit : undefined, environment, convertFiles);
     }).then(async (result) => {
       this.active(grant);
       signal.throwIfAborted();
@@ -403,15 +409,16 @@ export class PluginRuntime {
       const resultLimit = operation === 'worktree' ? workingRepositoryLimit : operation === 'schema' ? 2 * 1024 * 1024 : undefined;
       // Preview analytics only reads a bounded snapshot. It has its own slot so
       // the live Verify panel cannot block a conversion, schema import or ingest.
-      const job = this.launch(grant, worker, { operation, args, source: source.id }, sources, parent, resultLimit,
-        recognize, operation === 'dashboard' ? true : undefined, undefined, custom?.files);
+      const assets = operation === 'convert-bundle' || operation === 'convert-custom' ? convertAssetReceiver() : undefined;
+      const job = this.launch(grant, worker, { operation, args, source: source.id, streamAssets: Boolean(assets) }, sources, parent, resultLimit,
+        recognize, operation === 'dashboard' ? true : undefined, undefined, custom?.files, assets);
       try {
         await job.done;
         parent.throwIfAborted();
         requirePlugin(job.update.state === 'succeeded', job.update.error ?? 'worker-failed');
         const result = documentResult<T>(job.update.result);
         if (projection) this.schemaProjection = { grant, inputHash, result: job.update.result };
-        return result;
+        return assets ? assets.restore(result) : result;
       } finally { this.jobs.delete(job.update.id); }
     };
     return { ...this.bi, run, bundles };
@@ -628,6 +635,7 @@ export class PluginRuntime {
       case 'bi.sourcedomain':
       case 'bi.reconvert':
       case 'bi.compareconversion':
+      case 'bi.ackconversion':
       case 'bi.decidetrial':
       case 'bi.candidatepassage':
       case 'bi.proposecandidate':
@@ -656,7 +664,8 @@ export class PluginRuntime {
         if (method === 'bi.renamecandidate') return extraction.repairCandidateName(key, params, run, signal);
         if (method === 'bi.conversionmarkdown') return extraction.conversionMarkdown(key);
         if (method === 'bi.compareconversion') return extraction.compareConversion(key);
-        if (method === 'bi.decidetrial') return extraction.decideTrial(key, params.decision);
+        if (method === 'bi.ackconversion') return extraction.acknowledgeConversion(key);
+        if (method === 'bi.decidetrial') return extraction.decideTrial(key, params.decision, params.acknowledged === true);
         if (method === 'bi.conversionasset') return extraction.conversionAsset(key, params.asset);
         if (method === 'bi.originalhtml') return extraction.originalHTML(key);
         if (method === 'bi.reviseconversion') return extraction.reviseConversion(key, params.revision, params.markdown);

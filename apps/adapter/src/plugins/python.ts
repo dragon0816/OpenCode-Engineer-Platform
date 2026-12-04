@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { ocrMethods } from '../bi/document-ocr.ts';
+import { convertAssetMethod } from '../bi/document-worker.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import { networkFrameLimit } from './network.ts';
 import type { PluginManifest, VerifiedPlugin } from './package.ts';
@@ -313,7 +314,8 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
             returned = true;
             stdin.end();
           } else {
-            const limit = frame?.method === 'network.request' ? outboundLimit : ocrMethods.has(frame?.method) ? ocrFrameLimit : frameLimit;
+            const limit = frame?.method === 'network.request' ? outboundLimit :
+              ocrMethods.has(frame?.method) || frame?.method === convertAssetMethod ? ocrFrameLimit : frameLimit;
             requirePlugin(size <= limit && ++sequence <= maxCalls && frame?.jsonrpc === '2.0' && frame.id === sequence &&
               typeof frame.method === 'string' && frame.params && typeof frame.params === 'object' &&
               !Array.isArray(frame.params) && Object.keys(frame).length === 4, 'worker-protocol');

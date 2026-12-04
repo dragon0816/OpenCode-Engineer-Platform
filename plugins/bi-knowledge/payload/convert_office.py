@@ -53,9 +53,9 @@ def read(kind, data):
 
         def picture(part, relation, caption):
             path = target(part, relation, names) if relation else None
-            if path and archive.getinfo(path).file_size <= media.remaining:
+            if path and archive.getinfo(path).file_size <= min(media.remaining, 8 * 1024 * 1024):
                 return media.image(caption, archive.read(path))
-            return "![Image](assets/unavailable)"
+            return media.unavailable(caption)
 
         if kind == "docx":
             body = archive.xml(WORD).find(W + "body")
@@ -144,7 +144,7 @@ def read(kind, data):
                             body.append("Notes: " + " ".join(notes))
                 body.extend(sorted(videos))
                 segments.append({"locator": f"slide:{number}", "text": "\n\n".join([f"Slide {number}", *body]),
-                                 "empty": not body})
+                                 **({"unit": "blank"} if not body else {})})
             return segments, media.images
 
         shared = []
@@ -180,6 +180,6 @@ def read(kind, data):
                 if values:
                     rows.append(values)
             title = sheet.attrib["name"]
-            segments.append({"locator": f"sheet:{number}", "title": title, "empty": not rows,
+            segments.append({"locator": f"sheet:{number}", "title": title, **({"unit": "blank"} if not rows else {}),
                              "text": "\n\n".join([f"Sheet: {title}", table(rows)]).strip()})
         return segments, media.images

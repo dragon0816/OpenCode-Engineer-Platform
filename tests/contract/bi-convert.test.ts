@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
-import { strToU8, zipSync } from 'fflate';
+import { crc32, deflateSync } from 'node:zlib';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { convertPolicy, importConvertSkill, validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
@@ -12,6 +13,8 @@ import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
+import { syntheticDocx } from '../fixtures/knowledge/office.ts';
+import { syntheticWorkbook } from '../fixtures/office-preview.ts';
 
 const skill = '---\nname: synthetic-converter\ndescription: A synthetic test conversion.\n---\nRetain evidence.\n';
 const script = 'def convert(kind, data, projection):\n    return projection\n';
@@ -204,5 +207,77 @@ test('the Gateway converts a larger synthetic PDF from projected pages and accep
     assert.equal(extraction.status(result.id)?.state, 'converted');
     assert.match(extraction.conversionMarkdown(result.id).markdown, /## Measured\n\nFirst measurement/);
     assert.match(extraction.conversionMarkdown(result.id).markdown, /## Measured\n\nSecond measurement/);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('large image bundles, unsupported art, and empty source units remain reviewable', { timeout: 60_000 }, async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const options = { worker: documentWorker, signal: new AbortController().signal, bundles: true, mode: 'step' as const };
+  const ready = (id: string) => until(async () => !extraction.busy() ? extraction.status(id) : undefined, 45_000);
+  // A valid 1.2 MB PNG with deterministic pixels and an uncompressed IDAT stream.
+  const raster = Buffer.alloc(1101 * 1100);
+  for (let row = 0; row < 1100; row++) raster.fill(row % 256, row * 1101 + 1, (row + 1) * 1101);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(1100, 0);
+  header.writeUInt32BE(1100, 4);
+  header[8] = 8;
+  const chunk = (type: string, data: Buffer) => {
+    const entry = Buffer.concat([Buffer.alloc(4), Buffer.from(type), data, Buffer.alloc(4)]);
+    entry.writeUInt32BE(data.length);
+    entry.writeUInt32BE(crc32(entry.subarray(4, -4)), entry.length - 4);
+    return entry;
+  };
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(raster, { level: 0 })), chunk('IEND', Buffer.alloc(0))]);
+  assert.ok(png.length > 1024 * 1024);
+  try {
+    const target = extraction.choices()[0];
+    const office = unzipSync(syntheticDocx(['Synthetic source has several images.']));
+    const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const media = ['one.png', 'two.png', 'three.png', 'drawing.emf'];
+    office['word/document.xml'] = strToU8(strFromU8(office['word/document.xml']).replace('</w:body>',
+      `<w:p xmlns:r="${rel}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">${media.map((_, index) =>
+        `<w:r><w:drawing><a:blip r:embed="r${index}"/></w:drawing></w:r>`).join('')}</w:p></w:body>`));
+    office['word/_rels/document.xml.rels'] = strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      media.map((name, index) => `<Relationship Id="r${index}" Type="${rel}/image" Target="media/${name}"/>`).join('') + '</Relationships>');
+    for (const name of media) office['word/media/' + name] = name.endsWith('.emf') ? Buffer.alloc(88, 1) : png;
+    const document = await ready(extraction.start({ ref: 'figures.docx', bytes: Buffer.from(zipSync(office, { level: 0 })) },
+      target.id, false, options).id);
+    assert.equal(document!.state, 'needs-attention');
+    const manifest = extraction.conversionMarkdown(document!.id).manifest!;
+    assert.equal(manifest.assets.length, 3);
+    assert.ok(manifest.assets.every(({ bytes }) => bytes === png.length));
+    assert.deepEqual(manifest.issues.map(({ code, severity }) => [code, severity]), [['unsupported', 'warning']]);
+    assert.equal(extraction.acknowledgeConversion(document!.id).state, 'converted');
+    const trial = await ready(extraction.reconvert(document!.id, undefined, options).id);
+    assert.throws(() => extraction.decideTrial(trial!.id, 'adopt'));
+    assert.equal(extraction.decideTrial(trial!.id, 'adopt', true).conversion?.revision, 1);
+
+    const blank = await ready(extraction.start({ ref: 'blank.pdf', bytes: pdf(['', stream('Synthetic appendix.')]) },
+      target.id, false, options).id);
+    assert.equal(blank!.state, 'converted');
+    assert.deepEqual(extraction.conversionMarkdown(blank!.id).manifest?.sections.map(({ status }) => status), ['blank', 'converted']);
+
+    const noText = await ready(extraction.start({ ref: 'unreadable.pdf',
+      bytes: pdf(['q 0 0 1 rg 40 40 200 200 re f Q', stream('Readable synthetic appendix.')]) }, target.id, false, options).id);
+    assert.equal(noText!.state, 'needs-attention');
+    assert.deepEqual(extraction.conversionMarkdown(noText!.id).manifest?.sections.map(({ status }) => status), ['unsupported', 'converted']);
+    assert.equal(extraction.reviseConversion(noText!.id, 0, 'Owner transcribed the synthetic appendix.').run.state, 'converted');
+
+    const workbook = syntheticWorkbook([{ name: 'Empty', rows: [] }, { name: 'Measurements', rows: [[{ value: 'Sensor' }], [{ value: 13 }]] }]);
+    const sheet = await ready(extraction.start({ ref: 'sheets.xlsx', bytes: Buffer.from(workbook) }, target.id, false, options).id);
+    assert.equal(sheet!.state, 'converted');
+    assert.deepEqual(extraction.conversionMarkdown(sheet!.id).manifest?.sections.map(({ status }) => status), ['blank', 'converted']);
+
+    const large = unzipSync(syntheticDocx(['Synthetic 12 MiB source remains readable.']));
+    large['word/media/unused.bin'] = Buffer.alloc(12 * 1024 * 1024);
+    const largeSource = Buffer.from(zipSync(large, { level: 0 }));
+    const projected = await ready(extraction.start({ ref: 'large.docx', bytes: largeSource }, target.id, false, options).id);
+    assert.equal(projected!.state, 'converted');
+    assert.match(extraction.conversionMarkdown(projected!.id).markdown, /12 MiB source remains readable/);
+    assert.equal(projected!.conversionIssues?.[0].code, 'office-projection');
   } finally { await extraction.close(); store.close(); }
 });

@@ -352,7 +352,8 @@ def read(data, declared="", remove_clutter=True, rich=False):
     section = title
     segments = []
     assets = []
-    embedded_limit = 4 * (MAX_INLINE_BYTES // 3 + 1)
+    image_limit = (8 * MAX_INLINE_BYTES) if rich else MAX_INLINE_BYTES
+    embedded_limit = 4 * ((32 * MAX_INLINE_BYTES if rich else MAX_INLINE_BYTES) // 3 + 1)
     images = {image["asset"]: image for image in reader.images}
     asset_ids = {}
     for level, bullet, anchor, text in kept:
@@ -369,9 +370,9 @@ def read(data, declared="", remove_clutter=True, rich=False):
             embedded = image.pop("embedded")
             inline = image.pop("inline")
             replacement = asset_ids.setdefault(asset, f"image:{min(len(asset_ids) + 1, 999)}")
-            if len(assets) < 12:
+            if len(assets) < (100 if rich else 12):
                 if not embedded:
-                    embedded = next((decoded for url in inline if (decoded := inline_image(url))), None)
+                    embedded = next((decoded for url in inline if (decoded := inline_image(url, image_limit))), None)
                 if embedded and len(embedded["base64"]) <= embedded_limit:
                     embedded_limit -= len(embedded["base64"])
                     image["embedded"] = embedded

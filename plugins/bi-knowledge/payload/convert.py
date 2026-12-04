@@ -74,14 +74,22 @@ def pdf_pages(data, recognize, media=None):
             if meaningful_layer(body):
                 yield {"text": "\n\n".join([body, *extra]), "status": "text-layer"}
                 continue
+            if media is not None and not body and not extra:
+                contents = page.get_contents()
+                if contents is None or not contents.get_data().strip():
+                    yield {"status": "blank"}
+                    continue
             try:
                 image = render(number)
             except Exception:
-                yield {"status": "failed", "warning": "render-failed"}
+                yield {"status": "failed", "warning": "render-failed",
+                       **({"text": "\n\n".join(extra), "unit": "unsupported"} if extra else {})}
                 continue
             result = recognize(number, "image/png", image)
-            if result.get("text") and extra:
-                result["text"] = "\n\n".join([result["text"], *extra])
+            if extra:
+                if not result.get("text"):
+                    result["unit"] = "unsupported"
+                result["text"] = "\n\n".join([part for part in [result.get("text"), *extra] if part])
             yield result
     finally:
         if raster is not None:
@@ -121,12 +129,17 @@ def convert(kind, data, charset, recognize, remove_clutter=True, rich=False):
             remaining -= len(body.encode("utf-8"))
             if remaining < 0:
                 raise ConversionError("limit")
-            pages.append({"locator": locator, **{key: result[key] for key in ("status", "ocr", "warning") if key in result}})
+            page_status = {key: result[key] for key in ("status", "ocr", "warning") if key in result}
+            if page_status["status"] == "blank":
+                page_status = {"status": "text-layer", "unit": "blank"}
+            pages.append({"locator": locator, **page_status})
             if body.strip():
                 if kind == "image" and media is not None:
                     body += "\n\n" + media.image("Original image", data)
                 segments.append({"locator": locator, "text": body, **{key: result[key] for key in
-                    ("ocr", "lines", "width", "height") if key in result}})
+                    ("ocr", "lines", "width", "height", "unit") if key in result}})
+            elif rich:
+                segments.append({"locator": locator, "text": "", "unit": "blank" if result["status"] == "blank" else "unsupported"})
         if media:
             images = media.images
     elif kind == "html":

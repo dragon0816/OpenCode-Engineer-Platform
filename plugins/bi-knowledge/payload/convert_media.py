@@ -30,7 +30,11 @@ def link(text, destination, relative=False):
 class Media:
     def __init__(self):
         self.images = []
-        self.remaining = 1024 * 1024
+        self.remaining = 32 * 1024 * 1024
+
+    @staticmethod
+    def unavailable(alt):
+        return f"![{label(alt)}](assets/unsupported)"
 
     def image(self, alt, data):
         mime = next((kind for signature, kind in (
@@ -40,8 +44,8 @@ class Media:
         ) if data.startswith(signature)), None)
         if not mime and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
             mime = "image/webp"
-        if not mime or len(data) > self.remaining or len(self.images) == 100:
-            return f"![{label(alt)}](assets/unavailable)"
+        if not mime or len(data) > min(self.remaining, 8 * 1024 * 1024) or len(self.images) == 100:
+            return self.unavailable(alt)
         self.remaining -= len(data)
         asset = f"image:{len(self.images) + 1}"
         self.images.append({"asset": asset, "urls": [], "chart": False, "embedded": {
@@ -153,5 +157,5 @@ def pdf_media(page, number, media, render, destinations):
         try:
             results.append(media.image(f"Original page {number} with images", render()))
         except Exception:
-            results.append(f"![Image on page {number}](assets/unavailable)")
+            results.append(media.unavailable(f"Image on page {number}"))
     return results

@@ -2,7 +2,7 @@ import { errorText, request } from './api.js';
 import { openBrowserLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
 import { biDocumentIssues } from './bi-documents.js';
-import { conversionControls, conversionCheckList, showConversionComparison } from './bi-convert.js';
+import { canAcknowledgeConversion, conversionControls, conversionCheckList, showConversionComparison } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
 import { appendConversionMarkdown, conversionEditor, skillMarkdownEditor } from './bi-markdown-editor.js';
@@ -46,6 +46,7 @@ const pageStates = {
   local: message('biOcr.status.local-ocr'),
   model: message('biOcr.status.model'),
   failed: message('biOcr.status.failed'),
+  blank: message('biConvert.blank'),
 };
 const pageWarnings = {
   'render-failed': message('biOcr.warning.render-failed'),
@@ -1892,8 +1893,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       if (stop.aborted) return;
       setText(status, trial.conversion ? '' : states[trial.state]);
       body.append(conversionCheckList(trial));
+      const canAcknowledge = canAcknowledgeConversion(trial);
       const decide = decision => perform(async () => {
-        const result = await api.call('bi.decidetrial', { id: trial.id, decision });
+        const result = await api.call('bi.decidetrial', { id: trial.id, decision, acknowledged: decision === 'adopt' && canAcknowledge });
         if (signal.aborted) return;
         replace(result);
         if (!stop.aborted) panel.close();
@@ -1901,8 +1903,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       }, { status });
       const actions = element('div');
       actions.className = 'bi-actions';
-      const adopt = button(message('biConvert.adopt'), 'adopt-conversion', () => decide('adopt'));
-      adopt.disabled = trial.state !== 'converted';
+      const adopt = button(canAcknowledge ? message('biConvert.adoptAcknowledged') : message('biConvert.adopt'),
+        'adopt-conversion', () => decide('adopt'));
+      adopt.disabled = trial.state !== 'converted' && !canAcknowledge;
       actions.append(adopt, button(message('biConvert.discard'), 'discard-conversion', () => decide('discard')));
       body.append(actions);
       if (trial.conversion) await showConversionComparison(api, panel, trial);
@@ -2017,7 +2020,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const pages = element('ul');
     for (const page of selected.pages ?? []) pages.append(element('li', joinText([
       (page.locator.startsWith('image:') ? message('biOcr.image', { page: page.locator.slice(6), status: pageStates[page.status] }) :
-        message('biOcr.page', { page: page.locator.slice(5), status: pageStates[page.status] })),
+        message('biOcr.page', { page: page.locator.slice(5), status: pageStates[page.unit ?? page.status] })),
       page.ocr?.engine, pageWarnings[page.warning],
     ])));
     pageReport.replaceChildren(pages);
@@ -2026,6 +2029,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       element('p', joinText([message('biBuilder.sourceDomain'), selected.source.domainHint ? domainName(selected.source.domainHint) :
         message('biBuilder.autoDomain')])), pageReport);
     if (selected.conversionIssues?.length || selected.helperIssue) sourcePreview.append(conversionCheckList(selected));
+    if (!selected.scheduled && canAcknowledgeConversion(selected)) {
+      sourcePreview.append(button(message('biConvert.continueAcknowledged'), 'ack-conversion', () => perform(async () => {
+        const result = await api.call('bi.ackconversion', { id: selected.id });
+        sourceRenderKey = undefined;
+        draw(result, false);
+      })));
+    }
     if (selected.source.originalPDF) sourcePreview.append(button(message('preview.pdfDocument'), 'original-pdf', async (event) => {
       const panel = openPanel('bi-original-pdf-' + selected.id, sourceName(selected), event.currentTarget);
       if (panel.body.childElementCount) return;
@@ -2044,7 +2054,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (selected.conversion && !selected.scheduled) {
       if (selected.conversion.edited) sourcePreview.append(element('p', message('biMarkdown.editedSource')));
       if (selected.conversion.stale) sourcePreview.append(element('p', message('biMarkdown.stale')));
-      sourcePreview.append(button(selected.source.originalHTML ? message('biSource.viewSource') : message('biMarkdown.editSource'),
+      const needsEdit = selected.state === 'needs-attention' && selected.stage === 'convert';
+      sourcePreview.append(button(selected.source.originalHTML && !needsEdit ? message('biSource.viewSource') : message('biMarkdown.editSource'),
         'edit-conversion', event => openConversion(selected, event.currentTarget)));
       if (selected.source.retained) {
         sourcePreview.append(button(message('biConvert.compare'), 'compare-conversion', event => openCompare(selected, event.currentTarget)));
