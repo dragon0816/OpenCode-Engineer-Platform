@@ -31,3 +31,13 @@ test('docs search requires Main and accepts only its closed query fields', () =>
   assert.ok(allowedModelTool(sessionPermissions({ agentID: 'main', origin: 'web', productDocs: true }), docsTool));
   assert.ok(!allowedModelTool(sessionPermissions({ agentID: 'other', origin: 'web', productDocs: true }), docsTool));
 });
+
+test('the help explains project orchestration and its staged-change limit', () => {
+  // F4: a later delegation in review mode does not see an earlier delegation's staged changes; the help says so.
+  const docs = buildProductDocs(process.cwd(), '1.0.18', 'a'.repeat(40));
+  for (const query of ['How do I let an assistant orchestrate delegation in a project?', '交辦的工作在沙箱執行嗎？']) {
+    assert.equal(searchProductDocs(docs, query).matches?.[0].href, '/#oep-doc=1.0.18/settings/orchestration', query);
+  }
+  const section = docs.sections.find(({ docId, sectionId }) => docId === 'settings' && sectionId === 'orchestration')!;
+  assert.match(section.content, /看不到前一件交辦留下、還沒套用的變更/);
+});

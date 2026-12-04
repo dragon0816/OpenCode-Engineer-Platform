@@ -1566,3 +1566,15 @@ An independent review of the branch at `9a90d4f` found nothing that blocks the r
 - [ ] Phase 3: add the per-run help and Skill bridge for helpers.
 - [ ] Phases 3 and 4: broker helper access to granted Workflows and knowledge bases.
 - [ ] Phase 4: broker granted MCP and instrument tools for helpers, with per-run locks, a quiet time, and emergency stop for hung instrument MCP servers.
+
+## 2026-12-04 Fix the review findings on phase 1 orchestration (branch `t3/orchestration-phase1-fixes`)
+
+[Decision record](DECISIONS.md#2026-12-04-review-of-phase-1-orchestration-delegated-commands-stay-in-the-sandbox-stop-reaches-every-delegation-and-orchestrators-are-designated)
+
+- [x] F1/F2 (P2): delegated turns can no longer run `oep_terminal` with `cwd: "folder"` in direct or review mode; the orchestrator runs helper-written tests in the sandbox. Contract test and acceptance e2e (step 6 and the refused folder command).
+- [x] F3 (P2): the owner's Stop of a parent turn cancels its queued, running and helper delegations; archiving or deleting an assistant ends the delegations of its conversations. Orchestrator-written helper tasks have the owner's time per delegation. Contract test and acceptance e2e (Stop of a held turn, archive of the orchestrator).
+- [ ] F4 (P3): staged changes do not flow between delegations in review mode. Documented in the help topic 「專案中的多智能體協作」 and in the decision record; revisit with phase 2's file handoff.
+- [x] F5 (P3): sandbox runs report changed files (acceptance e2e, `projectFiles` after a delegated sandbox run).
+- [x] F6 (P3): the kept delegation reply is sanitized and then capped at 24,000 characters. Contract test.
+- [x] F7 (P3): owner-designated orchestrators (schema 39) and an on-demand delegation tool group. Contract tests and the prompt budget e2e for a folder-bound specialist.
+- [x] F8 (P3): helpers on a read-only binding are neither listed nor delegated to. Contract test.

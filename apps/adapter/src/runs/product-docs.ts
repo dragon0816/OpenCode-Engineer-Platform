@@ -21,7 +21,7 @@ const sources: readonly [string, string, Locale, Record<string, string>][] = [
   }],
   ['settings', guides + '設定與能力.md', 'zh-TW', {
     projects: '專案與資料夾', models: '模型、搜尋與網頁讀取', capabilities: 'Skills、外掛、Workflow 與知識庫',
-    integrations: 'MCP、外部幫手與預覽功能',
+    integrations: 'MCP、外部幫手與預覽功能', orchestration: '專案中的多智能體協作',
   }],
   ['security', guides + '安全與權限.md', 'zh-TW', {
     approval: '擁有者確認', scope: '寫入範圍、資料與憑證', diagnostics: '診斷與匯出',
@@ -41,6 +41,7 @@ const aliases: Record<string, string> = {
   'settings/projects': 'project projects root default folder directory create clone 專案存在哪裡 專案根目錄 預設資料夾',
   'settings/models': 'gateway health model search bing searxng edge web reading 模型健康 搜尋設定',
   'settings/integrations': 'external helper custom mcp cwd working directory 工具 工作資料夾',
+  'settings/orchestration': 'orchestrator orchestrate delegate delegation specialist helper multi agent sandbox stop review staged 協調者 交辦 委派 多智能體 沙箱 停止 待確認',
   'security/approval': 'owner consent confirmation install review approval paired 核准卡 待確認卡片',
   'security/diagnostics': 'doctor export problem report redaction 問題回報包 去識別化',
   'faq/backup': 'backup restore rollback export support bundle',

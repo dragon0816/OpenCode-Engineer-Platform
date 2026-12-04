@@ -3295,3 +3295,29 @@ the full sanitized reply, and failure codes and available helper diagnostics. Th
 
 For the later phases, the owner approved brokered access to granted Workflows and knowledge bases for helpers,
 instrument locks held per run with a quiet time, and emergency stop ending a hung instrument MCP process.
+
+## 2026-12-04 Review of phase 1 orchestration: delegated commands stay in the sandbox, Stop reaches every delegation, and orchestrators are designated
+
+Branch `t3/orchestration-phase1-fixes`, on top of the entry above (`763c805`). An independent review found three problems of the second rank (F1 to F3) and five smaller ones (F4 to F8). The decisions below are the Tech Lead's of 2026-12-04. The writer lock is unchanged; no approval or confirmation was added.
+
+- **Delegated work runs its commands only in the sandbox (F1, F2).** A delegated Gateway specialist could call `oep_terminal` with `cwd: "folder"`, which runs any program as the owner, with network and without the sandbox. Helper-written tests also ran on the host when the orchestrator ran them in the folder.
+  - `cwd: "folder"` is refused for every delegated turn (origin `delegation`), in direct and in review mode (`allowsFolderCommand` in `chat.ts`). The owner's own paired turns, the orchestrator's own turn included, are unchanged.
+  - Delegated work uses `cwd: "project"`: the AppContainer copy without network. Its edits are applied or staged by the folder setting, as before.
+  - The orchestrator runs helper-written tests the same way (`python -m unittest` with `cwd: "project"` and the files listed). The delegate tool's description and the delegated turn's instruction say so. The acceptance e2e does this in step 6, and its programmer first tries `cwd: "folder"` in direct mode and is refused.
+  - Rejected: keeping folder commands for direct mode only. Direct mode decides where edits go, not who may run programs on the host.
+- **Stop reaches every delegation (F3).**
+  - The owner's Stop (button, Esc, `/stop`) of a parent turn cancels the queued and running delegations whose `parent_run_id` is that turn, helper runs included; their processes end as with the card's Stop. An interrupt that makes room for a replacement message does not cascade.
+  - Archiving or deleting an assistant (`stopAgentWork`) ends the open delegations of its conversations. A delegation can outlive its parent turn, and a standing helper's child run belongs to the project's writer, so the assistant's own open turns do not find it.
+  - A helper task the orchestrator wrote in a project has the owner's time per delegation (`executionMsPerDelegation`: 3, 5 or 10 minutes in the presets) instead of no deadline. This narrows, for these delegations only, "an external helper delegation reserves 0 ms" of the owner decision of 2026-12-01 ("OEP sets no turn limits"): the model started them, not the owner, and the limit is the owner's own delegation budget, which already bounds every Gateway delegation. An owner-confirmed external selection and the owner's own helper turns keep no deadline. To be confirmed by the owner.
+- **Staged changes do not flow between delegations in review mode (F4, documented, not changed).** Each delegation's copy is made from the project folder as it is, so a later specialist does not see an earlier one's pending change. Carrying pending proposals into the next copy would need an overlay in three places (the sandbox copy, Git in the copy, and the helper copy) and staging against the overlaid content, whose "before" no longer matches the folder when the owner applies the first change. The help topic 「專案中的多智能體協作」 says to apply the earlier step first or to use direct mode for the writer. Revisit with phase 2's file handoff.
+- **Changed files of sandbox runs are reported (F5).** With folder commands refused, delegated edits come only from the sandbox or from a helper's verified copy, and both report their paths. The acceptance e2e checks `projectFiles` after a delegated sandbox run.
+- **A kept reply is capped (F6).** The whole reply kept for `oep_delegation_result` is sanitized first and then cut to 24,000 characters, the length of an external helper's reply (`keptDelegationReply`).
+- **Orchestrators are designated, and the two delegation tools come on demand (F7).**
+  - `agent_delegation_settings.enabled` now means only "can be delegated to". A new per-assistant setting, `agent_orchestration_settings` (schema 39, empty after an upgrade), means "can orchestrate"; the owner turns it on in the assistant's 「觸發」 tab. Main orchestrates by its delegation setting, as before.
+  - `oep_list_specialists` and `oep_delegate_to_specialist` (about 300 tokens) form an on-demand tool group. A project orchestrator gets them when the owner's message is about delegation or other agents (English and Chinese words) or once its conversation has a delegation. Main keeps them on every turn.
+  - The prompt budget e2e also measures a plain turn of a folder-bound, designated orchestrator: 6 tool definitions, 1,917 estimated tokens, without the two tools; a message about delegation brings them.
+  - Rejected: designating the orchestrator by the folder's writer binding. The writer is who may edit, not who may direct others.
+- **Read-only helpers are not targets (F8).** A helper always proposes changes; on a read-only binding they could only become a pending change the owner cannot apply. Such a helper is not listed and a delegation to it is refused (`DELEGATION_TARGET_UNAVAILABLE`). A read-only Gateway specialist still reviews and answers.
+- **Limits known and accepted.**
+  - The on-demand words are a list. A message that asks for delegation in other words, in a conversation without delegations, does not offer the tools; the owner can name delegation or a helper.
+  - The orchestrator's time limit for a helper task can be short for a large helper job under the standard preset (5 minutes). The owner raises it in the delegation budget.
