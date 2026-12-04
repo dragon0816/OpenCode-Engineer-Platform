@@ -777,10 +777,12 @@ export class DocumentExtraction {
     const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
     const originalRuns = new Map<string, { originalRun: string; sourceUrl?: string } | undefined>();
     const findOriginal = this.database().prepare(`SELECT id, json_extract(status,'$.source.url') AS url
-      FROM runs WHERE json_extract(status,'$.vault')=?
-      AND json_extract(status,'$.source.ref')=? AND json_extract(status,'$.source.originalHTML')=1
+      FROM runs JOIN html_originals ON html_originals.digest=json_extract(status,'$.source.sha256')
+      WHERE json_extract(status,'$.vault')=? AND json_extract(status,'$.source.ref')=?
+      AND (json_extract(status,'$.conversion.extractor') LIKE 'html-%' OR
+        json_extract(status,'$.conversion.extractor') IS NULL AND json_extract(status,'$.source.originalHTML')=1)
       AND (json_extract(status,'$.reviewId')=? OR json_extract(status,'$.pending.id')=?)
-      ORDER BY rowid LIMIT 1`);
+      ORDER BY runs.rowid LIMIT 1`);
     const originalRun = (sourceId: string) => {
       const review = /^source-(extract-[a-f0-9]{64})-\d+$/.exec(sourceId)?.[1];
       const ref = sources.get(sourceId);
@@ -1156,6 +1158,7 @@ export class DocumentExtraction {
       batchSources: _batchSources,
       ...status } = stored;
     const document = status.source;
+    document.originalHTML = this.hasOriginalHTML(status) || undefined;
     if (status.vault && !status.scheduled && !document.url && document.sha256 && biDocumentFile(document.ref) === 'pdf') {
       document.originalPDF = Boolean(this.database().prepare('SELECT 1 FROM pdf_originals WHERE digest=?').get(document.sha256));
     }
@@ -1274,13 +1277,19 @@ export class DocumentExtraction {
 
   originalHTML(id: string) {
     const status = this.load(id);
-    const { sha256: digest, originalHTML } = status.source;
-    if (!status.source.documentId || !originalHTML || !digest) throw new Error('Original HTML is unavailable');
+    const digest = status.source.sha256;
+    if (!this.hasOriginalHTML(status) || !digest) throw new Error('Original HTML is unavailable');
     const { bytes } = this.database().prepare('SELECT bytes FROM html_originals WHERE digest=? AND length(bytes)<=?')
       .get(digest, htmlPageLimit) ?? {};
     if (!(bytes instanceof Uint8Array) || sha256(bytes) !== digest) throw new Error('Original HTML is unavailable');
     const { imageSources } = this.originalProjection(status);
     return { base64: Buffer.from(bytes).toString('base64'), charset: status.htmlCharset, images: imageSources ?? [] };
+  }
+
+  private hasOriginalHTML({ source, conversion }: ExtractionStatus) {
+    const html = conversion?.extractor?.startsWith('html-') ?? source.originalHTML;
+    return Boolean(html && source.documentId && source.sha256 &&
+      this.database().prepare('SELECT 1 FROM html_originals WHERE digest=? AND length(bytes)<=?').get(source.sha256, htmlPageLimit));
   }
 
   editedPassage(locator: unknown) {
@@ -2374,6 +2383,7 @@ export class DocumentExtraction {
     const extractor = kind === 'html' ? (legacyHtml ? 'html-legacy' : htmlExtractor) : kind;
     if (skill) {
       await this.finishConversion(projection, status, skill, kind, bytes, worker, signal, agentAllowed, options?.inbox?.beforeRequest, office);
+      if (kind === 'html' && charset) status.htmlCharset = charset;
       return { segments: projection.segments, extractor, removedBlocks: projection.removedBlocks };
     }
     const body = JSON.stringify(projection);
@@ -2390,7 +2400,6 @@ export class DocumentExtraction {
     if (kind === 'pdf' && ownerSelected) db.prepare('INSERT OR IGNORE INTO pdf_originals VALUES (?,?)').run(source.sha256, bytes);
     if (kind === 'html' && (ownerSelected || status.scheduled) && bytes.length <= htmlPageLimit) {
       db.prepare('INSERT OR IGNORE INTO html_originals VALUES (?,?)').run(source.sha256, bytes);
-      source.originalHTML = true;
       if (charset) status.htmlCharset = charset;
     }
     return { segments: projection.segments, extractor, removedBlocks: projection.removedBlocks };
@@ -2500,7 +2509,6 @@ export class DocumentExtraction {
     if (kind === 'pdf') db.prepare('INSERT OR IGNORE INTO pdf_originals VALUES (?,?)').run(source.retained!, bytes);
     if (kind === 'html' && bytes.length <= htmlPageLimit) {
       db.prepare('INSERT OR IGNORE INTO html_originals VALUES (?,?)').run(source.retained!, bytes);
-      source.originalHTML = true;
     }
   }
 

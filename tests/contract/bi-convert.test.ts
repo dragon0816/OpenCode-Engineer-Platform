@@ -308,6 +308,27 @@ test('image accounting counts accepted image bytes once and leaves room after a 
   assert.throws(() => accept(7, 1), /limit/);
 });
 
+test('the saved HTML flag reflects the retained HTML row even when the stored run flag is stale', async t => {
+  const root = scratch(t);
+  const path = join(root, 'bi-documents.sqlite');
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(path, knowledge, () => new Set());
+  try {
+    const html = Buffer.from('<main><p>Synthetic calibration.</p></main>');
+    const { id } = extraction.start({ ref: 'source.html', bytes: html }, extraction.choices()[0].id, false,
+      { worker: documentWorker, signal: AbortSignal.timeout(20_000), bundles: true, mode: 'step' });
+    const result = await until(async () => !extraction.busy() ? extraction.status(id) : undefined);
+    assert.equal(result.source.originalHTML, true);
+    assert.deepEqual(Buffer.from(extraction.originalHTML(id).base64, 'base64'), html);
+    using db = new DatabaseSync(path);
+    db.prepare("UPDATE runs SET status=json_set(status,'$.source.originalHTML',1) WHERE id=?").run(id);
+    db.prepare('DELETE FROM html_originals WHERE digest=?').run(sha256(html));
+    assert.equal(extraction.status(id)?.source.originalHTML, undefined);
+    assert.throws(() => extraction.originalHTML(id), /unavailable/);
+  } finally { await extraction.close(); store.close(); }
+});
+
 test('BI reuses rich source projections by digest, Skill and agent while a trial still calls its model', async t => {
   const root = scratch(t);
   const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
