@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { test } from 'node:test';
 import { observeDelivery, openCodeEndpoint } from '../../apps/adapter/src/opencode/client.ts';
 import { submitOnce } from '../../apps/adapter/src/opencode/sessions.ts';
@@ -44,11 +44,16 @@ test('a submission is not sent only when no byte of it left the checked OpenCode
 // Stop relies on that to close a turn within its bound.
 test('a request to an OpenCode that accepts the connection and never answers ends when its caller gives it up', { skip: process.platform !== 'win32', timeout: 60_000 }, async t => {
   const accepted = new Set<Socket>();
-  const server = createNetServer(socket => {
+  const posted = Promise.withResolvers<'received'>();
+  const submissionSession = 'ses_submission';
+  const server = createServer(request => {
+    request.resume();
+    if (request.method === 'POST' && request.url?.includes(submissionSession)) posted.resolve('received');
+  });
+  server.on('connection', socket => {
     accepted.add(socket);
     socket.on('error', () => {});
     socket.on('close', () => accepted.delete(socket));
-    socket.resume();
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { for (const socket of accepted) socket.destroy(); server.close(); });
@@ -69,9 +74,11 @@ test('a request to an OpenCode that accepts the connection and never answers end
   assert.ok(accepted.size > 0 || server.listening, 'the server accepted the connections');
   // A submission that is given up after it was written is uncertain, never "not sent", and ends with the signal too.
   const giveUp = new AbortController();
-  setTimeout(() => giveUp.abort(), 1_500);
+  const submission = submitOnce(client, { sessionID: submissionSession, id: 'msg_' + 'b'.repeat(32), text: 'Synthetic submission' }, giveUp.signal);
+  assert.equal(await Promise.race([posted.promise, submission]), 'received', 'the server receives the submission before cancellation');
   const started = Date.now();
-  assert.equal(await submitOnce(client, { sessionID, id: 'msg_' + 'b'.repeat(32), text: 'Synthetic submission' }, giveUp.signal), 'indeterminate');
+  giveUp.abort();
+  assert.equal(await submission, 'indeterminate');
   assert.ok(Date.now() - started < 4_000, 'the submission ends when it is given up: ' + (Date.now() - started) + ' ms');
 });
 
