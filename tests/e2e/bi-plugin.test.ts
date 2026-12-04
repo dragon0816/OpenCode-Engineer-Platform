@@ -2658,7 +2658,7 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
   const audit = join(root, 'audit');
   mkdirSync(profile);
   mkdirSync(audit);
-  const file = pdf([stream('Synthetic calibration index.'), stream(pdfFact)]);
+  const file = pdf([stream('Synthetic calibration index. <em>Measurements</em>'), stream(pdfFact)]);
   const chat = { type: 'private', id: 42 };
   const from = { id: 42 };
   const updates = [
@@ -2674,7 +2674,8 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
       signal.throwIfAborted();
       if (method === 'getMe') return { id: 72, is_bot: true, username: 'synthetic_bi' } as T;
       if (method === 'getUpdates') return (collecting ? updates.filter(({ update_id }) => update_id >= (body.offset ?? 0)) : []) as T;
-      if (method === 'sendChatAction' || method === 'editMessageText') return true as T;
+      if (method === 'sendChatAction') return true as T;
+      if (method === 'editMessageText') { replies.push(body.text!); return true as T; }
       assert.equal(method, 'sendMessage');
       replies.push(body.text!);
       return { message_id: replies.length } as T;
@@ -2748,13 +2749,24 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
           assert.ok(reviews.every((row: { vault: string; status: string; publication: unknown }) =>
             row.vault === reviews[0].vault && row.status === 'pending' && row.publication === null));
           const evidence = [];
+          let warnedReview: string | undefined;
           for (const { id } of reviews) {
-            const compared = await (await api.post(endpoint, { action: 'compare', id })).json();
+            const compared = await (await api.post(endpoint, { action: 'compare', id, domains: true })).json();
             evidence.push(...compared.candidate.passages.map(({ locator, text }: { locator: string; text: string }) => [locator, text]));
+            if (compared.conversionWarnings?.length) {
+              assert.deepEqual(compared.conversionWarnings, [{ code: 'markup', detail: 'page:1', severity: 'warning' }]);
+              warnedReview = id;
+            }
           }
           assert.deepEqual(evidence.sort(), [['#limit', webFact], ['page:2', pdfFact]].sort());
+          assert.ok(warnedReview);
+          await until(async () => replies.some(text => /轉檔警告（1 項）[\s\S]*原始 HTML · page:1/.test(text)) || undefined, 30_000);
           await click(browser, '#open-review');
           await browser.ready('document.querySelector("#review-view")?.checkVisibility()');
+          const warningEntry = `[data-feature-focus="review-${warnedReview}"]`;
+          await browser.ready(`document.querySelector(${JSON.stringify(warningEntry)})`);
+          await click(browser, warningEntry);
+          await browser.ready('document.querySelector("[data-review-conversion-warnings]")?.textContent.includes("Conversion warnings (1)")');
           assert.equal((await (await api.get('/api/jobs')).json()).occurrences.length, 1);
           assert.equal((await (await api.get('/api/jobs')).json()).pausedBiInbox, null);
           assert.equal(replies.filter(text => text.includes('已暫停')).length, 1);

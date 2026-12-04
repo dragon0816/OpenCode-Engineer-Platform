@@ -1093,6 +1093,7 @@ export default {
   'biConvert.issue.unsupported': '部分來源內容無法讀取（{detail}）。',
   'biConvert.issue.officeProjection': '檔案較大，已使用 Office 文字投影。',
   'biConvert.issue.markup': '請檢查 {detail} 的原始 HTML。預覽會將其顯示為文字。',
+  'biConvert.warningCount': '轉檔警告（{count} 項）',
   'biConvert.blank': '空白頁',
   'biConvert.adoptAcknowledged': '確認已知問題後採用',
   'biConvert.continueAcknowledged': '確認已知問題後繼續',

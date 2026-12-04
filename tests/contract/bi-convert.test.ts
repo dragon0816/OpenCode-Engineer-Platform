@@ -8,6 +8,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { convertPolicy, importConvertSkill, validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
+import { withConversionWarnings } from '../../apps/adapter/src/telegram/progress.ts';
 import { documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
@@ -262,6 +263,33 @@ test('the Gateway merges bounded groups, splits an oversized section and retries
     assert.deepEqual(requests.slice(0, 3), [['paragraph:1', 'paragraph:2'], ['paragraph:1'], ['paragraph:2']]);
     assert.equal(extraction.conversionMarkdown(id).markdown, source.toString());
     assert.equal(extraction.conversionMarkdown(id).manifest?.sections.length, paragraphs.length);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('unattended conversion carries warnings through submission and summarizes the first three for Telegram', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const worker: typeof documentWorker = async <T>(_args: string[], input: Buffer) => ({ sha256: sha256(input), title: '',
+    segments: Array.from({ length: 4 }, (_, index) => ({ locator: `paragraph:${index + 1}`, text: `<em>Reading ${index + 1}</em>` })) }) as T;
+  const options = { worker, signal: AbortSignal.timeout(20_000), bundles: true, inbox: { untargeted: true } };
+  try {
+    const review = 'synthetic-warning-review';
+    assert.equal(await extraction.runScheduled({ ref: 'warnings.txt', bytes }, 'synthetic-warnings', {
+      id: review, provenance: { origin: 'telegram', sourceKey: review,
+        destination: { accountId: 'telegram-bi', conversationKey: 'topic:1', bindingRevision: 1, agentId: 'bi' } },
+    }, options, () => {}), review);
+    const run = extraction.recent(true)[0];
+    assert.equal(run.state, 'awaiting-review');
+    assert.equal(run.conversionAcknowledged, undefined);
+    const warnings = extraction.reviewConversionWarnings(review);
+    assert.equal(warnings.length, 4);
+    assert.deepEqual(warnings, run.conversionIssues);
+    const summary = withConversionWarnings('Submitted for review', 'en', warnings);
+    assert.match(summary, /Conversion warnings \(4\)[\s\S]*Raw HTML · paragraph:3/);
+    assert.doesNotMatch(summary, /paragraph:4/);
+    assert.match(withConversionWarnings('已送審', 'zh-TW', warnings), /轉檔警告（4 項）/);
   } finally { await extraction.close(); store.close(); }
 });
 

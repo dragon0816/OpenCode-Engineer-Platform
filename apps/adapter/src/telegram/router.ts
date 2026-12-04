@@ -12,7 +12,7 @@ import { BiService, biProposalServices, intakeReason } from '../bi/service.ts';
 import { HttpError } from '../http/errors.ts';
 import type { TelegramWorkflowFlow } from './workflow-flow.ts';
 import type { WebEvents } from '../http/events.ts';
-import type { ProgressResult, TurnProgress } from './progress.ts';
+import { withConversionWarnings, type ProgressResult, type TurnProgress } from './progress.ts';
 import { parseIntakeCallback, type IntakeDispatcher, type IntakeReceipt } from '../plugins/intake.ts';
 import type { TelegramSalesNotes } from './sales-notes.ts';
 
@@ -120,7 +120,8 @@ export class TelegramRouter {
       const next = plugin === 'missing' ? messages.biAfterInstall : plugin === 'disabled' ? messages.biAfterEnable : messages.biContinue;
       return prefix + saved + ' ' + next;
     }
-    return intakeStatus(locale, id, state);
+    const summary = intakeStatus(locale, id, state);
+    return state === 'awaiting_review' ? withConversionWarnings(summary, locale, this.bi.conversionWarnings(id)) : summary;
   }
 
   handle(row: Intake, signal: AbortSignal): Promise<string | undefined>;

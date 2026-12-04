@@ -269,6 +269,11 @@ export class DocumentExtraction {
     return outcome?.reviewId;
   }
 
+  reviewConversionWarnings(review: string) {
+    const row = this.database().prepare(`SELECT status FROM runs WHERE json_extract(status,'$.reviewId')=? ORDER BY rowid DESC LIMIT 1`).get(review);
+    return row ? ((JSON.parse(String(row.status)) as StoredStatus).conversionIssues ?? []).filter(({ severity }) => severity === 'warning') : [];
+  }
+
   private targets(includeWorkspaces = true) {
     const imported = this.database().prepare('SELECT body FROM schemas ORDER BY digest').all()
       .map(({ body }) => localTarget(JSON.parse(String(body))));

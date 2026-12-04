@@ -860,6 +860,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   stageHeading(areas[2], steps[3], testingSettings);
   areas[2].append(element('p', message('biBuilder.testingHint')), testingActions);
   const reviewArea = element('section', undefined, 'review-panel');
+  const reviewConversionWarnings = element('div', undefined, 'review-conversion-warnings');
   const reviewActions = element('div');
   reviewActions.className = 'bi-actions';
   const reviewTestingSettings = settingsTrigger('testing', 'review-testing');
@@ -919,7 +920,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   reviewSettings.append(reviewTestingSettings, dashboardSettings);
   const benchmarkStale = element('p', message('biBuilder.benchmarkStale'), 'benchmark-stale');
   reviewActions.append(reviewBenchmark, submit);
-  reviewArea.append(element('h3', steps[4]), element('p', message('biBuilder.reviewHint')), reviewSettings, benchmarkStale, reviewActions);
+  reviewArea.append(element('h3', steps[4]), element('p', message('biBuilder.reviewHint')), reviewConversionWarnings,
+    reviewSettings, benchmarkStale, reviewActions);
   const publishArea = element('section', undefined, 'publish-panel');
   const publishActions = element('div');
   publishActions.className = 'bi-actions';
@@ -1391,6 +1393,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     selectedCandidates.clear();
     progress.value = 0;
     validation.replaceChildren();
+    reviewConversionWarnings.replaceChildren();
     extractionReport.replaceChildren();
     pageReport.replaceChildren();
     setText(produced, '');
@@ -1771,6 +1774,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     if (feedback.textContent !== resolveText(detail)) setText(feedback, detail);
     validation.replaceChildren();
     if (result.conversionIssues?.length || result.helperIssue) validation.append(conversionCheckList(result));
+    reviewConversionWarnings.replaceChildren(conversionCheckList(result, true));
     extractionReport.replaceChildren();
     if (result.repository) {
       const { digestVerified, sizeVerified, ...details } = result.repository;

@@ -1093,6 +1093,7 @@ export default {
   'biConvert.issue.unsupported': 'Some source content could not be read ({detail}).',
   'biConvert.issue.officeProjection': 'Used the Office text projection for this large file.',
   'biConvert.issue.markup': 'Review raw HTML in {detail}. The preview displays it as text.',
+  'biConvert.warningCount': 'Conversion warnings ({count})',
   'biConvert.blank': 'Blank page',
   'biConvert.adoptAcknowledged': 'Acknowledge issues and adopt',
   'biConvert.continueAcknowledged': 'Acknowledge known issues and continue',

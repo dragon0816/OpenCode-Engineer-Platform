@@ -392,6 +392,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       },
       available: () => Boolean(pluginRuntime?.scheduledAvailable()),
       run: (input, target, review, provenance, signal, options) => pluginRuntime.runScheduled(input, target, review, provenance, signal, options),
+      conversionWarnings: review => pluginRuntime.scheduledConversionWarnings(review),
     }, pluginOptions?.biScheduleClock, workflows, () => auth?.workbenchURL(), events, intake); }
     catch (error) { void events.close(); store.close(); throw error; }
   })();
@@ -2515,7 +2516,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
               if (!selected || typeof input.edit !== 'number') throw new Error('Unknown review domain');
               reviewStore.setReviewDomain(id, input.edit, String(input.card), { ...selected, basis: 'owner' });
               send(response, 200, { id });
-            } else send(response, 200, { ...comparison, domains });
+            } else send(response, 200, { ...comparison, domains, conversionWarnings: extraction?.reviewConversionWarnings(id) });
           } else if (input.action === 'progress') {
             const id = String(input.id);
             send(response, 200, withLocalEdition(localEditions, reviewAction(reviewStore, input) as { publication?: unknown },

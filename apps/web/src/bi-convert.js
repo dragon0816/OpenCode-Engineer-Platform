@@ -62,17 +62,19 @@ export function conversionControls(scope) {
   };
 }
 
-export function conversionCheckList(run) {
+export function conversionCheckList(run, summary = false) {
   const group = element('div');
   if (run.helperIssue) {
     const reason = element('p', serverText({ code: run.helperIssue }));
     reason.dataset.reason = run.helperIssue;
     group.append(reason);
   }
-  const issues = run.conversionIssues ?? [];
+  const all = run.conversionIssues ?? [];
+  const warnings = all.filter(({ severity }) => severity === 'warning');
+  const issues = summary ? warnings.slice(0, 3) : all.slice(0, 100);
   if (issues.length) {
     const list = element('ul');
-    group.append(element('h4', message('biConvert.checks')), list);
+    group.append(element('h4', summary ? message('biConvert.warningCount', { count: warnings.length }) : message('biConvert.checks')), list);
     for (const { code, detail } of issues) {
       const row = element('li', checkLabels[code]?.(detail) ?? detail);
       row.dataset.conversionCheck = code;
