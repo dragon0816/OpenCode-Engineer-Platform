@@ -24,6 +24,7 @@ const rules: Record<DoctorArea, Record<string, Rule>> = {
     builtinSetup: gatewayBuiltinStages, builtinState: builtinGatewayStates, builtinOurs: 'bool', builtinTokenDays: 'count',
     lanExposed: 'bool', firewallRule: firewallRuleStates,
     builtinRefresh: ['blocked-by-security-software', 'no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token', 'sign_in_tls_failed', 'sign_in_https_required', 'sign_in_proxy_failed', 'expired_token',
+      'redirect_blocked', 'negotiate_not_offered',
       'not_windows', 'no_upstream', 'not_managed'] },
   search: { source: searchSource, fallback: ['none', 'bing', 'duckduckgo'],
     searxngAvailable: 'bool', searxngEnabled: 'bool', searxngState: ['running', 'stopped', 'starting', 'failed', 'unavailable', 'ready', 'idle'],

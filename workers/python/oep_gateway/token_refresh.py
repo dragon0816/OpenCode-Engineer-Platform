@@ -1,7 +1,8 @@
 """Renew the upstream token with Windows integrated authentication.
 
-The upstream answers the OIDC authorisation request with Negotiate (SPNEGO).
-Windows uses the credentials from logon through SSPI. A script file provides
+The upstream's sign-in path redirects to its identity provider, usually a
+sibling host under the same parent domain, which answers the OIDC
+authorisation request with Negotiate (SPNEGO). Windows uses the credentials from logon through SSPI. A script file provides
 compatibility when SSPI is unavailable or a server or proxy rejects the
 native exchange. A validated token replaces the previous version on disk.
 """
@@ -56,7 +57,16 @@ SCRIPT_FAILURES = {
         "sign_in_proxy_failed",
         "Windows sign-in could not connect through the system proxy.",
     ),
+    negotiate.EXIT_REDIRECT_BLOCKED: (
+        "redirect_blocked",
+        "Windows sign-in stopped at a redirect it may not follow",
+    ),
+    negotiate.EXIT_NO_NEGOTIATE: (
+        "negotiate_not_offered",
+        "No sign-in host offered Windows integrated sign-in (Negotiate).",
+    ),
 }
+REFUSED_PREFIX = "OEP-REFUSED:"
 
 @dataclass(frozen=True)
 class RefreshResult:
@@ -64,6 +74,8 @@ class RefreshResult:
     code: str
     message: str
     expires_at: datetime | None = None
+    #: For redirect_blocked, the refused hop's class (negotiate.REFUSED_CLASSES), never its URL.
+    detail: str | None = None
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -73,6 +85,7 @@ class RefreshResult:
             "expires_at": self.expires_at.isoformat(timespec="seconds")
             if self.expires_at
             else None,
+            **({"detail": self.detail} if self.detail else {}),
         }
 
 
@@ -149,12 +162,15 @@ def load_sspi():
 
 def compatibility_token(service: str, sign_in_path: str, runner: Runner, timeout: float) -> tuple[int, str]:
     completed = runner(script_command(service, sign_in_path), timeout)
+    prefix = TOKEN_PREFIX if not completed.returncode else REFUSED_PREFIX
+    value = next((line[len(prefix):].strip() for line in completed.stdout.splitlines()
+                  if line.startswith(prefix)), "")
     if not completed.returncode:
-        token = next((line[len(TOKEN_PREFIX):].strip() for line in completed.stdout.splitlines()
-                      if line.startswith(TOKEN_PREFIX)), "")
-        return 0, token
+        return 0, value
     if security_blocked(completed.stderr):
         raise SecurityBlock()
+    if completed.returncode == negotiate.EXIT_REDIRECT_BLOCKED:
+        return completed.returncode, value if value in negotiate.REFUSED_CLASSES else ""
     return completed.returncode, ""
 
 
@@ -166,11 +182,13 @@ def acquire(service: str, sign_in_path: str, runner: Runner) -> tuple[int, str]:
         sspi = load_sspi()
     except ImportError:
         return compatibility_token(service, sign_in_path, runner, 120.0)
-    result, token = negotiate.get_token(service, sign_in_path, sspi)
-    if result in {negotiate.EXIT_REJECTED, negotiate.EXIT_PROXY}:
-        fallback, token = compatibility_token(service, sign_in_path, runner, 45.0)
-        return (result, "") if fallback == negotiate.EXIT_NO_COOKIE else (fallback, token)
-    return result, token
+    result, value = negotiate.get_token(service, sign_in_path, sspi)
+    # The script retries with .NET, which also handles a proxy or server that rejected the native
+    # exchange, and NTLM when no host offered Negotiate. A redirect it may not follow is the same there.
+    if result in {negotiate.EXIT_REJECTED, negotiate.EXIT_PROXY, negotiate.EXIT_NO_NEGOTIATE}:
+        fallback, value_from_script = compatibility_token(service, sign_in_path, runner, 45.0)
+        return (result, "") if fallback == negotiate.EXIT_NO_COOKIE else (fallback, value_from_script)
+    return result, value
 
 
 def service_of(settings: GatewaySettings) -> str:
@@ -223,6 +241,10 @@ def refresh(
         return _failed(paths, "script_failed", "Windows sign-in did not finish.")
     except subprocess.TimeoutExpired:
         return _failed(paths, "script_failed", "Windows sign-in timed out.")
+    if result == negotiate.EXIT_REDIRECT_BLOCKED:
+        refused = received if received in negotiate.REFUSED_CLASSES else "unknown"
+        code, message = SCRIPT_FAILURES[result]
+        return _failed(paths, code, f"{message} ({refused}).", refused)
     if result:
         code, message = SCRIPT_FAILURES.get(result, ("script_failed", f"Windows sign-in failed (exit {result})."))
         return _failed(paths, code, message)
@@ -241,6 +263,6 @@ def refresh(
     return RefreshResult(True, "renewed", "The token was renewed.", new.expires_at)
 
 
-def _failed(paths: GatewayPaths, code: str, message: str) -> RefreshResult:
+def _failed(paths: GatewayPaths, code: str, message: str, detail: str | None = None) -> RefreshResult:
     state.update(paths.state, last_refresh_error=code, last_refresh_failed_at=state.now_text())
-    return RefreshResult(False, code, message)
+    return RefreshResult(False, code, message, detail=detail)

@@ -435,6 +435,8 @@ export default {
   'llmGateway.refresh-tls-failed': "Windows sign-in could not establish a trusted TLS connection to the upstream.",
   'llmGateway.refresh-https-required': "Windows sign-in requires an HTTPS upstream address.",
   'llmGateway.refresh-proxy-failed': "Windows sign-in could not connect through the system proxy.",
+  'llmGateway.refresh-redirect-blocked': "Windows sign-in stopped at a redirect outside the company sign-in domain. Ask your IT team or the gateway administrator to check the sign-in address.",
+  'llmGateway.refresh-negotiate-not-offered': "The company sign-in service did not offer Windows sign-in. Check the site is in the Local intranet zone and that you are on the company network or VPN.",
   'llmGateway.refresh-no-upstream': "Enter the upstream service address and model names first.",
   'llmGateway.refresh-failed': "The sign-in could not be renewed. Try again later.",
   'llmGateway.lan-declined': "Administrator approval was declined, so only this computer can use the gateway.",

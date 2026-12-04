@@ -11,6 +11,8 @@ const refreshMessages = {
   sign_in_tls_failed: message('llmGateway.refresh-tls-failed'),
   sign_in_https_required: message('llmGateway.refresh-https-required'),
   sign_in_proxy_failed: message('llmGateway.refresh-proxy-failed'),
+  redirect_blocked: message('llmGateway.refresh-redirect-blocked'),
+  negotiate_not_offered: message('llmGateway.refresh-negotiate-not-offered'),
   no_upstream: message('llmGateway.refresh-no-upstream'),
 };
 const stateMessages = (port) => ({
