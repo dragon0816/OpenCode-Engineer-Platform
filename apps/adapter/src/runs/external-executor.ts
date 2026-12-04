@@ -2,6 +2,7 @@ import { DelegationError } from './delegation-ledger.ts';
 import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
   type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
+import { helperFailure } from './external-failure.ts';
 import type { LoginRelay } from './external-login.ts';
 import { UnverifiedWorkspaceCleanup, workspaceTask } from './workspace-task.ts';
 import type { WorkspaceTask } from './workspace-task-worker.ts';
@@ -43,6 +44,23 @@ export interface ExternalLauncher {
 
 export class ExternalExecutionUnknown extends Error {
   constructor() { super('External execution boundary has no verified stop receipt'); }
+}
+
+/**
+ * The reply of a run that ended, or the reason it has none. A CLI that left with an error, or with output that is not
+ * its protocol, is asked what it reported: the kind of failure becomes the code and its own sanitized text the detail.
+ */
+function cliReply<T>(provider: Provider, receipt: CliReceipt, released: boolean, parse: () => T): T {
+  const failed = (fallback: string) => {
+    const { code, message } = helperFailure(provider, receipt);
+    return new DelegationError(code ?? fallback, undefined, message);
+  };
+  if (!released || receipt.exit !== 0) throw released ? failed('external-cli-failed') : new DelegationError('external-cli-failed');
+  try { return parse(); }
+  catch (error) {
+    if (error instanceof DelegationError && error.code === 'external-cli-invalid-output') throw failed(error.code);
+    throw error;
+  }
 }
 
 function stopped(receipt: CliReceipt) {
@@ -179,8 +197,8 @@ export class ExternalExecutor {
       signal.throwIfAborted();
       if (receipt.reason === 'external-cli-start-failed' || receipt.exit !== 0) this.#ready.delete(provider);
       if (receipt.reason) throw new DelegationError(receipt.reason);
-      if (!released || receipt.exit !== 0) throw new DelegationError('external-cli-failed');
-      const result = parsedCliResult(provider, receipt.stdout, provider === 'claude_code');
+      const output = receipt;
+      const result = cliReply(provider, output, released, () => parsedCliResult(provider, output.stdout, provider === 'claude_code'));
       const collected = await Promise.allSettled([
         timing.measure('collectMs', () => workspaceTask('collectHelperTurn',
           [this.#root, { provider, id: snapshot.id }, copy], signal)),
@@ -241,8 +259,7 @@ export class ExternalExecutor {
       audit('external-job-stopped', receipt.members);
       check();
       if (receipt.reason) throw new DelegationError(receipt.reason);
-      if (!released || receipt.exit !== 0) throw new DelegationError('external-cli-failed');
-      const reply = checkCliResult(provider, receipt.stdout);
+      const reply = cliReply(provider, receipt, released, () => checkCliResult(provider, receipt.stdout));
       const changes = await (async () => {
         try { return await workspaceTask('collectCopy', [copy.run, copy.staged], signal); }
         catch (error) {

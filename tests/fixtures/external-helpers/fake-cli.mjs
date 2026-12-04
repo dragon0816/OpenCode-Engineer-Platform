@@ -80,7 +80,28 @@ if (provider === 'grandchild') {
     assert.equal(readFileSync('oep-inputs/reference.txt', 'utf8'), 'Synthetic read-only reference');
     assert.equal(readFileSync('folder/Example.txt', 'utf8'), 'Synthetic original\n');
   }
-  if (task.includes('output flood')) process.stdout.write('x'.repeat(1024 * 1024));
+  // A helper that fails and says why, the way each CLI reports it. The texts carry a synthetic token, a query string
+  // and a local path, which OEP must not show.
+  const reported = {
+    quota: "You've hit your usage limit. Upgrade your plan (https://example.test/pricing?session=synthetic-session-value), or try again in 3 days.",
+    'sign-in': "Authentication required. Please run the login command again. Credentials file: C:\\Users\\synthetic-owner\\.helper\\auth.json",
+    'rate limit': '429 Too Many Requests: rate limit reached, try again in 20s. Authorization: Bearer syntheticbearervalue123',
+    'model error': 'The model `synthetic-model` does not exist or you do not have access to it. Request ID: 0123456789abcdef0123456789abcdef',
+  };
+  const failure = Object.keys(reported).find(kind => task.includes('reports ' + kind));
+  if (failure) {
+    const text = reported[failure];
+    const emit = event => console.log(JSON.stringify(event));
+    if (provider === 'codex_cli') {
+      emit({ type: 'thread.started' });
+      emit({ type: 'turn.started' });
+      emit({ type: 'error', message: text });
+      emit({ type: 'turn.failed', error: { message: text } });
+    } else if (gemini) console.log(JSON.stringify({ error: { type: 'Error', message: text, code: 1 } }, null, 2));
+    else if (cursor) console.error('Error: ' + text + '\n    at run (file:///C:/synthetic/cli.js:10:5)');
+    else emit({ type: 'result', subtype: 'success', is_error: true, result: text });
+    process.exitCode = 1;
+  } else if (task.includes('output flood')) process.stdout.write('x'.repeat(1024 * 1024));
   else if (task.includes('nonzero')) process.exitCode = 4;
   else if (task.includes('bad output')) console.log('{broken');
   else {

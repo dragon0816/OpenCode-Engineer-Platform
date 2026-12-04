@@ -34,6 +34,19 @@ else {
     assert.equal(existsSync('deleted.txt'), false);
     writeFileSync('draft.txt', 'Updated draft');
   }
+  if (task === 'Report quota') {
+    // The helper's plan is used up: each CLI says so in its own protocol and leaves with an error.
+    if (claude) {
+      emit({ type: 'system', subtype: 'init', session_id: id });
+      emit({ type: 'result', subtype: 'success', is_error: true, session_id: id, result: 'Claude AI usage limit reached|1767225600' });
+    } else {
+      emit({ type: 'thread.started', thread_id: id });
+      emit({ type: 'turn.started' });
+      emit({ type: 'error', message: "You've hit your usage limit. Try again in 3 days." });
+      emit({ type: 'turn.failed', error: { message: "You've hit your usage limit. Try again in 3 days." } });
+    }
+    process.exit(1);
+  }
   if (claude) {
     emit({ type: 'system', subtype: 'init', session_id: id });
     if (task === 'Review draft') {

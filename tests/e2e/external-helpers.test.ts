@@ -127,6 +127,18 @@ for (const provider of ['codex_cli', 'claude_code'] as const) {
       assert.equal(different.state, 'verified');
       assert.ok(different.external?.helperSession?.id);
       assert.notEqual(different.external.helperSession.id, initial.external.helperSession.id);
+
+      // A helper whose plan is used up says so, and the turn shows that reason with the helper's own words instead of
+      // only "could not complete this message" (1.0.44 field report).
+      const exhausted = await helper.submit('Report quota', other);
+      const failed = await exhausted.complete;
+      assert.equal(failed.state, 'failed');
+      assert.equal(failed.external?.issue?.code, 'external-cli-quota');
+      assert.match(String(failed.external?.issue?.detail), /usage limit/);
+      const shown = (await helper.chat.state(other)).runs.find(run => run.id === exhausted.id)!;
+      assert.equal(shown.errorDetail?.code, 'external-cli-quota-detail');
+      assert.match(String(shown.errorDetail?.params?.detail), /usage limit/);
+      assert.match(String(shown.error), /用量額度已用完/);
     } finally { await helper.close(); }
   });
 }
@@ -649,6 +661,26 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         const job = intake('codex_cli', task);
         const result = (await settle(job)).result;
         assert.equal(result && result.reasonCode, reason);
+        assert.equal(existsSync(job.copy), false);
+        assert.equal(fake.receipts.at(-1)?.orphans, 0);
+      }
+    });
+
+    // 1.0.44 field report: a Cursor failure only said that the helper could not complete the message.
+    await t.test('a helper that reports why it failed passes the reason and its own sanitized words on', async () => {
+      const cases = [['codex_cli', 'quota', 'external-cli-quota', /usage limit/], ['claude_code', 'sign-in', 'external-cli-sign-in', /Authentication required/],
+        ['cursor_agent', 'rate limit', 'external-cli-rate-limited', /rate limit reached/], ['cursor_agent', 'quota', 'external-cli-quota', /usage limit/],
+        ['gemini_cli', 'model error', 'external-cli-model-error', /does not exist/]] as const;
+      for (const [helper, kind, reason, words] of cases) {
+        const job = intake(helper, 'reports ' + kind);
+        const { result } = await settle(job);
+        assert.equal(result && result.status, 'failed');
+        assert.equal(result && result.reasonCode, reason, helper + ' ' + kind);
+        const detail = String(result && result.reasonDetail);
+        assert.match(detail, words);
+        // Nothing the fixture marked as private is shown: token, query string, local path, opaque request ID.
+        assert.doesNotMatch(detail, /synthetic-session-value|syntheticbearervalue123|synthetic-owner|0123456789abcdef0123456789abcdef|cli.js/);
+        assert.ok(store.delegations.inspect(job.id)?.events.some(({ reasonCode }) => reasonCode === reason));
         assert.equal(existsSync(job.copy), false);
         assert.equal(fake.receipts.at(-1)?.orphans, 0);
       }

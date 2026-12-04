@@ -52,6 +52,12 @@ const reasons = {
   'external-cli-output-limit': () => message('externalHelpers.event.outputLimit'),
   'external-cli-invalid-output': () => message('externalHelpers.event.invalidOutput'),
   'external-cli-failed': () => message('externalHelpers.event.cliFailed'),
+  // What the helper CLI itself reported (see external-failure.ts in the adapter).
+  'external-cli-quota': () => message('externalHelpers.event.quota'),
+  'external-cli-sign-in': () => message('externalHelpers.event.sign-in'),
+  'external-cli-rate-limited': () => message('externalHelpers.event.rate-limited'),
+  'external-cli-model-error': () => message('externalHelpers.event.model-error'),
+  'external-cli-network': () => message('externalHelpers.event.network'),
   'external-stop-unverified': () => message('externalHelpers.event.stopUnverified'),
 };
 const statusText = (status) => statuses[status] ?? message('delegations.status.indeterminate');
@@ -202,6 +208,16 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
       section.append(status);
     }
     if (item.completedDuringCancellation) section.append(node('p', message('delegations.event.completed-during-cancellation')));
+    // Why a helper did not finish: the kind of failure, and what the helper itself reported.
+    if (item.status === 'failed' && Object.hasOwn(reasons, item.reasonCode) && String(item.reasonCode).startsWith('external-cli-')) {
+      const reason = node('p', reasons[item.reasonCode](), 'delegation-reason');
+      reason.dataset.reason = item.reasonCode;
+      section.append(reason);
+    }
+    if (item.status === 'failed' && typeof item.reasonDetail === 'string' && item.reasonDetail) {
+      const reported = node('p', message('externalHelpers.event.reported', { detail: item.reasonDetail }), 'delegation-reason-detail');
+      section.append(reported);
+    }
     if (item.reviewRef) section.append(node('p', message('delegations.submitted')));
     else if (item.changes) section.append(node('p', item.changes.count
       ? message('externalHelpers.result.changes', { count: item.changes.count }) : message('externalHelpers.result.noChanges')));

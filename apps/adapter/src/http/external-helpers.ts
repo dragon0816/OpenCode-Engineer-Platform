@@ -2,16 +2,21 @@ import { digestPattern, identifier, sha256 } from '../../../../packages/knowledg
 import { uuid } from '../runs/attachments.ts';
 import { DelegationError, type Classification } from '../runs/delegation-ledger.ts';
 import { helpers, isProvider, type SourceSubmission } from '../runs/external-ledger.ts';
+import { helperFailureCodes } from '../runs/external-failure.ts';
 import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
 import type { HelperAuthAction } from '../runs/external-cli.ts';
 import { isBrowserCode } from '../runs/external-login.ts';
 
 const namedGate = new Set(['external-confidential', 'external-secret', 'external-changed']);
+// Failures whose message can quote what the helper CLI itself reported.
+const detailed = new Set<string>([...helperFailureCodes, 'external-cli-failed', 'external-cli-invalid-output']);
 export const externalError = (error: DelegationError) => {
   const named = error.item && namedGate.has(error.code);
+  const reported = !named && error.detail && detailed.has(error.code);
   return new HttpError(error.code === 'external-invalid-input' ? 400 : 409,
-    (named ? error.code + '-item' : error.code) as WebMessageCode, named ? { name: error.item! } : undefined);
+    (named ? error.code + '-item' : reported ? error.code + '-detail' : error.code) as WebMessageCode,
+    named ? { name: error.item! } : reported ? { detail: error.detail! } : undefined);
 };
 export const invalidExternal = () => new HttpError(400, 'external-invalid-input');
 export const labelInput = (value: unknown): value is Classification => value === 'unclassified' || value === 'public' || value === 'confidential';

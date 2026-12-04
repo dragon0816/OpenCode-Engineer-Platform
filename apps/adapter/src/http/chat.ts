@@ -262,7 +262,7 @@ function toolText(value: unknown, redact: (text: string) => string): string {
 export function publicRun(run: RunRecord) {
   const recorded = run.errors.at(-1);
   const issue = run.external?.issue;
-  const errorDetail = issue ? externalError(new DelegationError(issue.code, issue.item)).detail : recorded ? describeTurnError(recorded) : undefined;
+  const errorDetail = issue ? externalError(new DelegationError(issue.code, issue.item, issue.detail)).detail : recorded ? describeTurnError(recorded) : undefined;
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
     ...(run.external && { external: true }), externalFiles: run.external?.files,
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
@@ -1812,7 +1812,9 @@ export class ChatService {
       if (this.store.get(run.id).state === 'cancelled') return;
       const state = error instanceof ExternalExecutionUnknown ? 'indeterminate' : executionSignal.aborted ? 'cancelled' : 'failed';
       const issue = error instanceof ExternalExecutionUnknown ? { code: 'external-stop-unverified' } :
-        error instanceof DelegationError ? { code: error.code, item: error.item } :
+        error instanceof DelegationError ? { code: error.code, item: error.item,
+          // The helper's own words, once more without the secrets this OEP knows.
+          ...(error.detail && { detail: this.runtime.redact(error.detail) }) } :
           { code: error instanceof HttpError && error.detail.code.startsWith('project-') ? error.detail.code : 'external-cli-failed' };
       const partial = this.externalReplies.get(run.id);
       const prior = this.store.get(run.id);

@@ -112,7 +112,8 @@ export type RunRecord = {
      */
     helperJob?: { id?: string; pid?: number; created?: string; projectIdentity?: string };
     helperSession?: { id: string; scope: string };
-    issue?: { code: string; item?: string };
+    /** `detail` is the helper CLI's own sanitized error text, when the failure carries one. */
+    issue?: { code: string; item?: string; detail?: string };
   };
   retries: number;
   errors: string[];

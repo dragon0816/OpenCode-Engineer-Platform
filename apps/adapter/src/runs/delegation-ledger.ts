@@ -12,7 +12,9 @@ export type FileManifest = DelegationFile & { sourceId: string; classification: 
   projection?: FileIdentity };
 type Terminal = 'succeeded' | 'needs_input' | 'failed' | 'timed_out' | 'cancelled' | 'indeterminate';
 export type DelegationResult = { delegationId: string; status: Terminal; summary?: string; files?: DelegationFile[];
-  reviewRef?: { reviewId: string }; changes?: { count: number; manifestSha256: string }; reasonCode?: string };
+  reviewRef?: { reviewId: string }; changes?: { count: number; manifestSha256: string }; reasonCode?: string;
+  /** What an external helper itself reported when it failed, sanitized (see external-failure.ts). */
+  reasonDetail?: string };
 type Metrics = { requests?: number; tools?: number; elapsedMs?: number; version?: string; settingsRevision?: number;
   sourceCount?: number; members?: number; orphans?: number };
 type EventRow = { sequence: number; at: number; state: string; reasonCode: string | null; metrics: string | null };
@@ -78,11 +80,14 @@ export function parseDelegationBudgets(input: Record<string, unknown>) {
 export class DelegationError extends Error {
   readonly code: string;
   readonly item?: string;
+  /** A helper CLI's own sanitized error text, for the failures that carry one (see external-failure.ts). */
+  readonly detail?: string;
 
-  constructor(code: string, item?: string) {
+  constructor(code: string, item?: string, detail?: string) {
     super(code);
     this.code = code;
     this.item = item;
+    this.detail = detail;
   }
 }
 
@@ -236,9 +241,11 @@ export class DelegationLedger {
       WHERE d.parent_store=? AND d.parent_session_id=? AND d.parent_run_id<>? AND d.finished_at<=?
       ORDER BY d.finished_at DESC,d.rowid DESC LIMIT 6`).all(parent.store, parent.sessionId, parent.runId, before);
     return rows.map(({ id, status, result, name }) => {
-      const { summary, files, reviewRef } = JSON.parse(String(result)) as DelegationResult;
+      const { summary, files, reviewRef, reasonCode, reasonDetail } = JSON.parse(String(result)) as DelegationResult;
+      // A delegation that did not succeed tells the orchestrator why, so it can tell a used-up plan from a sign-in.
       return { delegationId: id, specialist: name, status, summary: summary?.slice(0, 500).toWellFormed(),
-        fileIds: files?.map((file) => file.fileId), reviewId: reviewRef?.reviewId };
+        fileIds: files?.map((file) => file.fileId), reviewId: reviewRef?.reviewId,
+        ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(reasonDetail && { reasonDetail }) }) };
     });
   }
 
@@ -300,12 +307,12 @@ export class DelegationLedger {
     return typeof start === 'number' ? Math.max(0, Date.now() - start) : 0;
   }
 
-  finish(item: WorkLease, state: WorkOutcome, reason?: string, landed?: Omit<DelegationResult, 'delegationId'>) {
+  finish(item: WorkLease, state: WorkOutcome, reason?: string, landed?: Omit<DelegationResult, 'delegationId'>, detail?: string) {
     return this.atomic(() => {
       if (!this.work.finish(item, state, reason)) return false;
       if (landed && this.db.prepare("SELECT 1 FROM delegation_events WHERE delegation_id=? AND reason_code='cancellation-requested'")
         .get(item.sourceKey)) this.event(item.sourceKey, 'running', 'completed-during-cancellation');
-      this.settle(item.sourceKey, landed ?? { status: state, reasonCode: reason });
+      this.settle(item.sourceKey, landed ?? { status: state, reasonCode: reason, ...(detail && { reasonDetail: detail }) });
       return true;
     });
   }
