@@ -4,10 +4,13 @@
 // `Start-Process -Verb RunAs` for that single step; Windows shows its own UAC prompt. Declining keeps loopback.
 // Tests pass a fake runner: nothing here runs netsh or New-NetFirewallRule by itself.
 import { spawn } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const firewallRuleName = 'OEP-LLM-Gateway-LAN';
 export const firewallHelperScript = 'scripts/windows/Set-OEPGatewayFirewall.ps1';
+export const lanHistoryFile = 'lan-used';
+export const rememberLanUse = (home: string) => writeFile(join(home, lanHistoryFile), '').catch(() => {});
 export const powerShellSwitches = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'] as const;
 /** Windows ERROR_CANCELLED: the owner declined the UAC prompt. */
 export const elevationDeclined = 1223;

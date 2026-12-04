@@ -473,7 +473,7 @@ try {
         }
         if ($GatewayFirewallPendingFile) {
             $firewallNotice = if ($builtin -ceq 'builtin-firewall-removal-pending') { 'pending' }
-                elseif ($script:firewallQueryUnavailable) { 'unknown' }
+                elseif ($script:firewallQueryUnavailable -and ($choice.currentLan -or $choice.previouslySharedLan -or $mode -ceq 'lan')) { 'unknown' }
             if ($firewallNotice) { try { [IO.File]::WriteAllText($GatewayFirewallPendingFile, $firewallNotice) } catch { } }
         }
         Write-SetupProgress 'complete'

@@ -449,8 +449,9 @@ const [action, setup] = process.argv.slice(2);
 appendFileSync(join(process.env.LOCALAPPDATA, 'calls.txt'), action + '\\n');
 if (action === 'inspect') {
   const health = async () => new Response(null, { status: process.env.FIXTURE_OTHER === '1' ? 200 : 503 });
-  console.log(JSON.stringify(await inspectGatewayChoice(setup, join(setup, 'handoff.json'),
-    process.env.FIXTURE_REMOTE, {}, health)));
+  const choice = await inspectGatewayChoice(setup, join(setup, 'handoff.json'),
+    process.env.FIXTURE_REMOTE, { oep: join(process.env.LOCALAPPDATA, 'fixture-gateway') }, health);
+  console.log(JSON.stringify(choice));
 } else if (action === 'install-builtin') {
   if (process.env.FIXTURE_NO_TICKET === '1') {
     console.log('gateway-step sign-in failed no_kerberos_ticket');
@@ -474,7 +475,7 @@ else throw new Error('Unexpected Gateway write');
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(root, 'OEP-Maintenance.ps1'));
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 
-    for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'unknown-rule', 'silent-preset', 'silent-keep',
+    for (const scenario of ['fresh-remote', 'keep-remote', 'choose-local', 'unknown-rule', 'unknown-rule-after-lan', 'silent-preset', 'silent-keep',
       'existing-local', 'existing-lan', 'existing-adopt', 'no-ticket-en', 'no-ticket-zh'] as const) {
       await t.test(scenario, async () => {
         const dir = join(root, scenario);
@@ -482,7 +483,7 @@ else throw new Error('Unexpected Gateway write');
         const data = join(dir, 'data');
         const log = join(dir, 'setup.log');
         const silent = scenario.startsWith('silent');
-        const unknownRule = scenario === 'unknown-rule';
+        const unknownRule = scenario.startsWith('unknown-rule');
         const noTicket = scenario.startsWith('no-ticket-');
         const zh = scenario === 'keep-remote' || scenario === 'no-ticket-zh';
         const chooseLocal = scenario === 'choose-local' || unknownRule;
@@ -497,6 +498,11 @@ else throw new Error('Unexpected Gateway write');
         if (chooseLocal) {
           mkdirSync(data);
           writeFileSync(join(data, gatewayHandoffStatusFile), 'existing-kept');
+        }
+        if (scenario === 'unknown-rule-after-lan') {
+          const home = join(dir, 'fixture-gateway');
+          mkdirSync(home);
+          writeFileSync(join(home, 'lan-used'), '');
         }
         if (scenario === 'silent-preset') {
           writeFileSync(join(dir, 'oep-gateway.json'), JSON.stringify({ mode: 'remote' }));
@@ -540,7 +546,8 @@ else throw new Error('Unexpected Gateway write');
         }
         if (unknownRule) {
           assert.match(setupLog, /gateway firewall-removal-failed rule-query-unavailable\r?\ngateway install-builtin builtin-sign-in-pending/);
-          assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');
+          if (scenario === 'unknown-rule-after-lan') assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');
+          else assert.equal(existsSync(firewallPending), false);
           assert.equal(existsSync(join(dir, 'gateway-setup-result.txt')), false, 'a generic stage does not establish a sign-in failure');
         } else if (chooseLocal) {
           assert.match(setupLog, /gateway firewall-removal-skipped defer-to-settings\r?\ngateway install-builtin builtin-firewall-removal-pending/);

@@ -11,7 +11,7 @@ import { builtinGatewayConnection, findBuiltinGateway, findGateway, findOtherLoc
 import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { findLocalGatewayUpstream, importGatewayUpstream, startConfiguredGateway } from '../../apps/adapter/src/llm-gateway/import-upstream.ts';
-import { firewallHelperScript, firewallRuleState, querySetupFirewall } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import { firewallHelperScript, firewallRuleState, lanHistoryFile, querySetupFirewall } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner, FirewallRemovalReport } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, runtimeAvailable, runtimeChanged, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
 import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
@@ -103,6 +103,7 @@ export async function inspectGatewayChoice(setupDir: string, handoffPath: string
   const lan = installed ? fields(await readJson(join(homes.oep!, 'gateway.json')).catch(() => undefined))?.allow_lan === true : false;
   const defaultMode = currentMode === 'remote' ? 'remote' : lan ? 'lan' : 'local';
   return { currentMode, defaultMode, existingLocal: currentMode === 'existing' || Boolean(other), installed,
+    previouslySharedLan: Boolean(homes.oep && await isFile(join(homes.oep, lanHistoryFile))),
     legacyLanPreset: preset?.allowLan === true, presetMode, currentLan: lan, hasSetupConfig: Boolean(parseGatewaySetupConfig(preset)) };
 }
 
