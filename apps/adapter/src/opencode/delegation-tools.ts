@@ -37,7 +37,7 @@ export const delegationTools = [{
   readOnly: true,
 }, {
   name: delegateTool,
-  description: 'Queue a specialist task. Project specialists accept read-only requests such as reviewing code or explaining tests. For a native specialist, pass task and optional attachmentIds. For an external-source specialist, pass publicInputId for the user input selected for this message, with no task or attachmentIds. Reuse requestKey when retrying.',
+  description: 'Queue a specialist task with task and optional attachmentIds. In a shared project you can write tasks for helper specialists, and specialists with write access follow the project edit setting. For an external selection, pass publicInputId for this message instead. Reuse requestKey when retrying.',
   properties: {
     specialistId: { type: 'string', pattern: agentPattern },
     task: { type: 'string', minLength: 1, maxLength: 4000 },
@@ -55,7 +55,7 @@ export const delegationTools = [{
 }, {
   // Offered once the conversation has a finished delegation (see tool-groups.ts), so a plain turn does not carry it.
   name: delegationResultTool,
-  description: 'Read the whole result of a delegation of this conversation again by its delegationId: summary, exported files and, if it did not succeed, the reason.',
+  description: 'Read a delegation from this conversation by ID: full reply, applied project paths, exported files, or failure reason.',
   properties: { delegationId: { type: 'string', pattern: uuid.source } },
   required: ['delegationId'],
   validate: delegationResultArgs,

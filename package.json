@@ -22,6 +22,7 @@
     "test:bi-parity": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-name-pattern=\"runs BI stage|schedules BI Telegram\" tests/e2e/bi-plugin.test.ts",
     "test:plugins": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/contract/plugins.test.ts tests/contract/plugin-events.test.ts tests/e2e/plugins.test.ts tests/e2e/plugin-runtime.test.ts tests/e2e/plugin-knowledge.test.ts",
     "test:e2e:delegation": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/delegation.test.ts",
+    "test:e2e:project-orchestration": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/project-orchestration.test.ts",
     "test:e2e:external-helpers": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/external-helpers.test.ts && node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/helper-install.test.ts",
     "knowledge:migrate": "node --disable-warning=ExperimentalWarning scripts/knowledge/migrate.ts",
     "knowledge:inspect": "node --disable-warning=ExperimentalWarning scripts/knowledge/inspect.ts",

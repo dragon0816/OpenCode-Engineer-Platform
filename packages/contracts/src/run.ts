@@ -94,6 +94,9 @@ export type RunRecord = {
   modelCalls?: ModelCall[];
   timing?: TurnTiming;
   delegationSummary?: string;
+  delegationReply?: string;
+  delegationProjectFiles?: string[];
+  delegationProjectReviews?: { assistantId: string; ids: string[] };
   /** Validated text from the model response interrupted before OpenCode received it. */
   partialReply?: string;
   /** OpenCode never received this turn's message. */

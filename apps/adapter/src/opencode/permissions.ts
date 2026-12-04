@@ -71,11 +71,11 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   // Builder submissions are bound to the paired owner browser that sent the turn, so channel turns get sandbox Python only.
   if (scope.builder && scope.origin === 'web') for (const name of builderToolNames) allow(name);
   if (scope.office && scope.origin === 'web') for (const name of officeToolNames) allow(name);
-  if (scope.terminal && scope.origin === 'web') allow(terminalTool);
+  if (scope.terminal && (scope.origin === 'web' || scope.origin === 'delegation')) allow(terminalTool);
   if (scope.python && (scope.origin === 'web' || scope.origin === 'channel')) allow(pythonTool);
   // Secret entry shows a masked dialog in the paired browser that sent the turn, so only paired web turns get it.
   if (scope.secretEntry && scope.origin === 'web') allow(secretRequestTool);
-  if (scope.delegation && scope.agentID === 'main' && (scope.origin === 'web' || scope.origin === 'channel')) {
+  if (scope.delegation && (scope.origin === 'web' || scope.origin === 'channel' && scope.agentID === 'main')) {
     allow(listSpecialistsTool);
     allow(delegateTool);
     allow(delegationResultTool);

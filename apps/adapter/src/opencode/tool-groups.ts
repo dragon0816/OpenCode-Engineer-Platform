@@ -1,6 +1,6 @@
 import { officeSkill } from '../runs/office-input.ts';
 import { officeToolNames } from './office-tools.ts';
-import { builderToolNames, delegationResultTool, pythonTool } from './permissions.ts';
+import { builderToolNames, delegateTool, delegationResultTool, pythonTool } from './permissions.ts';
 import { proposalStatusTool, proposalTools } from './product-tools.ts';
 import { objectRecord } from './tool-transport.ts';
 
@@ -71,7 +71,8 @@ export function withheldTools(messages: readonly Message[], ownText: string, kee
   const engaged: string[] = [];
   for (const group of toolGroups) {
     if (group.skills.some(skill => loaded.has(skill)) || group.tools.some(tool => used.has(tool))) engaged.push(group.name);
-    if (engaged.includes(group.name) || keep.has(group.name) || group.triggers.test(ownText)) offered.add(group.name);
+    if (engaged.includes(group.name) || keep.has(group.name) || group.triggers.test(ownText) ||
+        group.name === 'delegation-results' && used.has(delegateTool)) offered.add(group.name);
   }
   // Sandbox Python is part of building Workflows.
   if (offered.has('builder')) offered.add('python');

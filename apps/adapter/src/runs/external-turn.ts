@@ -10,13 +10,17 @@ import type { ExternalTiming } from './external-timing.ts';
 
 export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, session: WebSession, provider: Provider,
   input: Turn, reply: { id: string; text: string } | undefined, attachments: AttachmentService, directory: string,
-  signal: AbortSignal, references?: LocalReferences, timing?: ExternalTiming, includeContent = true): Promise<Snapshot> {
+  signal: AbortSignal, references?: LocalReferences, timing?: ExternalTiming, includeContent = true,
+  projectDelegation?: () => boolean): Promise<Snapshot> {
   const original = store.sessionOwner(session);
-  if (!original || ledger.agentModelSource(original.agentID) !== provider) throw new DelegationError('external-settings-changed');
+  const validSource = (agent: string) => projectDelegation ? original?.origin === 'delegation' && projectDelegation() :
+    ledger.agentModelSource(agent) === provider;
+  if (!original || !validSource(original.agentID)) throw new DelegationError('external-settings-changed');
   if (!ledger.external.settings(provider).enabled) throw new DelegationError('external-disabled');
   if (input.workbook) throw new DelegationError('external-workbook-unavailable');
   const folders = ledger.assistantProjects;
-  const binding = original.origin === 'web' ? folders?.get(original.agentID) : undefined;
+  const binding = original.origin === 'web' || projectDelegation ? folders?.get(original.agentID) : undefined;
+  if (projectDelegation && !binding) throw new DelegationError('external-changed');
   const paths = input.projectFiles ?? [];
   if (paths.length && !binding) throw new DelegationError('external-provenance-missing');
   if (paths.some(path => path.split('/').some(part => blockedExternalName.test(part)))) {
@@ -90,7 +94,7 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   signal.throwIfAborted();
   const currentOwner = store.sessionOwner(session);
   if (!currentOwner || currentOwner.agentID !== owner.agentID || currentOwner.workspaceID !== owner.workspaceID ||
-      ledger.agentModelSource(owner.agentID) !== provider || ledger.external.settings(provider).revision !== settings.revision ||
+      !validSource(owner.agentID) || ledger.external.settings(provider).revision !== settings.revision ||
       ledger.external.policy().revision !== policy.revision) throw new DelegationError('external-settings-changed');
   let project;
   if (binding && projectInput) {

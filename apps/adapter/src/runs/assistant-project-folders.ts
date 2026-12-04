@@ -596,6 +596,11 @@ export class ProjectFolders {
       repository: location?.repo_origin ? { url: location.repo_url, origin: location.repo_origin } : null };
   }
 
+  writerFor(identity: string) {
+    return this.db.prepare(`SELECT f.agent_id FROM assistant_project_folders f JOIN agents a ON a.id=f.agent_id
+      WHERE f.identity=? AND f.access='write' AND a.state='active'`).get(identity)?.agent_id as string | undefined;
+  }
+
   hasLegacyHelperReads() {
     return Boolean(this.db.prepare(`SELECT 1 FROM assistant_project_grants g WHERE helper_access='read'
       AND EXISTS (SELECT 1 FROM assistant_project_folders f WHERE f.path_key=g.path_key) LIMIT 1`).get());

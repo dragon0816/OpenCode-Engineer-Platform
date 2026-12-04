@@ -78,7 +78,7 @@ export async function startBrokerMcp(tickets: ToolTickets, initial: RemoteMcpBro
       inputSchema: schema({}), annotations: readOnly,
     }, {
       name: localName(readFileTool),
-      description: 'Read a session attachment ID, artifact ID, current output name, or an enabled Skill resource (provide skill and relative resource). A read-only Project delegation can pass projectPath for a file relative to its bound folder. For a selected local reference, pass reference and optional byte offset and length. Folder references accept list:true with optional relative path and after cursor, or a relative file path to read. For PDF extraction use page (1-based); next is the next byte offset within the text or page.',
+      description: 'Read a session attachment ID, artifact ID, current output name, or an enabled Skill resource (provide skill and relative resource). In a bound project, pass projectPath for a relative file. For a selected local reference, pass reference and optional byte offset and length. Folder references accept list:true with optional relative path and after cursor, or a relative file path to read. For PDF extraction use page (1-based); next is the next byte offset within the text or page.',
       inputSchema: schema({ attachment: { type: 'string' }, artifact: { type: 'string' }, name: { type: 'string' },
         skill: { type: 'string', maxLength: 64 }, resource: { type: 'string', maxLength: 200 },
         projectPath: { type: 'string', maxLength: 240 }, ...referenceReadSchema }),

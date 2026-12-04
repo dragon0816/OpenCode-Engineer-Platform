@@ -1717,13 +1717,15 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         }
         const [child] = row.childSessionId ? store.sessions(false, row.childSessionId) : [];
         const owner = child && store.sessionOwner(child);
-        const run = child && row.childRunId && owner?.origin === 'delegation' && owner.agentID === row.targetAgentId
+        const work = store.workItems.get(row.workId);
+        const run = child && row.childRunId && owner?.origin === 'delegation' && owner.agentID === work?.agentId
           ? store.turn(child.id, row.childRunId)?.run : undefined;
         const state = run && row.targetAgentId !== 'bi' ? await chat.state(child, true) : undefined;
         const intake = run && row.targetAgentId === 'bi' ? telegram.delegationBi.delegationSource(id, run.id) : undefined;
-        const task = run && row.targetAgentId === 'bi' ? store.workItems.get(row.workId)?.payload.task : undefined;
+        const task = work?.payload.project || run && row.targetAgentId === 'bi' ? work?.payload.task : undefined;
         send(response, 200, { ...detail, run: run && {
-          timeline: store.timeline(run.id), model: run.alias, messages: state?.messages?.filter((item) => item.runId === run.id),
+          timeline: store.timeline(run.id), model: run.external ? helpers[run.external.provider].name : run.alias,
+          messages: state?.messages?.filter((item) => item.runId === run.id),
           messagesUnavailable: Boolean(state?.stateErrorDetail), intake,
           task: typeof task === 'string' ? runtime.redact(task) : undefined,
         } });
@@ -3005,7 +3007,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     else if (method === 'GET' && resource === 'action-decisions') send(response, 200, store.actionDecisions(id));
     else if (method === 'GET' && resource === 'state') {
       const state = await chat.state(session, !execution, { fullTranscript: true });
-      const cards = agentID === 'main' ? store.delegations.cards(id) : [];
+      const cards = store.delegations.cards(id);
       const delegations = cards.map((card) => {
         const review = 'reviewRef' in card && card.reviewRef?.reviewId;
         const approval = store.external.confirmation(card.delegationId);

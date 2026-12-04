@@ -65,11 +65,28 @@ const statusText = (status) => statuses[status] ?? message('delegations.status.i
 const route = (id) => '/api/delegations/' + id;
 const pending = (status) => status === 'running' || status === 'queued' || status === 'awaiting_confirmation';
 
-export function bindDelegationResults({ node, action, openPreview, openRunTab, openReview, toolCard, showError, refresh }) {
+export function bindDelegationResults({ node, action, openPreview, openRunTab, openReview, openProjectChanges, toolCard, showError, refresh }) {
   function control(label, id, key, handler) {
     const button = action(label, handler);
     button.dataset.featureFocus = 'delegation-' + id + '-' + key;
     return button;
+  }
+
+  function appendProjectChanges(container, item) {
+    if (item.projectFiles?.length) {
+      const paths = node('ul', undefined, 'delegation-files');
+      for (const path of item.projectFiles) {
+        const file = node('li', path);
+        file.setAttribute('data-ui-content', '');
+        paths.append(file);
+      }
+      container.append(node('p', message('project.files')), paths);
+    }
+    if (item.projectReviews) {
+      const { assistantId, ids } = item.projectReviews;
+      for (const id of ids) container.append(control(message('project.changes'), id, 'project-review',
+        event => openProjectChanges(assistantId, event.currentTarget, id)));
+    }
   }
 
   function appendFiles(container, item, context) {
@@ -122,6 +139,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
       }
     }
     if (result?.reviewRef) body.append(reviewControl(result, context, signal));
+    appendProjectChanges(body, result ?? receipt);
     appendFiles(body, result ?? receipt, context);
     body.append(node('h3', message('delegations.timeline')));
     const timeline = node('ol', undefined, 'delegation-timeline');
@@ -232,6 +250,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
       publication.setAttribute('role', 'status');
       section.append(publication);
     }
+    appendProjectChanges(section, item);
     appendFiles(section, item, context);
     const actions = node('div', undefined, 'delegation-actions');
     const open = control(message('delegations.view-run'), id, 'run', () => {

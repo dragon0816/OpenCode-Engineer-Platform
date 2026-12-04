@@ -394,6 +394,7 @@ const buildCards = bindBuildCards({ node, button: sessionButton, openWorkflow: (
   } });
 
 const delegationResults = bindDelegationResults({ node, action, openPreview, openRunTab: openFeaturePreview, toolCard, showError, refresh,
+  openProjectChanges,
   openReview: async (id, opener, signal) => {
     if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
     await knowledge.openBiReview(id, opener, signal);
