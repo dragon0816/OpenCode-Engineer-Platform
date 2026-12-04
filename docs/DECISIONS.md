@@ -3494,7 +3494,7 @@ Branch `t3/orchestration-phase1-fixes`, on top of the entry above (`763c805`). A
 - **Changed files of sandbox runs are reported (F5).** With folder commands refused, delegated edits come only from the sandbox or from a helper's verified copy, and both report their paths. The acceptance e2e checks `projectFiles` after a delegated sandbox run.
 - **A kept reply is capped (F6).** The whole reply kept for `oep_delegation_result` is sanitized first and then cut to 24,000 characters, the length of an external helper's reply (`keptDelegationReply`).
 - **Orchestrators are designated, and the two delegation tools come on demand (F7).**
-  - `agent_delegation_settings.enabled` now means only "can be delegated to". A new per-assistant setting, `agent_orchestration_settings` (schema 39, empty after an upgrade), means "can orchestrate"; the owner turns it on in the assistant's 「觸發」 tab. Main orchestrates by its delegation setting, as before.
+  - `agent_delegation_settings.enabled` now means only "can be delegated to". Web migration 039 adds the per-assistant `agent_orchestration_settings` table, empty when it is first created. The owner turns orchestration on in the assistant's 「觸發」 tab. Main orchestrates by its delegation setting.
   - `oep_list_specialists` and `oep_delegate_to_specialist` (about 300 tokens) form an on-demand tool group. A project orchestrator gets them when the owner's message is about delegation or other agents (English and Chinese words) or once its conversation has a delegation. Main keeps them on every turn.
   - The prompt budget e2e also measures a plain turn of a folder-bound, designated orchestrator: 6 tool definitions, 1,917 estimated tokens, without the two tools; a message about delegation brings them.
   - Rejected: designating the orchestrator by the folder's writer binding. The writer is who may edit, not who may direct others.
@@ -3508,3 +3508,9 @@ Branch `t3/orchestration-phase1-fixes`, on top of the entry above (`763c805`). A
 - A passing builder trial or assembly offers Test run for the current draft. An assistant can also prepare a test form when the owner asks. The inline form uses the Workflow's typed fields, known parameters and the trial's conversation attachments where available.
 - Submitting the form starts the same owner Preview used in Capabilities. Steps that require an answer show their existing checkpoint form in the transcript. The transcript shows the step status, output, downloads for files that Preview produced and localized failures. Approve and install uses the existing approval check for the exact previewed draft.
 - Web migration 040 links the preview run to its conversation. The Workflow ledger remains the source for status and outputs, including after reload. The assistant receives recent test results as conversation data so the owner can ask for an explanation or another revision.
+
+## 2026-12-04 Integrate the Web schema for 1.0.47
+
+- Web migration 039 adds the assistant orchestration setting. Migration 040 links Workflow previews to their Web sessions. An installed 1.0.46 Web database starts at schema 38 and applies both migrations in order to reach schema 40. Upgrade reconciliation requires both new tables to start empty and checks existing rows against the backup.
+- The packaged upgrade and rollback fixture covers schema 38 with a queued message and a pending session model selection. It checks that both values survive each transition and that rollback restores schema 38.
+- The integration keeps the shipped Gateway runtime swap and the bundled Python helpers from main. The help status reports the Python Job helper's availability alongside the existing read-only health information.

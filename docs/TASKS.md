@@ -1698,11 +1698,26 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] F4 (P3): staged changes do not flow between delegations in review mode. Documented in the help topic 「專案中的多智能體協作」 and in the decision record; revisit with phase 2's file handoff.
 - [x] F5 (P3): sandbox runs report changed files (acceptance e2e, `projectFiles` after a delegated sandbox run).
 - [x] F6 (P3): the kept delegation reply is sanitized and then capped at 24,000 characters. Contract test.
-- [x] F7 (P3): owner-designated orchestrators (schema 39) and an on-demand delegation tool group. Contract tests and the prompt budget e2e for a folder-bound specialist.
+- [x] F7 (P3): owner-designated orchestrators (migration 039) and an on-demand delegation tool group. Contract tests and the prompt budget e2e for a folder-bound specialist.
 - [x] F8 (P3): helpers on a read-only binding are neither listed nor delegated to. Contract test.
 - [x] Gates on Windows with synthetic data (data folder `.phase0/d`, temp `.phase0/tmp` inside the worktree): lint 973 files, typecheck, build, source scan 1,831 files with zero hits.
 - [x] Related contracts (25 files, run one at a time): 247 of 248 passed. The one failure, "an explicitly selected local reference is read in its follow-up", is environmental: the test's temp file lies under `%USERPROFILE%\.t3`, which local references protect. It touches no changed code.
 - [x] E2e, each run alone: acceptance (project orchestration) 1 of 1, twice; prompt budget 1 of 1 (Main 4,957 estimated tokens and 12 tool definitions; a folder-bound designated orchestrator 1,917 and 6, without the two delegation tools); project terminal 5 of 5; helper install 8 of 8; external helpers 25 of 26, the failure being the same protected-temp case for local references; delegation 4 of 4 in the final run.
 - [ ] Known flake, not caused by this branch: the delegation e2e case "specialist runs, cancellations, caps, and BI receipts" sometimes fails when a child's OpenCode session creation hits "OpenCode peer ownership not verified" (750 ms peer check). Measured on this case alone: base `763c805` 1 failure in 5 runs, the commit before F7 1 in 7, this branch's head 2 in 9 after five consecutive failures at the start of the round, when the machine was busier.
-- [ ] Not run in this round: the full `npm test` (the integration agent runs it), the upgrade and rollback e2e (its table lists were updated for schema 39), the browser e2e chain (so the new 「在專案中協調其他智能體」 setting was not looked at in a browser), and the installed application.
+- [ ] Not run in this round: the full `npm test` (the integration agent runs it), the upgrade and rollback e2e (its table lists were updated for migration 039), the browser e2e chain (so the new 「在專案中協調其他智能體」 setting was not looked at in a browser), and the installed application.
+
+## 2026-12-04 Integrate OEP 1.0.47
+
+[Decision record](DECISIONS.md#2026-12-04-integrate-the-web-schema-for-1047)
+
+- [x] Merge the three local branches in order on `t3/integrate-1047`. Keep the shipped Gateway runtime, Python helper launch paths, and decision and task history.
+- [x] Keep orchestration at migration 039 and move chat Workflow previews to 040. Update data reconciliation and the schema fixtures.
+- [x] Run lint, typecheck, build and source scan. The scan found zero hits.
+- [x] Run the Python Gateway suite (71 passed), Gateway contracts (84 passed, 1 opt-in sign-in case skipped) and desktop contracts (73 passed).
+- [x] Build the public 1.0.47 desktop ZIP and setup from `b238fc0`. The release allowlisted all 128 binaries and the setup payload matched the release manifest.
+- [x] Run company Workflows e2e (8 passed), builder chat e2e (1 passed) and project terminal e2e (5 passed).
+- [x] Pass the full contract set in two runs (910 passed, 1 opt-in sign-in case skipped). The local API file passed 4 cases on its own after stalling in a combined run. The other 123 files passed 906 cases with four workers. The runner cleared an inherited Electron flag and kept protected-path fixtures in a separate synthetic source and data layout under `.phase0/`.
+- [x] Pass all 8 packaged upgrade and rollback cases using the fresh desktop ZIP with isolated installation enabled. The populated Web schema 38 case reaches 40, preserves the queued message and pending model selection, and restores schema 38 on rollback.
+- [x] Pass the isolated install and destructive-action guard case against the same desktop ZIP.
+- [x] Pass all 26 external-helper e2e cases in a standalone rerun. The first run reached its seven-minute aggregate timeout. The e2e parent timeout now allows twelve minutes for the serial cases.
 - [x] After dropping the helper time limit (owner rule: OEP sets no turn or time limits): lint 973 files and typecheck pass; project-delegation and product-docs contracts 10 of 10; acceptance e2e 1 of 1; delegation e2e 4 of 4 in the third full run. The first two full runs failed the known flaky case above; that case alone then passed 3 of 3.

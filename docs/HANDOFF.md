@@ -1,6 +1,12 @@
 # OEP 交接
 
-更新 2026-12-04 下午（Asia/Taipei）。舊內容見 `git log -p docs/HANDOFF.md`。
+更新 2026-12-04（Asia/Taipei）。舊內容見 `git log -p docs/HANDOFF.md`。
+
+## 1.0.47 整合候選版
+
+- 本機分支 `t3/integrate-1047` 從已發行 1.0.46 的 main 建立，依序合併 `t3/integrate-1046`、`t3/orchestration-phase1-fixes` 和 `t3/chat-workflow-test-run`。
+- Web 資料庫從 38 升至 40。遷移 039 加入智能體協調設定，040 將 Workflow 試跑連到 Web 對話。Gateway runtime 沿用 main 的分段置換與 Python 輔助程式。
+- 公開版已建置。ZIP 與安裝程式位於 `dist/`。128 個二進位檔皆通過允許清單檢查，安裝程式內容與發行清單相符。驗證結果見 [TASKS.md](TASKS.md) 的 1.0.47 整合項目。
 
 ## 分支 `t3/no-unsigned-helpers`（2026-12-04 下午，未合併、未 push）
 
@@ -16,9 +22,7 @@
 - **與其他分支的關係。** `t3/hotfix-signin-redirect` 讓「安裝時缺少幫手程式」不致命；合併本分支後那個檔案根本不存在，兩者不衝突但該容錯不再需要。`windows-job-helper.ts`、`project-writer-jobs.ts`、`system-proxy.ts`、`build-release.mjs` 改動較大，合併時以本分支為準。
 - **建議下一步。** (1) 技術負責人跑完整 `npm test`；(2) 合併進 `t3/integrate-1046` 後重建公開版與公司版；(3) 在 TP401555 安裝並看防毒紀錄；(4) 再決定是否處理安裝程式的 `Add-Type`。
 
-## 最新：1.0.44
-
-## 最新：1.0.46 候選版（整合分支，尚未合併到 main、尚未打包安裝檔）
+## 1.0.46 候選版紀錄
 
 更新 2026-12-04 下午（Asia/Taipei）。
 
