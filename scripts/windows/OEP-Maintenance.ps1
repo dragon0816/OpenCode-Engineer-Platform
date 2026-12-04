@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
-$script:failure = '【.】維護作業失敗。請檢查權限、剩餘空間及使用中的檔案。'
+$script:maintenanceFailureDefault = '【.】維護作業失敗。請檢查權限、剩餘空間及使用中的檔案。'
+$script:failure = $script:maintenanceFailureDefault
 function FullPath-OEP([string]$Path) {
     $Path -notmatch '^[\\/]{2}[?.][\\/]' -and $Path -match '^[a-z]:[\\/]|^[\\/]{2}[^\\/]+[\\/][^\\/]+'
 }

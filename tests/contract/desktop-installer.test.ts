@@ -75,7 +75,7 @@ $held = [IO.File]::Open($env:FIXTURE_LOG, 'Open', 'Read', 'Read')
 try {
     & $env:FIXTURE_SETUP -CheckOnly -Log $env:FIXTURE_LOG -InstallRoot $env:FIXTURE_INSTALL
     if ($LASTEXITCODE -ne 10) { exit 101 }
-    $params = @{ Source = $env:FIXTURE_ARCHIVE; PackageSha256 = '0' * 64; Log = $env:FIXTURE_LOG
+    $params = @{ Source = $env:FIXTURE_ARCHIVE; PackageSha256 = '0' * 64; Log = $env:FIXTURE_LOG; InstallerLanguage = 1033
         InstallRoot = $env:FIXTURE_INSTALL; SetupFailureFile = $env:FIXTURE_FAILURE }
     & $env:FIXTURE_SETUP @params
     exit $LASTEXITCODE
@@ -88,8 +88,31 @@ try {
     });
     assert.ifError(result.error);
     assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(readFileSync(failure, 'utf16le'), /SHA-256/);
+    assert.equal(readFileSync(failure, 'utf16le'), 'The installation archive failed SHA-256 verification.');
+    assert.ok(existsSync(failure + '.no-log'));
     assert.equal(readFileSync(fixture.log, 'utf8'), '');
+  } finally { fixture.cleanup(); }
+});
+
+test('setup logs a missing maintenance script and omits the placeholder diagnostic on an unspecified failure', { skip: !windows }, () => {
+  const fixture = setupFixture();
+  try {
+    const bootstrap = join(fixture.root, 'Install-OEPDesktop.ps1');
+    const maintenance = join(fixture.root, 'OEP-Maintenance.ps1');
+    const reason = join(fixture.root, 'reason.txt');
+    copyFileSync(setup, bootstrap);
+    const args = ['-CheckOnly', '-InstallerLanguage', '1033', '-SetupFailureFile', reason];
+    fixture.run(args, 1, bootstrap);
+    assert.equal(readFileSync(reason, 'utf16le'), 'Setup could not load the OEP maintenance script.');
+    assert.match(readFileSync(fixture.log, 'utf8'), /Setup could not load the OEP maintenance script/);
+    assert.equal(existsSync(reason + '.no-log'), false);
+
+    const original = readFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), 'utf8');
+    writeFileSync(maintenance, original + "\nfunction Root-OEP { throw 'Synthetic unspecified failure' }\n", 'utf8');
+    rmSync(reason);
+    fixture.run(args, 1, bootstrap);
+    assert.equal(existsSync(reason), false);
+    assert.match(readFileSync(fixture.log, 'utf8'), /RuntimeException/);
   } finally { fixture.cleanup(); }
 });
 
@@ -114,6 +137,7 @@ test('interactive setup collects the gateway mode in a native NSIS page before i
   assert.match(finish, /\$1 == "unknown"\s+StrCpy .+\$\(FirewallUnknownText\)/);
   assert.doesNotMatch(finish, /\$\\r\$\\n\$\\r\$\\n/);
   assert.match(nsis, /Function FailSetup\s+[\s\S]+?FileReadUTF16LE[\s\S]+?MessageBox MB_OK[\s\S]+?SetErrorLevel 1\s+Quit\s+FunctionEnd/);
+  assert.match(nsis, /\$\{AndIfNot\} \$\{FileExists\} "\$PLUGINSDIR\\setup-failure\.txt\.no-log"\s+MessageBox MB_YESNO\|MB_ICONSTOP "\$2[^"]+\$\(OpenSetupLog\)"/);
   assert.match(nsis, /!ifdef COMPANY_GATEWAY_CONFIG\s+\$\{If\} \$ExtractTo == ""\s+File \/oname=oep-gateway\.json "\$\{COMPANY_GATEWAY_CONFIG\}"/);
   assert.match(nsis, /-File "\$PLUGINSDIR\\Get-OEPDesktopGatewayChoice\.ps1" -SetupDirectory .+ \$\{SetupGateway\} -Log/);
   assert.match(nsis, /\$\{SetupTarget\} \$\{SetupGateway\} -ProgressWindow/);

@@ -83,7 +83,12 @@ $progressPhases = @{
 }
 $script:setupPosition = 0
 $setupClock = [Diagnostics.Stopwatch]::StartNew()
-function Write-SetupLog([string]$Text) { Add-OEPLog $Log $Text }
+function Write-SetupLog([string]$Text) {
+    if (Test-Path Function:Add-OEPLog) { Add-OEPLog $Log $Text; return }
+    if ($script:fallbackLogDisabled) { return }
+    try { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
+    catch { $script:fallbackLogDisabled = $true }
+}
 function Write-SetupTiming([string]$Phase, [long]$Started) {
     Write-SetupLog "setup timing $Phase`: $($setupClock.ElapsedMilliseconds - $Started) ms"
 }
@@ -145,7 +150,8 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
             Write-SetupLog $errorText.TrimEnd()
             if ($process.ExitCode) {
                 $reason = ($errorText -split '\r?\n' | Where-Object { $_ -cmatch '^【[^\p{Cc}】]+】[^\p{Cc}]+$' } | Select-Object -First 1)
-                Write-SetupFailure $reason
+                $operation = if ($Script -ceq 'Upgrade-OEP.ps1') { 'Upgrade' } else { 'Installation' }
+                Write-SetupFailure $reason $operation
             }
         }
         $process.ExitCode
@@ -154,12 +160,30 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         Write-SetupTiming 'maintenance-child' $started
     }
 }
-function Write-SetupFailure([string]$Reason) {
-    if (!$Reason) { return }
+function Write-SetupFailure([string]$Reason, [string]$Operation = 'Setup') {
+    if (!$Reason -or $Reason -ceq $script:maintenanceFailureDefault) { return }
     Write-SetupLog $Reason
-    [Console]::WriteLine($Reason)
+    $display = $Reason
+    if (!$zh -and $Reason -cmatch '^【(?<path>[^】]+)】(?<reason>.+)$') {
+        $path = $Matches.path
+        $display = switch -Regex ($Matches.reason) {
+            '^ZIP 的 SHA-256' { 'The installation archive failed SHA-256 verification.'; break }
+            '^另一項 OEP 維護作業' { 'Another OEP maintenance operation is in progress.'; break }
+            '缺少|找不到' { "${Operation} could not find a required file or directory ($path)."; break }
+            '含有連結|不安全的路徑' { "${Operation} found an unsafe path ($path)."; break }
+            '檔案大小|SHA-256|清單' { "${Operation} found a file inventory or integrity problem ($path)."; break }
+            '無法列出目錄|無法讀取|讀取.*失敗' { "${Operation} could not read the required data ($path)."; break }
+            '解壓縮' { 'Setup could not extract the installation archive.'; break }
+            '捷徑' { 'Setup could not update the Windows shortcuts.'; break }
+            '備份|回退' { "${Operation} could not complete the backup or recovery step ($path)."; break }
+            '遷移|資料庫|SQLite' { "${Operation} could not complete the database step ($path)."; break }
+            default { if ($path -ne '.') { "${Operation} failed while processing $path." } }
+        }
+    }
+    if (!$display) { return }
+    [Console]::WriteLine($display)
     if ($SetupFailureFile) {
-        try { [IO.File]::WriteAllText($SetupFailureFile, ($Reason -split '\r?\n')[0], [Text.UnicodeEncoding]::new($false, $false)) } catch { }
+        try { [IO.File]::WriteAllText($SetupFailureFile, ($display -split '\r?\n')[0], [Text.UnicodeEncoding]::new($false, $false)) } catch { }
     }
 }
 function Read-SetupJson($Path) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
@@ -280,8 +304,10 @@ function Read-BuiltinGatewayPort {
 
 $payload = $null
 $writeSummary = !$LaunchInstalled
+$maintenanceLoaded = $false
 try {
     . "$PSScriptRoot/OEP-Maintenance.ps1"
+    $maintenanceLoaded = $true
     if (!$ExtractTo) {
         $InstallRoot = Root-OEP $InstallRoot
         $DataRoot = Root-OEP $DataRoot
@@ -512,7 +538,9 @@ try {
     exit $code
 } catch {
     if ($LaunchInstalled) { $writeSummary = $true }
-    if ($script:failure) { Write-SetupFailure $script:failure }
+    if (!$maintenanceLoaded) {
+        Write-SetupFailure $(if ($zh) { '安裝程式無法載入 OEP 維護指令碼。' } else { 'Setup could not load the OEP maintenance script.' })
+    } else { Write-SetupFailure $script:failure }
     Write-SetupLog "安裝程式無法完成：$($_.Exception.GetType().Name)"
     exit 1
 } finally {
@@ -522,5 +550,8 @@ try {
         $line = if ($zh) { "安裝紀錄：$Log" } else { "Setup log: $Log" }
         Write-SetupLog $line
         [Console]::WriteLine($line)
+    }
+    if ($SetupFailureFile -and ($script:fallbackLogDisabled -or ($script:disabledOepLogs -and $script:disabledOepLogs[$Log]))) {
+        try { [IO.File]::WriteAllText("$SetupFailureFile.no-log", '') } catch { }
     }
 }

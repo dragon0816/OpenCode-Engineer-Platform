@@ -118,12 +118,12 @@ LangString Extracting ${LANG_TRADCHINESE} "步驟 1/6：正在準備安裝套件
 LangString Extracting ${LANG_ENGLISH} "Step 1/6: Preparing the installation package…"
 LangString Installing ${LANG_TRADCHINESE} "正在驗證並安裝 OEP，可能需要幾分鐘…"
 LangString Installing ${LANG_ENGLISH} "Verifying and installing OEP. This can take a few minutes…"
-LangString Failed ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成，詳細資訊請見紀錄檔。$\r$\n$LogPath$\r$\n$\r$\n要現在開啟紀錄檔嗎？"
-LangString Failed ${LANG_ENGLISH} "OEP setup did not complete. See the setup log for details.$\r$\n$LogPath$\r$\n$\r$\nOpen the log now?"
+LangString OpenSetupLog ${LANG_TRADCHINESE} "詳細資訊請見紀錄檔。$\r$\n$LogPath$\r$\n$\r$\n要現在開啟紀錄檔嗎？"
+LangString OpenSetupLog ${LANG_ENGLISH} "See the setup log for details.$\r$\n$LogPath$\r$\n$\r$\nOpen the log now?"
 LangString GatewayTitle ${LANG_TRADCHINESE} "選擇 LLM Gateway"
 LangString GatewayTitle ${LANG_ENGLISH} "Choose an LLM gateway"
-LangString FailedReason ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成。$\r$\n$\r$\n"
-LangString FailedReason ${LANG_ENGLISH} "OEP setup did not complete.$\r$\n$\r$\n"
+LangString FailedReason ${LANG_TRADCHINESE} "OEP 安裝或升級沒有完成。"
+LangString FailedReason ${LANG_ENGLISH} "OEP setup did not complete."
 LangString GatewayInstall ${LANG_TRADCHINESE} "安裝"
 LangString GatewayInstall ${LANG_ENGLISH} "Install"
 LangString GatewayInstallHint ${LANG_TRADCHINESE} "按一下「安裝」，或在按鈕上按 Enter 或空白鍵。"
@@ -721,17 +721,24 @@ Function SaveGatewayChoice
 FunctionEnd
 
 Function FailSetup
+  StrCpy $2 "$(FailedReason)"
   ${If} ${FileExists} "$PLUGINSDIR\setup-failure.txt"
+    StrCpy $1 ""
     FileOpen $0 "$PLUGINSDIR\setup-failure.txt" r
     FileReadUTF16LE $0 $1
     FileClose $0
     ${If} $1 != ""
-      MessageBox MB_OK|MB_ICONSTOP "$(FailedReason)$1" /SD IDOK
-      Goto close
+      StrCpy $2 "$2$\r$\n$\r$\n$1"
     ${EndIf}
   ${EndIf}
-  MessageBox MB_YESNO|MB_ICONSTOP "$(Failed)" /SD IDNO IDNO close
-  ExecShell "open" "$LogPath"
+  ${If} $SetupLogDisabled != 1
+  ${AndIf} ${FileExists} "$LogPath"
+  ${AndIfNot} ${FileExists} "$PLUGINSDIR\setup-failure.txt.no-log"
+    MessageBox MB_YESNO|MB_ICONSTOP "$2$\r$\n$\r$\n$(OpenSetupLog)" /SD IDNO IDNO close
+    ExecShell "open" "$LogPath"
+  ${Else}
+    MessageBox MB_OK|MB_ICONSTOP "$2" /SD IDOK
+  ${EndIf}
   close:
   SetErrorLevel 1
   Quit
