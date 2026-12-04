@@ -1517,3 +1517,19 @@ An independent review of the branch at `ba5638c` found nothing that blocks the r
 - [x] `npm test` (822 cases, run in parallel), three runs on the final code: 820, 820 and 818 passed, with 1 skipped each time (the opt-in bundled desktop sign-in case). The known llm-gateway-python "repair CLI bytecode" case failed in all three. The third run also failed the two cases of `local-api.test.ts` that start the whole adapter; that file took 91 s there, takes 24 s alone and passed alone twice.
 - [ ] `npm test` is not stable in parallel on this machine while other work runs on it. Across the runs of this round, one or two timing cases failed in some runs and changed from run to run; each passes alone: `opencode-delivery` (a request that is given up), `plugins` (developer packaging), `chat-turn-routing` (an interrupt that retries a Stop), `local-api`. Whether the base commit behaves the same under that load was not measured. Two failures were this branch's own and are fixed above: the cache set aside by a check that could not run, and the helper timing test.
 - [ ] Not run in this round: the same as in the section above.
+
+## 2026-12-04 Implement the BI Convert MVP
+
+[Owner decisions](DECISIONS.md#2026-12-04-owner-decisions-for-the-bi-convert-mvp)
+
+- [x] Add domain defaults and source overrides for conversion Skills and agents. Ship the built-in Skill and support folder and ZIP imports. The package has `SKILL.md` and `convert.py` at its root. `convert(kind, data, projection)` receives source bytes and a dictionary with `sections` and `assets`. Return the revised `sections` as locator and text pairs. Additional raster images can be returned as `images` records with an unused `image:N` asset ID and an `embedded` object containing MIME type and base64 data. Reference them with `bi-asset:image:N` during the run; the finished bundle uses relative files.
+- [x] Reuse the isolated Python worker, approved Gateway completion and external helper work copies. Report helper availability errors in BI.
+- [x] Retain originals and trial bundles with Markdown, assets and the source map. Compare and adopt a checked trial, and mark dependent drafts for extraction again.
+- [x] Remove settings chat and use a domain project for extraction instructions, the active benchmark, and dashboard layout and SQL. Keep standalone candidate repair and existing backup history.
+- [x] Add six generated conversion-quality fixtures to the standalone BI package build.
+- [ ] Add optional originals and assets to `.oepkb`, managed purging of retained artifacts, Marketplace packages, the helper MCP broker, and finer citation anchors. Improve large Office input coverage and add native Office renditions to the comparison pane.
+
+- [x] Windows verification passed for 49 BI/knowledge contracts, 28 migration and conversion contracts, 7 extraction tests, 6 OCR tests, and all 15 BI Chromium cases across the suite and targeted reruns. The Chromium case exercised an imported Skill with a fake Gateway model, comparison and adoption, and applying all three project files. It also checked that the synthetic legacy chat record was preserved.
+- [x] All six standalone BI quality samples passed. Lint checked 968 files, typecheck passed, and the source scan had zero hits in 1,827 files. Built the Windows release and passed its isolated installation test.
+- [ ] Full `npm test` reported 828 passed, five failed and one skipped out of 834. Three local reference and host grant tests were blocked by the protected checkout path. The previously recorded Gateway bytecode test failed again. The concurrent project-file test passed on an isolated rerun.
+- [ ] Extend rich conversion for large Office files and the Gateway file input limits. Legacy sources that lack a retained original continue to use source recovery.
