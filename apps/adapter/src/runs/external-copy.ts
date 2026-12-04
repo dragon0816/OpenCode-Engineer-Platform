@@ -6,6 +6,7 @@ import { DelegationError } from './delegation-ledger.ts';
 import { helpers, type Snapshot } from './external-ledger.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from './workspace.ts';
 import { createWorkspaceOutput, writeWorkspaceFile, type OutputDirectory } from './workspace-write.ts';
+import { reservedProjectMemoryPath } from './external-sources.ts';
 
 type Entry = { path: string; sha256: string };
 type Change = { path: string; before: string | null; after: string | null };
@@ -35,7 +36,8 @@ export function externalCopyInputs(snapshot: Snapshot, check: () => void) {
   const files = [];
   for (const entry of snapshot.manifest.inputs) {
     const workspace = entry.kind === 'workspace';
-    if (workspace && /^oep-inputs(?:\/|$)/i.test(entry.name)) throw new DelegationError('external-copy-unsafe');
+    if (reservedProjectMemoryPath.test(entry.name) || reservedProjectMemoryPath.test(entry.displayName ?? '') ||
+        workspace && /^oep-inputs(?:\/|$)/i.test(entry.name)) throw new DelegationError('external-copy-unsafe');
     files.push({ name: entry.name, workspace, ...read(entry) });
     if (!workspace) {
       const location = externalInputsFolder + '/' + entry.name;
@@ -74,7 +76,7 @@ function readChangedFile(directory: string, selection: Change) {
 
 export function checkedCopyPath(root: string, path: string) {
   const parts = path.split('/');
-  if (parts.length > 16 || parts.some((part) => part.length > 120 || blocked.test(part) || /^staging-/i.test(part))) {
+  if (reservedProjectMemoryPath.test(path) || parts.length > 16 || parts.some((part) => part.length > 120 || blocked.test(part) || /^staging-/i.test(part))) {
     throw new DelegationError('external-copy-unsafe');
   }
   return scopedPath(root, path);

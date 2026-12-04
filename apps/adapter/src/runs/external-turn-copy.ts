@@ -8,12 +8,13 @@ import { checkedCopyPath, createExternalCopy, ensureCopyDirectory, externalCopyI
 import { helpers, type Snapshot } from './external-ledger.ts';
 import { batchWorkspaceChecks, checkDirectory, sameFileMetadata } from './workspace.ts';
 import { syncWorkspaceCopy, type CopyOperation, type OutputDirectory } from './workspace-write.ts';
+import { reservedDocumentPath } from './project-document-paths.ts';
 
 const decoder = new TextDecoder('utf8', { fatal: true });
 const maxTreeBytes = 40 * MiB;
 const maxExtraPaths = 256;
 type FileIndex = Map<string, FileIdentity>;
-type Staged = { work: OutputDirectory; inputs: OutputDirectory; prompt: string; baseline: FileIndex; pathCount: number };
+type Staged = { work: OutputDirectory; inputs: OutputDirectory; prompt: string; baseline: FileIndex; pathCount: number; documentRoots?: string[] };
 export type WorkingCopy = { work: OutputDirectory; index: FileIndex };
 
 function inputPath(path: string) {
@@ -45,7 +46,7 @@ function directories(files: Iterable<string>, keepInputs = false) {
   return result;
 }
 
-function scan(work: OutputDirectory, previous: FileIndex, allowedPaths: number, check: () => void) {
+function scan(work: OutputDirectory, previous: FileIndex, allowedPaths: number, check: () => void, documentRoots?: string[]) {
   const folders: string[] = [];
   const files = new Map<string, string>();
   const names = new Set<string>();
@@ -53,6 +54,7 @@ function scan(work: OutputDirectory, previous: FileIndex, allowedPaths: number, 
     for (const entry of readdirSync(parent ? join(work.root, parent) : work.root, { withFileTypes: true })) {
       check();
       const name = parent ? parent + '/' + entry.name : entry.name;
+      if (documentRoots && reservedDocumentPath(name, documentRoots)) continue;
       const full = checkedCopyPath(work.root, name);
       const key = name.toLowerCase();
       if (names.has(key) || names.size >= allowedPaths) throw new DelegationError('external-output-limit');
@@ -128,11 +130,11 @@ export function stageHelperTurn(root: string, snapshot: Snapshot, previous: Work
   }
   const inputsRoot = join(work.root, externalInputsFolder);
   return { work, inputs: { root: inputsRoot, inode: existing.inputs ?? String(checkDirectory(inputsRoot).ino) },
-    baseline: new Map([...files.keys()].map(path => [path, baseline.get(path)!])), pathCount, prompt };
+    baseline: new Map([...files.keys()].map(path => [path, baseline.get(path)!])), pathCount, prompt, documentRoots: snapshot.manifest.project?.documentRoots };
 }
 
 export function collectHelperTurn(root: string, snapshot: Pick<Snapshot, 'provider' | 'id'>, staged: Staged, check: () => void) {
-  const project = scan(staged.work, staged.baseline, staged.pathCount + maxExtraPaths, check);
+  const project = scan(staged.work, staged.baseline, staged.pathCount + maxExtraPaths, check, staged.documentRoots ?? []);
   if (project.inputs !== staged.inputs.inode) throw new DelegationError('external-copy-unsafe');
   const proposed: { path: string; before: string | null; after: Buffer | null }[] = [];
   const outputs: CopyOperation[] = [];

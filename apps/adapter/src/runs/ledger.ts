@@ -148,6 +148,20 @@ export class Ledger {
     });
   }
 
+  markProjectMemoryUpdate(id: string, update: NonNullable<RunRecord['projectMemoryUpdate']>) {
+    const run = this.get(id);
+    if (!run.projectMemory || run.projectMemoryUpdate || run.state !== 'verified' && !run.projectMemory.helperOutcome) return;
+    run.projectMemoryUpdate = update;
+    this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(run), id);
+  }
+
+  recordProjectMemory(id: string, projectMemory: NonNullable<RunRecord['projectMemory']>) {
+    const run = this.get(id);
+    if (run.state !== 'running' && run.state !== 'awaiting_permission' && run.state !== 'background') return;
+    run.projectMemory = projectMemory;
+    this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(run), id);
+  }
+
   /**
    * Records what became known about a turn's message after the turn was closed: OpenCode never received it, it arrived
    * after all, or the owner took it back into the composer. The state of a closed turn never changes.

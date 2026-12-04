@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from windows_write import REPARSE, api, check, child, flush, inode, pinned, publish, set_info, verify, win, write_file
+from windows_write import REPARSE, api, check, child, flush, inode, pinned, publish, publish_relative, set_info, verify, win, write_file
 
 
 FILE_LIMIT = 512 * 1024
@@ -133,6 +133,73 @@ def read_chunk(handle, data, length):
     if count.value != length:
         raise ValueError("Incomplete read")
     return data.raw[:length]
+
+
+def project_memory(root, expected, relative, request):
+    operation = request['operation']
+    guidance = operation == 'read' and relative in ('AGENTS.md', 'CLAUDE.md')
+    if not guidance and not re.fullmatch(r'(?:\.oep|docs)/(?:HANDOFF\.md|TASKS\.md|DECISIONS\.md|PLAN\.md|ARCHITECTURE\.md|REQUIREMENTS\.md|'
+                                         r'diffs\.json|documents\.json|transaction\.json|history(?:/(?:\d{4}-\d{2}|DECISIONS-\d{4})\.md)?)', relative):
+        raise ValueError('Invalid project memory path')
+    maximum = request.get('maximum', 0)
+    if not isinstance(maximum, int) or not 0 <= maximum <= 256 * 1024 * 1024:
+        raise ValueError('Invalid project memory size')
+    with ExitStack() as stack:
+        parent = stack.enter_context(pinned(root, expected))
+        *parts, name = relative.split('/')
+        directory = root
+        try:
+            for part in parts:
+                try:
+                    parent = stack.enter_context(child(parent, part, True))
+                except FileNotFoundError:
+                    if operation != 'write':
+                        raise
+                    parent = stack.enter_context(child(parent, part, True, create=True))
+                directory = ntpath.join(directory, part)
+                verify(parent, directory, True, exact=True)
+            path = ntpath.join(directory, name)
+            if operation == 'list' and name == 'history':
+                with child(parent, name, True) as history:
+                    verify(history, path, True, exact=True)
+                    return {'names': sorted((name for name in os.listdir('\\\\?\\' + path)
+                                             if re.fullmatch(r'(?:\d{4}-\d{2}|DECISIONS-\d{4})\.md', name)), reverse=True)}
+            try:
+                original = stack.enter_context(child(parent, name, False, read=True, replace=operation == 'write'))
+            except FileNotFoundError:
+                original = None
+            before = None
+            if original is not None:
+                info = verify(original, path, False, exact=True)
+                size = info.size_hi << 32 | info.size_lo
+                if size > maximum:
+                    return {'issue': 'size'}
+                before = read_chunk(original, c.create_string_buffer(min(maximum, size)), size)
+            if operation == 'read':
+                return {'data': None if before is None else base64.b64encode(before).decode('ascii')}
+            if operation != 'write':
+                raise ValueError('Invalid project memory operation')
+            digest = None if before is None else hashlib.sha256(before).hexdigest()
+            if digest != request['before']:
+                return {'issue': 'conflict'}
+            data = base64.b64decode(request['data'], validate=True)
+            if len(data) > maximum:
+                return {'issue': 'size'}
+
+            def check_current():
+                if original is not None:
+                    with child(parent, name, False, read=True, replace=True) as current:
+                        if inode(verify(current, path, False, exact=True)) != inode(info):
+                            raise ValueError('Project memory changed')
+
+            publish_relative(parent, directory, name, data, check_current, replace=original is not None)
+            return {}
+        except FileNotFoundError:
+            if operation == 'read':
+                return {'data': None}
+            if operation == 'list':
+                return {'names': []}
+            raise
 
 
 def preview(root, expected_inode, relative):
@@ -350,6 +417,8 @@ if __name__ == "__main__":
             print(json.dumps(explore(path, project_inode(identity), json.load(sys.stdin))))
         elif action == "preview" and len(rest) == 1:
             preview(path, project_inode(identity), rest[0])
+        elif action == 'memory' and len(rest) == 1:
+            print(json.dumps(project_memory(path, project_inode(identity), rest[0], json.load(sys.stdin))))
         else:
             sys.exit(1)
     except (OSError, ValueError, subprocess.SubprocessError):

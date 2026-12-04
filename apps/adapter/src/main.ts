@@ -55,6 +55,8 @@ import { attachLocalFiles, download, reportClientUpload, sendDownload, upload, u
 import { contactsCsv, contactsVCard } from './runs/business-card-export.ts';
 import { browserURL, readExternalPreview, sendDocumentPreview } from './http/document-preview.ts';
 import { projectPreviewTarget, projectPreviewURL, streamProjectPreview } from './http/project-preview.ts';
+import { invalidMemory, projectMemoryLimits } from './runs/project-memory-format.ts';
+import { projectDocumentNames, validDocumentRoot, type ProjectDocumentName } from './runs/project-document-paths.ts';
 import { googlePreview, officePreviewRoute, officeView, probeGoogleSharing, sendOfficePreviewFile, type GoogleProbe } from './http/office-preview.ts';
 import { OfficePreviews, officePreviewKind, type OfficePreviewOptions } from './runs/office-preview.ts';
 import { previewLimits } from './runs/project-preview.ts';
@@ -1039,6 +1041,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const avatarRoute = /^\/api\/agents\/([a-z\d_-]{1,80})\/avatar$/.exec(path);
     const agentControl = /^\/api\/agents(?:\/[a-z\d_-]{1,80}(?:\/workspaces\/[a-z\d_-]{1,80}\/sessions)?)?$/.test(path);
     const projectChanges = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-changes(?:\/([a-f\d-]+))?$/.exec(path);
+    const projectMemory = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-documents(?:\/([a-zA-Z\d-]+))?$/.exec(path);
     const projectFiles = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files$/.exec(path);
     const projectContent = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files\/content\/([\w-]{1,4500})\.([a-f\d]{64})$/.exec(path);
     const terminal = /^\/api\/agents\/([a-z\d_-]{1,80})\/terminal\/(list|open|([a-f\d-]{36})\/(stream|input|resize|close))$/.exec(path);
@@ -1048,7 +1051,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
       path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
-      agentControl || Boolean(telegramHistory || projectChanges || projectFiles || terminal || projectWriter) || path.endsWith('/voice-policy') ||
+      agentControl || Boolean(telegramHistory || projectChanges || projectMemory || projectFiles || terminal || projectWriter) || path.endsWith('/voice-policy') ||
       path === '/api/settings/host-grants' || path === '/api/python-envs');
     if (projectWriter) {
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
@@ -1469,6 +1472,28 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       send(response, 200, result);
       return;
+    }
+    if (projectMemory) {
+      const [, assistant, key] = projectMemory;
+      const memory = chat.projectMemory;
+      if (!memory || !store.agents().some(agent => agent.id === assistant && agent.state === 'active')) throw new HttpError(404, 'agent-not-found');
+      const comparison = key?.startsWith('compare-');
+      const name = (comparison ? key!.slice(8) : key ?? 'HANDOFF') as ProjectDocumentName;
+      if (method === 'GET' && key && /^[a-f\d]{64}$/.test(key)) return send(response, 200, memory.diff(assistant, key));
+      if (!projectDocumentNames.includes(name) && key !== 'root') throw invalidMemory();
+      if (method === 'GET' && key !== 'root') return send(response, 200, memory.read(assistant, name));
+      if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+      const { revision, markdown, root, ...extra } = await body(request, projectMemoryLimits.file * 6 + 1024);
+      if (comparison && typeof markdown === 'string' && revision === undefined && root === undefined && !Object.keys(extra).length) {
+        return send(response, 200, memory.compare(assistant, name, markdown));
+      }
+      if (typeof revision !== 'string' || !/^[a-f\d]{64}$/.test(revision) || Object.keys(extra).length) throw invalidMemory();
+      if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      if (key === 'root' && markdown === undefined && validDocumentRoot(root)) return send(response, 200, await memory.configure(assistant, revision, root, client.signal));
+      if (key === 'root' || typeof markdown !== 'string' || root !== undefined) throw invalidMemory();
+      return send(response, 200, await memory.save(assistant, name, revision, markdown, client.signal));
     }
     if (projectChanges) {
       const [, assistant, id] = projectChanges;

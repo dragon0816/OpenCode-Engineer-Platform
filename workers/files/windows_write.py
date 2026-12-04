@@ -218,7 +218,7 @@ def publish(root, name, content, expected_inode, before_rename=None, maximum=MAX
         return publish_relative(handle, root, name, content, before_rename)
 
 
-def publish_relative(handle, root, name, content, before_rename=None):
+def publish_relative(handle, root, name, content, before_rename=None, replace=False):
     temporary = "staging-" + uuid.uuid4().hex + ".tmp"
     with child(handle, temporary, False, create=True) as file:
         published = False
@@ -231,7 +231,7 @@ def publish_relative(handle, root, name, content, before_rename=None):
             check(flush(file))
             if before_rename:
                 before_rename()
-            rename(file, handle, name)
+            rename(file, handle, name, replace=replace)
             info = verify(file, ntpath.join(root, name), False, exact=True)
             published = True
             return {"inode": str(inode(info)), "sha256": hashlib.sha256(content).hexdigest()}

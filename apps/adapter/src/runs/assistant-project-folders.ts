@@ -22,10 +22,12 @@ import { diffSide, explorerNoise, projectDiffBytes, projectGitBase, projectGitSt
   type DiffSide, type GitMark } from './project-file-git.ts';
 import { ProjectFileWatch, type ProjectFileListener } from './project-file-watch.ts';
 import { blockedExternalName, blockedExternalText } from './external-sources.ts';
+import { defaultDocumentRoot, reservedDocumentPath, validDocumentRoot } from './project-document-paths.ts';
 
 type ProjectMode = 'review' | 'direct';
 type Binding = { path: string; path_key: string; identity: string; mode: ProjectMode; classification: Classification;
   access: 'read' | 'write'; revision: number; test_command: string | null; default_branch: string | null };
+type BindingWithDocuments = Binding & { documentRoots?: string[] };
 // The test command column is kept for stored values but is no longer read or accepted (DECISIONS 2026-11-27 Project dialog cleanup).
 export type ProjectSelection = Pick<Binding, 'path' | 'mode' | 'classification'> &
   { confirm: true; confirmDirect?: true; defaultBranch?: string | null; hostId?: string; clone?: CloneRequest };
@@ -392,7 +394,7 @@ export function walkProjectFolder(root: string, budget: number, check: () => voi
     skipped: skipped + Math.max(candidates.length - result.files.length, result.skipped) };
 }
 
-export function readHelperProject(binding: Binding, dataRoot: string, grant: Grant, selected: readonly string[], budget: number,
+export function readHelperProject(binding: BindingWithDocuments, dataRoot: string, grant: Grant, selected: readonly string[], budget: number,
   pending: PendingHelperDraft[], cached: ReadonlyMap<string, FileIdentity>, check: () => void) {
   check();
   const root = binding.path;
@@ -407,6 +409,7 @@ export function readHelperProject(binding: Binding, dataRoot: string, grant: Gra
   let bytes = 0;
   for (const { draft, files } of pending) {
     check();
+    if (files.some(({ path }) => reservedDocumentPath(path, binding.documentRoots))) continue;
     const additions = new Map<string, OverlayFile>();
     let size = 0;
     try {
@@ -428,7 +431,8 @@ export function readHelperProject(binding: Binding, dataRoot: string, grant: Gra
     drafts.push(draft);
   }
   const pendingMs = performance.now() - pendingStarted;
-  const names = selected.length ? selected : projectFolderCandidates(root, check).candidates;
+  if (selected.some(path => reservedDocumentPath(path, binding.documentRoots))) throw new DelegationError('external-secret', 'project file');
+  const names = selected.length ? selected : projectFolderCandidates(root, check).candidates.filter(path => !reservedDocumentPath(path, binding.documentRoots));
   const { files } = scanHelperFiles(root, names.filter(path => !overlay.has(pathKey(path))), budget, Boolean(selected.length), cached, check,
     pending.length ? undefined : { identity: binding.identity, grant });
   return { files, drafts, pendingMs, overlay: [...overlay.values()].flatMap(({ path, data }) => data ? [[path, data] as const] : []) };
@@ -459,13 +463,13 @@ export function exploreProjectFolder(binding: Binding, dataRoot: string, grant: 
   return result;
 }
 
-export function verifyProjectProposal(binding: Binding, dataRoot: string, grant: Grant, proposed: readonly ChangeFile[], check: () => void) {
+export function verifyProjectProposal(binding: BindingWithDocuments, dataRoot: string, grant: Grant, proposed: readonly ChangeFile[], check: () => void) {
   const root = checkedProject(binding, dataRoot, grant, check);
   const seen = new Set<string>();
   let size = 0;
   return proposed.map(({ path, before, after }) => {
     check();
-    if (seen.has(pathKey(path)) || after && after.byteLength > fileLimit) throw invalid();
+    if (reservedDocumentPath(path, binding.documentRoots) || seen.has(pathKey(path)) || after && after.byteLength > fileLimit) throw invalid();
     seen.add(pathKey(path));
     const previous = readImage(root, path);
     if ((previous?.sha256 ?? null) !== before) throw conflict();
@@ -475,7 +479,7 @@ export function verifyProjectProposal(binding: Binding, dataRoot: string, grant:
   });
 }
 
-export function prepareProjectEdit(binding: Binding, dataRoot: string, grant: Grant, files: ProjectFile[],
+export function prepareProjectEdit(binding: BindingWithDocuments, dataRoot: string, grant: Grant, files: ProjectFile[],
   action: 'apply' | 'revert', interrupted: boolean, check: () => void) {
   const root = checkedProject(binding, dataRoot, grant, check);
   if (binding.mode === 'direct' && !gitRoot(root)) throw new HttpError(400, 'project-folder-git-required');
@@ -485,7 +489,7 @@ export function prepareProjectEdit(binding: Binding, dataRoot: string, grant: Gr
     check();
     const current = readImage(root, file.path)?.sha256 ?? null;
     if (interrupted && current === (file[after]?.sha256 ?? null)) return false;
-    if (current !== (file[before]?.sha256 ?? null)) throw new HttpError(409, 'project-file-conflict', { path: file.path });
+    if (reservedDocumentPath(file.path, binding.documentRoots) || current !== (file[before]?.sha256 ?? null)) throw new HttpError(409, 'project-file-conflict', { path: file.path });
     return true;
   });
 }
@@ -574,7 +578,27 @@ export class ProjectFolders {
   }
 
   get(agent: string) {
-    return this.db.prepare('SELECT * FROM assistant_project_folders WHERE agent_id=?').get(agent) as Binding | undefined;
+    const binding = this.db.prepare('SELECT * FROM assistant_project_folders WHERE agent_id=?').get(agent) as Binding | undefined;
+    if (binding) return { ...binding, documentRoots: this.documentRoots(binding.identity) };
+  }
+
+  documentRoots(identity: string) {
+    const prefix = `project-documents-root:${identity}:`;
+    const roots = this.db.prepare('SELECT section FROM web_settings_audit WHERE section LIKE ? ORDER BY id DESC')
+      .all(prefix + '%').map(row => String(row.section).slice(prefix.length)).filter(validDocumentRoot);
+    return [...new Set([...roots, defaultDocumentRoot])];
+  }
+
+  setDocumentRoot(identity: string, root: string) {
+    if (!validDocumentRoot(root)) throw invalid();
+    if (this.documentRoots(identity)[0] !== root) this.audit(`project-documents-root:${identity}:${root}`);
+    this.helperScan = undefined;
+  }
+
+  reservedDocumentReference(path: string) {
+    return (this.db.prepare('SELECT path,identity FROM assistant_project_folders').all() as Pick<Binding, 'path' | 'identity'>[])
+      .some(binding => contains(pathKey(binding.path), pathKey(path)) &&
+        reservedDocumentPath(path.slice(binding.path.length + 1), this.documentRoots(binding.identity)));
   }
 
   async withWriter<T>(agent: string, owner: string, signal: AbortSignal, operation: () => T | Promise<T>,
@@ -898,7 +922,7 @@ export class ProjectFolders {
     sameHelper: (id: string) => boolean) {
     const binding = this.get(agent);
     if (!binding) throw invalid();
-    const key = JSON.stringify([binding.identity, binding.revision, Boolean(selected.length)]);
+    const key = JSON.stringify([binding.identity, binding.revision, binding.documentRoots, Boolean(selected.length)]);
     const cached = this.helperScan?.key === key ? this.helperScan.files : undefined;
     const pendingStarted = performance.now();
     const candidates = this.db.prepare(`SELECT id FROM assistant_project_changes WHERE agent_id=? AND binding_revision=?
@@ -1140,7 +1164,7 @@ export class ProjectFolders {
     if (!binding || bindingRevision !== undefined && binding.revision !== bindingRevision) {
       throw conflict();
     }
-    if (!proposed.length || proposed.length > 48) throw invalid();
+    if (!proposed.length || proposed.length > 48 || proposed.some(({ path }) => reservedDocumentPath(path, binding.documentRoots))) throw invalid();
     const prior = this.db.prepare('SELECT * FROM assistant_project_changes WHERE agent_id=? AND id=?').get(agent, id) as Proposal | undefined;
     if (prior) {
       const files = JSON.parse(prior.files) as ProjectFile[];
