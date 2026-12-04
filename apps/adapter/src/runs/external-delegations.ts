@@ -202,7 +202,7 @@ export class ExternalDelegations {
   }
 
   async refresh(provider: Provider, signal = this.closing.signal) {
-    await this.check(provider, signal);
+    await this.check(provider, signal, true);
     return this.status(provider);
   }
 
@@ -230,10 +230,10 @@ export class ExternalDelegations {
 
   // Checks run one at a time, so 「全部重新檢查」 does not start every helper CLI at once on a slow computer. Each check
   // gets its own deadline when its turn comes.
-  private check(provider: Provider, signal = this.closing.signal) {
+  private check(provider: Provider, signal = this.closing.signal, again = false) {
     if (this.options.executor) this.pendingChecks.set(provider, (this.pendingChecks.get(provider) ?? 0) + 1);
     const turn = this.checks.then(() => signal.aborted ? undefined :
-      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal])));
+      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal]), again));
     this.checks = turn.catch(() => {});
     return turn.finally(() => {
       if (!this.options.executor) return;

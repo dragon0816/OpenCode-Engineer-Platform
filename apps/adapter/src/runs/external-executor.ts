@@ -24,6 +24,8 @@ export type CliReceipt = {
  */
 export type HelperProcessStarted = (pid: number, created: Promise<string | undefined>) => void;
 export type HelperCli = {
+  /** Which program this is (its path), so what was found out about one program is not taken for another. */
+  identity?: string;
   prepare?(): Promise<void>;
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
@@ -74,15 +76,32 @@ export class ExternalExecutor {
   readonly #ready = new Map<Provider, HelperCli>();
   readonly #workingFiles = new Map<string, WorkingCopy>();
   #authenticating = false;
+  // Finished argument checks by helper, version and program, and the ones that are running.
+  readonly #arguments = new Map<string, { issue?: string }>();
+  readonly #argumentChecks = new Map<string, Promise<void>>();
+  readonly #argumentCheckMs: number;
 
-  constructor(root: string, launcher?: ExternalLauncher) { this.#root = root; this.#launcher = launcher; }
+  constructor(root: string, launcher?: ExternalLauncher, options: { argumentCheckMs?: number } = {}) {
+    this.#root = root;
+    this.#launcher = launcher;
+    this.#argumentCheckMs = options.argumentCheckMs ?? 20_000;
+  }
 
   status(provider: Provider) { return this.#status.get(provider) ?? unavailableHelper; }
 
-  async refresh(provider: Provider, signal: AbortSignal) {
+  /**
+   * Checks a helper for Settings and Doctor. Readiness is decided by the program, its version and its sign-in. The
+   * argument check is waited for afterwards, so its note is in the answer, but it cannot change that decision: it has
+   * its own time, and when the caller's time runs out first the status is returned as it stands.
+   */
+  async refresh(provider: Provider, signal: AbortSignal, again = false) {
     if (this.#authenticating) return this.status(provider);
+    // The owner's own 「重新檢查」 asks the program again; every other check uses what is known about that program.
+    if (again) for (const key of this.#arguments.keys()) if (key.startsWith(provider + '\0')) this.#arguments.delete(key);
     try { await this.#probe(provider, signal); }
-    catch { this.#ready.delete(provider); this.#status.set(provider, unavailableHelper); }
+    catch { this.#ready.delete(provider); this.#status.set(provider, unavailableHelper); return this.status(provider); }
+    await Promise.race([this.argumentsChecked(provider),
+      new Promise<void>(resolve => { if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true }); })]);
     return this.status(provider);
   }
 
@@ -144,16 +163,49 @@ export class ExternalExecutor {
     if (details.login === 'probeFailed' && auth.stderr) details = cliLoginDetails(provider, auth.exit, auth.stderr);
     const status: HelperStatus = { ...detected, ...details };
     if (details.login !== 'signedIn') return record(status);
-    // A signed-in helper is asked whether it accepts what OEP passes on a run, so a CLI that changed is found before
-    // the owner's first turn and not as a failure of every turn. The answer is a note on the status, never a gate.
-    for (const check of cliArgumentChecks(provider, version)) {
-      const receipt = await candidate.probe(check.args, signal).catch(() => undefined);
-      signal.throwIfAborted();
-      if (!receipt || receipt.reason) continue;
-      const issue = cliArgumentIssue(check, receipt);
-      if (issue) { status.arguments = sanitizeHelperMessage(issue); break; }
-    }
-    return record(status, candidate);
+    // The helper is ready from here on, whatever the argument check below finds or fails to find.
+    const key = [provider, version, candidate.identity ?? ''].join('\0');
+    const known = this.#arguments.get(key);
+    if (known?.issue) status.arguments = known.issue;
+    record(status, candidate);
+    if (!known) this.#checkArguments(provider, candidate, version, key);
+    return candidate;
+  }
+
+  /**
+   * Asks a signed-in helper whether it accepts what OEP passes on a run, so a CLI that changed is found before the
+   * owner's first turn and not as a failure of every turn. It runs beside everything else: the helper was recorded as
+   * ready before it started, it has its own time budget, and whatever happens to it (a check that hangs, fails or runs
+   * out of time) changes nothing but the note on the status. A finished check is kept for that version of that program,
+   * so it is asked once and not at every status check or turn.
+   */
+  #checkArguments(provider: Provider, candidate: HelperCli, version: CliVersion, key: string) {
+    if (this.#argumentChecks.has(key)) return;
+    const budget = AbortSignal.timeout(this.#argumentCheckMs);
+    const check = (async () => {
+      let issue: string | undefined;
+      for (const item of cliArgumentChecks(provider, version)) {
+        const receipt = await Promise.race([candidate.probe(item.args, budget),
+          new Promise<undefined>(resolve => budget.addEventListener('abort', () => resolve(undefined), { once: true }))]);
+        // A check that could not be run or did not finish says nothing, and is asked again another time.
+        if (budget.aborted || !receipt || receipt.reason || receipt.exit === null) return;
+        const said = cliArgumentIssue(item, receipt);
+        if (said) { issue = sanitizeHelperMessage(said); break; }
+      }
+      this.#arguments.set(key, { issue });
+      const current = this.#status.get(provider);
+      // The note goes on the status of the same program only; readiness is not touched.
+      if (current?.installation === 'detected' && current.version === version) {
+        const { arguments: _previous, ...rest } = current;
+        this.#status.set(provider, issue ? { ...rest, arguments: issue } : rest);
+      }
+    })().catch(() => { /* A failed check leaves the helper as it was. */ }).finally(() => { this.#argumentChecks.delete(key); });
+    this.#argumentChecks.set(key, check);
+  }
+
+  /** Ends when the argument check that is running for this helper, if any, has finished or run out of its time. */
+  async argumentsChecked(provider: Provider) {
+    await Promise.all([...this.#argumentChecks].filter(([key]) => key.startsWith(provider + '\0')).map(([, check]) => check));
   }
 
   private unavailable(provider: Provider) {
