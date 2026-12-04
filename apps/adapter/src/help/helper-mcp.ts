@@ -7,7 +7,7 @@ import { helpGuidance, helpTools, type OepHelp } from './tools.ts';
 import { stageCursorHelp } from './cursor-profile.ts';
 
 const serverName = 'oep_help';
-const headerName = 'OEP_HELP_MCP_BEARER';
+const headerName = 'OEP_HELP_MCP_TOKEN';
 
 export async function startHelperHelp(help: OepHelp, provider: Provider, root: string, signal: AbortSignal, work?: string) {
   if (!help.bundle || provider === 'gemini_cli') return;
@@ -44,6 +44,7 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
     if (provider === 'codex_cli') {
       environment = { [headerName]: headers.Authorization.slice('Bearer '.length) };
       args = ['-c', `mcp_servers={ ${serverName}={ url=${JSON.stringify(url)}, bearer_token_env_var="${headerName}" } }`,
+        '-c', `shell_environment_policy.exclude=["${headerName}"]`,
         '-c', 'developer_instructions=' + JSON.stringify(helpGuidance)];
     } else {
       directory = mkdtempSync(join(root, 'helper-help-'));

@@ -178,6 +178,9 @@ for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
         assert.ok(!args.includes('developer_instructions=""'));
         url = /url="([^"]+)"/.exec(config)![1];
         const envName = /bearer_token_env_var="([^"]+)"/.exec(config)![1];
+        assert.equal(envName, 'OEP_HELP_MCP_TOKEN');
+        assert.deepEqual(Object.keys(session.environment), [envName]);
+        assert.ok(args.includes('shell_environment_policy.exclude=["OEP_HELP_MCP_TOKEN"]'));
         headers = { Authorization: 'Bearer ' + session.environment[envName] };
       } else {
         const file = claude ? args[args.indexOf('--mcp-config') + 1] : join(work, '.cursor', 'mcp.json');
