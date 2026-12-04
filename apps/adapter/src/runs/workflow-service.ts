@@ -496,6 +496,11 @@ export class WorkflowService {
     }
     if (context.current?.() === false) throw unavailable();
     const { parameters, ...checked } = checkWorkflow(workflow);
+    if (checked.companyKind && origin !== 'owner') {
+      // Chat can offer the owner form, but only the owner-side run may use the local connectors.
+      if (this.company && origin === 'chat' && context.inTurn) throw new HttpError(422, 'workflow-form-required');
+      throw unavailable();
+    }
     if (checked.plan.some(step => isOfficeTarget(step.target)) && !this.office) throw unavailable();
     if (mode === 'run' && (origin !== 'owner' || !context.hostOwner && !context.channel) &&
         checked.plan.some(step => step.target === targets.knowledgeCard)) throw unavailable();
@@ -510,7 +515,7 @@ export class WorkflowService {
     const bound = bindWorkflowParameters(fields, values, limits.bytes, settings);
     this.bindUploads(fields, bound, context.channel);
     if (checked.plan.length > limits.steps) throw new HttpError(422, 'workflow-budget-steps', { limit: limits.steps });
-    if (checked.companyKind && (!this.company || origin !== 'owner')) throw unavailable();
+    if (checked.companyKind && !this.company) throw unavailable();
     if (checked.companyKind === 'salesOrders' && (!this.salesOrders || context.channel)) throw unavailable();
     const officeTrial = mode === 'preview' && checked.salesWorkbook && origin === 'chat';
     if (!officeTrial && origin !== 'owner' && checked.plan.some(step => step.target === targets.checkpoint)) {

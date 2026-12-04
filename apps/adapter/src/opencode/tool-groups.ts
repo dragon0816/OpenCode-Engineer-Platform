@@ -119,6 +119,6 @@ export function toolUseGuidance({ knowledge, web }: { knowledge: boolean; web: b
     'Answer greetings, thanks and questions you can answer reliably on your own directly, without calling tools.',
     'When a task needs several independent lookups, request them together in one response.',
     'Do not repeat a tool call with the same arguments in a turn; use its earlier result.',
-    knowledge && web && 'For company, product or internal questions, ask the granted knowledge base (oep_knowledge_ask) first and search the web only for what it does not cover.',
+    knowledge && web && 'For company, product or internal information questions, ask the granted knowledge base (oep_knowledge_ask) first and search the web only for what it does not cover.',
   ].filter(Boolean).join(' ');
 }

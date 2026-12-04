@@ -26,6 +26,7 @@ import { activeWebSearch, failedSearchFallback, reportedSearch, runWebSearch, se
   type SearchProvider, type SearchReport } from '../opencode/web-search.ts';
 import { biQuerySkill } from '../opencode/bi-query-skill.ts';
 import { knowledgeFirst } from '../opencode/knowledge-first.ts';
+import { workflowChatGuidance } from '../opencode/workflow-guidance.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { skillResourceArgs } from '../runs/capability-library.ts';
 import { legacyWorkspace } from '../runs/agent-ledger.ts';
@@ -2486,6 +2487,18 @@ export class ChatService {
         'When a token, password or key is needed, call oep_request_secret with a label, a reason and its destination. Never ask the owner to paste a secret into chat, and never repeat one. You only learn saved, cancelled, expired or waiting.' : '';
       const knowledgeGuidance = knowledgeFirst(this.grantedKnowledge(scope.vaults, scope.permissions),
         allowedModelTool(scope.permissions, webSearchTool));
+      let workflowGuidance = '';
+      if (!task && scope.origin === 'web' && projectRevision === undefined) {
+        const library = this.ledger.capabilityLibrary();
+        const store = this.ledger.workflowStore();
+        const workflowTools = Boolean(this.workflows && this.runtime.toolTickets);
+        workflowGuidance = workflowChatGuidance({
+          workflows: library.workflows(workflow => ({ approved: store.approved(workflow) })),
+          grantedWorkflows: workflowTools ? scope.workflows : store.grants(scope.agentID),
+          workflowTools, installedSkills: library.skillNames(), grantedSkills: admitted.skills.map(({ name }) => name),
+          availableSkills: scope.skills.map(({ name }) => name),
+        });
+      }
       const additional = [quote, parts.text, fileReferences, earlierFiles, referenceContext, output, assistant, knowledgeGuidance, biQuerySkill(scope.bi), resultContext,
         workflowContext, docsGuidance, proposalGuidance, secretGuidance]
         .filter(Boolean).join('\n\n');
@@ -2794,7 +2807,8 @@ export class ChatService {
             return { run: job.id, status, outputs, error, ...(failed && { failedStep: failed }),
               ...(status !== 'succeeded' && { isError: true }) };
           } catch (error) {
-            if (error instanceof HttpError && ['workflow-checkpoint-channel', 'workflow-parameters-invalid', 'office-confirmation-required'].includes(error.detail.code)) {
+            if (error instanceof HttpError && ['workflow-form-required', 'workflow-checkpoint-channel',
+              'workflow-parameters-invalid', 'office-confirmation-required'].includes(error.detail.code)) {
               const draft = this.workflows.get(id);
               const parameters = objectRecord(args.parameters) ?? {};
               const prefill = Object.fromEntries(workflowFields(draft).filter(field =>
@@ -3008,8 +3022,8 @@ export class ChatService {
           for (const group of groups) kept.add(group);
           this.engagedGroups.set(session.id, kept);
         },
-        toolGuidance: toolUseGuidance({ knowledge: allowedModelTool(scope.permissions, knowledgeTool),
-          web: [webSearchTool, webReadTool, searxngTool].some(name => allowedModelTool(scope.permissions, name)) }),
+        toolGuidance: [workflowGuidance, toolUseGuidance({ knowledge: allowedModelTool(scope.permissions, knowledgeTool),
+          web: [webSearchTool, webReadTool, searxngTool].some(name => allowedModelTool(scope.permissions, name)) })].filter(Boolean).join('\n\n'),
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential, knowledgeGuidance !== ''),
         scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue, reject: attempt?.reject,

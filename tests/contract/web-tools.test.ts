@@ -450,7 +450,8 @@ test('Exa puts HTTP 402, reported MCP quota failures and network outages on a de
 test('an assistant with granted knowledge asks it before searching the web and cites it', () => {
   assert.equal(knowledgeFirst([], true), '');
   const guidance = knowledgeFirst([{ id: 'synthetic-rf', title: 'Synthetic RF notes', kind: 'bi', about: 'Synthetic tester options', local: true }], true);
-  assert.match(guidance, /^Knowledge first\. .*ask the relevant knowledge base with oep_knowledge_ask before anything else.*cite the knowledge base/);
+  assert.match(guidance, /^Knowledge first\. .*ask the relevant knowledge base with oep_knowledge_ask before other searches.*cite the knowledge base/);
+  assert.match(guidance, /capability guidance when the owner asks to produce a named Workflow or Skill result/);
   assert.match(guidance, /Call oep_web_search only when the knowledge base has no answer .*or when the owner asks to search the web/);
   assert.match(guidance, /"id":"synthetic-rf","title":"Synthetic RF notes","kind":"bi","about":"Synthetic tester options","edition":"本機・未發布/);
   assert.doesNotMatch(knowledgeFirst([{ id: 'synthetic-rf', title: 'Synthetic RF notes' }], false), /oep_web_search/);
