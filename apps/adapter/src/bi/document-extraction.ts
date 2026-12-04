@@ -35,12 +35,14 @@ import { BiAssist, dashboardProposal, verifiedQuotes } from './assist.ts';
 import type { AssistStage, AssistDraft } from './assist-types.ts';
 import { analysisResults, domainSnapshot } from './domain-dashboard.ts';
 import { exportSchemaReference, readWorkingRepository, schemaDefinitions } from './working-repository.ts';
-import { conversionMarkdownLimit, convertedMarkdown, editedSegments } from './conversion-markdown.ts';
+import { conversionEditSections, conversionEditorMarkdown, conversionMarkdownLimit, convertedMarkdown, editedSegments,
+  stripConversionMarkers } from './conversion-markdown.ts';
 import { parseCardMarkdown, verifyCardMarkdown } from './card-markdown.ts';
 import type { MarkdownIssue } from './card-markdown.ts';
 import { editReviewCard, reviewCardDocument } from './review-card-markdown.ts';
 import { atRepo } from '../../../launcher/src/paths.ts';
-import { bundleFromProjection, builtinConvertSkill, conversionAssetPath, conversionBlocked, conversionNeedsAck, convertAgentOutput, convertGatewaySections, convertPolicy, ConvertFiles,
+import { bundleFromProjection, builtinConvertSkill, conversionAssetPath, conversionBlocked, conversionNeedsAck,
+  convertAgentOutput, convertGatewaySections, convertPolicy, ConvertFiles,
   importConvertSkill, referencedConversionAssets, relativeAsset, validateConversion,
   type ConvertAgent, type ConvertAgentOutput, type ConvertChoice, type ConvertIssue, type ConvertPolicy, type SkillPackage } from './convert-bundle.ts';
 import { DelegationError } from '../runs/delegation-ledger.ts';
@@ -100,7 +102,7 @@ type Checkpoint = { target: SchemaTarget; consent: boolean; settings: PipelineSe
   packDomain?: string; scheduled?: ScheduledReview };
 type StoredStatus = ExtractionStatus & { pending?: Pending; checkpoint?: Checkpoint; settingsKey?: string; testedWith?: string;
   conversionVersion?: number; reingesting?: string[]; reviewTesting?: PipelineSettings['testing']; selectedCandidates?: string[];
-  htmlCharset?: string; batchSources?: { id: string; source: string; revision: number }[] };
+  htmlCharset?: string; acknowledgedConversionRevision?: number; batchSources?: { id: string; source: string; revision: number }[] };
 type ConvertedSegment = Projection['segments'][number] & { ref?: string };
 type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?: string; mode?: PipelineMode;
   scheduled?: ScheduledReview; ocr?: OcrOptions; domain?: unknown; packDomain?: unknown; reconvert?: boolean; inbox?: InboxBuild;
@@ -1152,10 +1154,11 @@ export class DocumentExtraction {
   private withReviewState(body: string): ExtractionStatus {
     const stored = JSON.parse(body) as StoredStatus;
     this.applyRunDeletions(stored);
+    this.refreshConversionIssues(stored);
     this.refreshAssessmentIssues(stored);
     const { pending, checkpoint, settingsKey: _settingsKey, testedWith, conversionVersion: _conversionVersion,
       reingesting: _reingesting, reviewTesting: _reviewTesting, selectedCandidates: _selectedCandidates, htmlCharset: _htmlCharset,
-      batchSources: _batchSources,
+      batchSources: _batchSources, acknowledgedConversionRevision: _acknowledgedConversionRevision,
       ...status } = stored;
     const document = status.source;
     document.originalHTML = this.hasOriginalHTML(status) || undefined;
@@ -1214,7 +1217,7 @@ export class DocumentExtraction {
         ...(typeof markdown === 'string' && source && revision && conversionPreview(editedSegments(markdown, source, revision.revision))) };
       if (stale && !status.scheduled) {
         if (status.reviewId && !status.publication) status.staleReviewId = status.reviewId;
-        status.state = 'converted';
+        status.state = this.conversionOnHold(status) ? 'needs-attention' : 'converted';
         status.stage = 'convert';
         delete status.reviewState;
         delete status.reviewId;
@@ -1258,8 +1261,12 @@ export class DocumentExtraction {
     const revision = scope ? this.knowledge.reviewStore.conversionRevision(scope) : undefined;
     const projection = revision?.artifact ? this.projection(revision.artifact) : this.originalProjection(status);
     const original = convertedMarkdown(projection.segments);
-    return { original, markdown: revision?.markdown ?? original, revision: revision?.revision ?? 0,
-      edited: revision?.markdown != null, actor: revision?.actor, at: revision?.at, manifest: projection.bundle };
+    const editable = projection.bundle ? conversionEditorMarkdown(projection.segments) : original;
+    const markdown = revision?.markdown;
+    return { original, markdown: markdown == null ? original : stripConversionMarkers(markdown),
+      editorMarkdown: markdown ?? editable, originalEditorMarkdown: editable, revision: revision?.revision ?? 0,
+      edited: markdown != null, actor: revision?.actor, at: revision?.at,
+      manifest: projection.bundle && { ...projection.bundle, issues: status.conversionIssues ?? projection.bundle.issues } };
   }
 
   conversionAsset(id: string, asset: unknown) {
@@ -1352,25 +1359,51 @@ export class DocumentExtraction {
     const status = this.load(id);
     const scope = this.conversionKey(status);
     if (!scope || this.running) throw new Error('Converted source cannot be edited');
-    const { original } = this.conversionMarkdown(id);
-    const markdown = value === null ? null : string(value, 'conversion Markdown', conversionMarkdownLimit).replace(/\r\n?/g, '\n');
-    if (markdown !== null && (Buffer.byteLength(markdown) > conversionMarkdownLimit ||
+    const { original, originalEditorMarkdown } = this.conversionMarkdown(id);
+    const edited = value === null ? null : string(value, 'conversion Markdown', conversionMarkdownLimit + originalEditorMarkdown.length - original.length)
+      .replace(/\r\n?/g, '\n');
+    const markdown = edited === originalEditorMarkdown || edited === original ? null : edited;
+    if (markdown !== null && (Buffer.byteLength(stripConversionMarkers(markdown)) > conversionMarkdownLimit ||
         editedSegments(markdown, scope, 0).length > 1500)) throw new Error('Conversion Markdown exceeds the source limit');
-    const repairing = status.stage === 'convert' && status.state === 'needs-attention' && markdown !== null && markdown !== original;
-    if (repairing) {
-      const projection = this.originalProjection(status);
-      const issues = validateConversion([{ locator: 'owner-edit', text: markdown }], ['owner-edit'],
-        new Set(projection.bundle?.assets.map(({ path }) => path)));
-      if (conversionBlocked(issues) || conversionNeedsAck(issues)) throw new Error('Check the edited Markdown and asset links');
-    }
-    this.knowledge.reviewStore.reviseConversion(scope, version, markdown === original ? null : markdown, this.conversionReviews(status, scope));
-    if (repairing) {
-      status.conversionAcknowledged = true;
-      status.state = 'converted';
+    const store = this.knowledge.reviewStore;
+    const artifact = store.conversionRevision(scope)?.artifact;
+    const projection = artifact ? this.projection(artifact) : this.originalProjection(status);
+    const issues = this.conversionEditIssues(projection, markdown);
+    const previous = store.conversionRevision(scope)?.revision;
+    const revision = store.reviseConversion(scope, version, markdown, this.conversionReviews(status, scope));
+    status.conversionIssues = issues;
+    if (revision?.revision !== previous) delete status.conversionAcknowledged;
+    if (status.stage === 'convert') {
+      status.state = this.conversionOnHold(status) ? 'needs-attention' : 'converted';
       status.mode = 'step';
-      this.save(status);
     }
+    this.save(status);
     return { conversion: this.conversionMarkdown(id), run: this.status(id)! };
+  }
+
+  private conversionEditIssues(projection: Projection, markdown: string | null) {
+    const { bundle, segments, sourceSegments, sourceMarkdown } = projection;
+    if (markdown === null) return bundle?.issues ?? [];
+    const paths = new Set(bundle?.assets.map(({ path }) => path) ??
+      Object.keys(projection.assets ?? {}).map(asset => 'bi-asset:' + asset));
+    if (!bundle) return validateConversion([{ locator: 'owner-edit', text: markdown }], ['owner-edit'], paths);
+    const edited = conversionEditSections(markdown, segments);
+    const inventory = projection.inventory ?? [...segments.map(({ locator }) => locator),
+      ...bundle.issues.filter(({ code }) => code === 'coverage').map(({ detail }) => detail)];
+    const issues = validateConversion(edited, inventory, paths, sourceSegments ?? (sourceMarkdown === convertedMarkdown(segments) ? segments : undefined));
+    if (!edited.length) issues.push(...validateConversion([{ locator: 'source', text: markdown }], ['source'], paths)
+      .filter(({ code }) => code === 'unsafe-markup'));
+    // Older bundles retained the reader Markdown without its section boundaries.
+    if (!sourceSegments && sourceMarkdown && sourceMarkdown !== convertedMarkdown(segments)) {
+      issues.push(...validateConversion([{ locator: 'source', text: stripConversionMarkers(markdown) }], ['source'], paths,
+        [{ locator: 'source', text: sourceMarkdown }]).filter(({ code }) => ['table', 'link', 'asset', 'video'].includes(code)));
+    }
+    return [...issues, ...bundle.issues.filter(({ severity }) => severity === 'notice')];
+  }
+
+  private conversionOnHold(status: StoredStatus) {
+    return conversionBlocked(status.conversionIssues) ||
+      (!status.scheduled && !status.conversionAcknowledged && conversionNeedsAck(status.conversionIssues));
   }
 
   private conversionReviews(status: StoredStatus, scope: string) {
@@ -1395,15 +1428,18 @@ export class DocumentExtraction {
     const projection = artifact ? this.projection(artifact) : this.originalProjection(stored);
     const sourceText = source.format === 'text' && source.retained ?
       this.convertFiles.original(source.retained, documentFileLimit).subarray(0, conversionMarkdownLimit).toString('utf8') :
-      projection.sourceMarkdown;
+      projection.sourceSegments ? convertedMarkdown(projection.sourceSegments) : projection.sourceMarkdown;
     return { ...result, sourceText: sourceText ?? convertedMarkdown(projection.segments), projected: source.format !== 'text' };
   }
 
   acknowledgeConversion(id: string) {
     const status = this.load(id);
-    if (this.running || status.trial || status.sourceRemoved || status.stage !== 'convert' || status.state !== 'needs-attention' ||
+    if (this.running || status.trial || status.sourceRemoved ||
+        (this.conversionCurrent(status) && (status.stage !== 'convert' || status.state !== 'needs-attention')) ||
         conversionBlocked(status.conversionIssues) || !conversionNeedsAck(status.conversionIssues)) throw new Error('BI conversion cannot continue');
     status.conversionAcknowledged = true;
+    const scope = this.conversionKey(status);
+    status.acknowledgedConversionRevision = scope ? this.knowledge.reviewStore.conversionRevision(scope)?.revision : undefined;
     status.state = 'converted';
     status.mode = 'step';
     this.save(status);
@@ -1439,6 +1475,7 @@ export class DocumentExtraction {
       }
       parent.conversionIssues = trial.conversionIssues;
       parent.conversionAcknowledged = acknowledged;
+      parent.acknowledgedConversionRevision = store.conversionRevision(scope)?.revision;
       this.save(parent);
       trial.conversionAcknowledged = acknowledged;
     }
@@ -1462,8 +1499,21 @@ export class DocumentExtraction {
     if (!row) throw new Error('Unknown BI build');
     const status = JSON.parse(String(row.status)) as StoredStatus;
     this.applyRunDeletions(status);
+    this.refreshConversionIssues(status);
     this.refreshAssessmentIssues(status);
     return status;
+  }
+
+  private refreshConversionIssues(status: StoredStatus) {
+    const scope = !status.sourceRemoved && this.conversionKey(status);
+    const revision = scope && this.knowledge.reviewStore.conversionRevision(scope);
+    if (!revision) return;
+    const projection = revision.artifact ? this.projection(revision.artifact) : this.originalProjection(status);
+    status.conversionIssues = this.conversionEditIssues(projection, revision.markdown);
+    if (status.acknowledgedConversionRevision !== revision.revision && status.conversionAcknowledged && revision.markdown !== null) {
+      delete status.conversionAcknowledged;
+    }
+    if (status.stage === 'convert' && status.state === 'converted' && this.conversionOnHold(status)) status.state = 'needs-attention';
   }
 
   private applyRunDeletions(status: StoredStatus) {
@@ -1700,6 +1750,7 @@ export class DocumentExtraction {
       const run = this.load(id);
       const source = this.conversionKey(run);
       if (!source || run.sourceRemoved || run.vault !== status.vault) return [];
+      if (this.conversionOnHold(run)) throw new Error('BI conversion cannot continue');
       const revision = store.conversionRevision(source)?.revision ?? 0;
       segments += this.convertedSegments({ ...run, conversionVersion: revision }).length;
       return [{ id, source, revision }];
@@ -1776,7 +1827,7 @@ export class DocumentExtraction {
       status.conversion = { extractor, removedBlocks, ...conversionPreview(segments) };
       const scope = this.conversionKey(status);
       if (scope) status.conversionVersion = this.knowledge.reviewStore.conversionRevision(scope)?.revision;
-      if (conversionBlocked(status.conversionIssues) || !status.scheduled && conversionNeedsAck(status.conversionIssues)) {
+      if (this.conversionOnHold(status)) {
         status.state = 'needs-attention';
         this.save(status);
       } else if (intakeVault) {
@@ -1822,6 +1873,7 @@ export class DocumentExtraction {
     const status = this.load(id);
     if (status.trial) throw new Error('Adopt the conversion trial before extracting');
     if (status.sourceRemoved && status.stage === 'convert') throw new Error('BI source has been removed');
+    if (this.conversionOnHold(status)) throw new Error('BI conversion cannot continue');
     const stale = !this.conversionCurrent(status);
     if (stale && !status.checkpoint && status.vault) {
       const existing = [...this.targets()].find(([, target]) => target.vault === status.vault && target.schema.id === status.schema);
@@ -2345,7 +2397,7 @@ export class DocumentExtraction {
     const preferred = this.model?.();
     const visionAlias = (rasterCapable ? agentAllowed : allowVision) && settings.ocr.mode !== 'local' ? vision?.select(preferred) : undefined;
     const richKey = skill && (rasterCapable || kind === 'html') ? sha256(canonical([
-      'rich-reader-v1', kind, charset, source.sha256, skill.files.size ? skill.id : sha256(skill.instructions),
+      'rich-reader-v2', kind, charset, source.sha256, skill.files.size ? skill.id : sha256(skill.instructions),
       status.convertPolicy!.agent, source.url ?? '', [...imageOrigins].sort(),
       htmlExtractorVersion, settings.ocr, visionAlias ?? '', allowVision, agentAllowed, removeClutter,
     ])) : undefined;
@@ -2424,7 +2476,8 @@ export class DocumentExtraction {
     const makeBundle = (expected?: Projection['segments']) =>
       bundleFromProjection(projection, policy, inventory, digest => this.assetInfo(digest), expected, source.url);
     const original = makeBundle();
-    projection.sourceMarkdown = original.markdown;
+    projection.sourceSegments = original.segments;
+    projection.inventory = inventory;
     projection.segments = original.segments;
 
     const apply = (output: unknown) => {
@@ -2481,8 +2534,8 @@ export class DocumentExtraction {
             } : { encoding: 'projection' }) },
             sections: group, assets: scriptOutput.manifest.assets,
           }, signal, alias, authorized, 16_384, 240_000);
-          if (!('content' in response)) throw new ExtractionError('model');
           if (response.truncated) return undefined;
+          if (!('content' in response)) throw new ExtractionError('model');
           return convertAgentOutput(parseModelJson(response.content), group);
         });
         apply(result);

@@ -8,12 +8,13 @@ import type { BiSchemaTemplate } from '../../../../packages/knowledge/src/bi/sch
 import type { ConvertManifest } from './convert-bundle.ts';
 
 export type Segment = { locator: string; text: string; title?: string; anchor?: string; empty?: boolean; unit?: 'blank' | 'unsupported';
-  ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number };
+  ocr?: OcrProvenance; lines?: OcrLine[]; width?: number; height?: number; visuals?: string[] };
 export type PageStatus = { locator: string; status: 'text-layer' | 'local' | 'model' | 'failed'; unit?: 'blank';
   ocr?: OcrProvenance; warning?: string };
 export type Projection = { sha256: string; title: string; segments: Segment[]; pages?: PageStatus[]; htmlVersion?: string; removedBlocks?: number;
   images?: { asset: string; urls: string[]; chart: boolean; embedded?: { mime: string; base64: string } }[];
-  assets?: Record<string, string>; imageSources?: { asset: string; urls: string[] }[]; bundle?: ConvertManifest; sourceMarkdown?: string };
+  assets?: Record<string, string>; imageSources?: { asset: string; urls: string[] }[]; bundle?: ConvertManifest; sourceMarkdown?: string;
+  sourceSegments?: Segment[]; inventory?: string[] };
 export type CustomConvert = { files: ReadonlyMap<string, Uint8Array>; projection: Buffer };
 export const convertAssetMethod = 'bi.asset';
 export const convertImageLimit = 8 * 1024 * 1024;

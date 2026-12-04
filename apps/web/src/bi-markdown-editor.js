@@ -206,7 +206,7 @@ export function appendConversionMarkdown(target, markdown, api, id, signal) {
   });
 }
 
-export async function conversionEditor(api, panel, title, run, updated, active, savedFirst = false) {
+export async function conversionEditor(api, panel, title, run, updated, active, savedFirst, checkList) {
   const { body, signal } = panel;
   const { id } = run;
   if (body.childElementCount) return;
@@ -226,8 +226,13 @@ export async function conversionEditor(api, panel, title, run, updated, active, 
     input.wrap = 'soft';
     input.setAttribute('aria-label', resolveText(message('biMarkdown.source')));
     input.dataset.biMarkdown = 'source';
-    input.value = saved.markdown;
+    input.value = saved.editorMarkdown ?? saved.markdown;
+    if (saved.originalEditorMarkdown && saved.originalEditorMarkdown !== saved.original) {
+      edit.append(element('p', message('biConvert.editSections')));
+    }
     edit.append(input);
+    const checks = element('div');
+    checks.append(checkList(run));
     const comparison = element('details');
     comparison.open = saved.edited;
     const content = element('div');
@@ -236,21 +241,24 @@ export async function conversionEditor(api, panel, title, run, updated, active, 
     const { strip } = editorTabs(edit, preview, showPreview => {
       if (!showPreview) return;
       preview.replaceChildren();
-      appendConversionMarkdown(preview, input.value, api, id, signal);
+      showPreviewMarkdown();
     }, false);
     let saving = false;
     const save = button(message('ui.save'), () => revise(input.value), 'save-source');
     save.classList.add('bi-primary');
     const revert = button(message('biMarkdown.revert'), () => revise(null), 'revert');
+    function showPreviewMarkdown() {
+      appendConversionMarkdown(preview, input.value.replace(/^<!-- oep:section \S+ -->[ \t]*(?:\n[ \t]*\n|\n|$)/gm, ''), api, id, signal);
+    }
     function render() {
-      save.disabled = saving || input.value === saved.markdown;
+      save.disabled = saving || input.value === (saved.editorMarkdown ?? saved.markdown);
       revert.disabled = saving || !saved.edited;
       setText(audit, saved.at ? message('biMarkdown.audit', { actor: message('biMarkdown.owner'), date: formatDate(saved.at) }) : '');
-      if (comparison.open) content.replaceChildren(diff(saved.original, input.value));
+      if (comparison.open) content.replaceChildren(diff(saved.originalEditorMarkdown ?? saved.original, input.value));
     }
     async function revise(markdown) {
       if (saving || signal.aborted || !active()) return;
-      if (markdown === null && input.value !== saved.markdown && !revert.dataset.confirm) {
+      if (markdown === null && input.value !== (saved.editorMarkdown ?? saved.markdown) && !revert.dataset.confirm) {
         revert.dataset.confirm = 'true';
         setText(status, message('biMarkdown.discardWarning'));
         return;
@@ -261,9 +269,10 @@ export async function conversionEditor(api, panel, title, run, updated, active, 
         const result = await api.call('bi.reviseconversion', { id, revision: saved.revision, markdown });
         if (signal.aborted) return;
         saved = result.conversion;
-        input.value = saved.markdown;
+        input.value = saved.editorMarkdown ?? saved.markdown;
         comparison.open = saved.edited;
-        if (!preview.hidden) { preview.replaceChildren(); appendConversionMarkdown(preview, input.value, api, id, signal); }
+        if (!preview.hidden) { preview.replaceChildren(); showPreviewMarkdown(); }
+        checks.replaceChildren(checkList(result.run));
         setText(status, result.run.conversion.stale ? message('biMarkdown.stale') : message('biMarkdown.saved'));
         updated(result.run);
       } catch (error) { if (!signal.aborted) setText(status, errorText(error)); }
@@ -272,7 +281,7 @@ export async function conversionEditor(api, panel, title, run, updated, active, 
     comparison.addEventListener('toggle', render);
     input.addEventListener('input', () => { delete revert.dataset.confirm; render(); });
     const converted = element('div');
-    converted.append(status, strip, edit, preview, comparison, actions(save, revert), audit);
+    converted.append(status, checks, strip, edit, preview, comparison, actions(save, revert), audit);
     sourceViews(api, panel, run, title, converted, undefined, savedFirst);
     render();
   } catch (error) {

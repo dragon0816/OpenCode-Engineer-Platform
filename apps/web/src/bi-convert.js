@@ -16,6 +16,7 @@ const checkLabels = {
   'unsupported': detail => message('biConvert.issue.unsupported', { detail }),
   'office-projection': () => message('biConvert.issue.officeProjection'),
   markup: detail => message('biConvert.issue.markup', { detail }),
+  'unsafe-markup': detail => message('biConvert.issue.unsafeMarkup', { detail }),
 };
 
 export function canAcknowledgeConversion(run) {

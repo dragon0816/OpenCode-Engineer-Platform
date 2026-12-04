@@ -8,15 +8,15 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { convertPolicy, importConvertSkill, validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
-import { withConversionWarnings } from '../../apps/adapter/src/telegram/progress.ts';
 import { convertAssetReceiver, convertImageLimit, documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
+import { withConversionWarnings } from '../../apps/adapter/src/telegram/progress.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
 import { syntheticDocx } from '../fixtures/knowledge/office.ts';
-import { syntheticWorkbook } from '../fixtures/office-preview.ts';
+import { syntheticPng, syntheticWorkbook } from '../fixtures/office-preview.ts';
 
 const skill = '---\nname: synthetic-converter\ndescription: A synthetic test conversion.\n---\nRetain evidence.\n';
 const script = 'def convert(kind, data, projection):\n    return projection\n';
@@ -70,6 +70,54 @@ test('BI conversion checks coverage, table dimensions, hyperlinks, media and emb
     { code: 'asset', detail: 'missing.png' },
     { code: 'markup', detail: 'page:1', severity: 'warning' },
   ]);
+});
+
+test('BI blocks raw scripts and event attributes while leaving ordinary HTML reviewable', () => {
+  const text = '<SCRIPT\ntype="text/plain">fixture</SCRIPT>\n' +
+    '<img src="assets/image-1.png" oNeRrOr = "fixture">\n<div title="test onclick=example">Label</div>';
+  const check = (text: string) => validateConversion([{ locator: 'page:1', text }], ['page:1'], new Set(['assets/image-1.png']));
+  assert.deepEqual(check(text), [{ code: 'unsafe-markup', detail: 'page:1' }, { code: 'markup', detail: 'page:1', severity: 'warning' }]);
+  assert.deepEqual(check('<div title="test onclick=example">Label</div>'), [{ code: 'markup', detail: 'page:1', severity: 'warning' }]);
+  assert.deepEqual(check('`<script>literal</script>`\n\n~~~html\n<div onclick="example">Literal</div>\n~~~'), []);
+  assert.deepEqual(validateConversion([{ locator: 'page:1', text: '<div' }, { locator: 'page:2', text: 'onclick="fixture">' }],
+    ['page:1', 'page:2'], new Set()), [{ code: 'unsafe-markup', detail: 'converted.md' }]);
+});
+
+test('Markdown revisions keep blocking issues until the original sections, table, link and image are restored', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const required = '| Sensor | Reading |\n| --- | --- |\n| Alpha | 13 |\n\n' +
+    '[Manual](https://example.invalid/manual)\n\n![Chart](assets/image-1.png)';
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async () => ({ content: JSON.stringify({
+    sections: [{ locator: 'paragraph:1', text: '<script>fixture</script>' }],
+    images: [{ asset: 'image:2', urls: [], chart: false, embedded: { mime: 'image/png', base64: syntheticPng(2).toString('base64') } }],
+  }) }) } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const worker: typeof documentWorker = async <T>(_args: string[], input: Buffer) => ({ sha256: sha256(input), title: '', segments: [
+    { locator: 'paragraph:1', text: required.replace('assets/image-1.png', 'bi-asset:image:1') },
+    { locator: 'paragraph:2', text: 'Synthetic appendix.' },
+  ], images: [{ asset: 'image:1', urls: [], chart: false, embedded: { mime: 'image/png', base64: syntheticPng().toString('base64') } }] }) as T;
+  const options = { worker, signal: AbortSignal.timeout(20_000), bundles: true, mode: 'step' as const, choices: { agent: 'gateway:fake' } };
+  try {
+    const initial = extraction.start({ ref: 'review.md', bytes }, extraction.choices()[0].id, true, options);
+    const run = await until(async () => !extraction.busy() ? extraction.status(initial.id) : undefined);
+    assert.equal(run.state, 'needs-attention');
+    assert.ok(run.conversionIssues?.some(({ code }) => code === 'unsafe-markup'));
+    const { editorMarkdown: editor, manifest } = extraction.conversionMarkdown(run.id);
+    assert.deepEqual(manifest?.assets.map(({ path }) => path), ['assets/image-1.png']);
+    const incomplete = extraction.reviseConversion(run.id, 0, editor.replace('<script>fixture</script>', 'Edited synthetic content.'));
+    assert.equal(incomplete.run.state, 'needs-attention');
+    assert.deepEqual(new Set(incomplete.run.conversionIssues?.map(({ code }) => code)), new Set(['coverage', 'table', 'link', 'asset']));
+    assert.throws(() => extraction.acknowledgeConversion(run.id), /cannot continue/);
+    assert.throws(() => extraction.resume(run.id, options), /cannot continue/);
+    const restored = extraction.reviseConversion(run.id, 1, `<!-- oep:section paragraph%3A1 -->\n\n${required}\n\n` +
+      '<!-- oep:section paragraph%3A2 -->\n\nSynthetic appendix.');
+    assert.equal(restored.run.state, 'converted');
+    assert.deepEqual(restored.conversion.manifest?.issues, []);
+    assert.doesNotMatch(restored.conversion.markdown, /oep:section/);
+    assert.equal(store.conversionRevision(sha256(JSON.stringify([run.vault, run.source.ref, run.source.documentId])), 1)?.revision, 1);
+    assert.equal(extraction.reviseConversion(run.id, 2, null).run.state, 'needs-attention');
+  } finally { await extraction.close(); store.close(); }
 });
 
 test('BI resolves domain and source choices, retains trials and marks dependent reviews for re-extraction on adoption', async t => {
@@ -388,8 +436,13 @@ test('large image bundles, unsupported art, and empty source units remain review
     entry.writeUInt32BE(crc32(entry.subarray(4, -4)), entry.length - 4);
     return entry;
   };
-  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
-    chunk('IDAT', deflateSync(raster, { level: 0 })), chunk('IEND', Buffer.alloc(0))]);
+  const image = (firstPixel: number) => {
+    raster[1] = firstPixel;
+    return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+      chunk('IDAT', deflateSync(raster, { level: 0 })), chunk('IEND', Buffer.alloc(0))]);
+  };
+  const png = image(0);
+  const otherPng = image(1);
   assert.ok(png.length > 1024 * 1024);
   try {
     const target = extraction.choices()[0];
@@ -401,13 +454,14 @@ test('large image bundles, unsupported art, and empty source units remain review
         `<w:r><w:drawing><a:blip r:embed="r${index}"/></w:drawing></w:r>`).join('')}</w:p></w:body>`));
     office['word/_rels/document.xml.rels'] = strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
       media.map((name, index) => `<Relationship Id="r${index}" Type="${rel}/image" Target="media/${name}"/>`).join('') + '</Relationships>');
-    for (const name of media) office['word/media/' + name] = name.endsWith('.emf') ? Buffer.alloc(88, 1) : png;
+    for (const name of media) office['word/media/' + name] = name.endsWith('.emf') ? Buffer.alloc(88, 1) : name === 'three.png' ? otherPng : png;
     const document = await ready(extraction.start({ ref: 'figures.docx', bytes: Buffer.from(zipSync(office, { level: 0 })) },
       target.id, false, options).id);
     assert.equal(document!.state, 'needs-attention');
     const manifest = extraction.conversionMarkdown(document!.id).manifest!;
-    assert.equal(manifest.assets.length, 1);
-    assert.equal(extraction.conversionMarkdown(document!.id).markdown.match(/assets\/image-1\.png/g)?.length, 3);
+    assert.equal(manifest.assets.length, 2);
+    assert.equal(extraction.conversionMarkdown(document!.id).markdown.match(/assets\/image-1\.png/g)?.length, 2);
+    assert.match(extraction.conversionMarkdown(document!.id).markdown, /assets\/image-2\.png/);
     assert.ok(manifest.assets.every(({ bytes }) => bytes === png.length));
     assert.deepEqual(manifest.issues.map(({ code, severity }) => [code, severity]), [['unsupported', 'warning']]);
     assert.equal(extraction.acknowledgeConversion(document!.id).state, 'converted');
@@ -424,7 +478,8 @@ test('large image bundles, unsupported art, and empty source units remain review
       bytes: pdf(['q 0 0 1 rg 40 40 200 200 re f Q', stream('Readable synthetic appendix.')]) }, target.id, false, options).id);
     assert.equal(noText!.state, 'needs-attention');
     assert.deepEqual(extraction.conversionMarkdown(noText!.id).manifest?.sections.map(({ status }) => status), ['unsupported', 'converted']);
-    assert.equal(extraction.reviseConversion(noText!.id, 0, 'Owner transcribed the synthetic appendix.').run.state, 'converted');
+    const repaired = extraction.conversionMarkdown(noText!.id).editorMarkdown.replace(/(<!-- oep:section page%3A1 -->)\n+/, '$1\n\nOwner transcription.\n\n');
+    assert.equal(extraction.reviseConversion(noText!.id, 0, repaired).run.state, 'converted');
 
     const workbook = syntheticWorkbook([{ name: 'Empty', rows: [] }, { name: 'Measurements', rows: [[{ value: 'Sensor' }], [{ value: 13 }]] }]);
     const sheet = await ready(extraction.start({ ref: 'sheets.xlsx', bytes: Buffer.from(workbook) }, target.id, false, options).id);

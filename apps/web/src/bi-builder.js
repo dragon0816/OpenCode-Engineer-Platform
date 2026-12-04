@@ -1875,7 +1875,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       }
       if (current?.id === result.id) draw(result, false);
       else { ledger.set(result.id, result); drawSources(); }
-    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)), savedFirst);
+    }, () => !busy && scope === packDomain && matchingRuns(true).some(item => item.id === run.id && sourceInScope(item)),
+    savedFirst, conversionCheckList);
   }
 
   async function reconvertSource(run) {

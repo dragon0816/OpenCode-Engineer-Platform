@@ -1112,7 +1112,8 @@ test('edits conversion and card Markdown, revalidates evidence and opens immutab
         await assertEditorRoom('source');
         assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(activePanel + ' > h2')}).textContent`), 'synthetic-markdown.md');
         assert.match(await editorValue('source'), /13 mm/);
-        await fill(browser, panel('source'), '# Calibration\n\n' + editedQuote + '\n' + context);
+        const originalMarkdown = await editorValue('source');
+        await fill(browser, panel('source'), originalMarkdown.replace(originalQuote, editedQuote + '\n' + context));
         await clickEditor('preview');
         assert.equal(await browser.evaluate('document.querySelector("#chat-files .bi-markdown-preview strong")?.textContent'), 'verified context');
         await clickEditor('save-source');

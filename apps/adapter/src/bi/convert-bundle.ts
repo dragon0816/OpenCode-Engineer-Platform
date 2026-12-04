@@ -15,7 +15,7 @@ export const convertRevisionFormat = 'oep.bi.convert/v1';
 export type ConvertChoice = { skill?: string; agent?: string };
 export type ConvertPolicy = { skill: string; agent: string };
 export type ConvertIssue = { code: 'coverage' | 'table' | 'link' | 'asset' | 'limit' | 'video' | 'agent-skipped' |
-  'unsupported' | 'office-projection' | 'markup'; detail: string; severity?: 'warning' | 'notice' };
+  'unsupported' | 'office-projection' | 'markup' | 'unsafe-markup'; detail: string; severity?: 'warning' | 'notice' };
 export const conversionBlocked = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ code, severity }) => code !== 'agent-skipped' && !severity));
 export const conversionNeedsAck = (issues?: ConvertIssue[]) => Boolean(issues?.some(({ severity }) => severity === 'warning'));
 export type ConvertAsset = { path: string; mime: string; sha256: string; bytes: number };
@@ -25,7 +25,6 @@ export type ConvertManifest = { format: typeof convertRevisionFormat; source: st
 export type SkillPackage = { id: string; name: string; instructions: string; files: Map<string, Uint8Array> };
 export type ConvertAgent = { id: string; label: string; provider: string };
 export type ConvertAgentOutput = { sections: { locator: string; text: string }[]; images?: Projection['images'] };
-
 type AgentSection = ConvertAgentOutput['sections'][number];
 type SectionPart = AgentSection & { separator: string };
 
@@ -200,13 +199,16 @@ function structure(markdown: string, refs: ReadonlyMap<string, string>) {
     tables.push(valid ? `${width}x${rows}` : 'invalid');
   }
   let markup = false;
-  for (const [tag] of proseLines.join('\n').matchAll(/(?<!\\)<\/?[a-z][\w-]*(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*|\/?)>/gi)) {
-    markup = true;
+  let unsafeMarkup = false;
+  for (const [tag, name, attributes] of proseLines.join('\n').matchAll(/(?<!\\)<\/?([a-z][\w-]*)(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi)) {
+    if (name.toLowerCase() === 'script' || [...attributes.matchAll(/[^\s/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g)]
+      .some(([attribute]) => /^on[a-z][\w:-]*\s*=/i.test(attribute))) unsafeMarkup = true;
+    else markup = true;
     for (const [, name, double, single, bare] of tag.matchAll(/\s(href|src|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
       links.push({ image: name.toLowerCase() !== 'href', href: double ?? single ?? bare });
     }
   }
-  return { tables, links, markup };
+  return { tables, links, markup, unsafeMarkup };
 }
 
 export function referencedConversionAssets(sections: AgentSection[]) {
@@ -231,21 +233,26 @@ function sectionAnchors(segments: Segment[]) {
 
 export function validateConversion(segments: Segment[], inventory: readonly string[], paths: ReadonlySet<string>, expected?: Segment[]) {
   const issues: ConvertIssue[] = [];
+  const reported = new Set<string>();
   const report = (code: ConvertIssue['code'], detail: string, severity?: ConvertIssue['severity']) => {
-    if (!issues.some(issue => issue.code === code && issue.detail === detail && issue.severity === severity)) {
+    const key = JSON.stringify([code, detail, severity]);
+    if (!reported.has(key)) {
+      reported.add(key);
       issues.push({ code, detail, ...(severity && { severity }) });
     }
   };
   const locators = new Set<string>();
   const anchors = sectionAnchors(segments);
+  const expectedLocators = new Set(inventory);
   const refs = linkDefinitions(segments);
   const priorRefs = expected && linkDefinitions(expected);
   const byLocator = new Map(expected?.map(segment => [segment.locator, segment]));
   for (const { locator, text, empty, unit = empty ? 'blank' : undefined } of segments) {
-    if (locators.has(locator) || !unit && !text.trim()) report('coverage', locator);
+    if (!expectedLocators.has(locator) || locators.has(locator) || !unit && !text.trim()) report('coverage', locator);
     if (unit === 'unsupported') report('unsupported', locator, 'warning');
     locators.add(locator);
-    const { tables, links, markup } = structure(text, refs);
+    const { tables, links, markup, unsafeMarkup } = structure(text, refs);
+    if (unsafeMarkup) report('unsafe-markup', locator);
     if (markup) report('markup', locator, 'warning');
     if (tables.includes('invalid')) report('table', locator);
     for (const { image, href } of links) {
@@ -269,17 +276,21 @@ export function validateConversion(segments: Segment[], inventory: readonly stri
     for (const video of before.text.matchAll(/video at original (?:page|slide) \d+/g)) {
       if (!text.includes(video[0])) report('video', locator);
     }
+    if (before.visuals?.some(visual => !text.includes(visual))) report('coverage', locator);
   }
   for (const locator of inventory) if (!locators.has(locator)) report('coverage', locator);
   if (!segments.length) report('coverage', 'source');
+  if (segments.length > 1 && segments.some(({ text }) => /<\/?[a-z]/i.test(text)) &&
+      !issues.some(({ code }) => code === 'unsafe-markup') && structure(segments.map(({ text }) => text).join('\n\n'), refs).unsafeMarkup) {
+    report('unsafe-markup', 'converted.md');
+  }
   if (segments.length > 1500 || segments.reduce((total, item) => total + Buffer.byteLength(item.text) + 2, 0) > conversionMarkdownLimit) {
     report('limit', 'converted.md');
   }
-  // Always keep at least one blocking issue ahead of notices when returning a bounded report.
-  return issues.sort((a, b) => Number(Boolean(a.severity)) - Number(Boolean(b.severity))).slice(0, 100);
+  return issues.sort((a, b) => Number(Boolean(a.severity)) - Number(Boolean(b.severity)));
 }
 
-export function convertAgentOutput(value: unknown, segments: Segment[]): ConvertAgentOutput {
+export function convertAgentOutput(value: unknown, segments: readonly AgentSection[]): ConvertAgentOutput {
   if (!value || typeof value !== 'object' || !Array.isArray((value as ConvertAgentOutput).sections)) throw new Error('Invalid conversion result');
   const { sections, images } = value as ConvertAgentOutput;
   const locators = new Set(segments.map(({ locator }) => locator));
@@ -318,8 +329,8 @@ export function bundleFromProjection(projection: Projection, policy: ConvertPoli
     }) : text };
   });
   let markdown = '';
-  const sections = segments.map(({ locator, text, unit, empty }) => {
-    if (markdown) markdown += '\n\n';
+  const sections = segments.map(({ locator, text, unit, empty }, index) => {
+    if (index) markdown += '\n\n';
     const start = markdown.length;
     markdown += text;
     return { locator, start, end: markdown.length, status: unit ?? (empty ? 'blank' : 'converted') as 'blank' | 'converted' | 'unsupported' };
