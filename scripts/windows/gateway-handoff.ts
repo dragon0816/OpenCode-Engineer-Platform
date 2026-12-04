@@ -11,10 +11,10 @@ import { builtinGatewayConnection, findBuiltinGateway, findGateway, findOtherLoc
 import type { GatewayHomes } from '../../apps/adapter/src/llm-gateway/detect.ts';
 import type { GatewayCli } from '../../apps/adapter/src/llm-gateway/control.ts';
 import { findLocalGatewayUpstream, importGatewayUpstream, startConfiguredGateway } from '../../apps/adapter/src/llm-gateway/import-upstream.ts';
-import { firewallHelperScript, lanHistoryFile, querySetupFirewall } from '../../apps/adapter/src/llm-gateway/lan.ts';
+import { firewallHelperScript, lanHistoryFile, querySetupFirewall, rememberLanUse } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import type { CommandRunner, FirewallRemovalReport } from '../../apps/adapter/src/llm-gateway/lan.ts';
 import { installGatewayRuntime, runtimeAvailable, runtimeChanged, withGatewaySetup } from '../../apps/adapter/src/llm-gateway/runtime.ts';
-import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
+import { builtinGatewayHome, gatewayInstallMode, gatewaySetupConfigFile, masterKeyName, parseGatewaySetupConfig } from '../../apps/adapter/src/llm-gateway/setup-config.ts';
 import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from '../../apps/adapter/src/llm-gateway/port.ts';
 import { installBuiltinGateway } from '../../apps/adapter/src/llm-gateway/install.ts';
 import type { BuiltinSetupProgress } from '../../apps/adapter/src/llm-gateway/install.ts';
@@ -100,10 +100,18 @@ export async function inspectGatewayChoice(setupDir: string, handoffPath: string
     : sameLocalGateway(address, builtin) ? 'local' : 'existing';
   const detectOther = !silent || presetMode === 'remote' || !currentMode && !presetMode;
   const other = detectOther ? (await findOtherLocalGateway(handoffPath, homes, fetchGateway)).found : undefined;
-  const lan = installed ? fields(await readJson(join(homes.oep!, 'gateway.json')).catch(() => undefined))?.allow_lan === true : false;
+  const allowLan = Boolean(homes.oep &&
+    fields(await readJson(join(homes.oep, 'gateway.json')).catch(() => undefined))?.allow_lan === true);
+  const lan = installed && allowLan;
+  let previouslySharedLan = Boolean(homes.oep && (allowLan || await isFile(join(homes.oep, lanHistoryFile))));
+  if (homes.oep && !previouslySharedLan) {
+    const { handoff } = await readHandoff(join(homes.oep, 'handoff.json'));
+    previouslySharedLan = Boolean(handoff && 'keyName' in handoff && handoff.keyName === masterKeyName &&
+      await isBuiltinHandoff({ ...handoff, source: 'handoff' }, homes.oep));
+  }
   const defaultMode = currentMode === 'remote' ? 'remote' : lan ? 'lan' : 'local';
   return { currentMode, defaultMode, existingLocal: currentMode === 'existing' || Boolean(other), installed,
-    previouslySharedLan: Boolean(homes.oep && await isFile(join(homes.oep, lanHistoryFile))),
+    previouslySharedLan,
     legacyLanPreset: preset?.allowLan === true, presetMode, currentLan: lan, hasSetupConfig: Boolean(parseGatewaySetupConfig(preset)) };
 }
 
@@ -190,6 +198,7 @@ async function refreshInstalledGateway(options: BuiltinRefreshOptions, runtime: 
   try {
     const changed = await runtimeChanged(source, home);
     const status = await cli(['status']).catch(() => undefined);
+    if (status?.json?.allow_lan === true) await rememberLanUse(home);
     const running = status?.json?.ours === true && status.json.state !== 'stopped';
     if (changed && running) await cli(['stop']);
     try { await install(source, home); }

@@ -419,6 +419,11 @@ try {
     $target = $null
     $builtin = $null
     $builtinPort = $null
+    $builtinStatusPath = Join-Path $DataRoot 'gateway-builtin.status'
+    $priorFirewallPending = $false
+    if ($GatewayFirewallPendingFile -and [IO.File]::Exists($builtinStatusPath)) {
+        try { $priorFirewallPending = ([IO.File]::ReadAllText($builtinStatusPath).Trim() -ceq 'builtin-firewall-removal-pending') } catch { }
+    }
     $hasBuiltinPayload = [IO.File]::Exists((Join-Path $payload 'vendor\llm-gateway\wheels.json'))
     $localSelected = $mode -cin @('local', 'lan')
     if ($choice -and $localSelected) {
@@ -498,7 +503,7 @@ try {
                     # The first launch verifies and adopts this explicit choice even if credential persistence failed in setup.
                     [IO.File]::WriteAllText($builtinSetup, 'local')
                 } elseif ($localSelected -or $mode -ceq 'remote') { [IO.File]::Delete($builtinSetup) }
-                if ($builtin) { [IO.File]::WriteAllText((Join-Path $DataRoot 'gateway-builtin.status'), $builtin) }
+                if ($builtin) { [IO.File]::WriteAllText($builtinStatusPath, $builtin) }
             }
         } catch {
             Write-SetupLog 'gateway apply settings-failed'
@@ -528,7 +533,7 @@ try {
         }
         if ($GatewayFirewallPendingFile) {
             $firewallNotice = if ($builtin -ceq 'builtin-firewall-removal-pending') { 'pending' }
-                elseif ($script:firewallQueryUnavailable -and ($choice.currentLan -or $choice.previouslySharedLan -or $mode -ceq 'lan')) { 'unknown' }
+                elseif ($script:firewallQueryUnavailable -and ($choice.currentLan -or $choice.previouslySharedLan -or $priorFirewallPending -or $mode -ceq 'lan')) { 'unknown' }
             if ($firewallNotice) { try { [IO.File]::WriteAllText($GatewayFirewallPendingFile, $firewallNotice) } catch { } }
         }
         Write-SetupProgress 'complete'

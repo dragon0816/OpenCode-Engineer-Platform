@@ -10,7 +10,8 @@ import { join } from 'node:path';
 export const firewallRuleName = 'OEP-LLM-Gateway-LAN';
 export const firewallHelperScript = 'scripts/windows/Set-OEPGatewayFirewall.ps1';
 export const lanHistoryFile = 'lan-used';
-export const rememberLanUse = (home: string) => writeFile(join(home, lanHistoryFile), '').catch(() => {});
+export const rememberLanUse = (home: string) => writeFile(join(home, lanHistoryFile), '', { flag: 'wx' }).catch(() => {});
+export const gatewayRuleExists = (rule: FirewallRuleState) => rule === 'present' || rule === 'disabled';
 export const powerShellSwitches = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'] as const;
 /** Windows ERROR_CANCELLED: the owner declined the UAC prompt. */
 export const elevationDeclined = 1223;

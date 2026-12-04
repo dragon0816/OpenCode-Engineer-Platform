@@ -6,7 +6,7 @@ import { gatewayRefreshError, gatewayToken, gatewayTokenDue, gatewayTokenValid, 
 import type { GatewayCli } from './control.ts';
 import type { GatewayHomes } from './detect.ts';
 import { findLocalGatewayUpstream } from './import-upstream.ts';
-import { changeFirewallRule, firewallHelperScript, firewallRuleState, querySetupFirewall, rememberLanUse, removeGatewayFirewallRule } from './lan.ts';
+import { changeFirewallRule, firewallHelperScript, firewallRuleState, gatewayRuleExists, querySetupFirewall, rememberLanUse, removeGatewayFirewallRule } from './lan.ts';
 import type { CommandRunner, FirewallRemovalReport } from './lan.ts';
 import { builtinGatewayPort, chooseGatewayPort, validGatewayPort } from './port.ts';
 import { installGatewayRuntime, runtimeAvailable, withGatewaySetup } from './runtime.ts';
@@ -109,6 +109,7 @@ async function prepareBuiltinGateway(options: BuiltinInstallOptions): Promise<Ga
   } else if (options.onFirewallRemoval) {
     const query = options.firewall ?? querySetupFirewall;
     const rule = await firewallRuleState(query);
+    if (gatewayRuleExists(rule)) await rememberLanUse(home);
     const removal = await removeGatewayFirewallRule(rule, port, join(source, firewallHelperScript),
       options.silent ? 'silent-setup' : 'defer-to-settings', query, options.onFirewallRemoval);
     if (removal === 'skipped') lan = 'builtin-firewall-removal-pending';

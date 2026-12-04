@@ -376,7 +376,15 @@ test('setup defaults to the built-in gateway or the current remote connection', 
   writeFileSync(join(builtin, 'gateway.env'), '');
   const builtInChoice = () => inspectGatewayChoice(root, path, 'http://127.0.0.1:4100', { oep: builtin }, fetchGateway);
   writeFileSync(join(builtin, 'gateway.json'), '{"port":4100,"allow_lan":false}');
-  assert.equal((await builtInChoice()).defaultMode, 'local');
+  const loopback = await builtInChoice();
+  assert.equal(loopback.defaultMode, 'local');
+  assert.equal(loopback.previouslySharedLan, false);
+  writeFileSync(join(builtin, 'handoff.json'), JSON.stringify({ ...handoff, baseUrl: 'http://127.0.0.1:4100',
+    healthUrl: 'http://127.0.0.1:4100/health/liveliness', installDir: builtin, keyFile: join(builtin, 'gateway.env'),
+    keyName: 'LITELLM_MASTER_KEY' }));
+  const legacyLan = await builtInChoice();
+  assert.equal(legacyLan.defaultMode, 'local');
+  assert.equal(legacyLan.previouslySharedLan, true);
   writeFileSync(join(builtin, 'gateway.json'), '{"port":4100,"allow_lan":true}');
   assert.equal((await builtInChoice()).defaultMode, 'lan');
 });
@@ -477,7 +485,8 @@ else throw new Error('Unexpected Gateway write');
     copyFileSync(resolve('scripts/windows/OEP-Maintenance.ps1'), join(root, 'OEP-Maintenance.ps1'));
     const powerShell = join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
 
-    for (const scenario of ['fresh-remote', 'keep-remote', 'early-remote', 'early-lan', 'choose-local', 'unknown-rule', 'unknown-rule-after-lan', 'silent-preset', 'silent-keep',
+    for (const scenario of ['fresh-remote', 'keep-remote', 'early-remote', 'early-lan', 'choose-local', 'unknown-rule', 'unknown-rule-after-lan',
+      'unknown-rule-legacy-settings', 'unknown-rule-legacy-status', 'silent-preset', 'silent-keep',
       'existing-local', 'existing-lan', 'existing-adopt', 'no-ticket-en', 'no-ticket-zh'] as const) {
       await t.test(scenario, async () => {
         const dir = join(root, scenario);
@@ -518,6 +527,14 @@ else throw new Error('Unexpected Gateway write');
           const home = join(dir, 'fixture-gateway');
           mkdirSync(home);
           writeFileSync(join(home, 'lan-used'), '');
+        }
+        if (scenario === 'unknown-rule-legacy-settings') {
+          const home = join(dir, 'fixture-gateway');
+          mkdirSync(home);
+          writeFileSync(join(home, 'gateway.json'), '{"port":4100,"allow_lan":true}');
+        }
+        if (scenario === 'unknown-rule-legacy-status') {
+          writeFileSync(join(data, 'gateway-builtin.status'), 'builtin-firewall-removal-pending');
         }
         if (scenario === 'silent-preset') {
           writeFileSync(join(dir, 'oep-gateway.json'), JSON.stringify({ mode: 'remote' }));
@@ -567,7 +584,7 @@ else throw new Error('Unexpected Gateway write');
         }
         if (unknownRule) {
           assert.match(setupLog, /gateway firewall-removal-failed rule-query-unavailable\r?\ngateway install-builtin builtin-sign-in-pending/);
-          if (scenario === 'unknown-rule-after-lan') assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');
+          if (scenario !== 'unknown-rule') assert.equal(readFileSync(firewallPending, 'utf8'), 'unknown');
           else assert.equal(existsSync(firewallPending), false);
           assert.equal(existsSync(join(dir, 'gateway-setup-result.txt')), false, 'a generic stage does not establish a sign-in failure');
         } else if (chooseLocal) {
