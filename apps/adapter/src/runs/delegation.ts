@@ -4,9 +4,9 @@ import type { Destination } from '../channels/transport.ts';
 import type { ChatService, DelegatedTurnLease, Turn } from '../http/chat.ts';
 import type { BiService } from '../bi/service.ts';
 import type { IntakeDispatcher } from '../plugins/intake.ts';
-import { delegationArgs, externalDelegationArgs } from '../opencode/delegation-tools.ts';
+import { delegationArgs, delegationResultArgs, externalDelegationArgs } from '../opencode/delegation-tools.ts';
 import { ModelSeat } from '../opencode/model-seat.ts';
-import { delegateTool, listSpecialistsTool } from '../opencode/permissions.ts';
+import { delegateTool, delegationResultTool, listSpecialistsTool } from '../opencode/permissions.ts';
 import { MiB, type AttachmentService } from './attachments.ts';
 import { DelegationError, type DelegationResult } from './delegation-ledger.ts';
 import type { Dispatcher } from './dispatcher.ts';
@@ -296,7 +296,7 @@ export class DelegationService {
   }
 
   invoke(name: string, args: Record<string, unknown>, turn: ParentTurn, signal: AbortSignal) {
-    if (name !== listSpecialistsTool && name !== delegateTool) return;
+    if (name !== listSpecialistsTool && name !== delegateTool && name !== delegationResultTool) return;
     try {
       signal.throwIfAborted();
       const { store, session, input, channel } = turn;
@@ -309,6 +309,11 @@ export class DelegationService {
           run?.run.sessionID !== session.upstreamID || run.run.state !== 'running' ||
           run.hash !== this.requestHash(input) || !this.allows(input.id, store.runStore)) {
         throw new DelegationError('DELEGATION_FORBIDDEN');
+      }
+      if (name === delegationResultTool) {
+        // The orchestrator reads a result of its own conversation again, whenever it needs it. Reading changes nothing.
+        if (!delegationResultArgs(args)) throw new DelegationError('DELEGATION_ARGUMENTS_INVALID');
+        return this.ledger.resultFor(store.runStore, session.id, args.delegationId) ?? { errorCode: 'DELEGATION_NOT_FOUND' };
       }
       const external = channel ? undefined : this.external;
       if (name === listSpecialistsTool && !Object.keys(args).length) {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
 import type { GatewayTrace } from '../../apps/adapter/src/opencode/gateway.ts';
-import { builderToolNames, delegateTool, knowledgeTool, listSpecialistsTool, pythonTool, samePermissions, statusTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { builderToolNames, delegateTool, delegationResultTool, knowledgeTool, listSpecialistsTool, pythonTool, samePermissions, statusTool, webSearchTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { officeToolNames } from '../../apps/adapter/src/opencode/office-tools.ts';
 import { estimateTokens, promptParts } from '../../apps/adapter/src/opencode/prompt-size.ts';
 import { compactSkillCatalog, toolUseGuidance, withheldGuidance, withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
@@ -18,7 +18,15 @@ test('tool groups wait until the Skill is loaded, a group tool was used or the o
   const plain = withheldTools([{ role: 'user', content: 'OK' }], 'OK');
   for (const name of [...builderToolNames, pythonTool, ...officeToolNames, 'oep_prepare_project']) assert.ok(plain.withheld.has(name), name);
   assert.ok(!plain.withheld.has(statusTool));
-  assert.deepEqual(plain.groups.map(({ name }) => name), ['builder', 'python', 'office', 'install']);
+  assert.deepEqual(plain.groups.map(({ name }) => name), ['builder', 'python', 'office', 'delegation-results', 'install']);
+  // Reading a delegation's result again is offered while the conversation has a finished delegation (the chat service
+  // keeps the group then), after the tool was used, or when the owner's words are about a delegation. A plain turn
+  // does not carry its definition.
+  assert.ok(plain.withheld.has(delegationResultTool));
+  assert.ok(!withheldTools([{ role: 'user', content: 'OK' }], 'OK', new Set(['delegation-results'])).withheld.has(delegationResultTool));
+  assert.ok(!withheldTools([], '上次交辦的結果是什麼？').withheld.has(delegationResultTool));
+  assert.ok(!withheldTools([{ role: 'assistant', tool_calls: [{ function: { name: delegationResultTool, arguments: '{}' } }] }], 'OK')
+    .withheld.has(delegationResultTool));
 
   const building = withheldTools([], 'Build a Workflow from this SOP');
   assert.ok(!building.withheld.has('oep_build_write'), 'builder offered by the owner words');

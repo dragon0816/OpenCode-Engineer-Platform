@@ -15,6 +15,7 @@ export const biQueryTool = 'oep_bi_query';
 export const workflowTool = 'oep_workflow_run';
 export const listSpecialistsTool = 'oep_list_specialists';
 export const delegateTool = 'oep_delegate_to_specialist';
+export const delegationResultTool = 'oep_delegation_result';
 export const webReadTool = 'oep_web_read';
 export const webSearchTool = 'oep_web_search';
 export const browserTool = 'oep_browser';
@@ -27,7 +28,7 @@ export const builderToolNames = ['oep_capability_catalog', 'oep_capability_forma
   'oep_build_assemble'] as const;
 export const pythonTool = 'oep_python';
 export const brokerToolNames: readonly string[] = [statusTool, readFileTool, writeFileTool, writeWorkbookTool, knowledgeTool, biQueryTool,
-  workflowTool, listSpecialistsTool, delegateTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
+  workflowTool, listSpecialistsTool, delegateTool, delegationResultTool, webReadTool, webSearchTool, browserTool, webTestTool, searxngTool, ...builderToolNames, pythonTool,
   docsTool, ...ownerProductTools.map(({ name }) => name), secretRequestTool, ...officeToolNames, terminalTool];
 
 type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolean;
@@ -77,6 +78,7 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   if (scope.delegation && scope.agentID === 'main' && (scope.origin === 'web' || scope.origin === 'channel')) {
     allow(listSpecialistsTool);
     allow(delegateTool);
+    allow(delegationResultTool);
   }
   for (const name of scope.custom ?? []) {
     if (/^oep_custom_[a-f0-9]{32}_[a-z0-9_]{1,120}$/.test(name)) allow(name);

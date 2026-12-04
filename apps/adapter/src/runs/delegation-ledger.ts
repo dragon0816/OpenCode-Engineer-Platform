@@ -79,6 +79,9 @@ export function parseDelegationBudgets(input: Record<string, unknown>) {
   return budget;
 }
 
+/** How much of an earlier delegation's summary every later turn carries, in characters. */
+export const earlierSummaryLength = 150;
+
 export class DelegationError extends Error {
   readonly code: string;
   readonly item?: string;
@@ -240,10 +243,35 @@ export class DelegationLedger {
     return { ...row, completionOutboxed };
   }
 
+  /** Whether a conversation has a finished delegation, so its turns are offered the tool that reads a result again. */
+  hasFinished(store: DelegationParent['store'], sessionId: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM delegations WHERE parent_store=? AND parent_session_id=? AND finished_at IS NOT NULL LIMIT 1')
+      .get(store, sessionId));
+  }
+
+  /**
+   * One delegation of this conversation for the orchestrator that reads it again: the whole summary that was kept, the
+   * files it exported and, when it did not succeed, why. Nothing for a delegation of another conversation.
+   */
+  resultFor(store: DelegationParent['store'], sessionId: string, id: string) {
+    const row = this.db.prepare(`SELECT d.status,d.result,a.name FROM delegations d JOIN agents a ON a.id=d.target_agent_id
+      WHERE d.id=? AND d.parent_store=? AND d.parent_session_id=?`).get(id, store, sessionId);
+    if (!row) return;
+    const { status, name } = row;
+    if (!row.result) return { delegationId: id, specialist: name, status };
+    const { summary, files, reviewRef, reasonCode, reasonDetail, changes } = JSON.parse(String(row.result)) as DelegationResult;
+    return { delegationId: id, specialist: name, status, ...(summary && { summary }),
+      ...(files?.length && { files: files.map(({ fileId, name: file, bytes, mime }) => ({ fileId, name: file, bytes, mime })) }),
+      ...(reviewRef && { reviewId: reviewRef.reviewId }), ...(changes && { changedFiles: changes.count }),
+      ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(reasonDetail && { reasonDetail }) }) };
+  }
+
   /**
    * The finished delegations of a conversation for its next turn. One that finished after `since` (the start of the
-   * conversation's previous turn) has not been given to a turn yet and comes with its summary; an earlier one was
-   * given then, and is only listed (`earlier`).
+   * conversation's previous turn that the model answered) has not been given to a turn yet and comes with its summary.
+   * An earlier one was given then and is listed with the start of its summary (`earlier`): the turn that carried the
+   * whole result leaves the history window after one turn with many tool calls, and the orchestrator must still know
+   * what each delegation was. It reads the whole result again with `oep_delegation_result`.
    */
   context(parent: DelegationParent, before: number, since = 0) {
     const rows = this.db.prepare(`SELECT d.id,d.status,d.result,d.finished_at AS finishedAt,a.name FROM delegations d
@@ -254,7 +282,10 @@ export class DelegationLedger {
       const { summary, files, reviewRef, reasonCode, reasonDetail } = JSON.parse(String(result)) as DelegationResult;
       const earlier = Number(finishedAt) <= since;
       // A delegation that did not succeed tells the orchestrator why, so it can tell a used-up plan from a sign-in.
-      return { delegationId: id, specialist: name, status, ...(!earlier && { summary: summary?.slice(0, 500).toWellFormed() }),
+      const text = summary?.replace(/\s+/g, ' ').trim() ?? '';
+      const short = [...text].length > earlierSummaryLength ? [...text].slice(0, earlierSummaryLength).join('') + '…' : text;
+      return { delegationId: id, specialist: name, status,
+        ...(earlier ? short && { summary: short } : { summary: summary?.slice(0, 500).toWellFormed() }),
         fileIds: files?.map((file) => file.fileId), reviewId: reviewRef?.reviewId, earlier,
         ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(!earlier && reasonDetail && { reasonDetail }) }) };
     });
