@@ -86,9 +86,11 @@ const stack = (line: string) => /^at .+\(?.+:\d+:\d+\)?$/.test(line) || /^(?:nod
 const lines = (output: string) => output.replace(ansi, '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 
 /** The part of a plain-text error stream that says what went wrong, without the stack trace below an error. */
-function streamError(output: string | undefined) {
+function streamError(output: string | undefined, errorsOnly = false) {
   if (!output) return;
   const kept = lines(output).filter(line => !stack(line) && !/^[{}[\]]$/.test(line));
+  // Of standard output only the lines that report a failure are quoted: the rest can be the conversation.
+  if (errorsOnly) return kept.filter(line => errorLine.test(line)).slice(0, 4).join(' ') || undefined;
   // The first line that says "error" starts the message; otherwise the end of the stream is the best there is.
   const start = kept.findIndex(line => /error|failed|denied|limit|unauthori|not logged|expired|invalid|unexpected|usage/i.test(line));
   return (start >= 0 ? kept.slice(start, start + 4) : kept.slice(-3)).join(' ') || undefined;
@@ -114,9 +116,16 @@ export function sanitizeHelperMessage(message: string, redact: (text: string) =>
   return sanitize(message, redact, messageLimit);
 }
 
-/** The end of an output stream, sanitized the same way (see {@link sanitizeHelperMessage}), at most 800 characters. */
-const tail = (output: string | undefined, redact: (text: string) => string) => {
-  const kept = output ? lines(output).filter(line => !stack(line)).slice(-12).join(' ⏎ ') : '';
+// What a line that reports a failure says. Used to tell such a line from the text around it.
+const errorLine = /error|fail|denied|refus|forbidden|limit|quota|unauthori|unauthenticated|not (?:logged|signed) in|log ?in|expired|invalid|unexpected|unknown|unrecognized|usage:|exception|panic|fatal|cannot|can't|could not|couldn't|unable|not found|missing|timed? ?out|exit code/i;
+
+/**
+ * The end of an output stream, sanitized the same way (see {@link sanitizeHelperMessage}), at most 800 characters.
+ * With `errorsOnly`, only the lines that report a failure are kept: the standard output of a CLI that printed no
+ * protocol can hold the conversation, or the text of a file it read, and that is not kept.
+ */
+const tail = (output: string | undefined, redact: (text: string) => string, errorsOnly = false) => {
+  const kept = output ? lines(output).filter(line => !stack(line) && (!errorsOnly || errorLine.test(line))).slice(-12).join(' ⏎ ') : '';
   return kept ? sanitize(kept, redact, tailLimit, true) : undefined;
 };
 
@@ -144,10 +153,10 @@ export function helperFailure(provider: Provider, receipt: Receipt, redact: (tex
   const stderr = tail(receipt.stderr, redact);
   if (stderr) diagnostics.stderr = stderr;
   if (protocol) { const sent = frameKinds(stdout); if (sent) diagnostics.frames = sent; }
-  else { const output = tail(stdout, redact); if (output) diagnostics.stdout = output; }
+  else { const output = tail(stdout, redact, true); if (output) diagnostics.stdout = output; }
   const reported = protocolError(provider, stdout) ?? streamError(receipt.stderr) ??
     // A CLI that prints its error as plain text on stdout (no protocol frame at all).
-    (protocol ? undefined : streamError(stdout));
+    (protocol ? undefined : streamError(stdout, true));
   if (!reported) return { diagnostics };
   // The whole error stream helps to classify, also when the protocol error is terse ("exit 1").
   const evidence = [reported, receipt.stderr?.replace(ansi, '').slice(-4000)].filter(Boolean).join('\n');

@@ -115,6 +115,26 @@ test('real outputs: Codex without a usable sign-in, a rejected argument, a rejec
     "Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY environment variable." }).code, 'external-cli-sign-in');
 });
 
+test('of plain-text output only the lines that report a failure are kept', () => {
+  // Review of 9a90d4f: the last twelve lines of a plain-text standard output were kept, whatever they were. A CLI that
+  // prints its answer as text, or a file it read, would have left that in the record.
+  const stdout = ['Here is the summary of the customer letter you asked for:', 'Dear Synthetic Customer, the contract value is 123456 and the terms are private.',
+    'def confidential_formula(x):', '    return x * 42', 'error: unexpected argument \'--sandbox\' found', '', 'Usage: agent [OPTIONS]',
+    'The remaining lines of the letter follow here.', 'Kind regards, Synthetic Owner'].join('\n');
+  const failure = helperFailure('cursor_agent', { exit: 2, stdout });
+  assert.equal(failure.code, 'external-cli-arguments');
+  assert.equal(failure.diagnostics.stdout, "error: unexpected argument '--sandbox' found ⏎ Usage: agent [OPTIONS]");
+  assert.equal(failure.message, "error: unexpected argument '--sandbox' found Usage: agent [OPTIONS]");
+  for (const kept of [failure.message, failure.diagnostics.stdout, JSON.stringify(failure)]) {
+    assert.doesNotMatch(String(kept), /customer letter|contract value|confidential_formula|Kind regards|remaining lines/);
+  }
+  // Plain text that reports nothing leaves only the exit code.
+  assert.deepEqual(helperFailure('cursor_agent', { exit: 3, stdout: 'The answer is 42.\nKind regards' }), { diagnostics: { exit: 3 } });
+  // The error stream is the CLI's own channel for this and is kept as before.
+  assert.equal(helperFailure('cursor_agent', { exit: 1, stdout: 'The answer is 42.', stderr: 'Error: workspace index is corrupted\nrun the repair command' })
+    .diagnostics.stderr, 'Error: workspace index is corrupted ⏎ run the repair command');
+});
+
 test('the argument checks use a run’s own arguments and read only what speaks against them', () => {
   const codex = cliArgumentChecks('codex_cli', '0.171.0');
   assert.deepEqual(codex.map(({ kind }) => kind), ['config', 'help', 'help']);
