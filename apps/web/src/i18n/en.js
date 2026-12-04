@@ -897,6 +897,7 @@ export default {
   'server.workflow-budget-exceeded': "The Workflow reached its budget.",
   'server.workflow-budget-time': "The Workflow reached its run time budget.",
   'server.workflow-budget-steps': "The Workflow has more steps than its step budget ({limit}).",
+  'server.workflow-form-required': "Open and complete this Workflow's form.",
   'server.workflow-budget-models': "The Workflow reached its model call budget.",
   'server.workflow-budget-data': "The Workflow reached its data budget.",
   'server.workflow-busy': "Workflow jobs are busy. Try again after a run finishes.",

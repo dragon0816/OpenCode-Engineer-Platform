@@ -897,6 +897,7 @@ export default {
   'server.workflow-budget-exceeded': "工作流程已達額度上限。",
   'server.workflow-budget-time': "工作流程已達執行時間額度上限（時間預算）。",
   'server.workflow-budget-steps': "工作流程的步驟數已達額度上限（步驟預算 {limit} 步）。",
+  'server.workflow-form-required': "請開啟並填寫此工作流程的表單。",
   'server.workflow-budget-models': "工作流程的模型呼叫次數已達額度上限（模型呼叫預算）。",
   'server.workflow-budget-data': "工作流程的資料量已達額度上限（資料預算）。",
   'server.workflow-busy': "工作流程正在執行。請等目前的執行結束後再試。",
