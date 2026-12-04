@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { unzipSync, zipSync } from 'fflate';
-import { buildHelp, publicHelp, readHelpTopics } from '../../scripts/help/build-help.mjs';
+import { buildHelp, mergeHelp, publicHelp, readHelpTopics } from '../../scripts/help/build-help.mjs';
 import { companyHelpZip } from '../../scripts/release/company-help.mjs';
 import { helpPath } from '../../apps/adapter/src/help/format.ts';
 import { searchHelp } from '../../apps/adapter/src/help/index.ts';
@@ -128,7 +128,7 @@ test('baseline lookups are granted to new assistants and the system line stays s
 
 for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
   test(provider + ' wiring exposes only authenticated help MCP tools for the helper lifetime', async () => {
-    const bundle = build();
+    const bundle = mergeHelp(build(), readHelpTopics(resolve('tests/fixtures/company-help'), 'company'));
     const root = mkdtempSync(join(resolve(process.env.OEP_DATA_DIR!), 'help-helper-'));
     const help = new OepHelp(bundle, async () => ({ version: bundle.release }));
     const session = await startHelperHelp(help, provider, root, new AbortController().signal);
@@ -169,6 +169,12 @@ for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
         const reply = await rpc('tools/call', { name, arguments: args });
         return JSON.parse(reply.result.content[0].text);
       };
+      const internalID = 'synthetic-company-help';
+      const query = { query: 'Synthetic internal installation exercise' };
+      assert.match(JSON.stringify(await help.invoke('oep_help_read', { id: internalID })), /OEP-HELP-EDITION-FIXTURE/);
+      assert.match(JSON.stringify(await help.invoke('oep_help_search', query)), /synthetic-company-help/);
+      assert.deepEqual(await call('oep_help_read', { id: internalID }), { state: 'error', code: 'help-topic-not-found' });
+      assert.doesNotMatch(JSON.stringify(await call('oep_help_search', query)), /synthetic-company-help|OEP-HELP-EDITION-FIXTURE|"edition":"company"/);
       assert.equal((await call('oep_help_search', { query: 'MCP 要怎麼設定？' })).topics[0].id, 'mcp');
       assert.match((await call('oep_help_read', { id: 'mcp' })).body['zh-TW'], /能力 → MCP/);
       assert.equal((await call('oep_status', {})).version, bundle.release);

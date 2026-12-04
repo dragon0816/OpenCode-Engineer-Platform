@@ -31,11 +31,13 @@ export const helpTools = [{
 
 export class OepHelp {
   readonly bundle: HelpBundle | undefined;
+  private readonly publicBundle: HelpBundle | undefined;
   private readonly status: (recent: readonly string[]) => Promise<object>;
   private readonly errors = new Map<string, number>();
 
   constructor(bundle: HelpBundle | undefined, status: (recent: readonly string[]) => Promise<object>) {
     this.bundle = bundle;
+    this.publicBundle = bundle && { ...bundle, edition: 'public', topics: bundle.topics.filter(topic => topic.edition === 'public') };
     this.status = status;
   }
 
@@ -44,7 +46,7 @@ export class OepHelp {
     if (code) this.errors.set(code, Date.now());
   }
 
-  invoke(name: unknown, input: unknown) {
+  invoke(name: unknown, input: unknown, audience: 'internal' | 'public' = 'internal') {
     const tool = helpTools.find(tool => tool.name === name);
     if (!tool) return;
     const args = input === undefined && name === statusTool ? {} : objectRecord(input);
@@ -54,9 +56,10 @@ export class OepHelp {
       const recent = [...this.errors].filter(([, at]) => at >= since).sort((a, b) => b[1] - a[1]).map(([code]) => code);
       return this.status(recent);
     }
-    if (name === helpReadTool) return readHelp(this.bundle, args.id as string);
+    const bundle = audience === 'public' ? this.publicBundle : this.bundle;
+    if (name === helpReadTool) return readHelp(bundle, args.id as string);
     const query = args.query as string;
     const lang = args.lang as HelpLanguage | undefined ?? (/\p{Script=Han}/u.test(query) ? 'zh-TW' : 'en');
-    return searchHelp(this.bundle, query, lang);
+    return searchHelp(bundle, query, lang);
   }
 }

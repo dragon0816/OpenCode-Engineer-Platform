@@ -18,7 +18,7 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
     invalidArguments: 'OEP help tool unavailable', failed: 'OEP help tool unavailable',
     async invoke(name, args, requestSignal) {
       if (signal.aborted || requestSignal.aborted) return;
-      const result = await help.invoke(name, args);
+      const result = await help.invoke(name, args, 'public');
       if (result === undefined || signal.aborted || requestSignal.aborted) return;
       return { content: [{ type: 'text', text: JSON.stringify(result) }], ...('state' in result && { isError: true }) };
     },
