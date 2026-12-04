@@ -62,6 +62,7 @@ const exact = new Set([
   'workers/python/oep_gateway/config.py', 'workers/python/oep_gateway/control.py', 'workers/python/oep_gateway/launcher.py',
   'workers/python/oep_gateway/patch.py', 'workers/python/oep_gateway/secrets_file.py', 'workers/python/oep_gateway/state.py',
   'workers/python/oep_gateway/token_refresh.py', 'workers/python/oep_gateway/negotiate.py',
+  'workers/python/oep_gateway/system_proxy.py',
   'workers/python/oep_gateway/refresh-token.ps1', 'workers/python/oep_gateway/register-logon.ps1',
   'scripts/plugins/bi.mjs', 'scripts/plugins/package.mjs',
   'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md',

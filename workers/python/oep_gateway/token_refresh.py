@@ -2,8 +2,8 @@
 
 The upstream answers the OIDC authorisation request with Negotiate (SPNEGO).
 Windows uses the credentials from logon through SSPI. A script file provides
-the same sign-in on installations without pywin32. This module validates the
-result before updating the token file and keeping its previous version.
+compatibility when SSPI is unavailable or a server or proxy rejects the
+native exchange. A validated token replaces the previous version on disk.
 """
 
 from __future__ import annotations
@@ -43,6 +43,18 @@ SCRIPT_FAILURES = {
     negotiate.EXIT_NO_COOKIE: (
         "no_token_issued",
         "The sign-in completed but no token was issued.",
+    ),
+    negotiate.EXIT_TLS: (
+        "sign_in_tls_failed",
+        "Windows sign-in could not establish a trusted TLS connection to the upstream.",
+    ),
+    negotiate.EXIT_HTTPS_REQUIRED: (
+        "sign_in_https_required",
+        "Windows sign-in requires an HTTPS upstream address.",
+    ),
+    negotiate.EXIT_PROXY: (
+        "sign_in_proxy_failed",
+        "Windows sign-in could not connect through the system proxy.",
     ),
 }
 
@@ -135,6 +147,17 @@ def load_sspi():
     return sspi
 
 
+def compatibility_token(service: str, sign_in_path: str, runner: Runner, timeout: float) -> tuple[int, str]:
+    completed = runner(script_command(service, sign_in_path), timeout)
+    if not completed.returncode:
+        token = next((line[len(TOKEN_PREFIX):].strip() for line in completed.stdout.splitlines()
+                      if line.startswith(TOKEN_PREFIX)), "")
+        return 0, token
+    if security_blocked(completed.stderr):
+        raise SecurityBlock()
+    return completed.returncode, ""
+
+
 def acquire(service: str, sign_in_path: str, runner: Runner) -> tuple[int, str]:
     ticket = check_ticket(runner)
     if ticket:
@@ -142,15 +165,12 @@ def acquire(service: str, sign_in_path: str, runner: Runner) -> tuple[int, str]:
     try:
         sspi = load_sspi()
     except ModuleNotFoundError:
-        completed = runner(script_command(service, sign_in_path), 120.0)
-        if not completed.returncode:
-            token = next((line[len(TOKEN_PREFIX):].strip() for line in completed.stdout.splitlines()
-                          if line.startswith(TOKEN_PREFIX)), "")
-            return 0, token
-        if security_blocked(completed.stderr):
-            raise SecurityBlock()
-        return completed.returncode, ""
-    return negotiate.get_token(service, sign_in_path, sspi)
+        return compatibility_token(service, sign_in_path, runner, 120.0)
+    result, token = negotiate.get_token(service, sign_in_path, sspi)
+    if result in {negotiate.EXIT_REJECTED, negotiate.EXIT_PROXY}:
+        fallback, token = compatibility_token(service, sign_in_path, runner, 45.0)
+        return (result, "") if fallback == negotiate.EXIT_NO_COOKIE else (fallback, token)
+    return result, token
 
 
 def service_of(settings: GatewaySettings) -> str:
@@ -191,6 +211,8 @@ def refresh(
             f"{renew_when_days_left:.0f}.",
             info.expires_at,
         )
+    if not service.lower().startswith("https://"):
+        return _failed(paths, *SCRIPT_FAILURES[negotiate.EXIT_HTTPS_REQUIRED])
     if platform != "win32":
         return _failed(paths, "not_windows", "Token refresh uses Windows sign-in; not Windows.")
     try:

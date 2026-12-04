@@ -8,6 +8,9 @@ const refreshMessages = {
   renewed: message('llmGateway.refresh-ok'), unchanged: message('llmGateway.refresh-ok'), not_due: message('llmGateway.refresh-ok'),
   no_kerberos_ticket: message('llmGateway.refresh-no-ticket'), kerberos_rejected: message('llmGateway.refresh-rejected'),
   'blocked-by-security-software': message('llmGateway.refresh-security-blocked'),
+  sign_in_tls_failed: message('llmGateway.refresh-tls-failed'),
+  sign_in_https_required: message('llmGateway.refresh-https-required'),
+  sign_in_proxy_failed: message('llmGateway.refresh-proxy-failed'),
   no_upstream: message('llmGateway.refresh-no-upstream'),
 };
 const stateMessages = (port) => ({
@@ -38,7 +41,7 @@ export const gatewayNeedsSignIn = view => Boolean(view?.managed && ['token-missi
 export function gatewayIssueText(view) {
   const { issue, port } = view;
   if (!issue) return stateMessages(port)[view.state];
-  if (gatewayNeedsSignIn(view) && ['no_kerberos_ticket', 'kerberos_rejected', 'blocked-by-security-software'].includes(view.refreshError)) {
+  if (gatewayNeedsSignIn(view) && view.refreshError && refreshMessages[view.refreshError]) {
     return refreshMessages[view.refreshError];
   }
   if (issue.code === 'config-invalid' && issue.line && issue.column) return message('llmGateway.issue-config-location', issue);

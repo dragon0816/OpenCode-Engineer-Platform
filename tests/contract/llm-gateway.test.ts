@@ -478,8 +478,16 @@ test('the gateway runtime is built from the bundled Python and verified wheels',
       'beta-1.0-py3-none-any.whl': { 'beta-1.0.data/platlib/beta.py': 'B = 2\n' },
     });
     const home = join(root, 'home');
+    const proxy = 'vendor/oep/oep-system-proxy.exe';
+    const helper = Buffer.from('synthetic WinHTTP helper');
+    mkdirSync(join(source, 'vendor/oep'), { recursive: true });
+    mkdirSync(join(source, 'config'), { recursive: true });
+    writeFileSync(join(source, proxy), helper);
+    writeFileSync(join(source, 'config/release.manifest.json'), JSON.stringify({ files: [{ path: proxy, sha256: sha256(helper) }] }));
     assert.equal(await installGatewayRuntime(source, home), 'installed');
     const runtime = join(home, 'runtime');
+    assert.deepEqual(readFileSync(join(runtime, 'oep-system-proxy.exe')), helper);
+    assert.equal(readFileSync(join(runtime, 'oep-system-proxy.sha256'), 'utf8').trim(), sha256(helper));
     assert.equal(readFileSync(join(runtime, 'python312._pth'), 'utf8'), 'python312.zip\r\n.\r\n');
     assert.ok(existsSync(join(runtime, 'Lib', 'site-packages', 'alpha', '__init__.py')));
     assert.ok(existsSync(join(runtime, 'Lib', 'site-packages', 'alpha.pth')));
@@ -520,7 +528,7 @@ test('setup reports a fixed reason when company sign-in is pending', async () =>
     const source = fakeRelease(root, {});
     const home = join(root, 'home');
     writeFileSync(join(root, 'oep-gateway.json'), JSON.stringify(config));
-    for (const code of ['kerberos_rejected', 'https://fixture.example.invalid/private']) {
+    for (const code of ['kerberos_rejected', 'sign_in_tls_failed', 'sign_in_https_required', 'https://fixture.example.invalid/private']) {
       const progress: unknown[] = [];
       const result = await installBuiltinGateway({ source, setupDir: root, home, version: '1.0.43', allowLan: false,
         installRuntime: async () => 'installed', portAvailable: async () => true,
@@ -530,7 +538,7 @@ test('setup reports a fixed reason when company sign-in is pending', async () =>
         onProgress: step => progress.push(step) });
       assert.equal(result, 'builtin-sign-in-pending');
       assert.deepEqual(progress.at(-1), { step: 'sign-in', result: 'failed',
-        reason: code === 'kerberos_rejected' ? code : 'status-unavailable' });
+        reason: code.startsWith('https:') ? 'status-unavailable' : code });
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -1194,7 +1202,7 @@ test('desktop setup reuses an established token on repair and signs in again aft
       copyFileSync(process.execPath, join(source, 'OEP.exe'));
       writeFileSync(join(source, 'package.json'), '{"type":"module"}');
       const files = unzipSync(readFileSync(bundledDesktop!), { filter: ({ name }) => !name.endsWith('/') &&
-        (name.startsWith('vendor/python/') || name.startsWith('vendor/llm-gateway/')) });
+        (name.startsWith('vendor/python/') || name.startsWith('vendor/llm-gateway/') || name === 'vendor/oep/oep-system-proxy.exe') });
       assert.ok(files['vendor/python/python.exe'] && files['vendor/llm-gateway/wheels.json']);
       const workerFiles = readdirSync(resolve('workers/python/oep_gateway')).filter(name => /\.(?:py|ps1)$/.test(name))
         .map(name => 'workers/python/oep_gateway/' + name).concat('workers/python/oep_gateway_run.py');
@@ -1203,11 +1211,12 @@ test('desktop setup reuses an established token on repair and signs in again aft
       // and skips the machine's real ticket cache; the production code still applies its HTTPS origin checks.
       const refreshScript = 'workers/python/oep_gateway/token_refresh.py';
       const refreshSource = Buffer.from(files[refreshScript]).toString('utf8');
-      assert.match(refreshSource, /return negotiate.get_token/);
+      assert.match(refreshSource, /negotiate.get_token\(service/);
       files[refreshScript] = Buffer.from(refreshSource
         .replace('ticket = check_ticket(runner)', 'ticket = 0')
-        .replace('return negotiate.get_token(service, sign_in_path, sspi)',
-          'return negotiate.get_token(service.replace("http:", "https:", 1), sign_in_path, sspi, connect=negotiate.http.client.HTTPConnection)'));
+        .replace('service = service_of(settings)', 'service = service_of(settings).replace("http:", "https:", 1)')
+        .replace('negotiate.get_token(service, sign_in_path, sspi)',
+          'negotiate.get_token(service, sign_in_path, sspi, connect=negotiate.http.client.HTTPConnection)'));
       for (const [name, bytes] of Object.entries(files)) {
         const target = join(source, name);
         mkdirSync(join(target, '..'), { recursive: true });
@@ -1269,6 +1278,7 @@ test('desktop setup reuses an established token on repair and signs in again aft
           FIXTURE_VERSION: fixtureVersion, FIXTURE_MANIFEST: archive.at(-1), FIXTURE_TRACE: trace }, windowsHide: true, timeout: 140_000 });
         const log = readFileSync(logs, 'utf8');
         assert.ok(!log.includes(jwt));
+        assert.ok(existsSync(join(runtime, 'oep-system-proxy.exe')));
         assert.deepEqual(readFileSync(result, 'utf8').trim().split(/\r?\n/), ['ready', String(port), '2'], log + readFileSync(trace, 'utf8'));
         assert.match(log, new RegExp('gateway-step settings ok[\\s\\S]+gateway-step render ok[\\s\\S]+gateway-step sign-in ok' +
           '[\\s\\S]+gateway-step start ok[\\s\\S]+gateway-step models ok ' + port + ' 2[\\s\\S]+gateway-step apply ok'));

@@ -3201,3 +3201,10 @@ Branch `t3/fix-1043-terminal`, on top of the entry above. An independent review 
 - Windows releases bundle the WinHTTP and Job helpers with runtime hash checks. The existing Authenticode hook can sign them before manifest generation. Windows source checkouts and older releases retain their existing fallback paths using shipped scripts with RemoteSigned.
 - Startup, Gateway Settings and setup distinguish a Windows process launch block from a missing Kerberos ticket. Failure codes reach the logs without exposing authentication data. English and Traditional Chinese text give the owner a next step.
 - The [Windows shell launch inventory](validation/2026-12-04-windows-shell-inventory.md) records each trigger, flag set, remaining compilation and build-time signing option.
+
+
+## 2026-12-04 Keep Windows gateway sign-in compatible with corporate TLS and proxy settings
+
+- The installed gateway copies the validated WinHTTP helper and verifies its hash before using system proxy settings. Sign-in tunnels through the configured proxy when applicable, validates the upstream TLS connection and binds the SSPI exchange to the peer certificate. Redirects keep the configured HTTPS host and port.
+- A single-label service uses the Windows DNS canonical name for its SPN. The shipped script can retry one rejected SSPI or proxy exchange. The same script serves as the compatibility path for unavailable pywin32.
+- Gateway status distinguishes TLS failures, non-HTTPS sign-in addresses and proxy connection failures. Local synthetic sign-in verifies routing, authentication and token storage. The company workstation still needs a live sign-in check.

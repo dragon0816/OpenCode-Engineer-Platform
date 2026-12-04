@@ -83,7 +83,7 @@ function gatewayIssue(status: Record<string, unknown>): BuiltinGatewayIssue | nu
 }
 
 const integer = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-const refreshErrors = ['blocked-by-security-software', 'no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token',
+const refreshErrors = ['blocked-by-security-software', 'no_kerberos_ticket', 'kerberos_rejected', 'no_token_issued', 'script_failed', 'unreadable_token', 'sign_in_tls_failed', 'sign_in_https_required', 'sign_in_proxy_failed',
   'expired_token', 'not_windows', 'no_upstream', 'not_managed'] as const;
 export const gatewayRefreshError = (value: unknown) => refreshErrors.find(code => code === value);
 
