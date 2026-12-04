@@ -259,6 +259,16 @@ function toolText(value: unknown, redact: (text: string) => string): string {
     .replace(/\b(?:sk[-_]|gh[pousr]_|xox[baprs]-)[a-z0-9_-]+\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/gi, '〔憑證已遮蔽〕'), undefined, true);
 }
 
+/**
+ * The last turn before `current` that was given the conversation's delegation results: one the Gateway model answered.
+ * A turn that failed or was stopped never showed them to the model, and a turn an external helper ran is not given
+ * them at all (a helper receives the owner's message only), so neither counts as having received them.
+ */
+export function lastTurnGivenResults<T extends Pick<RunRecord, 'id' | 'state' | 'external'>>(turns: readonly T[], current: string) {
+  return turns.slice(0, Math.max(0, turns.findIndex(({ id }) => id === current)))
+    .findLast(({ state, external }) => state === 'verified' && !external);
+}
+
 export function publicRun(run: RunRecord) {
   const recorded = run.errors.at(-1);
   const issue = run.external?.issue;
@@ -2492,9 +2502,7 @@ export class ChatService {
       // made a one-word turn carry thousands of tokens once a conversation had delegated work.
       // "Given" means a turn that the model answered: after a turn that failed or was stopped, the results are given
       // again in full rather than taken for delivered.
-      const earlierTurns = this.store.turns(session.id);
-      const previousTurn = earlierTurns.slice(0, Math.max(0, earlierTurns.findIndex(({ id }) => id === run.id)))
-        .findLast(({ state }) => state === 'verified');
+      const previousTurn = lastTurnGivenResults(this.store.turns(session.id), run.id);
       const results = scope.agentID === 'main' && this.delegations?.allows(run.id, this.store.runStore)
         ? this.delegations.ledger.context({ store: this.store.runStore, sessionId: session.id, runId: run.id }, run.createdAt,
           previousTurn?.createdAt) : undefined;

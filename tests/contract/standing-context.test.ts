@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { lastTurnGivenResults } from '../../apps/adapter/src/http/chat.ts';
 import { nonceMarker } from '../../apps/adapter/src/opencode/tool-transport.ts';
 import { standingMarker, turnContext, turnMarker, withoutStandingContext } from '../../apps/adapter/src/opencode/turn-limits.ts';
 
@@ -33,6 +34,18 @@ test('earlier turns lose their standing context in a later request; the current 
   // The same message is changed the same way in every later request, so a provider's cache of the history stays valid.
   assert.deepEqual(withoutStandingContext([...messages, { role: 'assistant', content: 'OK' }, message('4', 'Next', [], ['Guidance A'])], 7).slice(0, 4),
     sent.slice(0, 4));
+});
+
+test('only a turn the Gateway model answered counts as having been given the delegation results', () => {
+  const turns = [{ id: 'a', state: 'verified' }, { id: 'b', state: 'failed' }, { id: 'c', state: 'cancelled' },
+    // A turn an external helper ran is given the owner's message only (review of 9a90d4f).
+    { id: 'd', state: 'verified', external: { provider: 'codex_cli', text: '', digest: '', includesSources: false } },
+    { id: 'e', state: 'running' }] as Parameters<typeof lastTurnGivenResults>[0];
+  assert.equal(lastTurnGivenResults(turns, 'e')?.id, 'a');
+  assert.equal(lastTurnGivenResults(turns, 'b')?.id, 'a');
+  assert.equal(lastTurnGivenResults(turns, 'a'), undefined);
+  assert.equal(lastTurnGivenResults(turns, 'unknown'), undefined);
+  assert.equal(lastTurnGivenResults([...turns.slice(0, 4), { id: 'f', state: 'verified' }, { id: 'g', state: 'accepted' }] as typeof turns, 'g')?.id, 'f');
 });
 
 test('the owner’s own words are never cut, whatever they contain', () => {
