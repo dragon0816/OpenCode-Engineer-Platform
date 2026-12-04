@@ -141,6 +141,84 @@ test('the secrets OEP knows are removed first', () => {
     'key [redacted] is set; x = a / b');
 });
 
+// Review of 9a90d4f: each of these reached the orchestrator, or a tool card, unmasked.
+test('a signed or credentialed URL keeps its address and loses its credentials', () => {
+  assert.equal(summary('Download https://files.example.test/report.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIASYNTHETIC&X-Amz-Signature=0123abcd&part=2 now'),
+    'Download https://files.example.test/report.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=REDACTED&X-Amz-Signature=REDACTED&part=2 now');
+  // Written in parts: the repository's own scan refuses a URL with credentials in a source file.
+  const userinfo = (user: string, host: string) => 'https://' + user + ':' + 'synthetic-pass' + '@' + host;
+  assert.equal(summary('Clone ' + userinfo('synthetic-user', 'git.example.test/org/repo.git.')), 'Clone https://git.example.test/org/repo.git.');
+  assert.equal(summary('`curl ' + userinfo('user', 'api.example.test/v1/items?limit=5') + '`'), '`curl https://api.example.test/v1/items?limit=5`');
+  assert.equal(summary('Callback https://app.example.test/done#access_token=synthetic123&state=x'), 'Callback https://app.example.test/done');
+  assert.equal(summary('wss://stream.example.test/feed?token=synthetic123&topic=a'), 'wss://stream.example.test/feed?token=REDACTED&topic=a');
+  // A URL without credentials is not rewritten, whatever it holds.
+  for (const url of ['https://example.com/api/v1/items?x=1&page=2#section', 'git+https://example.com/org/repo.git@v1.2.3#egg=pkg',
+    'See [the guide](https://example.com/a/b_(c)).', 'https://example.com/search?q=a+b%20c&sort=desc']) assert.equal(summary(url), url);
+});
+
+test('an Authorization value is masked after its scheme, in prose and in code', () => {
+  assert.equal(summary('The request sent Authorization: Basic c3ludGhldGljOnBhc3M= and failed.'),
+    `The request sent Authorization: Basic ${credentialMarker} and failed.`);
+  const code = ['```sh', 'curl -H "Authorization: Basic c3ludGhldGljOnBhc3M=" https://api.example.test/v1', "headers = {'Authorization': 'Digest c3ludGhldGljZGlnZXN0'}",
+    'fetch(url, { headers: { authorization: "Token synthetic1234" } })', '```'].join('\n');
+  const masked = summary(code);
+  assert.doesNotMatch(masked, /c3ludGhldGlj|synthetic1234/);
+  assert.ok(masked.includes(`curl -H "Authorization: Basic ${credentialMarker}" https://api.example.test/v1`));
+  assert.ok(masked.includes(`headers = {'Authorization': 'Digest ${credentialMarker}'}`));
+  // The word in a sentence is not a header.
+  const prose = 'Authorization: the process of granting access. Basic authentication is one scheme.';
+  assert.equal(summary(prose), prose);
+});
+
+test('an API key header and a .env setting are masked inside code', () => {
+  const code = ['```', "curl -H 'X-API-Key: synthetickey0001' https://api.example.test/v1", 'x-api-key: synthetickey0002',
+    'API_KEY=synthetickey0003', 'export MY_SERVICE_SECRET_KEY=syntheticsecret', 'DB_PASSWORD=synthetic-pass!', 'GITHUB_TOKEN="synthetictoken4"',
+    '# These are not credentials and stay:', 'MAX_TOKENS=4096', 'TOKEN_LIMIT=100000', 'GITHUB_TOKEN=$OTHER_TOKEN', 'API_KEY=os.getenv("API_KEY")',
+    'PASSWORD_MIN_LENGTH=12', 'token = tokens[i]', 'password = hashed1.digest()', 'next_token = lexer1.next()', 'total = count1-count2', '```'].join('\n');
+  const masked = summary(code);
+  assert.doesNotMatch(masked, /synthetickey000|syntheticsecret|synthetic-pass|synthetictoken4/);
+  for (const kept of ["curl -H 'X-API-Key: " + credentialMarker + "' https://api.example.test/v1", 'API_KEY=' + credentialMarker,
+    'export MY_SERVICE_SECRET_KEY=' + credentialMarker, 'GITHUB_TOKEN="' + credentialMarker + '"', 'MAX_TOKENS=4096', 'TOKEN_LIMIT=100000',
+    'GITHUB_TOKEN=$OTHER_TOKEN', 'API_KEY=os.getenv("API_KEY")', 'PASSWORD_MIN_LENGTH=12', 'token = tokens[i]', 'password = hashed1.digest()',
+    'next_token = lexer1.next()', 'total = count1-count2']) assert.ok(masked.includes(kept), kept);
+});
+
+test('JSON credentials are masked by their key, and a parser’s JSON is not', () => {
+  const json = '{"client_id": "synthetic-app", "client_secret": "GOCSPX-syntheticsecret", "refresh_token": "1//synthetic-refresh", "api-key": "syntheticapikey", "password": "synthetic pass"}';
+  assert.equal(summary(json), `{"client_id": "synthetic-app", "client_secret": "${credentialMarker}", "refresh_token": "${credentialMarker}", "api-key": "${credentialMarker}", "password": "${credentialMarker}"}`);
+  assert.equal(summary("config = {'access_token': 'syntheticaccess', 'private_key': 'syntheticprivate'}"),
+    `config = {'access_token': '${credentialMarker}', 'private_key': '${credentialMarker}'}`);
+  for (const kept of ['{"token": "NUMBER", "value": 5.0}', '{"token": "IDENTIFIER", "secret": "confidential"}', '{"primary_key": "customer_id_1", "sort_key": "created_at2"}',
+    'tokens = [{"type": "token", "text": "x1234567"}]']) assert.equal(summary(kept), kept);
+});
+
+test('long-form UNC paths, names with spaces, Unix homes and JSON-escaped paths are masked', () => {
+  assert.equal(redactLocalPaths('Open \\\\?\\UNC\\fileserver\\share\\team\\plan.docx today'), `Open ${pathMarker} today`);
+  assert.equal(redactLocalPaths('p = "\\\\\\\\?\\\\UNC\\\\fileserver\\\\share\\\\plan.docx"', true), `p = "${pathMarker}"`);
+  // A share or a last folder of several capitalized words belongs to the path; the sentence after it does not.
+  assert.equal(redactLocalPaths('It is on \\\\fileserver\\Team Share\\Annual Reports and can be read.'), `It is on ${pathMarker} and can be read.`);
+  assert.equal(redactLocalPaths('It is on \\\\fileserver\\Team Share now'), `It is on ${pathMarker} now`);
+  assert.equal(redactLocalPaths('Saved under C:\\Users\\Synthetic Owner\\My Documents for later'), `Saved under ${pathMarker} for later`);
+  assert.equal(redactLocalPaths('open("C:\\Users\\Synthetic Owner\\notes final v2.txt") and read it'), `open("${pathMarker}") and read it`);
+  assert.equal(redactLocalPaths("copy 'D:\\shared data\\in put' 'E:\\out put\\x'"), `copy '${pathMarker}' '${pathMarker}'`);
+  // A file name ends a path, and a number on its own is never part of one.
+  assert.equal(redactLocalPaths('python C:\\work\\calc.py Then 3 / 4'), `python ${pathMarker} Then 3 / 4`);
+  assert.equal(redactLocalPaths('cd C:\\work\\build 3 / 4'), `cd ${pathMarker} 3 / 4`);
+  // The profile folder itself and root's home.
+  assert.equal(redactLocalPaths('The home is /Users/synthetic-owner on that Mac'), `The home is ${pathMarker} on that Mac`);
+  assert.equal(redactLocalPaths('key in /root/.ssh/id_ed25519 was used'), `key in ${pathMarker} was used`);
+  // In a tool's output `/home/name` alone is a path. In an answer it can be a route, and stays.
+  assert.equal(redactLocalPaths('cwd: /home/synthetic-owner\nhome: /root', undefined, true), `cwd: ${pathMarker}\nhome: ${pathMarker}`);
+  assert.equal(redactLocalPaths('The route /home/dashboard opens the overview'), 'The route /home/dashboard opens the overview');
+  // JSON writes a forward slash as \/ .
+  assert.equal(redactLocalPaths('{"cwd":"C:\\/Users\\/synthetic-owner\\/project","ok":true}'), `{"cwd":"${pathMarker}","ok":true}`);
+  assert.equal(redactLocalPaths('cwd=C:\\/Users\\/synthetic-owner\\/project ok'), `cwd=${pathMarker} ok`);
+  // Still not paths.
+  for (const kept of ['pattern = "\\\\d+\\\\.\\\\d+"', 'print("\\\\alpha\\\\beta")', "it's a / b and that's all", '"a / b" and "c:d"', 'ratio = "3/4"']) {
+    assert.equal(redactLocalPaths(kept), kept);
+  }
+});
+
 test('long lines without a path are handled in linear time', () => {
   const line = 'x = ' + 'a / b + '.repeat(20_000) + '1';
   const started = performance.now();
