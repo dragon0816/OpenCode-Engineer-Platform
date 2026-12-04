@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { parseModelJson } from '../../../../packages/knowledge/src/ask.ts';
 import { existsSync, readFileSync, readSync } from 'node:fs';
-import { basename, dirname, extname } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { compare, valid } from 'semver';
@@ -46,6 +46,7 @@ import { bundleFromProjection, builtinConvertSkill, conversionBlocked, conversio
 import { DelegationError } from '../runs/delegation-ledger.ts';
 import { checkDirectory, openWorkspaceFile } from '../runs/workspace.ts';
 import { syncWorkspaceCopy } from '../runs/workspace-write.ts';
+import { syncProjectFiles } from '../runs/assistant-project-folders.ts';
 import { HttpError } from '../http/errors.ts';
 
 type Knowledge = NonNullable<Runtime['knowledge']>;
@@ -443,16 +444,25 @@ export class DocumentExtraction {
   }
 
   async projectSettings(target: unknown, domain: unknown, action: unknown, owner: string, locale: 'en' | 'zh-TW',
-    worker: typeof documentWorker, signal: AbortSignal) {
+    worker: typeof documentWorker, signal: AbortSignal, confirmation?: unknown) {
     const projects = this.authoringProject;
-    if (!projects || !['open', 'apply'].includes(String(action))) throw new Error('BI authoring project unavailable');
+    if (!projects || !['open', 'apply', 'preview-sync', 'sync'].includes(String(action))) throw new Error('BI authoring project unavailable');
     const initial = this.projectFiles(target, domain);
     const { vault, domain: scope } = initial.info;
     const db = this.database();
     const get = () => db.prepare('SELECT agent,path,baseline FROM authoring_projects WHERE vault=? AND domain=?').get(vault, scope) as
       { agent: string; path: string; baseline: string } | undefined;
+    const exportFiles = ({ files, info }: ReturnType<DocumentExtraction['projectFiles']>) =>
+      ({ ...files, 'bi-domain.json': JSON.stringify(info, null, 2) + '\n' });
+    const write = (path: string, files: ReturnType<typeof exportFiles>) => {
+      if (existsSync(join(path, 'extraction'))) checkDirectory(join(path, 'extraction'));
+      syncWorkspaceCopy({ root: path, inode: String(checkDirectory(path).ino) }, [
+        ...(!existsSync(join(path, 'extraction')) ? [{ kind: 'mkdir' as const, path: 'extraction' }] : []),
+        ...Object.entries(files).map(([path, data]) => ({ kind: 'write' as const, path, data: Buffer.from(data) })),
+      ]);
+    };
     let binding = get();
-    if (!binding && action === 'open') {
+    if (action === 'open' && (!binding || projects.path(binding.agent) !== binding.path)) {
       // One admission per domain so retries cannot create multiple projects for the same files.
       const lock = canonical([vault, scope]);
       if (this.creatingProjects.has(lock)) throw new Error('BI authoring project is being created');
@@ -462,13 +472,11 @@ export class DocumentExtraction {
         const classification = initial.context.sourceClassification === 'confidential' ? 'confidential' : 'unclassified';
         const project = await projects.create(title, classification, owner, locale);
         await projects.withWriter(project.id, randomUUID(), signal, () => {
-          const { files, info, baseline } = this.projectFiles(target, domain);
-          syncWorkspaceCopy({ root: project.path, inode: String(checkDirectory(project.path).ino) }, [
-            { kind: 'mkdir', path: 'extraction' },
-            ...Object.entries({ ...files, 'bi-domain.json': JSON.stringify(info, null, 2) + '\n' })
-              .map(([path, data]) => ({ kind: 'write' as const, path, data: Buffer.from(data) })),
-          ]);
-          db.prepare('INSERT INTO authoring_projects VALUES (?,?,?,?,?)').run(vault, scope, project.id, project.path, baseline);
+          const current = this.projectFiles(target, domain);
+          write(project.path, exportFiles(current));
+          db.prepare(`INSERT INTO authoring_projects VALUES (?,?,?,?,?) ON CONFLICT(vault,domain)
+            DO UPDATE SET agent=excluded.agent,path=excluded.path,baseline=excluded.baseline`)
+            .run(vault, scope, project.id, project.path, current.baseline);
         });
         binding = get();
       } finally { this.creatingProjects.delete(lock); }
@@ -477,10 +485,32 @@ export class DocumentExtraction {
     const linked = binding;
     if (action === 'open') return { project: linked.agent };
     return projects.withWriter(linked.agent, randomUUID(), signal, async () => {
+      const read = (path: string) => new TextDecoder('utf-8', { fatal: true })
+        .decode(openWorkspaceFile(linked.path, path, 64_000).data);
+      if (action === 'sync' || action === 'preview-sync') {
+        const current = this.projectFiles(target, domain);
+        const files = exportFiles(current);
+        const changes = Object.entries(files).flatMap(([path, after]) => {
+          const before = existsSync(join(linked.path, path)) ? read(path) : null;
+          return before === after ? [] : [{ path, before, after }];
+        });
+        const token = sha256(canonical([linked.agent, linked.path, current.baseline, changes]));
+        if (action === 'preview-sync') return { project: linked.agent, changes, token };
+        if (confirmation !== token) throw new HttpError(409, 'bi-project-stale');
+        signal.throwIfAborted();
+        if (!existsSync(join(linked.path, 'extraction'))) {
+          syncWorkspaceCopy({ root: linked.path, inode: String(checkDirectory(linked.path).ino) }, [{ kind: 'mkdir', path: 'extraction' }]);
+        }
+        syncProjectFiles(linked.path, changes.map(({ path, before, after }) => ({
+          path, before: before === null ? null : Buffer.from(before), after: Buffer.from(after),
+        })), signal);
+        db.prepare('UPDATE authoring_projects SET baseline=? WHERE vault=? AND domain=?')
+          .run(current.baseline, vault, scope);
+        return { project: linked.agent };
+      }
       if (get()?.baseline !== linked.baseline || initial.baseline !== linked.baseline) throw new HttpError(409, 'bi-project-stale');
       const folders = Object.keys(initial.files) as (keyof typeof initial.files)[];
-      const copy = Object.fromEntries(folders.map(path => [path, new TextDecoder('utf-8', { fatal: true })
-        .decode(openWorkspaceFile(linked.path, path, 64_000).data).replace(/\r\n?/g, '\n')])) as typeof initial.files;
+      const copy = Object.fromEntries(folders.map(path => [path, read(path).replace(/\r\n?/g, '\n')])) as typeof initial.files;
       const settings = { ...initial.settings };
       const aliases = [...this.knowledge.benchmarks.keys()];
       if (copy['extraction/SKILL.md'] !== initial.files['extraction/SKILL.md']) {

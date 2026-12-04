@@ -752,6 +752,37 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     await refreshBenchmark();
     refreshInspection();
   }));
+  const syncProject = button(message('biConvert.syncProject'), 'sync-domain-project', event => {
+    const panel = openPanel('bi-domain-sync-' + schema.value + ':' + packDomain, message('biConvert.syncProject'), event.currentTarget);
+    const { body, signal } = panel;
+    if (body.childElementCount) return;
+    const status = element('p', message('biBuilder.working'));
+    status.setAttribute('role', 'status');
+    body.append(status);
+    const scope = { schema: schema.value, domain: packDomain, locale: getLocale() };
+    void api.call('bi.projectsettings', { ...scope, action: 'preview-sync' }, signal).then(({ changes, token }) => {
+      if (signal.aborted) return;
+      status.remove();
+      for (const { path, before, after } of changes) {
+        const panel = element('div');
+        panel.className = 'bi-convert-compare';
+        for (const [label, content] of [[message('biConvert.projectBefore'), before], [message('biConvert.projectAfter'), after]]) {
+          const section = element('section');
+          const code = element('pre');
+          code.textContent = content ?? '';
+          section.append(element('h4', label), code);
+          panel.append(section);
+        }
+        body.append(element('h3', path), panel);
+      }
+      const result = element('p', changes.length ? '' : message('biConvert.projectInSync'));
+      result.setAttribute('role', 'status');
+      body.append(button(message('biConvert.applySync'), 'confirm-project-sync', () => perform(async () => {
+        await api.call('bi.projectsettings', { ...scope, action: 'sync', confirmation: token }, signal);
+        if (!signal.aborted) panel.close();
+      }, { status: result })), result);
+    }).catch(error => { if (!signal.aborted) setText(status, errorText(error)); });
+  });
 
   async function loadConversionOptions() {
     if (!conversionAvailable) return;
@@ -1070,7 +1101,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   topRow.append(field(message('biBuilder.knowledgeBase'), schema), stageButtons[0], sharing);
   const domainRow = element('div');
   domainRow.className = 'bi-domain-row';
-  domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains, projectOpen, applyProject);
+  domainRow.append(field(message('biBuilder.packDomain'), domainScope), manageDomains, projectOpen, applyProject, syncProject);
   const buildBar = element('div');
   buildBar.className = 'bi-build-bar';
   buildBar.append(stageNav, auto);
@@ -1690,8 +1721,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       control.disabled = busy;
     }
     const projectAvailable = conversionAvailable && selectedTarget() && !selectedTarget().vault.startsWith('bi-document-');
-    projectOpen.hidden = applyProject.hidden = !projectAvailable;
-    projectOpen.disabled = applyProject.disabled = busy;
+    projectOpen.hidden = applyProject.hidden = syncProject.hidden = !projectAvailable;
+    projectOpen.disabled = applyProject.disabled = syncProject.disabled = busy;
     converterSettings.hidden = conversionOverride.hidden = !conversionAvailable;
   }
 

@@ -476,7 +476,7 @@ export class PluginRuntime {
       case 'bi.projectsettings': {
         requirePlugin(bundles, 'runtime-forbidden');
         return extraction.projectSettings(params.schema, params.domain, params.action, grant.owner,
-          params.locale === 'en' ? 'en' : 'zh-TW', run, signal);
+          params.locale === 'en' ? 'en' : 'zh-TW', run, signal, params.confirmation);
       }
       case 'bi.configure': return extraction.configure(params.schema, params.stage, params.value, [...this.knowledge!.benchmarks.keys()], params.domain);
       case 'bi.questions': return extraction.questionSets(text(params.schema, 64),

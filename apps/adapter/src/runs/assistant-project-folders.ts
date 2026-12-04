@@ -490,7 +490,7 @@ export function prepareProjectEdit(binding: Binding, dataRoot: string, grant: Gr
   });
 }
 
-export function writeProjectEdit(binding: Binding, files: ProjectFile[], action: 'apply' | 'revert', check: () => void) {
+export function writeProjectEdit(binding: Pick<Binding, 'path' | 'identity'>, files: ProjectFile[], action: 'apply' | 'revert', check: () => void) {
   const before = action === 'apply' ? 'before' : 'after';
   const after = action === 'apply' ? 'after' : 'before';
   const done: ProjectFile[] = [];
@@ -516,6 +516,14 @@ export function writeProjectEdit(binding: Binding, files: ProjectFile[], action:
       restored &&= files.every(file => (readImage(binding.path, file.path)?.sha256 ?? null) === (file[before]?.sha256 ?? null));
     } catch { restored = false; }
     return restored ? 'restored' as const : 'interrupted' as const;
+  }
+}
+
+export function syncProjectFiles(path: string, files: { path: string; before: Buffer | null; after: Buffer }[], signal: AbortSignal) {
+  const { info: { dev, ino, birthtimeNs } } = inspectWorkspaceDirectory(path);
+  const changes = files.map(({ path, before, after }) => ({ path, before: before && image(before), after: image(after) }));
+  if (writeProjectEdit({ path, identity: [dev, ino, birthtimeNs].join(':') }, changes, 'apply', () => signal.throwIfAborted()) !== 'written') {
+    throw new HttpError(409, 'bi-project-stale');
   }
 }
 

@@ -7,6 +7,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { convertPolicy, importConvertSkill, validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
 import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
+import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
@@ -279,5 +280,53 @@ test('large image bundles, unsupported art, and empty source units remain review
     assert.equal(projected!.state, 'converted');
     assert.match(extraction.conversionMarkdown(projected!.id).markdown, /12 MiB source remains readable/);
     assert.equal(projected!.conversionIssues?.[0].code, 'office-projection');
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('authoring projects recreate dead bindings and resynchronize against a reviewed diff', { skip: process.platform !== 'win32' }, async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const paths = new Map<string, string>();
+  let projects = 0;
+  extraction.authoringProject = {
+    async create() {
+      const id = 'synthetic-project-' + ++projects;
+      const path = join(root, id);
+      mkdirSync(path);
+      paths.set(id, path);
+      return { id, path };
+    },
+    path: id => paths.get(id),
+    withWriter: async (_project, _owner, _signal, action) => action(),
+  };
+  try {
+    const base = extraction.choices()[0];
+    extraction.createWorkspace('Synthetic authoring', base.id, false);
+    const target = extraction.choices(true).find(row => row.title === 'Synthetic authoring')!;
+    const call = (action: string, confirmation?: string) => extraction.projectSettings(target.id, undefined, action, 'owner', 'en',
+      documentWorker, new AbortController().signal, confirmation);
+    const first = (await call('open')).project;
+    paths.delete(first);
+    const second = (await call('open')).project;
+    assert.notEqual(second, first);
+    assert.equal((await call('open')).project, second);
+    const path = join(paths.get(second)!, 'benchmark.json');
+    const original = readFileSync(path, 'utf8');
+    extraction.configure(target.id, 'testing', { ...JSON.parse(original), name: 'Synthetic changed BI settings' }, []);
+    const stale = (error: unknown) => error instanceof HttpError && error.detail.code === 'bi-project-stale';
+    await assert.rejects(call('apply'), stale);
+    const preview = await call('preview-sync');
+    assert.ok('token' in preview && preview.changes);
+    assert.ok(preview.changes.some(change => change.path === 'benchmark.json' && change.before === original &&
+      change.after.includes('Synthetic changed BI settings')));
+    writeFileSync(path, original + '\n');
+    await assert.rejects(call('sync', preview.token), stale);
+    const revised = await call('preview-sync');
+    assert.ok('token' in revised && revised.token);
+    await call('sync', revised.token);
+    assert.match(readFileSync(path, 'utf8'), /Synthetic changed BI settings/);
+    await call('apply');
   } finally { await extraction.close(); store.close(); }
 });
