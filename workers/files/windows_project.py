@@ -205,7 +205,77 @@ def acl_timeout():
         return 8
 
 
+def current_user_sid():
+    open_token = api(advapi, "OpenProcessToken", w.BOOL, w.HANDLE, w.DWORD, c.POINTER(w.HANDLE))
+    token_information = api(advapi, "GetTokenInformation", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.POINTER(w.DWORD))
+    token = w.HANDLE()
+    check(open_token(api(win, "GetCurrentProcess", w.HANDLE)(), 0x0008, c.byref(token)))
+    try:
+        # TokenUser: a pointer to the SID, followed by its attributes and the SID itself.
+        data = c.create_string_buffer(256)
+        check(token_information(token, 1, data, len(data), c.byref(w.DWORD(0))))
+        text = w.LPWSTR()
+        check(sid_string(c.c_void_p.from_buffer(data).value, c.byref(text)))
+        try:
+            return text.value
+        finally:
+            local_free(c.cast(text, c.c_void_p))
+    finally:
+        api(win, "CloseHandle", w.BOOL, w.HANDLE)(token)
+
+
+def lower_invariant(text):
+    """Lower case as .NET's ToLowerInvariant gives it, which named the profiles of existing projects."""
+    if not text:
+        return text
+    lower = api(win, "LCMapStringEx", c.c_int, w.LPCWSTR, w.DWORD, w.LPCWSTR, c.c_int, w.LPWSTR, c.c_int,
+                c.c_void_p, c.c_void_p, c.c_void_p)
+    units = len(text.encode("utf-16-le")) // 2
+    result = c.create_unicode_buffer(units + 1)
+    # The invariant locale, LCMAP_LOWERCASE: one code unit for each code unit.
+    if lower("", 0x100, text, units, result, units, None, None, None) != units:
+        raise c.WinError(c.get_last_error())
+    return result.value
+
+
+def plan_permissions(path, identity):
+    """
+    Names the AppContainer profile of a project folder and the accounts its rules are for. Windows PowerShell used to
+    compile C# with Add-Type for the one Windows call this needs, which company antivirus flags; it is made here.
+    """
+    import winreg
+    helper = None
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\OEP\\ExternalHelper") as key:
+            owner, candidate = winreg.QueryValueEx(key, "OwnerSid")[0], winreg.QueryValueEx(key, "HelperSid")[0]
+        if (isinstance(owner, str) and isinstance(candidate, str) and owner.lower() == current_user_sid().lower()
+                and re.search(r"^S-1-5-21-(?:[0-9]+-){3}[0-9]+$", candidate, re.I)):
+            helper = candidate
+    except OSError:
+        pass  # No external-helper account is configured on this computer.
+    profile = hashlib.sha256((lower_invariant(path) + ":" + identity).encode("utf-8")).hexdigest()[:32]
+    userenv = c.WinDLL("userenv", use_last_error=True)
+    derive = api(userenv, "DeriveAppContainerSidFromAppContainerName", c.c_long, w.LPCWSTR, c.POINTER(c.c_void_p))
+    sid = c.c_void_p()
+    result = derive("OEP.Project." + profile, c.byref(sid))
+    if result < 0:
+        raise c.WinError(result & 0xFFFFFFFF)
+    try:
+        text = w.LPWSTR()
+        check(sid_string(sid, c.byref(text)))
+        try:
+            runtime = text.value
+        finally:
+            local_free(c.cast(text, c.c_void_p))
+    finally:
+        api(advapi, "FreeSid", c.c_void_p, c.c_void_p)(sid)
+    return {"profile": profile, "runtime_sid": runtime, "helper_sid": helper, "helper_access": None}
+
+
 def permissions(operation, path, identity, request):
+    if operation == "plan":
+        with pinned(path, project_inode(identity)):
+            return plan_permissions(path, identity)
     helper = Path(__file__).resolve().parents[2] / "scripts" / "windows" / "project-folder-acl.ps1"
     powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     command = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",

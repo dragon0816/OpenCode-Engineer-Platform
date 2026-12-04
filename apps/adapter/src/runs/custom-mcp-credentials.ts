@@ -1,7 +1,7 @@
 import { WebMessageError } from '../http/errors.ts';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { atRepo } from '../../../launcher/src/paths.ts';
+import { atRepo, pythonHelper } from '../../../launcher/src/paths.ts';
 
 // Windows PowerShell 5.1 takes 7-10 s to start on some managed work PCs (measured on a colleague PC), so 5 s failed there.
 const credentialTimeout = 20_000;
@@ -15,10 +15,19 @@ export type CredentialEnvironment = {
   writeCredential(name: string, value: string | null): void;
 };
 
+/** The actions that read or write Windows Credential Manager. */
+const credentialManagerActions = new Set(['Read', 'ReadTargets', 'WriteTarget', 'Save']);
+
 function run(action: 'Read' | 'ReadUser' | 'WriteUser' | 'ReadTargets' | 'WriteTarget' | 'Save' | 'Protect' | 'Unprotect', input: object) {
+  // Credential Manager has no PowerShell cmdlet, so the script used to compile C# with Add-Type at every call, which
+  // company antivirus flags. Those actions run on the Python OEP carries, which calls Windows directly
+  // (scripts/windows/oep_credentials.py). The others use .NET classes that Windows PowerShell already has.
+  const helper = pythonHelper('oep_credentials.py');
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
-    '-File', atRepo('scripts/windows/Invoke-OEPMcpCredentials.ps1'), '-Action', action], {
+  const [file, args] = credentialManagerActions.has(action) ? [helper.file, [...helper.args, 'mcp', action]]
+    : [powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+      '-File', atRepo('scripts/windows/Invoke-OEPMcpCredentials.ps1'), '-Action', action]];
+  const result = spawnSync(file, args, {
     input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, timeout: credentialTimeout,
     stdio: ['pipe', 'pipe', 'ignore'],
   });
