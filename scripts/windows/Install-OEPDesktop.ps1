@@ -15,6 +15,7 @@ param(
     [ValidateSet('local','lan','remote')][string]$GatewayMode,
     [string]$GatewayPortFile,
     [string]$GatewayFirewallPendingFile,
+    [string]$SetupFailureFile,
     [int]$InstallerLanguage,
     [long]$ProgressWindow,
     [string]$InstallRoot = "$env:LOCALAPPDATA\Programs\OEP",
@@ -75,7 +76,7 @@ $progressPhases = @{
 }
 $script:setupPosition = 0
 $setupClock = [Diagnostics.Stopwatch]::StartNew()
-function Write-SetupLog([string]$Text) { [IO.File]::AppendAllText($Log, $Text + [Environment]::NewLine, $utf8) }
+function Write-SetupLog([string]$Text) { Add-OEPLog $Log $Text }
 function Write-SetupTiming([string]$Phase, [long]$Started) {
     Write-SetupLog "setup timing $Phase`: $($setupClock.ElapsedMilliseconds - $Started) ms"
 }
@@ -133,11 +134,25 @@ function Invoke-SetupScript($Shell, $Script, [string[]]$Arguments) {
         }
         $process.WaitForExit()
         $errorText = $errors.GetAwaiter().GetResult()
-        if ($errorText) { Write-SetupLog $errorText.TrimEnd() }
+        if ($errorText) {
+            Write-SetupLog $errorText.TrimEnd()
+            if ($process.ExitCode) {
+                $reason = ($errorText -split '\r?\n' | Where-Object { $_ -cmatch '^【[^\p{Cc}】]+】[^\p{Cc}]+$' } | Select-Object -First 1)
+                Write-SetupFailure $reason
+            }
+        }
         $process.ExitCode
     } finally {
         $process.Dispose()
         Write-SetupTiming 'maintenance-child' $started
+    }
+}
+function Write-SetupFailure([string]$Reason) {
+    if (!$Reason) { return }
+    Write-SetupLog $Reason
+    [Console]::WriteLine($Reason)
+    if ($SetupFailureFile) {
+        try { [IO.File]::WriteAllText($SetupFailureFile, ($Reason -split '\r?\n')[0], [Text.UnicodeEncoding]::new($false, $false)) } catch { }
     }
 }
 function Read-SetupJson($Path) { [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json }
@@ -296,7 +311,7 @@ try {
     $manifest = $release.manifest
     if ($manifest.variant -cne 'desktop' -or ($ReleaseVersion -and $ReleaseVersion -cne $manifest.version) -or
         ($ManifestSha256 -and $ManifestSha256 -cne $release.hash)) {
-        Write-SetupLog '這不是 OEP 桌面版發行套件。'
+        Write-SetupFailure $(if ($zh) { '這不是預期的 OEP 桌面版發行套件。' } else { 'The package does not match the expected OEP desktop release.' })
         exit 2
     }
     if ($ExtractTo) { exit 0 }
@@ -314,7 +329,8 @@ try {
     } elseif ([IO.File]::Exists($pointer)) {
         $current = Read-SetupJson $pointer
         if ([version]$current.version -gt [version]$manifest.version) {
-            Write-SetupLog "已安裝較新的 OEP $($current.version)。若要回到舊版，請依同事指南執行回退。"
+            Write-SetupFailure $(if ($zh) { "已安裝較新的 OEP $($current.version)。請使用回退工具回到舊版。" }
+                else { "OEP $($current.version) is already installed. Use rollback to return to an older version." })
             exit 3
         }
         if (($current.version -ceq $manifest.version -and $current.manifestSha256 -cne $release.hash) -or
@@ -327,7 +343,8 @@ try {
             $pwsh = (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
         }
         if (!$pwsh) {
-            Write-SetupLog '升級既有的 OEP 需要 PowerShell 7。請先安裝 PowerShell 7，再重新執行安裝程式。'
+            Write-SetupFailure $(if ($zh) { '升級需要 PowerShell 7。請先安裝 PowerShell 7，再執行安裝程式。' }
+                else { 'An upgrade requires PowerShell 7. Install it and run setup again.' })
             exit 4
         }
         $arguments = $common
@@ -483,7 +500,7 @@ try {
     exit $code
 } catch {
     if ($LaunchInstalled) { $writeSummary = $true }
-    if ($script:failure) { Write-SetupLog $script:failure }
+    if ($script:failure) { Write-SetupFailure $script:failure }
     Write-SetupLog "安裝程式無法完成：$($_.Exception.GetType().Name)"
     exit 1
 } finally {
