@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startLoopbackMcp } from '../opencode/loopback-mcp.ts';
 import type { Provider } from '../runs/external-ledger.ts';
 import { helpGuidance, helpTools, type OepHelp } from './tools.ts';
 import { stageCursorHelp } from './cursor-profile.ts';
+import { createHelperHelpDirectory } from './helper-directories.ts';
 
 const serverName = 'oep_help';
 const headerName = 'OEP_HELP_MCP_TOKEN';
@@ -47,7 +48,7 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
         '-c', `shell_environment_policy.exclude=["${headerName}"]`,
         '-c', 'developer_instructions=' + JSON.stringify(helpGuidance)];
     } else {
-      directory = mkdtempSync(join(root, 'helper-help-'));
+      directory = createHelperHelpDirectory(root);
       if (provider === 'claude_code') {
         const file = join(directory, 'mcp.json');
         writeFileSync(file, JSON.stringify({ mcpServers: { [serverName]: { type: 'http', url, headers } } }),
