@@ -10,6 +10,13 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### BI conversion Skill, assistant and project authoring (2026-12-04)
+
+- [x] Trace current conversion, plugin host, assistant and evidence paths. Write the [design proposal](design/PROPOSAL_BI_CONVERT_SKILL_AGENT.md). [Decision record](DECISIONS.md#2026-12-04-bi-conversion-choices-and-project-authoring)
+- [ ] Resolve the owner's open questions and agree on synthetic conversion quality criteria and release phases.
+- [ ] After design approval, implement the bundled conversion Skill, source/Markdown comparison, custom packages and Gateway/helper selection. Verify coverage, media links, evidence and legacy citations through re-convert, cancellation, upgrade and rollback.
+- [ ] Move domain settings authoring into OEP projects and retire the settings chat after the project round trip passes. Verify script-package publishing when the Marketplace contract supports preserving the package bytes.
+
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
 
 - [x] 安裝精靈先顯示預檢狀態，並記錄原生頁面、PowerShell 啟動和各預檢階段的耗時。更新「安裝」按鈕的 Enter 與空白鍵提示。 [決策紀錄](DECISIONS.md#2026-12-03-keep-setup-responsive-and-apply-gateway-choices-in-1043)

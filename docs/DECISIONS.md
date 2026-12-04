@@ -3194,3 +3194,9 @@ Branch `t3/fix-1043-terminal`, on top of the entry above. An independent review 
 
 - Startup rendered assistant rows before the session lists returned. A New Project click in that interval was ignored because the button was still disabled, and the initial conversation selection could close an assistant settings panel opened in the same interval. Delaying the session API reproduced the Project dialog timeout on both `ebefe1e` and the review branch after the Gateway startup changes.
 - The workbench now renders the assistant rows and enables project creation in the same startup step, after it reads the session lists. Chromium holds those responses to verify the order and then runs the existing project and assistant flows with a synthetic Gateway. A startup contract verifies that a configured remote connection makes zero built-in Gateway status calls while the built-in Gateway is unselected.
+
+## 2026-12-04 BI conversion choices and project authoring
+
+- The owner requested independent conversion Skill and assistant choices for each conversion, and asked to move the BI settings chat (「AI 協助」) to OEP projects. The [design proposal](design/PROPOSAL_BI_CONVERT_SKILL_AGENT.md) is ready for owner review.
+- The proposal pins the source snapshot, Skill package and assistant per attempt, validates a Markdown and media bundle with source anchors, and preserves published citations when a new conversion is adopted. It recommends a bundled BI host integration for conversion and uses the existing per-assistant grant and OEP broker for helpers.
+- The proposal moves extraction Skill, benchmark and dashboard draft authoring into domain-linked projects. BI validates and applies the resulting settings changes. Candidate repair, old chat history, unattended agent choices, source retention, embedded video handling and the script package sharing plan are open for review.
