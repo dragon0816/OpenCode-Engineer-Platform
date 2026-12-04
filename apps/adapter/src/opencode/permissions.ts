@@ -36,7 +36,7 @@ type PermissionScope = { origin: SessionOrigin; agentID: string; status?: boolea
   files?: boolean; readOnlyFiles?: boolean; workbook?: boolean; knowledge?: boolean; biQuery?: boolean; workflow?: boolean; delegation?: boolean;
   webRead?: boolean; webSearch?: boolean; browser?: boolean; webTest?: boolean; searxng?: boolean; builder?: boolean; python?: boolean;
   custom?: readonly string[]; skills?: readonly string[]; productDocs?: boolean; ownerProductTools?: boolean;
-  secretEntry?: boolean; office?: boolean; terminal?: boolean };
+  secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean };
 
 // The separate Phase 1 acceptance runner still exercises the pinned native Workbook template.
 export function nativeContractPermissions(workbook: boolean): Permission[] {
@@ -77,11 +77,12 @@ export function sessionPermissions(scope?: PermissionScope): Permission[] {
   // Builder submissions are bound to the paired owner browser that sent the turn, so channel turns get sandbox Python only.
   if (scope.builder && scope.origin === 'web') for (const name of builderToolNames) allow(name);
   if (scope.office && scope.origin === 'web') for (const name of officeToolNames) allow(name);
-  if (scope.terminal && scope.origin === 'web') allow(terminalTool);
+  if (scope.terminal && (scope.origin === 'web' || scope.origin === 'delegation' && scope.projectDelegation)) allow(terminalTool);
   if (scope.python && (scope.origin === 'web' || scope.origin === 'channel')) allow(pythonTool);
   // Secret entry shows a masked dialog in the paired browser that sent the turn, so only paired web turns get it.
   if (scope.secretEntry && scope.origin === 'web') allow(secretRequestTool);
-  if (scope.delegation && scope.agentID === 'main' && (scope.origin === 'web' || scope.origin === 'channel')) {
+  if (scope.delegation && (scope.origin === 'web' && (scope.agentID === 'main' || scope.projectDelegation) ||
+      scope.origin === 'channel' && scope.agentID === 'main')) {
     allow(listSpecialistsTool);
     allow(delegateTool);
     allow(delegationResultTool);

@@ -55,6 +55,7 @@ import { DelegationError } from '../runs/delegation-ledger.ts';
 import { verifiedExternalOutput } from '../runs/external-copy.ts';
 import { workspaceTask } from '../runs/workspace-task.ts';
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
+import type { Provider } from '../runs/external-ledger.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { ExternalTiming } from '../runs/external-timing.ts';
 import type { WriterJob } from '../runs/project-writer-jobs.ts';
@@ -101,9 +102,10 @@ export function grantsSecretEntry(turn: { origin: SessionOrigin; task: boolean; 
   return turn.available && turn.origin === 'web' && !turn.task && !turn.delegated && turn.paired;
 }
 export function grantsTerminal(turn: { origin: SessionOrigin; task: boolean; delegated: boolean; paired: boolean; available: boolean;
-  agent: string; projectBound: boolean }) {
-  return turn.available && turn.origin === 'web' && !turn.task && !turn.delegated && turn.paired &&
-    (turn.agent === 'main' || turn.agent !== 'bi' && turn.projectBound);
+  agent: string; projectBound: boolean; projectDelegation?: boolean }) {
+  if (!turn.available || turn.task || turn.agent === 'bi') return false;
+  if (turn.origin === 'delegation') return turn.delegated && turn.projectBound && Boolean(turn.projectDelegation);
+  return turn.origin === 'web' && !turn.delegated && turn.paired && (turn.agent === 'main' || turn.projectBound);
 }
 /** Resolves a secret destination against current product state, for the card's plain-words description. */
 export type SecretDestinations = (destination: SecretDestination, agentID: string) =>
@@ -116,6 +118,7 @@ export type Turn = { id: string; text: string; attachments: string[]; workbook: 
   route?: BusyInputMode };
 type DelegatedTurn = {
   id: string; toolCap: number; projectRevision?: number;
+  project?: { writable: boolean; provider?: Provider; current: () => boolean };
   beforeRequest: () => void; beforeTool: () => void;
   result: (files: (OpenFile & { name: string; mime?: string })[]) => void;
 };
@@ -333,6 +336,12 @@ export class ChatService {
    * whole secrets are replaced and an end that is a meaningful prefix of a key is withheld (see redactFields).
    */
   private safeReply = (text: string) => safeModelText(text, this.runtime.redact);
+
+  private delegatedReply(reply: string, projectFiles?: string[]) {
+    const whole = delegationSummaryText(reply.trim(), text => hideWebEvidence(stripTransportText(this.safeReply(text))));
+    return { delegationReply: whole, delegationSummary: whole.slice(0, 2000).toWellFormed(),
+      ...(projectFiles?.length && { delegationProjectFiles: projectFiles }) };
+  }
   // The paired owner browser that sent each web turn. `product` marks turns of Main in the default project, which get the
   // Doctor product tools; every paired web turn can submit capability builder drafts to that pairing.
   private readonly pairedTurns = new Map<string, { owner: string; current: () => boolean; product: boolean }>();
@@ -541,7 +550,7 @@ export class ChatService {
     workspaceID: string, origin: SessionOrigin, vaults: readonly string[], delegation: boolean, skills: readonly string[], biQuery: boolean,
     workflow = false, webRead = false, webSearch = false, task?: AgentTaskPolicy,
     browsing: { browser?: boolean; webTest?: boolean; searxng?: boolean; ownerProductTools?: boolean; builder?: boolean; python?: boolean;
-      secretEntry?: boolean; office?: boolean; terminal?: boolean } = {}) {
+      secretEntry?: boolean; office?: boolean; terminal?: boolean; projectDelegation?: boolean } = {}) {
     const custom = this.customMcpTools(agentID, workspaceID, session.project, task?.capabilities.mcp);
     return sessionPermissions({ agentID, origin, custom, delegation, skills, workflow, webRead, webSearch, ...browsing,
       productDocs: Boolean(this.runtime.toolTickets && !this.help?.bundle && !task && session.project === 'default'),
@@ -572,17 +581,22 @@ export class ChatService {
     return { owner, profile: this.profile(owner.agentID, owner.workspaceID, session.project), origin };
   }
 
-  private executionScope(session: WebSession, channel?: Destination, turnId?: string, delegated = false,
-    search?: SearchProvider, confidential = false, projectRevision?: number, task?: AgentTaskPolicy) {
+  private executionScope(session: WebSession, channel?: Destination, turnId?: string, delegation?: DelegatedTurn,
+    search?: SearchProvider, confidential = false, task?: AgentTaskPolicy) {
+    const delegated = Boolean(delegation);
     const { owner, profile, origin } = this.executionOwner(session, channel, delegated);
     this.requireGateway(owner.agentID);
     if (!this.runtime.aliases.includes(session.alias)) throw new HttpError(400, 'unapproved-model');
-    if (projectRevision !== undefined) {
+    if (delegation?.projectRevision !== undefined) {
       const project = this.ledger.assistantProjects?.get(owner.agentID);
-      if (project?.revision !== projectRevision) throw new HttpError(409, 'project-folder-conflict');
-      const permissions = sessionPermissions({ agentID: owner.agentID, origin, status: true,
-        help: Boolean(this.runtime.toolTickets && this.help?.bundle), readOnlyFiles: true });
-      return { ...owner, ...profile, model: session.alias, permissions, vaults: [], skills: [], bi: [], workflows: [] };
+      if (project?.revision !== delegation.projectRevision || delegation.project?.current() === false) {
+        throw new HttpError(409, 'project-folder-conflict');
+      }
+      if (!delegation.project?.writable) {
+        const permissions = sessionPermissions({ agentID: owner.agentID, origin, status: true,
+          help: Boolean(this.runtime.toolTickets && this.help?.bundle), readOnlyFiles: true });
+        return { ...owner, ...profile, model: session.alias, permissions, vaults: [], skills: [], bi: [], workflows: [] };
+      }
     }
     if (task && !task.current()) throw new HttpError(409, 'agent-inactive');
     const vaults = this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled)
@@ -600,6 +614,8 @@ export class ChatService {
     // The agent-browser and web-test tools come with their enabled Skills and the assistant's web reading setting.
     const skillNames = skills.map(({ name }) => name);
     const canBrowse = canReadWeb && !task && Boolean(this.runtime.agentBrowser);
+    const canDelegate = Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore));
+    const projectBound = Boolean(this.ledger.assistantProjects?.get(owner.agentID));
     const browsing = { browser: canBrowse && skillNames.includes('agent-browser'),
       webTest: canBrowse && skillNames.includes('web-test'),
       // searxng-search uses the local SearXNG, or OEP's other search when SearXNG is off or missing.
@@ -614,13 +630,13 @@ export class ChatService {
       office: !task && !delegated && origin === 'web' && Boolean(turnId && this.pairedTurns.get(turnId)?.current()) &&
         Boolean(this.office && this.runtime.toolTickets) && skillNames.includes(officeSkill),
       python: !task && !delegated && Boolean(this.building && this.runtime.toolTickets) && skillNames.some(name => pythonSkills.includes(name)),
+      projectDelegation: projectBound && (canDelegate || Boolean(delegation?.project?.writable)),
       terminal: grantsTerminal({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
         available: Boolean(this.building && this.runtime.toolTickets), agent: owner.agentID,
-        projectBound: Boolean(this.ledger.assistantProjects?.get(owner.agentID)) }),
+        projectBound, projectDelegation: delegation?.project?.writable }),
       secretEntry: grantsSecretEntry({ origin, task: Boolean(task), delegated, paired: Boolean(turnId && this.pairedTurns.get(turnId)?.current()),
         available: Boolean(this.secrets && this.proposals && this.runtime.toolTickets) }) };
-    const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults,
-      Boolean(!task && turnId && this.runtime.toolTickets && this.delegations?.allows(turnId, this.store.runStore)),
+    const permissions = this.permissions(session, owner.agentID, owner.workspaceID, origin, vaults, canDelegate,
       skillNames, bi.length > 0, workflows.length > 0, webRead, webSearch, task, browsing);
     return { ...owner, ...profile, model: session.alias, permissions, vaults, skills, bi, workflows };
   }
@@ -1025,7 +1041,8 @@ export class ChatService {
     }
     this.requireTurnSlot(session, lease);
     if (input.workbook && !this.ledger.workbookEnabled(owner.agentID)) throw new HttpError(403, 'workbook-capability-disabled');
-    const source = this.ledger.agentModelSource(owner.agentID);
+    const projectDelegation = lease?.delegation?.project;
+    const source = projectDelegation?.provider ?? this.ledger.agentModelSource(owner.agentID);
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
     if (source !== 'gateway') {
       try {
@@ -1035,7 +1052,7 @@ export class ChatService {
         if (!worker) this.requireGateway(owner.agentID);
         worker!.requiresReady(source);
         const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, source, input, reply, this.attachments,
-          this.workspace(session), signal, this.references, timing);
+          this.workspace(session), signal, this.references, timing, true, projectDelegation?.current);
         signal.throwIfAborted();
         if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
         const accepted = this.store.turn(session.id, input.id);
@@ -1528,7 +1545,7 @@ export class ChatService {
   private acceptTurn(session: WebSession, input: Turn, hash: string, reply: { id: string; text: string } | undefined,
     channel: Destination | undefined, lease?: TurnLease, external?: RunRecord['external'], onAccept?: (run: RunRecord) => void) {
     const agentID = external ? this.executionOwner(session, channel, Boolean(lease?.delegation)).owner.agentID :
-      this.executionScope(session, channel, undefined, Boolean(lease?.delegation)).agentID;
+      this.executionScope(session, channel, undefined, lease?.delegation).agentID;
     if (this.stoppingAgents.has(agentID)) throw new HttpError(409, 'agent-inactive');
     const run: RunRecord = { id: input.id, mode: external ? 'external-chat' : input.workbook ? 'web-workbook' : 'web-chat', state: 'accepted',
       createdAt: Date.now(), workspace: this.modelWorkspace(session), alias: session.alias, sessionID: session.upstreamID,
@@ -1757,7 +1774,7 @@ export class ChatService {
       check();
       this.executionOwner(session, channel, Boolean(delegation));
       const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, item.provider, input, this.store.reply(run.id),
-        this.attachments, this.workspace(session), signal, this.references, timing, includeContent);
+        this.attachments, this.workspace(session), signal, this.references, timing, includeContent, delegation?.project?.current);
       if (snapshot.digest !== item.digest) throw new DelegationError('external-changed');
       return snapshot;
     };
@@ -1823,15 +1840,25 @@ export class ChatService {
         : this.modelSeat.run(execute, signal, poolStatus));
       const { copyDirectory, changes, manifestSha256, proposed } = result;
       const reply = this.safeReply(result.reply.slice(0, 24_000));
+      let applied: string[] | undefined;
+      let pendingReview: RunRecord['delegationProjectReviews'];
+      // runInSeat returned the model seat. runTurn still owns the project writer until the changes and receipt settle.
       if (project && proposed.length) await timing.measure('proposalMs', async () => {
         const folders = this.ledger.assistantProjects!;
         const files = proposed.map(({ path, before, after }) => ({ path, before, after: after && Buffer.from(after) }));
         const regeneration = { sessionId: session.id, projectFiles: input.projectFiles ?? [], task: this.runtime.redact(input.text), runId: run.id };
         if (project.drafts) await folders.continueHelperDraft(project.assistant, project.revision, project.drafts, files, signal, regeneration);
-        else await folders.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local', files, project.revision, signal, regeneration, run.id);
+        else {
+          if (delegation?.project?.current() === false) throw new DelegationError('external-settings-changed');
+          const change = await folders.stage(project.assistant, run.id, 'helper', channel ? 'remote' : 'local',
+            files, project.revision, signal, regeneration, run.id);
+          if (change.state === 'applied') applied = files.filter(({ after }) => after !== null).map(({ path }) => path);
+          if (change.state === 'pending') pendingReview = { assistantId: project.assistant, ids: [change.id] };
+        }
       });
       check();
       this.store.change(run.id, 'verified', { finishedAt: Date.now(),
+        ...(delegation && { ...this.delegatedReply(result.reply, applied), delegationProjectReviews: pendingReview }),
         external: { ...item, reply, copyDirectory, manifestSha256, timings: report(),
           ...(result.session && { helperSession: { id: result.session, scope } }),
           files: changes.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });
@@ -2403,16 +2430,17 @@ export class ChatService {
       const confidential = () => Boolean(webSettings && this.confidentialWebContext(session, owner.workspaceID, owner.agentID, delegation));
       const initiallyConfidential = confidential();
       const projectRevision = delegation?.projectRevision;
+      const reviewOnly = projectRevision !== undefined && !delegation?.project?.writable;
       // Independent preparation runs at once: the web search source, the upstream session, the workspace check with the
       // Skill projection, the broker's MCP connection and one checked OpenCode connection for the submission.
-      const projected = projectRevision !== undefined ? [] : this.ledger.capabilityLibrary().grants(owner.agentID)
+      const projected = reviewOnly ? [] : this.ledger.capabilityLibrary().grants(owner.agentID)
         .filter(({ name }) => !task || task.capabilities.skills.includes(name));
       const skillKey = (skills: readonly { name: string; instructions: string }[]) =>
         JSON.stringify(skills.map(({ name, instructions }) => [name, instructions]));
       if (run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
       if (startup) startup.phase('skills');
       const [search, upstream, preparedSkills] = await Promise.all([
-        !task && projectRevision === undefined && !initiallyConfidential && webSettings?.webSearch
+        !task && !reviewOnly && !initiallyConfidential && webSettings?.webSearch
           ? activeWebSearch(this.runtime, this.ledger) : undefined,
         withReadyPeer(active => client.session.get({ sessionID }, { signal: active }), signal),
         workspaceTask('prepareTurn', [run.workspace, projected], signal),
@@ -2422,7 +2450,7 @@ export class ChatService {
       clock.mark('prepare');
       const readScope = () => {
         if (current?.() === false) throw new HttpError(409, 'scheduled-task-access-changed');
-        return this.executionScope(session, channel, run.id, Boolean(delegation), search, initiallyConfidential, projectRevision, task);
+        return this.executionScope(session, channel, run.id, delegation, search, initiallyConfidential, task);
       };
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
@@ -2491,8 +2519,10 @@ export class ChatService {
         ...[...selected.references.values()].map((file) =>
           `Reference ${file.id} · ${file.name} · ${file.mime} · ${file.identity.size ?? 0} bytes\nLocation: ${file.path}`),
       ].join('\n') : '';
-      const output = projectRevision !== undefined
+      const output = reviewOnly
         ? `Review the bound project read-only. Use ${readFileTool} with projectPath set to a relative file path. Respond with findings in your reply.`
+        : delegation?.project?.writable
+          ? `Read files with ${readFileTool} and a relative projectPath. Use ${terminalTool} with cwd project for edits. The folder setting decides whether changes are applied or listed for review.`
         : input.workbook ? `Create the requested Excel file using ${writeWorkbookTool}. Then reply with a brief summary.` :
         delegation ? `Use ${writeFileTool} for UTF-8 files intended for the delegation result. Up to four tool-created files will be exported. Reply with a brief summary.` : '';
       const assistant = [
@@ -2515,7 +2545,7 @@ export class ChatService {
       // "Given" means a turn that the model answered: after a turn that failed or was stopped, the results are given
       // again in full rather than taken for delivered.
       const previousTurn = lastTurnGivenResults(this.store.turns(session.id), run.id);
-      const results = scope.agentID === 'main' && this.delegations?.allows(run.id, this.store.runStore)
+      const results = this.delegations?.allows(run.id, this.store.runStore)
         ? this.delegations.ledger.context({ store: this.store.runStore, sessionId: session.id, runId: run.id }, run.createdAt,
           previousTurn?.createdAt) : undefined;
       const arrived = results?.filter(({ earlier }) => !earlier).map(({ earlier: _earlier, ...result }) => result) ?? [];
@@ -2544,6 +2574,8 @@ export class ChatService {
         [earlierFiles, assistant, knowledgeGuidance, biQuerySkill(scope.bi), earlierResults, workflowContext, docsGuidance, proposalGuidance, secretGuidance]);
       signal.throwIfAborted();
       let writerQueue = Promise.resolve();
+      const projectFiles = new Set<string>();
+      const projectReviews: string[] = [];
       const withWriter = <T>(active: AbortSignal, operation: (writer: string) => T | Promise<T>) => {
         const writer = 'job:' + run.id + ':' + randomUUID();
         const folders = this.ledger.assistantProjects;
@@ -2890,16 +2922,18 @@ export class ChatService {
           const command = parseTerminalCommand(args);
           const projects = this.ledger.assistantProjects;
           const binding = projects?.get(scope.agentID);
+          const pairedOrDelegated = () => pairing?.current() || delegation?.project?.writable && delegation.project.current();
           if (command?.folder) {
-            // A normal program in the bound project folder, run as the owner asked in this paired chat.
-            if (!pairing?.current() || !liveScope() || !allowedModelTool(scope.permissions, name)) {
+            // A delegated review-mode edit must go through the staged copy and its project proposal.
+            if (!pairedOrDelegated() || delegation && binding?.mode !== 'direct' || !liveScope() || !allowedModelTool(scope.permissions, name)) {
               return { isError: true, error: 'terminal-command-unavailable' };
             }
             if (!binding || !projects) return { isError: true, error: 'terminal-project-unavailable' };
             try {
+              const folder = delegation ? projects.terminalDirectory(scope.agentID, binding.revision) : binding.path;
               const outcome = await projects.writerJobs.run(binding.identity, writer,
                 { kind: 'command', project: scope.agentID, session: session.id }, toolSignal,
-                (job, active) => runTerminalFolder(binding.path, command, active, this.runtime.redact, process.env, job));
+                (job, active) => runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job));
               // A command the turn's own stop ended has no reader. One that ended by itself is returned as it ended.
               if (outcome.stopped) toolSignal.throwIfAborted();
               this.help?.observe(outcome.error);
@@ -2914,12 +2948,12 @@ export class ChatService {
           }
           const sandbox = this.building?.sandbox;
           const environment = this.pythonEnvironment(scope.agentID, session.project);
-          if (!command || !sandbox || !environment || !pairing?.current() || !liveScope() ||
+          if (!command || !sandbox || !environment || !pairedOrDelegated() || !liveScope() ||
               !allowedModelTool(scope.permissions, name)) return { isError: true, error: 'terminal-command-unavailable' };
           const revision = binding?.revision;
           const useProject = Boolean(binding);
           const current = () => {
-            if (!pairing.current() || !liveScope() || projects?.get(scope.agentID)?.revision !== revision) {
+            if (!pairedOrDelegated() || !liveScope() || projects?.get(scope.agentID)?.revision !== revision) {
               throw new HttpError(409, 'terminal-command-unavailable');
             }
             toolSignal.throwIfAborted();
@@ -2953,7 +2987,12 @@ export class ChatService {
             return await sandbox.runTerminal(environment, command, inputs, toolSignal, current, this.runtime.redact, {
               git, ...(projects && useProject && { propose: async (id, changes, active) => {
                 current();
-                await projects.stage(scope.agentID, id, 'terminal', 'local', changes, revision, active, undefined, writer);
+                const proposal = await projects.stage(scope.agentID, id, 'terminal', 'local', changes, revision, active, undefined, writer);
+                if (delegation && proposal.state === 'applied') for (const { path, after } of changes) {
+                  if (after === null) projectFiles.delete(path);
+                  else projectFiles.add(path);
+                }
+                if (delegation && proposal.state === 'pending') projectReviews.push(proposal.id);
                 this.notify(session.id);
               } }),
             });
@@ -2972,7 +3011,8 @@ export class ChatService {
         }, toolSignal);
         if (typeof args.projectPath === 'string') {
           const path = args.projectPath;
-          if (projectRevision === undefined || !liveScope() || path.split('/').some(part => blockedExternalName.test(part))) {
+          if ((projectRevision === undefined && (!pairing?.current() || !this.ledger.assistantProjects?.get(scope.agentID))) ||
+              !liveScope() || path.split('/').some(part => blockedExternalName.test(part))) {
             return { isError: true, error: 'project-folder-invalid' };
           }
           try {
@@ -3130,14 +3170,12 @@ export class ChatService {
           clock.mark('workbook');
         }
         if (delegation && answer) {
-          // The orchestrator works with this text, so code, arithmetic and public URLs in it stay as written.
-          const whole = delegationSummaryText(answer.trim(), text => hideWebEvidence(stripTransportText(this.safeReply(text))));
-          const summary = this.safeReply(whole.slice(0, 2000));
           const outputs: (OpenFile & { name: string; mime?: string })[] = files.outputs().filter(({ name }) => name !== workbookInput);
           if (result.artifact?.identity) outputs.push({ name: workbookName, mime: workbookMime,
             ...openWorkspaceFile(scopedPath(join(this.sessionRoot(session), 'artifacts'), run.id), workbookName, workbookLimit, result.artifact.identity) });
           delegation.result(outputs);
-          result.delegationSummary = summary;
+          Object.assign(result, this.delegatedReply(answer, [...projectFiles]));
+          if (projectReviews.length) result.delegationProjectReviews = { assistantId: scope.agentID, ids: projectReviews };
         }
         state = 'verified';
       }

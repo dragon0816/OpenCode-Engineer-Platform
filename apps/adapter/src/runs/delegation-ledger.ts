@@ -1,17 +1,22 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Destination } from '../channels/transport.ts';
-import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
+import type { FileIdentity, RunRecord } from '../../../../packages/contracts/src/run.ts';
 import type { DelegationInput } from '../opencode/delegation-tools.ts';
 import type { WorkItems } from './work-items.ts';
 import type { WorkItem, WorkLease, WorkOutcome } from './work-items.ts';
+import type { Provider } from './external-ledger.ts';
 
 export type Classification = 'public' | 'unclassified' | 'confidential';
 export type DelegationParent = { store: 'web' | 'channel'; sessionId: string; runId: string; channel?: Destination };
 export type DelegationFile = { fileId: string; name: string; bytes: number; sha256: string; mime: string };
+export type ProjectDelegation = { parentAgentId: string; parentRevision: number; agentId: string; revision: number;
+  writable: boolean; provider?: Provider };
 export type FileManifest = DelegationFile & { sourceId: string; classification: Classification; identity: FileIdentity;
   projection?: FileIdentity };
 type Terminal = 'succeeded' | 'needs_input' | 'failed' | 'timed_out' | 'cancelled' | 'indeterminate';
-export type DelegationResult = { delegationId: string; status: Terminal; summary?: string; files?: DelegationFile[];
+export type DelegationResult = { delegationId: string; status: Terminal; summary?: string; reply?: string; files?: DelegationFile[];
+  projectFiles?: string[];
+  projectReviews?: RunRecord['delegationProjectReviews'];
   reviewRef?: { reviewId: string }; changes?: { count: number; manifestSha256: string }; reasonCode?: string;
   /** What an external helper itself reported when it failed, sanitized (see external-failure.ts). */
   reasonDetail?: string;
@@ -158,9 +163,10 @@ export class DelegationLedger {
     }
   }
 
-  activeOrchestrator() {
-    return Boolean(this.db.prepare(`SELECT 1 FROM agents WHERE id='main' AND role='orchestrator' AND state='active'
-      AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id='main'),1)=1`).get());
+  activeOrchestrator(agent = 'main') {
+    return Boolean(this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND state='active'
+      AND (role='orchestrator' OR role='specialist' AND builtin_key IS NULL)
+      AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=agents.id),1)=1`).get(agent));
   }
 
   attachmentClassification(workspace: string, id: string, hash: string) {
@@ -182,8 +188,10 @@ export class DelegationLedger {
   }
 
   receipt(row: Row) {
-    return row.result ? JSON.parse(row.result) as DelegationResult :
-      { delegationId: row.id, status: row.status as 'queued' | 'running', noticeCode: 'DELEGATION_ACCEPTED' };
+    if (!row.result) return { delegationId: row.id, status: row.status as 'queued' | 'running', noticeCode: 'DELEGATION_ACCEPTED' };
+    const result = JSON.parse(row.result) as DelegationResult;
+    delete result.reply;
+    return result;
   }
 
   inspect(id: string) {
@@ -259,11 +267,14 @@ export class DelegationLedger {
     if (!row) return;
     const { status, name } = row;
     if (!row.result) return { delegationId: id, specialist: name, status };
-    const { summary, files, reviewRef, reasonCode, reasonDetail, changes } = JSON.parse(String(row.result)) as DelegationResult;
-    return { delegationId: id, specialist: name, status, ...(summary && { summary }),
+    const { summary, reply, files, projectFiles, projectReviews, reviewRef, reasonCode, reasonDetail, helperOutput, changes } =
+      JSON.parse(String(row.result)) as DelegationResult;
+    return { delegationId: id, specialist: name, status, ...(summary && { summary }), ...(reply && { reply }),
       ...(files?.length && { files: files.map(({ fileId, name: file, bytes, mime }) => ({ fileId, name: file, bytes, mime })) }),
+      ...(projectFiles?.length && { projectFiles }),
+      ...(projectReviews && { projectReviews }),
       ...(reviewRef && { reviewId: reviewRef.reviewId }), ...(changes && { changedFiles: changes.count }),
-      ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(reasonDetail && { reasonDetail }) }) };
+      ...(status !== 'succeeded' && reasonCode && { reasonCode, ...(reasonDetail && { reasonDetail }), ...(helperOutput && { helperOutput }) }) };
   }
 
   /**
@@ -303,7 +314,8 @@ export class DelegationLedger {
   bindChild(id: string, sessionId: string, runId?: string) {
     if (!this.db.prepare(`UPDATE delegations SET child_session_id=?,child_run_id=? WHERE id=? AND status='running'
       AND (child_session_id IS NULL OR child_session_id=?) AND child_run_id IS NULL
-      AND EXISTS (SELECT 1 FROM session_ownership o WHERE o.session_id=? AND o.origin='delegation' AND o.agent_id=target_agent_id)
+      AND EXISTS (SELECT 1 FROM session_ownership o JOIN agent_work_items w ON w.id=work_id AND w.agent_id=o.agent_id
+        WHERE o.session_id=? AND o.origin='delegation')
       AND (? IS NULL OR EXISTS (SELECT 1 FROM agent_work_items w WHERE w.id=work_id AND w.run_id=? AND w.run_store='web'))`)
       .run(sessionId, runId ?? null, id, sessionId, sessionId, runId ?? null, runId ?? null).changes) {
       throw new DelegationError('DELEGATION_CHILD_UNAVAILABLE');
@@ -437,7 +449,7 @@ export class DelegationLedger {
     const totals = this.db.prepare(`SELECT COUNT(*) AS count,
       COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN reserved_requests ELSE used_requests END),0) AS requests,
       COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN reserved_tools ELSE used_tools END),0) AS tools,
-      COALESCE(SUM(CASE WHEN c.delegation_id IS NOT NULL THEN 0
+      COALESCE(SUM(CASE WHEN c.delegation_id IS NOT NULL OR d.reserved_ms=0 THEN 0
         WHEN d.status IN ('queued','running') THEN d.reserved_ms ELSE d.elapsed_ms END),0) AS ms
       FROM delegations d LEFT JOIN external_confirmations c ON c.delegation_id=d.id
       WHERE d.parent_store=? AND d.parent_run_id=?`).get(parent.store, parent.runId)!;
@@ -451,19 +463,21 @@ export class DelegationLedger {
   }
 
   admit(id: string, childRunId: string, parent: DelegationParent, input: DelegationInput, hash: string, files: FileManifest[],
-    external?: { wait: boolean; executionMs: number }, projectRevision?: number) {
-    this.checkTarget(input.specialistId, Boolean(external));
-    const budget = this.checkBudget(parent, Boolean(external));
+    external?: { wait: boolean; executionMs: number }, projectRevision?: number, project?: ProjectDelegation) {
+    const helper = Boolean(external || project?.provider);
+    this.checkTarget(input.specialistId, helper);
+    const budget = this.checkBudget(parent, helper);
     const now = Date.now();
     const expiresAt = now + budget.queueMs;
-    const { item } = this.work.enqueue({ agentId: input.specialistId, source: 'delegation', sourceKey: id,
-      effectClass: projectRevision === undefined ? 'write' : 'verified_read',
+    const { item } = this.work.enqueue({ agentId: project?.agentId ?? input.specialistId, source: 'delegation', sourceKey: id,
+      effectClass: projectRevision === undefined || project?.writable ? 'write' : 'verified_read',
       run: { store: 'web', id: childRunId }, expiresAt, readyAt: external?.wait ? expiresAt : now,
-      payload: external ? { kind: 'external-delegation' } : { kind: 'delegation', task: input.task, projectRevision } }, now);
+      payload: external ? { kind: 'external-delegation' } : { kind: 'delegation', task: input.task, projectRevision, project } }, now);
     this.db.prepare(`INSERT INTO delegations(id,work_id,parent_store,parent_session_id,parent_run_id,target_agent_id,request_key,
       request_hash,status,reserved_requests,reserved_tools,reserved_ms,created_at,destination)
       VALUES(?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)`).run(id, item.id, parent.store, parent.sessionId, parent.runId, input.specialistId,
-      input.requestKey, hash, budget.modelRequestsPerDelegation, budget.toolCallsPerDelegation, external?.executionMs ?? budget.executionMsPerDelegation, now,
+      input.requestKey, hash, budget.modelRequestsPerDelegation, budget.toolCallsPerDelegation,
+      project?.provider ? 0 : external?.executionMs ?? budget.executionMsPerDelegation, now,
       JSON.stringify(parent.channel ?? { sessionId: parent.sessionId }));
     this.addKey(parent, input.requestKey, id);
     this.addFiles(id, 'inbound', files);

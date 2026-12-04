@@ -3335,3 +3335,24 @@ Branch `t3/fix-1044-chat-delegation`, on top of the entry above. An independent 
   - `oep_delegation_result` returns what was kept: up to 2,000 characters of a Gateway specialist's answer and 4,000 of a helper's. The files are named, not opened; that is gap (b) of the proposal.
   - The argument check's result is not kept across a restart of OEP: it is asked once per start.
   - The masking rules read text, not syntax. A credential under a name they do not know, written bare in code, is not masked; the secrets OEP itself knows are always removed first.
+
+## 2026-12-04 Use standing specialists for phase 1 project orchestration
+
+A gateway assistant can orchestrate a direct conversation in its bound project. It can write a task for a ready,
+enabled standing helper or a named helper-backed assistant in that project. The task is kept with the delegation.
+OEP resolves the project and provider from the current bindings, checks that attachments belong to the parent turn,
+and applies the existing secret check before handing the task to the helper. Main's existing delegation routes and
+owner-text rule continue to apply outside a shared project.
+
+A named specialist follows its own folder binding. A standing helper uses the shared folder's configured writer
+binding when present. Gateway specialists with write access receive their projected Skills and the project terminal.
+The existing folder lock serializes writing tools and helper turns. Direct mode applies verified edits, and review
+mode stages them for the owner. A delegated command in review mode runs in the terminal's isolated project copy.
+The delegation card uses the existing Stop and gives the owner access to staged changes. Claude Code keeps its
+shell restrictions. The orchestrator or a terminal-capable gateway specialist runs tests.
+
+Applied files are available in the shared folder. `oep_delegation_result` exposes relative paths for verified edits,
+the full sanitized reply, and failure codes and available helper diagnostics. The card carries a short summary.
+
+For the later phases, the owner approved brokered access to granted Workflows and knowledge bases for helpers,
+instrument locks held per run with a quiet time, and emergency stop ending a hung instrument MCP process.

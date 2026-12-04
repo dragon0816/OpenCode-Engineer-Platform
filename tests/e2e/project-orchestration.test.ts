@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { delegateTool, delegationResultTool, listSpecialistsTool, readFileTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
+import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
+import { helpers } from '../../apps/adapter/src/runs/external-ledger.ts';
+import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
+import { directCliFixture } from '../fixtures/external-helpers/direct-cli.ts';
+import { guardedFixtureDirectory } from '../project-test-directory.ts';
+import { completion, toolCall, type WireRequest } from './synthetic-completion.ts';
+import { dataDirectory } from './test-data.ts';
+import { webAPI } from './web-api.ts';
+
+const alias = 'synthetic-orchestrator';
+const specialist = 'synthetic-programmer';
+const provider = 'claude_code';
+const helperId = helpers[provider].id;
+const ownerPrompt = 'Build a small program with two unittest tests, delegate and report the result.';
+const implement = 'Implement the synthetic temperature converter.';
+const testTask = 'Write unittest coverage for the temperature converter in convert.py.';
+const quotaTask = 'Synthetic helper quota case';
+const draftTask = 'Draft a synthetic project note.';
+const code = 'def fahrenheit(celsius):\n    return celsius * 9 / 5 + 32\n';
+
+test('a gateway project orchestrator builds and tests a Python program with a gateway specialist and Claude Code', {
+  skip: process.platform !== 'win32', timeout: 450_000,
+}, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'orch-'));
+  const project = guardedFixtureDirectory('oep-orch-');
+  execFileSync('git', ['init', '--quiet', project], { stdio: 'pipe' });
+  const profile = join(root, 'profile');
+  mkdirSync(profile);
+  const fixture = directCliFixture(root);
+  fixture.mode('orchestration');
+  const executor = new ExternalExecutor(root, fixture.launcher);
+  await executor.refresh(provider, AbortSignal.timeout(30_000));
+  let writer = '';
+  let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
+  let db: DatabaseSync | undefined;
+  let modelFailure: unknown;
+  const readDelegation = async (wire: string) => {
+    const id = /"delegationId"\s*:\s*"([a-f\d-]{36})"/.exec(wire)?.[1];
+    assert.ok(id, wire);
+    await until(async () => db!.prepare('SELECT finished_at FROM delegations WHERE id=?').get(id)?.finished_at || undefined, 90_000);
+    return id;
+  };
+  const simulateGateway: typeof fetch = async (_url, init) => {
+      if (!init?.body) return Response.json({ data: [{ id: alias }, { id: specialist }] });
+      const request = JSON.parse(String(init.body)) as WireRequest & { stream?: boolean };
+      if (!request.stream) return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'Synthetic health reply' } }] });
+      const index = request.messages.findLastIndex(({ role }) => role === 'user');
+      const input = JSON.stringify(request.messages[index]?.content);
+      const outputs = request.messages.slice(index + 1).filter(({ role }) => role === 'tool')
+        .map(({ content }) => typeof content === 'string' ? content : JSON.stringify(content));
+      const step = outputs.length;
+      const reply = (content: string) => completion(request.model, [{ role: 'assistant', content }], 'stop');
+      const call = (name: string, args: object = {}) => {
+        assert.ok(request.tools?.some(tool => tool.function?.name === name), name);
+        return completion(request.model, toolCall(0, `call_orchestration_${step}`, name, args), 'tool_calls');
+      };
+      const delegate = (specialistId: string, task: string, requestKey: string) => call(delegateTool, { specialistId, task, requestKey });
+      if (input.includes(implement)) {
+        assert.equal(request.model, specialist);
+        if (step === 0) return call(terminalTool, { program: 'python', args: ['-c',
+          `from pathlib import Path\nPath('convert.py').write_text(${JSON.stringify(code)}, encoding='utf-8')`] });
+        assert.match(outputs[0], /"exitCode"\s*:\s*0/);
+        return reply('Implemented the temperature converter.');
+      }
+      if (input.includes(draftTask)) {
+        assert.equal(request.model, specialist);
+        const args = ['-c', 'from pathlib import Path\nPath("draft.txt").write_text("Review this draft.")'];
+        if (step === 0) return call(terminalTool, { program: 'python', cwd: 'folder', args });
+        assert.match(outputs[0], /terminal-command-unavailable/);
+        if (step === 1) return call(terminalTool, { program: 'python', args });
+        assert.match(outputs[1], /"exitCode"\s*:\s*0/);
+        return reply('Staged the draft for review.');
+      }
+      assert.equal(request.model, alias);
+      if (input.includes('Start a helper we can stop')) {
+        if (step === 0) return delegate(helperId, 'Synthetic hold helper', 'stop');
+        return reply('The synthetic helper is queued.');
+      }
+      if (input.includes('Delegate a draft for review')) {
+        if (step === 0) return delegate(writer, draftTask, 'draft');
+        if (step === 1) return call(delegationResultTool, { delegationId: await readDelegation(outputs[0]) });
+        assert.match(outputs[1], /projectReviews/);
+        assert.doesNotMatch(outputs[1], /projectFiles/);
+        return reply('The draft is ready for review.');
+      }
+      if (input.includes('Check the reported helper failure')) {
+        if (step === 0) return delegate(helperId, quotaTask, 'quota');
+        if (step === 1) return call(delegationResultTool, { delegationId: await readDelegation(outputs[0]) });
+        assert.match(outputs[1], /external-cli-quota/);
+        assert.match(outputs[1], /usage limit reached/);
+        return reply('The synthetic helper exhausted its quota.');
+      }
+      assert.ok(input.includes(ownerPrompt), input);
+      switch (step) {
+        case 0: return call(listSpecialistsTool);
+        case 1:
+          assert.ok(outputs[0].includes(writer) && outputs[0].includes(helperId), outputs[0]);
+          return delegate(writer, implement, 'implementation');
+        case 2: return call(delegationResultTool, { delegationId: await readDelegation(outputs[1]) });
+        case 3:
+          assert.match(outputs[2], /"projectFiles"\s*:\s*\[\s*"convert.py"/);
+          return delegate(helperId, testTask, 'tests');
+        case 4: return call(delegationResultTool, { delegationId: await readDelegation(outputs[3]) });
+        case 5:
+          assert.match(outputs[4], /"projectFiles"\s*:\s*\[\s*"test_convert.py"/);
+          assert.match(outputs[4], /END OF HELPER REPLY/);
+          return call(readFileTool, { projectPath: 'test_convert.py' });
+        case 6:
+          assert.match(outputs[5], /class TemperatureTest/);
+          return call(terminalTool, { program: 'python', cwd: 'folder', args: ['-B', '-m', 'unittest', '-v'] });
+        default:
+          assert.match(outputs[6], /"exitCode"\s*:\s*0/);
+          assert.match(outputs[6], /Ran 2 tests/);
+          assert.match(outputs[6], /OK/);
+          return reply('The temperature converter is complete. Both unittest tests passed.');
+      }
+  };
+  const runtime = await startRuntime(root, { url: 'http://example.invalid', key: randomUUID(), alias, aliases: [alias, specialist],
+    isolatedJob: true, fetch: (...args) => simulateGateway(...args).catch(error => {
+      modelFailure ??= error;
+      throw error;
+    }),
+  }, profile);
+  try {
+    adapter = await startAdapter(root, runtime, () => {}, false, undefined, undefined, { executor });
+    db = new DatabaseSync(join(root, 'web.sqlite'));
+    const api = await webAPI(adapter.pairURL());
+    const json = async (response: Response, status = 200) => {
+      const value = await response.json();
+      assert.equal(response.status, status, JSON.stringify(value));
+      return value;
+    };
+    const settings = await json(await api.get('/api/settings/external-helpers'));
+    const { revision } = settings.find((value: { provider: string }) => value.provider === provider);
+    await json(await api.post('/api/settings/external-helpers', { provider, revision, enabled: true }));
+    const create = async (name: string, defaultModel: string) => {
+      const { revision } = await json(await api.get('/api/agents'));
+      const { agent } = await json(await api.post('/api/agents', { name, revision, defaultModel,
+        projectFolder: { path: project, mode: 'direct', classification: 'unclassified', confirm: true } }), 201);
+      return agent;
+    };
+    const programmer = await create('Synthetic gateway programmer', specialist);
+    writer = programmer.id;
+    assert.equal(programmer.projectFolder.access, 'write');
+    const orchestrator = await create('Synthetic project orchestrator', alias);
+    assert.equal(orchestrator.projectFolder.access, 'read');
+    const workspace = orchestrator.workspaces.find((value: { isDefault: boolean }) => value.isDefault).id;
+    const sessions = `/api/agents/${orchestrator.id}/workspaces/${workspace}/sessions`;
+    const session = await json(await api.post(sessions, { agent: 'inspector' }), 201);
+    const route = `${sessions}/${session.id}`;
+    const turn = async (text: string) => {
+      const id = randomUUID();
+      await json(await api.post(`${route}/turns`, { id, text, attachments: [], workbook: false }), 202);
+      const run = await until(async () => {
+        if (modelFailure) throw modelFailure;
+        const row = db!.prepare('SELECT state,record FROM runs WHERE id=?').get(id);
+        return row && !['accepted', 'running'].includes(String(row.state)) ? row : undefined;
+      }, 210_000);
+      assert.equal(run.state, 'verified', String(run.record));
+      return json(await api.get(`${route}/state`));
+    };
+    const state = await turn(ownerPrompt);
+    assert.ok(state.messages.some((value: { text?: string }) => value.text?.includes('Both unittest tests passed.')));
+    assert.deepEqual(state.delegations.map((value: { status: string }) => value.status), ['succeeded', 'succeeded']);
+    assert.equal(readFileSync(join(project, 'convert.py'), 'utf8'), code.replaceAll('\n', '\r\n'));
+    const helper = state.delegations.find((value: { targetAgentId: string }) => value.targetAgentId === helperId);
+    assert.ok(helper.summary.length <= 2000 && !helper.summary.includes('END OF HELPER REPLY'));
+    const detail = await json(await api.get(`/api/delegations/${helper.delegationId}`));
+    assert.equal(detail.run.task, testTask);
+    assert.equal(detail.run.model, helpers[provider].name);
+    assert.equal(fixture.launches(), 1);
+    const waiting = await turn('Start a helper we can stop');
+    const stopped = waiting.delegations.at(-1).delegationId;
+    await until(async () => fixture.launches() === 2 ? true : undefined, 60_000);
+    const cancelled = await json(await api.post(`/api/delegations/${stopped}/cancel`, {}));
+    assert.equal(cancelled.result.status, 'cancelled');
+    assert.equal(cancelled.result.reasonCode, 'cancelled-by-owner');
+    const afterQuota = await turn('Check the reported helper failure');
+    const failed = afterQuota.delegations.at(-1);
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.reasonCode, 'external-cli-quota');
+    assert.equal(fixture.launches(), 3);
+    await json(await api.post(`/api/agents/${writer}`, { action: 'edit', revision: programmer.revision,
+      projectFolder: { path: project, mode: 'review', classification: 'unclassified', confirm: true } }));
+    const reviewed = await turn('Delegate a draft for review');
+    const review = reviewed.delegations.at(-1);
+    assert.equal(review.status, 'succeeded');
+    assert.equal(review.projectReviews.assistantId, writer);
+    const [id] = review.projectReviews.ids;
+    const change = await json(await api.get(`/api/agents/${writer}/project-changes/${id}`));
+    assert.equal(change.state, 'pending');
+    assert.equal(change.files[0].path, 'draft.txt');
+    assert.equal(existsSync(join(project, 'draft.txt')), false);
+  } finally {
+    db?.close();
+    try { await adapter?.close(); } finally { assert.equal((await runtime.stop()).orphans, 0); }
+  }
+});

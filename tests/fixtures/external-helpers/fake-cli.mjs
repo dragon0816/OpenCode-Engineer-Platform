@@ -60,6 +60,29 @@ if (provider === 'grandchild') {
   process.exitCode = signedIn || cursor ? 0 : 1;
 } else {
   const task = readFileSync(0, 'utf8');
+  if (mode === 'orchestration') {
+    assert.equal(provider, 'claude_code');
+    assert.equal(flags[flags.indexOf('--tools') + 1], 'Read,Glob,Grep,Edit,Write,Agent,WebSearch,WebFetch');
+    assert.deepEqual(flags.slice(flags.indexOf('--disallowedTools') + 1, flags.indexOf('--disallowedTools') + 4), ['mcp__*', 'Bash', 'PowerShell']);
+    assert.equal(Object.keys(process.env).some(key => key.toUpperCase().startsWith('OEP_')), false);
+    const emit = (result, is_error = false) => console.log(JSON.stringify({ type: 'result', subtype: 'success', result, is_error }));
+    if (task === 'Synthetic hold helper') {
+      await new Promise(() => setInterval(() => {}, 1000));
+    }
+    if (task === 'Synthetic helper quota case') {
+      emit('Claude AI usage limit reached|1767225600', true);
+      process.exit(1);
+    }
+    assert.equal(task, 'Write unittest coverage for the temperature converter in convert.py.');
+    assert.match(readFileSync('convert.py', 'utf8'), /return celsius \* 9 \/ 5 \+ 32/);
+    writeFileSync('test_convert.py', [
+      'import unittest', 'from convert import fahrenheit', '', 'class TemperatureTest(unittest.TestCase):',
+      '    def test_freezing(self):', '        self.assertEqual(fahrenheit(0), 32)',
+      '    def test_boiling(self):', '        self.assertEqual(fahrenheit(100), 212)', '',
+    ].join('\n'));
+    emit('Added two unittest cases. ' + 'Synthetic detail. '.repeat(170) + 'END OF HELPER REPLY');
+    process.exit(0);
+  }
   assert.match(task, /^Synthetic owner task/);
   if (gemini) {
     const searchOnly = legacyGemini || mode === 'gemini-proxy' || mode === 'gemini-env-file';
