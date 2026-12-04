@@ -9,7 +9,6 @@ import { existsSync, readdirSync } from 'node:fs';
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
 import { unzipSync } from 'fflate';
-import { releaseHelper } from '../runs/windows-release-helper.ts';
 
 export const gatewayVendor = join('vendor', 'llm-gateway');
 export const gatewayWheelList = 'wheels.json';
@@ -95,16 +94,9 @@ async function copyPackage(source: string, target: string) {
   await mkdir(join(target, 'oep_gateway'), { recursive: true });
   for (const name of gatewayPackageFiles) await copyFile(join(python, 'oep_gateway', name), join(target, 'oep_gateway', name));
   await copyFile(join(python, 'oep_gateway_run.py'), join(target, 'oep_gateway_run.py'));
-  const executable = join(target, 'oep-system-proxy.exe');
-  const checksum = join(target, 'oep-system-proxy.sha256');
-  const helper = releaseHelper('oep-system-proxy.exe', source);
-  if (helper) {
-    await copyFile(helper.path, executable);
-    await writeFile(checksum, helper.sha256 + '\n', 'ascii');
-  } else {
-    await rm(executable, { force: true });
-    await rm(checksum, { force: true });
-  }
+  // OEP 1.0.45 copied its own WinHTTP program here. The gateway reads the proxy settings in its own process now
+  // (system_proxy.py), so a program an earlier version left is removed.
+  for (const name of ['oep-system-proxy.exe', 'oep-system-proxy.sha256']) await rm(join(target, name), { force: true });
 }
 
 export function runtimeAvailable(source: string) {

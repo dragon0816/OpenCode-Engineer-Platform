@@ -55,7 +55,9 @@ test('the Job helper answers on the Python OEP carries and compiles nothing', wi
   assert.match(helper.file, /python(?:\.exe)?$/i);
   assert.deepEqual(helper.args.slice(0, 3), ['-I', '-S', '-B']);
   const source = readFileSync(helper.args[3], 'utf8');
-  assert.doesNotMatch(source, /Add-Type|csc\.exe|subprocess|ctypes\.CDLL/);
+  // It starts no compiler and no shell, and loads no library of OEP's own: only Windows' kernel32 and advapi32.
+  assert.doesNotMatch(source, /^(?:import|from) subprocess|Popen|CDLL\(/m);
+  assert.deepEqual([...new Set(source.match(/WinDLL\('\w+'/g))].sort(), ["WinDLL('advapi32'", "WinDLL('kernel32'"]);
   // Unknown modes and malformed calls are "cannot tell" (1), or "could not start" (251) for a helper run.
   for (const [args, code] of [[['members'], 1], [['members', 'not-a-uuid'], 1], [['end', randomUUID()], 1], [['nothing'], 1], [['helper'], 251],
     [['command', process.execPath, '!!', String(process.pid), '-', '-', '-'], 1]] as const) {

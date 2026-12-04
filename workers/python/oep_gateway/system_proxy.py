@@ -1,14 +1,11 @@
-"""Read the packaged WinHTTP helper's proxy settings for gateway HTTPS."""
+"""Read the Windows proxy settings (WinHTTP) for gateway HTTPS."""
 
 from __future__ import annotations
 
 import fnmatch
-import hashlib
 import ipaddress
-import json
 import re
-import subprocess
-from pathlib import Path
+import sys
 from urllib.parse import urlsplit
 
 
@@ -57,38 +54,85 @@ def proxies(value: str) -> tuple[tuple[str, int] | None, ...]:
     return tuple(routes) or (None,)
 
 
-def helper_reply(helper: Path, **payload) -> dict:
-    completed = subprocess.run(
-        [str(helper)], input=json.dumps({"id": 1, **payload}) + "\n", capture_output=True,
-        encoding="utf-8", errors="strict", timeout=10, check=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    for line in completed.stdout.splitlines():
-        reply = json.loads(line)
-        if isinstance(reply, dict) and reply.get("id") == 1:
-            return reply
-    raise ProxyUnavailable()
+def helper_reply(**payload) -> dict:
+    """Ask WinHTTP, in this process, for the Internet Options ("config") or the PAC or WPAD answer for one URL ("auto").
+
+    The gateway used to start OEP's own WinHTTP program for this. Company antivirus quarantines an unsigned program, so
+    the same two Windows calls are made here through ctypes. The replies keep the shape that program gave.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    class Settings(ctypes.Structure):
+        _fields_ = [("detect", wintypes.BOOL), ("pac", wintypes.LPVOID), ("proxy", wintypes.LPVOID),
+                    ("bypass", wintypes.LPVOID)]
+
+    class Options(ctypes.Structure):
+        _fields_ = [("flags", wintypes.DWORD), ("detect_flags", wintypes.DWORD), ("pac", wintypes.LPCWSTR),
+                    ("reserved", wintypes.LPVOID), ("reserved_size", wintypes.DWORD), ("auto_logon", wintypes.BOOL)]
+
+    class Info(ctypes.Structure):
+        _fields_ = [("access", wintypes.DWORD), ("proxy", wintypes.LPVOID), ("bypass", wintypes.LPVOID)]
+
+    winhttp = ctypes.WinDLL("winhttp", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GlobalFree.argtypes = [wintypes.LPVOID]
+    kernel32.GlobalFree.restype = wintypes.LPVOID
+
+    def take(pointer):
+        if not pointer:
+            return None
+        value = ctypes.wstring_at(pointer)
+        kernel32.GlobalFree(pointer)
+        return value
+
+    if payload.get("op") == "config":
+        settings = Settings()
+        winhttp.WinHttpGetIEProxyConfigForCurrentUser.argtypes = [ctypes.POINTER(Settings)]
+        winhttp.WinHttpGetIEProxyConfigForCurrentUser.restype = wintypes.BOOL
+        read = bool(winhttp.WinHttpGetIEProxyConfigForCurrentUser(ctypes.byref(settings)))
+        return {"read": read, "autoDetect": bool(settings.detect), "autoConfigUrl": take(settings.pac),
+                "proxy": take(settings.proxy), "bypass": take(settings.bypass)}
+    if payload.get("op") != "auto":
+        raise ProxyUnavailable()
+    winhttp.WinHttpOpen.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+    winhttp.WinHttpOpen.restype = wintypes.LPVOID
+    winhttp.WinHttpSetTimeouts.argtypes = [wintypes.LPVOID] + [ctypes.c_int] * 4
+    winhttp.WinHttpCloseHandle.argtypes = [wintypes.LPVOID]
+    winhttp.WinHttpGetProxyForUrl.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR, ctypes.POINTER(Options), ctypes.POINTER(Info)]
+    winhttp.WinHttpGetProxyForUrl.restype = wintypes.BOOL
+    # No proxy for the session itself: it only fetches and runs the PAC script.
+    session = winhttp.WinHttpOpen("OEP", 1, None, None, 0)
+    if not session:
+        return {"error": "winhttp-%d" % ctypes.get_last_error()}
+    try:
+        winhttp.WinHttpSetTimeouts(session, 4000, 4000, 4000, 4000)
+        options = Options(auto_logon=1)
+        if payload.get("pac"):
+            options.flags |= 2
+            options.pac = payload["pac"]
+        if payload.get("detect"):
+            options.flags |= 1
+            options.detect_flags = 3
+        info = Info()
+        if not winhttp.WinHttpGetProxyForUrl(session, payload["url"], ctypes.byref(options), ctypes.byref(info)):
+            return {"error": "winhttp-%d" % ctypes.get_last_error()}
+        proxy, bypass = take(info.proxy), take(info.bypass)
+        return {"list": proxy if info.access == 3 else "DIRECT", "bypass": bypass}
+    finally:
+        winhttp.WinHttpCloseHandle(session)
 
 
-def system_routes(url: str, runtime: Path | None = None) -> tuple[tuple[str, int] | None, ...]:
-    runtime = runtime or Path(__file__).resolve().parent.parent
-    target = runtime / "oep-system-proxy.exe"
-    digest = target.with_suffix(".sha256")
+def system_routes(url: str) -> tuple[tuple[str, int] | None, ...]:
     host = urlsplit(url).hostname or ""
-    if bypassed(host, ""):
-        return (None,)
-    if not target.exists() and not digest.exists():
-        if (runtime / "runtime.json").is_file():
-            raise ProxyUnavailable()
+    if bypassed(host, "") or sys.platform != "win32":
         return (None,)
     try:
-        if hashlib.sha256(target.read_bytes()).hexdigest() != digest.read_text(encoding="ascii").strip():
-            raise ProxyUnavailable()
-        config = helper_reply(target, op="config")
+        config = helper_reply(op="config")
         pac = config.get("autoConfigUrl")
         detect = bool(config.get("autoDetect"))
         if pac or detect:
-            auto = helper_reply(target, op="auto", url=url, pac=pac or "", detect=detect)
+            auto = helper_reply(op="auto", url=url, pac=pac or "", detect=detect)
             if isinstance(auto.get("list"), str):
                 return (None,) if bypassed(host, auto.get("bypass") or "") else proxies(auto["list"])
         if config.get("error"):
@@ -99,5 +143,5 @@ def system_routes(url: str, runtime: Path | None = None) -> tuple[tuple[str, int
         if not configured and (pac or detect or config.get("read") is False):
             raise ProxyUnavailable()
         return proxies(configured)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, AttributeError) as exc:
         raise ProxyUnavailable() from exc

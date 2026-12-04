@@ -3,8 +3,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { nodeChildEnvironment } from '../../adapter/src/node-child.ts';
-import { releaseHelper } from '../../adapter/src/runs/windows-release-helper.ts';
-import { atRepo } from './paths.ts';
+import { pythonHelper } from './paths.ts';
 import { ProbeDeadlineError, until, waitForExit } from '../../../scripts/phase0/probe-http.ts';
 import { isWindowsSecurityBlock, securityBlockReason } from '../../../packages/contracts/src/windows-security-block.ts';
 import { StartupFailure, atStartupStage } from './startup-failure.ts';
@@ -20,13 +19,13 @@ const startupIdleMs = 120_000;
 
 export function startJob(control: string, workspace: string, env: NodeJS.ProcessEnv, redactStderr?: (text: string) => string,
   startupSignal?: AbortSignal) {
-  const powershell = process.env.OEP_PWSH || join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const connectionTest = env.OEP_JOB_MCP_PROBE === '1';
-  const assembly = releaseHelper('oep-job-helper.exe')?.path;
-  const processHandle = spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', atRepo('scripts/windows/runtime-job.ps1')], {
+  // The supervisor runs on the Python OEP carries and calls Windows directly (scripts/windows/runtime-job.py). It used
+  // to be Windows PowerShell with OEP's own compiled Job code, which company antivirus quarantined.
+  const supervisor = pythonHelper('runtime-job.py');
+  const processHandle = spawn(supervisor.file, supervisor.args, {
     cwd: workspace, windowsHide: true, stdio: ['ignore', 'ignore', redactStderr ? 'pipe' : 'ignore'],
-    env: { ...env, ...nodeChildEnvironment(), OEP_JOB_NODE: process.execPath, OEP_JOB_CONTROL: control, OEP_JOB_OWNER: String(process.pid),
-      OEP_JOB_ASSEMBLY: assembly },
+    env: { ...env, ...nodeChildEnvironment(), OEP_JOB_NODE: process.execPath, OEP_JOB_CONTROL: control, OEP_JOB_OWNER: String(process.pid) },
   });
   let exited = false;
   let spawnError: NodeJS.ErrnoException | undefined;

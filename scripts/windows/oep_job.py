@@ -140,6 +140,49 @@ def created_at(process):
     return times[0].value
 
 
+def current_user_sid():
+    """The SID of the account this process runs as, in its string form."""
+    advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+    open_token = api(advapi32, 'OpenProcessToken', BOOL, HANDLE, DWORD, ctypes.POINTER(HANDLE))
+    information = api(advapi32, 'GetTokenInformation', BOOL, HANDLE, ctypes.c_int, LPVOID, DWORD, ctypes.POINTER(DWORD))
+    to_string = api(advapi32, 'ConvertSidToStringSidW', BOOL, LPVOID, ctypes.POINTER(LPWSTR))
+    local_free = api(kernel32, 'LocalFree', LPVOID, LPVOID)
+    token = HANDLE()
+    if not open_token(GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        raise failure()
+    try:
+        # TokenUser: a pointer to the SID, followed by its attributes and the SID itself.
+        data = ctypes.create_string_buffer(256)
+        if not information(token, 1, data, len(data), ctypes.byref(DWORD(0))):
+            raise failure()
+        text = LPWSTR()
+        if not to_string(LPVOID.from_buffer(data).value, ctypes.byref(text)):
+            raise failure()
+        try:
+            return text.value
+        finally:
+            local_free(ctypes.cast(text, LPVOID))
+    finally:
+        CloseHandle(token)
+
+
+def take_mutex(name):
+    """A named mutex if this process got it at once, None when another process holds it. Released when it is closed."""
+    mutex = CreateMutex(None, False, name)
+    if not mutex:
+        raise failure()
+    # A mutex whose owner ended without releasing it belongs to the caller now.
+    if WaitForSingleObject(mutex, 0) in (WAIT_OBJECT_0, WAIT_ABANDONED):
+        return mutex
+    CloseHandle(mutex)
+    return None
+
+
+def release_mutex(mutex):
+    ReleaseMutex(mutex)
+    CloseHandle(mutex)
+
+
 def has_exited(process):
     return WaitForSingleObject(process, 0) == WAIT_OBJECT_0
 
@@ -599,6 +642,7 @@ def line(encoded):
 def leave(code):
     """Ends this process with a Windows exit code, which may be any 32-bit value."""
     sys.stdout.flush()
+    sys.stderr.flush()
     code &= 0xFFFFFFFF
     os._exit(code - 0x100000000 if code >= 0x80000000 else code)
 

@@ -478,16 +478,15 @@ test('the gateway runtime is built from the bundled Python and verified wheels',
       'beta-1.0-py3-none-any.whl': { 'beta-1.0.data/platlib/beta.py': 'B = 2\n' },
     });
     const home = join(root, 'home');
-    const proxy = 'vendor/oep/oep-system-proxy.exe';
-    const helper = Buffer.from('synthetic WinHTTP helper');
-    mkdirSync(join(source, 'vendor/oep'), { recursive: true });
-    mkdirSync(join(source, 'config'), { recursive: true });
-    writeFileSync(join(source, proxy), helper);
-    writeFileSync(join(source, 'config/release.manifest.json'), JSON.stringify({ files: [{ path: proxy, sha256: sha256(helper) }] }));
     assert.equal(await installGatewayRuntime(source, home), 'installed');
     const runtime = join(home, 'runtime');
-    assert.deepEqual(readFileSync(join(runtime, 'oep-system-proxy.exe')), helper);
-    assert.equal(readFileSync(join(runtime, 'oep-system-proxy.sha256'), 'utf8').trim(), sha256(helper));
+    // The gateway reads the Windows proxy settings in its own process: no program of OEP's own is put next to it, and
+    // one that OEP 1.0.45 left there is removed when the package files are refreshed.
+    const leftovers = ['oep-system-proxy.exe', 'oep-system-proxy.sha256'];
+    for (const name of leftovers) assert.ok(!existsSync(join(runtime, name)), name);
+    for (const name of leftovers) writeFileSync(join(runtime, name), 'left by 1.0.45');
+    assert.equal(await installGatewayRuntime(source, home), 'current');
+    for (const name of leftovers) assert.ok(!existsSync(join(runtime, name)), name);
     assert.equal(readFileSync(join(runtime, 'python312._pth'), 'utf8'), 'python312.zip\r\n.\r\n');
     assert.ok(existsSync(join(runtime, 'Lib', 'site-packages', 'alpha', '__init__.py')));
     assert.ok(existsSync(join(runtime, 'Lib', 'site-packages', 'alpha.pth')));
@@ -1202,7 +1201,7 @@ test('desktop setup reuses an established token on repair and signs in again aft
       copyFileSync(process.execPath, join(source, 'OEP.exe'));
       writeFileSync(join(source, 'package.json'), '{"type":"module"}');
       const files = unzipSync(readFileSync(bundledDesktop!), { filter: ({ name }) => !name.endsWith('/') &&
-        (name.startsWith('vendor/python/') || name.startsWith('vendor/llm-gateway/') || name === 'vendor/oep/oep-system-proxy.exe') });
+        (name.startsWith('vendor/python/') || name.startsWith('vendor/llm-gateway/')) });
       assert.ok(files['vendor/python/python.exe'] && files['vendor/llm-gateway/wheels.json']);
       const workerFiles = readdirSync(resolve('workers/python/oep_gateway')).filter(name => /\.(?:py|ps1)$/.test(name))
         .map(name => 'workers/python/oep_gateway/' + name).concat('workers/python/oep_gateway_run.py');
@@ -1278,7 +1277,7 @@ test('desktop setup reuses an established token on repair and signs in again aft
           FIXTURE_VERSION: fixtureVersion, FIXTURE_MANIFEST: archive.at(-1), FIXTURE_TRACE: trace }, windowsHide: true, timeout: 140_000 });
         const log = readFileSync(logs, 'utf8');
         assert.ok(!log.includes(jwt));
-        assert.ok(existsSync(join(runtime, 'oep-system-proxy.exe')));
+        assert.ok(!existsSync(join(runtime, 'oep-system-proxy.exe')), 'no program of OEP’s own is installed with the gateway');
         assert.deepEqual(readFileSync(result, 'utf8').trim().split(/\r?\n/), ['ready', String(port), '2'], log + readFileSync(trace, 'utf8'));
         assert.match(log, new RegExp('gateway-step settings ok[\\s\\S]+gateway-step render ok[\\s\\S]+gateway-step sign-in ok' +
           '[\\s\\S]+gateway-step start ok[\\s\\S]+gateway-step models ok ' + port + ' 2[\\s\\S]+gateway-step apply ok'));

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { connect, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
+import { createInterface } from 'node:readline';
 import { test, type TestContext } from 'node:test';
 import {
   directRoute, NetworkError, openTunnel, parseProxyList, proxyBypassed, proxyPlan, routeFor, windowsSystemNetwork,
@@ -10,6 +12,7 @@ import {
 } from '../../apps/adapter/src/opencode/system-proxy.ts';
 import { WebReadError, webReader, webReadIssue } from '../../apps/adapter/src/opencode/web-read.ts';
 import { searchToolFailure, searchUnavailableAdvice } from '../../apps/adapter/src/opencode/web-search.ts';
+import { pythonHelper } from '../../apps/launcher/src/paths.ts';
 import { policyProxy } from '../../apps/launcher/src/web-edge.ts';
 
 const loopback = [127, 0, 0, 1].join('.');
@@ -412,4 +415,69 @@ test('Windows signs proxy challenges with the current account', { skip: process.
   // The first NTLM message: the signature and message type 1.
   assert.equal(Buffer.from(token, 'base64').subarray(0, 12).toString('latin1'), 'NTLMSSP\0\x01\0\0\0');
   assert.equal(network.auth!.begin('Basic', { host: 'proxy.example.invalid', port: 8080 }), undefined);
+});
+
+// OEP 1.0.45 shipped a program of its own for this (oep-system-proxy.exe), and Windows PowerShell compiled the same C#
+// where it was missing. Company antivirus quarantined the first and flagged the second. The helper is now a script on
+// the Python OEP carries, which calls WinHTTP and SSPI directly.
+test('the Windows proxy helper answers from WinHTTP on OEP’s Python, without a program or a compiler of its own', { skip: process.platform !== 'win32' }, async t => {
+  const helper = pythonHelper('system-proxy-helper.py');
+  assert.match(helper.file, /python(?:\.exe)?$/i);
+  // It starts no other program: no compiler, no shell.
+  assert.doesNotMatch(readFileSync(helper.args.at(-1)!, 'utf8'), /^(?:import|from) (?:subprocess|os)|Popen|CreateProcess/m);
+  const child = spawn(helper.file, helper.args, { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => { child.kill(); });
+  const lines = createInterface({ input: child.stdout });
+  const replies = lines[Symbol.asyncIterator]();
+  const ask = async (request: string) => {
+    child.stdin.write(request + '\n');
+    return JSON.parse((await replies.next()).value as string);
+  };
+  assert.deepEqual(JSON.parse((await replies.next()).value as string), { ready: true });
+  const config = await ask(JSON.stringify({ id: 7, op: 'config' }));
+  assert.deepEqual(Object.keys(config).sort(), ['autoConfigUrl', 'autoDetect', 'bypass', 'edge', 'id', 'proxy', 'read']);
+  assert.deepEqual([config.id, typeof config.read, typeof config.autoDetect], [7, 'boolean', 'boolean']);
+  assert.deepEqual(Object.keys(config.edge).sort(), ['bypass', 'mode', 'pacUrl', 'server', 'settings']);
+  // The settings Windows reports are what proxyPlan reads; a plan can always be made from them.
+  assert.ok(proxyPlan(config));
+  // Neither a PAC address nor detection: WinHTTP refuses the question (error 87) and the helper says so.
+  assert.deepEqual(await ask(JSON.stringify({ id: 8, op: 'auto', url: 'https://www.example.invalid/', pac: '', detect: false })),
+    { id: 8, error: 'winhttp-87' });
+  assert.deepEqual(await ask(JSON.stringify({ id: 9, op: 'auto', url: 'https://www.example.invalid/', pac: '', detect: 'yes' })), { id: 9, error: 'helper' });
+  assert.deepEqual(await ask(JSON.stringify({ id: 10, op: 'auth', ctx: 'c', package: 'Basic', target: 'HTTP/proxy.example.invalid', challenge: '' })),
+    { id: 10, error: 'package' });
+  assert.deepEqual(await ask(JSON.stringify({ id: 11, op: 'auth', ctx: 'c', package: 'NTLM', target: 'HTTP/proxy.example.invalid', challenge: '!' })),
+    { id: 11, error: 'challenge' });
+  assert.deepEqual(await ask(JSON.stringify({ id: 12, op: 'free', ctx: 'c' })), { id: 12, freed: true });
+  assert.deepEqual(await ask(JSON.stringify({ id: 13, op: 'other' })), { id: 13, error: 'op' });
+  assert.deepEqual(await ask('not JSON'), { id: 0, error: 'helper' });
+  // The helper ends when its input closes, as it does when OEP ends.
+  child.stdin.end();
+  assert.equal((await once(child, 'exit'))[0], 0);
+});
+
+test('a proxy helper that ended is started again for the next question', async t => {
+  let starts = 0;
+  const network = windowsSystemNetwork(() => {
+    starts++;
+    // Answers one question and ends, as a helper that crashed or was ended by antivirus would.
+    return spawn(process.execPath, ['-e', `
+      const lines = require('node:readline').createInterface({ input: process.stdin });
+      console.log(JSON.stringify({ ready: true }));
+      lines.on('line', line => {
+        const { id, op } = JSON.parse(line);
+        if (op === 'config') console.log(JSON.stringify({ id, proxy: 'proxy.example.invalid:8080' }));
+        process.exitCode = 3;
+        lines.close();
+      });
+    `], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  });
+  t.after(() => network.close());
+  const signal = AbortSignal.timeout(10_000);
+  const route: ProxyRoute = { kind: 'proxy', servers: [{ host: 'proxy.example.invalid', port: 8080 }] };
+  assert.deepEqual(await network.resolve(new URL('https://one.example.invalid/'), signal), route);
+  assert.equal(starts, 1);
+  // The settings are cached; the next origin still asks through them, and a later read starts the helper again.
+  assert.deepEqual(await network.resolve(new URL('https://two.example.invalid/'), signal), route);
+  assert.equal(starts, 1);
 });

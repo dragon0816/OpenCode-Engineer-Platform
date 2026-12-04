@@ -41,7 +41,12 @@ test('OEP launches no encoded PowerShell and uses RemoteSigned for every script 
       }
     }
   }
-  assert.ok(fileLaunches.some(location => location.startsWith('apps/launcher/src/job-object.ts:')));
+  // The scan finds launches at all: one that is still there, and none where the Job wrappers used to start PowerShell.
+  assert.ok(fileLaunches.some(location => location.startsWith('apps/adapter/src/runs/process-identity.ts:')));
+  for (const moved of ['apps/launcher/src/job-object.ts', 'apps/adapter/src/plugins/python.ts', 'apps/adapter/src/runs/project-writer-jobs.ts',
+    'apps/adapter/src/opencode/system-proxy.ts']) {
+    assert.ok(!fileLaunches.some(location => location.startsWith(moved + ':')), moved);
+  }
   assert.ok(fileLaunches.some(location => location.startsWith('workers/python/oep_gateway/token_refresh.py:')));
   assert.deepEqual(failures, []);
 });

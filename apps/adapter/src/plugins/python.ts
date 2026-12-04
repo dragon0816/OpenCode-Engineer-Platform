@@ -5,9 +5,8 @@ import { copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/p
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { basename, isAbsolute, join, relative } from 'node:path';
-import { atRepo } from '../../../launcher/src/paths.ts';
+import { atRepo, pythonHelper } from '../../../launcher/src/paths.ts';
 import { ocrMethods } from '../bi/document-ocr.ts';
-import { releaseHelper } from '../runs/windows-release-helper.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import { networkFrameLimit } from './network.ts';
 import type { PluginManifest, VerifiedPlugin } from './package.ts';
@@ -103,11 +102,10 @@ async function stagePackage(stage: string, payload: ReadonlyMap<string, Uint8Arr
 type RPC = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 const frameLimit = 256 * 1024;
 const maxCalls = 512;
-const powershell = () => join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe');
-const argumentsToJob = () => ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
-  '-File', atRepo('scripts/windows/plugin-job.ps1')];
+// The wrapper that isolates a worker runs on the Python OEP carries and calls Windows directly
+// (scripts/windows/plugin-job.py). It used to be Windows PowerShell with OEP's own compiled Job code.
+const jobWrapper = () => pythonHelper('plugin-job.py');
 const jobEnvironment = (scratch: string, instance: string) => ({
-  OEP_JOB_ASSEMBLY: releaseHelper('oep-job-helper.exe')?.path,
   SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,
   USERPROFILE: process.env.USERPROFILE, LOCALAPPDATA: process.env.LOCALAPPDATA,
   PATH: join(process.env.SystemRoot!, 'System32'), PATHEXT: '.EXE', TEMP: scratch, TMP: scratch, OEP_PLUGIN_INSTANCE: instance,
@@ -118,7 +116,8 @@ function removeProfile(scratch: string, instance: string) {
   const record = join(scratch, 'project-profile');
   const profile = existsSync(record) ? openWorkspaceFile(scratch, 'project-profile', 32).data.toString() : undefined;
   if (profile && !/^[a-f\d]{32}$/.test(profile)) throw new PluginError('isolation-unavailable');
-  execFileSync(powershell(), argumentsToJob(), { cwd: scratch, windowsHide: true, stdio: 'ignore',
+  const wrapper = jobWrapper();
+  execFileSync(wrapper.file, wrapper.args, { cwd: scratch, windowsHide: true, stdio: 'ignore',
     env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_RECOVER: '1', ...(profile && { OEP_PLUGIN_PROJECT: profile }) }, timeout: 10_000 });
 }
 
@@ -244,7 +243,8 @@ export async function runPythonJob(root: string, payload: ReadonlyMap<string, Ui
     });
     signal.throwIfAborted();
     if (git) ready();
-    const child = spawn(powershell(), argumentsToJob(), {
+    const wrapper = jobWrapper();
+    const child = spawn(wrapper.file, wrapper.args, {
         cwd: scratch, windowsHide: true, stdio: ['pipe', 'pipe', git ? 'pipe' : 'ignore'],
         env: { ...jobEnvironment(scratch, instance), OEP_PLUGIN_STAGE: stage, OEP_PLUGIN_STOP: stop, OEP_PLUGIN_CLEAN: clean,
           OEP_PLUGIN_TIMEOUT: String(worker.timeoutMs + 5_000), OEP_PLUGIN_OWNER: String(process.pid),

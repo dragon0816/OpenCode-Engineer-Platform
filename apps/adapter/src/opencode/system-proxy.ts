@@ -2,11 +2,9 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { connect as netConnect, isIP, type Socket } from 'node:net';
-import { join } from 'node:path';
 import { connect as tlsConnect } from 'node:tls';
 import { isWindowsSecurityBlock, securityBlockReason } from '../../../../packages/contracts/src/windows-security-block.ts';
-import { atRepo } from '../../../launcher/src/paths.ts';
-import { releaseHelper } from '../runs/windows-release-helper.ts';
+import { pythonHelper } from '../../../launcher/src/paths.ts';
 
 // Web access through the user's system proxy (see docs/DECISIONS.md, 2026-12-02 "Web access follows the Windows
 // system proxy"). On company networks direct internet access is often blocked and every request must go through the
@@ -145,12 +143,14 @@ const resolveTimeout = 10_000;
 
 type HelperReply = Record<string, unknown> & { id: number; error?: string };
 
+/**
+ * The helper runs on the Python OEP carries and calls WinHTTP and SSPI through ctypes
+ * (scripts/windows/system-proxy-helper.py). It used to be a program of OEP's own, or Windows PowerShell compiling the
+ * same code; company antivirus quarantined the first and flagged the second.
+ */
 function openWindowsHelper() {
-  const packaged = releaseHelper('oep-system-proxy.exe');
-  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const args = packaged ? [] : ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
-    '-File', atRepo('scripts/windows/system-proxy-helper.ps1')];
-  return spawn(packaged?.path ?? powershell, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const helper = pythonHelper('system-proxy-helper.py');
+  return spawn(helper.file, helper.args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
 }
 
 /** The WinHTTP and SSPI helper. It starts once on demand and ends with OEP. */
