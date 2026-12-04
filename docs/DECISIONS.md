@@ -3356,3 +3356,29 @@ the full sanitized reply, and failure codes and available helper diagnostics. Th
 
 For the later phases, the owner approved brokered access to granted Workflows and knowledge bases for helpers,
 instrument locks held per run with a quiet time, and emergency stop ending a hung instrument MCP process.
+
+## 2026-12-04 BI conversion choices and project authoring
+
+- The owner requested independent conversion Skill and assistant choices for each conversion, and asked to move the BI settings chat (「AI 協助」) to OEP projects. The [design proposal](design/PROPOSAL_BI_CONVERT_SKILL_AGENT.md) is ready for owner review.
+- The proposal pins the source snapshot, Skill package and assistant per attempt, validates a Markdown and media bundle with source anchors, and preserves published citations when a new conversion is adopted. It recommends a bundled BI host integration for conversion and uses the existing per-assistant grant and OEP broker for helpers.
+- The proposal moves extraction Skill, benchmark and dashboard draft authoring into domain-linked projects. BI validates and applies the resulting settings changes. Candidate repair, old chat history, unattended agent choices, source retention, embedded video handling and the script package sharing plan are open for review.
+
+## 2026-12-04 Owner decisions for the BI Convert MVP
+
+- Six synthetic examples gate the standalone BI plugin release. The text PDF has tables and links, the scanned PDF needs OCR, the DOCX has images and hyperlinks, the PPTX has images and embedded video, the XLSX has multiple sheets, and the HTML has video links. Lost pages or sections, broken tables or links, and missing images or video references block that release. The OEP release uses its existing gates.
+- Telegram, scheduled and delegated intake use the selected conversion provider. Claude Code, Codex and Cursor use OEP's existing helper runs. The helper MCP broker is a separate project.
+- Keep originals and conversion revisions until the owner deletes them. An optional originals-and-assets section in `.oepkb` can follow the MVP. Keep published evidence on the revision it cites.
+- Record an embedded video with no URL as “video at original page N” or “video at original slide N”.
+- Keep standalone candidate repair. Retain the settings chat history in existing backups and omit it from exports and domain projects.
+- Share custom conversion Skills as local ZIP files. Marketplace delivery and citation anchors more detailed than page, slide or sheet are future work.
+
+The MVP ships as BI Knowledge 1.7.0. Conversion starts with the built-in script and runs a Gateway model or external assistant when one is selected. The owner applies changes from the linked project in BI.
+
+## 2026-12-04 BI Convert MVP release review
+
+- Interactive conversions use the current 「使用模型」 checkbox. The bundle records when the selected agent was skipped, and scans can still use local OCR. Unattended intake uses the configured provider.
+- The built-in converter records blank and unsupported pages, slides, sheets, and images. Asset bytes travel in separate worker messages. The owner can acknowledge warnings and continue, or edit the converted Markdown. Broken references, missing sections, and invalid tables still block adoption. Large Office files can use the existing Office text projection.
+- Gateway conversion accepts fenced JSON and uses a longer completion deadline. Large inputs send extracted sections and asset metadata. The reader caches reusable OCR and image results by source, Skill, agent, and recognition settings. A new trial can still ask its agent for a fresh conversion.
+- Opening domain authoring replaces a dead project binding. Resynchronization previews the changes from the current BI settings and requires confirmation against that diff.
+- Source deletion removes unreferenced originals, conversion artifacts, and trials. Published editions retain their cited evidence.
+- Conversion uses Cursor's sandbox and disables Codex web search. The helper deadline increases with input size and section count. Standalone candidate repair continues to use the existing Gateway flow.

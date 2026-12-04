@@ -1,6 +1,6 @@
 // Ported from dragon0816/agentic-engineering-platform feature_plugins/bi_knowledge/python/aep_bi/host/bi_bench.py @ 861d0c0ca0813073f3944d4aff88818980beff2a, used with the rights holder's permission
 import { randomUUID } from 'node:crypto';
-import { verifyKnowledgeAnswer, type ModelResult } from '../../../../packages/knowledge/src/ask.ts';
+import { parseModelJson, verifyKnowledgeAnswer, type ModelResult } from '../../../../packages/knowledge/src/ask.ts';
 import { normalizedPassage, searchTerms } from '../../../../packages/knowledge/src/retrieval.ts';
 import { sha256, type Snapshot } from '../../../../packages/knowledge/src/snapshot.ts';
 import { knowledgeInstructions } from '../opencode/knowledge-model.ts';
@@ -21,7 +21,7 @@ const benchmarkInstructions = knowledgeInstructions +
 
 function modelAnswer(content: string): { answer?: string; citationResponse: string } {
   try {
-    const value = JSON.parse(content.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i, '$1'));
+    const value = parseModelJson(content);
     if (value?.state === 'answer' && typeof value.answer === 'string') {
       const { answer, ...citationResponse } = value as { answer: string; state: string; citations?: unknown };
       return { answer: answer.trim().slice(0, 4000).toWellFormed(), citationResponse: JSON.stringify(citationResponse) };

@@ -28,6 +28,14 @@
 - [x] 審查修正後，桌面合約 71/71、Gateway 合約 90 項通過及 1 項略過、Gateway 端對端 7/7、原生精靈 5/5、備份與還原 1/1、全新 ZIP 安裝 1/1。使用獨立維護鎖重跑全新 ZIP 的升級與回退，7/7 通過。標準維護鎖的第一次測試等候 PowerShell 逾時，重試則遇到共用維護鎖使用中。
 - [ ] 審查修正後的完整 `npm test` 為 833 項通過、5 項失敗及 1 項略過。4 項工作流程失敗在 `da99aa2` 重現，另 1 項 Python 位元組碼測試可以在較短的資料路徑通過。
 - [ ] 在公司電腦使用同一份側載設定和資料重新量測各安裝階段、停止服務至重新開啟的時間，以及 Gateway 就緒至顯示「已驗證」的時間。 [決策紀錄](DECISIONS.md#2026-12-04-keep-setup-responsive-and-connect-the-gateway-after-the-desktop-opens)
+
+### BI conversion Skill, assistant and project authoring (2026-12-04)
+
+- [x] Trace current conversion, plugin host, assistant and evidence paths. Write the [design proposal](design/PROPOSAL_BI_CONVERT_SKILL_AGENT.md). [Decision record](DECISIONS.md#2026-12-04-bi-conversion-choices-and-project-authoring)
+- [ ] Resolve the owner's open questions and agree on synthetic conversion quality criteria and release phases.
+- [ ] After design approval, implement the bundled conversion Skill, source/Markdown comparison, custom packages and Gateway/helper selection. Verify coverage, media links, evidence and legacy citations through re-convert, cancellation, upgrade and rollback.
+- [ ] Move domain settings authoring into OEP projects and retire the settings chat after the project round trip passes. Verify script-package publishing when the Marketplace contract supports preserving the package bytes.
+
 ### 1.0.43 安裝程式、Gateway 與助理設定現場回報（2026-12-03）
 
 - [x] 安裝精靈先顯示預檢狀態，並記錄原生頁面、PowerShell 啟動和各預檢階段的耗時。更新「安裝」按鈕的 Enter 與空白鍵提示。 [決策紀錄](DECISIONS.md#2026-12-03-keep-setup-responsive-and-apply-gateway-choices-in-1043)
@@ -1594,3 +1602,19 @@ An independent review of the branch at `9a90d4f` found nothing that blocks the r
 - [ ] Phase 3: add the per-run help and Skill bridge for helpers.
 - [ ] Phases 3 and 4: broker helper access to granted Workflows and knowledge bases.
 - [ ] Phase 4: broker granted MCP and instrument tools for helpers, with per-run locks, a quiet time, and emergency stop for hung instrument MCP servers.
+
+## 2026-12-04 Implement the BI Convert MVP
+
+[Owner decisions](DECISIONS.md#2026-12-04-owner-decisions-for-the-bi-convert-mvp)
+
+- [x] Add domain defaults and source overrides for conversion Skills and agents. Ship the built-in Skill and support folder and ZIP imports. The package has `SKILL.md` and `convert.py` at its root. `convert(kind, data, projection)` receives source bytes and a dictionary with `sections` and `assets`. Return the revised `sections` as locator and text pairs. Additional raster images can be returned as `images` records with an unused `image:N` asset ID and an `embedded` object containing MIME type and base64 data. Reference them with `bi-asset:image:N` during the run; the finished bundle uses relative files.
+- [x] Reuse the isolated Python worker, approved Gateway completion and external helper work copies. Report helper availability errors in BI.
+- [x] Retain originals and trial bundles with Markdown, assets and the source map. Compare and adopt a checked trial, and mark dependent drafts for extraction again.
+- [x] Remove settings chat and use a domain project for extraction instructions, the active benchmark, and dashboard layout and SQL. Keep standalone candidate repair and existing backup history.
+- [x] Add six generated conversion-quality fixtures to the standalone BI package build.
+- [ ] Add optional originals and assets to `.oepkb`, Marketplace packages, the helper MCP broker, and finer citation anchors. Improve rich media extraction for large Office files and add native Office renditions to the comparison pane.
+
+- [x] Windows verification passed for 49 BI/knowledge contracts, 28 migration and conversion contracts, 7 extraction tests, 6 OCR tests, and all 15 BI Chromium cases across the suite and targeted reruns. The Chromium case exercised an imported Skill with a fake Gateway model, comparison and adoption, and applying all three project files. It also checked that the synthetic legacy chat record was preserved.
+- [x] All six standalone BI quality samples passed. Lint checked 968 files, typecheck passed, and the source scan had zero hits in 1,827 files. Built the Windows release and passed its isolated installation test.
+- [ ] Full `npm test` reported 828 passed, five failed and one skipped out of 834. Three local reference and host grant tests were blocked by the protected checkout path. The previously recorded Gateway bytecode test failed again. The concurrent project-file test passed on an isolated rerun.
+- [x] Address the release review with the [follow-up decisions](DECISIONS.md#2026-12-04-bi-convert-mvp-release-review). Exercise consent, large and partially readable documents, Gateway output, project recovery, deletion, helper stops, Markdown validation, and rich reader caching. Compare review candidates across the 1.5.0 upgrade.

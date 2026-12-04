@@ -3821,7 +3821,10 @@ const plugins = bindPlugins((view, title, entry) => {
   prompt.dispatchEvent(new Event('input', { bubbles: true }));
   prompt.focus();
   prompt.setSelectionRange(prompt.value.length, prompt.value.length);
-}, () => knowledge?.open());
+}, () => knowledge?.open(), async id => {
+  await refreshAgents();
+  await openProjectChat(id);
+});
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
 const builderReview = bindBuilderReview({ openPanel: openFeaturePreview, openWorkflow: (id, opener) => plugins.openWorkflow(id, opener),
   openSkillRevision: (name, title, revision, opener) => plugins.openSkillRevision(name, title, revision, opener),

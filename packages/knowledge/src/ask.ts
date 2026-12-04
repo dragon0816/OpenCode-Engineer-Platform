@@ -19,9 +19,13 @@ export function parseAsk(value: unknown): AskRequest | undefined {
   return { vault, question: question.trim() };
 }
 
+export function parseModelJson(content: string) {
+  return JSON.parse(content.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i, '$1'));
+}
+
 export function verifyKnowledgeAnswer(input: AskInput & { passages: readonly (Passage & Pick<Evidence, 'card'>)[] }, content: string) {
   let value: unknown;
-  try { value = JSON.parse(content.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i, '$1')); }
+  try { value = parseModelJson(content); }
   catch { return; }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const { state, citations } = value as { state?: unknown; citations?: unknown };

@@ -46,5 +46,5 @@ if __name__ == "__main__":
     if sys.argv[1] == "web-read":
         payload = {"result": web_read(data, sys.argv[2], sys.argv[3], int(sys.argv[4]))}
     else:
-        payload = process(sys.argv[1], sys.argv[2:], data, call)
+        payload = process(sys.argv[1], sys.argv[2:], data, call, request.get("streamAssets", False))
     send({"result": payload})

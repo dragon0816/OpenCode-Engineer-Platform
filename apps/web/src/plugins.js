@@ -148,7 +148,7 @@ const jobLabels = {
   cancelled: message('plugins.job-cancelled'), 'timed-out': message('plugins.job-timed-out'),
 };
 
-export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnowledge, openSkillChat, activateKnowledge) {
+export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnowledge, openSkillChat, activateKnowledge, openProject) {
   const rail = find('open-capabilities');
   const capabilityView = find('capabilities-view');
   const pageView = find('plugin-page-view');
@@ -213,7 +213,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       const api = pageAPI(plugin, view.token, selection.stop.signal);
       const mailbox = hasMailbox(plugin) ? mailboxPanel(plugin, selection.stop.signal) : undefined;
       if (view.biBuilder) {
-        await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel, openKnowledge);
+        await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel, openKnowledge, openProject);
       } else {
         if (view.intake) pageActions.append(intakePanel(api, view.intakeKinds, selection.stop.signal));
         if (view.settings) pageActions.append(settingsPanel(api));

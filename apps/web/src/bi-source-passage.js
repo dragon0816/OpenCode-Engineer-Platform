@@ -15,7 +15,7 @@ function decodeHTML(base64, charset) {
   throw new Error('HTML preview encoding');
 }
 
-async function showSavedCopy(api, target, title, id, signal, citation) {
+export async function showSavedCopy(api, target, title, id, signal, citation) {
   const { base64, charset, images } = await api.call('bi.originalhtml', { id }, signal);
   const refs = new Map();
   for (const { asset, urls } of images) for (const url of urls) if (!refs.has(url)) refs.set(url, asset);

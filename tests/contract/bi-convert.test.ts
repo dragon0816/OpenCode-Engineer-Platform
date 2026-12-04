@@ -1,0 +1,443 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import { crc32, deflateSync } from 'node:zlib';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { convertPolicy, importConvertSkill, validateConversion } from '../../apps/adapter/src/bi/convert-bundle.ts';
+import { DocumentExtraction } from '../../apps/adapter/src/bi/document-extraction.ts';
+import { HttpError } from '../../apps/adapter/src/http/errors.ts';
+import { documentWorker } from '../../apps/adapter/src/bi/document-worker.ts';
+import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
+import { until } from '../../scripts/phase0/probe-http.ts';
+import { pdf, stream } from '../fixtures/knowledge/pdf.ts';
+import { syntheticDocx } from '../fixtures/knowledge/office.ts';
+import { syntheticWorkbook } from '../fixtures/office-preview.ts';
+
+const skill = '---\nname: synthetic-converter\ndescription: A synthetic test conversion.\n---\nRetain evidence.\n';
+const script = 'def convert(kind, data, projection):\n    return projection\n';
+const packageBytes = zipSync({ 'SKILL.md': strToU8(skill), 'convert.py': strToU8(script) });
+const bytes = Buffer.from('Synthetic measurements are 13 mm.');
+
+function scratch(t: TestContext) {
+  const parent = resolve('.phase0');
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(parent, 'bi-contract-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('BI imports identical Skill files from a folder and ZIP and rejects traversal or a missing entrypoint', t => {
+  const root = scratch(t);
+  writeFileSync(join(root, 'SKILL.md'), skill);
+  writeFileSync(join(root, 'convert.py'), script);
+  const folder = importConvertSkill(root);
+  assert.equal(folder.name, 'synthetic-converter');
+  assert.equal(importConvertSkill(packageBytes).id, folder.id);
+  assert.equal(importConvertSkill(zipSync({ 'bundle/SKILL.md': strToU8(skill), 'bundle/convert.py': strToU8(script) })).id, folder.id);
+  assert.throws(() => importConvertSkill(zipSync({ 'SKILL.md': strToU8(skill) })));
+  assert.throws(() => importConvertSkill(zipSync({ 'SKILL.md': strToU8(skill), 'convert.py': strToU8(script), '../outside': strToU8('data') })));
+  assert.throws(() => importConvertSkill(zipSync({ 'SKILL.md': strToU8(skill), 'convert.py': strToU8(script), 'scripts/start.cmd': strToU8('echo test') })));
+  writeFileSync(join(root, 'settings.yaml'), 'retain: true');
+  assert.ok(importConvertSkill(root).files.has('settings.yaml'));
+  writeFileSync(join(root, 'unexpected.exe'), 'synthetic fixture');
+  assert.throws(() => importConvertSkill(root));
+});
+
+test('BI conversion checks coverage, table dimensions, hyperlinks, media and embedded video references', () => {
+  const source = [{ locator: 'slide:1', text: [
+    '## Readings', '', '| Sensor | Value |', '| --- | --- |', '| Alpha | 13 |', '',
+    '[Manual](https://example.invalid/manual) · [Readings](#readings) · ![Figure](assets/image-1.png)', '', 'video at original slide 1',
+  ].join('\n') }];
+  assert.deepEqual(validateConversion(source, ['slide:1'], new Set(['assets/image-1.png'])), []);
+  const trial = [{ locator: 'slide:1', text: '| Sensor |\n| --- | --- |\n| Alpha | 13 |\n\n[Unresolved](missing.md)\n\n![Figure](assets/image-2.png)' }];
+  assert.deepEqual(new Set(validateConversion(trial, ['slide:1', 'slide:2'], new Set(), source).map(({ code }) => code)),
+    new Set(['table', 'link', 'asset', 'video', 'coverage']));
+  assert.deepEqual(validateConversion([{ locator: 'page:1', text: ' ' }], ['page:1'], new Set()), [{ code: 'coverage', detail: 'page:1' }]);
+  assert.deepEqual(validateConversion([
+    { locator: 'page:1', text: '| Option | Meaning |\n| --- | --- |\n| `a|b` | Options |\n\n[Manual][ manual ] and ![Diagram][diagram].' },
+    { locator: 'page:2', text: '[manual]: <https://example.invalid/manual> "Manual"\n[diagram]: assets/image-1.png\n[Fine](https://example.invalid "Title")' },
+  ], ['page:1', 'page:2'], new Set(['assets/image-1.png'])), []);
+  const badLinks = '[Titled](file:///private/sample "Title")\n[Broken][missing]\n[invalid]: <file:///private/ref>\n<img\n src="missing.png">';
+  assert.deepEqual(validateConversion([{ locator: 'page:1', text: badLinks }], ['page:1'], new Set()), [
+    { code: 'link', detail: 'file:///private/sample' },
+    { code: 'link', detail: '[missing]' },
+    { code: 'link', detail: 'file:///private/ref' },
+    { code: 'asset', detail: 'missing.png' },
+    { code: 'markup', detail: 'page:1', severity: 'warning' },
+  ]);
+});
+
+test('BI resolves domain and source choices, retains trials and marks dependent reviews for re-extraction on adoption', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake-conversion', {}]]) } as NonNullable<Runtime['knowledge']>;
+  const path = join(root, 'bi-documents.sqlite');
+  const extraction = new DocumentExtraction(path, knowledge, () => new Set());
+  const stop = new AbortController();
+  let projection = bytes.toString();
+  const worker: typeof documentWorker = async <T>([operation]: string[], input: Buffer, _signal: AbortSignal, _ocr?: unknown,
+    custom?: Parameters<typeof documentWorker>[4]) => {
+    if (operation === 'convert-custom') {
+      assert.equal(Buffer.from(custom!.files.get('convert.py')!).toString(), script);
+      const { sections } = JSON.parse(custom!.projection.toString());
+      return { sections } as T;
+    }
+    assert.equal(operation, 'convert-bundle');
+    assert.deepEqual(input, bytes);
+    return { sha256: sha256(input), title: '', pages: [], segments: [{ locator: 'paragraph:1', text: projection }] } as T;
+  };
+  const options = { worker, signal: stop.signal, bundles: true, mode: 'step' as const };
+  try {
+    const base = extraction.choices()[0];
+    extraction.createWorkspace('Synthetic Measurements', base.id, false, ['Calibration']);
+    const target = extraction.choices(true).find(choice => choice.title === 'Synthetic Measurements')!;
+    const domain = target.domains.find(({ label }) => label === 'Calibration')!.id;
+    const custom = extraction.importConverter(target.id, domain, packageBytes).id;
+    extraction.configureConversion(target.id, undefined, { agent: 'gateway:fake-conversion' });
+    extraction.configureConversion(target.id, domain, { skill: custom });
+    assert.deepEqual(extraction.conversionOptions(target.id, domain).effective, { skill: custom, agent: 'gateway:fake-conversion' });
+    const source = extraction.start({ ref: 'synthetic.md', bytes }, target.id, false, { ...options, domain, choices: { agent: 'local' } });
+    const ready = async (id: string) => until(async () => {
+      const run = extraction.status(id);
+      return run && run.state !== 'converting' && !extraction.busy() ? run : undefined;
+    });
+    const first = await ready(source.id);
+    assert.equal(first.state, 'converted');
+    assert.deepEqual(first.convertPolicy, convertPolicy({ agent: 'local' }, { skill: custom }, { agent: 'gateway:fake-conversion' }));
+
+    const review = 'dependent-draft';
+    store.stage(review, { vault: { id: target.vault, kind: 'bi', title: target.title }, schema: store.installReviewSchema(
+      target.vault, 'document-note', '1', ['content']).sha256,
+      cards: [{ id: 'reading', type: 'record', key: 'reading', title: 'Synthetic reading', version: '1',
+        fields: { content: bytes.toString() } }], relationships: [],
+      sources: [{ id: 'source', ref: 'synthetic.md', original: bytes.toString(), markdown: bytes.toString() }],
+      evidence: [{ sourceId: 'source', cardId: 'reading', field: 'content', start: 0, end: bytes.length }] });
+    const runs = new DatabaseSync(path);
+    try {
+      runs.prepare("UPDATE runs SET status=json_set(status,'$.stage','ingest','$.state','awaiting-review','$.reviewId',?) WHERE id=?")
+        .run(review, first.id);
+    } finally { runs.close(); }
+
+    projection = 'Replacement Markdown, from the retained synthetic source.';
+    const trial = await ready(extraction.reconvert(first.id, undefined, options).id);
+    assert.equal(trial.state, 'converted');
+    assert.equal(extraction.status(first.id)?.activeTrial, trial.id);
+    assert.equal(extraction.conversionMarkdown(first.id).markdown, bytes.toString());
+    assert.equal(extraction.compareConversion(trial.id).sourceText, bytes.toString());
+    const revision = join(root, 'bi-conversions', 'revisions', trial.id);
+    assert.equal(readFileSync(join(revision, 'converted.md'), 'utf8'), projection);
+    assert.equal(JSON.parse(readFileSync(join(revision, 'manifest.json'), 'utf8')).source, sha256(bytes));
+    assert.throws(() => extraction.resume(trial.id, options), /Adopt/);
+    const revisions = new DatabaseSync(path);
+    try {
+      const move = revisions.prepare("UPDATE runs SET status=json_set(status,'$.vault',?) WHERE id=?");
+      move.run('synthetic-other-vault', trial.id);
+      assert.throws(() => extraction.decideTrial(trial.id, 'adopt'), /different workspace/);
+      move.run(target.vault, trial.id);
+    } finally { revisions.close(); }
+    const adopted = extraction.decideTrial(trial.id, 'adopt');
+    assert.equal(adopted.conversion?.stale, true);
+    assert.equal(adopted.staleReviewId, review);
+    assert.equal(extraction.conversionMarkdown(first.id).markdown, projection);
+    assert.throws(() => store.decideReview(review, 0, 'approved'), /re-ingest/);
+    assert.throws(() => extraction.decideTrial(trial.id, 'discard'));
+    assert.deepEqual(readFileSync(join(root, 'bi-conversions', 'originals', sha256(bytes))), bytes);
+
+    const discarded = await ready(extraction.reconvert(first.id, undefined, options).id);
+    extraction.decideTrial(discarded.id, 'discard');
+    assert.equal(extraction.status(first.id)?.activeTrial, undefined);
+    assert.equal(readFileSync(join(root, 'bi-conversions', 'revisions', discarded.id, 'converted.md'), 'utf8'), projection);
+    assert.equal(extraction.conversionMarkdown(first.id).revision, 1);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('BI registers project authoring and standalone repair without the settings chat', () => {
+  const ui = readFileSync('apps/web/src/bi-builder.js', 'utf8');
+  const runtime = readFileSync('apps/adapter/src/plugins/runtime.ts', 'utf8');
+  assert.doesNotMatch(ui, /biAiAssist|bi\.assist/);
+  assert.doesNotMatch(runtime, /case 'bi\.assist'/);
+  assert.match(runtime, /case 'bi\.proposecandidate'/);
+  assert.match(ui, /biConvert\.openProject/);
+  assert.match(ui, /bi\.projectsettings/);
+});
+
+test('interactive conversion requires current model consent while unattended conversion uses its chosen provider', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const requests: string[] = [];
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async () => {
+    requests.push('gateway');
+    return { content: JSON.stringify({ sections: [{ locator: 'paragraph:1', text: 'Reviewed synthetic measurement.' }] }) };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const worker: typeof documentWorker = async <T>(_args: string[], input: Buffer) =>
+    ({ sha256: sha256(input), title: '', segments: [{ locator: 'paragraph:1', text: input.toString() }] }) as T;
+  const options = { worker, signal: new AbortController().signal, bundles: true, mode: 'step' as const };
+  try {
+    const base = extraction.choices()[0];
+    extraction.createWorkspace('Synthetic model preferences', base.id, true);
+    const target = extraction.choices(true).find(choice => choice.title === 'Synthetic model preferences')!;
+    extraction.configureConversion(target.id, undefined, { agent: 'gateway:fake' });
+    const ready = (id: string) => until(async () => {
+      const run = extraction.status(id);
+      return run && run.state !== 'converting' && !extraction.busy() ? run : undefined;
+    });
+    const input = { ref: 'consent.txt', bytes };
+    const initial = await ready(extraction.start(input, target.id, false, options).id);
+    assert.equal(initial.state, 'converted');
+    assert.deepEqual(requests, []);
+    assert.equal(extraction.conversionMarkdown(initial.id).manifest?.issues[0].code, 'agent-skipped');
+    const allowed = await ready(extraction.reconvert(initial.id, undefined, { ...options, conversionConsent: true }).id);
+    assert.equal(allowed.state, 'converted');
+    assert.deepEqual(requests, ['gateway']);
+    extraction.decideTrial(allowed.id, 'adopt');
+    const denied = await ready(extraction.reconvert(initial.id, undefined, options).id);
+    assert.equal(denied.state, 'converted');
+    assert.deepEqual(requests, ['gateway']);
+    assert.equal(extraction.conversionMarkdown(denied.id).manifest?.issues[0].code, 'agent-skipped');
+    for (const origin of ['telegram', 'schedule'] as const) {
+      const run = await ready(extraction.start(input, target.id, false, { ...options, scheduled: { id: origin, provenance: { origin } } }).id);
+      assert.equal(run.state, 'converted', `Unattended conversion result for ${origin}: ${run.issue ?? 'no issue code'}`);
+      assert.deepEqual(run.conversionIssues, []);
+    }
+    assert.deepEqual(requests, ['gateway', 'gateway', 'gateway']);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('the Gateway converts a larger synthetic PDF from projected pages and accepts fenced Markdown JSON', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const source = pdf([stream('First measurement is 13 mm.') + '\n%' + ' '.repeat(70_000), stream('Second measurement is 20 mm.')]);
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async (_prompt: string,
+    input: { source: unknown; sections: { locator: string; text: string }[]; assets: unknown[] }, _signal: AbortSignal,
+    alias: string, _check: unknown, _tokens: number, timeout: number) => {
+    assert.equal(alias, 'fake');
+    assert.ok(timeout >= 120_000);
+    assert.deepEqual(input.source, { name: 'multipage.pdf', format: 'pdf', encoding: 'projection' });
+    assert.deepEqual(input.sections.map(({ locator }) => locator), ['page:1', 'page:2']);
+    assert.deepEqual(input.assets, []);
+    const sections = input.sections.map(section => ({ ...section, text: '## Measured\n\n' + section.text }));
+    return { content: ' \x60\x60\x60json\n' + JSON.stringify({ sections }) + '\n\x60\x60\x60 ' };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  try {
+    const target = extraction.choices()[0];
+    const result = extraction.start({ ref: 'multipage.pdf', bytes: source }, target.id, true,
+      { worker: documentWorker, signal: new AbortController().signal, bundles: true, mode: 'step', choices: { agent: 'gateway:fake' } });
+    await until(async () => !extraction.busy() || undefined);
+    assert.equal(extraction.status(result.id)?.state, 'converted');
+    assert.match(extraction.conversionMarkdown(result.id).markdown, /## Measured\n\nFirst measurement/);
+    assert.match(extraction.conversionMarkdown(result.id).markdown, /## Measured\n\nSecond measurement/);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('BI reuses rich source projections by digest, Skill and agent while a trial still calls its model', async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  let reads = 0;
+  let completions = 0;
+  const projections = [{ locator: 'page:1', text: 'Synthetic archived scan' }];
+  const knowledge = { reviewStore: store, benchmarks: new Map([['fake', {}]]), propose: async () => {
+    completions++;
+    return { content: JSON.stringify({ sections: projections }) };
+  } } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const worker: typeof documentWorker = async <T>([operation]: string[], input: Buffer) => {
+    if (operation === 'convert-custom') return { sections: projections } as T;
+    reads++;
+    return { title: '', sha256: sha256(input), segments: projections,
+      pages: [{ locator: 'page:1', status: 'local' }] } as T;
+  };
+  const options = { bundles: true, mode: 'step' as const, worker, signal: new AbortController().signal, conversionConsent: true };
+  const file = { ref: 'cache.pdf', bytes: Buffer.from('%PDF-1.7 synthetic cache fixture') };
+  const ready = (id: string) => until(async () => !extraction.busy() ? extraction.status(id) : undefined);
+  try {
+    const target = extraction.choices(true)[0].id;
+    const custom = extraction.importConverter(target, undefined, packageBytes).id;
+    const base = await ready(extraction.start(file, target, true, { ...options, choices: { agent: 'gateway:fake' } }).id);
+    assert.equal(base.state, 'converted');
+    const run = async (choices?: { agent?: string; skill?: string }) => {
+      const trial = await ready(extraction.reconvert(base.id, undefined, { ...options, choices }).id);
+      assert.equal(trial.state, 'converted');
+      extraction.decideTrial(trial.id, 'discard');
+    };
+    await run();
+    assert.deepEqual([reads, completions], [1, 2]);
+    await run({ agent: 'gateway:fake', skill: custom });
+    assert.deepEqual([reads, completions], [2, 3]);
+    await run({ agent: 'local' });
+    assert.deepEqual([reads, completions], [3, 3]);
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('large image bundles, unsupported art, and empty source units remain reviewable', { timeout: 180_000 }, async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const options = { worker: documentWorker, signal: new AbortController().signal, bundles: true, mode: 'step' as const };
+  const ready = (id: string) => until(async () => !extraction.busy() ? extraction.status(id) : undefined, 45_000);
+  // A valid 1.2 MB PNG with deterministic pixels and an uncompressed IDAT stream.
+  const raster = Buffer.alloc(1101 * 1100);
+  for (let row = 0; row < 1100; row++) raster.fill(row % 256, row * 1101 + 1, (row + 1) * 1101);
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(1100, 0);
+  header.writeUInt32BE(1100, 4);
+  header[8] = 8;
+  const chunk = (type: string, data: Buffer) => {
+    const entry = Buffer.concat([Buffer.alloc(4), Buffer.from(type), data, Buffer.alloc(4)]);
+    entry.writeUInt32BE(data.length);
+    entry.writeUInt32BE(crc32(entry.subarray(4, -4)), entry.length - 4);
+    return entry;
+  };
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(raster, { level: 0 })), chunk('IEND', Buffer.alloc(0))]);
+  assert.ok(png.length > 1024 * 1024);
+  try {
+    const target = extraction.choices()[0];
+    const office = unzipSync(syntheticDocx(['Synthetic source has several images.']));
+    const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const media = ['one.png', 'two.png', 'three.png', 'drawing.emf'];
+    office['word/document.xml'] = strToU8(strFromU8(office['word/document.xml']).replace('</w:body>',
+      `<w:p xmlns:r="${rel}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">${media.map((_, index) =>
+        `<w:r><w:drawing><a:blip r:embed="r${index}"/></w:drawing></w:r>`).join('')}</w:p></w:body>`));
+    office['word/_rels/document.xml.rels'] = strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      media.map((name, index) => `<Relationship Id="r${index}" Type="${rel}/image" Target="media/${name}"/>`).join('') + '</Relationships>');
+    for (const name of media) office['word/media/' + name] = name.endsWith('.emf') ? Buffer.alloc(88, 1) : png;
+    const document = await ready(extraction.start({ ref: 'figures.docx', bytes: Buffer.from(zipSync(office, { level: 0 })) },
+      target.id, false, options).id);
+    assert.equal(document!.state, 'needs-attention');
+    const manifest = extraction.conversionMarkdown(document!.id).manifest!;
+    assert.equal(manifest.assets.length, 3);
+    assert.ok(manifest.assets.every(({ bytes }) => bytes === png.length));
+    assert.deepEqual(manifest.issues.map(({ code, severity }) => [code, severity]), [['unsupported', 'warning']]);
+    assert.equal(extraction.acknowledgeConversion(document!.id).state, 'converted');
+    const trial = await ready(extraction.reconvert(document!.id, undefined, options).id);
+    assert.throws(() => extraction.decideTrial(trial!.id, 'adopt'));
+    assert.equal(extraction.decideTrial(trial!.id, 'adopt', true).conversion?.revision, 1);
+
+    const blank = await ready(extraction.start({ ref: 'blank.pdf', bytes: pdf(['', stream('Synthetic appendix.')]) },
+      target.id, false, options).id);
+    assert.equal(blank!.state, 'converted');
+    assert.deepEqual(extraction.conversionMarkdown(blank!.id).manifest?.sections.map(({ status }) => status), ['blank', 'converted']);
+
+    const noText = await ready(extraction.start({ ref: 'unreadable.pdf',
+      bytes: pdf(['q 0 0 1 rg 40 40 200 200 re f Q', stream('Readable synthetic appendix.')]) }, target.id, false, options).id);
+    assert.equal(noText!.state, 'needs-attention');
+    assert.deepEqual(extraction.conversionMarkdown(noText!.id).manifest?.sections.map(({ status }) => status), ['unsupported', 'converted']);
+    assert.equal(extraction.reviseConversion(noText!.id, 0, 'Owner transcribed the synthetic appendix.').run.state, 'converted');
+
+    const workbook = syntheticWorkbook([{ name: 'Empty', rows: [] }, { name: 'Measurements', rows: [[{ value: 'Sensor' }], [{ value: 13 }]] }]);
+    const sheet = await ready(extraction.start({ ref: 'sheets.xlsx', bytes: Buffer.from(workbook) }, target.id, false, options).id);
+    assert.equal(sheet!.state, 'converted');
+    assert.deepEqual(extraction.conversionMarkdown(sheet!.id).manifest?.sections.map(({ status }) => status), ['blank', 'converted']);
+
+    const large = unzipSync(syntheticDocx(['Synthetic 12 MiB source remains readable.']));
+    large['word/media/unused.bin'] = Buffer.alloc(12 * 1024 * 1024);
+    const largeSource = Buffer.from(zipSync(large, { level: 0 }));
+    const projected = await ready(extraction.start({ ref: 'large.docx', bytes: largeSource }, target.id, false, options).id);
+    assert.equal(projected!.state, 'converted');
+    assert.match(extraction.conversionMarkdown(projected!.id).markdown, /12 MiB source remains readable/);
+    assert.equal(projected!.conversionIssues?.[0].code, 'office-projection');
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('authoring projects recreate dead bindings and resynchronize against a reviewed diff', { skip: process.platform !== 'win32' }, async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const paths = new Map<string, string>();
+  let projects = 0;
+  extraction.authoringProject = {
+    async create() {
+      const id = 'synthetic-project-' + ++projects;
+      const path = join(root, id);
+      mkdirSync(path);
+      paths.set(id, path);
+      return { id, path };
+    },
+    path: id => paths.get(id),
+    withWriter: async (_project, _owner, _signal, action) => action(),
+  };
+  try {
+    const base = extraction.choices()[0];
+    extraction.createWorkspace('Synthetic authoring', base.id, false);
+    const target = extraction.choices(true).find(row => row.title === 'Synthetic authoring')!;
+    const call = (action: string, confirmation?: string) => extraction.projectSettings(target.id, undefined, action, 'owner', 'en',
+      documentWorker, new AbortController().signal, confirmation);
+    const first = (await call('open')).project;
+    paths.delete(first);
+    const second = (await call('open')).project;
+    assert.notEqual(second, first);
+    assert.equal((await call('open')).project, second);
+    const path = join(paths.get(second)!, 'benchmark.json');
+    const original = readFileSync(path, 'utf8');
+    extraction.configure(target.id, 'testing', { ...JSON.parse(original), name: 'Synthetic changed BI settings' }, []);
+    const stale = (error: unknown) => error instanceof HttpError && error.detail.code === 'bi-project-stale';
+    await assert.rejects(call('apply'), stale);
+    const preview = await call('preview-sync');
+    assert.ok('token' in preview && preview.changes);
+    assert.ok(preview.changes.some(change => change.path === 'benchmark.json' && change.before === original &&
+      change.after.includes('Synthetic changed BI settings')));
+    writeFileSync(path, original + '\n');
+    await assert.rejects(call('sync', preview.token), stale);
+    const revised = await call('preview-sync');
+    assert.ok('token' in revised && revised.token);
+    await call('sync', revised.token);
+    assert.match(readFileSync(path, 'utf8'), /Synthetic changed BI settings/);
+    await call('apply');
+  } finally { await extraction.close(); store.close(); }
+});
+
+test('source deletion sweeps unreferenced originals, revision folders and discarded or adopted trial rows', async t => {
+  const root = scratch(t);
+  const path = join(root, 'bi-documents.sqlite');
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map() } as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(path, knowledge, () => new Set());
+  const worker: typeof documentWorker = async <T>(_args: string[], input: Buffer) =>
+    ({ sha256: sha256(input), title: '', segments: [{ locator: 'paragraph:1', text: input.toString() }] }) as T;
+  const options = { worker, signal: new AbortController().signal, bundles: true, mode: 'step' as const };
+  const ready = async (id: string) => {
+    await until(async () => !extraction.busy() || undefined);
+    assert.equal(extraction.status(id)?.state, 'converted');
+    return id;
+  };
+  try {
+    const target = extraction.choices()[0];
+    const add = () => ready(extraction.start({ ref: 'shared.txt', bytes }, target.id, false, options).id);
+    const first = await add();
+    const second = await add();
+    const discarded = await ready(extraction.reconvert(first, undefined, options).id);
+    extraction.decideTrial(discarded, 'discard');
+    const adopted = await ready(extraction.reconvert(first, undefined, options).id);
+    extraction.decideTrial(adopted, 'adopt');
+    const remove = (id: string) => {
+      const draft = extraction.workingDeletion(target.id, 'run', [id], undefined, undefined, undefined);
+      assert.ok('token' in draft);
+      const result = extraction.workingDeletion(target.id, 'run', [id], undefined, true, draft.token);
+      assert.ok('cleanupPending' in result && !result.cleanupPending);
+    };
+    const revision = (id: string) => join(root, 'bi-conversions', 'revisions', id);
+    const original = join(root, 'bi-conversions', 'originals', sha256(bytes));
+    remove(first);
+    assert.equal(existsSync(revision(first)), false);
+    assert.equal(existsSync(revision(discarded)), false);
+    assert.equal(extraction.status(discarded), undefined);
+    assert.equal(existsSync(original), true);
+    assert.equal(existsSync(revision(adopted)), true);
+    assert.equal(extraction.conversionMarkdown(second).revision, 1);
+    remove(second);
+    assert.equal(existsSync(original), false);
+    assert.equal(existsSync(revision(second)), false);
+    assert.equal(existsSync(revision(adopted)), false);
+    assert.equal(extraction.status(adopted), undefined);
+    using db = new DatabaseSync(path, { readOnly: true });
+    assert.equal(db.prepare('SELECT count(*) AS n FROM documents').get()?.n, 0);
+  } finally { await extraction.close(); store.close(); }
+});

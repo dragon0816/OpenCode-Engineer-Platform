@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -20,6 +21,7 @@ export function writeBiPlugin(output, bytes) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', 'tests/quality/bi-conversion.test.ts'], { stdio: 'inherit' });
   const { bytes, digest } = packBiPlugin();
   const target = writeBiPlugin(join(pluginSource, '..', '..', 'dist'), bytes);
   console.log(target + '\nSHA-256 ' + digest);

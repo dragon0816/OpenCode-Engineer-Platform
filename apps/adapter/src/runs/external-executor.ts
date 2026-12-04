@@ -308,9 +308,10 @@ export class ExternalExecutor {
   }
 
   // Limits are optional: chat turns and delegations pass none, so the helper decides when to give up (owner decision 2026-12-01).
-  async execute(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs?: number }, signal: AbortSignal, check: () => void,
+  async execute(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs?: number; purpose?: 'bi-conversion' }, signal: AbortSignal, check: () => void,
     start: (version: CliVersion) => void | Promise<void>, audit: (reason: string, members?: number) => void,
-    validate: () => void | Promise<unknown>, discardResult = false) {
+    validate: () => void | Promise<unknown>, discardResult = false,
+    consume?: (directory: string, digest: string) => void) {
     const provider = snapshot.provider;
     if (this.#authenticating) throw new DelegationError('external-auth-busy');
     const candidate = await this.#probe(provider, signal);
@@ -328,9 +329,10 @@ export class ExternalExecutor {
       run = copy.run;
       const { work, inputs, scratch, prompt } = copy.staged;
       check();
-      help = this.#help && helpTriggers.test(Buffer.from(snapshot.content).toString('utf8'))
+      // A BI conversion runs with the helper's sandbox on and its search off, and gets no MCP server of any kind.
+      help = this.#help && limits.purpose !== 'bi-conversion' && helpTriggers.test(Buffer.from(snapshot.content).toString('utf8'))
         ? await startHelperHelp(this.#help, provider, this.#root, signal, work.root) : undefined;
-      const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version, help?.args);
+      const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version, help?.args, limits.purpose);
       const receipt = await candidate.run(args, { work, inputs, scratch, prompt, helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async () => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
@@ -356,6 +358,7 @@ export class ExternalExecutor {
       })();
       await validate();
       check();
+      consume?.(run.root, changes.manifestSha256);
       if (discardResult) await workspaceTask('discardCopy', [run], signal);
       return { summary: `${changes.count} ${changes.count === 1 ? 'file changed' : 'files changed'}.`,
         reply, changes, copyDirectory: run.root };

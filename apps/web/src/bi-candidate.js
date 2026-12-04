@@ -60,13 +60,14 @@ export function canDeleteCandidate(run, item) {
     (!run.reviewId || item.state !== 'awaiting-review'));
 }
 
-export function issueActions(run, item, issue, activate) {
+export function issueActions(run, item, issue, activate, repairAvailable = true) {
   const group = element('div');
   group.className = 'bi-actions';
   const editable = !run.scheduled && !run.reviewId && !run.conversion?.stale;
   const actions = [];
   if (editable) {
-    actions.push(['ai', message('biBuilder.fixWithAi')], ['passage', message('biBuilder.pickSourcePassage')]);
+    if (repairAvailable) actions.push(['ai', message('biBuilder.fixWithAi')]);
+    actions.push(['passage', message('biBuilder.pickSourcePassage')]);
     if (issue.code === 'unknown-field') actions.push(['ignore-unknown', message('biBuilder.keepSupportedFields')]);
     if (issue.field && [...run.sourceFields?.assessments ?? [], ...run.sourceFields?.metadata ?? []].includes(issue.field)) {
       actions.push(['assessment', message('biBuilder.markAssessment')]);
@@ -139,7 +140,7 @@ export function candidatePanel(options, fromForm = false) {
     saving = true;
     const resultBox = element('div');
     source.replaceChildren(resultBox);
-    const progress = element('p', message('biAssist.working'));
+    const progress = element('p', message('biBuilder.working'));
     progress.setAttribute('role', 'status');
     resultBox.append(progress);
     try {
@@ -351,7 +352,7 @@ export function candidatePanel(options, fromForm = false) {
           tab.body.replaceChildren(element('p', biDocumentIssues[issue.code]), button(message('biBuilder.backToCandidate'), tab.close));
         }
       }));
-      row.append(issueActions(run, item, issue, action => runIssueAction(issue, action)));
+      row.append(issueActions(run, item, issue, action => runIssueAction(issue, action), options.repairAvailable));
       list.append(row);
     }
     information.append(element('h4', message('biBuilder.candidateIssues')), list);

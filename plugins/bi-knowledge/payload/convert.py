@@ -35,7 +35,7 @@ def _tidy(text):
     return re.sub(r"\n{3,}", "\n\n", joined)
 
 
-def pdf_pages(data, recognize):
+def pdf_pages(data, recognize, media=None):
     try:
         import pypdf
     except ImportError as error:
@@ -48,23 +48,49 @@ def pdf_pages(data, recognize):
     from raster import PdfRaster
 
     raster = None
+    destinations = {page.indirect_reference.idnum: index for index, page in enumerate(reader.pages, 1)
+                    if page.indirect_reference is not None} if media is not None else {}
+
+    def render(number):
+        nonlocal raster
+        if raster is None:
+            raster = PdfRaster(data)
+        return raster.page(number, SOURCE_BYTES)
+
     try:
         for number, page in enumerate(reader.pages, start=1):
             try:
-                body = _tidy(page.extract_text() or "")
+                if media is None:
+                    body = _tidy(page.extract_text() or "")
+                else:
+                    from convert_media import pdf_text
+                    body = _tidy(pdf_text(page))
             except Exception:
                 body = ""
+            extra = []
+            if media is not None:
+                from convert_media import pdf_media
+                extra = pdf_media(page, number, media, lambda: render(number), destinations)
             if meaningful_layer(body):
-                yield {"text": body, "status": "text-layer"}
+                yield {"text": "\n\n".join([body, *extra]), "status": "text-layer"}
                 continue
+            if media is not None and not body and not extra:
+                contents = page.get_contents()
+                if contents is None or not contents.get_data().strip():
+                    yield {"status": "blank"}
+                    continue
             try:
-                if raster is None:
-                    raster = PdfRaster(data)
-                image = raster.page(number, SOURCE_BYTES)
+                image = render(number)
             except Exception:
-                yield {"status": "failed", "warning": "render-failed"}
+                yield {"status": "failed", "warning": "render-failed",
+                       **({"text": "\n\n".join(extra), "unit": "unsupported"} if extra else {})}
                 continue
-            yield recognize(number, "image/png", image)
+            result = recognize(number, "image/png", image)
+            if extra:
+                if not result.get("text"):
+                    result["unit"] = "unsupported"
+                result["text"] = "\n\n".join([part for part in [result.get("text"), *extra] if part])
+            yield result
     finally:
         if raster is not None:
             raster.close()
@@ -87,26 +113,44 @@ def image_kind(data):
     raise ConversionError("invalid")
 
 
-def convert(kind, data, charset, recognize, remove_clutter=True):
+def convert(kind, data, charset, recognize, remove_clutter=True, rich=False):
     title = ""
     pages = []
     images = []
     if kind in ("pdf", "image"):
         segments = []
         remaining = TEXT_BYTES
-        results = pdf_pages(data, recognize) if kind == "pdf" else [recognize(1, image_kind(data), data)]
+        from convert_media import Media
+        media = Media() if rich else None
+        results = pdf_pages(data, recognize, media) if kind == "pdf" else [recognize(1, image_kind(data), data)]
         for number, result in enumerate(results, start=1):
             locator = f"page:{number}"
             body = _tidy(result.get("text", ""))
             remaining -= len(body.encode("utf-8"))
             if remaining < 0:
                 raise ConversionError("limit")
-            pages.append({"locator": locator, **{key: result[key] for key in ("status", "ocr", "warning") if key in result}})
+            page_status = {key: result[key] for key in ("status", "ocr", "warning") if key in result}
+            if page_status["status"] == "blank":
+                page_status = {"status": "text-layer", "unit": "blank"}
+            pages.append({"locator": locator, **page_status})
             if body.strip():
+                if kind == "image" and media is not None:
+                    body += "\n\n" + media.image("Original image", data)
                 segments.append({"locator": locator, "text": body, **{key: result[key] for key in
-                    ("ocr", "lines", "width", "height") if key in result}})
+                    ("ocr", "lines", "width", "height", "unit") if key in result}})
+            elif rich:
+                segments.append({"locator": locator, "text": "", "unit": "blank" if result["status"] == "blank" else "unsupported"})
+        if media:
+            images = media.images
     elif kind == "html":
-        title, segments, images, removed_blocks = html_markdown.read(data, charset, remove_clutter)
+        title, segments, images, removed_blocks = html_markdown.read(data, charset, remove_clutter, rich)
+    elif rich and kind in ("docx", "pptx", "xlsx"):
+        from convert_office import read
+        from office_reader import ConversionLimit
+        try:
+            segments, images = read(kind, data)
+        except ConversionLimit as error:
+            raise ConversionError("limit") from error
     elif kind == "text":
         body = _tidy(decode_text(data))
         segments = [
@@ -115,7 +159,7 @@ def convert(kind, data, charset, recognize, remove_clutter=True):
         ]
     else:
         raise ConversionError("format")
-    if not segments and not pages:
+    if not segments and not pages and not rich:
         raise ConversionError("empty")
     if len(segments) > MAX_SEGMENTS or sum(len(item["text"].encode("utf-8")) for item in segments) > TEXT_BYTES:
         raise ConversionError("limit")

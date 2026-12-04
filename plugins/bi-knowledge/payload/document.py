@@ -2,9 +2,12 @@
 
 import base64
 import json
+import runpy
+import sys
+from pathlib import Path
 
 
-def process(operation, args, data, call):
+def process(operation, args, data, call, stream_assets=False):
     from catalog import project
     from convert import SOURCE_BYTES, ConversionError, convert
     from dashboard import run as dashboard
@@ -22,6 +25,17 @@ def process(operation, args, data, call):
             raise ConversionError("limit")
         if operation == "convert":
             result = convert(args[0], data, args[1], recognize, remove_clutter=args[2:] != ["keep-clutter"])
+        elif operation == "convert-bundle":
+            script = Path(__file__).with_name("convert-skill") / "convert.py"
+            result = runpy.run_path(str(script))["run"](args[0], data, args[1], recognize, args[2:] != ["keep-clutter"])
+        elif operation == "convert-custom":
+            # Code only runs in the AppContainer. The host passes the trusted reader output
+            # through a second source handle rather than exposing host files or credentials.
+            from oep_plugin import read_source
+            folder = Path(__file__).with_name("owner-convert")
+            sys.path.insert(0, str(folder))
+            projection = json.loads(read_source(args[1]))
+            result = runpy.run_path(str(folder / "convert.py"))["convert"](args[0], data, projection)
         elif operation == "plan":
             result = plan(json.loads(data))
         elif operation == "rules":
@@ -36,6 +50,15 @@ def process(operation, args, data, call):
             result = dashboard(**json.loads(data))
         else:
             raise ValueError("format")
+        if stream_assets and operation in ("convert-bundle", "convert-custom"):
+            for image in result.get("images", []):
+                embedded = image.pop("embedded", None)
+                if embedded:
+                    try:
+                        image["handle"] = call("bi.asset", **embedded)["handle"]
+                    except Exception:
+                        # Retain the reference. The host will report the unavailable asset.
+                        pass
         payload = {"result": result}
     except ConversionError as error:
         payload = {"error": str(error)}
@@ -51,4 +74,4 @@ def process(operation, args, data, call):
 def run(input):
     from oep_plugin import call, read_source
 
-    return process(input["operation"], input["args"], read_source(input["source"]), call)
+    return process(input["operation"], input["args"], read_source(input["source"]), call, input.get("streamAssets", False))
