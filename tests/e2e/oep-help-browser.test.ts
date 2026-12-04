@@ -39,12 +39,14 @@ test('Chromium asks the Gateway assistant how to configure MCP and receives bund
         if (!request.stream) return Response.json({ choices: [{ message: { content: 'Synthetic ready' } }] });
         try {
           const { messages, model, tools = [] } = request;
-          assert.ok(messages.some(({ role, content }) => role === 'system' && JSON.stringify(content).includes(helpGuidance)));
+          const guidesHelp = messages.some(({ role, content }) => role === 'system' && JSON.stringify(content).includes(helpGuidance));
           if (JSON.stringify(messages.findLast(({ role }) => role === 'user')?.content).includes('Hello there.')) {
+            assert.equal(guidesHelp, false);
             assert.ok(tools.every(tool => !names.includes(tool.function?.name ?? '')));
             plainRequest = request;
             return completion(model, [{ role: 'assistant', content: 'Hello from OEP.' }], 'stop');
           }
+          assert.equal(guidesHelp, true);
           assert.ok(messages.some(({ role, content }) => role === 'user' && JSON.stringify(content).includes(question)));
           schemas ??= tools.filter(tool => names.includes(tool.function?.name ?? ''));
           for (const name of names) assert.ok(tools.some(tool => tool.function?.name === name), name);
@@ -84,7 +86,8 @@ test('Chromium asks the Gateway assistant how to configure MCP and receives bund
       document.querySelector('#prompt').dispatchEvent(new Event('input', { bubbles: true }));
       document.querySelector('#composer').requestSubmit();`);
     await submit('Hello there.');
-    await page.ready("[...document.querySelectorAll('.message.assistant')].some(x => x.textContent.includes('Hello from OEP.'))");
+    await page.ready("[...document.querySelectorAll('.message.assistant')].some(x => x.textContent.includes('Hello from OEP.'))")
+      .catch(error => { assert.deepEqual(failures, []); throw error; });
     await page.ready("!document.querySelector('#prompt').disabled && !document.querySelector('#send').disabled");
     await submit(question);
     await page.ready("[...document.querySelectorAll('.message.assistant')].some(x => x.textContent.includes('能力 → MCP → 新增伺服器'))", 60_000)
