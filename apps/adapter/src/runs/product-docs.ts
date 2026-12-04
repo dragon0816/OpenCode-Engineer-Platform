@@ -10,8 +10,8 @@ export type ProductDocs = { schemaVersion: 1; release: string; corpusCommit: str
 
 const guides = 'docs/guides/OEP_';
 const sources: readonly [string, string, Locale, Record<string, string>][] = [
-  ['quick-start', guides + '快速開始.md', 'zh-TW', { start: '' }],
-  ['colleague', guides + '同事安裝與使用指南.md', 'zh-TW', {
+  ['quick-start', guides + 'Quick_Start.md', 'zh-TW', { start: '' }],
+  ['colleague', guides + 'Colleague_Guide.md', 'zh-TW', {
     desktop: '安裝桌面版（建議）', browser: '安裝瀏覽器版（舊方式）', gateway: '連上公司 Gateway',
     chat: '建立智能體、開始對話', attachments: '附加檔案與資料夾', help: '遇到問題時',
   }],

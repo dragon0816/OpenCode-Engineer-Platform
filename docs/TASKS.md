@@ -174,7 +174,7 @@
 - [x] 自動測試：`npm run test:desktop`、`npm run test:e2e:desktop`（打包後的 App、合成 Gateway、外掛安裝、維護停止、無遺留程序）。
 - [x] 打包版測試使用記憶體內的專案憑證，驗證 PowerShell 提示字元、專案路徑及終止程序。發行關卡在缺少 ZIP 或 PowerShell 7 時直接失敗，升級測試支援 standard 與 bundled 瀏覽器 ZIP。 [決策紀錄](DECISIONS.md#2026-11-30-require-the-packaged-desktop-release-gate)
 - [x] 修正 Windows PowerShell 執行原則為 Restricted 時桌面版無法啟動。加入啟動階段代碼、雙語原則提示、Doctor 上次失敗階段，並將 OpenCode 首次版本檢查延長至 30 秒。 [決策紀錄](DECISIONS.md#2026-11-30-fix-windows-powershell-desktop-startup)
-- [x] 桌面版安裝程式依交接契約偵測或安裝本機 Gateway，設定 Windows 認證與預設模型，並在首次設定和 Doctor 顯示交接狀態。含合成 Gateway 與 Windows 套件測試。 [安裝指南](guides/OEP_同事安裝與使用指南.md#使用本機-gateway-套件)
+- [x] 桌面版安裝程式依交接契約偵測或安裝本機 Gateway，設定 Windows 認證與預設模型，並在首次設定和 Doctor 顯示交接狀態。含合成 Gateway 與 Windows 套件測試。 [安裝指南](guides/OEP_Colleague_Guide.md#使用本機-gateway-套件)
 - [x] 將 Gateway 三種選項移到 NSIS 安裝精靈。發行目錄移動遇到檔案鎖時重試，必要時複製並驗證新的暫存目錄。升級時顯示 OEP 已關閉，回退完成後重新開啟前一版。 [決策紀錄](DECISIONS.md#2026-12-02-make-the-gateway-choice-a-native-setup-page)
 - [x] 修正 1.0.38 安裝精靈在 Gateway 選項前無回應。以背景程序執行可取消的 Gateway 檢查，選定 Gateway 後才核對並解開安裝套件，且在紀錄檔留下各階段耗時。 [決策紀錄](DECISIONS.md#2026-12-02-keep-setup-responsive-before-the-gateway-choice)
 - [x] 修正 1.0.38 現場回報。每次安裝保留完整的預檢與安裝紀錄。選擇僅限本機時，安裝程式要求一次 Windows 核准以移除既有的區域網路防火牆規則。內建 Gateway 啟動或測試連線時會更新衍生設定，設定頁與對話顯示診斷和對應的復原動作。 [決策紀錄](DECISIONS.md#2026-12-02-recover-the-built-in-gateway-after-setup)

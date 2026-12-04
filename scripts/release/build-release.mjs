@@ -10,6 +10,7 @@ import { complianceArtifacts, npmComponent, openCodeComponent, productionPackage
 import { collectPDFAssets } from './pdf-assets.mjs';
 import { bundleRuntimes } from './bundled.mjs';
 import { bundlePythonData } from './python-data.mjs';
+import { assertTarFriendly, assertTarFriendlyNames } from './zip-check.mjs';
 import { bundleLlmGateway } from './llm-gateway.mjs';
 import { bundleWindowsHelpers } from './windows-helpers.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
@@ -65,7 +66,7 @@ const exact = new Set([
   'workers/python/oep_gateway/system_proxy.py',
   'workers/python/oep_gateway/refresh-token.ps1', 'workers/python/oep_gateway/register-logon.ps1',
   'scripts/plugins/bi.mjs', 'scripts/plugins/package.mjs',
-  'docs/guides/OEP_同事安裝與使用指南.md', 'docs/guides/OEP_快速開始.md', 'docs/releases/1.0.1-preview.md',
+  'docs/guides/OEP_Colleague_Guide.md', 'docs/guides/OEP_Quick_Start.md', 'docs/releases/1.0.1-preview.md',
 ]);
 
 function verified(bytes, expected) {
@@ -249,12 +250,15 @@ async function main() {
       documentation: { path: docsIndexPath, sha256: sha256(files[docsIndexPath]), corpusCommit },
       components: components.map(({ text, ...component }) => component),
       files: Object.keys(files).sort().map((path) => ({ path, size: files[path].byteLength, sha256: sha256(files[path]) })) });
+    assertTarFriendlyNames(Object.keys(files));
     const zip = zipSync(Object.fromEntries(Object.keys(files).sort().map((path) =>
       [path, files[path]])), { level: 0, mtime: new Date(2000, 0, 1) });
     scan(unzipSync(zip));
     mkdirSync(resolve(output), { recursive: true });
     const filename = 'OEP-' + version + '-windows-x64' + (variant ? '-' + variant : '') + '.zip';
     writeFileSync(resolve(output, filename), zip);
+    // Setup extracts with Windows tar first; check the written archive lists cleanly with it.
+    assertTarFriendly(resolve(output, filename), Object.keys(files));
     writeBiPlugin(output, bi.bytes);
     const sums = readdirSync(resolve(output)).filter((name) => /^OEP-\d+\.\d+\.\d+-windows-x64(?:-bundled|-desktop)?\.zip$/.test(name))
       .sort().map((name) => sha256(name === filename ? zip : readFileSync(resolve(output, name))) + '  ' + name + '\n');
