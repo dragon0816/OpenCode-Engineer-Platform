@@ -232,6 +232,8 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
   const artifact = Uint8Array.from(readFileSync(file));
 
   async function connectService(browser: Browser, picker: string, url: string, token: string) {
+    const kind = JSON.stringify(picker + ' [name=kind]');
+    await browser.ready(`document.querySelector(${kind})?.checkVisibility() && !document.querySelector(${kind}).disabled`);
     await fill(browser, `${picker} [name=kind]`, 'service');
     await browser.ready(`document.querySelector('${picker} [name=service-url]')?.checkVisibility() && !document.querySelector('${picker} [name=service-url]').disabled`);
     await fill(browser, `${picker} [name=service-url]`, url);
