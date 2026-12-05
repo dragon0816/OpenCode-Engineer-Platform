@@ -2,13 +2,14 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { canonical, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
-import { emptyOid, idPattern, memberPattern, oidPattern, org, randomSecret } from './config.ts';
+import { gitBodyLimit, idPattern, memberPattern, oidPattern, org, randomSecret } from './config.ts';
 import { Forge, ForgeError } from './forge.ts';
 import { branchName, sensitive } from './push-scan.ts';
-import { State, type KB } from './state.ts';
+import { State, type KB, type Member } from './state.ts';
+import { entry } from './processes.ts';
+import { retainCommits } from './receive.ts';
 
 const git = promisify(execFile);
 const memberTeam = 'Members';
@@ -68,11 +69,12 @@ export class Repositories {
     }
   }
 
-  addMember(name: string) {
+  addMember(name: string, existingOnly = false) {
     return this.#serialize('member:' + name, async () => {
       if (!memberPattern.test(name) || name === 'oep-bootstrap' || name === org) throw new HttpError(400, 'Invalid member name.');
       const forge = this.forge;
       let account = this.state.member(name);
+      if (!account && existingOnly) throw new HttpError(404, 'Member not found.');
       if (account?.active && account.expires > Date.now()) throw new HttpError(409, 'Revoke the current token before issuing another.');
       const password = randomSecret();
       if (!account) {
@@ -91,6 +93,7 @@ export class Repositories {
           'Basic ' + Buffer.from(name + ':' + password).toString('base64')).catch(allowMissing);
       }
       const tokenName = 'oep-' + randomUUID();
+      this.state.reserveToken(name, tokenName);
       const { sha1: token } = await forge.api<{ sha1: string }>('/users/' + name + '/tokens', 'POST',
         { name: tokenName, scopes: ['write:repository'] }, 'Basic ' + Buffer.from(name + ':' + password).toString('base64'));
       if (!oidPattern.test(token)) throw new HttpError(502, 'Gitea did not issue a member token.');
@@ -105,15 +108,29 @@ export class Repositories {
       if (!member) throw new HttpError(404, 'Member not found.');
       this.state.revoke(name);
       if (member.hash) disconnect(member.hash);
-      // Removing the Gitea team membership also blocks access to the private repos at the forge.
-      await this.forge.api('/teams/' + this.#team + '/members/' + name, 'DELETE').catch(allowMissing);
-      if (member.tokenName) {
-        const password = randomSecret();
-        await this.forge.api('/admin/users/' + name, 'PATCH', { login_name: name, source_id: 0, password, must_change_password: false });
-        await this.forge.api('/users/' + name + '/tokens/' + member.tokenName, 'DELETE', undefined,
-          'Basic ' + Buffer.from(name + ':' + password).toString('base64')).catch(allowMissing);
-      }
+      await this.#retire(member);
     });
+  }
+
+  async retireTokens() {
+    for (const { username } of this.state.retiredTokens()) {
+      await this.#serialize('member:' + username, async () => {
+        const member = this.state.member(username);
+        if (member?.tokenName && (!member.active || member.expires <= Date.now())) await this.#retire(member);
+      }).catch(() => { console.error('Could not delete a retired KB token from Gitea. Retrying.'); });
+    }
+  }
+
+  async #retire(member: Member) {
+    const name = member.username;
+    await this.forge.api('/teams/' + this.#team + '/members/' + name, 'DELETE').catch(allowMissing);
+    if (member.tokenName) {
+      const password = randomSecret();
+      await this.forge.api('/admin/users/' + name, 'PATCH', { login_name: name, source_id: 0, password, must_change_password: false });
+      await this.forge.api('/users/' + name + '/tokens/' + member.tokenName, 'DELETE', undefined,
+        'Basic ' + Buffer.from(name + ':' + password).toString('base64')).catch(allowMissing);
+    }
+    this.state.clearToken(name);
   }
 
   async create(value: unknown, owner: string, key?: string) {
@@ -161,6 +178,7 @@ export class Repositories {
     }
     await this.ensureHook(kb.id);
     await this.#ensureWebhook(kb.id);
+    this.state.seedRefs(kb.id, await this.#branches(kb.id));
     this.state.finish(kb.id);
   }
 
@@ -181,20 +199,26 @@ export class Repositories {
     if (!existsSync(join(repo, 'hooks', 'pre-receive'))) throw new Error('Gitea pre-receive hook is missing.');
     const directory = join(repo, 'oep-hooks');
     mkdirSync(directory, { recursive: true });
-    const scanner = quoteShell(fileURLToPath(new URL('./push-scan' + (import.meta.filename.endsWith('.js') ? '.js' : '.ts'), import.meta.url)));
-    const node = quoteShell(process.execPath);
+    const handler = quoteShell(entry);
+    const node = quoteShell(process.execPath) + ' --disable-warning=ExperimentalWarning';
     writeFileSync(join(directory, 'pre-receive'), `#!/bin/sh
 updates=$(cat) || exit 1
-printf '%s\\n' "$updates" | ${node} ${scanner} --receive || exit 1
+printf '%s\\n' "$updates" | ${node} ${handler} hook scan || exit 1
 printf '%s\\n' "$updates" | sh hooks/pre-receive "$@"
 `, { mode: 0o755 });
-    for (const name of ['update', 'post-receive', 'proc-receive']) {
+    writeFileSync(join(directory, 'post-receive'), `#!/bin/sh
+updates=$(cat) || exit 1
+printf '%s\\n' "$updates" | ${node} ${handler} hook record ${id} ${quoteShell(this.forge.config.stateFile)}
+printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
+`, { mode: 0o755 });
+    for (const name of ['update', 'proc-receive']) {
       if (existsSync(join(repo, 'hooks', name))) {
         writeFileSync(join(directory, name), '#!/bin/sh\nexec sh hooks/' + name + ' "$@"\n', { mode: 0o755 });
       }
     }
-    for (const [key, value] of [['core.hooksPath', 'oep-hooks'], ['receive.fsckObjects', 'true'],
-      ['receive.denyDeleteCurrent', 'true'], ['receive.maxInputSize', '95000000']]) {
+    for (const [key, value] of [['core.hooksPath', 'oep-hooks'], ['core.logAllRefUpdates', 'always'],
+      ['transfer.hideRefs', 'refs/oep-history/'], ['receive.fsckObjects', 'true'],
+      ['receive.denyDeleteCurrent', 'true'], ['receive.maxInputSize', String(gitBodyLimit)]]) {
       await git('git', ['-C', repo, 'config', '--local', key, value], { windowsHide: true, timeout: 10_000 });
     }
   }
@@ -207,15 +231,32 @@ printf '%s\\n' "$updates" | sh hooks/pre-receive "$@"
 
   async branches(id: string) {
     this.require(id);
-    const refs = await git('git', ['-C', join(this.forge.config.repoDir, org, repoName(id) + '.git'),
-      'for-each-ref', '--format=%(refname:strip=2) %(objectname)', 'refs/heads/'], { windowsHide: true, timeout: 10_000 });
+    return this.#branches(id);
+  }
+
+  #directory(id: string) { return join(this.forge.config.repoDir, org, repoName(id) + '.git'); }
+
+  async #branches(id: string) {
+    const refs = await git('git', ['for-each-ref', '--format=%(refname:strip=2) %(objectname)', 'refs/heads/'], {
+      cwd: this.#directory(id), windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
+    });
     return refs.stdout.split(/\r?\n/).filter(Boolean).map(line => {
       const [name, oid] = line.split(' ');
       return { name, oid };
-    });
+    }).filter(({ name, oid }) => branchName(name) && oidPattern.test(oid) && !sensitive(name));
   }
 
-  createBranch(id: string, value: unknown) {
+  async sweepRefs() {
+    for (const { id } of this.state.kbs()) {
+      try {
+        const before = this.state.lastChange(id);
+        const refs = await this.#branches(id);
+        retainCommits(this.state.reconcile(id, refs, before), this.#directory(id));
+      } catch { console.error('Could not reconcile KB branch refs. Retrying.'); }
+    }
+  }
+
+  createBranch(id: string, value: unknown, username: string, token: string) {
     const { name, from = 'main' } = bodyObject(value);
     if (!branchName(name) || sensitive(name) || !branchName(from)) throw new HttpError(400, 'Invalid branch or source ref.');
     return this.#serialize('kb:' + id, async () => {
@@ -226,14 +267,22 @@ printf '%s\\n' "$updates" | sh hooks/pre-receive "$@"
       const existing = branches.find(branch => branch.name === name);
       if (existing?.oid === source) return existing;
       if (existing) throw new HttpError(409, 'That branch already points to a different commit.');
-      const cwd = join(this.forge.config.repoDir, org, repoName(id) + '.git');
+      const cwd = this.#directory(id);
       const options = { cwd, windowsHide: true, timeout: 10_000 };
       // A raw OID is accepted only when reachable from a currently advertised branch.
       if (oidPattern.test(from)) {
         const reachable = await git('git', ['for-each-ref', '--contains', source, 'refs/heads/'], options).catch(() => null);
         if (!reachable?.stdout.trim()) throw new HttpError(404, 'Source commit is outside the current branch history.');
       }
-      try { await git('git', ['update-ref', 'refs/heads/' + name, source, emptyOid], options); }
+      const target = 'refs/heads/' + name;
+      const auth = Buffer.from(username + ':' + token).toString('base64');
+      try {
+        await git('git', ['-c', 'http.followRedirects=false', '-c', 'credential.helper=', 'push',
+          '--force-with-lease=' + target + ':', this.forge.config.forgeOrigin + repoGit(id), source + ':' + target], {
+          ...options, timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1',
+            GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: 'Authorization: Basic ' + auth },
+        });
+      }
       catch {
         const actual = (await this.branches(id)).find(branch => branch.name === name);
         if (actual?.oid === source) return actual;

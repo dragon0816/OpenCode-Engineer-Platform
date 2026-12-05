@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { createHmac, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type Server } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { get as getHttps } from 'node:https';
@@ -12,9 +13,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { gitBodyLimit, loadConfig, loopback, readSecrets, type Config } from '../../apps/kb-server/src/config.ts';
-import { backup, namedTunnel, restore } from '../../apps/kb-server/src/operations.ts';
+import { backup, namedTunnel } from '../../apps/kb-server/src/operations.ts';
 import { downloadGitea } from '../../apps/kb-server/src/pin.ts';
 import { startServer } from '../../apps/kb-server/src/server.ts';
+import { certificateStatus } from '../../apps/kb-server/src/certificate.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
 const run = promisify(execFile);
@@ -24,6 +26,20 @@ const actor = 'test-editor';
 const another = 'second-editor';
 type Credential = { username: string; token: string };
 type EventFrame = { id?: string; event?: string; data?: string; comment?: string };
+const entry = resolve('apps/kb-server/src/main.ts');
+
+function cliEnv(config: Config) {
+  return { ...process.env, OEP_KB_ROOT: config.root, OEP_KB_GITEA: config.binary, OEP_KB_LAN_PORT: String(config.apiPort),
+    OEP_KB_GITEA_PORT: String(config.forgePort), OEP_KB_INTERNAL_PORT: String(config.internalPort),
+    OEP_KB_INSECURE_LOOPBACK: config.insecure ? '1' : '0', OEP_KB_LAN_ORIGIN: config.lanOrigin,
+  };
+}
+
+function cli(config: Config, ...args: string[]) {
+  return run(process.execPath, ['--disable-warning=ExperimentalWarning', entry, ...args], {
+    env: cliEnv(config), windowsHide: true, timeout: 150_000,
+  });
+}
 
 async function listen(server: Server, port = 0) {
   await new Promise<void>((finish, reject) => {
@@ -51,19 +67,22 @@ async function configUnder(root: string, binary: string, tls = false, quick = fa
   return loadConfig({ OEP_KB_ROOT: root, OEP_KB_GITEA: binary, OEP_KB_LAN_PORT: String(api),
     OEP_KB_GITEA_PORT: String(gitea), OEP_KB_INTERNAL_PORT: String(internal),
     OEP_KB_INSECURE_LOOPBACK: tls ? '0' : '1', OEP_KB_TUNNEL_PORT: String(tunnel),
+    ...(tls && { OEP_KB_LAN_ORIGIN: 'https://localhost:' + api }),
     ...(quick ? { OEP_KB_QUICK_TUNNEL: '1' } : { OEP_KB_TUNNEL_ORIGIN: 'https://' + domain }),
   });
 }
 
-function git(args: string[], cwd: string, credential?: Credential) {
+function git(args: string[], cwd: string, credential?: Credential, trace = false, cert?: string) {
   const auth = credential && Buffer.from(credential.username + ':' + credential.token).toString('base64');
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(cwd, 'absent-git-config'),
     GIT_CONFIG_COUNT: auth ? '4' : '3', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Synthetic Editor',
     GIT_CONFIG_KEY_1: 'user.email', GIT_CONFIG_VALUE_1: 'editor@oep.invalid', GIT_CONFIG_KEY_2: 'credential.helper',
     GIT_CONFIG_VALUE_2: '', GIT_CONFIG_KEY_3: 'http.extraHeader', GIT_CONFIG_VALUE_3: auth ? 'Authorization: Basic ' + auth : '',
     GIT_TERMINAL_PROMPT: '0',
+    ...(trace && { GIT_TRACE_CURL: '1', GIT_TRACE_CURL_NO_DATA: '1', GIT_TRACE_REDACT: '1' }),
   };
-  return run('git', args, { cwd, env, windowsHide: true, timeout: 120_000 });
+  const tls = cert ? ['-c', 'http.sslBackend=schannel', '-c', 'http.schannelUseSSLCAInfo=true', '-c', 'http.sslCAInfo=' + cert] : [];
+  return run('git', [...tls, ...args], { cwd, env, windowsHide: true, timeout: 120_000 });
 }
 
 async function operator(config: Config, route: string, name?: string) {
@@ -81,9 +100,9 @@ function metadata(origin: string, route: string, credential?: Credential, init: 
   return fetch(origin + route, { ...init, headers });
 }
 
-async function subscription(origin: string, kb: string, credential: Credential, cursor?: string) {
+async function subscription(origin: string, kb: string, credential: Credential, cursor?: string, branch = 'main') {
   const abort = new AbortController();
-  const route = '/v1/events?kb=' + kb + '&branch=main';
+  const route = '/v1/events?kb=' + kb + '&branch=' + encodeURIComponent(branch);
   const response = await metadata(origin, route, credential, { signal: abort.signal,
     headers: cursor ? { 'last-event-id': cursor, accept: 'text/event-stream' } : { accept: 'text/event-stream' } });
   assert.equal(response.status, 200);
@@ -136,12 +155,12 @@ function audit(config: Config, query: string) {
   try { return db.prepare(query).all(); } finally { db.close(); }
 }
 
-async function expectPush(client: Awaited<ReturnType<typeof subscription>>, oid: string, pusher: string) {
+async function expectPush(client: Awaited<ReturnType<typeof subscription>>, oid: string, pusher: string, kind = 'push') {
   const deadline = setTimeout(() => client.close(), 45_000);
   try {
     let frame = await client.read();
     while (frame?.comment) frame = await client.read();
-    assert.equal(frame?.event, 'push');
+    assert.equal(frame?.event, kind);
     assert(frame.id && frame.data);
     const event = JSON.parse(frame.data);
     assert.equal(event.newOid, oid);
@@ -178,6 +197,11 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
   let cursor: string;
   let firstStream: Awaited<ReturnType<typeof subscription>>;
   let secondStream: Awaited<ReturnType<typeof subscription>>;
+
+  async function forgeApi(route: string, init: RequestInit = {}) {
+    return fetch(config.forgeOrigin + '/api/v1/repos/oep-kbs/kb-' + kb.id + route, { ...init,
+      headers: { authorization: 'token ' + readSecrets(config).admin, 'content-type': 'application/json' } });
+  }
 
   await t.test('provisions idempotently and isolates operator and forge routes', async () => {
     assert.equal((await metadata(lan, '/v1/kbs')).status, 401);
@@ -235,14 +259,22 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
   await t.test('creates and switches branch with atomic retries and checks a named-tunnel heartbeat', async () => {
     const route = '/v1/kbs/' + kb.id + '/branches';
     const create = { method: 'POST', body: JSON.stringify({ name: 'pilot/edits', from: head }) };
+    const branchStream = await subscription(lan, kb.id, member, undefined, 'pilot/edits');
+    t.after(() => branchStream.close());
+    assert.equal((await branchStream.read())?.event, 'ready');
     const firstBranch = await metadata(lan, route, member, create);
     assert.equal(firstBranch.status, 201);
     assert.equal((await firstBranch.json()).oid, head);
+    assert.equal((await expectPush(branchStream, head, actor)).oldOid, '0'.repeat(40));
+    branchStream.close();
     assert.equal((await metadata(lan, route, member, create)).status, 201);
     const clash = await metadata(lan, route, member, { ...create, body: JSON.stringify({ name: 'pilot/edits', from: first }) });
     assert.equal(clash.status, 409);
     const list = await metadata(lan, route, member).then(res => res.json());
     assert.deepEqual(list.branches.map((value: { name: string }) => value.name), ['main', 'pilot/edits']);
+    const forgeBranches = await forgeApi('/branches').then(response => response.json());
+    assert(forgeBranches.some((branch: { name: string }) => branch.name === 'pilot/edits'));
+    assert(audit(config, "SELECT actor FROM git_audit WHERE status = 201").some(value => value.actor === actor));
     await git(['fetch'], otherClient, secondMember);
     await git(['switch', '--track', 'origin/pilot/edits'], otherClient);
     await git(['switch', 'main'], otherClient);
@@ -272,7 +304,7 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
     assert(audit(config, "SELECT source FROM git_audit WHERE route = 'lan'").every(value => value.source === loopback));
   });
 
-  await t.test('rejects malformed webhooks, deduplicates deliveries and treats delayed events as hints', async () => {
+  await t.test('rejects malformed webhooks and treats signed deliveries as wakeups only', async () => {
     const id = randomUUID();
     const body = JSON.stringify({ ref: 'refs/heads/main', before: head, after: displaced,
       pusher: { login: actor }, repository: { full_name: 'oep-kbs/kb-' + kb.id } });
@@ -283,8 +315,6 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
     for (let attempt = 0; attempt < 2; attempt++) {
       assert.equal((await fetch(hook, { method: 'POST', headers, body })).status, 204);
     }
-    const delayed = await expectPush(secondStream, displaced, actor);
-    assert.equal(delayed.oldOid, head);
     assert.equal(audit(config, 'SELECT count(*) AS count FROM push_audit')[0].count, 4);
     // Without a valid cursor or delivery, the current ref remains the authoritative recovery path.
     const expired = await subscription(lan, kb.id, member, 'expired:0');
@@ -293,6 +323,89 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
       const result = await metadata(lan, '/v1/kbs/' + kb.id + '/branches', member).then(res => res.json());
       assert.equal(result.branches.find((entry: { name: string }) => entry.name === 'main').oid, head);
     } finally { expired.close(); }
+  });
+
+  await t.test('converges on a dropped webhook, reconciles a missing hook entry and retains a deleted branch', async () => {
+    const hooks = await forgeApi('/hooks').then(response => response.json());
+    assert.equal(hooks.length, 1);
+    assert.equal((await forgeApi('/hooks/' + hooks[0].id, {
+      method: 'PATCH', body: JSON.stringify({ active: false }),
+    })).status, 200);
+    const stream = await subscription(viaProxy, kb.id, secondMember, undefined, 'pilot/recovery');
+    t.after(() => stream.close());
+    assert.equal((await stream.read())?.event, 'ready');
+    const bare = join(config.repoDir, 'oep-kbs', 'kb-' + kb.id + '.git');
+    await git(['switch', '-c', 'pilot/recovery'], client);
+    const durable = await commit(client, 'durable.md', 'Synthetic durable event\n');
+    await git(['push', 'origin', 'HEAD:refs/heads/pilot/recovery'], client, member);
+    await expectPush(stream, durable, actor);
+    await git(['fetch'], otherClient, secondMember);
+    assert.equal((await git(['rev-parse', 'origin/pilot/recovery'], otherClient)).stdout.trim(), durable);
+
+    const wrapper = join(bare, 'oep-hooks', 'post-receive');
+    const original = await readFile(wrapper);
+    await writeFile(wrapper, '#!/bin/sh\nexec sh hooks/post-receive "$@"\n');
+    let reconciled: string;
+    try {
+      reconciled = await commit(client, 'reconcile.md', 'Synthetic reconciliation\n');
+      await git(['push', 'origin', 'HEAD:refs/heads/pilot/recovery'], client, member);
+      assert.equal((await expectPush(stream, reconciled, 'reconcile', 'reconcile')).oldOid, durable);
+      await git(['fetch'], otherClient, secondMember);
+      assert.equal((await git(['rev-parse', 'origin/pilot/recovery'], otherClient)).stdout.trim(), reconciled);
+    } finally { await writeFile(wrapper, original); }
+    await git(['push', 'origin', '--delete', 'pilot/recovery'], client, member);
+    assert.equal((await expectPush(stream, '0'.repeat(40), actor)).oldOid, reconciled);
+    stream.close();
+    const history = JSON.parse((await cli(config, 'refs', 'history', kb.id)).stdout);
+    assert(history.some((event: { oldOid: string; newOid: string }) => event.oldOid === reconciled && /^0+$/.test(event.newOid)));
+    assert.equal((await git(['config', 'core.logAllRefUpdates'], bare)).stdout.trim(), 'always');
+    assert.equal((await git(['rev-parse', 'refs/oep-history/' + reconciled], bare)).stdout.trim(), reconciled);
+    assert.doesNotMatch((await git(['ls-remote', 'origin'], client, member)).stdout, /refs\/oep-history\//);
+    await git(['switch', 'main'], client);
+  });
+
+  await t.test('deletes expired facade credentials from Gitea', async () => {
+    const expired = await operator(config, '/add', 'expired-editor');
+    assert.equal(expired.status, 201);
+    // Observe the Gitea token itself in its database, independent of team permissions.
+    const state = new DatabaseSync(config.stateFile);
+    const gitea = new DatabaseSync(join(config.forgeDir, 'gitea.sqlite'), { readOnly: true });
+    try {
+      const tokenName = state.prepare('SELECT tokenName FROM members WHERE username = ?').get('expired-editor')!.tokenName;
+      const token = gitea.prepare('SELECT id FROM access_token WHERE name = ?');
+      assert(token.get(tokenName));
+      state.prepare('UPDATE members SET expires = 0 WHERE username = ?').run('expired-editor');
+      assert.equal((await metadata(lan, '/v1/me', expired.body)).status, 401);
+      const deadline = Date.now() + 30_000;
+      while (token.get(tokenName)) {
+        assert(Date.now() < deadline, 'Gitea did not remove the expired access token.');
+        await delay(250);
+      }
+    } finally { state.close(); gitea.close(); }
+  });
+
+  await t.test('times a 100 MiB update and rejects a 100 MiB incompressible pack at the simulated tunnel', async () => {
+    const cwd = join(dir, 'large');
+    await git(['clone', viaProxy + '/git/' + kb.id + '.git', cwd], dir, member);
+    await git(['switch', '-c', 'benchmark/large'], cwd);
+    const mib = 1024 * 1024;
+    await writeFile(join(cwd, 'large-a.bin'), randomBytes(43 * mib));
+    await writeFile(join(cwd, 'large-b.bin'), randomBytes(43 * mib));
+    await writeFile(join(cwd, 'compressible.bin'), Buffer.alloc(14 * mib));
+    await git(['add', '.'], cwd);
+    await git(['commit', '-m', 'Measure 100 MiB of synthetic data'], cwd);
+    let started = performance.now();
+    await git(['push', 'origin', 'HEAD:refs/heads/benchmark/large'], cwd, member);
+    t.diagnostic(`100 MiB synthetic update (86 MiB high entropy) through loopback tunnel hop: ${((performance.now() - started) / 1000).toFixed(1)} s`);
+    const head = (await git(['rev-parse', 'HEAD'], cwd)).stdout.trim();
+    await writeFile(join(cwd, 'large-a.bin'), randomBytes(50 * mib));
+    await writeFile(join(cwd, 'large-b.bin'), randomBytes(50 * mib));
+    await git(['add', '.'], cwd);
+    await git(['commit', '-m', 'Measure an oversized synthetic pack'], cwd);
+    started = performance.now();
+    await assert.rejects(git(['-c', 'http.postBuffer=120000000', 'push', 'origin', 'HEAD:refs/heads/benchmark/large'], cwd, member), /413/);
+    t.diagnostic(`100 MiB incompressible pack rejected at the simulated tunnel: ${((performance.now() - started) / 1000).toFixed(1)} s`);
+    assert.equal((await git(['ls-remote', 'origin', 'refs/heads/benchmark/large'], cwd, member)).stdout.split(/\s/)[0], head);
   });
 
   await t.test('rejects secrets in the tip and in a removed intermediate blob without echoing them', async () => {
@@ -378,12 +491,30 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
 
   await t.test('backs up and restores repos, registry, identities and replay epoch, and generates trusted LAN TLS', async () => {
     const destination = join(dir, 'backup');
+    const before = audit(config, 'SELECT count(*) AS count FROM push_audit')[0].count;
     assert.throws(() => backup(config, destination), /locked/);
     await server.stop();
     backup(config, destination);
     const restored = await configUnder(join(dir, 'r'), binary, true, true);
-    restore(restored, destination);
+    assert.match((await cli(restored, 'restore', destination)).stdout, /All members are inactive/);
+    await cli(restored, 'cert', 'renew');
+    const oldCert = new X509Certificate(await readFile(restored.cert));
+    await cli(restored, 'cert', 'renew');
+    const leaf = new X509Certificate(await readFile(restored.cert));
+    assert.notEqual(leaf.fingerprint256, oldCert.fingerprint256);
+    assert.equal(leaf.ca, false);
+    assert.equal(leaf.checkHost('localhost'), 'localhost');
+    assert.equal(leaf.checkIP(loopback), loopback);
+    assert.deepEqual(leaf.keyUsage, ['1.3.6.1.5.5.7.3.1']);
+    const expiresAt = leaf.validToDate.getTime();
+    assert.match(certificateStatus(restored, expiresAt - 30 * 86_400_000).warning ?? '', /expires in 30 days/);
+    assert.equal(certificateStatus(restored, expiresAt - 31 * 86_400_000).warning, undefined);
     server = await startServer(restored);
+    const nodeTls = await run(process.execPath, ['--input-type=module', '-e',
+      'console.log((await fetch(process.argv[1])).status)', restored.lanOrigin + '/v1/info'], {
+      env: { ...process.env, NODE_EXTRA_CA_CERTS: restored.cert }, windowsHide: true, timeout: 10_000,
+    });
+    assert.equal(nodeTls.stdout.trim(), '200');
     const tlsGet = (route: string, credential?: Credential) => new Promise<{ status?: number; body: string }>((finish, reject) => {
       void readFile(restored.cert).then(ca => {
         const request = getHttps(restored.lanOrigin + route, { ca, headers: credential ? { authorization: 'Bearer ' + credential.token } : {} },
@@ -396,34 +527,38 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
       }, reject);
     });
     assert.equal(JSON.parse((await tlsGet('/v1/info')).body).serviceId, baseline.serviceId);
-    assert.equal(JSON.parse((await tlsGet('/v1/kbs/' + kb.id, member)).body).kbId, kb.kbId);
+    assert.equal((await tlsGet('/v1/kbs', member)).status, 401);
     assert.equal((await tlsGet('/v1/kbs', secondMember)).status, 401);
+    assert(audit(restored, 'SELECT active, tokenName FROM members').every(value => value.active === 0 && value.tokenName === null));
+    const returning = JSON.parse((await cli(restored, 'member', 'enable', actor)).stdout) as Credential;
+    assert.notEqual(returning.token, member.token);
+    assert.equal(JSON.parse((await tlsGet('/v1/kbs/' + kb.id, returning)).body).kbId, kb.kbId);
     const quickProxy = tunnelProxy(restored.tunnelPort!, 'sample.trycloudflare.com');
     const endpoint = 'http://' + loopback + ':' + await listen(quickProxy);
     t.after(() => close(quickProxy));
     const quick = await metadata(endpoint, '/v1/info');
     assert.equal(quick.status, 200);
     assert.equal((await quick.json()).features.events, false);
-    const events = await metadata(endpoint, '/v1/events?kb=' + kb.id + '&branch=main', member);
+    const events = await metadata(endpoint, '/v1/events?kb=' + kb.id + '&branch=main', returning);
     assert.equal(events.status, 501);
     const port = new URL(restored.lanOrigin).port;
     const ca = await readFile(restored.cert);
     const response = await new Promise<number | undefined>((finish, reject) => {
       const request = httpsRequest({ host: loopback, port, path: '/v1/events?kb=' + kb.id + '&branch=main',
-        ca, headers: { authorization: 'Bearer ' + member.token, 'last-event-id': cursor } },
+        ca, headers: { authorization: 'Bearer ' + returning.token, 'last-event-id': cursor } },
       incoming => { incoming.once('data', chunk => { assert.match(String(chunk), /event: reset/); finish(incoming.statusCode); incoming.destroy(); }); });
       request.on('error', reject);
       request.end();
     });
     assert.equal(response, 200);
-    assert.equal(audit(restored, 'SELECT count(*) AS count FROM push_audit')[0].count, 4);
-    const repositories = await tlsGet('/v1/kbs/' + kb.id + '/branches', member);
+    assert.equal(audit(restored, 'SELECT count(*) AS count FROM push_audit')[0].count, before);
+    const repositories = await tlsGet('/v1/kbs/' + kb.id + '/branches', returning);
     assert.equal(JSON.parse(repositories.body).branches.find((branch: { name: string }) => branch.name === 'main').oid, head);
     const recoveredClient = join(dir, 'c');
-    await git(['clone', endpoint + '/git/' + kb.id + '.git', recoveredClient], dir, member);
+    await git(['clone', endpoint + '/git/' + kb.id + '.git', recoveredClient], dir, returning);
     assert.equal((await git(['rev-parse', 'HEAD'], recoveredClient)).stdout.trim(), head);
     const restoredHead = await commit(recoveredClient, 'recovered.md', 'Synthetic restore check\n');
-    await git(['push'], recoveredClient, member);
+    await git(['push'], recoveredClient, returning);
     const webhookDeadline = Date.now() + 20_000;
     while (!audit(restored, 'SELECT newOid FROM push_audit').some(event => event.newOid === restoredHead)) {
       assert(Date.now() < webhookDeadline, 'The restored webhook did not record the push.');
@@ -433,4 +568,131 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
     assert.match(yaml, /hostname: kb\.example\.com/);
     assert.match(yaml, /http_status:404/);
   });
+});
+
+test('Git v0 and v2 clone and fetch many branches over LAN and the tunnel hop', { timeout: 240_000 }, async t => {
+  const binary = resolve(process.env.OEP_KB_TEST_GITEA ?? '.phase0/kb-assets/gitea.exe');
+  await downloadGitea(binary);
+  const dir = await mkdtemp(join(requireTestDataDir(), 'kb-fetch-'));
+  const config = await configUnder(join(dir, 's'), binary, true);
+  const server = await startServer(config);
+  t.after(() => server.stop());
+  const proxy = tunnelProxy(config.tunnelPort!);
+  const tunnel = 'http://' + loopback + ':' + await listen(proxy);
+  t.after(() => close(proxy));
+  const { body: credential } = await operator(config, '/add', actor);
+  const kb = await metadata(tunnel, '/v1/kbs', credential, {
+    method: 'POST', body: JSON.stringify({ name: 'Synthetic branch history' }),
+  }).then(response => response.json());
+  const publisher = join(dir, 'p');
+  await git(['clone', config.lanOrigin + '/git/' + kb.id + '.git', publisher], dir, credential, false, config.cert);
+  const tree = (await git(['rev-parse', 'HEAD^{tree}'], publisher)).stdout.trim();
+  const base = (await git(['rev-parse', 'HEAD'], publisher)).stdout.trim();
+
+  async function advanceBranches(parents: string[], message: string) {
+    const tips: string[] = [];
+    for (let start = 0; start < parents.length; start += 8) {
+      const next = await Promise.all(parents.slice(start, start + 8).map(async (parent, index) =>
+        (await git(['commit-tree', tree, '-p', parent, '-m', message + (start + index)], publisher)).stdout.trim()));
+      tips.push(...next);
+    }
+    const updates = run('git', ['update-ref', '--stdin'], { cwd: publisher, windowsHide: true, timeout: 10_000 });
+    updates.child.stdin!.end(tips.map((tip, index) => `update refs/heads/synthetic-branch-${index} ${tip}\n`).join(''));
+    await updates;
+    return tips;
+  }
+
+  const original = await advanceBranches(Array<string>(48).fill(base), 'Synthetic history ');
+  await git(['push', '--all'], publisher, credential, false, config.cert);
+  const readers: { cwd: string; version: number; cert?: string }[] = [];
+  let compressedClones = 0;
+  for (const [ingress, origin] of [config.lanOrigin, tunnel].entries()) {
+    for (const version of [0, 2]) {
+      const cwd = join(dir, `r${ingress}${version}`);
+      const cert = ingress === 0 ? config.cert : undefined;
+      const result = await git(['-c', 'protocol.version=' + version, 'clone', origin + '/git/' + kb.id + '.git', cwd], dir, credential, true, cert);
+      compressedClones += Number(/=> Send header: Content-Encoding: gzip/i.test(result.stderr));
+      readers.push({ cwd, version, cert });
+      assert.match((await git(['rev-parse', 'origin/synthetic-branch-47^'], cwd)).stdout, new RegExp(base));
+    }
+  }
+  assert.equal(compressedClones, readers.length);
+  const advanced = await advanceBranches(original, 'Advance synthetic history ');
+  await git(['push', '--all'], publisher, credential, false, config.cert);
+  for (const { cwd, version, cert } of readers) {
+    const result = await git(['-c', 'protocol.version=' + version, 'fetch'], cwd, credential, true, cert);
+    assert(/=> Send header: Content-Encoding: gzip/i.test(result.stderr), `Expected a compressed v${version} fetch request.`);
+    assert.equal((await git(['rev-parse', 'origin/synthetic-branch-47'], cwd)).stdout.trim(), advanced[47]);
+  }
+});
+
+test('deploys into a protected folder and recovers the deployed server after Node is killed', { timeout: 210_000 }, async t => {
+  const binary = resolve(process.env.OEP_KB_TEST_GITEA ?? '.phase0/kb-assets/gitea.exe');
+  await downloadGitea(binary);
+  const dir = await mkdtemp(join(requireTestDataDir(), 'kb-crash-'));
+  const install = join(dir, 'install');
+  const root = join(dir, 's');
+  const config = await configUnder(root, binary);
+  await mkdir(install);
+  await mkdir(root);
+  const icacls = join(process.env.SystemRoot!, 'System32', 'icacls.exe');
+  await run(icacls, [root, '/grant', '*S-1-5-32-545:(OI)(CI)(RX)'], { windowsHide: true });
+  assert.equal(JSON.parse((await cli(config, 'status')).stdout).dataAcl.state, 'exposed');
+  await cli(config, 'secure-data-root');
+  assert.equal(JSON.parse((await cli(config, 'status')).stdout).dataAcl.state, 'private');
+  await cli({ ...config, root: install }, 'secure-data-root');
+  await run(process.execPath, ['scripts/kb-server/build.mjs'], { windowsHide: true });
+  await cli(config, 'deploy', install);
+  const deployed = join(install, 'kb-server.mjs');
+  const tls = { ...config, insecure: false, lanOrigin: 'https://' + loopback + ':' + config.apiPort };
+  const xml = (await cli(tls, 'install-service', install)).stdout;
+  assert(xml.includes(deployed));
+  assert(!xml.includes(entry));
+
+  async function launch() {
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', deployed, 'serve'], {
+      cwd: dir, env: cliEnv(config), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    });
+    child.stdout.resume();
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += String(chunk); });
+    const exited = once(child, 'exit');
+    t.after(async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        await cli(config, 'stop').catch(() => child.kill());
+        await exited;
+      }
+    });
+    const deadline = Date.now() + 75_000;
+    while (child.exitCode === null && Date.now() < deadline) {
+      if ((await metadata(config.lanOrigin, '/v1/info').catch(() => null))?.ok) return { child, exited };
+      await delay(200);
+    }
+    assert.fail('The isolated deployed KB server did not start. ' + stderr);
+  }
+
+  const first = await launch();
+  const lock = JSON.parse(await readFile(join(root, 'server.lock'), 'utf8'));
+  assert.equal(lock.pid, first.child.pid);
+  assert.match(lock.started, /^\d{17,19}$/);
+  const { body: member } = await operator(config, '/add', actor);
+  const created = await metadata(config.lanOrigin, '/v1/kbs', member, {
+    method: 'POST', body: JSON.stringify({ name: 'Synthetic restart check' }),
+  });
+  assert.equal(created.status, 201);
+  const kb = await created.json();
+  const hook = await readFile(join(config.repoDir, 'oep-kbs', 'kb-' + kb.id + '.git', 'oep-hooks', 'pre-receive'), 'utf8');
+  assert(hook.includes(deployed.replaceAll('\\', '/')));
+  const before = (await git(['ls-remote', kb.cloneUrl, 'refs/heads/main'], dir, member)).stdout;
+  assert(before.trim());
+  assert(first.child.kill('SIGKILL'));
+  await first.exited;
+  const second = await launch();
+  assert.notEqual(second.child.pid, first.child.pid);
+  assert.equal((await git(['ls-remote', kb.cloneUrl, 'refs/heads/main'], dir, member)).stdout, before);
+  const branch = await metadata(config.lanOrigin, '/v1/kbs/' + kb.id + '/branches', member, {
+    method: 'POST', body: JSON.stringify({ name: 'post-crash' }),
+  });
+  assert.equal(branch.status, 201);
+  assert(audit(config, 'SELECT branch FROM push_audit').some(event => event.branch === 'post-crash'));
 });

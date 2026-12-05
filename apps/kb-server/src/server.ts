@@ -7,12 +7,14 @@ import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { giteaPin } from './pin.ts';
-import { gitBodyLimit, idPattern, loopback, oidPattern, org, writeNewSecrets, type Config } from './config.ts';
+import { gitBodyLimit, idPattern, loopback, oidPattern, writeNewSecrets, type Config } from './config.ts';
 import { Forge, ForgeError } from './forge.ts';
-import { branchName, sensitive } from './push-scan.ts';
+import { branchName } from './push-scan.ts';
 import { bodyObject, HttpError, Repositories, repoGit } from './repositories.ts';
-import { State, tokenHash, type KB, type Member, type Push } from './state.ts';
+import { State, tokenHash, type KB, type Member } from './state.ts';
 import { acquireRoot } from './operations.ts';
+import { certificate, certificateStatus } from './certificate.ts';
+import { dataAclStatus } from './acl.ts';
 
 export const apiVersion = '0.1.0';
 const heartbeatMs = 20_000;
@@ -21,6 +23,7 @@ const gitType = /^application\/x-git-(upload|receive)-pack-(?:advertisement|resu
 const jsonLimit = 64 * 1024;
 const fetchRequestLimit = 4 * 1024 * 1024;
 const webhookLimit = 4 * 1024 * 1024;
+const refSweepMs = 10_000;
 const gitPath = /^\/git\/([a-f0-9-]{36})\.git\/(info\/refs|git-upload-pack|git-receive-pack)$/;
 type Route = 'lan' | 'tunnel';
 type Connection = { close: () => void; expires: number };
@@ -128,7 +131,11 @@ export async function startServer(config: Config) {
   let state: State | undefined;
   let forge: Forge | undefined;
   let repositories: Repositories | undefined;
+  let internal: Server | undefined;
   let pulse: NodeJS.Timeout | undefined;
+  let polling: NodeJS.Timeout | undefined;
+  let sweeping: NodeJS.Timeout | undefined;
+  let maintenance: Promise<void> | undefined;
   let stopJob: Promise<void> | undefined;
   let finish!: () => void;
   const done = new Promise<void>(resolve => { finish = resolve; });
@@ -136,14 +143,22 @@ export async function startServer(config: Config) {
   function stop() {
     stopJob ??= (async () => {
       clearInterval(pulse);
+      clearInterval(polling);
+      clearInterval(sweeping);
       for (const set of connections.values()) for (const connection of set) connection.close();
       try {
         await Promise.all(servers.map(closeServer));
         await Promise.allSettled(requests);
+        await maintenance;
         await repositories?.settle();
-        await forge?.stop();
       } finally {
-        try { state?.close(); } finally { release(); finish(); }
+        try {
+          await forge?.stop();
+        } finally {
+          if (internal) await closeServer(internal);
+          await Promise.allSettled(requests);
+          try { state?.close(); } finally { release(); finish(); }
+        }
       }
     })();
     return stopJob;
@@ -160,6 +175,8 @@ export async function startServer(config: Config) {
   }
 
   try {
+    const acl = dataAclStatus(config);
+    if (acl.warning) console.warn(acl.warning);
     const secrets = writeNewSecrets(config);
     const db = state = new State(config.stateFile);
     const backend = forge = new Forge(config, secrets);
@@ -185,9 +202,10 @@ export async function startServer(config: Config) {
         void job.finally(() => { requests.delete(job); });
       };
 
-    function publish(event: Push & { seq: number }) {
+    function publish() {
       for (const stream of streams) {
-        if (stream.kb === event.kb && stream.branch === event.branch) stream.flush();
+        try { stream.flush(); }
+        catch { console.error('Could not replay KB events. Retrying.'); }
       }
     }
 
@@ -197,25 +215,10 @@ export async function startServer(config: Config) {
       if (!same(request.headers['x-gitea-signature'], signature) || typeof delivery !== 'string' || !idPattern.test(delivery)) {
         throw new HttpError(401, 'Invalid webhook signature.');
       }
-      if (request.headers['x-gitea-event'] !== 'push') return;
-      const payload = bodyObject(parseJson(bytes));
-      const repository = bodyObject(payload.repository);
-      const sender = bodyObject(payload.pusher);
-      const name = repository.full_name;
-      const ref = payload.ref;
-      const pusher = sender.login;
-      if (typeof name !== 'string' || !name.startsWith(org + '/kb-') || typeof ref !== 'string' ||
-          !ref.startsWith('refs/heads/') || !branchName(ref.slice(11)) || sensitive(ref) || typeof pusher !== 'string' ||
-          !db.member(pusher) || typeof payload.before !== 'string' || typeof payload.after !== 'string' ||
-          !oidPattern.test(payload.before) || !oidPattern.test(payload.after)) return;
-      const kb = name.slice(org.length + 4);
-      if (!db.kb(kb)) return;
-      const event = db.record(delivery, { kb, branch: ref.slice(11), oldOid: payload.before, newOid: payload.after,
-        pusher, time: new Date().toISOString() });
-      if (event) publish(event);
+      if (request.headers['x-gitea-event'] === 'push') publish();
     }
 
-    const internal = createServer(respond(async (request, response) => {
+    const control = internal = createServer(respond(async (request, response) => {
       if (request.socket.remoteAddress !== loopback) throw new HttpError(404, 'Not found.');
       if (request.method === 'POST' && request.url === '/gitea/push') {
         webhook(request, await readBody(request, webhookLimit));
@@ -223,6 +226,7 @@ export async function startServer(config: Config) {
         return;
       }
       if (!same(request.headers.authorization, 'Bearer ' + secrets.control)) throw new HttpError(404, 'Not found.');
+      if (stopJob) throw new HttpError(503, 'KB server is stopping.');
       if (request.method === 'GET' && request.url === '/control/member') { json(response, 200, db.members()); return; }
       if (request.method === 'POST' && request.url === '/control/stop') {
         response.once('finish', () => { void stop(); });
@@ -233,15 +237,17 @@ export async function startServer(config: Config) {
       const { name } = bodyObject(parseJson(await readBody(request, jsonLimit)));
       if (typeof name !== 'string') throw new HttpError(400, 'Member name is required.');
       if (request.url === '/control/member/add') json(response, 201, await repos.addMember(name));
+      else if (request.url === '/control/member/enable') json(response, 201, await repos.addMember(name, true));
       else if (request.url === '/control/member/revoke') {
         await repos.revoke(name, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
         json(response, 200, { revoked: true });
       } else throw new HttpError(404, 'Not found.');
     }));
-    await startListener(internal, ready => internal.listen(config.internalPort, '127.0.0.1', ready));
-    servers.push(internal);
+    await startListener(control, ready => control.listen(config.internalPort, loopback, ready));
     await backend.start();
     await repos.initialize();
+    await repos.retireTokens();
+    await repos.sweepRefs();
 
     function authenticate(request: IncomingMessage, response: ServerResponse, source: string, git: boolean) {
       const header = request.headers.authorization ?? '';
@@ -260,7 +266,7 @@ export async function startServer(config: Config) {
         response.setHeader('WWW-Authenticate', git ? 'Basic realm="OEP Knowledge", charset="UTF-8"' : 'Bearer realm="OEP Knowledge"');
         throw new HttpError(401, 'A valid member token is required.');
       }
-      return { member, hash, header };
+      return { member, hash, header, token };
     }
 
     function view(kb: KB, origin: string) {
@@ -338,6 +344,7 @@ export async function startServer(config: Config) {
         }
         response.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
         await pipeline(upstream, response, { signal });
+        if (operation === 'git-receive-pack') publish();
       } catch (error) {
         if (error instanceof HttpError) { status = error.status; throw error; }
         throw new HttpError(502, 'Gitea Git transfer failed or timed out.');
@@ -383,9 +390,9 @@ export async function startServer(config: Config) {
         const through = ready ? db.latest() : latest;
         for (;;) {
           const batch = db.replay(kb, branch, position, through, batchSize);
-          for (const { seq, ...event } of batch) {
+          for (const { seq, kind, ...event } of batch) {
             position = seq;
-            if (!send('push', event, seq)) return;
+            if (!send(kind, event, seq)) return;
           }
           if (batch.length < batchSize) break;
         }
@@ -426,7 +433,7 @@ export async function startServer(config: Config) {
         }
         if (git) { await gitTransfer(request, response, url, git[1], git[2], route, source, authenticate(request, response, source, true)); return; }
         if (!path.startsWith('/v1/')) throw new HttpError(404, 'Not found.');
-        const { member, hash } = authenticate(request, response, source, false);
+        const { member, hash, token } = authenticate(request, response, source, false);
         const retry = metaQuota.take(hash, 60);
         if (retry) { response.setHeader('Retry-After', retry); throw new HttpError(429, 'Member request rate exceeded.'); }
         if (path === '/v1/me' && request.method === 'GET') {
@@ -449,13 +456,25 @@ export async function startServer(config: Config) {
           if (!branch && request.method === 'GET') json(response, 200, view(repos.require(id), origin));
           else if (branch && request.method === 'GET') json(response, 200, { branches: await repos.branches(id) });
           else if (branch && request.method === 'POST') {
-            json(response, 201, await repos.createBranch(id, parseJson(await readBody(request, jsonLimit))));
+            const value = parseJson(await readBody(request, jsonLimit));
+            const created = await repos.createBranch(id, value, member.username, token);
+            db.transport(id, member.username, route, source, 201);
+            publish();
+            json(response, 201, created);
           } else throw new HttpError(405, 'Method not allowed.');
         }
       });
     }
 
-    if (!config.insecure) await backend.certificate();
+    if (!config.insecure) await certificate(config);
+    function warnCertificate() {
+      try {
+        const { warning } = certificateStatus(config);
+        if (warning) console.warn(warning);
+      } catch { console.warn('Could not inspect the LAN TLS certificate.'); }
+    }
+    warnCertificate();
+    let nextCertificateCheck = Date.now() + 3_600_000;
     const lan = config.insecure ? createServer(publicHandler('lan')) : createHttpsServer({
       cert: readFileSync(config.cert), key: readFileSync(config.key), minVersion: 'TLSv1.2',
     }, publicHandler('lan'));
@@ -467,8 +486,18 @@ export async function startServer(config: Config) {
       await startListener(tunnel, ready => tunnel.listen(port, '127.0.0.1', ready));
       servers.push(tunnel);
     }
+    polling = setInterval(publish, 2_000);
+    sweeping = setInterval(() => {
+      if (!backend.ready || maintenance) return;
+      maintenance = (async () => {
+        await repos.sweepRefs();
+        publish();
+        await repos.retireTokens();
+      })().catch(() => { console.error('KB maintenance did not complete. Retrying.'); }).finally(() => { maintenance = undefined; });
+    }, refSweepMs);
     pulse = setInterval(() => {
       const now = Date.now();
+      if (now >= nextCertificateCheck) { warnCertificate(); nextCertificateCheck = now + 3_600_000; }
       for (const set of connections.values()) for (const connection of set) if (now >= connection.expires) connection.close();
       for (const { response } of streams) {
         if (response.writableEnded) continue;

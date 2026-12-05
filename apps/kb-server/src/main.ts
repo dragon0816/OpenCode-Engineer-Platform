@@ -1,9 +1,35 @@
 #!/usr/bin/env node
-import { fileURLToPath } from 'node:url';
-import { loadConfig, loopback, readSecrets } from './config.ts';
-import { backup, namedTunnel, restore, serviceXml } from './operations.ts';
-import { downloadGitea, giteaPin } from './pin.ts';
+import { existsSync } from 'node:fs';
+import { parentPort, Worker, workerData } from 'node:worker_threads';
+import { idPattern, loadConfig, loopback, readSecrets } from './config.ts';
+import { acquireRoot, backup, deploy, namedTunnel, restore, serviceXml } from './operations.ts';
+import { downloadGitea, giteaPin, winswPin } from './pin.ts';
+import { certificate, certificateStatus } from './certificate.ts';
+import { dataAclStatus, secureDataRoot } from './acl.ts';
+import { entry } from './processes.ts';
+import { PushRefused, scanBudgetMs, scanInput, scanPush, scanTimedOut } from './push-scan.ts';
+import { recordReceive } from './receive.ts';
 import { startServer } from './server.ts';
+import { State } from './state.ts';
+
+const scanFailed = 'OEP could not inspect the outgoing Git objects. The push was rejected.';
+
+async function scan() {
+  const deadline = Date.now() + scanBudgetMs;
+  const input = scanInput();
+  const message = await new Promise<string | null>(resolve => {
+    const worker = new Worker(entry, { argv: ['hook', 'scan-worker'], workerData: { input, deadline } });
+    const timer = setTimeout(() => {
+      worker.unref();
+      void worker.terminate();
+      resolve(scanTimedOut);
+    }, Math.max(0, deadline - Date.now()));
+    worker.once('message', (result: string | null) => { clearTimeout(timer); resolve(result); });
+    worker.once('error', () => { clearTimeout(timer); resolve(scanFailed); });
+    worker.once('exit', () => { clearTimeout(timer); resolve(scanFailed); });
+  });
+  if (message) throw new Error(message);
+}
 
 async function local(path: string, method: string, name?: string) {
   const config = loadConfig();
@@ -18,7 +44,22 @@ async function local(path: string, method: string, name?: string) {
 
 async function main() {
   const [command, action, argument, extra] = process.argv.slice(2);
-  if (command === 'pin') { console.log(JSON.stringify(giteaPin, null, 2)); return; }
+  if (command === 'hook') {
+    if (action === 'scan') { await scan(); return; }
+    if (action === 'scan-worker' && parentPort) {
+      let result = null;
+      try { scanPush(workerData.input, workerData.deadline); }
+      catch (error) { result = error instanceof PushRefused ? error.message : scanFailed; }
+      parentPort.postMessage(result);
+      return;
+    }
+    if (action === 'record' && idPattern.test(argument) && extra) {
+      try { recordReceive(argument, extra); }
+      catch { throw new Error('KB push journaling or ref retention failed. The server will reconcile branch state.'); }
+      return;
+    }
+  }
+  if (command === 'pin') { console.log(JSON.stringify(action === 'winsw' ? winswPin : giteaPin, null, 2)); return; }
   if (command === 'download') { await downloadGitea(loadConfig().binary); console.log('Verified Gitea ' + giteaPin.version + '.'); return; }
   if (command === 'serve') {
     const server = await startServer(loadConfig());
@@ -28,12 +69,54 @@ async function main() {
     return;
   }
   if (command === 'stop') { await local('stop', 'POST'); return; }
+  if (command === 'status') {
+    const config = loadConfig();
+    const dataAcl = dataAclStatus(config);
+    const tls = certificateStatus(config);
+    if (dataAcl.warning) console.warn(dataAcl.warning);
+    if (tls.warning) console.warn(tls.warning);
+    console.log(JSON.stringify({ dataAcl, tls }, null, 2));
+    return;
+  }
+  if (command === 'cert' && action === 'renew') {
+    const config = loadConfig();
+    const release = acquireRoot(config.root);
+    try { await certificate(config, true); }
+    finally { release(); }
+    console.log('LAN TLS certificate renewed. Verify its fingerprint and update client trust before starting the server.');
+    console.log(JSON.stringify(certificateStatus(config), null, 2));
+    return;
+  }
+  if (command === 'secure-data-root') {
+    const config = loadConfig();
+    const release = acquireRoot(config.root);
+    try { secureDataRoot(config); }
+    finally { release(); }
+    console.log('KB data root ACL verified.');
+    return;
+  }
+  if (command === 'refs' && action === 'history' && idPattern.test(argument)) {
+    const config = loadConfig();
+    if (!existsSync(config.stateFile)) throw new Error('KB registry not found.');
+    const state = new State(config.stateFile);
+    try {
+      if (!state.kb(argument)) throw new Error('Knowledge base not found. Pass the repository UUID.');
+      console.log(JSON.stringify(state.refHistory(argument), null, 2));
+    } finally { state.close(); }
+    return;
+  }
   if (command === 'member') {
     if (action === 'list') { await local('member', 'GET'); return; }
-    if ((action === 'add' || action === 'revoke') && argument) { await local('member/' + action, 'POST', argument); return; }
+    if ((action === 'add' || action === 'revoke' || action === 'enable') && argument) {
+      await local('member/' + action, 'POST', argument); return;
+    }
   }
   if (command === 'backup' && action) { backup(loadConfig(), action); console.log('KB backup created.'); return; }
-  if (command === 'restore' && action) { restore(loadConfig(), action); console.log('KB backup restored.'); return; }
+  if (command === 'restore' && action) {
+    restore(loadConfig(), action);
+    console.log('KB backup restored. All members are inactive. After starting the server, run kb-server member enable <name> for each returning member to issue a new token.');
+    return;
+  }
   if (command === 'tunnel' && action === 'config' && argument && extra) {
     console.log(namedTunnel(loadConfig(), argument, extra));
     return;
@@ -45,18 +128,21 @@ async function main() {
     console.log(`.\\cloudflared.exe tunnel --url http://${loopback}:${config.tunnelPort}`);
     return;
   }
-  if (command === 'install-service') {
-    const config = loadConfig();
-    if (config.insecure || config.quick) throw new Error('Use LAN TLS and an optional named tunnel in the service configuration.');
-    console.log('Save the following as OepKnowledge.xml next to an operator-provided WinSW executable named OepKnowledge.exe.');
-    console.log(serviceXml(fileURLToPath(import.meta.url)));
-    console.log('In an elevated PowerShell, register it with .\\OepKnowledge.exe install');
-    console.log('In Services, set OEP Knowledge Server to run as the dedicated service account with access to its private data root and Git.');
-    console.log('Start it with .\\OepKnowledge.exe start and verify GET /v1/info over the configured HTTPS origin.');
+  if (command === 'deploy' && action) {
+    const install = await deploy(loadConfig(), action);
+    console.log('Deployed the KB bundle and verified WinSW in ' + install + '.');
+    console.log('Generate the service configuration with kb-server install-service <install-dir>.');
     return;
   }
-  throw new Error('Usage: kb-server download | serve | stop | member add <name> | member revoke <name> | member list | ' +
-    'backup <new-dir> | restore <backup-dir> | install-service | tunnel config <uuid> <credentials-file> | tunnel quick | pin');
+  if (command === 'install-service' && action) {
+    const config = loadConfig();
+    if (config.insecure || config.quick) throw new Error('Use LAN TLS and an optional named tunnel in the service configuration.');
+    console.log(await serviceXml(config, action));
+    return;
+  }
+  throw new Error('Usage: kb-server download | deploy <install-dir> | serve | stop | status | cert renew | secure-data-root | ' +
+    'member add|enable|revoke <name> | member list | refs history <kb> | backup <new-dir> | restore <backup-dir> | ' +
+    'install-service <install-dir> | tunnel config <uuid> <credentials-file> | tunnel quick | pin [winsw]');
 }
 
 main().catch(error => {

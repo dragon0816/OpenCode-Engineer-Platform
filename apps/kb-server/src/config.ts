@@ -52,6 +52,7 @@ export function loadConfig(env = process.env) {
   if (!tunnelPort && (quick || tunnelOrigin)) throw new Error('Set OEP_KB_TUNNEL_PORT to enable tunnel ingress.');
   const forgeDir = join(root, 'g');
   return { root, host, apiPort, forgePort, internalPort, tunnelPort, lanOrigin, tunnelOrigin, quick, insecure,
+    serviceAccount: env.OEP_KB_SERVICE_ACCOUNT,
     forgeDir, repoDir: join(forgeDir, 'repos'), stateFile: join(root, 'oep.sqlite'),
     binary: resolve(env.OEP_KB_GITEA ?? join(root, 'bin', 'gitea.exe')), ini: join(forgeDir, 'app.ini'),
     forgeOrigin: `http://${loopback}:${forgePort}`, internalOrigin: `http://${loopback}:${internalPort}`,

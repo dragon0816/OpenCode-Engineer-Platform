@@ -1815,3 +1815,13 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] Owner re-asks 「設定中的整合是幹嘛用的，為什麼跟atlas有關」 in the installed GUI.
 - [ ] Gemini Google sign-in failure: waiting for the machine, account type and error screenshot.
 - [ ] TP401555: reconnect at its current address, then the 1.0.49 acceptance (needs upgrade approval).
+
+## 2026-12-05 Address the KB server independent review
+
+[Decision record](DECISIONS.md#2026-12-05-harden-kb-transport-recovery-and-deployment)
+
+- [x] Forward gzip for Git negotiation and exercise clone and incremental fetch with 48 branches over LAN and the simulated tunnel using Git v0 and v2.
+- [x] Issue server-only LAN certificates, surface expiry in status and logs, and add offline certificate renewal.
+- [x] Recover after a KB server crash with the Windows Job helper and a PID creation-time lock. Commit post-receive events and reconcile missed updates while clients stay connected.
+- [x] Pin WinSW, deploy the built service and hooks into a protected directory, add ACL verification and explicit repair, retire expired credentials, and require member re-enrollment after restore.
+- [x] Record ref history and protect deleted or displaced tips. Send REST branch creation through Git receive-pack. Bound inspection time and measure large synthetic pushes through the simulated tunnel.

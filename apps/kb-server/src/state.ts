@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { emptyOid } from './config.ts';
 
 export const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 export const replayLimit = 10_000;
@@ -13,7 +14,8 @@ export type KB = {
   owner: string; requestKey: string | null; requestHash: string; ready: number;
 };
 export type Push = { kb: string; branch: string; oldOid: string; newOid: string; pusher: string; time: string };
-type RecordedPush = Push & { seq: number };
+type ChangeKind = 'push' | 'reconcile';
+type RecordedPush = Push & { seq: number; kind: ChangeKind };
 
 export class State {
   readonly db: DatabaseSync;
@@ -25,6 +27,7 @@ export class State {
     this.db.exec(`
       PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS members (
         username TEXT PRIMARY KEY, forgeId INTEGER NOT NULL, tokenName TEXT,
@@ -44,7 +47,18 @@ export class State {
         branch TEXT NOT NULL, oldOid TEXT NOT NULL, newOid TEXT NOT NULL, pusher TEXT NOT NULL, time TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS push_audit_binding ON push_audit(kb, branch, seq);
+      CREATE INDEX IF NOT EXISTS push_audit_kb ON push_audit(kb, seq);
+      CREATE TABLE IF NOT EXISTS ref_state (
+        kb TEXT NOT NULL, branch TEXT NOT NULL, oid TEXT NOT NULL, PRIMARY KEY (kb, branch)
+      );
     `);
+    if (!this.db.prepare('PRAGMA table_info(push_audit)').all().some(column => column.name === 'kind')) {
+      this.db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE push_audit ADD COLUMN kind TEXT NOT NULL DEFAULT 'push';
+        INSERT INTO ref_state (kb, branch, oid)
+          SELECT kb, branch, newOid FROM push_audit WHERE seq IN (SELECT max(seq) FROM push_audit GROUP BY kb, branch);
+        COMMIT;`);
+    }
     this.serviceId = this.#identity('serviceId');
     this.epoch = this.#identity('epoch');
   }
@@ -80,8 +94,22 @@ export class State {
     return expires;
   }
 
+  reserveToken(name: string, tokenName: string) {
+    this.db.prepare('UPDATE members SET tokenName = ?, hash = NULL, expires = 0, active = 0 WHERE username = ?')
+      .run(tokenName, name);
+  }
+
   revoke(name: string) {
     this.db.prepare('UPDATE members SET active = 0 WHERE username = ?').run(name);
+  }
+
+  retiredTokens() {
+    return this.db.prepare('SELECT username FROM members WHERE tokenName IS NOT NULL AND (active = 0 OR expires <= ?)')
+      .all(Date.now()) as { username: string }[];
+  }
+
+  clearToken(name: string) {
+    this.db.prepare('UPDATE members SET active = 0, tokenName = NULL, hash = NULL WHERE username = ?').run(name);
   }
 
   kb(id: string, includePending = false) {
@@ -110,11 +138,66 @@ export class State {
       .run(kb, actor, route, source, new Date().toISOString(), status);
   }
 
-  record(delivery: string, push: Push) {
+  record(delivery: string, push: Push, kind: ChangeKind = 'push') {
     const result = this.db.prepare(
-      'INSERT OR IGNORE INTO push_audit (delivery, kb, branch, oldOid, newOid, pusher, time) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(delivery, push.kb, push.branch, push.oldOid, push.newOid, push.pusher, push.time);
-    return result.changes ? { ...push, seq: Number(result.lastInsertRowid) } : undefined;
+      'INSERT OR IGNORE INTO push_audit (delivery, kb, branch, oldOid, newOid, pusher, time, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(delivery, push.kb, push.branch, push.oldOid, push.newOid, push.pusher, push.time, kind);
+    return result.changes ? { ...push, kind, seq: Number(result.lastInsertRowid) } : undefined;
+  }
+
+  #transaction(work: () => void) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try { work(); this.db.exec('COMMIT'); }
+    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  #setRef(kb: string, name: string, oid: string) {
+    this.db.prepare('INSERT INTO ref_state VALUES (?, ?, ?) ON CONFLICT (kb, branch) DO UPDATE SET oid = excluded.oid')
+      .run(kb, name, oid);
+  }
+
+  seedRefs(kb: string, refs: { name: string; oid: string }[]) {
+    this.#transaction(() => { for (const ref of refs) this.#setRef(kb, ref.name, ref.oid); });
+  }
+
+  recordPushes(pushes: Push[]) {
+    this.#transaction(() => {
+      for (const push of pushes) {
+        this.record(randomUUID(), push);
+        const previous = this.db.prepare('SELECT oid FROM ref_state WHERE kb = ? AND branch = ?').get(push.kb, push.branch);
+        // Concurrent post-receive hooks can arrive in a different order than ref updates.
+        if (!previous || previous.oid === push.oldOid) this.#setRef(push.kb, push.branch, push.newOid);
+      }
+    });
+  }
+
+  lastChange(kb: string) {
+    return Number(this.db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM push_audit WHERE kb = ?').get(kb)?.seq);
+  }
+
+  reconcile(kb: string, refs: { name: string; oid: string }[], observedAt: number) {
+    const displaced: string[] = [];
+    this.#transaction(() => {
+      if (this.lastChange(kb) !== observedAt) return;
+      const current = new Map(refs.map(ref => [ref.name, ref.oid]));
+      const previous = this.db.prepare('SELECT branch, oid FROM ref_state WHERE kb = ?').all(kb) as { branch: string; oid: string }[];
+      const branchNames = new Set([...current.keys(), ...previous.map(ref => ref.branch)]);
+      const oldRefs = new Map(previous.map(ref => [ref.branch, ref.oid]));
+      const time = new Date().toISOString();
+      for (const branch of branchNames) {
+        const oldOid = oldRefs.get(branch) ?? emptyOid;
+        const newOid = current.get(branch) ?? emptyOid;
+        if (oldOid === newOid) continue;
+        this.record(randomUUID(), { kb, branch, oldOid, newOid, pusher: 'reconcile', time }, 'reconcile');
+        this.#setRef(kb, branch, newOid);
+        if (oldOid !== emptyOid) displaced.push(oldOid);
+      }
+    });
+    return displaced;
+  }
+
+  refHistory(kb: string) {
+    return this.db.prepare('SELECT seq, branch, oldOid, newOid, pusher, time, kind FROM push_audit WHERE kb = ? ORDER BY seq DESC').all(kb);
   }
 
   latest() {
@@ -122,7 +205,7 @@ export class State {
   }
 
   replay(kb: string, branch: string, after: number, through = Number.MAX_SAFE_INTEGER, limit = replayLimit) {
-    return this.db.prepare('SELECT seq, kb, branch, oldOid, newOid, pusher, time FROM push_audit ' +
+    return this.db.prepare('SELECT seq, kb, branch, oldOid, newOid, pusher, time, kind FROM push_audit ' +
       'WHERE kb = ? AND branch = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?')
       .all(kb, branch, after, through, limit) as RecordedPush[];
   }

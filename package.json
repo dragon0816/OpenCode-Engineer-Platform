@@ -58,7 +58,7 @@
     "test:e2e:browser:real": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-browser.test.ts --real",
     "test:e2e:windows": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/windows-launch.test.ts tests/e2e/sse-recovery.test.ts tests/e2e/web-browser.test.ts",
     "runtime": "node --disable-warning=ExperimentalWarning apps/launcher/src/main.ts",
-    "build": "tsc --outDir .phase0/build",
+    "build": "tsc --outDir .phase0/build && node scripts/kb-server/build.mjs",
     "build:help": "node scripts/help/build-help.mjs",
     "scan": "node scripts/phase0/secret-scan.mjs --tree",
     "merge-check": "node scripts/phase0/merge-check.mjs",

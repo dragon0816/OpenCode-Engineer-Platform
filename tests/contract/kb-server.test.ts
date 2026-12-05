@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { loadConfig, loopback } from '../../apps/kb-server/src/config.ts';
 import { namedTunnel } from '../../apps/kb-server/src/operations.ts';
-import { branchName } from '../../apps/kb-server/src/push-scan.ts';
+import { branchName, scanPush } from '../../apps/kb-server/src/push-scan.ts';
 import { replayLimit, State } from '../../apps/kb-server/src/state.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
@@ -55,4 +55,8 @@ test('KB branch validation excludes unsafe Git refs and option forms', () => {
   for (const name of ['--all', 'foo//bar', 'a..b', 'foo/.bar', 'foo.lock', 'HEAD~1', 'a b', 'branch/']) {
     assert.equal(branchName(name), false);
   }
+});
+
+test('KB receive inspection fails closed when its overall deadline is exhausted', () => {
+  assert.throws(() => scanPush('', Date.now() - 1), /inspection exceeded 45 seconds/);
 });

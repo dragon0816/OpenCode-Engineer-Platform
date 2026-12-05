@@ -1,10 +1,12 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createWriteStream, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { loopback, type Config, type Secrets } from './config.ts';
+import { gitBodyLimit, loopback, type Config, type Secrets } from './config.ts';
 import { verifyGitea } from './pin.ts';
+import { forgeCommand } from './processes.ts';
 
 const run = promisify(execFile);
 const administrator = 'oep-bootstrap';
@@ -45,7 +47,7 @@ ENABLE_PUSH_CREATE_USER = false
 ENABLE_PUSH_CREATE_ORG = false
 
 [git.config]
-receive.maxInputSize = 95000000
+receive.maxInputSize = ${gitBodyLimit}
 receive.fsckObjects = true
 receive.denyNonFastForwards = false
 
@@ -95,6 +97,7 @@ export class Forge {
   readonly config: Config;
   readonly secrets: Secrets;
   #child?: ChildProcess;
+  #pid?: number;
   #restart?: Promise<void>;
   #stopping = false;
   ready = false;
@@ -104,7 +107,7 @@ export class Forge {
     this.secrets = secrets;
   }
 
-  get pid() { return this.#child?.pid; }
+  get pid() { return this.#pid; }
 
   #environment() {
     const temp = join(this.config.forgeDir, 'tmp');
@@ -114,7 +117,8 @@ export class Forge {
 
   async command(args: string[], timeout = 60_000) {
     try {
-      return await run(this.config.binary, this.#args(args), {
+      const command = forgeCommand(this.config.binary, this.#args(args));
+      return await run(command.file, command.args, {
         cwd: this.config.forgeDir, env: this.#environment(), timeout, windowsHide: true, maxBuffer: 2 * 1024 * 1024,
       });
     } catch {
@@ -156,18 +160,27 @@ export class Forge {
     const config = this.config;
     const log = createWriteStream(join(config.forgeDir, 'forge.log'), { flags: 'a', mode: 0o600 });
     log.on('error', () => { console.error('KB server could not write the private Gitea log.'); });
-    const child = spawn(config.binary, this.#args(['web']), {
-      cwd: config.forgeDir, env: this.#environment(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    const command = forgeCommand(config.binary, this.#args(['web']), config.root);
+    const child = spawn(command.file, command.args, {
+      cwd: config.forgeDir, env: this.#environment(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
+    child.stdin.end();
     this.#child = child;
-    child.stdout?.pipe(log, { end: false });
-    child.stderr?.pipe(log, { end: false });
+    if (process.platform !== 'win32') this.#pid = child.pid;
+    child.stdout.pipe(log, { end: false });
+    const stderr = createInterface({ input: child.stderr });
+    stderr.on('line', line => {
+      const report = /^OEP-KB-GITEA-PID (\d+)$/.exec(line);
+      if (report && this.#child === child) this.#pid = Number(report[1]);
+      else log.write(line + '\n');
+    });
     let failed = false;
     child.once('error', () => { failed = true; });
     child.once('close', () => {
       log.end();
       if (this.#child !== child) return;
       this.#child = undefined;
+      this.#pid = undefined;
       const wasReady = this.ready;
       this.ready = false;
       if (wasReady && !this.#stopping) this.#scheduleRestart();
@@ -177,7 +190,7 @@ export class Forge {
       while (Date.now() < deadline && !this.#stopping) {
         if (failed || this.#child !== child || child.exitCode !== null) break;
         const check = await fetch(config.forgeOrigin + '/api/healthz', { signal: AbortSignal.timeout(800) }).catch(() => null);
-        if (check?.ok && this.#child === child && child.exitCode === null && !this.#stopping) {
+        if (check?.ok && this.#pid && this.#child === child && child.exitCode === null && !this.#stopping) {
           await this.api('/user');
           if (this.#child !== child || this.#stopping) break;
           this.ready = true;
@@ -232,14 +245,4 @@ export class Forge {
     return (response.status === 204 || response.headers.get('content-length') === '0' ? undefined : await response.json()) as T;
   }
 
-  async certificate() {
-    const { cert, key, lanOrigin } = this.config;
-    if (existsSync(cert) && existsSync(key)) return;
-    if (existsSync(cert) || existsSync(key) || cert !== join(this.config.root, 'tls', 'certificate.pem') ||
-        key !== join(this.config.root, 'tls', 'private.key')) {
-      throw new Error('Provide both configured TLS files or generate the default pair.');
-    }
-    mkdirSync(dirname(cert), { recursive: true, mode: 0o700 });
-    await this.command(['cert', '--host', new URL(lanOrigin).hostname, '--ca', '--out', cert, '--keyout', key]);
-  }
 }

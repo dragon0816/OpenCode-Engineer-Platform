@@ -35,14 +35,27 @@ function hasSensitiveJson(text: string) {
 
 export class PushRefused extends Error {}
 
+export const scanBudgetMs = 45_000;
+export const scanTimedOut = 'OEP rejected this push because inspection exceeded 45 seconds. Split the push into smaller updates and retry.';
 const refuseSecret = () => new PushRefused('OEP rejected this push because a credential pattern was detected. Remove it from the outgoing history and retry.');
 const refuseLimit = () => new PushRefused('OEP rejected this push because its new Git objects exceed the inspection limits.');
 
-function git(args: string[], input: string, limit = 8 * 1024 * 1024) {
+function remaining(deadline: number) {
+  const timeout = deadline - Date.now();
+  if (timeout <= 0) throw new PushRefused(scanTimedOut);
+  return timeout;
+}
+
+function git(deadline: number, args: string[], input: string, limit = 8 * 1024 * 1024) {
   // Preserve the receive-pack quarantine environment. Everything comes from the current bare repository.
-  return execFileSync('git', ['--no-replace-objects', ...args], {
-    input, maxBuffer: limit, timeout: 45_000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-  });
+  try {
+    return execFileSync('git', ['--no-replace-objects', ...args], {
+      input, maxBuffer: limit, timeout: remaining(deadline), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ETIMEDOUT') throw new PushRefused(scanTimedOut);
+    throw error;
+  }
 }
 
 function scanObject(kind: string, bytes: Buffer) {
@@ -59,11 +72,12 @@ function scanObject(kind: string, bytes: Buffer) {
   if (sensitive(text) || kind === 'blob' && hasSensitiveJson(text)) throw refuseSecret();
 }
 
-function scanBatch(ids: string[], length: number) {
+function scanBatch(deadline: number, ids: string[], length: number) {
   if (!ids.length) return;
-  const response = git(['cat-file', '--batch'], ids.join('\n') + '\n', length + ids.length * 80);
+  const response = git(deadline, ['cat-file', '--batch'], ids.join('\n') + '\n', length + ids.length * 80);
   let offset = 0;
   for (const id of ids) {
+    remaining(deadline);
     const end = response.indexOf(10, offset);
     const [oid, kind, size] = response.toString('ascii', offset, end).split(' ');
     const bytes = Number(size);
@@ -74,7 +88,8 @@ function scanBatch(ids: string[], length: number) {
   }
 }
 
-export function scanPush(input: string) {
+export function scanPush(input: string, deadline = Date.now() + scanBudgetMs) {
+  remaining(deadline);
   const refs = input.trimEnd().split('\n');
   if (refs.length > 256) throw refuseLimit();
   const tips = new Set<string>();
@@ -88,12 +103,12 @@ export function scanPush(input: string) {
     if (newOid !== emptyOid) tips.add(newOid);
   }
   if (!tips.size) return;
-  const objects = git(['rev-list', '--objects', '--no-object-names', '--stdin', '--not', '--all'],
+  const objects = git(deadline, ['rev-list', '--objects', '--no-object-names', '--stdin', '--not', '--all'],
     [...tips].join('\n') + '\n').toString('ascii').trimEnd();
   if (!objects) return;
   const ids = objects.split(/\r?\n/);
   if (ids.length > 50_000 || ids.some(id => !oidPattern.test(id))) throw refuseLimit();
-  const info = git(['cat-file', '--batch-check'], ids.join('\n') + '\n').toString('ascii').trimEnd().split(/\r?\n/);
+  const info = git(deadline, ['cat-file', '--batch-check'], ids.join('\n') + '\n').toString('ascii').trimEnd().split(/\r?\n/);
   if (info.length !== ids.length) throw refuseLimit();
   let total = 0;
   let length = 0;
@@ -104,20 +119,15 @@ export function scanPush(input: string) {
     if (id !== ids[index] || !['blob', 'tree', 'commit'].includes(kind) || !Number.isSafeInteger(bytes) ||
         bytes < 0 || bytes > objectLimit || (total += bytes) > 256 * 1024 * 1024) throw refuseLimit();
     if (length + bytes > 8 * 1024 * 1024 || batch.length >= 512) {
-      scanBatch(batch, length);
+      scanBatch(deadline, batch, length);
       batch = [];
       length = 0;
     }
     batch.push(id);
     length += bytes;
   }
-  scanBatch(batch, length);
+  scanBatch(deadline, batch, length);
+  remaining(deadline);
 }
 
-if (process.argv[2] === '--receive') {
-  try { scanPush(readFileSync(0, 'utf8')); }
-  catch (error) {
-    console.error(error instanceof PushRefused ? error.message : 'OEP could not inspect the outgoing Git objects. The push was rejected.');
-    process.exitCode = 1;
-  }
-}
+export function scanInput() { return readFileSync(0, 'utf8'); }
