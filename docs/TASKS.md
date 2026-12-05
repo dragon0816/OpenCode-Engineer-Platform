@@ -1865,3 +1865,10 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Gates: lint, typecheck, build, scan 0 hits; desktop 73/73; contracts 972/973 (1 skip); kb-server with real Gitea 16/16; compliance 4/4; release determinism 1/1; e2e bi-plugin 15/15, kb-sources 1/1, project-documents 3/3, company-workflows 8/8; packaged upgrade-rollback 8/8, install 1/1, external-helpers 26/26, project-terminal 5/5 (run on the first, failed build attempt's tests — the helper and terminal suites do not depend on the zip). 128 binaries, all allowlisted.
 - [ ] Install the knowledge server on OpenLab01 (owner approval: service account, ACL, LAN port 3180, cert, WinSW service, named Cloudflare tunnel with the owner's account and domain).
 - [ ] Wire the plugin's OpenLab01 source to the server (live sync), then a two-PC live test with TP401555.
+
+## 2026-12-05 Add live Knowledge Service subscriptions
+
+- [x] Connect with a member token, confirm the LAN certificate fingerprint, and provision, clone or update BI repositories using the knowledge Git runner.
+- [x] Follow a managed repository branch, resume from the event cursor, verify editions and activate them with incremental search indexing. Add bilingual connection and subscription controls and help.
+- [x] Pass all six live integration cases with pinned Gitea and the simulated tunnel hop. The latest loopback run measured 4.835 seconds from the accepted push to searchable evidence. Verify that 1.0.50 data upgrades with its existing search results intact.
+- [ ] Verify the deployed service from two separate PCs after installation.

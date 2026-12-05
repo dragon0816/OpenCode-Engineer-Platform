@@ -3,12 +3,11 @@ import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { createServer, request as httpRequest, type Server } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { get as getHttps } from 'node:https';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
@@ -18,10 +17,9 @@ import { downloadGitea } from '../../apps/kb-server/src/pin.ts';
 import { startServer } from '../../apps/kb-server/src/server.ts';
 import { certificateStatus } from '../../apps/kb-server/src/certificate.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
+import { close, listen, operator, reservePorts, tunnelHop, tunnelHost as domain, tunnelPeer as forwarded } from '../fixtures/knowledge/kb-server.ts';
 
 const run = promisify(execFile);
-const domain = 'kb.example.com';
-const forwarded = '203.0.113.12';
 const actor = 'test-editor';
 const another = 'second-editor';
 type Credential = { username: string; token: string };
@@ -39,27 +37,6 @@ function cli(config: Config, ...args: string[]) {
   return run(process.execPath, ['--disable-warning=ExperimentalWarning', entry, ...args], {
     env: cliEnv(config), windowsHide: true, timeout: 150_000,
   });
-}
-
-async function listen(server: Server, port = 0) {
-  await new Promise<void>((finish, reject) => {
-    server.once('error', reject);
-    server.listen(port, loopback, finish);
-  });
-  const address = server.address();
-  assert(address && typeof address !== 'string');
-  return address.port;
-}
-
-function close(server: Server) {
-  return new Promise<void>(finish => { server.close(() => finish()); server.closeAllConnections(); });
-}
-
-async function reservePorts(count: number) {
-  const servers = Array.from({ length: count }, () => createServer());
-  const ports = await Promise.all(servers.map(server => listen(server)));
-  await Promise.all(servers.map(close));
-  return ports;
 }
 
 async function configUnder(root: string, binary: string, tls = false, quick = false) {
@@ -83,14 +60,6 @@ function git(args: string[], cwd: string, credential?: Credential, trace = false
   };
   const tls = cert ? ['-c', 'http.sslBackend=schannel', '-c', 'http.schannelUseSSLCAInfo=true', '-c', 'http.sslCAInfo=' + cert] : [];
   return run('git', [...tls, ...args], { cwd, env, windowsHide: true, timeout: 120_000 });
-}
-
-async function operator(config: Config, route: string, name?: string) {
-  const response = await fetch(config.internalOrigin + '/control/member' + route, {
-    method: name ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + readSecrets(config).control },
-    body: name ? JSON.stringify({ name }) : undefined,
-  });
-  return { status: response.status, body: await response.json() };
 }
 
 function metadata(origin: string, route: string, credential?: Credential, init: RequestInit = {}) {
@@ -134,20 +103,7 @@ async function subscription(origin: string, kb: string, credential: Credential, 
 }
 
 function tunnelProxy(port: number, hostname = domain) {
-  return createServer((req, res) => {
-    if (Number(req.headers['content-length']) > 100_000_000) { res.writeHead(413).end(); return; }
-    const upstream = httpRequest({ hostname: loopback, port, path: req.url, method: req.method,
-      headers: { ...req.headers, host: hostname, 'x-forwarded-proto': 'https',
-        'cf-connecting-ip': forwarded, 'x-forwarded-for': '198.51.100.8, ' + forwarded },
-    }, response => {
-      res.writeHead(response.statusCode ?? 502, response.headers);
-      void pipeline(response, res).catch(() => {});
-    });
-    upstream.on('error', () => res.destroy());
-    res.on('close', () => upstream.destroy());
-    upstream.flushHeaders();
-    void pipeline(req, upstream).catch(() => {});
-  });
+  return createServer(tunnelHop(port, hostname));
 }
 
 function audit(config: Config, query: string) {

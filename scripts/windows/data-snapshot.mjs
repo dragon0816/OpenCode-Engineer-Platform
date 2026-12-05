@@ -30,8 +30,8 @@ import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
 import { HostGrants } from '../../apps/adapter/src/runs/host-grants.ts';
 import { legacyScheduledRows, ScheduledTaskStore } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { biWorkingDeletionVersion, cardReviewVersion, conversionArtifactsVersion, conversionReviewVersion, gitEditionsVersion,
-  importedKnowledgeVersion, knowledgeIntroductionVersion, verifyCardDecisions, verifyConversionArtifacts, verifyConversionReviews,
-  verifyGitEditions, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
+  importedKnowledgeVersion, knowledgeIntroductionVersion, liveSourceIndexVersion, verifyCardDecisions, verifyConversionArtifacts, verifyConversionReviews,
+  verifyGitEditions, verifyLiveSourceIndex, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
 import { verifyKnowledgeGit } from '../../apps/adapter/src/knowledge-git/state.ts';
 import { knowledgeGitFolder } from '../../apps/adapter/src/http/knowledge-git.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
@@ -328,6 +328,7 @@ const knowledgeV6Empty = new Set(['bi_conversion_revisions', 'stale_bi_reviews']
 const knowledgeV7Empty = new Set(['knowledge_introductions']);
 const knowledgeV8Empty = new Set(['bi_working_deletions', 'stale_bi_working_reviews']);
 const knowledgeV9Empty = new Set(['git_editions']);
+const knowledgeV11Empty = new Set(['live_passage_terms']);
 const emptyTables = new Set();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -524,6 +525,7 @@ async function reconcileUpgrade() {
     const addIntroductions = knowledge && prior.userVersion < knowledgeIntroductionVersion && next.userVersion >= knowledgeIntroductionVersion;
     const addWorkingDeletions = knowledge && prior.userVersion < biWorkingDeletionVersion && next.userVersion >= biWorkingDeletionVersion;
     const addGitEditions = knowledge && prior.userVersion < gitEditionsVersion && next.userVersion >= gitEditionsVersion;
+    const addLiveSourceIndex = knowledge && prior.userVersion < liveSourceIndexVersion && next.userVersion >= liveSourceIndexVersion;
     const seedTelegram = telegram && prior.userVersion < 2 && next.userVersion >= 2;
     const addTelegramProgress = telegram && prior.userVersion < 3 && next.userVersion >= 3;
     const expectedEmpty = seedWeb && !channel ? webV3Empty : seedKnowledge ? knowledgeV2Empty :
@@ -581,6 +583,7 @@ async function reconcileUpgrade() {
         if (addAgentOrchestration) verifyEmptyAdditions(name, next.counts, webV39Empty);
         if (addChatWorkflowPreviews) verifyEmptyAdditions(name, next.counts, webV40Empty);
         if (addGitEditions) verifyEmptyAdditions(name, next.counts, knowledgeV9Empty);
+        if (addLiveSourceIndex) verifyEmptyAdditions(name, next.counts, knowledgeV11Empty);
         if (addIntroductions) verifyEmptyAdditions(name, next.counts, knowledgeV7Empty);
         if (addWorkingDeletions) verifyEmptyAdditions(name, next.counts, knowledgeV8Empty);
         for (const [table, count] of Object.entries(next.counts)) {
@@ -611,7 +614,8 @@ async function reconcileUpgrade() {
               !(addChatWorkflowPreviews && webV40Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
               !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addIntroductions && knowledgeV7Empty.has(table)) &&
-              !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addGitEditions && knowledgeV9Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
+              !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addGitEditions && knowledgeV9Empty.has(table)) &&
+              !(addLiveSourceIndex && knowledgeV11Empty.has(table)) && !(addTelegramProgress && table === 'telegram_progress')) {
             throw new SnapshotError(name, '升級比對失敗。新增的資料表含有資料或未列入允許清單。');
           }
         }
@@ -657,6 +661,7 @@ async function reconcileUpgrade() {
         if (knowledge && next.userVersion >= cardReviewVersion) verifyCardDecisions(newDb);
         if (knowledge && next.userVersion >= conversionReviewVersion) verifyConversionReviews(newDb);
         if (knowledge && next.userVersion >= gitEditionsVersion) verifyGitEditions(newDb);
+        if (knowledge && next.userVersion >= liveSourceIndexVersion) verifyLiveSourceIndex(newDb);
         if (knowledge && next.userVersion >= conversionArtifactsVersion) {
           verifyConversionArtifacts(newDb);
           if (prior.userVersion < conversionArtifactsVersion &&

@@ -79,7 +79,11 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
   const introductionForm = find('knowledge-introduction-form');
   const introductionStatus = find('knowledge-introduction-status');
   const overviewActions = find('knowledge-overview-actions');
-  find('knowledge-source-import').append(bindSourceImport(refreshVaults));
+  find('knowledge-source-import').append(...bindSourceImport(refreshVaults, () => visible(), async id => {
+    if (loading || pending) return false;
+    await refreshVaults(id);
+    return true;
+  }));
   const sourceReceipt = find('knowledge-source-receipt');
   const technical = find('vault-technical');
   const vaultStatus = find('vault-status');

@@ -5,8 +5,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 
-export type GitCredential = { username: string; token: string };
-export type GitFailure = 'git-missing' | 'offline' | 'auth' | 'rejected' | 'not-found' | 'failed' | 'cancelled' | 'timeout';
+export type GitCredential = { username: string; token: string; tls?: { certificate: string; publicKey: string } };
+export type GitFailure = 'git-missing' | 'offline' | 'auth' | 'rejected' | 'not-found' | 'failed' | 'cancelled' | 'timeout' | 'too-large';
 
 export class GitError extends Error {
   readonly reason: GitFailure;
@@ -76,6 +76,7 @@ export function redact(text: string, secrets: readonly string[]) {
 }
 
 export function classify(stderr: string): GitFailure {
+  if (/(?:returned error:|HTTP\s+)\s*413\b/i.test(stderr)) return 'too-large';
   if (/could not resolve host|failed to connect|connection (?:refused|timed out|reset)|timed out|network is unreachable|unable to access|no route to host|SSL|could not read from remote/i.test(stderr)) {
     if (/\b40[13]\b|authentication failed|access denied|permission denied/i.test(stderr)) return 'auth';
     if (/\b404\b|not found|does not appear to be a git repository|repository .* does not exist/i.test(stderr)) return 'not-found';
@@ -129,9 +130,14 @@ export class GitRunner {
     });
     if (credential) {
       // Passed through the child environment only: never in arguments, URLs, files or logs.
-      env.GIT_CONFIG_COUNT = '1';
-      env.GIT_CONFIG_KEY_0 = 'http.extraHeader';
-      env.GIT_CONFIG_VALUE_0 = 'Authorization: Basic ' + Buffer.from(`${credential.username}:${credential.token}`).toString('base64');
+      const settings = [['http.extraHeader', 'Authorization: Basic ' + Buffer.from(`${credential.username}:${credential.token}`).toString('base64')]];
+      if (credential.tls) settings.push(['http.sslBackend', 'openssl'], ['http.sslCAInfo', credential.tls.certificate],
+        ['http.pinnedPubkey', credential.tls.publicKey]);
+      env.GIT_CONFIG_COUNT = String(settings.length);
+      settings.forEach(([key, value], index) => {
+        env['GIT_CONFIG_KEY_' + index] = key;
+        env['GIT_CONFIG_VALUE_' + index] = value;
+      });
     }
     if (this.authoring) {
       const profile = process.env.USERPROFILE ?? process.env.HOME;

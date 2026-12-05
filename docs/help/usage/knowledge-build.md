@@ -21,9 +21,17 @@ For a Git knowledge base with an SSH remote, OEP uses keys loaded in `ssh-agent`
 
 For a knowledge folder shared across computers, OEP gives a write lock from another computer 24 hours before it can be recovered automatically. To clear an abandoned lock sooner, make sure no computer is saving to that folder and wait for OneDrive to finish syncing. Delete the `.oep-write` directory in the knowledge folder, allow the deletion to sync, then retry the save.
 
+In the Knowledge Base plugin, choose **OEP Knowledge Service** and enter the HTTPS address and member token supplied by the service operator. If OEP shows a certificate fingerprint, compare it with the operator's SHA-256 fingerprint before choosing **Trust this certificate and connect**. OEP displays the service ID and saves your member token in Windows Credential Manager. Choose **Initialize repository** to start a BI knowledge base or **Clone repository** to select an existing BI knowledge base and branch.
+
+The repository and branch list also lets you create a branch from an existing one. To publish an update, save the reviewed edition to the source, enter a commit message, then choose **Commit** and **Push**. Use **Pull** to retrieve changes on your current branch.
+
 ## zh-TW
 
 使用 {{path:1}} 將來源整理成 BI 卡片或 Wiki 文章草稿。輸入或選擇知識庫代號，視需要載入既有知識庫，並選檔或貼上文字。將來源載入草稿。可在附加資料開啟唯讀來源，選取引用文字。
+
+在知識庫外掛選擇 **OEP 知識庫服務**，輸入服務管理者提供的 HTTPS 位址和成員權杖。若 OEP 顯示憑證指紋，請先與管理者提供的 SHA-256 指紋比對，再按 **信任此憑證並連線**。OEP 會顯示服務識別碼，並將成員權杖儲存於 Windows 認證管理員。按 **初始化儲存庫** 可建立 BI 知識庫，按 **複製儲存庫** 可選取既有的 BI 知識庫與分支。
+
+可從儲存庫和分支清單選擇既有分支，並在服務上建立新分支。要發布更新，先將已審核版本儲存至來源，輸入提交訊息，再按 **提交** 和 **推送**。按 **拉取** 可取得目前分支上的變更。
 
 在對應來源區的 {{path:2}}，依結構版本及必要欄位安裝 Schema 並建立草稿範本。若已有候選 JSON，可使用該區提供的 JSON 送審。要變更 BI 卡片，可新增或選擇卡片、指定適用的動作，並填寫標題和欄位。選取來源文字後可採用為引文。
 

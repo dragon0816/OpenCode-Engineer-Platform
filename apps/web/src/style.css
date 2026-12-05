@@ -1962,6 +1962,8 @@ option .provider-logo { margin-inline-end: var(--space-1); }
 .kb-source-fields input, .kb-source-fields select { min-inline-size: 0; inline-size: 100%; }
 .kb-source-fields p, #kb-source-provenance dd { overflow-wrap: anywhere; }
 .kb-source-fields pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+#kb-live-sources p { overflow-wrap: anywhere; }
+#kb-live-sources li + li { margin-block-start: var(--space-3); }
 #knowledge-source-import, #knowledge-source-receipt { margin-block: var(--space-3); }
 .knowledge-git-pending li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 

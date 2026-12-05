@@ -13,6 +13,8 @@ import { projectCredential } from '../runs/project-repository.ts';
 import { WorkspacePathError } from '../runs/workspace.ts';
 import { observedFolder, readFolder, readPackage, SourceError, stageFolder } from './folder.ts';
 import { gitBranch, SourceDivergence, SourceGit, sourceRemote } from './git.ts';
+import { OpenLab, type CredentialStore, type ManagedSource } from './openlab.ts';
+import { CertificateOffer, type Repository } from './openlab-client.ts';
 
 export const kbSourcesPlugin = 'oep.kb-sources';
 export const sourceVaultPrefix = 'kb-src-';
@@ -21,18 +23,9 @@ const bindingId = /^[a-f0-9-]{36}$/;
 type FolderSource = { kind: 'local' | 'sharepoint'; path: string; library?: string };
 type GitSource = { kind: 'git'; remote?: string; account?: string };
 type Source = FolderSource | GitSource;
-type Binding = Source & { sourceId: string; kbId: string; vault: string; observed?: string };
+type Binding = (Source | ManagedSource) & { sourceId: string; kbId: string; vault: string; observed?: string };
 type Receipt = Source & { sourceId: string; kbId: string; importedAt: string; digest: string; revision: string; branch?: string; commit?: string };
 type Candidate = { portable: Buffer; snapshot: Snapshot; kbId: string; digest: string; branch?: string; commit?: string };
-
-export interface KnowledgeServiceClient {
-  discover(signal: AbortSignal): Promise<{ serviceId: string; format: string }>;
-  repositories(signal: AbortSignal): Promise<readonly { id: string; title: string; branches: readonly string[] }[]>;
-  initialize(title: string, signal: AbortSignal): Promise<{ repositoryId: string; remote: string }>;
-  branchHead(repositoryId: string, branch: string, signal: AbortSignal): Promise<string>;
-  events(repositoryId: string, branch: string, after: string | undefined, signal: AbortSignal):
-    AsyncIterable<{ cursor: string; head: string }>;
-}
 
 function inputString(value: unknown, max: number) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || /[\x00-\x1f\x7f]/.test(value)) throw new SourceError('invalid-input');
@@ -47,17 +40,18 @@ function folderSource(input: Record<string, unknown>): FolderSource {
 
 const origin = (remote: string) => new URL(remote).origin;
 const credentialName = (remote: string, account: string) => 'OEP_KB_GIT_' + sha256(origin(remote) + '\0' + account).toUpperCase();
-type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
 const credentialManager: CredentialStore = {
   read: (name) => windowsCredentials({ git: name }, false).readCredentials(['git']).git,
   write: (name, value) => windowsCredentials({ git: name }, false).writeCredential('git', value),
 };
 
 export function sourceFailure(error: unknown) {
+  if (error instanceof CertificateOffer) return { issue: error.issue, fingerprint: error.fingerprint };
   if (error instanceof SourceDivergence) return { issue: error.issue, comparison: error.comparison };
   if (error instanceof SourceError) return { issue: error.issue, ...(error.file && { file: error.file }) };
   if (error instanceof PortableError) return { issue: error.code };
   if (error instanceof GitError) return { issue: error.reason === 'git-missing' ? error.reason : 'git-' + error.reason };
+  if (error instanceof DOMException && error.name === 'AbortError') return { issue: 'git-cancelled' };
   if (error instanceof WorkspacePathError || error instanceof GitEditionError || error instanceof SyntaxError) return { issue: 'invalid-folder' };
   if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return { issue: 'incomplete' };
   return { issue: 'operation-failed' };
@@ -72,6 +66,7 @@ export class KnowledgeSources {
   private readonly knowledge: KnowledgeStore;
   private readonly portable: PortableContext;
   private readonly credentials: CredentialStore;
+  readonly openLab: OpenLab;
 
   constructor(dataRoot: string, knowledge: KnowledgeStore, portable: PortableContext, credentials: CredentialStore = credentialManager) {
     this.knowledge = knowledge;
@@ -80,11 +75,12 @@ export class KnowledgeSources {
     this.root = join(dataRoot, 'plugin-data', kbSourcesPlugin, 'sources');
     this.checkouts = join(this.root, 'c');
     this.git = new GitRunner(this.root, { authoring: true, checkouts: this.checkouts });
+    this.openLab = new OpenLab(this.root, knowledge, credentials, (id, repo, signal) => this.checkout(id, signal, repo), sourceFailure);
   }
 
-  private checkout(id: string, signal?: AbortSignal) {
+  private checkout(id: string, signal?: AbortSignal, repo?: Pick<Repository, 'kbId' | 'kind'>) {
     mkdirSync(this.checkouts, { recursive: true });
-    return new SourceGit(this.git, join(this.checkouts, id.slice(0, 16)), this.portable.secret, signal);
+    return new SourceGit(this.git, join(this.checkouts, id.slice(0, 16)), this.portable.secret, signal, repo);
   }
 
   private bindingPath(vault: string) {
@@ -137,25 +133,28 @@ export class KnowledgeSources {
     return { username: account, token };
   }
 
-  async create(input: Record<string, unknown>, build: (id: string, snapshot?: Snapshot) => ReturnType<DocumentExtraction['createWorkspace']>,
-    signal?: AbortSignal) {
-    if (input.kind !== 'local' && input.kind !== 'sharepoint' && input.kind !== 'git') throw new SourceError('invalid-input');
+  async create(input: Record<string, unknown>, build: (id: string, snapshot?: Snapshot, sourceTitle?: string) => ReturnType<DocumentExtraction['createWorkspace']>,
+    signal = new AbortController().signal, title?: string) {
+    if (input.kind !== 'local' && input.kind !== 'sharepoint' && input.kind !== 'git' && input.kind !== 'service') throw new SourceError('invalid-input');
     if (input.kind === 'sharepoint') return { imported: await this.import(input, signal) };
-    const source = input.kind === 'git' ? this.gitSource(input, input.mode === 'clone') : folderSource(input);
+    const managed = input.kind === 'service' ? await this.openLab.authorSource(input, title, signal) : undefined;
+    const source = managed?.source ?? (input.kind === 'git' ? this.gitSource(input, input.mode === 'clone') : folderSource(input));
     const sourceId = randomUUID();
     const vault = sourceVaultPrefix + sourceId;
     let candidate: Candidate | undefined;
     let observed: string | undefined;
-    const git = source.kind === 'git' ? this.checkout(sourceId, signal) : undefined;
+    const git = source.kind === 'git' || source.kind === 'service' ? this.checkout(sourceId, signal, managed?.repo) : undefined;
     try {
-      if (source.kind === 'git') {
+      if (managed) {
+        candidate = await git!.clone(managed.repo.remote, managed.branch, managed.credential);
+      } else if (source.kind === 'git') {
         const credential = this.credential(source);
         if (input.mode === 'clone' && source.remote) {
           candidate = await git!.clone(source.remote, input.branch ? gitBranch(input.branch) : undefined, credential);
         } else if (input.mode === 'init') {
           await git!.initialize(gitBranch(input.branch || 'main'), source.remote, credential);
         } else throw new SourceError('invalid-input');
-      } else {
+      } else if (source.kind === 'local') {
         observed = observedFolder(source.path);
         if (observed) candidate = readFolder(source.path);
       }
@@ -167,9 +166,9 @@ export class KnowledgeSources {
         ...(edition.manifest.pluginVersion && { pluginVersion: edition.manifest.pluginVersion }),
         ...(edition.benchmarkScore !== undefined && { benchmarkScore: edition.benchmarkScore }),
       } };
-      const binding = { ...source, vault, sourceId, kbId: candidate?.kbId ?? 'kb-' + randomUUID(), observed };
+      const binding = { ...source, vault, sourceId, kbId: managed?.repo.kbId ?? candidate?.kbId ?? 'kb-' + randomUUID(), observed };
       this.save(binding);
-      try { return { workspace: build(vault, snapshot), binding }; }
+      try { return { workspace: build(vault, snapshot, managed?.repo.name.slice(0, 100)), binding }; }
       catch (error) { rmSync(this.bindingPath(vault), { force: true }); throw error; }
     } catch (error) {
       if (git) rmSync(git.worktree, { recursive: true, force: true });
@@ -177,16 +176,18 @@ export class KnowledgeSources {
     }
   }
 
-  async author(vault: string, action: string, input: Record<string, unknown>, signal?: AbortSignal) {
+  async author(vault: string, action: string, input: Record<string, unknown>, signal = new AbortController().signal) {
     const binding = this.binding(vault);
     if (!binding) return action === 'status' ? null : Promise.reject(new SourceError('invalid-input'));
-    const busyKey = binding.kind === 'git' ? binding.sourceId : binding.path.toLowerCase();
+    const remote = binding.kind === 'service' ? this.openLab.origin(binding) : binding.kind === 'git' ? binding.remote : undefined;
+    const isGit = binding.kind === 'git' || binding.kind === 'service';
+    const busyKey = isGit ? binding.sourceId : binding.path.toLowerCase();
     if (this.active.has(busyKey)) throw new SourceError('busy');
     this.active.add(busyKey);
     try {
-      const git = binding.kind === 'git' ? this.checkout(binding.sourceId, signal) : undefined;
+      const git = isGit ? this.checkout(binding.sourceId, signal, binding.kind === 'service' ? { kbId: binding.kbId, kind: binding.repositoryKind } : undefined) : undefined;
       if (action === 'status') return { binding, revision: this.authorEdition(vault),
-        git: git && await git.status(binding.kind === 'git' ? binding.remote : undefined) };
+        git: git && await git.status(remote) };
       if (action === 'save') {
         if (binding.kind === 'sharepoint') throw new SourceError('invalid-input');
         const revision = inputString(input.revision, 192);
@@ -198,11 +199,11 @@ export class KnowledgeSources {
           secret: this.portable.secret });
         const { files } = projectEdition(bytes, { repositoryId: binding.kbId, epoch: 1, previousRevision: null,
           policy: { version: 1, windowDays: defaultWindowDays, dateFields: {} } });
-        const digest = binding.kind === 'git' ? await git!.stage(files) : await stageFolder(binding.path, files, binding.observed);
+        const digest = isGit ? await git!.stage(files) : await stageFolder(binding.path, files, binding.observed);
         this.save({ ...binding, observed: digest });
       } else {
-        if (binding.kind !== 'git' || !git) throw new SourceError('invalid-input');
-        const { remote, kbId } = binding;
+        if (!isGit || !git) throw new SourceError('invalid-input');
+        const { kbId } = binding;
         switch (action) {
           case 'commit': await git.commit(input.message, kbId); break;
           case 'abort': await git.abort(); break;
@@ -210,13 +211,18 @@ export class KnowledgeSources {
           case 'pull':
           case 'push':
           case 'merge':
-            if (!remote) throw new SourceError('git-remote');
-            await git[action](remote, kbId, this.credential(binding));
+            if (binding.kind === 'service') {
+              const { repo, credential } = await this.openLab.authorAccess(binding, signal);
+              await git[action](repo.remote, kbId, credential);
+            } else {
+              if (!remote) throw new SourceError('git-remote');
+              await git[action](remote, kbId, this.credential(binding));
+            }
             break;
           default: throw new SourceError('invalid-input');
         }
       }
-      return { binding, revision: this.authorEdition(vault), git: git && await git.status(binding.kind === 'git' ? binding.remote : undefined) };
+      return { binding, revision: this.authorEdition(vault), git: git && await git.status(remote) };
     } finally { this.active.delete(busyKey); }
   }
 
@@ -232,7 +238,11 @@ export class KnowledgeSources {
     }
     if (!source.remote) throw new SourceError('git-remote');
     const git = this.checkout(randomUUID(), signal);
-    try { return await git.clone(source.remote, branch, this.credential(source), false); }
+    try {
+      const candidate = await git.clone(source.remote, branch, this.credential(source), false);
+      if (!candidate) throw new SourceError('incomplete');
+      return candidate;
+    }
     finally { rmSync(git.worktree, { recursive: true, force: true }); }
   }
 

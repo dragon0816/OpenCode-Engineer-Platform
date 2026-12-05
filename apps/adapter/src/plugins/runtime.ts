@@ -597,10 +597,10 @@ export class PluginRuntime {
         if (method === 'bi.create' && sources) {
           requirePlugin(params.source && typeof params.source === 'object' && !Array.isArray(params.source), 'runtime-input');
           try {
-            const created = await sources.create(params.source as Record<string, unknown>, (id, snapshot) => {
+            const created = await sources.create(params.source as Record<string, unknown>, (id, snapshot, sourceTitle) => {
               this.active(grant);
-              return extraction.createWorkspace(title, params.schema, params.allowModel as boolean, params.domains, id, snapshot);
-            }, requestSignal);
+              return extraction.createWorkspace(title ?? snapshot?.vault.title ?? sourceTitle, params.schema, params.allowModel as boolean, params.domains, id, snapshot);
+            }, requestSignal, title);
             return { ...created, choices: extraction.choices(true) };
           } catch (error) { return sourceFailure(error); }
         }
