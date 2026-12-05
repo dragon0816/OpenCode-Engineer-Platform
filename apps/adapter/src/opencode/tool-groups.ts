@@ -61,7 +61,7 @@ function calls(message: Message) {
  * conversation already engaged in earlier turns, which stay offered after their calls left the history window.
  * `engaged` lists the groups whose Skill was loaded or whose tools were used.
  */
-export function withheldTools(messages: readonly Message[], ownText: string, keep: ReadonlySet<string> = new Set()) {
+export function withheldTools(messages: readonly Message[], ownText: string, keep: ReadonlySet<string> = new Set(), matchesHelpLabel = false) {
   const loaded = new Set<string>();
   const used = new Set<string>();
   for (const message of messages) {
@@ -79,7 +79,7 @@ export function withheldTools(messages: readonly Message[], ownText: string, kee
   for (const group of toolGroups) {
     if (group.name === 'help') {
       // A past help call does not add its schemas to unrelated turns in the same conversation.
-      if (group.triggers.test(ownText)) offered.add(group.name);
+      if (matchesHelpLabel || group.triggers.test(ownText)) offered.add(group.name);
       continue;
     }
     if (group.skills.some(skill => loaded.has(skill)) || group.tools.some(tool => used.has(tool))) engaged.push(group.name);
@@ -135,6 +135,6 @@ export function toolUseGuidance({ knowledge, web }: { knowledge: boolean; web: b
     'Answer greetings, thanks and questions you can answer reliably on your own directly, without calling tools.',
     'When a task needs several independent lookups, request them together in one response.',
     'Do not repeat a tool call with the same arguments in a turn; use its earlier result.',
-    knowledge && web && 'For company, product or internal information questions, ask the granted knowledge base (oep_knowledge_ask) first and search the web only for what it does not cover.',
+    knowledge && web && 'For domain questions, ask the granted knowledge base (oep_knowledge_ask) first, then search the web for what it does not cover. For questions about OEP itself, use OEP help first whenever available.',
   ].filter(Boolean).join(' ');
 }

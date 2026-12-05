@@ -11,7 +11,8 @@ export function knowledgeFirst(vaults: readonly GrantedKnowledge[], webSearch: b
   const listed = vaults.slice(0, 30).map(({ id, title, kind, about, local }) => ({ id, title: title.slice(0, 120),
     ...(kind && { kind }), ...(about && { about: about.slice(0, 200) }), ...(local && { edition: '本機・未發布 (local, not published)' }) }));
   return [
-    'Knowledge first. The owner granted the knowledge bases listed below to this assistant. For a question about products, ' +
+    'Knowledge first. The owner granted the knowledge bases listed below to this assistant. For questions about OEP itself, ' +
+    'use OEP help first whenever available. For a domain question about products, ' +
     'options, specifications, standards, procedures, test methods, customers, markets, competitors or any other topic they may ' +
     'cover, ask the relevant knowledge base with oep_knowledge_ask before other searches (for a BI knowledge base you may also ' +
     'read its cards with oep_bi_query), and cite the knowledge base and its sources in the answer.',

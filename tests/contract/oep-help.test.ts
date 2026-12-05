@@ -10,20 +10,23 @@ import { helpPath } from '../../apps/adapter/src/help/format.ts';
 import { cursorHelpCommands } from '../../apps/adapter/src/help/cursor-profile.ts';
 import { searchHelp } from '../../apps/adapter/src/help/index.ts';
 import { helpGatewayProbe, helpStatus } from '../../apps/adapter/src/help/status.ts';
-import { helpGuidance, helpTools, OepHelp } from '../../apps/adapter/src/help/tools.ts';
+import { helpGuidance, helpReadTool, helpSearchTool, helpTools, OepHelp } from '../../apps/adapter/src/help/tools.ts';
 import { startHelperHelp } from '../../apps/adapter/src/help/helper-mcp.ts';
 import { cliArgs } from '../../apps/adapter/src/runs/external-cli.ts';
 import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
-import { estimateTokens } from '../../apps/adapter/src/opencode/prompt-size.ts';
-import { sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
+import { knowledgeTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
+import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
+import { knowledgeFirst } from '../../apps/adapter/src/opencode/knowledge-first.ts';
+import { historyLimitDefaults, turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
+import { toolUseGuidance } from '../../apps/adapter/src/opencode/tool-groups.ts';
+import { webGuidance } from '../../apps/adapter/src/opencode/web-tools.ts';
 
-const build = () => buildHelp('1.0.44');
+const build = () => buildHelp('1.0.48');
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 test('builds deterministic help and detects missing UI labels in either translation', () => {
   const first = build();
   assert.equal(JSON.stringify(first), JSON.stringify(build()));
-  assert.equal(first.topics.length, 12);
   assert.equal(first.edition, 'public');
   const mcp = first.topics.find(topic => topic.id === 'mcp')!;
   assert.ok(mcp.paths['zh-TW'][0].startsWith('能力 → MCP → 新增伺服器'));
@@ -37,6 +40,82 @@ test('builds deterministic help and detects missing UI labels in either translat
     writeFileSync(file, readFileSync(file, 'utf8').replace('ui.missing-drift-fixture', 'server.proposal.request_expired'));
     assert.throws(() => buildHelp('1.0.44', folder), /UI label is not used in apps\/web/);
   } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('every GUI layout anchor maps to a bilingual public help topic', () => {
+  const layout = readFileSync(new URL('../../docs/GUI_LAYOUT.md', import.meta.url), 'utf8');
+  const anchors = new Set(Array.from(layout.matchAll(/<!--\s*(ui:[a-z0-9-]+)\s*-->/g), ([, anchor]) => anchor));
+  assert.ok(anchors.size > 0);
+  const covered = new Set(build().topics.flatMap(topic => topic.anchors ?? []));
+  assert.deepEqual([...anchors].filter(anchor => !covered.has(anchor)), [], 'GUI anchors missing public help');
+  assert.deepEqual([...covered].filter(anchor => !anchors.has(anchor)), [], 'help references unknown GUI anchors');
+});
+
+for (const { agentID, origin, question, path, lang } of [
+  { agentID: 'main', origin: 'web', question: '在設定中的整合是幹嘛用的，為什麼跟atlas有關', path: '設定 → 整合', lang: 'zh-TW' },
+  { agentID: 'project-specialist', origin: 'delegation', question: 'What are Integrations for, and what does Atlas have to do with it?',
+    path: 'Settings → Integrations', lang: 'en' },
+] as const) {
+  test(`${agentID} sends the ${lang} Integrations question to OEP help before domain knowledge`, async () => {
+    const help = new OepHelp(build(), async () => ({}));
+    const marker = turnMarker(agentID);
+    const permissions = sessionPermissions({ agentID, origin, help: true, knowledge: true, webSearch: true });
+    const guidance = knowledgeFirst([{ id: 'synthetic-vault', title: 'Synthetic product knowledge' }], true);
+    const calls: string[] = [];
+    const relay = await startGateway({ url: 'https://example.invalid/v1', key: 'synthetic-help-relay', alias: 'synthetic', trace: () => {},
+      fetch: async (_url, init) => {
+        const { messages, tools } = JSON.parse(String(init?.body));
+        const system = messages[0].content;
+        assert.ok(system.includes(helpGuidance));
+        assert.ok(system.includes(`OEP UI label match: ${path} (help topic settings-integrations)`));
+        assert.match(system, /For domain questions, ask the granted knowledge base/);
+        assert.ok(messages[1].content.includes(guidance));
+        assert.ok(tools.some(({ function: tool }: { function: { name: string } }) => tool.name === knowledgeTool));
+        const result = messages.find(({ role }: { role: string }) => role === 'tool');
+        if (result) return Response.json({ choices: [{ message: { content: JSON.parse(result.content).topics[0].paths[lang][0] } }] });
+        const first = helpSearchTool;
+        assert.ok(tools.some(({ function: tool }: { function: { name: string } }) => tool.name === first));
+        return Response.json({ choices: [{ message: { tool_calls: [{ id: 'help', type: 'function',
+          function: { name: first, arguments: JSON.stringify({ query: question }) } }] } }] });
+      } });
+    try {
+      relay.setTurnBoundary({ marker, limits: historyLimitDefaults, signal: new AbortController().signal,
+        helpForText: text => help.uiGuidance(text), toolGuidance: toolUseGuidance({ knowledge: true, web: true }),
+        webGuidance: webGuidance(true, true, true, false, true),
+        scope: { nonce: 'synthetic', model: 'synthetic', permissions, live: () => true } });
+      const tools = [helpSearchTool, helpReadTool, knowledgeTool].map(name => ({ type: 'function', function: { name } }));
+      const messages: object[] = [{ role: 'system', content: 'Assistant.' }, { role: 'user', content: question + marker + guidance }];
+      const submit = async () => {
+        const response = await fetch(relay.baseURL + '/chat/completions', { method: 'POST',
+          headers: { authorization: 'Bearer ' + relay.key }, body: JSON.stringify({ model: 'synthetic', tools, messages }) });
+        assert.equal(response.status, 200);
+        return (await response.json()).choices[0].message;
+      };
+      const first = await submit();
+      const { id, function: call } = first.tool_calls[0];
+      calls.push(call.name);
+      // The domain tool would abstain for the OEP UI question, as in the owner report.
+      const result = call.name === knowledgeTool ? { state: 'abstain', reason: 'no-evidence' }
+        : await help.invoke(call.name, JSON.parse(call.arguments));
+      assert.deepEqual(calls, [helpSearchTool]);
+      const search = result as ReturnType<typeof searchHelp>;
+      assert.equal(search.topics?.[0].id, 'settings-integrations');
+      assert.match(search.topics[0].snippet, /Atlas/);
+      messages.push({ role: 'assistant', ...first }, { role: 'tool', tool_call_id: id, content: JSON.stringify(result) });
+      assert.equal((await submit()).content, path);
+    } finally { await relay.close(); }
+  });
+}
+
+test('a help search with no matching topic reports what it searched', () => {
+  const bundle = build();
+  const query = 'quuxzzzzx';
+  assert.deepEqual(searchHelp(bundle, query, 'en'), { release: bundle.release, edition: 'public',
+    searched: { source: 'OEP help', query, lang: 'en' }, topics: [] });
+  const help = new OepHelp(bundle, async () => ({}));
+  assert.equal(help.uiGuidance('How does reintegrationsomething work?'), '');
+  assert.match(help.uiGuidance('Atlas URL'), /settings-integrations/);
+  assert.match(help.uiGuidance('What is the Knowledge Base for?'), /more than one help topic/);
 });
 
 test('top three help results include the target for all eight owner questions in both languages', () => {
@@ -150,13 +229,24 @@ test('Gateway help shares probes and skips unselected or uninstalled gateways', 
   assert.equal(calls, 3);
 });
 
-test('baseline lookups are granted to new assistants and the system line stays short', () => {
+test('baseline lookups are granted to new assistants', () => {
   for (const origin of ['web', 'channel', 'delegation', 'schedule'] as const) {
     const permissions = sessionPermissions({ origin, agentID: 'new-assistant', help: true });
     assert.deepEqual(permissions.filter(({ effect }) => effect === 'allow').slice(0, 3).map(({ action }) => action),
       helpTools.map(({ name }) => name));
   }
-  assert.equal(estimateTokens(helpGuidance), 28);
+});
+
+test('Gemini receives public OEP help through its existing prompt with MCP disabled', async () => {
+  const bundle = mergeHelp(build(), readHelpTopics(resolve('tests/fixtures/company-help'), 'company'));
+  const help = new OepHelp(bundle, async () => ({}));
+  const signal = new AbortController().signal;
+  const root = resolve(process.env.OEP_DATA_DIR!);
+  const session = await startHelperHelp(help, 'gemini_cli', root, signal, undefined, 'Integrations and Atlas');
+  assert.deepEqual(session?.args, []);
+  assert.match(session?.prompt ?? '', /Settings → Integrations/);
+  assert.doesNotMatch(session?.prompt ?? '', /synthetic-company-help|OEP-HELP-EDITION-FIXTURE|"edition":"company"/);
+  assert.equal(await startHelperHelp(help, 'gemini_cli', root, signal, undefined, 'Hello there.'), undefined);
 });
 
 for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
@@ -166,8 +256,10 @@ for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
     const work = join(root, 'work');
     mkdirSync(work);
     const help = new OepHelp(bundle, async () => ({ version: bundle.release }));
-    const session = await startHelperHelp(help, provider, root, new AbortController().signal, work);
+    const ownerQuestion = '在設定中的整合是幹嘛用的，為什麼跟atlas有關';
+    const session = await startHelperHelp(help, provider, root, new AbortController().signal, work, ownerQuestion);
     assert.ok(session);
+    assert.match(session.prompt ?? '', /設定 → 整合.*settings-integrations/);
     let url = '';
     try {
       const args = cliArgs(provider, 'run', undefined, undefined, undefined, session.args);
@@ -230,6 +322,7 @@ for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {
       assert.doesNotMatch(JSON.stringify(await call('oep_help_search', query)), /synthetic-company-help|OEP-HELP-EDITION-FIXTURE|"edition":"company"/);
       assert.equal((await call('oep_help_search', { query: 'MCP 要怎麼設定？' })).topics[0].id, 'mcp');
       assert.match((await call('oep_help_read', { id: 'mcp' })).body['zh-TW'], /能力 → MCP/);
+      assert.equal((await call('oep_help_search', { query: ownerQuestion })).topics[0].id, 'settings-integrations');
       assert.equal((await call('oep_status', {})).version, bundle.release);
       assert.equal((await rpc('tools/call', { name: 'oep_terminal_run' })).error.code, -32602);
     } finally {

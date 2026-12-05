@@ -5,6 +5,7 @@ title:
   zh-TW: "設定 Gateway 並檢查模型清單"
 tags: ["gateway","LLM provider","model list","sign in and start","refresh","recheck","模型提供者","內建","重新整理","重新檢查"]
 applies-to: ">=1.0.44"
+ui-anchors: ["ui:settings-model-gateway"]
 ui-paths: [["ui.settings","providers.title","providers.gateway"],["llmGateway.title","llmGateway.sign-in"],["llmGateway.refresh"],["llmGateway.start"],["model.refresh"],["providers.recheck"],["gateway.edit-connection"]]
 ---
 

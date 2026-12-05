@@ -31,8 +31,14 @@ function compileTopic(source, category, edition, usedInWeb) {
   const sections = /^---\n([\s\S]+?)\n---\n+## en\n([\s\S]+?)\n## zh-TW\n([\s\S]+)$/u.exec(source.replace(/\r\n/g, '\n'));
   if (!sections) throw new Error('Expected front matter followed by en and zh-TW sections.');
   const matter = parse(sections[1], { maxAliasCount: 0 });
-  if (!matter || Object.keys(matter).sort().join(' ') !== 'applies-to id tags title ui-paths') throw new Error('Invalid front matter fields.');
-  const { id, title, tags, 'applies-to': appliesTo, 'ui-paths': paths } = matter;
+  if (!matter || Object.keys(matter).filter(key => key !== 'ui-anchors').sort().join(' ') !== 'applies-to id tags title ui-paths') {
+    throw new Error('Invalid front matter fields.');
+  }
+  const { id, title, tags, 'applies-to': appliesTo, 'ui-paths': paths, 'ui-anchors': anchors } = matter;
+  if (anchors !== undefined && (!Array.isArray(anchors) || new Set(anchors).size !== anchors.length ||
+      anchors.some(anchor => typeof anchor !== 'string' || !/^ui:[a-z0-9]+(?:-[a-z0-9]+)*$/.test(anchor)))) {
+    throw new Error('Invalid GUI anchors.');
+  }
   const shortText = value => typeof value === 'string' && value.trim() && value.length <= 160;
   if (typeof id !== 'string' || id.length > 64 || !helpId.test(id) ||
       !title || Object.keys(title).length !== 2 || !helpLanguages.every(lang => shortText(title[lang])) ||
@@ -66,7 +72,7 @@ function compileTopic(source, category, edition, usedInWeb) {
     }
     terms[lang] = [...weights].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   }
-  return { id, title, tags, appliesTo, category, edition, paths: localizedPaths, body, terms };
+  return { id, title, tags, appliesTo, category, edition, paths: localizedPaths, body, terms, ...(anchors && { anchors }) };
 }
 
 export function readHelpTopics(folder, edition) {
