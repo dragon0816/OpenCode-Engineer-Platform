@@ -17,6 +17,7 @@ import { helperDoctorReason, helperDoctorState, helperReady } from '../../apps/a
 import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
+import { ExternalTiming } from '../../apps/adapter/src/runs/external-timing.ts';
 import { processCreated, recordedProcess } from '../../apps/adapter/src/runs/process-identity.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { canonicalWorkspaceDirectory } from '../../apps/adapter/src/runs/workspace.ts';
@@ -655,16 +656,28 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       }
     });
 
+    await t.test('the first Gemini chat turn uses the detected policy flags', async () => {
+      const chat = new ExternalExecutor(root, fake.launcher);
+      const task = sources.register(session, { kind: 'owner_text', text: 'Synthetic owner task probe boundaries' });
+      mark(task);
+      const snapshot = sources.create(session, randomUUID(), 'gemini_cli', task, [file, reference]);
+      const result = await chat.executeTurn(snapshot, AbortSignal.timeout(30_000), () => {}, async () => {},
+        { timing: new ExternalTiming(), publish: () => {} });
+      assert.equal(result.reply, 'The sample source describes a public test page. [Source](https://example.test/source)');
+      assert.deepEqual(readdirSync(join(root, 'gemini-runs')), []);
+    });
+
     await t.test('Gemini keeps native search for legacy or proxy-configured runs', async () => {
       const envFile = join(fake.environment.USERPROFILE!, '.gemini', '.env');
       try {
-        for (const mode of ['legacy-gemini', 'gemini-proxy', 'gemini-env-file']) {
+        for (const mode of ['legacy-gemini', 'gemini-policy-only', 'gemini-proxy', 'gemini-env-file']) {
           fake.mode(mode);
           if (mode === 'gemini-proxy') fake.environment.HTTPS_PROXY = 'http://proxy.example.test:8080';
           else delete fake.environment.HTTPS_PROXY;
           if (mode === 'gemini-env-file') writeFileSync(envFile, 'HTTPS_PROXY=http://proxy.example.test:8080\n');
           const info = await settle(intake('gemini_cli', 'research a public source'));
           assert.equal(info.receipt.status, 'succeeded', JSON.stringify({ result: info.result, receipt: fake.receipts.at(-1) }));
+          assert.deepEqual(readdirSync(join(root, 'gemini-runs')), [], 'the run policy was removed after Gemini exited');
         }
       } finally {
         delete fake.environment.HTTPS_PROXY;

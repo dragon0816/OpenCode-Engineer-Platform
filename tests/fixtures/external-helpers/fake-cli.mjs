@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const [provider, mode, ...flags] = process.argv.slice(2);
@@ -13,8 +13,9 @@ const cursor = provider === 'cursor_agent';
 const gemini = provider === 'gemini_cli';
 const legacyCodex = mode === 'legacy-codex';
 const legacyGemini = mode === 'legacy-gemini';
-const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none',
-  '--exclude-tools'];
+const policyOnlyGemini = mode === 'gemini-policy-only';
+const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none'];
+const geminiToolFlags = legacyGemini ? ['--exclude-tools'] : policyOnlyGemini ? ['--policy'] : ['--policy', '--admin-policy'];
 const reply = 'The sample source describes a public test page. [Source](https://example.test/source)';
 if (provider === 'grandchild') {
   if (mode === 'edit') writeFileSync('subagent.txt', 'Synthetic subagent change');
@@ -26,7 +27,7 @@ if (provider === 'grandchild') {
 } else if (flags.includes('--version')) {
   if (mode === 'no-version') console.log('synthetic unrecognized version');
   else console.log(cursor ? '2026.11.22-e9042b2' : provider === 'codex_cli' ? (legacyCodex ? 'codex-cli 0.81.0' : 'codex-cli 1.2.3') :
-    gemini ? (legacyGemini ? '0.59.0' : '0.72.0') : '2.1.248 (Claude Code)');
+    gemini ? (legacyGemini ? '0.59.0' : policyOnlyGemini ? '0.58.0' : '0.72.0') : '2.1.248 (Claude Code)');
 } else if (flags.includes('--help')) {
   // OEP asks whether this version accepts a run's arguments. A CLI that checks them first rejects one it does not
   // know; the others print their help, which lists the options they have.
@@ -36,10 +37,11 @@ if (provider === 'grandchild') {
     process.exitCode = 2;
   } else {
     // Every option OEP passes to any of the four CLIs; `unlisted-option` is a version that no longer has one of them.
-    const known = ['--print', '--output-format', '--sandbox', '--approval-mode', '--skip-trust', '--extensions', '--exclude-tools',
+    const known = ['--print', '--output-format', '--sandbox', '--approval-mode', '--skip-trust', '--extensions', ...(gemini ? geminiToolFlags : []),
       '--input-format', '--verbose', '--include-partial-messages', '--no-session-persistence', '--safe-mode', '--restricted',
       '--permission-mode', '--tools', '--allowedTools', '--disallowedTools', '--ask-for-approval', '--json', '--ephemeral',
       '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check'];
+    if (gemini) assert.deepEqual(passed.filter(flag => !known.includes(flag)), []);
     const listed = mode === 'unlisted-option' ? known.filter(option => option !== '--output-format') : known;
     console.log(['Usage: synthetic [options]', '', 'Options:', ...listed.map(flag => `  ${flag}  Synthetic option`), '  -h, --help  Display help'].join('\n'));
   }
@@ -85,8 +87,18 @@ if (provider === 'grandchild') {
   }
   assert.match(task, /^Synthetic owner task/);
   if (gemini) {
-    const searchOnly = legacyGemini || mode === 'gemini-proxy' || mode === 'gemini-env-file';
-    assert.deepEqual(flags, [...geminiRun, searchOnly ? 'run_shell_command,save_memory,web_fetch' : 'run_shell_command,save_memory']);
+    const searchOnly = legacyGemini || policyOnlyGemini || mode === 'gemini-proxy' || mode === 'gemini-env-file';
+    const blocked = ['run_shell_command', 'save_memory', ...(searchOnly ? ['web_fetch'] : [])];
+    if (legacyGemini) assert.deepEqual(flags, [...geminiRun, '--exclude-tools', blocked.join(',')]);
+    else {
+      const path = flags[geminiRun.length + 1];
+      assert.deepEqual(flags, [...geminiRun, ...geminiToolFlags.flatMap(flag => [flag, path])]);
+      const file = resolve(path);
+      const runs = dirname(dirname(file));
+      assert.equal(basename(runs), 'gemini-runs');
+      assert.ok(relative(dirname(runs), process.cwd()).startsWith('agents' + sep));
+      assert.equal(readFileSync(file, 'utf8'), `[[rule]]\ntoolName = ${JSON.stringify(blocked)}\ndecision = "deny"\npriority = 999\n`);
+    }
     if (mode === 'gemini-proxy') assert.equal(process.env.HTTPS_PROXY, 'http://proxy.example.test:8080');
     if (!searchOnly) assert.equal(process.env.HTTPS_PROXY, '');
     assert.equal(process.env.NO_BROWSER, 'true');
