@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { loadConfig, loopback } from '../../apps/kb-server/src/config.ts';
-import { namedTunnel } from '../../apps/kb-server/src/operations.ts';
+import { secureDataRoot } from '../../apps/kb-server/src/acl.ts';
+import { emptyOid, loadConfig, loopback, org, writeNewSecrets } from '../../apps/kb-server/src/config.ts';
+import { Forge } from '../../apps/kb-server/src/forge.ts';
+import { acquireRoot, namedTunnel, withRootOffline } from '../../apps/kb-server/src/operations.ts';
 import { branchName, scanPush } from '../../apps/kb-server/src/push-scan.ts';
+import { retainCommits } from '../../apps/kb-server/src/receive.ts';
+import { Repositories } from '../../apps/kb-server/src/repositories.ts';
 import { replayLimit, State } from '../../apps/kb-server/src/state.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
@@ -59,4 +65,103 @@ test('KB branch validation excludes unsafe Git refs and option forms', () => {
 
 test('KB receive inspection fails closed when its overall deadline is exhausted', () => {
   assert.throws(() => scanPush('', Date.now() - 1), /inspection exceeded 45 seconds/);
+});
+
+test('KB ACL preflight refuses before creating a root and applies after releasing the server lock and guard',
+  { skip: process.platform !== 'win32' }, () => {
+    const parent = mkdtempSync(join(requireTestDataDir(), 'kb-acl-'));
+    const root = join(parent, 'data');
+    const config = loadConfig({ OEP_KB_ROOT: root, OEP_KB_SERVICE_ACCOUNT: 'NT AUTHORITY\\LOCAL SERVICE' });
+    const offline = (apply: () => void) => withRootOffline(root, apply);
+    try {
+      assert.throws(() => secureDataRoot(config, offline, (_path, _account, mode) => {
+        assert.equal(mode, 'preflight');
+        return 'elevation';
+      }), /elevated PowerShell.*系統管理員/);
+      assert.equal(existsSync(root), false);
+
+      const modes: string[] = [];
+      secureDataRoot(config, offline, (path, account, mode) => {
+        assert.equal(account, config.serviceAccount);
+        modes.push(mode);
+        if (mode === 'preflight') return 'ready';
+        assert.equal(existsSync(join(path, 'server.lock')), false);
+        assert.throws(() => acquireRoot(path), /ACL maintenance/);
+        const guard = new DatabaseSync(join(path, 'server-guard.sqlite'));
+        try { guard.exec('BEGIN EXCLUSIVE'); }
+        finally { guard.close(); }
+        return 'private';
+      });
+      assert.deepEqual(modes, ['preflight', 'secure', 'data']);
+      acquireRoot(root)();
+    } finally { rmSync(parent, { recursive: true, force: true }); }
+  });
+
+test('KB legacy lock explains how to recover when its PID still exists', () => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-legacy-'));
+  try {
+    writeFileSync(join(root, 'server.lock'), String(process.pid));
+    assert.throws(() => acquireRoot(root), /legacy KB server lock.*PID was reused.*remove server\.lock/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('KB migration baselines current branch tips once without replay events', () => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-baseline-'));
+  const file = join(root, 'state.sqlite');
+  const kb = randomUUID();
+  const oldOid = '1'.repeat(40);
+  const newOid = '2'.repeat(40);
+  const upgradedOid = '3'.repeat(40);
+  const legacy = new State(file);
+  legacy.record(randomUUID(), { kb, branch: 'stale', oldOid: emptyOid, newOid: oldOid,
+    pusher: 'synthetic', time: new Date().toISOString() });
+  legacy.db.prepare('INSERT INTO ref_state VALUES (?, ?, ?)').run(kb, 'stale', oldOid);
+  legacy.db.exec('ALTER TABLE push_audit DROP COLUMN kind');
+  legacy.close();
+  const state = new State(file);
+  try {
+    assert.equal(state.hasRefBaseline(kb), false);
+    const refs = [{ name: 'main', oid: newOid }];
+    state.seedRefs(kb, refs);
+    state.seedRefs(kb, [{ name: 'main', oid: oldOid }]);
+    assert.equal(state.hasRefBaseline(kb), true);
+    const sequence = state.latest();
+    state.reconcile(kb, refs, sequence, changes => assert.equal(changes.length, 0));
+    assert.equal(state.latest(), sequence);
+    state.reconcile(kb, [{ name: 'main', oid: upgradedOid }], sequence, changes =>
+      assert.deepEqual(changes.map(({ oldOid, newOid }) => [oldOid, newOid]), [[newOid, upgradedOid]]));
+    assert.equal(state.replay(kb, 'main', sequence)[0].kind, 'reconcile');
+  } finally { state.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('KB Git history retains and packs only old tips of deletions and non-fast-forward updates', async () => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-history-'));
+  const config = loadConfig({ OEP_KB_ROOT: root });
+  const state = new State(config.stateFile);
+  try {
+    const id = randomUUID();
+    const cwd = join(config.repoDir, org, 'kb-' + id + '.git');
+    mkdirSync(cwd, { recursive: true });
+    const git = (...args: string[]) => execFileSync('git', [
+      '-c', 'user.name=Synthetic Editor', '-c', 'user.email=editor@oep.invalid', ...args,
+    ], { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git('init', '--bare');
+    const tree = git('mktree');
+    const old = git('commit-tree', tree, '-m', 'Original branch tip');
+    const fastForward = git('commit-tree', tree, '-p', old, '-m', 'Advance branch');
+    const deleted = git('commit-tree', tree, '-p', old, '-m', 'Deleted branch');
+    retainCommits([
+      { oldOid: emptyOid, newOid: old }, { oldOid: old, newOid: fastForward },
+      { oldOid: fastForward, newOid: old }, { oldOid: deleted, newOid: emptyOid },
+    ], cwd);
+    assert.deepEqual(git('for-each-ref', '--format=%(objectname)', 'refs/oep-history').split(/\r?\n/),
+      [fastForward, deleted].sort());
+    state.reserve({ id, kbId: randomUUID(), name: 'Synthetic history', kind: 'document', createdAt: new Date().toISOString(),
+      owner: 'synthetic', requestKey: null, requestHash: '' });
+    state.seedRefs(id, []);
+    state.finish(id);
+    await new Repositories(new Forge(config, writeNewSecrets(config)), state).sweepRefs();
+    const packed = readFileSync(join(cwd, 'packed-refs'), 'utf8');
+    for (const oid of [fastForward, deleted]) assert(packed.includes(oid + ' refs/oep-history/' + oid));
+  } finally { state.close(); rmSync(root, { recursive: true, force: true }); }
 });
