@@ -1801,3 +1801,10 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Public setup published to the share; company setup in the internal ops folder.
 - [ ] Owner trial of project documents in the installed GUI (`.oep/` default; switch to `docs/`; Continue unfinished work).
 - [ ] Phase 2: give helpers a public-only HANDOFF, add a Gateway summarizer, and resume the same helper across conversations in a project.
+
+## 1.0.49 release (2026-12-05)
+
+- [x] Built from main `242053e`: 1.0.48 plus help coverage. Every GUI anchor (76/76) now has a bilingual help topic, a test enforces the coverage, OEP UI questions route to OEP help before company knowledge, and the Settings → Integrations / Atlas topic is added. Gates: lint, typecheck, build, scan 0 hits; desktop 73/73; contracts 952/953 (1 skip); packaged upgrade-rollback 8/8, install 1/1, external-helpers 26/26. 128 binaries, all allowlisted.
+- [ ] Owner re-asks 「設定中的整合是幹嘛用的，為什麼跟atlas有關」 in the installed GUI.
+- [ ] Gemini Google sign-in failure: waiting for the machine, account type and error screenshot.
+- [ ] TP401555: reconnect at its current address, then the 1.0.49 acceptance (needs upgrade approval).
