@@ -10,32 +10,70 @@ import { bundled, drainForgeJob, entry, ownStartTime, startTime } from './proces
 import { verifyInstallDirectory } from './acl.ts';
 import { downloadWinSW, verifyWinSW } from './pin.ts';
 
+const aclLock = 'server-acl.lock';
+
+function readLock(file: string) {
+  const raw = readFileSync(file, 'utf8').trim();
+  const record = /^\d+$/.test(raw) ? { pid: Number(raw), started: undefined } : JSON.parse(raw);
+  const { pid, started } = record;
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffffffff) throw new Error('Invalid KB server lock PID.');
+  return { pid, started };
+}
+
+function writeLock(file: string) {
+  const next = file + '.next';
+  writeFileSync(next, JSON.stringify({ pid: process.pid, started: ownStartTime() }) + '\n', { mode: 0o600 });
+  renameSync(next, file);
+}
+
 export function acquireRoot(root: string) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const file = join(root, 'server.lock');
+  const maintenance = join(root, aclLock);
+  const checkMaintenance = () => {
+    let record;
+    try { record = readLock(maintenance); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+    if (startTime(record.pid) === record.started) {
+      throw new Error('KB data-root ACL maintenance is running. Retry when it finishes.');
+    }
+    return true;
+  };
+  checkMaintenance();
   // The OS releases SQLite's exclusive lock on crash. It serializes inspection and replacement of server.lock.
   const guard = new DatabaseSync(join(root, 'server-guard.sqlite'));
   const locked = () => new Error('The KB data root is locked. Stop the running server first.');
   try {
     try { guard.exec('BEGIN EXCLUSIVE'); }
     catch (error) { if ((error as { errcode?: number }).errcode === 5) throw locked(); throw error; }
+    if (checkMaintenance()) unlinkSync(maintenance);
     if (existsSync(file)) {
-      const raw = readFileSync(file, 'utf8').trim();
-      const record = /^\d+$/.test(raw) ? { pid: Number(raw), started: undefined } : JSON.parse(raw);
-      const { pid, started } = record;
-      if (!Number.isInteger(pid) || pid <= 0 || pid > 0xffffffff) throw new Error('Invalid KB server lock PID.');
+      const { pid, started } = readLock(file);
       const current = startTime(pid);
-      if (current && (started === undefined || started === current)) throw locked();
+      if (current && started === undefined) {
+        throw new Error('A legacy KB server lock points to a running PID. Check that PID in Task Manager. Stop the legacy KB server, or if the PID was reused, confirm the server is stopped and remove server.lock before retrying.');
+      }
+      if (current && started === current) throw locked();
       drainForgeJob(root);
     }
-    const next = file + '.next';
-    writeFileSync(next, JSON.stringify({ pid: process.pid, started: ownStartTime() }) + '\n', { mode: 0o600 });
-    renameSync(next, file);
+    writeLock(file);
   } catch (error) {
     guard.close();
     throw error;
   }
   return () => { try { unlinkSync(file); } finally { guard.close(); } };
+}
+
+export function withRootOffline(root: string, apply: () => void) {
+  const marker = join(root, aclLock);
+  const release = acquireRoot(root);
+  let reserved = false;
+  // Reserve the offline operation while releasing both server.lock and SQLite before changing ownership.
+  try {
+    try { writeLock(marker); reserved = true; }
+    finally { release(); }
+    apply();
+  } finally { if (reserved) unlinkSync(marker); }
 }
 
 const backupFiles = ['oep.sqlite', 'oep.sqlite-wal', 'g/gitea.sqlite', 'g/gitea.sqlite-wal', 'g/repos', 'g/data',

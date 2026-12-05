@@ -179,7 +179,7 @@ export async function startServer(config: Config) {
     if (acl.warning) console.warn(acl.warning);
     const secrets = writeNewSecrets(config);
     const db = state = new State(config.stateFile);
-    const backend = forge = new Forge(config, secrets);
+    const backend = forge = new Forge(config, secrets, acl.state === 'private');
     const repos = repositories = new Repositories(backend, db);
     const spool = join(config.root, 'incoming');
     await rm(spool, { recursive: true, force: true });

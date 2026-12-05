@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { parentPort, Worker, workerData } from 'node:worker_threads';
 import { idPattern, loadConfig, loopback, readSecrets } from './config.ts';
-import { acquireRoot, backup, deploy, namedTunnel, restore, serviceXml } from './operations.ts';
+import { acquireRoot, backup, deploy, namedTunnel, restore, serviceXml, withRootOffline } from './operations.ts';
 import { downloadGitea, giteaPin, winswPin } from './pin.ts';
 import { certificate, certificateStatus } from './certificate.ts';
 import { dataAclStatus, secureDataRoot } from './acl.ts';
@@ -89,9 +89,7 @@ async function main() {
   }
   if (command === 'secure-data-root') {
     const config = loadConfig();
-    const release = acquireRoot(config.root);
-    try { secureDataRoot(config); }
-    finally { release(); }
+    secureDataRoot(config, apply => withRootOffline(config.root, apply));
     console.log('KB data root ACL verified.');
     return;
   }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { gitBodyLimit, loopback, type Config, type Secrets } from './config.ts';
+import { gitBodyLimit, loopback, org, type Config, type Secrets } from './config.ts';
 import { verifyGitea } from './pin.ts';
 import { forgeCommand } from './processes.ts';
 
@@ -102,17 +102,33 @@ export class Forge {
   #stopping = false;
   ready = false;
 
-  constructor(config: Config, secrets: Secrets) {
+  constructor(config: Config, secrets: Secrets, privateRoot = false) {
     this.config = config;
     this.secrets = secrets;
+    this.#gitSafeDirectory = privateRoot ? join(config.repoDir, org).replaceAll('\\', '/') + '/*' : undefined;
   }
+  #gitSafeDirectory?: string;
 
   get pid() { return this.#pid; }
+
+  gitEnvironment(settings: [string, string][] = []) {
+    // Git for Windows needs a protected exception when the service user opens an Administrators-owned repository.
+    if (this.#gitSafeDirectory) settings = [['safe.directory', this.#gitSafeDirectory], ...settings];
+    if (!settings.length) return process.env;
+    const env = { ...process.env };
+    const offset = Number(env.GIT_CONFIG_COUNT ?? 0);
+    env.GIT_CONFIG_COUNT = String(offset + settings.length);
+    settings.forEach(([key, value], index) => {
+      env['GIT_CONFIG_KEY_' + (offset + index)] = key;
+      env['GIT_CONFIG_VALUE_' + (offset + index)] = value;
+    });
+    return env;
+  }
 
   #environment() {
     const temp = join(this.config.forgeDir, 'tmp');
     mkdirSync(temp, { recursive: true, mode: 0o700 });
-    return { ...process.env, TMP: temp, TMPDIR: temp };
+    return { ...this.gitEnvironment(), TMP: temp, TMPDIR: temp };
   }
 
   async command(args: string[], timeout = 60_000) {

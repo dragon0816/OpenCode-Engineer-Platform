@@ -229,7 +229,8 @@ printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
     for (const [key, value] of [['core.hooksPath', 'oep-hooks'], ['core.logAllRefUpdates', 'always'],
       ['transfer.hideRefs', 'refs/oep-history/'], ['receive.fsckObjects', 'true'],
       ['receive.denyDeleteCurrent', 'true'], ['receive.maxInputSize', String(gitBodyLimit)]]) {
-      await git('git', ['-C', repo, 'config', '--local', key, value], { windowsHide: true, timeout: 10_000 });
+      await git('git', ['-C', repo, 'config', '--local', key, value],
+        { windowsHide: true, timeout: 10_000, env: this.forge.gitEnvironment() });
     }
   }
 
@@ -249,6 +250,7 @@ printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
   async #branches(id: string) {
     const refs = await git('git', ['for-each-ref', '--format=%(refname:strip=2) %(objectname)', 'refs/heads/'], {
       cwd: this.#directory(id), windowsHide: true, timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
+      env: this.forge.gitEnvironment(),
     });
     return refs.stdout.split(/\r?\n/).filter(Boolean).map(line => {
       const [name, oid] = line.split(' ');
@@ -280,7 +282,7 @@ printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
       if (existing?.oid === source) return existing;
       if (existing) throw new HttpError(409, 'That branch already points to a different commit.');
       const cwd = this.#directory(id);
-      const options = { cwd, windowsHide: true, timeout: 10_000 };
+      const options = { cwd, windowsHide: true, timeout: 10_000, env: this.forge.gitEnvironment() };
       // A raw OID is accepted only when reachable from a currently advertised branch.
       if (oidPattern.test(from)) {
         const reachable = await git('git', ['for-each-ref', '--contains', source, 'refs/heads/'], options).catch(() => null);
@@ -292,8 +294,8 @@ printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
       try {
         await git('git', ['-c', 'http.followRedirects=false', '-c', 'credential.helper=', 'push',
           '--force-with-lease=' + target + ':', this.forge.config.forgeOrigin + repoGit(id), source + ':' + target], {
-          ...options, timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1',
-            GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: 'Authorization: Basic ' + auth },
+          ...options, timeout: 60_000, env: { ...this.forge.gitEnvironment([['http.extraHeader', 'Authorization: Basic ' + auth]]),
+            GIT_TERMINAL_PROMPT: '0' },
         });
       }
       catch {
