@@ -35,7 +35,8 @@ export const biWorkingDeletionVersion = 8;
 export const gitEditionsVersion = 9;
 export const conversionArtifactsVersion = 10;
 export const liveSourceIndexVersion = 11;
-export const knowledgeSchemaVersion = liveSourceIndexVersion;
+export const liveBlobIndexVersion = 12;
+export const knowledgeSchemaVersion = liveBlobIndexVersion;
 const liveSourcePrefix = 'kb-live:';
 
 type ConversionRevision = { revision: number; markdown: string | null; actor: string; at: string; artifact?: string | null };
@@ -69,6 +70,40 @@ export function verifyConversionArtifacts(db: DatabaseSync) {
 
 export function verifyLiveSourceIndex(db: DatabaseSync) {
   db.prepare('SELECT passage, indexed FROM live_passage_terms INDEXED BY live_passage_terms_index LIMIT 0');
+}
+
+export function verifyLiveBlobIndex(db: DatabaseSync) {
+  db.prepare('SELECT hash FROM passages INDEXED BY passages_hash LIMIT 0');
+  db.prepare('SELECT manifest_hash FROM publications INDEXED BY publications_manifest_hash LIMIT 0');
+  db.prepare('SELECT input_hash FROM publications INDEXED BY publications_input_hash LIMIT 0');
+  db.prepare('SELECT hash FROM workflow_source_blobs LIMIT 0');
+}
+
+// Legacy workflow editions keep their raw notes and photo hashes in content-addressed manifests.
+export function* workflowSourceBlobHashes(db: DatabaseSync) {
+  const versions = db.prepare("SELECT manifest_hash FROM publications WHERE revision GLOB 'workflow-*' AND vault NOT LIKE '%/%'");
+  const blob = db.prepare('SELECT bytes FROM blobs WHERE hash=?');
+  const json = (hash: string) => {
+    const { bytes } = blob.get(hash) ?? {};
+    if (!(bytes instanceof Uint8Array) || sha256(bytes) !== hash) throw new Error('Knowledge blob checksum mismatch');
+    return JSON.parse(Buffer.from(bytes).toString('utf8'));
+  };
+  const manifests = new Set<string>();
+  const hashes = new Set<string>();
+  for (const { manifest_hash } of versions.iterate()) {
+    const snapshot = validateSnapshot(json(String(manifest_hash)));
+    if (snapshot.publication.publisher !== workflowCardPublisher) continue;
+    for (const { id, ref, sha256: hash } of snapshot.sources) {
+      if (!hash || manifests.has(hash) || ref !== workflowSourceRef(snapshot.vault.id, id)) continue;
+      manifests.add(hash);
+      const { photos } = json(hash) as { photos: { sha256: string }[] };
+      for (const reference of [hash, ...photos.map(photo => photo.sha256)]) {
+        if (hashes.has(reference)) continue;
+        hashes.add(reference);
+        yield reference;
+      }
+    }
+  }
 }
 
 const benchmarksMigration = `
@@ -220,6 +255,15 @@ export class KnowledgeStore {
               CREATE INDEX live_passage_terms_index ON live_passage_terms(indexed);
               PRAGMA user_version=${liveSourceIndexVersion};`);
           }
+          if (version < liveBlobIndexVersion) {
+            this.db.exec(`CREATE INDEX IF NOT EXISTS passages_hash ON passages(hash);
+              CREATE INDEX IF NOT EXISTS publications_manifest_hash ON publications(manifest_hash);
+              CREATE INDEX IF NOT EXISTS publications_input_hash ON publications(input_hash);
+              CREATE TABLE IF NOT EXISTS workflow_source_blobs (hash TEXT PRIMARY KEY REFERENCES blobs(hash)) STRICT;`);
+            const keep = this.db.prepare('INSERT OR IGNORE INTO workflow_source_blobs VALUES (?)');
+            for (const hash of workflowSourceBlobHashes(this.db)) keep.run(hash);
+            this.db.exec(`PRAGMA user_version=${liveBlobIndexVersion}`);
+          }
         });
       }
       if (readOnly && version >= importedKnowledgeVersion) verifyPublishedImports(this.db);
@@ -237,6 +281,7 @@ export class KnowledgeStore {
       if (currentVersion >= gitEditionsVersion) verifyGitEditions(this.db);
       this.hasLiveIndex = currentVersion >= liveSourceIndexVersion;
       if (this.hasLiveIndex) verifyLiveSourceIndex(this.db);
+      if (currentVersion >= liveBlobIndexVersion) verifyLiveBlobIndex(this.db);
       this.hasGitEditions = currentVersion >= gitEditionsVersion;
       this.ownsBi = currentVersion >= biOwnershipVersion;
       this.hasCardDecisions = currentVersion >= cardReviewVersion;
@@ -395,8 +440,13 @@ export class KnowledgeStore {
       const { snapshot, revision, card, rawData } = workflowCardEdition(input, current && this.readSnapshot(current),
         current?.published_at ?? 0, Date.now());
       if (rawData) {
+        const keep = this.db.prepare('INSERT OR IGNORE INTO workflow_source_blobs VALUES (?)');
         this.putBlob(rawData.hash, rawData.manifest);
-        for (const { bytes, sha256 } of rawData.attachments) this.putBlob(sha256, bytes);
+        keep.run(rawData.hash);
+        for (const { bytes, sha256 } of rawData.attachments) {
+          this.putBlob(sha256, bytes);
+          keep.run(sha256);
+        }
       }
       markLocal(input.vault.id, revision);
       this.writeSnapshot(snapshot, Buffer.from(canonical(snapshot)), false);
@@ -638,22 +688,12 @@ export class KnowledgeStore {
       this.db.prepare('DELETE FROM bi_publication_ownership WHERE publication_id=?').run(id);
       this.db.prepare('DELETE FROM publications WHERE id=?').run(id);
     }
-    // Workflow notes and their photos also claim blobs through their manifests.
-    const workflow = this.db.prepare("SELECT * FROM publications WHERE revision GLOB 'workflow-*' AND vault NOT LIKE '%/%'");
-    for (const row of workflow.iterate()) {
-      const snapshot = this.readSnapshot(row as Publication);
-      if (snapshot.publication.publisher !== workflowCardPublisher) continue;
-      for (const { id, ref, sha256: hash } of snapshot.sources) {
-        if (!hash || ref !== workflowSourceRef(snapshot.vault.id, id)) continue;
-        hashes.delete(hash);
-        const { photos } = JSON.parse(this.blob(hash).toString('utf8'));
-        for (const photo of photos) hashes.delete(photo.sha256);
-      }
-    }
     const remove = this.db.prepare(`DELETE FROM blobs WHERE hash=?
-      AND NOT EXISTS (SELECT 1 FROM publications WHERE manifest_hash=blobs.hash OR input_hash=blobs.hash)
+      AND NOT EXISTS (SELECT 1 FROM publications WHERE manifest_hash=blobs.hash)
+      AND NOT EXISTS (SELECT 1 FROM publications WHERE input_hash=blobs.hash)
       AND NOT EXISTS (SELECT 1 FROM passages WHERE hash=blobs.hash)
-      AND NOT EXISTS (SELECT 1 FROM review_uploads WHERE hash=blobs.hash)`);
+      AND NOT EXISTS (SELECT 1 FROM review_uploads WHERE hash=blobs.hash)
+      AND NOT EXISTS (SELECT 1 FROM workflow_source_blobs WHERE hash=blobs.hash)`);
     for (const hash of hashes) remove.run(hash);
   }
 

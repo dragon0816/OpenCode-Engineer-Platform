@@ -30,8 +30,9 @@ import { WorkflowStore } from '../../apps/adapter/src/runs/workflow-store.ts';
 import { HostGrants } from '../../apps/adapter/src/runs/host-grants.ts';
 import { legacyScheduledRows, ScheduledTaskStore } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { biWorkingDeletionVersion, cardReviewVersion, conversionArtifactsVersion, conversionReviewVersion, gitEditionsVersion,
-  importedKnowledgeVersion, knowledgeIntroductionVersion, liveSourceIndexVersion, verifyCardDecisions, verifyConversionArtifacts, verifyConversionReviews,
-  verifyGitEditions, verifyLiveSourceIndex, verifyPublishedImports } from '../../packages/knowledge/src/store.ts';
+  importedKnowledgeVersion, knowledgeIntroductionVersion, liveBlobIndexVersion, liveSourceIndexVersion, verifyCardDecisions, verifyConversionArtifacts,
+  verifyConversionReviews, verifyGitEditions, verifyLiveBlobIndex, verifyLiveSourceIndex, verifyPublishedImports,
+  workflowSourceBlobHashes } from '../../packages/knowledge/src/store.ts';
 import { verifyKnowledgeGit } from '../../apps/adapter/src/knowledge-git/state.ts';
 import { knowledgeGitFolder } from '../../apps/adapter/src/http/knowledge-git.ts';
 import { pluginRegistryVersion, verifyPluginRegistry } from '../../apps/adapter/src/plugins/schema.ts';
@@ -526,6 +527,7 @@ async function reconcileUpgrade() {
     const addWorkingDeletions = knowledge && prior.userVersion < biWorkingDeletionVersion && next.userVersion >= biWorkingDeletionVersion;
     const addGitEditions = knowledge && prior.userVersion < gitEditionsVersion && next.userVersion >= gitEditionsVersion;
     const addLiveSourceIndex = knowledge && prior.userVersion < liveSourceIndexVersion && next.userVersion >= liveSourceIndexVersion;
+    const addLiveBlobIndex = knowledge && prior.userVersion < liveBlobIndexVersion && next.userVersion >= liveBlobIndexVersion;
     const seedTelegram = telegram && prior.userVersion < 2 && next.userVersion >= 2;
     const addTelegramProgress = telegram && prior.userVersion < 3 && next.userVersion >= 3;
     const expectedEmpty = seedWeb && !channel ? webV3Empty : seedKnowledge ? knowledgeV2Empty :
@@ -584,13 +586,15 @@ async function reconcileUpgrade() {
         if (addChatWorkflowPreviews) verifyEmptyAdditions(name, next.counts, webV40Empty);
         if (addGitEditions) verifyEmptyAdditions(name, next.counts, knowledgeV9Empty);
         if (addLiveSourceIndex) verifyEmptyAdditions(name, next.counts, knowledgeV11Empty);
+        if (addLiveBlobIndex) verifySeedRows(name, newDb, next.counts, 'workflow_source_blobs',
+          Array.from(workflowSourceBlobHashes(oldDb), hash => [hash]));
         if (addIntroductions) verifyEmptyAdditions(name, next.counts, knowledgeV7Empty);
         if (addWorkingDeletions) verifyEmptyAdditions(name, next.counts, knowledgeV8Empty);
         for (const [table, count] of Object.entries(next.counts)) {
           if (Object.hasOwn(prior.counts, table) || Object.hasOwn(seeded, table) || Object.hasOwn(schedules, table) ||
               seedAccounts && table === 'channel_accounts' ||
               addWorkbook && table === 'agent_workbook_settings' ||
-              seedBi && biOwnershipTables.includes(table) ||
+              seedBi && biOwnershipTables.includes(table) || addLiveBlobIndex && table === 'workflow_source_blobs' ||
               seedTelegram && migratedChannelTables.includes(table)) continue;
           if (count !== 0 || !allowed.has(table) && !expectedEmpty.has(table) &&
               !(addWorkItems && webV5Empty.has(table)) && !(addDelegations && webV6Empty.has(table)) &&
@@ -662,6 +666,7 @@ async function reconcileUpgrade() {
         if (knowledge && next.userVersion >= conversionReviewVersion) verifyConversionReviews(newDb);
         if (knowledge && next.userVersion >= gitEditionsVersion) verifyGitEditions(newDb);
         if (knowledge && next.userVersion >= liveSourceIndexVersion) verifyLiveSourceIndex(newDb);
+        if (knowledge && next.userVersion >= liveBlobIndexVersion) verifyLiveBlobIndex(newDb);
         if (knowledge && next.userVersion >= conversionArtifactsVersion) {
           verifyConversionArtifacts(newDb);
           if (prior.userVersion < conversionArtifactsVersion &&

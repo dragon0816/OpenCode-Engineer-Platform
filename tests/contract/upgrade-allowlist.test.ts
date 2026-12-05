@@ -89,7 +89,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   run(snapshot, ['reconcile-upgrade', data, copy]);
 });
 
-test('a 1.0.50 KnowledgeStore adds empty live index links and preserves searchable editions', (t) => {
+test('a 1.0.50 KnowledgeStore adds live indexes and preserves searchable editions and workflow attachments', (t) => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'kb-live-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const data = join(root, 'data');
@@ -101,18 +101,31 @@ test('a 1.0.50 KnowledgeStore adds empty live index links and preserves searchab
   original.import(edition, Buffer.from('synthetic published edition'));
   const oldEvidence = original.retrieve(edition.vault.id, 'tuner Bravo');
   assert(oldEvidence?.passages.length);
+  const workflowVault = { id: 'synthetic-workflow', title: 'Synthetic notes', type: 'meeting-note' };
+  const attachment = Buffer.from('Synthetic legacy attachment');
+  const id = 'f'.repeat(64);
+  original.upsertWorkflowCard({ vault: workflowVault, id, operation: 'synthetic-create', fields: {}, confidence: {}, provenance: {},
+    raw: { text: 'Synthetic note', metadata: {}, photos: [{ bytes: attachment, mime: 'image/png', ocr: null }] } }, () => {});
+  const oldArchive = original.workflowCardSource(workflowVault.id, id);
+  assert(oldArchive);
   original.close();
   {
     using db = new DatabaseSync(file);
-    db.exec(`DROP TABLE live_passage_terms; PRAGMA user_version=${conversionArtifactsVersion}`);
+    db.exec(`DROP TABLE IF EXISTS workflow_source_blobs; DROP INDEX IF EXISTS passages_hash;
+      DROP INDEX IF EXISTS publications_input_hash; DROP INDEX IF EXISTS publications_manifest_hash;
+      DROP TABLE live_passage_terms; PRAGMA user_version=${conversionArtifactsVersion}`);
   }
   backup(data, copy);
   const result = JSON.parse(migrate(data))['knowledge.sqlite'];
   assert.deepEqual([result.before.userVersion, result.after.userVersion], [conversionArtifactsVersion, knowledgeSchemaVersion]);
   assert.equal(result.after.counts.live_passage_terms, 0);
+  assert.equal(result.after.counts.workflow_source_blobs, 2);
   run(snapshot, ['reconcile-upgrade', data, copy]);
   const upgraded = new KnowledgeStore(file, true);
-  try { assert.deepEqual(upgraded.retrieve(edition.vault.id, 'tuner Bravo'), oldEvidence); }
+  try {
+    assert.deepEqual(upgraded.retrieve(edition.vault.id, 'tuner Bravo'), oldEvidence);
+    assert.deepEqual(upgraded.workflowCardSource(workflowVault.id, id), oldArchive);
+  }
   finally { upgraded.close(); }
 });
 
