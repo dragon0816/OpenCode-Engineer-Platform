@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
+import { hostname } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { editionFileLimit, editionFilePath, reconstructEdition } from '../../../../packages/knowledge/src/git/edition.ts';
 import { portableLimit, readPortable } from '../../../../packages/knowledge/src/portable.ts';
@@ -21,8 +22,10 @@ export class SourceError extends Error {
 
 const generationId = /^[a-f0-9-]{36}$/;
 export const retainedFolderGenerations = 3;
-const lockOwner = /^owner-(\d+)-(\d+)-([a-f0-9-]{36})-([a-f0-9]+)$/;
-const legacyLockAge = 60_000;
+const lockOwner = /^owner-(\d+)-(\d+)-[a-f0-9-]{36}-([a-f0-9]+)(?:-([a-f0-9]+))?$/;
+const lockHost = Buffer.from(hostname().toLowerCase()).toString('hex');
+const foreignLockStaleMs = 24 * 60 * 60 * 1000;
+let ownProcessStart: Promise<string | undefined> | undefined;
 const groups = new Set(['cards', 'sources', 'evidence', 'relationships']);
 const conflictName = /(?:conflict|conflicted copy|衝突| \(\d+\)(?=\.|$))/iu;
 const incompleteName = /\.(?:tmp|partial|download|crdownload|placeholder)$/i;
@@ -180,10 +183,13 @@ export function observedFolder(root: string) {
 }
 
 async function acquireLock(root: string) {
-  const created = await processCreated(process.pid);
+  const created = await (ownProcessStart ??= processCreated(process.pid).catch(error => {
+    ownProcessStart = undefined;
+    throw error;
+  }));
   if (!created) throw new SourceError('changed');
   const id = randomUUID();
-  const owner = `owner-${process.pid}-${Date.now()}-${id}-${Buffer.from(created).toString('hex')}`;
+  const owner = `owner-${process.pid}-${Date.now()}-${id}-${Buffer.from(created).toString('hex')}-${lockHost}`;
   const lock = join(root, '.oep-write');
   const prepared = join(root, '.oep-write-' + id);
   mkdirSync(prepared);
@@ -194,18 +200,22 @@ async function acquireLock(root: string) {
       if (!existsSync(lock)) throw error;
       const info = securePaths([lock], false)(lock).directory(lock);
       const entries = sortedEntries(lock);
-      const previous = entries.find(({ name }) => lockOwner.test(name));
+      const owners = entries.filter(({ name }) => lockOwner.test(name));
+      if (owners.length > 1) throw new SourceError('changed');
+      const [previous] = owners;
       if (previous) {
-        const [, pid, , , token] = lockOwner.exec(previous.name)!;
-        if (!previous.isFile() || await recordedProcess({ pid: Number(pid), created: Buffer.from(token, 'hex').toString() }) !== 'gone') {
-          throw new SourceError('changed');
-        }
+        const [, pid, timestamp, token, host] = lockOwner.exec(previous.name)!;
+        if (!previous.isFile()) throw new SourceError('changed');
+        const stale = host === lockHost ?
+          await recordedProcess({ pid: Number(pid), created: Buffer.from(token, 'hex').toString() }) === 'gone' :
+          Date.now() - Number(timestamp) >= foreignLockStaleMs;
+        if (!stale) throw new SourceError('changed');
         // Claim the previous owner's exact entry. A competing recovery cannot match the replacement name.
         try { renameSync(join(lock, previous.name), join(lock, owner)); }
         catch { throw new SourceError('changed'); }
       } else {
-        // Pre-upgrade locks had no owner. An old directory with only their temporary pointer can be reclaimed.
-        if (entries.some(entry => entry.name !== 'current.json' || !entry.isFile()) || Date.now() - Number(info.mtimeMs) < legacyLockAge) {
+        // Older locks may have no owner. Give them the same grace period as a lock on another host.
+        if (entries.some(entry => entry.name !== 'current.json' || !entry.isFile()) || Date.now() - Number(info.mtimeMs) < foreignLockStaleMs) {
           throw new SourceError('changed');
         }
         try { rmSync(join(lock, 'current.json'), { force: true }); rmdirSync(lock); renameSync(prepared, lock); }

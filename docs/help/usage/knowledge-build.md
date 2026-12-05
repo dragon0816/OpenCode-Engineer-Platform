@@ -19,6 +19,8 @@ Choose **{{path:3}}** and check the status before opening the submitted draft. W
 
 For a Git knowledge base with an SSH remote, OEP uses keys loaded in `ssh-agent` only. Windows disables the OpenSSH Authentication Agent service by default. Open PowerShell as an administrator and run `Set-Service ssh-agent -StartupType Automatic`, then `Start-Service ssh-agent`. In your regular PowerShell session, run `ssh-add` followed by the path to your private key. Verify the remote server's fingerprint and save its host key in your user `.ssh/known_hosts` file before connecting from OEP. Choose **Stop** while a Git operation is running to cancel it. [Microsoft OpenSSH setup](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_keymanagement)
 
+For a knowledge folder shared across computers, OEP gives a write lock from another computer 24 hours before it can be recovered automatically. To clear an abandoned lock sooner, make sure no computer is saving to that folder and wait for OneDrive to finish syncing. Delete the `.oep-write` directory in the knowledge folder, allow the deletion to sync, then retry the save.
+
 ## zh-TW
 
 使用 {{path:1}} 將來源整理成 BI 卡片或 Wiki 文章草稿。輸入或選擇知識庫代號，視需要載入既有知識庫，並選檔或貼上文字。將來源載入草稿。可在附加資料開啟唯讀來源，選取引用文字。
@@ -28,3 +30,5 @@ For a Git knowledge base with an SSH remote, OEP uses keys loaded in `ssh-agent`
 按 **{{path:3}}**，查看狀態再開啟送審草稿。需要模型產生提案時，提供說明並使用提案功能。在附加資料的提案分頁檢查內容後再使用。
 
 Git 知識庫使用 SSH 遠端時，OEP 只會使用已載入 `ssh-agent` 的金鑰。Windows 預設停用 OpenSSH Authentication Agent 服務。以系統管理員身分開啟 PowerShell，依序執行 `Set-Service ssh-agent -StartupType Automatic` 和 `Start-Service ssh-agent`。再於一般 PowerShell 工作階段中執行 `ssh-add` 並指定私密金鑰路徑。確認遠端伺服器的指紋後，先將主機金鑰存入使用者的 `.ssh/known_hosts` 檔案，再從 OEP 連線。Git 操作進行時可按 **停止** 取消。[Microsoft OpenSSH 設定](https://learn.microsoft.com/zh-tw/windows-server/administration/openssh/openssh_keymanagement)
+
+知識庫資料夾由多台電腦共用時，其他電腦建立的寫入鎖須經過 24 小時才會自動回收。若要提前清除遺留的寫入鎖，先確認所有電腦都未在儲存該知識庫，並等候 OneDrive 完成同步。刪除知識庫資料夾內的 `.oep-write` 目錄，等候刪除作業同步完成，再重新儲存。
