@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { windowsArgument } from '../../../packages/contracts/src/windows-command-line.ts';
 import { pythonHelper } from '../../launcher/src/paths.ts';
 
 export const bundled = import.meta.filename.endsWith('kb-server.mjs');
@@ -43,5 +44,6 @@ export function drainForgeJob(root: string) {
 export function forgeCommand(file: string, args: string[], root?: string) {
   if (process.platform !== 'win32') return { file, args };
   const helper = jobHelper();
-  return { file: helper.file, args: [...helper.args, 'kb', String(process.pid), ownStartTime(), root ? jobId(root) : '-', file, ...args] };
+  const command = Buffer.from([file, ...args].map(windowsArgument).join(' ')).toString('base64');
+  return { file: helper.file, args: [...helper.args, 'kb', String(process.pid), ownStartTime(), root ? jobId(root) : '-', file, command] };
 }

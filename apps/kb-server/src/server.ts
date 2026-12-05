@@ -243,7 +243,7 @@ export async function startServer(config: Config) {
         json(response, 200, { revoked: true });
       } else throw new HttpError(404, 'Not found.');
     }));
-    await startListener(control, ready => control.listen(config.internalPort, loopback, ready));
+    await startListener(control, ready => control.listen(config.internalPort, '127.0.0.1', ready));
     await backend.start();
     await repos.initialize();
     await repos.retireTokens();

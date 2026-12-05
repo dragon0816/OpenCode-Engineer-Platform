@@ -13,4 +13,6 @@ await build({
   format: 'esm',
   target: 'node24',
 });
-await copyFile(new URL('scripts/windows/oep_job.py', root), new URL('oep_job.py', out));
+for (const helper of ['oep_job.py', 'KB-DataAcl.ps1']) {
+  await copyFile(new URL('scripts/windows/' + helper, root), new URL(helper, out));
+}

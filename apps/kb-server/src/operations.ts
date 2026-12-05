@@ -122,17 +122,17 @@ ingress:
 
 const escapeXml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+const runtimeFiles = ['kb-server.mjs', 'oep_job.py', 'KB-DataAcl.ps1'];
 
 export async function deploy(config: Config, destination: string) {
   const target = resolve(destination);
   if (within(config.root, target) || within(target, config.root)) throw new Error('Use a separate install directory outside the KB data root.');
   verifyInstallDirectory(target, config.serviceAccount);
   const source = bundled ? dirname(entry) : fileURLToPath(new URL('../../../.phase0/build/kb-server/', import.meta.url));
-  const files = ['kb-server.mjs', 'oep_job.py'];
-  if (files.some(file => !existsSync(join(source, file)))) throw new Error('Run npm run build before deploying the KB server.');
+  if (runtimeFiles.some(file => !existsSync(join(source, file)))) throw new Error('Run npm run build before deploying the KB server.');
   await downloadWinSW(join(target, 'OepKnowledge.exe'));
   if (source !== target) {
-    for (const file of files) {
+    for (const file of runtimeFiles) {
       const next = join(target, file + '.' + randomUUID() + '.next');
       try {
         cpSync(join(source, file), next, { force: false, errorOnExist: true });
@@ -147,7 +147,7 @@ export async function serviceXml(config: Config, directory: string) {
   const install = resolve(directory);
   verifyInstallDirectory(install, config.serviceAccount);
   const server = join(install, 'kb-server.mjs');
-  if (!existsSync(server) || !existsSync(join(install, 'oep_job.py'))) throw new Error('Deploy the KB server before generating its service XML.');
+  if (runtimeFiles.some(file => !existsSync(join(install, file)))) throw new Error('Deploy the KB server before generating its service XML.');
   await verifyWinSW(join(install, 'OepKnowledge.exe'));
   const keys = ['OEP_KB_ROOT', 'OEP_KB_GITEA', 'OEP_KB_LAN_HOST', 'OEP_KB_LAN_PORT', 'OEP_KB_LAN_ORIGIN',
     'OEP_KB_GITEA_PORT', 'OEP_KB_INTERNAL_PORT', 'OEP_KB_TUNNEL_PORT', 'OEP_KB_TUNNEL_ORIGIN',

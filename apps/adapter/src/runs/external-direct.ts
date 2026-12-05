@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, win32 } from 'node:path';
+import { windowsArgument } from '../../../../packages/contracts/src/windows-command-line.ts';
 import { DelegationError } from './delegation-ledger.ts';
 import { cliVersion, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
 import type { CliReceipt, ExternalLauncher, HelperCli, HelperProcessStarted } from './external-executor.ts';
@@ -148,17 +149,7 @@ export function windowsPowerShell(environment: NodeJS.ProcessEnv) {
   return win32.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 }
 
-// Quotes one argument for the Microsoft C runtime command-line parser.
-export function windowsArgument(value: string) {
-  let result = '"';
-  let slashes = 0;
-  for (const character of value) {
-    if (character === '\\') { slashes++; continue; }
-    result += '\\'.repeat(character === '"' ? slashes * 2 + 1 : slashes) + character;
-    slashes = 0;
-  }
-  return result + '\\'.repeat(slashes * 2) + '"';
-}
+export { windowsArgument };
 
 const shellMeta = /([()\][%!^"`<>&|;, *?])/g;
 const shellEscape = (value: string) => value.replace(shellMeta, '^$1');

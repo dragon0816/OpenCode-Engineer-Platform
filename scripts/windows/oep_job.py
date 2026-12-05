@@ -11,6 +11,9 @@ the Windows system library directly through ctypes. Nothing is compiled and noth
   command <executable> <line> <owner> <stop> <writer> <permit>   runs a command in a Job, in the current directory
   terminal <node> <worker> <owner> <stop> <writer> <permit>      runs an interactive terminal's worker in a Job
   helper <executable> <line> <directory> [<owner> <writer> <permit>]   runs an external helper CLI
+  identity <pid>                                                 prints the creation time of a live process
+  kb <owner> <created> <job> <executable> <line>                   runs Gitea in a Job for the verified owner process
+  kb-drain <job>                                                  stops a previous Gitea Job and waits for its release
 
 <line> is a command line as UTF-8 in Base64. "-" stands for an argument that is not given. `probe`, `members` and `end`
 answer with exit code 0 and their output, or with exit code 1 for "cannot tell". A helper run answers 251 when the CLI
@@ -19,7 +22,6 @@ could not be started and 250 when processes it left could not be ended.
 import binascii
 import ctypes
 import os
-import subprocess
 import sys
 import time
 from ctypes import wintypes
@@ -685,9 +687,9 @@ def main(arguments):
                 return 0
             finally:
                 CloseHandle(process)
-        if mode == 'kb' and count >= 6:
+        if mode == 'kb' and count == 6:
             executable = arguments[4]
-            return run_terminal(executable, subprocess.list2cmdline(arguments[4:]), os.getcwd(), int(arguments[1]),
+            return run_terminal(executable, line(arguments[5]), os.getcwd(), int(arguments[1]),
                                 None, None, None, False, given(arguments[3]), int(arguments[2]))
         if mode == 'kb-drain' and count == 2:
             if writer_members(arguments[1], True):
