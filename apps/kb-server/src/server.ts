@@ -19,6 +19,7 @@ const heartbeatMs = 20_000;
 const gitTimeoutMs = 300_000;
 const gitType = /^application\/x-git-(upload|receive)-pack-(?:advertisement|result)$/;
 const jsonLimit = 64 * 1024;
+const fetchRequestLimit = 4 * 1024 * 1024;
 const webhookLimit = 4 * 1024 * 1024;
 const gitPath = /^\/git\/([a-f0-9-]{36})\.git\/(info\/refs|git-upload-pack|git-receive-pack)$/;
 type Route = 'lan' | 'tunnel';
@@ -299,7 +300,7 @@ export async function startServer(config: Config) {
       try {
         let length: number | undefined;
         if (request.method === 'POST') {
-          const limit = operation === 'git-receive-pack' ? gitBodyLimit : jsonLimit;
+          const limit = operation === 'git-receive-pack' ? gitBodyLimit : fetchRequestLimit;
           boundHeader(request, limit);
           const file = await open(stage, 'wx', 0o600);
           const timer = () => request.destroy();
@@ -319,6 +320,7 @@ export async function startServer(config: Config) {
         if (length !== undefined) {
           headers['content-type'] = String(request.headers['content-type']);
           headers['content-length'] = String(length);
+          if (request.headers['content-encoding'] === 'gzip') headers['content-encoding'] = 'gzip';
         }
         const upstream = await new Promise<IncomingMessage>((resolve, reject) => {
           const connection = upstreamRequest(config.forgeOrigin + repoGit(id) + '/' + operation + url.search,
