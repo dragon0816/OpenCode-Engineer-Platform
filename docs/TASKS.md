@@ -1825,3 +1825,13 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Recover after a KB server crash with the Windows Job helper and a PID creation-time lock. Commit post-receive events and reconcile missed updates while clients stay connected.
 - [x] Pin WinSW, deploy the built service and hooks into a protected directory, add ACL verification and explicit repair, retire expired credentials, and require member re-enrollment after restore.
 - [x] Record ref history and protect deleted or displaced tips. Send REST branch creation through Git receive-pack. Bound inspection time and measure large synthetic pushes through the simulated tunnel.
+
+## 2026-12-05 Close the KB server re-review findings
+
+[Decision record](DECISIONS.md#2026-12-05-complete-kb-server-hardening-after-re-review)
+
+- [x] Refuse ACL repair before any filesystem change when PowerShell lacks elevation. Release the guard before changing ownership and require an administrator-controlled installation path.
+- [x] Measure the full Windows ACL walk on 10,000 synthetic files. Keep the full check after it completed in 1.31 seconds.
+- [x] Record upgrade baselines without replay events, limit new history refs to displaced tips, and pack refs periodically.
+- [x] Select renewed TLS keys and certificates atomically, detect mismatches at startup, and document legacy lock recovery.
+- [x] Suppress the internal Gitea pull-request URL and assert that native Git push output contains neither the loopback address nor the internal repository path.
