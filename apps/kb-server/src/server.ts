@@ -27,7 +27,7 @@ const refSweepMs = 10_000;
 const gitPath = /^\/git\/([a-f0-9-]{36})\.git\/(info\/refs|git-upload-pack|git-receive-pack)$/;
 type Route = 'lan' | 'tunnel';
 type Connection = { close: () => void; expires: number };
-type Stream = { response: ServerResponse; kb: string; branch: string; flush: () => void };
+type Stream = { response: ServerResponse; flush: () => void };
 
 class Quota {
   #buckets = new Map<string, { until: number; count: number }>();
@@ -367,8 +367,11 @@ export async function startServer(config: Config) {
     function events(request: IncomingMessage, response: ServerResponse, url: URL, member: Member, hash: string) {
       const kb = url.searchParams.get('kb') ?? '';
       const branch = url.searchParams.get('branch') ?? '';
-      repos.require(kb);
-      if (!branchName(branch)) throw new HttpError(400, 'A valid branch is required.');
+      const target = url.searchParams.get('scope') === 'service' ? undefined : { kb, branch };
+      if (target) {
+        repos.require(kb);
+        if (!branchName(branch)) throw new HttpError(400, 'A valid branch is required.');
+      }
       if (streams.size >= 128 || (connections.get(hash)?.size ?? 0) >= 8) throw new HttpError(429, 'Too many open streams.');
       const latest = db.latest();
       const requested = request.headers['last-event-id'] ?? url.searchParams.get('after');
@@ -389,11 +392,11 @@ export async function startServer(config: Config) {
         if (response.writableNeedDrain || response.destroyed || response.writableEnded) return;
         if (reset) {
           reset = false;
-          if (!send('reset', { reason: 'cursor-expired', kb, branch }, latest)) return;
+          if (!send('reset', { reason: 'cursor-expired', ...target }, latest)) return;
         }
         const through = ready ? db.latest() : latest;
         for (;;) {
-          const batch = db.replay(kb, branch, position, through, batchSize);
+          const batch = db.replay(target, position, through, batchSize);
           for (const { seq, kind, ...event } of batch) {
             position = seq;
             if (!send(kind, event, seq)) return;
@@ -403,11 +406,11 @@ export async function startServer(config: Config) {
         position = through;
         if (!ready) {
           ready = true;
-          if (send('ready', { kb, branch, reconcile: true }, latest)) flush();
+          if (send('ready', { ...target, reconcile: true }, latest)) flush();
         }
       }
 
-      const stream = { kb, branch, response, flush };
+      const stream = { response, flush };
       streams.add(stream);
       const release = hold(hash, { expires: member.expires, close: () => response.end() });
       response.on('drain', flush);
@@ -432,7 +435,7 @@ export async function startServer(config: Config) {
         }
         if (path === '/v1/info' && request.method === 'GET') {
           json(response, 200, { serviceId: db.serviceId, version: apiVersion, giteaVersion: giteaPin.version,
-            features: { git: true, branches: true, events: !(route === 'tunnel' && config.quick), maxPushBytes: gitBodyLimit } });
+            features: { git: true, branches: true, events: !(route === 'tunnel' && config.quick), serviceEvents: true, maxPushBytes: gitBodyLimit } });
           return;
         }
         if (git) { await gitTransfer(request, response, url, git[1], git[2], route, source, authenticate(request, response, source, true)); return; }

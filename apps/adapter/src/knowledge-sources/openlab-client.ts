@@ -39,6 +39,7 @@ export class CertificateOffer extends SourceError {
 async function inspectCertificate(origin: string, signal: AbortSignal) {
   const url = new URL(origin);
   const host = hostname(url);
+  signal = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
   signal.throwIfAborted();
   return new Promise<X509Certificate>((resolve, reject) => {
     const socket = connect({ host, port: Number(url.port || 443), ...(isIP(host) ? {} : { servername: host }),
@@ -60,26 +61,37 @@ async function inspectCertificate(origin: string, signal: AbortSignal) {
   });
 }
 
-export async function discover(origin: string, known: string | undefined, fingerprint: unknown, signal: AbortSignal) {
-  let cert = known;
+export async function discover(origin: string, known: string | undefined, fingerprint: unknown, signal: AbortSignal, useSystemTrust = false) {
+  const infoSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+  const info = (certificate?: string) => new OpenLabClient(origin, '', certificate).info(infoSignal);
+  if (useSystemTrust) return { info: await info(), cert: undefined };
   try {
-    if (fingerprint === undefined) return { info: await new OpenLabClient(origin, '', cert).info(signal), cert };
+    if (fingerprint === undefined) return { info: await info(known), cert: known };
   } catch (error) {
     if (!(error instanceof SourceError) || error.issue !== 'service-certificate') throw error;
+    if (known) {
+      // Probe with default trust before proposing a new self-signed pin. No credentials are sent.
+      const trusted = await info().catch(untrusted => {
+        if (!(untrusted instanceof SourceError) || untrusted.issue !== 'service-certificate') throw untrusted;
+      });
+      if (trusted) throw new SourceError('service-use-system-trust');
+    }
   }
   const offered = await inspectCertificate(origin, signal).catch(error => { signal.throwIfAborted();
     if (error instanceof SourceError) throw error;
     throw new SourceError('service-offline');
   });
   if (fingerprint !== offered.fingerprint256) throw new CertificateOffer(offered.fingerprint256);
-  cert = offered.toString();
-  return { info: await new OpenLabClient(origin, '', cert).info(signal), cert };
+  const cert = offered.toString();
+  return { info: await info(cert), cert };
 }
 
-export type ServiceInfo = { serviceId: string; version: string; giteaVersion: string; events: boolean; maxPushBytes: number };
+export type ServiceInfo = { serviceId: string; version: string; giteaVersion: string; events: boolean; serviceEvents: boolean; maxPushBytes: number };
 export type Repository = { id: string; kbId: string; name: string; kind: 'bi' | 'document'; defaultBranch: string; remote: string };
 type Branch = { name: string; oid: string };
-export type LiveEvent = { kind: 'ready' | 'reset' | 'push' | 'reconcile'; cursor: string };
+type EventTarget = { kb: string; branch: string };
+export type LiveEvent = { kind: 'ready' | 'reset'; cursor: string } |
+  { kind: 'push' | 'reconcile'; cursor: string; target: EventTarget };
 
 function record(value: unknown, issue = 'service-protocol') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SourceError(issue);
@@ -164,11 +176,11 @@ export class OpenLabClient {
 
   async info(signal: AbortSignal): Promise<ServiceInfo> {
     const { serviceId, version, giteaVersion, features } = await this.json('/v1/info', signal);
-    const { git, branches, events, maxPushBytes } = record(features);
+    const { git, branches, events, serviceEvents, maxPushBytes } = record(features);
     if (typeof serviceId !== 'string' || !uuid.test(serviceId) || typeof version !== 'string' || !/^0\.1\.\d+$/.test(version) ||
         typeof giteaVersion !== 'string' || git !== true || branches !== true || typeof events !== 'boolean' ||
         typeof maxPushBytes !== 'number' || !Number.isSafeInteger(maxPushBytes) || maxPushBytes <= 0) throw new SourceError('service-protocol');
-    return { serviceId, version, giteaVersion, events, maxPushBytes };
+    return { serviceId, version, giteaVersion, events, serviceEvents: serviceEvents === true, maxPushBytes };
   }
 
   async member(signal: AbortSignal) {
@@ -217,8 +229,8 @@ export class OpenLabClient {
       { name: gitBranch(name), from: gitBranch(from) }));
   }
 
-  async *events(id: string, branch: string, cursor: string | undefined, signal: AbortSignal): AsyncIterable<LiveEvent> {
-    const query = new URLSearchParams({ kb: repositoryId(id), branch: gitBranch(branch) });
+  async *events(target: EventTarget | undefined, cursor: string | undefined, signal: AbortSignal): AsyncIterable<LiveEvent> {
+    const query = new URLSearchParams(target ? { kb: repositoryId(target.kb), branch: gitBranch(target.branch) } : { scope: 'service' });
     const response = await this.open('/v1/events?' + query.toString(), signal, { stream: true, cursor });
     if (!/^text\/event-stream(?:;|$)/i.test(response.headers['content-type'] ?? '')) {
       response.destroy();
@@ -240,8 +252,9 @@ export class OpenLabClient {
             if (/^[a-zA-Z0-9._:-]{1,180}$/.test(next) && (kind === 'ready' || kind === 'reset' || kind === 'push' || kind === 'reconcile')) {
               let event;
               try { event = record(JSON.parse(data)); } catch { throw new SourceError('service-protocol'); }
-              if (event.kb !== id || event.branch !== branch) throw new SourceError('service-protocol');
-              yield { kind, cursor: next };
+              if (target && (event.kb !== target.kb || event.branch !== target.branch)) throw new SourceError('service-protocol');
+              if (kind === 'ready' || kind === 'reset') yield { kind, cursor: next };
+              else yield { kind, cursor: next, target: { kb: repositoryId(event.kb), branch: gitBranch(event.branch) } };
             }
             kind = next = data = '';
           } else if (line.startsWith('id:')) next = line.slice(3).trim();

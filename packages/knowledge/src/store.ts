@@ -589,10 +589,17 @@ export class KnowledgeStore {
     });
   }
 
-  importLiveSourceEdition(bytes: Buffer, sourceId: string, receipt: string) {
+  importLiveSourceEdition(bytes: Buffer, sourceId: string, receipt: string, restore = false) {
     return this.transaction(() => {
+      const prefix = liveSourcePrefix + sourceId + ':';
+      if (!restore && this.db.prepare(`SELECT 1 FROM inactive_vaults i JOIN vaults v ON v.id=i.vault
+        JOIN published_imports p ON p.publication=v.publication WHERE substr(p.source,1,length(?))=?`).get(prefix, prefix)) {
+        throw new PortableError('knowledge-import-changed');
+      }
       const result = this.importPortableEdition(bytes, receipt, undefined, undefined, sourceId, true);
-      this.pruneLiveSourceHistory(result.id, this.publication(result.id, result.revision)!.id, result.previous);
+      const active = this.publication(result.id, result.revision)!.id;
+      this.db.prepare('UPDATE published_imports SET source=? WHERE publication=?').run(prefix + receipt, active);
+      this.pruneLiveSourceHistory(result.id, active, result.previous);
       return { id: result.id, revision: result.revision, changed: result.changed };
     });
   }

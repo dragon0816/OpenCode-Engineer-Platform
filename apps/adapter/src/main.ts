@@ -592,7 +592,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     sourceExtraction && knowledgeSources && { extraction: sourceExtraction, sources: knowledgeSources,
       picker: referencePicker ?? pickLocalReference, modelNotes: (aliases) => store.modelNotes(aliases) });
   mailbox.runWorker = pluginRuntime.runEvent.bind(pluginRuntime);
-  plugins.onActivate = (id) => { intake.activated(id); mailbox.kick(); };
+  const deactivatePlugin = plugins.onDeactivate;
+  plugins.onDeactivate = (id) => {
+    deactivatePlugin?.(id);
+    if (id === kbSourcesPlugin) knowledgeSources?.openLab.pause();
+  };
+  plugins.onActivate = (id) => {
+    intake.activated(id);
+    mailbox.kick();
+    if (id === kbSourcesPlugin) knowledgeSources?.openLab.start();
+  };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
   const projectGitState = join(root, projectGitFolder);
@@ -3287,7 +3296,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     throw error;
   }
   knowledgeGit?.start();
-  knowledgeSources?.openLab.start();
+  if (plugins.list().some(({ id, status }) => id === kbSourcesPlugin && status === 'enabled')) knowledgeSources?.openLab.start();
   external.checkAll();
   const trustTimer = setInterval(() => {
     try { refreshLocalMcpTrust(); } catch { /* Request-driven refresh will retry. */ }

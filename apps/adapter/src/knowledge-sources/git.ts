@@ -169,17 +169,17 @@ export class SourceGit {
     return { credential, signal: this.signal, localTransport: localGitRemote(remote) };
   }
 
-  private async fetch(remote: string, branch: string, credential?: GitCredential) {
+  private async fetch(remote: string, branch: string, credential?: GitCredential, timeoutMs?: number) {
     await this.run(['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--', remote, '+' + branchRef(branch) + ':' + fetched],
-      this.transport(remote, credential));
+      { ...this.transport(remote, credential), timeoutMs });
     const commit = await this.ref(fetched);
     if (!commit) throw new SourceError('incomplete');
     return commit;
   }
 
-  async follow(remote: string, branch: string, previous: string | undefined, head: string, credential: GitCredential) {
+  async follow(remote: string, branch: string, previous: string | undefined, head: string, credential: GitCredential, timeoutMs: number) {
     if (!existsSync(this.gitDir)) await this.initialize(branch);
-    const commit = await this.fetch(remote, branch, credential);
+    const commit = await this.fetch(remote, branch, credential, timeoutMs);
     if (commit !== head) throw new SourceError('changed');
     if (previous && (await this.counts(previous, commit)).ahead) throw new SourceError('live-diverged');
     return (await this.tree(commit)).edition;

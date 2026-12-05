@@ -11,14 +11,25 @@ import { discover, memberToken, OpenLabClient, repositoryId, serviceOrigin, type
 export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
 export type ManagedSource = { kind: 'service'; serviceId: string; repositoryId: string; name: string; repositoryKind: Repository['kind'] };
 type Connection = ServiceInfo & { origin: string; username: string; certificate?: string };
-type Subscription = ManagedSource & { id: string; kbId: string; branch: string; cursor?: string; stopped?: boolean; authRequired?: boolean };
+type Subscription = ManagedSource & { id: string; kbId: string; branch: string; cursor?: string; stopped?: boolean; authRequired?: boolean;
+  diverged?: boolean; restart?: boolean; restore?: boolean };
 export type LiveReceipt = { sourceId: string; kbId: string; commit: string; importedAt: string; revision: string };
 type State = { current?: string; connections: Record<string, Connection>; subscriptions: Record<string, Subscription> };
-type Status = { state: 'live' | 'offline' | 'updating' | 'error'; issue?: string; reset?: boolean };
-type Worker = { abort: AbortController; job: Promise<void> };
+type SubscriptionView = ManagedSource & { id: string; kbId: string; branch: string; stopped?: boolean; vault?: string } & Partial<LiveReceipt> & Status;
+type Status = { state: 'live' | 'offline' | 'updating' | 'busy' | 'error'; issue?: string; reset?: boolean };
+type Worker = { abort: AbortController; job?: Promise<void>; wake?: (id: string) => void };
 type Access = { connection: Connection; client: OpenLabClient; credential: GitCredential };
 type Checkout = (id: string, repo: Pick<Repository, 'kbId' | 'kind'>, signal: AbortSignal) => SourceGit;
 type Failure = (error: unknown) => { issue: string };
+const isBusy = (issue: string) => issue === 'git-busy' || issue === 'service-busy';
+const offline = (issue: string) => issue === 'service-offline' || issue === 'git-offline';
+const needsSignIn = (issue: string) => issue === 'service-auth' || issue === 'git-auth';
+const jitter = (max: number) => Math.floor(Math.random() * max);
+const metadataTimeout = 30_000;
+function liveFetchTimeout() {
+  const requested = Number(process.env.OEP_KB_LIVE_FETCH_TIMEOUT_MS);
+  return Number.isSafeInteger(requested) && requested >= 1_000 && requested <= 1_800_000 ? requested : 120_000;
+}
 
 const serviceKey = (connection: Connection) => 'OEP_KB_SERVICE_' + createHash('sha256')
   .update(JSON.stringify([connection.serviceId, connection.origin, connection.username])).digest('hex').toUpperCase();
@@ -38,6 +49,8 @@ export class OpenLab {
   readonly #tokens = new Map<string, string>();
   readonly #workers = new Map<string, Worker>();
   readonly #status = new Map<string, Status>();
+  readonly #refreshes = new Map<string, AbortController>();
+  #enabled = false;
   #closed = false;
   #stateUnreadable = false;
 
@@ -76,13 +89,22 @@ export class OpenLab {
     this.persist({ ...this.#state, subscriptions: { ...this.#state.subscriptions, [subscription.id]: subscription } });
   }
 
-  start() { for (const id of Object.keys(this.#state.subscriptions)) this.startOne(id); }
+  start() {
+    if (this.#closed) return;
+    this.#enabled = true;
+    for (const serviceId of Object.keys(this.#state.connections)) this.startService(serviceId);
+  }
+
+  pause() {
+    this.#enabled = false;
+    for (const worker of this.#workers.values()) worker.abort.abort();
+    for (const [id, status] of this.#status) this.#status.set(id, { ...status, state: 'offline', issue: undefined, reset: undefined });
+  }
 
   async stop() {
     this.#closed = true;
-    const active = [...this.#workers.values()];
-    for (const worker of active) worker.abort.abort();
-    await Promise.allSettled(active.map(worker => worker.job));
+    this.pause();
+    await Promise.allSettled([...this.#workers.values()].map(worker => worker.job));
     this.#tokens.clear();
   }
 
@@ -128,8 +150,9 @@ export class OpenLab {
     const origin = serviceOrigin(input.url);
     const token = typeof input.token === 'string' ? input.token.trim() : undefined;
     if (!memberToken(token)) throw new SourceError('service-auth');
-    const known = Object.values(this.#state.connections).find(item => item.origin === origin)?.certificate;
-    const { cert, info } = await discover(origin, known, input.fingerprint, signal);
+    const known = Object.values(this.#state.connections).find(item => item.origin === origin);
+    const { cert, info } = await discover(origin, known?.certificate, input.fingerprint, signal, input.useSystemTrust === true);
+    if (known && info.serviceId !== known.serviceId) throw new SourceError('identity-changed');
     const username = await new OpenLabClient(origin, token, cert).member(signal);
     signal.throwIfAborted();
     if (this.#closed) throw new GitError('cancelled');
@@ -142,24 +165,31 @@ export class OpenLab {
     for (const item of affected) subscriptions[item.id] = { ...item, authRequired: undefined };
     this.persist({ current: info.serviceId, connections: { ...this.#state.connections, [info.serviceId]: connection }, subscriptions });
     this.#tokens.set(key, token);
-    await Promise.allSettled(affected.map(item => this.stopOne(item.id)));
-    for (const item of affected) this.startOne(item.id);
+    const worker = this.#workers.get(info.serviceId);
+    worker?.abort.abort();
+    await worker?.job;
+    this.startService(info.serviceId);
     return { connection: details(connection) };
   }
 
   private receipts() {
-    return new Map(this.#store.liveSourceEditions().map(({ vault, receipt }) => {
+    return new Map(this.#store.liveSourceEditions(true).map(({ vault, receipt, active }) => {
       const parsed = JSON.parse(receipt) as LiveReceipt;
-      return [parsed.sourceId, { ...parsed, vault }];
+      return [parsed.sourceId, { ...parsed, vault, active }];
     }));
   }
 
-  subscriptions() {
+  subscriptions(): SubscriptionView[] {
     const receipts = this.receipts();
     return Object.values(this.#state.subscriptions).map(item => {
-      const { cursor: _cursor, authRequired, ...source } = item;
-      const status = this.#status.get(item.id) ?? (authRequired ? { state: 'error', issue: 'service-auth' } : { state: 'offline' });
-      return { ...source, ...status, ...receipts.get(item.id) };
+      const { cursor: _cursor, authRequired, diverged, restart: _restart, restore, ...source } = item;
+      const receipt = receipts.get(item.id);
+      const removed = receipt && !receipt.active && !restore;
+      const status = this.#status.get(item.id) ?? (authRequired ? { state: 'error', issue: 'service-auth' } :
+        diverged ? { state: 'error', issue: 'live-diverged' } : { state: 'offline' });
+      if (removed) return { ...source, stopped: true, state: 'offline' };
+      const { active, ...edition } = receipt ?? {};
+      return { ...source, ...status, ...(active && edition) };
     });
   }
 
@@ -175,8 +205,9 @@ export class OpenLab {
       const item = this.#state.subscriptions[id];
       if (!item) throw new SourceError('invalid-input');
       this.saveSubscription({ ...item, stopped: true });
-      await this.stopOne(id);
-      if (this.#state.subscriptions[id].stopped) this.#status.set(id, { state: 'offline' });
+      this.#refreshes.get(id)?.abort();
+      this.#status.set(id, { state: 'offline' });
+      if (!this.activeSubscriptions(item.serviceId).length) this.#workers.get(item.serviceId)?.abort.abort();
       return {};
     }
     const access = this.access(input.serviceId);
@@ -194,12 +225,17 @@ export class OpenLab {
     signal.throwIfAborted();
     const previous = Object.values(this.#state.subscriptions).find(item => item.serviceId === info.serviceId && item.repositoryId === id && item.branch === branch);
     if (previous && previous.kbId !== repo.kbId) throw new SourceError('identity-changed');
-    const subscription = { ...previous, ...this.source(info.serviceId, repo), id: previous?.id ?? randomUUID(), kbId: repo.kbId,
-      branch, stopped: undefined, authRequired: undefined };
+    const idToUse = previous?.id ?? randomUUID();
+    const installed = this.receipts().get(idToUse);
+    const restart = previous?.restart || previous?.diverged;
+    const subscription = { ...previous, ...this.source(info.serviceId, repo), id: idToUse, kbId: repo.kbId, branch,
+      stopped: undefined, authRequired: undefined, diverged: undefined, restart,
+      ...(restart && { cursor: undefined }), restore: installed && !installed.active || undefined };
     this.saveSubscription(subscription);
-    const current = this.#workers.get(subscription.id);
-    if (current?.abort.signal.aborted || previous?.authRequired) await current?.job;
-    this.startOne(subscription.id);
+    this.#refreshes.get(subscription.id)?.abort();
+    if (this.#enabled) this.#status.set(subscription.id, { state: 'updating' });
+    this.startService(info.serviceId);
+    this.#workers.get(info.serviceId)?.wake?.(subscription.id);
     return { subscription: subscription.id };
   }
 
@@ -231,97 +267,161 @@ export class OpenLab {
 
   origin(source: ManagedSource) { return this.#state.connections[source.serviceId]?.origin; }
 
-  private startOne(id: string) {
-    const item = this.#state.subscriptions[id];
-    if (this.#closed || this.#workers.has(id) || item.stopped || item.authRequired) return;
-    const abort = new AbortController();
-    this.#status.set(id, { state: 'updating' });
-    const job = this.watch(id, abort.signal).catch(error => {
-      if (!abort.signal.aborted) this.#status.set(id, { state: 'error', ...this.#failure(error) });
-    }).finally(() => this.#workers.delete(id));
-    this.#workers.set(id, { abort, job });
+  private activeSubscriptions(serviceId: string) {
+    const receipts = this.receipts();
+    return Object.values(this.#state.subscriptions).filter(item => {
+      const installed = receipts.get(item.id);
+      return item.serviceId === serviceId && !item.stopped && !item.authRequired && (!installed || installed.active || item.restore);
+    });
   }
 
-  private async stopOne(id: string) {
-    const worker = this.#workers.get(id);
-    worker?.abort.abort();
-    await worker?.job;
+  private startService(serviceId: string) {
+    if (!this.#enabled || this.#workers.has(serviceId) || !this.activeSubscriptions(serviceId).length) return;
+    const worker: Worker = { abort: new AbortController() };
+    this.#workers.set(serviceId, worker);
+    worker.job = this.watch(serviceId, worker).catch(error => {
+      if (worker.abort.signal.aborted) return;
+      for (const item of this.activeSubscriptions(serviceId)) {
+        this.#status.set(item.id, { state: 'error', ...this.#failure(error) });
+      }
+    }).finally(() => {
+      this.#workers.delete(serviceId);
+      if (worker.abort.signal.aborted) this.startService(serviceId);
+    });
   }
 
-  private async watch(id: string, signal: AbortSignal) {
+  private async watch(serviceId: string, worker: Worker) {
+    const { signal } = worker.abort;
     let backoff = 500;
     while (!signal.aborted) {
       const started = Date.now();
       try {
-        const access = this.access(this.#state.subscriptions[id].serviceId);
-        const info = await this.checkService(access, AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
+        const access = this.access(serviceId);
+        const info = await this.checkService(access, AbortSignal.any([signal, AbortSignal.timeout(metadataTimeout)]));
         if (!info.events) throw new SourceError('live-unavailable');
-        await this.stream(id, access, signal);
+        await this.stream(serviceId, access, info.serviceEvents, worker);
         throw new SourceError('service-offline');
       } catch (error) {
         if (signal.aborted) return;
-        const issue = this.#failure(error).issue;
-        const offline = ['service-offline', 'service-busy', 'git-offline'].includes(issue) || error instanceof DOMException && error.name === 'TimeoutError';
-        this.#status.set(id, { ...this.#status.get(id), state: offline ? 'offline' : 'error', issue: offline && issue === 'operation-failed' ? 'service-offline' : issue });
-        if (issue === 'service-auth' || issue === 'git-auth') {
-          this.#tokens.delete(serviceKey(this.connection(this.#state.subscriptions[id].serviceId)));
-          this.saveSubscription({ ...this.#state.subscriptions[id], authRequired: true });
+        const { issue } = this.#failure(error instanceof DOMException && error.name === 'TimeoutError' ? new SourceError('service-offline') : error);
+        const items = this.activeSubscriptions(serviceId);
+        for (const item of items) this.#status.set(item.id, { ...this.#status.get(item.id),
+          state: isBusy(issue) ? 'busy' : offline(issue) ? 'offline' : 'error', issue });
+        if (needsSignIn(issue)) {
+          this.#tokens.delete(serviceKey(this.connection(serviceId)));
+          const subscriptions = { ...this.#state.subscriptions };
+          for (const item of items) subscriptions[item.id] = { ...item, authRequired: true };
+          this.persist({ ...this.#state, subscriptions });
           return;
         }
+        if (!items.length) return;
       }
       if (Date.now() - started > 20_000) backoff = 500;
-      await delay(backoff + Math.floor(Math.random() * backoff / 4), undefined, { signal, ref: false }).catch(() => {});
+      await delay(backoff + jitter(backoff / 4), undefined, { signal, ref: false }).catch(() => {});
       backoff = Math.min(backoff * 2, 30_000);
     }
   }
 
-  private async stream(id: string, access: Access, signal: AbortSignal) {
+  private async stream(serviceId: string, access: Access, shared: boolean, worker: Worker) {
+    const first = this.activeSubscriptions(serviceId)[0];
+    if (!first) return;
     const abort = new AbortController();
-    const streamSignal = AbortSignal.any([signal, abort.signal]);
-    const item = this.#state.subscriptions[id];
-    let cursor = item.cursor;
+    const signal = AbortSignal.any([worker.abort.signal, abort.signal]);
+    const due = new Map<string, number>();
+    const retry = new Map<string, number>();
+    let cursor = first.cursor;
     let ready = false;
-    let dirty = false;
     let job: Promise<void> | undefined;
     let fatal: unknown;
-    const enqueue = () => {
-      dirty = true;
-      if (job || !ready || streamSignal.aborted) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!ready || signal.aborted || job || !due.size) return;
+      timer = setTimeout(run, Math.max(0, Math.min(...due.values()) - Date.now()));
+      timer.unref();
+    };
+    const queue = (id: string, wait = 0) => {
+      const when = Date.now() + wait;
+      // A push must not bypass an outstanding rate-limit backoff.
+      if (!retry.has(id) || !due.has(id)) due.set(id, Math.min(due.get(id) ?? when, when));
+      schedule();
+    };
+    const enqueueAll = () => {
+      const items = this.activeSubscriptions(serviceId);
+      if (!items.length) worker.abort.abort();
+      for (const item of items) queue(item.id);
+    };
+
+    const run = () => {
       job = (async () => {
-        while (dirty && !streamSignal.aborted) {
-          dirty = false;
+        for (const [id, when] of due) {
+          if (signal.aborted || when > Date.now()) continue;
+          due.delete(id);
+          const item = this.activeSubscriptions(serviceId).find(candidate => candidate.id === id);
+          if (!item) continue;
           const checked = cursor;
+          const refresh = new AbortController();
+          this.#refreshes.set(id, refresh);
+          const refreshSignal = AbortSignal.any([signal, refresh.signal]);
           try {
-            const issue = await this.refresh(item, access, AbortSignal.any([streamSignal, AbortSignal.timeout(90_000)]));
-            streamSignal.throwIfAborted();
+            const issue = await this.refresh(item, access, refreshSignal);
+            refreshSignal.throwIfAborted();
+            retry.delete(id);
             const current = this.#state.subscriptions[id];
-            if (checked !== current.cursor) this.saveSubscription({ ...current, cursor: checked });
-            this.#status.set(id, { ...this.#status.get(id), state: 'live', issue });
+            if (checked !== current.cursor || current.diverged || current.restart || current.restore) {
+              this.saveSubscription({ ...current, cursor: checked, ...(!issue && { diverged: undefined, restart: undefined, restore: undefined }) });
+            }
+            this.#status.set(id, { state: 'live', issue });
           } catch (error) {
-            if (streamSignal.aborted) return;
+            if (refreshSignal.aborted) continue;
             const { issue } = this.#failure(error);
-            if (['service-auth', 'service-busy', 'service-offline', 'git-auth', 'git-offline', 'service-certificate'].includes(issue)) {
+            if (needsSignIn(issue) || offline(issue) || issue === 'service-certificate') {
               fatal = error;
               abort.abort();
               return;
             }
-            this.#status.set(id, { ...this.#status.get(id), state: 'error',
-              issue: ['invalid-folder', 'knowledge-package-invalid'].includes(issue) ? 'knowledge-package-invalid' : issue });
+            if (issue === 'live-diverged' && !item.diverged) this.saveSubscription({ ...item, diverged: true });
+            const busy = isBusy(issue);
+            this.#status.set(id, { ...this.#status.get(id), state: busy ? 'busy' : 'error',
+              issue: ['invalid-folder', 'knowledge-package-invalid'].includes(issue) ? 'knowledge-package-invalid' :
+                issue === 'git-timeout' ? 'live-fetch-timeout' : issue });
+            if (busy || issue === 'git-timeout') {
+              const backoff = Math.min((retry.get(id) ?? 500) * 2, 30_000);
+              retry.set(id, backoff);
+              due.set(id, Date.now() + backoff + jitter(backoff));
+            } else retry.delete(id);
+          } finally { this.#refreshes.delete(id); }
+        }
+      })().catch(error => { fatal = error; abort.abort(); }).finally(() => { job = undefined; schedule(); });
+    };
+
+    worker.wake = id => queue(id);
+    const reconcile = setInterval(enqueueAll, 30_000);
+    reconcile.unref();
+    try {
+      const target = shared ? undefined : { kb: first.repositoryId, branch: first.branch };
+      for await (const event of access.client.events(target, cursor, signal)) {
+        cursor = event.cursor;
+        if (event.kind === 'reset') {
+          for (const item of this.activeSubscriptions(serviceId)) {
+            this.#status.set(item.id, { ...this.#status.get(item.id) ?? { state: 'updating' }, reset: true });
+          }
+        } else if (event.kind === 'ready') {
+          ready = true;
+          enqueueAll();
+        } else if ('target' in event) {
+          for (const item of this.activeSubscriptions(serviceId)) {
+            if (item.repositoryId === event.target.kb && item.branch === event.target.branch) queue(item.id, jitter(750));
           }
         }
-      })().finally(() => { job = undefined; if (dirty) enqueue(); });
-    };
-    const timer = setInterval(enqueue, 30_000);
-    timer.unref();
-    try {
-      for await (const event of access.client.events(item.repositoryId, item.branch, cursor, streamSignal)) {
-        cursor = event.cursor;
-        if (event.kind === 'reset') this.#status.set(id, { ...this.#status.get(id) ?? { state: 'updating' }, reset: true });
-        if (event.kind === 'ready') ready = true;
-        enqueue();
       }
+    } catch (error) {
+      throw fatal ?? error;
     } finally {
-      clearInterval(timer);
+      worker.wake = undefined;
+      clearInterval(reconcile);
+      clearTimeout(timer);
       abort.abort();
       await job;
       if (fatal) throw fatal;
@@ -330,14 +430,25 @@ export class OpenLab {
 
   private async refresh(item: Subscription, { client, credential }: Access, signal: AbortSignal) {
     const previous = this.receipts().get(item.id);
-    const repo = await client.get(item.repositoryId, signal);
+    if (previous && !previous.active && !item.restore) return;
+    const metadata = AbortSignal.timeout(metadataTimeout);
+    const metadataSignal = AbortSignal.any([signal, metadata]);
+    const [repo, branches] = await Promise.all([
+      client.get(item.repositoryId, metadataSignal), client.branches(item.repositoryId, metadataSignal),
+    ]).catch(error => { throw metadata.aborted ? new SourceError('service-offline') : error; });
     if (repo.kbId !== item.kbId || repo.kind !== item.repositoryKind) throw new SourceError('identity-changed');
-    const branch = (await client.branches(item.repositoryId, signal)).find(row => row.name === item.branch);
+    const branch = branches.find(row => row.name === item.branch);
     if (!branch) throw new SourceError('live-branch-missing');
-    if (branch.oid === previous?.commit) return;
+    if (branch.oid === previous?.commit && !item.restart && !item.restore) {
+      this.#store.trimLiveSourceHistory(previous.vault);
+      return;
+    }
+    const fetchTimeout = liveFetchTimeout();
     this.#status.set(item.id, { ...this.#status.get(item.id), state: 'updating' });
-    const git = this.#checkout(item.id, repo, signal);
-    const candidate = await git.follow(repo.remote, item.branch, previous?.commit, branch.oid, credential);
+    const deadline = AbortSignal.timeout(fetchTimeout + 60_000);
+    const git = this.#checkout(item.id, repo, AbortSignal.any([signal, deadline]));
+    const candidate = await git.follow(repo.remote, item.branch, item.restart ? undefined : previous?.commit, branch.oid, credential,
+      fetchTimeout).catch(error => { throw deadline.aborted ? new GitError('timeout') : error; });
     signal.throwIfAborted();
     if (!candidate) {
       if (previous) throw new SourceError('incomplete');
@@ -345,6 +456,6 @@ export class OpenLab {
     }
     const receipt: LiveReceipt = { sourceId: item.id, kbId: item.kbId, commit: branch.oid, importedAt: new Date().toISOString(),
       revision: candidate.snapshot.publication.revision };
-    this.#store.importLiveSourceEdition(candidate.portable, item.id, JSON.stringify(receipt));
+    this.#store.importLiveSourceEdition(candidate.portable, item.id, JSON.stringify(receipt), item.restore);
   }
 }

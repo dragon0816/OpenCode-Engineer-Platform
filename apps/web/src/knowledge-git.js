@@ -22,6 +22,7 @@ const subscriptionStates = {
   expired: message('knowledge.git-state-expired'),
 };
 const problems = {
+  busy: message('kbSources.service-busy'),
   offline: message('knowledge.git-problem-offline'),
   auth: message('knowledge.git-problem-auth'),
   'not-found': message('knowledge.git-problem-not-found'),
