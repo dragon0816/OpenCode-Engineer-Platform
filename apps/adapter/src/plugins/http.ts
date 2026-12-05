@@ -124,7 +124,7 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
         if (typeof method !== 'string' || !/^[a-z]+\.[a-z]+(?:\.[a-z]+)?$/.test(method) || Object.keys(rest).length ||
           !params || typeof params !== 'object' || Array.isArray(params)) throw new HttpError(400, 'plugin-runtime-input');
         if (method.startsWith('knowledge.') || method.startsWith('settings.')) response.setHeader('Cache-Control', 'no-store');
-        if (method === 'bi.inspect') {
+        if (method === 'bi.inspect' || method === 'bi.source' || method === 'bi.create') {
           const client = new AbortController();
           const disconnect = () => client.abort();
           response.once('close', disconnect);

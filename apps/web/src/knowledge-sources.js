@@ -35,6 +35,8 @@ const issues = {
   'git-auth': message('kbSources.git-auth'),
   'git-rejected': message('kbSources.git-rejected'),
   'git-not-found': message('kbSources.git-not-found'),
+  'git-cancelled': message('kbSources.git-cancelled'),
+  'git-timeout': message('kbSources.git-timeout'),
   'git-failed': message('kbSources.git-failed'),
   'knowledge-package-sensitive': message('kbSources.knowledge-package-sensitive'),
   'knowledge-import-changed': message('kbSources.knowledge-import-changed'),
@@ -79,6 +81,28 @@ function status() {
   return el;
 }
 
+export function sourceStop(id) {
+  let operation;
+  const stop = button(message('kbSources.stop'), () => {
+    stop.disabled = true;
+    operation?.abort();
+  });
+  stop.id = id;
+  stop.hidden = true;
+  return { button: stop, async run(action) {
+    operation = new AbortController();
+    stop.hidden = stop.disabled = false;
+    try { return await action(operation.signal); }
+    catch (error) {
+      if (operation.signal.aborted) throw new LocalizedError(issues['git-cancelled']);
+      throw error;
+    } finally {
+      operation = undefined;
+      stop.hidden = true;
+    }
+  } };
+}
+
 export function sourcePicker(id, choose, { importing = false, changed = () => {} } = {}) {
   const container = node('fieldset');
   container.id = id;
@@ -119,8 +143,10 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   const git = node('div');
   const credentials = node('details');
   credentials.append(node('summary', message('kbSources.credentials')), label(message('kbSources.username'), user), label(message('kbSources.token'), secret));
+  const sshHelp = node('details');
+  sshHelp.append(node('summary', message('kbSources.ssh-help-title')), node('p', message('kbSources.ssh-help')));
   if (!importing) git.append(label(message('kbSources.git-mode'), mode));
-  git.append(label(message('kbSources.remote'), remote), label(message('kbSources.branch'), branch), credentials);
+  git.append(label(message('kbSources.remote'), remote), label(message('kbSources.branch'), branch), credentials, sshHelp);
   const unavailable = node('p', message('kbSources.coming-soon'));
   container.append(node('legend', message('kbSources.source')), label(message('kbSources.source-type'), kind), pathFields, git, unavailable, feedback);
   function draw() {
@@ -178,8 +204,9 @@ export function bindSourceAuthor(api, signal) {
   const create = button(message('kbSources.create-branch'), () => void run('branch', { branch: newBranch.value.trim(), create: true }));
   const swap = button(message('kbSources.switch-branch'), () => void run('branch', { branch: branches.value }));
   const refresh = button(message('kbSources.refresh'), () => void run('status'));
+  const operation = sourceStop('kb-git-stop');
   for (const [key, el] of Object.entries({ commit, pull, push, merge, abort, create, swap, refresh })) el.id = 'kb-git-' + key;
-  controls.append(commit, pull, push, merge, abort, refresh);
+  controls.append(commit, pull, push, merge, abort, refresh, operation.button);
   gitScope.append(node('legend', message('kbSources.git')), details, checkout, changedFiles, label(message('kbSources.commit-message'), commitMessage), controls,
     label(message('kbSources.branches'), branches), swap, label(message('kbSources.new-branch'), newBranch), create, comparison);
   panel.append(heading, where, save, gitScope, feedback);
@@ -219,7 +246,8 @@ export function bindSourceAuthor(api, signal) {
     draw();
     if (action !== 'status') setText(feedback, message('kbSources.working'));
     try {
-      const result = await api.call('bi.source', { vault: target, action, ...params });
+      const call = stop => api.call('bi.source', { vault: target, action, ...params }, stop);
+      const result = ['pull', 'push', 'merge'].includes(action) ? await operation.run(call) : await call();
       if (target !== vault || signal.aborted) return;
       comparison.hidden = !result?.comparison;
       if (result?.comparison) {
@@ -263,14 +291,18 @@ export function bindSourceImport(refreshVaults) {
   const feedback = status();
   const separate = button(message('kbSources.import-separate'), () => void install(true));
   separate.hidden = true;
-  form.append(picker.container, submit, separate, feedback);
+  const operation = sourceStop('kb-import-stop');
+  let busy = false;
+  form.append(picker.container, submit, separate, operation.button, feedback);
   async function install(asSeparate = false) {
-    if (submit.disabled || form.inert) return;
-    form.inert = true;
+    if (submit.disabled || busy) return;
+    busy = picker.container.disabled = submit.disabled = true;
     setText(feedback, message('kbSources.working'));
     separate.hidden = true;
     try {
-      const result = await request(endpoint, { data: { ...picker.read(), separate: asSeparate } });
+      const data = { ...picker.read(), separate: asSeparate };
+      const call = signal => request(endpoint, { data, signal });
+      const result = data.kind === 'git' ? await operation.run(call) : await call();
       separate.hidden = !['identity-changed', 'knowledge-import-changed'].includes(result.issue);
       sourceResult(result);
       await refreshVaults(result.id);
@@ -278,7 +310,8 @@ export function bindSourceImport(refreshVaults) {
     } catch (error) { setText(feedback, errorText(error)); }
     finally {
       picker.clearSecret();
-      form.inert = false;
+      busy = picker.container.disabled = false;
+      submit.disabled = !picker.usable();
       submit.focus();
     }
   }
@@ -302,6 +335,7 @@ export function importProvenance(vault, refreshVaults) {
     details.append(node('dt', term), node('dd', value));
   }
   const feedback = status();
+  const operation = sourceStop('kb-reimport-stop');
   const retry = button(message('kbSources.reimport'), () => void reimport());
   const relocate = button(message('kbSources.relocate'), async () => {
     const kind = /\.oepkb$/i.test(receipt.path) ? 'file' : 'folder';
@@ -315,7 +349,8 @@ export function importProvenance(vault, refreshVaults) {
     relocate.disabled = true;
     setText(feedback, message('kbSources.working'));
     try {
-      const result = sourceResult(await request(endpoint, { data: { vault: vault.id, path } }));
+      const call = signal => request(endpoint, { data: { vault: vault.id, path }, signal });
+      const result = sourceResult(receipt.kind === 'git' ? await operation.run(call) : await call());
       await refreshVaults(result.id);
       document.querySelector('#kb-source-provenance button')?.focus();
       setText(document.querySelector('#kb-source-provenance [role=status]') ?? feedback, message('kbSources.imported'));
@@ -326,6 +361,7 @@ export function importProvenance(vault, refreshVaults) {
   actions.className = 'knowledge-pager';
   actions.append(retry);
   if (receipt.path) actions.append(relocate);
+  actions.append(operation.button);
   panel.append(details, actions, feedback);
   return panel;
 }

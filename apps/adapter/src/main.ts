@@ -1332,23 +1332,28 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const input = proposalHeader && method === 'POST' ? await body(request, 16 * 1024) : undefined;
       const approved = await claimProposal(input);
       try {
-        const result = await knowledgeGit.handle(path.slice(knowledgeGitPath.length), method, () => input ? Promise.resolve(input) : body(request, 16 * 1024));
+        const client = new AbortController();
+        response.once('close', () => client.abort());
+        if (response.destroyed) return;
+        const result = await knowledgeGit.handle(path.slice(knowledgeGitPath.length), method,
+          () => input ? Promise.resolve(input) : body(request, 16 * 1024), client.signal);
         approved?.finish(true);
-        send(response, 200, result);
+        if (!response.destroyed) send(response, 200, result);
       } finally { approved?.finish(false); }
       return;
     }
     if (knowledgeSources && path === '/api/knowledge/sources' && method === 'POST') {
       const input = await body(request, 16 * 1024);
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      if (response.destroyed) return;
       if (input.action === 'pick') {
         if (input.kind !== 'folder' && input.kind !== 'file') throw new HttpError(400, 'knowledge-package-invalid');
-        const client = new AbortController();
-        response.once('close', () => client.abort());
         const [path] = await (referencePicker ?? pickLocalReference)(input.kind, input.locale === 'en' ? 'en' : 'zh-TW', client.signal, 'bi-sources');
         if (!response.destroyed) send(response, 200, { path });
       } else {
-        try { send(response, 200, await knowledgeSources.import(input)); }
-        catch (error) { send(response, 200, sourceFailure(error)); }
+        const result = await knowledgeSources.import(input, client.signal).catch(sourceFailure);
+        if (!response.destroyed) send(response, 200, result);
       }
       return;
     }

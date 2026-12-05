@@ -57,7 +57,7 @@ export function sourceFailure(error: unknown) {
   if (error instanceof SourceDivergence) return { issue: error.issue, comparison: error.comparison };
   if (error instanceof SourceError) return { issue: error.issue, ...(error.file && { file: error.file }) };
   if (error instanceof PortableError) return { issue: error.code };
-  if (error instanceof GitError) return { issue: error.reason === 'failed' ? 'git-failed' : error.reason === 'git-missing' ? error.reason : 'git-' + error.reason };
+  if (error instanceof GitError) return { issue: error.reason === 'git-missing' ? error.reason : 'git-' + error.reason };
   if (error instanceof WorkspacePathError || error instanceof GitEditionError || error instanceof SyntaxError) return { issue: 'invalid-folder' };
   if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return { issue: 'incomplete' };
   return { issue: 'operation-failed' };
@@ -80,10 +80,10 @@ export class KnowledgeSources {
     this.git = new GitRunner(this.root, { authoring: true });
   }
 
-  private checkout(id: string) {
+  private checkout(id: string, signal?: AbortSignal) {
     const parent = join(this.root, 'c');
     mkdirSync(parent, { recursive: true });
-    return new SourceGit(this.git, join(parent, id.slice(0, 16)), this.portable.secret);
+    return new SourceGit(this.git, join(parent, id.slice(0, 16)), this.portable.secret, signal);
   }
 
   private bindingPath(vault: string) {
@@ -136,15 +136,16 @@ export class KnowledgeSources {
     return { username: account, token };
   }
 
-  async create(input: Record<string, unknown>, build: (id: string, snapshot?: Snapshot) => ReturnType<DocumentExtraction['createWorkspace']>) {
+  async create(input: Record<string, unknown>, build: (id: string, snapshot?: Snapshot) => ReturnType<DocumentExtraction['createWorkspace']>,
+    signal?: AbortSignal) {
     if (input.kind !== 'local' && input.kind !== 'sharepoint' && input.kind !== 'git') throw new SourceError('invalid-input');
-    if (input.kind === 'sharepoint') return { imported: await this.import(input) };
+    if (input.kind === 'sharepoint') return { imported: await this.import(input, signal) };
     const source = input.kind === 'git' ? this.gitSource(input, input.mode === 'clone') : folderSource(input);
     const sourceId = randomUUID();
     const vault = sourceVaultPrefix + sourceId;
     let candidate: Candidate | undefined;
     let observed: string | undefined;
-    const git = source.kind === 'git' ? this.checkout(sourceId) : undefined;
+    const git = source.kind === 'git' ? this.checkout(sourceId, signal) : undefined;
     try {
       if (source.kind === 'git') {
         const credential = this.credential(source);
@@ -157,6 +158,7 @@ export class KnowledgeSources {
         observed = observedFolder(source.path);
         if (observed) candidate = readFolder(source.path);
       }
+      if (signal?.aborted) throw new GitError('cancelled');
       if (candidate && candidate.snapshot.vault.kind !== 'bi') throw new SourceError('invalid-folder');
       const edition = candidate && readPortable(candidate.portable);
       const snapshot = edition && { ...edition.snapshot, biEdition: {
@@ -174,14 +176,14 @@ export class KnowledgeSources {
     }
   }
 
-  async author(vault: string, action: string, input: Record<string, unknown>) {
+  async author(vault: string, action: string, input: Record<string, unknown>, signal?: AbortSignal) {
     const binding = this.binding(vault);
     if (!binding) return action === 'status' ? null : Promise.reject(new SourceError('invalid-input'));
     const busyKey = binding.kind === 'git' ? binding.sourceId : binding.path.toLowerCase();
     if (this.active.has(busyKey)) throw new SourceError('busy');
     this.active.add(busyKey);
     try {
-      const git = binding.kind === 'git' ? this.checkout(binding.sourceId) : undefined;
+      const git = binding.kind === 'git' ? this.checkout(binding.sourceId, signal) : undefined;
       if (action === 'status') return { binding, revision: this.authorEdition(vault),
         git: git && await git.status(binding.kind === 'git' ? binding.remote : undefined) };
       if (action === 'save') {
@@ -221,19 +223,19 @@ export class KnowledgeSources {
     return this.knowledge.sourceImports().map(({ vault, receipt }) => ({ vault, ...JSON.parse(receipt) as Receipt }));
   }
 
-  private async candidate(source: Source, branch?: string): Promise<Candidate> {
+  private async candidate(source: Source, branch?: string, signal?: AbortSignal): Promise<Candidate> {
     if (source.kind !== 'git') {
       const synced = source.kind === 'sharepoint';
       if (/\.oepkb$/i.test(source.path)) return readPackage(source.path, synced);
       return readFolder(source.path, synced);
     }
     if (!source.remote) throw new SourceError('git-remote');
-    const git = this.checkout(randomUUID());
+    const git = this.checkout(randomUUID(), signal);
     try { return await git.clone(source.remote, branch, this.credential(source), false); }
     finally { rmSync(git.worktree, { recursive: true, force: true }); }
   }
 
-  async import(input: Record<string, unknown>) {
+  async import(input: Record<string, unknown>, signal?: AbortSignal) {
     const previous = typeof input.vault === 'string' ? this.imports().find(({ vault }) => vault === input.vault) : undefined;
     if (input.vault !== undefined && !previous) throw new SourceError('invalid-input');
     if (!previous && input.kind !== 'local' && input.kind !== 'sharepoint' && input.kind !== 'git') throw new SourceError('invalid-input');
@@ -242,7 +244,8 @@ export class KnowledgeSources {
       folderSource({ kind: previous.kind, path: relocated ? input.path : previous.path, library: previous.library }) :
       input.kind === 'git' ? this.gitSource(input) : folderSource(input);
     const branch = previous?.branch ?? (source.kind === 'git' && input.branch ? gitBranch(input.branch) : undefined);
-    const candidate = await this.candidate(source, branch);
+    const candidate = await this.candidate(source, branch, signal);
+    if (signal?.aborted) throw new GitError('cancelled');
     const revision = candidate.snapshot.publication.revision;
     const matching = previous ?? (input.separate === true ? undefined : this.imports().find(receipt => receipt.kind === source.kind && (source.kind === 'git' ?
       receipt.kind === 'git' && receipt.remote === source.remote && receipt.branch === candidate.branch :

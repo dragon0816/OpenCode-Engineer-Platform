@@ -461,6 +461,7 @@ export class PluginRuntime {
     const { extraction, picker, inbox, modelNotes, run, bundles, sources } = this.biAccess(grant);
     const { signal } = grant.stop;
     signal.throwIfAborted();
+    const requestSignal = client ? AbortSignal.any([signal, client]) : signal;
     const candidateRepair = Boolean(sources) || gte(grant.plugin.manifest.version, '1.6.0');
     switch (method) {
       case 'bi.sourcepick': {
@@ -471,7 +472,7 @@ export class PluginRuntime {
       }
       case 'bi.source': {
         requirePlugin(sources, 'runtime-forbidden');
-        try { return await sources.author(text(params.vault, 192), text(params.action, 30), params); }
+        try { return await sources.author(text(params.vault, 192), text(params.action, 30), params, requestSignal); }
         catch (error) { return sourceFailure(error); }
       }
       case 'bi.catalog': {
@@ -593,16 +594,16 @@ export class PluginRuntime {
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
         if (method === 'bi.create') requirePlugin(params.folder === undefined, 'runtime-input');
         const title = params.title === undefined ? undefined : text(params.title, 100);
-          if (method === 'bi.create' && sources) {
-            requirePlugin(params.source && typeof params.source === 'object' && !Array.isArray(params.source), 'runtime-input');
-            try {
-              const created = await sources.create(params.source as Record<string, unknown>, (id, snapshot) => {
-                this.active(grant);
-                return extraction.createWorkspace(title, params.schema, params.allowModel as boolean, params.domains, id, snapshot);
-              });
-              return { ...created, choices: extraction.choices(true) };
-            } catch (error) { return sourceFailure(error); }
-          }
+        if (method === 'bi.create' && sources) {
+          requirePlugin(params.source && typeof params.source === 'object' && !Array.isArray(params.source), 'runtime-input');
+          try {
+            const created = await sources.create(params.source as Record<string, unknown>, (id, snapshot) => {
+              this.active(grant);
+              return extraction.createWorkspace(title, params.schema, params.allowModel as boolean, params.domains, id, snapshot);
+            }, requestSignal);
+            return { ...created, choices: extraction.choices(true) };
+          } catch (error) { return sourceFailure(error); }
+        }
         const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel, params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
@@ -627,7 +628,7 @@ export class PluginRuntime {
           domain: params.domain === undefined ? undefined : text(params.domain, 100),
           card: params.card === undefined ? undefined : text(params.card, 192), dashboard: params.dashboard === true,
           preview: params.preview === true, run: params.run === undefined ? undefined : id(params.run) }, run,
-        client ? AbortSignal.any([signal, client]) : signal);
+        requestSignal);
       }
       case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label, params.confidential);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);

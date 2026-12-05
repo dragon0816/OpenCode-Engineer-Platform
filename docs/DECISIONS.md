@@ -3575,3 +3575,10 @@ Local folders store immutable editions behind a current-generation pointer. Shar
 Consumer imports record the knowledge base ID, binding ID, source locator, edition digest, and import time. An explicit re-import updates the active edition in the existing knowledge store. Generic Git pilot subscriptions retain their last verified edition, verification receipts, assistant bindings, and query policy after upgrade. Legacy checks become explicit re-imports.
 
 The managed OEP Knowledge Service is listed as coming soon. This slice defines the client interface for discovery, repository and branch operations, and events.
+
+## 2026-12-05 Isolate knowledge source imports and preserve manual Git publishing
+
+- Local folder and SharePoint imports read the working tree and skip `.git` metadata. OEP's Git client operates on its own repositories with isolated configuration, lazy fetch disabled, and file transport enabled only for an explicit local Git remote. Local Git pushes use a fixed receive service with hooks and checked-out branch updates disabled.
+- Source-owned builds use `kb-src-` identifiers. Existing standalone builds retain their identifiers and resolve to their originating plugin using its run records. Each builder lists its own published targets.
+- Folder saves acquire a lock with the writer's PID, process start time and lock timestamp. A later writer can recover a dead owner's lock. Repeated saves reuse identical editions, and the folder retains three generations. SharePoint package imports check for conflict copies that match the selected package.
+- Explicit Git operations stay active until they finish or the user selects Stop. Legacy subscriptions retain their verified edition and query policy. The old subscribe and check routes reject requests without contacting Git. The legacy publishing view offers a manual retry for previously failed or queued pushes.

@@ -1818,3 +1818,11 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] Owner re-asks 「設定中的整合是幹嘛用的，為什麼跟atlas有關」 in the installed GUI.
 - [ ] Gemini Google sign-in failure: waiting for the machine, account type and error screenshot.
 - [ ] TP401555: reconnect at its current address, then the 1.0.49 acceptance (needs upgrade approval).
+
+## Knowledge Base sources review fixes (2026-12-05)
+
+- [x] Read working-tree files for local and SharePoint imports. Scope local Git transport to explicit remotes and isolate Git configuration.
+- [x] Route new and previous Knowledge Base builds to their owner. Keep the two target catalogs separate and reject legacy draft imports from the Knowledge Base plugin.
+- [x] Detect OneDrive conflict copies, recover dead folder writers, reuse identical editions, and retain three generations.
+- [x] Provide Stop for user-initiated Git transfers and document SSH agent setup in both help languages.
+- [x] Keep legacy Git subscriptions static and retain manual retry in the legacy publishing view.

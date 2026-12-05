@@ -1,12 +1,12 @@
 // Runs the supported Git executable as an external process for knowledge-base publishing.
 // No shell, fixed argument arrays, an isolated configuration (no system/global config, hooks,
 // credential helpers, proxies or prompts) and credentials passed only through the child environment.
-import { execFile } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 
 export type GitCredential = { username: string; token: string };
-export type GitFailure = 'git-missing' | 'offline' | 'auth' | 'rejected' | 'not-found' | 'failed';
+export type GitFailure = 'git-missing' | 'offline' | 'auth' | 'rejected' | 'not-found' | 'failed' | 'cancelled' | 'timeout';
 
 export class GitError extends Error {
   readonly reason: GitFailure;
@@ -52,6 +52,11 @@ export function remoteLocation(value: unknown) {
   if (isAbsolute(text) && (process.platform !== 'win32' || /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(text))) return text;
 }
 
+export const localGitRemote = (remote: string) => isAbsolute(remote) || /^file:\/\//i.test(remote);
+
+type GitOptions = { gitDir?: string; input?: string | Buffer; credential?: GitCredential; signal?: AbortSignal;
+  localTransport?: boolean; unattended?: boolean };
+
 export function redact(text: string, secrets: readonly string[]) {
   let value = text;
   for (const secret of secrets) if (secret.length >= 4) value = value.split(secret).join('[redacted]');
@@ -89,15 +94,24 @@ export class GitRunner {
 
   get available() { return Boolean(this.executable); }
 
+  receivePack(remote: string) {
+    // Git starts a separate service for a file remote and drops the client's -c settings.
+    // Keep server-side hooks and checked-out branch updates disabled for that local service.
+    return localGitRemote(remote) ? ['--receive-pack=git -c "core.hooksPath=$OEP_KB_NO_HOOKS" -c core.fsmonitor=false ' +
+      '-c core.alternateRefsCommand= -c receive.denyCurrentBranch=refuse -c receive.autogc=false receive-pack'] : [];
+  }
+
   private environment(credential?: GitCredential) {
     mkdirSync(this.hooks, { recursive: true });
     if (!existsSync(this.config)) writeFileSync(this.config, '');
     const env: NodeJS.ProcessEnv = {};
     for (const key of keptEnvironment) if (process.env[key] !== undefined) env[key] = process.env[key];
     Object.assign(env, {
-      HOME: this.home, USERPROFILE: this.home, XDG_CONFIG_HOME: this.home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: this.config,
+      HOME: this.home, USERPROFILE: this.home, XDG_CONFIG_HOME: this.home, GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: this.config, GIT_CONFIG_SYSTEM: this.config, GIT_NO_LAZY_FETCH: '1', GIT_ATTR_NOSYSTEM: '1',
       GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS: '', GCM_INTERACTIVE: 'never', GIT_OPTIONAL_LOCKS: '0',
       GIT_NO_REPLACE_OBJECTS: '1', GIT_PROTOCOL_FROM_USER: '0', LC_ALL: 'C',
+      OEP_KB_NO_HOOKS: this.hooks,
     });
     if (credential) {
       // Passed through the child environment only: never in arguments, URLs, files or logs.
@@ -114,14 +128,14 @@ export class GitRunner {
       env.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
       env.GIT_SSH_VARIANT = 'ssh';
       env.GIT_SSH_COMMAND = '"$OEP_KB_SSH" -F "$OEP_KB_SSH_CONFIG" -o BatchMode=yes -o StrictHostKeyChecking=yes ' +
-        '-o "UserKnownHostsFile=$OEP_KB_KNOWN_HOSTS" -o IdentityFile=none -o ForwardAgent=no';
+        '-o "UserKnownHostsFile=$OEP_KB_KNOWN_HOSTS" -o PreferredAuthentications=publickey -o IdentityFile=none -o ForwardAgent=no';
     }
     return env;
   }
 
-  private baseArgs() {
+  private baseArgs(localTransport: boolean) {
     return ['-c', `core.hooksPath=${this.hooks}`, '-c', 'credential.helper=', '-c', 'core.askPass=', '-c', 'core.fsmonitor=false',
-      '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.file.allow=always',
+      '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', `protocol.file.allow=${localTransport ? 'always' : 'never'}`,
       '-c', 'http.followRedirects=false', '-c', 'http.proxy=', '-c', 'core.symlinks=false', '-c', 'core.autocrlf=false', '-c', 'core.longpaths=true',
       '-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true', '-c', 'receive.fsckObjects=true',
       '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'init.defaultBranch=published', '-c', 'advice.detachedHead=false',
@@ -129,25 +143,62 @@ export class GitRunner {
   }
 
   /** Runs git with a fixed argument array. Errors carry only a classified reason; output is redacted. */
-  run(args: readonly string[], options: { gitDir?: string; input?: string | Buffer; credential?: GitCredential; env?: Record<string, string> } = {}) {
+  run(args: readonly string[], options: GitOptions = {}) {
+    const { signal } = options;
+    if (signal?.aborted) return Promise.reject(new GitError('cancelled'));
     if (!this.executable) return Promise.reject(new GitError('git-missing'));
-    const env = { ...this.environment(options.credential), ...options.env };
-    const fullArgs = [...this.baseArgs(), ...(options.gitDir ? ['--git-dir', options.gitDir] : []), ...args];
+    const env = this.environment(options.credential);
+    const fullArgs = [...this.baseArgs(options.localTransport === true), ...(options.gitDir ? ['--git-dir', options.gitDir] : []), ...args];
     const secrets = options.credential ? [options.credential.token, env.GIT_CONFIG_VALUE_0 ?? ''] : [];
     return new Promise<Buffer>((resolve, reject) => {
-      const child = execFile(this.executable!, fullArgs, { shell: false, windowsHide: true, encoding: 'buffer', env,
-        maxBuffer: outputLimit, timeout: this.timeout, cwd: this.home }, (error, stdout, stderr) => {
-        if (!error) { resolve(stdout); return; }
-        const message = redact(Buffer.from(stderr ?? '').toString('utf8'), secrets);
-        reject(Object.assign(new GitError((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'git-missing' : classify(message)),
+      const windows = process.platform === 'win32';
+      const child = spawn(this.executable!, fullArgs, { shell: false, windowsHide: true, detached: !windows, env, cwd: this.home });
+      let timedOut = false;
+      let failed: NodeJS.ErrnoException | undefined;
+      let exceeded = false;
+      const cancel = () => {
+        if (!child.pid) return;
+        if (!windows) {
+          try { process.kill(-child.pid, 'SIGKILL'); } catch { /* The process group already exited. */ }
+          return;
+        }
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        const system = process.env.SystemRoot ?? 'C:\\Windows';
+        spawnSync(join(system, 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)],
+          { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+        child.kill();
+      };
+      function collect(stream: NodeJS.ReadableStream) {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        stream.on('data', (chunk: Buffer) => {
+          if (exceeded) return;
+          size += chunk.length;
+          if (size > outputLimit) { exceeded = true; cancel(); }
+          else chunks.push(chunk);
+        });
+        return chunks;
+      }
+      const stdout = collect(child.stdout);
+      const stderr = collect(child.stderr);
+      const timer = options.unattended && this.timeout > 0 ? setTimeout(() => { timedOut = true; cancel(); }, this.timeout) : undefined;
+      signal?.addEventListener('abort', cancel, { once: true });
+      child.on('error', error => { failed = error; });
+      child.once('close', code => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        if (signal?.aborted || timedOut) { reject(new GitError(timedOut ? 'timeout' : 'cancelled')); return; }
+        if (code === 0 && !failed && !exceeded) { resolve(Buffer.concat(stdout)); return; }
+        const message = redact(Buffer.concat(stderr).toString('utf8'), secrets);
+        reject(Object.assign(new GitError(failed?.code === 'ENOENT' ? 'git-missing' : classify(message)),
           { diagnostic: message.slice(0, 2000) }));
       });
-      if (options.input !== undefined) child.stdin?.end(options.input);
-      else child.stdin?.end();
+      child.stdin.on('error', () => { /* Report failures from the Git process. */ });
+      child.stdin.end(options.input);
     });
   }
 
-  async text(args: readonly string[], options: Parameters<GitRunner['run']>[1] = {}) {
+  async text(args: readonly string[], options: GitOptions = {}) {
     return (await this.run(args, options)).toString('utf8').trim();
   }
 }

@@ -1,6 +1,7 @@
 // Capabilities → Knowledge → 「發布方式」: offline package and Git publishing (LAN pilot), plus Git subscriptions.
 import { errorText, request, sampleKnowledgeID, serverText } from './api.js';
 import { formatDate, message, optionText, resolveText, setText } from './i18n.js';
+import { sourceStop } from './knowledge-sources.js';
 
 const endpoint = '/api/capabilities/knowledge/git';
 const imported = (id) => /^(?:oepkb|share)\//.test(id);
@@ -28,6 +29,8 @@ const problems = {
   rejected: message('knowledge.git-problem-rejected'),
   'remote-changed': message('knowledge.git-problem-remote-changed'),
   'git-missing': message('knowledge.git-problem-git-missing'),
+  timeout: message('kbSources.git-timeout'),
+  cancelled: message('kbSources.git-cancelled'),
   'knowledge-git-signature': message('knowledge.git-problem-signature'),
   'knowledge-git-invalid': message('knowledge.git-problem-invalid'),
   'knowledge-git-rollback': message('knowledge.git-problem-rollback'),
@@ -212,11 +215,13 @@ export function bindKnowledgeGit(container, refreshVaults) {
     if (latest.error) rows.push([message('knowledge.git-issue'), problem(latest.error)]);
     body.append(details(element('dl', undefined, 'knowledge-git-edition'), rows));
     if (['committed', 'queued', 'failed'].includes(latest.state) && settings.remoteUrl && latest.revision === view.revision) {
-      const publish = button(message('knowledge.git-publish'), async () => {
+      const operation = sourceStop('knowledge-git-publish-stop');
+      const caption = latest.state === 'committed' ? message('knowledge.git-publish') : message('knowledge.git-retry-publish');
+      const publish = button(caption, async () => {
         publish.disabled = true;
         setText(status, message('capabilities.working'));
         try {
-          const result = await request(endpoint + '/publish', { data: { vault: vault.id, revision: latest.revision } });
+          const result = await operation.run(signal => request(endpoint + '/publish', { data: { vault: vault.id, revision: latest.revision }, signal }));
           await render(result.outcome === 'published' ? message('knowledge.git-published-result', { sequence: result.sequence }) :
             result.outcome === 'queued' ? message('knowledge.git-queued-result') :
               result.outcome === 'conflict' ? message('knowledge.git-conflict-result') :
@@ -224,7 +229,7 @@ export function bindKnowledgeGit(container, refreshVaults) {
         } catch (error) { setText(status, errorText(error)); publish.disabled = false; }
       }, true);
       publish.id = 'knowledge-git-publish';
-      body.append(publish);
+      body.append(publish, operation.button);
     }
   }
 
@@ -243,7 +248,7 @@ export function bindKnowledgeGit(container, refreshVaults) {
     if (subscription.offline && subscription.leaseExpiresAt) rows.push([message('knowledge.git-lease'), formatDate(subscription.leaseExpiresAt)]);
     if (subscription.error) rows.push([message('knowledge.git-issue'), problem(subscription.error)]);
     body.append(details(list, rows));
-    const check = button(message(subscription.frozen ? 'kbSources.reimport' : 'knowledge.git-check'), async () => {
+    const check = button(message('knowledge.git-check'), async () => {
       check.disabled = true;
       setText(status, message('capabilities.working'));
       try {
@@ -261,7 +266,8 @@ export function bindKnowledgeGit(container, refreshVaults) {
       } catch (error) { if (live()) setText(status, errorText(error)); }
     });
     const actions = element('div', undefined, 'knowledge-pager');
-    actions.append(check, remove);
+    if (!subscription.frozen) actions.append(check);
+    actions.append(remove);
     body.append(actions);
   }
 

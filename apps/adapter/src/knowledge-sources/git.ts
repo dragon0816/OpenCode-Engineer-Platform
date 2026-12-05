@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { decodeText, detect } from '../../../../scripts/phase0/secret-scan.mjs';
 import { sensitiveKnowledgeText } from '../../../../packages/knowledge/src/portable.ts';
-import { GitError, GitRunner, remoteLocation, type GitCredential } from '../knowledge-git/git.ts';
+import { GitError, GitRunner, localGitRemote, remoteLocation, type GitCredential } from '../knowledge-git/git.ts';
 import { isObjectId, readTree } from '../knowledge-git/tree.ts';
 import { projectRepoUrl } from '../runs/project-repository.ts';
 import { decodeFolder, readFolder, SourceError, writeEdition } from './folder.ts';
@@ -39,30 +39,34 @@ export class SourceGit {
 
   private readonly git: GitRunner;
   private readonly secret: (text: string) => boolean;
+  private readonly signal?: AbortSignal;
 
-  constructor(git: GitRunner, worktree: string, secret: (text: string) => boolean) {
+  constructor(git: GitRunner, worktree: string, secret: (text: string) => boolean, signal?: AbortSignal) {
     this.git = git;
     this.secret = secret;
     this.worktree = worktree;
     this.gitDir = join(worktree, '.git');
+    this.signal = signal;
   }
 
-  private run(args: string[], options: { credential?: GitCredential; input?: string } = {}) {
-    return this.git.run(['--work-tree', this.worktree, '-C', this.worktree, ...args], { gitDir: this.gitDir, ...options });
+  private run(args: string[], options: Parameters<GitRunner['run']>[1] = {}) {
+    return this.git.run(['--work-tree', this.worktree, '-C', this.worktree, ...args], { gitDir: this.gitDir, signal: this.signal, ...options });
   }
 
   private async text(args: string[]) { return (await this.run(args)).toString('utf8').trim(); }
 
   async initialize(branch: string, remote?: string, credential?: GitCredential) {
-    if (remote && await this.git.text(['ls-remote', '--refs', '--', remote], { credential })) throw new SourceError('git-remote-not-empty');
+    if (remote && await this.git.text(['ls-remote', '--refs', '--', remote], this.transport(remote, credential))) {
+      throw new SourceError('git-remote-not-empty');
+    }
     mkdirSync(this.worktree, { recursive: true });
-    await this.git.run(['init', '--quiet', '--template=', '--initial-branch=' + branch, this.worktree]);
+    await this.git.run(['init', '--quiet', '--template=', '--initial-branch=' + branch, this.worktree], { signal: this.signal });
   }
 
   async clone(remote: string, branch?: string, credential?: GitCredential, materialize = true) {
     // Validate the selected commit tree before placing external data on disk.
     await this.git.run(['clone', '--no-local', '--no-checkout', '--no-tags', '--no-recurse-submodules', '--template=',
-      ...(branch ? ['--branch', branch] : []), '--', remote, this.worktree], { credential });
+      ...(branch ? ['--branch', branch] : []), '--', remote, this.worktree], this.transport(remote, credential));
     const result = await this.snapshot();
     if (materialize) await this.run(['reset', '--hard', result.commit]);
     return result;
@@ -81,7 +85,7 @@ export class SourceGit {
     const commit = await this.ref(ref);
     if (!commit) throw new SourceError('incomplete');
     const branch = ref === 'HEAD' ? await this.text(['rev-parse', '--abbrev-ref', 'HEAD']) : await this.branch();
-    return { ...decodeFolder(await readTree(this.git, this.gitDir, commit)), commit, branch: branch === 'HEAD' ? undefined : gitBranch(branch) };
+    return { ...decodeFolder(await readTree(this.git, this.gitDir, commit, this.signal)), commit, branch: branch === 'HEAD' ? undefined : gitBranch(branch) };
   }
 
   private async branch() { return gitBranch(await this.text(['symbolic-ref', '--short', 'HEAD'])); }
@@ -114,7 +118,7 @@ export class SourceGit {
     }
     // Only the previously verified canonical tree may be replaced.
     if (status.commit) {
-      const old = await readTree(this.git, this.gitDir, status.commit);
+      const old = await readTree(this.git, this.gitDir, status.commit, this.signal);
       if (decodeFolder(old).digest === digest) return digest;
       for (const name of old.keys()) rmSync(join(this.worktree, name));
     }
@@ -129,18 +133,21 @@ export class SourceGit {
     if (status.merging && await this.text(['diff', '--name-only', '--diff-filter=U'])) throw new SourceError('git-merge-conflict');
     await this.run(['add', '--all', '--', '.']);
     const tree = await this.text(['write-tree']);
-    this.checkIdentity(decodeFolder(await readTree(this.git, this.gitDir, tree)), kbId);
+    this.checkIdentity(decodeFolder(await readTree(this.git, this.gitDir, tree, this.signal)), kbId);
     await this.run([...author, 'commit', '--no-verify', '-m', message.trim()]);
-    return this.status();
   }
 
   private checkIdentity(edition: { kbId: string }, kbId: string) {
     if (edition.kbId !== kbId) throw new SourceError('identity-changed');
   }
 
+  private transport(remote: string, credential?: GitCredential) {
+    return { credential, signal: this.signal, localTransport: localGitRemote(remote) };
+  }
+
   private async fetch(remote: string, branch: string, credential?: GitCredential) {
     await this.run(['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--', remote, '+' + branchRef(branch) + ':' + fetched],
-      { credential });
+      this.transport(remote, credential));
     return this.snapshot(fetched);
   }
 
@@ -152,7 +159,10 @@ export class SourceGit {
   private async compare(ours: string, theirs: string, counts: { ahead: number; behind: number }): Promise<never> {
     let base: string;
     try { base = await this.text(['merge-base', ours, theirs]); }
-    catch { throw new SourceError('git-diverged'); }
+    catch (error) {
+      if (this.signal?.aborted) throw error;
+      throw new SourceError('git-diverged');
+    }
     const files = async (commit: string) => (await this.text(['diff', '--name-status', '--no-renames', base, commit]))
       .split('\n').filter(Boolean);
     const [local, remote] = await Promise.all([files(ours), files(theirs)]);
@@ -166,10 +176,9 @@ export class SourceGit {
     if (commit) {
       const { ahead, behind } = await this.counts(commit, edition.commit);
       if (ahead && behind) await this.compare(commit, edition.commit, { ahead, behind });
-      if (ahead || !behind) return this.status(remote);
+      if (ahead || !behind) return;
     }
     await this.run(['merge', '--ff-only', edition.commit]);
-    return this.status(remote);
   }
 
   async merge(remote: string, kbId: string, credential?: GitCredential) {
@@ -178,29 +187,26 @@ export class SourceGit {
     this.checkIdentity(edition, kbId);
     try { await this.run([...author, 'merge', '--no-commit', '--no-ff', edition.commit]); }
     catch (error) {
-      if (!existsSync(join(this.gitDir, 'MERGE_HEAD'))) throw error;
+      if (this.signal?.aborted || !existsSync(join(this.gitDir, 'MERGE_HEAD'))) throw error;
     }
-    return this.status(remote);
   }
 
   async abort() {
     if (!existsSync(join(this.gitDir, 'MERGE_HEAD'))) throw new SourceError('git-no-merge');
     await this.run(['merge', '--abort']);
-    return this.status();
   }
 
   async switch(branch: string, create: boolean, kbId: string) {
     const status = await this.clean();
-    if (status.branch === branch && !create) return status;
+    if (status.branch === branch && !create) return;
     if (!create) this.checkIdentity(await this.snapshot(branchRef(branch)), kbId);
     if (create && !status.commit) throw new SourceError('git-no-commit');
     await this.run(['switch', ...(create ? ['--create', branch] : ['--', branch])]);
-    return this.status();
   }
 
   private async remoteHead(remote: string, branch: string, credential?: GitCredential) {
     const ref = branchRef(branch);
-    const result = await this.git.text(['ls-remote', '--refs', '--', remote, ref], { credential });
+    const result = await this.git.text(['ls-remote', '--refs', '--', remote, ref], this.transport(remote, credential));
     if (!result) return;
     const [commit, actual] = result.split('\t');
     if (!isObjectId(commit) || actual !== ref) throw new SourceError('git-failed');
@@ -272,7 +278,7 @@ export class SourceGit {
     if (!commit) throw new SourceError('git-no-commit');
     this.checkIdentity(await this.snapshot(), kbId);
     const upstream = await this.remoteHead(remote, branch, credential);
-    if (upstream === commit) return this.status(remote);
+    if (upstream === commit) return;
     if (upstream) {
       const edition = await this.fetch(remote, branch, credential);
       if (edition.commit !== upstream) throw new SourceError('changed');
@@ -284,13 +290,17 @@ export class SourceGit {
     if (await this.remoteHead(remote, branch, credential) !== upstream) throw new SourceError('changed');
     try {
       // Pin the source OID. Git's ordinary push rejects a non-fast-forward remote update.
-      await this.run(['push', '--no-follow-tags', '--recurse-submodules=no', '--', remote, commit + ':' + branchRef(branch)], { credential });
+      await this.run(['push', '--no-follow-tags', '--recurse-submodules=no', ...this.git.receivePack(remote), '--', remote,
+        commit + ':' + branchRef(branch)], this.transport(remote, credential));
     } catch (error) {
+      if (this.signal?.aborted) throw error;
       let actual: string | undefined;
       try { actual = await this.remoteHead(remote, branch, credential); }
-      catch { throw new SourceError('git-push-unknown'); }
+      catch (verificationError) {
+        if (this.signal?.aborted) throw verificationError;
+        throw new SourceError('git-push-unknown');
+      }
       if (actual !== commit) throw error;
     }
-    return this.status(remote);
   }
 }

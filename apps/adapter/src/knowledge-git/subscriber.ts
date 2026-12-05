@@ -9,7 +9,7 @@ import { GitEditionError, publishedRef, reconstructEdition, verifyTag, type Rele
 import { fingerprint, parsePublicKey } from '../../../../packages/knowledge/src/git/sshsig.ts';
 import { PortableError } from '../../../../packages/knowledge/src/portable.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
-import { GitError, remoteLocation, type GitRunner } from './git.ts';
+import { GitError, localGitRemote, remoteLocation, type GitRunner } from './git.ts';
 import { credentialInput, KnowledgeGitError, readCredential, type Secrets } from './publisher.ts';
 import type { KnowledgeGitState, SubscriptionRow } from './state.ts';
 import { commitParents, isObjectId, readTree } from './tree.ts';
@@ -63,6 +63,7 @@ export class KnowledgeSubscriber {
   }
 
   async subscribe(input: Record<string, unknown>) {
+    if (this.frozen) throw new KnowledgeGitError('knowledge-git-subscriptions-frozen');
     const url = remoteLocation(input.url);
     if (!url) throw new KnowledgeGitError('knowledge-git-invalid-remote');
     let publicKey: string;
@@ -111,21 +112,23 @@ export class KnowledgeSubscriber {
   }
 
   /** Checks one subscription. Concurrent checks of the same subscription share one run. */
-  check(id: string) {
+  check(id: string, unattended = false) {
+    if (this.frozen) return Promise.reject(new KnowledgeGitError('knowledge-git-subscriptions-frozen'));
     const existing = this.running.get(id);
     if (existing) return existing;
-    const run = this.checkOnce(id).finally(() => this.running.delete(id));
+    const run = this.checkOnce(id, unattended).finally(() => this.running.delete(id));
     this.running.set(id, run);
     return run;
   }
 
   async checkAll() {
+    if (this.frozen) return;
     for (const row of this.state.subscriptions()) {
-      try { await this.check(row.id); } catch { /* recorded on the subscription */ }
+      try { await this.check(row.id, true); } catch { /* recorded on the subscription */ }
     }
   }
 
-  private async checkOnce(id: string) {
+  private async checkOnce(id: string, unattended: boolean) {
     const row = this.state.subscription(id);
     if (!row) throw new KnowledgeGitError('knowledge-git-not-found');
     const now = this.clock();
@@ -138,7 +141,7 @@ export class KnowledgeSubscriber {
       // Fetch only the publication branch and release tags into a private namespace.
       await this.git.run(['fetch', '--no-tags', '--force', '--prune', '--no-write-fetch-head', '--', row.url,
         `+${publishedRef}:refs/oep/head`, '+refs/tags/oep-release/*:refs/oep/tags/*'],
-      { gitDir, credential: readCredential(this.secrets, row.credentialRef) });
+      { gitDir, credential: readCredential(this.secrets, row.credentialRef), localTransport: localGitRemote(row.url), unattended });
     } catch (error) {
       const reason = error instanceof GitError ? error.reason : 'failed';
       const state = reason === 'auth' ? 'blocked' : reason === 'not-found' && row.sequence === null ? 'pending' : 'offline';

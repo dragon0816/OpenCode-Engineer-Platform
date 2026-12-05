@@ -1,7 +1,7 @@
 import { errorText, request } from './api.js';
 import { openBrowserLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
-import { bindSourceAuthor, sourcePicker, sourceResult } from './knowledge-sources.js';
+import { bindSourceAuthor, sourcePicker, sourceResult, sourceStop } from './knowledge-sources.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { canAcknowledgeConversion, conversionControls, conversionCheckList, showConversionComparison } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
@@ -286,7 +286,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     changed: controls,
   }) : undefined;
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal) : undefined;
+  const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
   sourceActions.append(createWorkspace);
+  if (sourceOperation) sourceActions.append(sourceOperation.button);
   if (!multiSource) sourceActions.append(importWorkspace);
   library.append(...(location ? [location.container] : []), sourceActions, sourceStatus, ...(sourceAuthor ? [sourceAuthor.panel] : []));
   const domainManager = element('div', undefined, 'domain-manager');
@@ -1364,10 +1366,12 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   async function createKnowledgeBase() {
     setText(sourceStatus, message('biBuilder.creatingWorkspace'));
     const domains = initialDomains.value.split(/[,，]/u).map(name => name.trim()).filter(Boolean);
+    const source = location?.read();
+    const call = stop => api.call('bi.create', { title: title.value.trim() || undefined,
+      schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
     let result;
     try {
-      result = sourceResult(await api.call('bi.create', { title: title.value.trim() || undefined,
-        schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(location && { source: location.read() }) }));
+      result = sourceResult(source?.kind === 'git' ? await sourceOperation.run(call) : await call());
     } finally { location?.clearSecret(); }
     if (result.imported) {
       setText(sourceStatus, message('kbSources.imported'));

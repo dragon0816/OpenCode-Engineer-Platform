@@ -310,5 +310,5 @@ test('Git push scans intermediate commits even when the credential file was remo
   await run('rm', 'synthetic.txt');
   await run('commit', '-m', 'Remove synthetic fixture');
   await assert.rejects(sources.author(author.vault, 'push', {}), expectIssue('git-secret'));
-  assert.equal(await git.text(['ls-remote', remote]), '');
+  assert.equal(await git.text(['ls-remote', remote], { localTransport: true }), '');
 });
