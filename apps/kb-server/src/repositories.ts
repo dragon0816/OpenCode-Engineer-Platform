@@ -52,11 +52,11 @@ export class Repositories {
   async settle() { await Promise.allSettled(this.#work.values()); }
 
   async initialize() {
-    const api = this.forge.api.bind(this.forge);
-    const group = await api('/orgs/' + org).catch(allowMissing);
-    if (!group) await api('/orgs', 'POST', { username: org, visibility: 'private' });
-    const teams = await api<{ id: number; name: string }[]>('/orgs/' + org + '/teams');
-    const team = teams.find(item => item.name === memberTeam) ?? await api<{ id: number }>(
+    const forge = this.forge;
+    const group = await forge.api('/orgs/' + org).catch(allowMissing);
+    if (!group) await forge.api('/orgs', 'POST', { username: org, visibility: 'private' });
+    const teams = await forge.api<{ id: number; name: string }[]>('/orgs/' + org + '/teams');
+    const team = teams.find(item => item.name === memberTeam) ?? await forge.api<{ id: number }>(
       '/orgs/' + org + '/teams', 'POST', {
         name: memberTeam, permission: 'write', units_map: { 'repo.code': 'write' },
         includes_all_repositories: true, can_create_org_repo: false,
@@ -71,27 +71,27 @@ export class Repositories {
   addMember(name: string) {
     return this.#serialize('member:' + name, async () => {
       if (!memberPattern.test(name) || name === 'oep-bootstrap' || name === org) throw new HttpError(400, 'Invalid member name.');
-      const api = this.forge.api.bind(this.forge);
+      const forge = this.forge;
       let account = this.state.member(name);
       if (account?.active && account.expires > Date.now()) throw new HttpError(409, 'Revoke the current token before issuing another.');
       const password = randomSecret();
       if (!account) {
-        const user = await api<{ id: number }>('/users/' + name).catch(allowMissing) ??
-          await api<{ id: number }>('/admin/users', 'POST', {
+        const user = await forge.api<{ id: number }>('/users/' + name).catch(allowMissing) ??
+          await forge.api<{ id: number }>('/admin/users', 'POST', {
             username: name, email: name + '@oep.invalid', password, restricted: true, visibility: 'private',
             must_change_password: false, send_notify: false,
           });
         this.state.saveMember(name, user.id);
         account = this.state.member(name)!;
       }
-      await api('/admin/users/' + name, 'PATCH', { login_name: name, source_id: 0, password, must_change_password: false });
-      await api('/teams/' + this.#team + '/members/' + name, 'PUT');
+      await forge.api('/admin/users/' + name, 'PATCH', { login_name: name, source_id: 0, password, must_change_password: false });
+      await forge.api('/teams/' + this.#team + '/members/' + name, 'PUT');
       if (account.tokenName) {
-        await api('/users/' + name + '/tokens/' + account.tokenName, 'DELETE', undefined,
+        await forge.api('/users/' + name + '/tokens/' + account.tokenName, 'DELETE', undefined,
           'Basic ' + Buffer.from(name + ':' + password).toString('base64')).catch(allowMissing);
       }
       const tokenName = 'oep-' + randomUUID();
-      const { sha1: token } = await api<{ sha1: string }>('/users/' + name + '/tokens', 'POST',
+      const { sha1: token } = await forge.api<{ sha1: string }>('/users/' + name + '/tokens', 'POST',
         { name: tokenName, scopes: ['write:repository'] }, 'Basic ' + Buffer.from(name + ':' + password).toString('base64'));
       if (!oidPattern.test(token)) throw new HttpError(502, 'Gitea did not issue a member token.');
       const expires = this.state.setToken(name, tokenName, token);
@@ -139,18 +139,18 @@ export class Repositories {
   }
 
   async #initializeRepo(kb: KB) {
-    const api = this.forge.api.bind(this.forge);
+    const forge = this.forge;
     const base = repoApi(kb.id);
-    const repo = await api<{ private: boolean }>(base).catch(allowMissing) ?? await api<{ private: boolean }>(
+    const repo = await forge.api<{ private: boolean }>(base).catch(allowMissing) ?? await forge.api<{ private: boolean }>(
       '/orgs/' + org + '/repos', 'POST', { name: repoName(kb.id), auto_init: true, private: true, default_branch: 'main' });
     if (!repo.private) throw new HttpError(503, 'Gitea repository must be private.');
-    const existing = await api(base + '/contents/manifest.json').catch(allowMissing);
+    const existing = await forge.api(base + '/contents/manifest.json').catch(allowMissing);
     if (!existing) {
       const schema = Buffer.from(canonical({ id: 'default', version: 1, kind: kb.kind }) + '\n');
       const manifest = { format: 'oep-kb-source/1', kbId: kb.kbId, kind: kb.kind, schema: { id: 'default', version: 1 },
         edition: null, entries: [{ path: 'schemas/default.json', bytes: schema.length, sha256: sha256(schema) }] };
-      const readme = await api<{ sha: string }>(base + '/contents/README.md').catch(allowMissing);
-      await api(base + '/contents', 'POST', {
+      const readme = await forge.api<{ sha: string }>(base + '/contents/README.md').catch(allowMissing);
+      await forge.api(base + '/contents', 'POST', {
         branch: 'main', message: 'Initialize knowledge base',
         files: [
           { operation: 'create', path: 'manifest.json', content: Buffer.from(canonical(manifest) + '\n').toString('base64') },
@@ -165,13 +165,13 @@ export class Repositories {
   }
 
   async #ensureWebhook(id: string) {
-    const api = this.forge.api.bind(this.forge);
+    const forge = this.forge;
     const base = repoApi(id) + '/hooks';
     const url = this.forge.config.internalOrigin + '/gitea/push';
-    const hooks = await api<{ id: number; config: { url?: string }; active: boolean }[]>(base);
+    const hooks = await forge.api<{ id: number; config: { url?: string }; active: boolean }[]>(base);
     const existing = hooks.find(hook => hook.config.url?.endsWith('/gitea/push'));
     if (existing?.config.url === url && existing.active) return;
-    await api(existing ? base + '/' + existing.id : base, existing ? 'PATCH' : 'POST', {
+    await forge.api(existing ? base + '/' + existing.id : base, existing ? 'PATCH' : 'POST', {
       type: 'gitea', config: { url, content_type: 'json', secret: this.forge.secrets.hook }, events: ['push'], active: true,
     });
   }

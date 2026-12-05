@@ -36,7 +36,7 @@ function isLoopback(node: ts.Node | undefined) {
   return node.getText().replace(/\s/g, '') === "[127,0,0,1].join('.')";
 }
 
-test('OEP JavaScript and TypeScript use loopback TCP listeners and no UDP sockets', () => {
+test('OEP uses loopback TCP listeners except for the configured KB LAN ingress, and no UDP sockets', () => {
   const paths = ['apps', 'packages', 'scripts/windows', 'scripts/plugins', 'scripts/knowledge',
     'scripts/phase0/probe-http.ts', 'scripts/phase0/probe-listeners.ts',
     'scripts/phase0/probe-redaction.ts', 'scripts/phase0/secret-scan.mjs'];
@@ -75,11 +75,13 @@ test('OEP JavaScript and TypeScript use loopback TCP listeners and no UDP socket
           const first = value(firstArgument);
           const namedPipe = path === 'apps/launcher/src/browser.ts' && callee.getText(file) === 'lock.listen' &&
             first && ts.isTemplateExpression(first) && first.head.text.startsWith('\\\\.\\pipe\\');
+          const kbLan = path === 'apps/kb-server/src/server.ts' && callee.getText(file) === 'lan.listen' &&
+            firstArgument?.getText(file) === 'config.apiPort' && secondArgument?.getText(file) === 'config.host';
           const host = first && ts.isObjectLiteralExpression(first) ? first.properties.findLast(property =>
             !ts.isPropertyAssignment(property) || property.name.getText(file).replace(/^['"]|['"]$/g, '') === 'host') : undefined;
           const address = first && ts.isObjectLiteralExpression(first) ?
             host && ts.isPropertyAssignment(host) ? host.initializer : undefined : secondArgument;
-          if (!namedPipe && !isLoopback(value(address))) report(node, `${method} requires an explicit loopback host`);
+          if (!namedPipe && !kbLan && !isLoopback(value(address))) report(node, `${method} requires an explicit loopback host`);
         }
       }
       ts.forEachChild(node, check);

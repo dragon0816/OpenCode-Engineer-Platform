@@ -99,10 +99,10 @@ function publicOrigin(config: Config, request: IncomingMessage, route: Route) {
   throw new HttpError(421, 'The request hostname does not match this KB tunnel.');
 }
 
-function listen(server: Server, port: number, host: string) {
+function startListener(server: Server, start: (ready: () => void) => void) {
   return new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, host, () => { server.off('error', reject); resolve(); });
+    start(() => { server.off('error', reject); resolve(); });
   });
 }
 
@@ -237,7 +237,7 @@ export async function startServer(config: Config) {
         json(response, 200, { revoked: true });
       } else throw new HttpError(404, 'Not found.');
     }));
-    await listen(internal, config.internalPort, loopback);
+    await startListener(internal, ready => internal.listen(config.internalPort, '127.0.0.1', ready));
     servers.push(internal);
     await backend.start();
     await repos.initialize();
@@ -457,11 +457,12 @@ export async function startServer(config: Config) {
     const lan = config.insecure ? createServer(publicHandler('lan')) : createHttpsServer({
       cert: readFileSync(config.cert), key: readFileSync(config.key), minVersion: 'TLSv1.2',
     }, publicHandler('lan'));
-    await listen(lan, config.apiPort, config.host);
+    await startListener(lan, ready => lan.listen(config.apiPort, config.host, ready));
     servers.push(lan);
     if (config.tunnelPort) {
       const tunnel = createServer(publicHandler('tunnel'));
-      await listen(tunnel, config.tunnelPort, loopback);
+      const port = config.tunnelPort;
+      await startListener(tunnel, ready => tunnel.listen(port, '127.0.0.1', ready));
       servers.push(tunnel);
     }
     pulse = setInterval(() => {
