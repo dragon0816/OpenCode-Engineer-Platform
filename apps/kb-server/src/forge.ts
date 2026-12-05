@@ -46,6 +46,9 @@ DISABLE_HTTP_GIT = false
 ENABLE_PUSH_CREATE_USER = false
 ENABLE_PUSH_CREATE_ORG = false
 
+[git]
+PULL_REQUEST_PUSH_MESSAGE = false
+
 [git.config]
 receive.maxInputSize = ${gitBodyLimit}
 receive.fsckObjects = true
