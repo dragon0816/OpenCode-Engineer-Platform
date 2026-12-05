@@ -1,10 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, win32 } from 'node:path';
+import { dirname, isAbsolute, join, relative, win32 } from 'node:path';
 import { windowsArgument } from '../../../../packages/contracts/src/windows-command-line.ts';
 import { DelegationError } from './delegation-ledger.ts';
 import { cliVersion, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
+import { stageGeminiPolicy } from './external-gemini-policy.ts';
 import type { CliReceipt, ExternalLauncher, HelperCli, HelperProcessStarted } from './external-executor.ts';
 import { processCreated } from './process-identity.ts';
 import type { Provider } from './external-ledger.ts';
@@ -329,7 +330,7 @@ function mayConfigureGeminiProxy(environment: Record<string, string>, cwd: strin
   }
 }
 
-function geminiDirectRunArgs(args: string[], environment: Record<string, string>, cwd: string) {
+export function geminiDirectRunArgs(args: string[], environment: Record<string, string>, cwd: string) {
   const index = args.indexOf('--exclude-tools') + 1;
   if (index === 0 || !args[index] || args[index].split(',').includes('web_fetch')) return args;
   // Gemini's direct fetch dispatcher checks and pins public addresses. Its proxy dispatcher does not validate
@@ -462,11 +463,18 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
               if (approval.exit !== 0 || approval.reason || approval.orphans !== 0) throw new DelegationError('external-cli-start-failed');
             }
           }
-          await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
-          stop.throwIfAborted();
           const runArgs = provider === 'gemini_cli' ? geminiDirectRunArgs(args, env, copy.work.root) : args;
-          return runHelperProcess({ file, args: runArgs, cwd: copy.work.root, environment: env, signal: stop,
-            timeoutMs, input: copy.prompt, job, jobRunner, ...streaming });
+          let policy: ReturnType<typeof stageGeminiPolicy> | undefined;
+          if (provider === 'gemini_cli' && copy.geminiPolicy) {
+            try { policy = stageGeminiPolicy(runArgs, copy.geminiPolicy, copy.work.root); }
+            catch { throw new DelegationError('external-cli-start-failed', undefined, 'Could not create or validate the Gemini tool deny policy.'); }
+          }
+          try {
+            await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
+            stop.throwIfAborted();
+            return await runHelperProcess({ file, args: policy?.args ?? runArgs, cwd: copy.work.root, environment: env, signal: stop,
+              timeoutMs, input: copy.prompt, job, jobRunner, ...streaming });
+          } finally { policy?.dispose(); }
         },
       };
       return cli;

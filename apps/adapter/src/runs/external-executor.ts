@@ -1,6 +1,6 @@
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
-import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
-  type HelperIssue, type HelperStatus } from './external-cli.ts';
+import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, geminiPolicyFlags, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
+  type GeminiRunPolicy, type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import { helperFailure, helperFailureDetail, sanitizeHelperMessage } from './external-failure.ts';
 import type { LoginRelay } from './external-login.ts';
@@ -32,7 +32,7 @@ export type HelperCli = {
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>> &
-    { helpEnvironment?: Record<string, string>; helpPrepare?: string[] }, signal: AbortSignal,
+    { helpEnvironment?: Record<string, string>; helpPrepare?: string[]; geminiPolicy?: GeminiRunPolicy }, signal: AbortSignal,
     release: (guardedJob?: boolean) => void | Promise<void>, timeoutMs?: number, streaming?: {
       stdout?: ReturnType<typeof cliTextStream>;
       onJob?: HelperProcessStarted;
@@ -75,6 +75,13 @@ function stopped(receipt: CliReceipt) {
   if (!Number.isSafeInteger(receipt.members) || receipt.members < 0 || receipt.orphans !== 0) throw new ExternalExecutionUnknown();
 }
 
+type GeminiHelp = { receipt: CliReceipt } | { issue: 'options-probe-failed' | 'options-probe-timeout' };
+type ArgumentStatus = Pick<HelperStatus, 'arguments' | 'issue'>;
+
+function argumentCheckKey(provider: Provider, version: CliVersion, candidate: HelperCli) {
+  return [provider, version, candidate.identity ?? ''].join('\0');
+}
+
 export class ExternalExecutor {
   readonly #root: string;
   readonly #launcher?: ExternalLauncher;
@@ -84,8 +91,9 @@ export class ExternalExecutor {
   #authenticating = false;
   #help?: OepHelp;
   // Finished argument checks by helper, version and program, and the ones that are running.
-  readonly #arguments = new Map<string, { issue?: string }>();
+  readonly #arguments = new Map<string, ArgumentStatus>();
   readonly #argumentChecks = new Map<string, Promise<void>>();
+  readonly #geminiHelp = new Map<string, Promise<GeminiHelp>>();
   readonly #argumentCheckMs: number;
   // Removes the secrets OEP knows from what a helper printed, before any of it is cut or kept.
   readonly #redact: (text: string) => string;
@@ -109,7 +117,13 @@ export class ExternalExecutor {
   async refresh(provider: Provider, signal: AbortSignal, again = false) {
     if (this.#authenticating) return this.status(provider);
     // The owner's own 「重新檢查」 asks the program again; every other check uses what is known about that program.
-    if (again) for (const key of this.#arguments.keys()) if (key.startsWith(provider + '\0')) this.#arguments.delete(key);
+    if (again) {
+      for (const key of this.#arguments.keys()) if (key.startsWith(provider + '\0')) this.#arguments.delete(key);
+      if (provider === 'gemini_cli') {
+        this.#geminiHelp.clear();
+        for (const key of this.#argumentChecks.keys()) if (key.startsWith(provider + '\0')) this.#argumentChecks.delete(key);
+      }
+    }
     try { await this.#probe(provider, signal); }
     catch { this.#ready.delete(provider); this.#status.set(provider, unavailableHelper); return this.status(provider); }
     await Promise.race([this.argumentsChecked(provider),
@@ -176,10 +190,9 @@ export class ExternalExecutor {
     const status: HelperStatus = { ...detected, ...details };
     if (details.login !== 'signedIn') return record(status);
     // The helper is ready from here on, whatever the argument check below finds or fails to find.
-    const key = [provider, version, candidate.identity ?? ''].join('\0');
+    const key = argumentCheckKey(provider, version, candidate);
     const known = this.#arguments.get(key);
-    if (known?.issue) status.arguments = known.issue;
-    record(status, candidate);
+    record({ ...status, ...known }, candidate);
     if (!known) this.#checkArguments(provider, candidate, version, key);
     return candidate;
   }
@@ -194,27 +207,74 @@ export class ExternalExecutor {
   #checkArguments(provider: Provider, candidate: HelperCli, version: CliVersion, key: string) {
     if (this.#argumentChecks.has(key)) return;
     const budget = AbortSignal.timeout(this.#argumentCheckMs);
-    const check = (async () => {
+    const report = (note: ArgumentStatus) => {
+      if (this.#argumentChecks.get(key) !== check) return;
+      this.#arguments.set(key, note);
+      const current = this.#status.get(provider);
+      // The note goes on the status of the same program only; readiness is not touched.
+      if (current?.installation === 'detected' && current.version === version && this.#ready.has(provider) &&
+          this.#ready.get(provider)?.identity === candidate.identity) {
+        const { arguments: _previous, issue: _issue, ...rest } = current;
+        this.#status.set(provider, { ...rest, ...note });
+      }
+    };
+    const check: Promise<void> = Promise.resolve().then(async () => {
       let issue: string | undefined;
       const help = this.#help?.bundle && (provider === 'codex_cli' ? codexHelpArgs('http://127.0.0.1:1') :
         provider === 'claude_code' ? claudeHelpArgs('mcp.json', 'settings.json') : undefined);
-      for (const item of cliArgumentChecks(provider, version, help)) {
-        const receipt = await Promise.race([candidate.probe(item.args, budget),
-          new Promise<undefined>(resolve => budget.addEventListener('abort', () => resolve(undefined), { once: true }))]);
-        // A check that could not be run or did not finish says nothing, and is asked again another time.
+      const geminiHelp = provider === 'gemini_cli' ? await this.#readGeminiHelp(candidate, version) : undefined;
+      if (geminiHelp && 'issue' in geminiHelp) {
+        report({ issue: geminiHelp.issue });
+        return;
+      }
+      const flags = geminiHelp && geminiPolicyFlags(geminiHelp.receipt.stdout);
+      for (const item of cliArgumentChecks(provider, version, help, flags)) {
+        if (budget.aborted) return;
+        const receipt = geminiHelp && item.kind === 'options' ? geminiHelp.receipt : await Promise.race([
+          candidate.probe(item.args, budget), new Promise<undefined>(resolve =>
+            budget.addEventListener('abort', () => resolve(undefined), { once: true }))]);
+        // A check that could not be run or did not finish is asked again another time.
         if (budget.aborted || !receipt || receipt.reason || receipt.exit === null) return;
         const said = cliArgumentIssue(item, receipt);
         if (said) { issue = sanitizeHelperMessage(said, this.#redact); break; }
       }
-      this.#arguments.set(key, { issue });
-      const current = this.#status.get(provider);
-      // The note goes on the status of the same program only; readiness is not touched.
-      if (current?.installation === 'detected' && current.version === version) {
-        const { arguments: _previous, ...rest } = current;
-        this.#status.set(provider, issue ? { ...rest, arguments: issue } : rest);
-      }
-    })().catch(() => { /* A failed check leaves the helper as it was. */ }).finally(() => { this.#argumentChecks.delete(key); });
+      report(issue ? { arguments: issue } : {});
+    }).catch(() => { /* A failed check leaves the helper as it was. */ }).finally(() => {
+      if (this.#argumentChecks.get(key) === check) this.#argumentChecks.delete(key);
+    });
     this.#argumentChecks.set(key, check);
+  }
+
+  // The diagnostic and run use the same answer by CLI path and version, including a failure that selects the
+  // legacy flags. An explicit recheck or a failed legacy run can discard a failed answer.
+  #readGeminiHelp(candidate: HelperCli, version: CliVersion) {
+    const key = argumentCheckKey('gemini_cli', version, candidate);
+    const known = this.#geminiHelp.get(key);
+    if (known) return known;
+    const budget = AbortSignal.timeout(this.#argumentCheckMs);
+    const pending = Promise.race([Promise.resolve().then(() => candidate.probe(['--help'], budget)),
+      new Promise<undefined>(resolve => budget.addEventListener('abort', () => resolve(undefined), { once: true }))])
+      .catch(() => undefined).then((receipt): GeminiHelp => {
+        if (receipt?.exit === 0 && !receipt.reason && receipt.orphans === 0 &&
+            /(?:^|[\s,])--help(?![\w-])/.test(receipt.stdout)) return { receipt };
+        return { issue: budget.aborted || receipt?.exit === null && !receipt.reason ? 'options-probe-timeout' : 'options-probe-failed' };
+      });
+    this.#geminiHelp.set(key, pending);
+    return pending;
+  }
+
+  async #geminiPolicy(candidate: HelperCli, version: CliVersion) {
+    const help = await this.#readGeminiHelp(candidate, version);
+    const flags = 'receipt' in help ? geminiPolicyFlags(help.receipt.stdout) : [];
+    if (flags.length) return { root: this.#root, flags };
+  }
+
+  #retryGeminiOptionsAfterFailure(provider: Provider, candidate: HelperCli, version: CliVersion) {
+    if (provider !== 'gemini_cli') return;
+    const key = argumentCheckKey(provider, version, candidate);
+    if (!this.#arguments.get(key)?.issue) return;
+    this.#arguments.delete(key);
+    this.#geminiHelp.delete(key);
   }
 
   /** Ends when the argument check that is running for this helper, if any, has finished or run out of its time. */
@@ -253,10 +313,13 @@ export class ExternalExecutor {
       const cli = cliResult.value;
       help = this.#help && await startHelperHelp(this.#help, provider, this.#root, signal, copy.work.root,
         Buffer.from(snapshot.content).toString('utf8'));
-      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, this.status(provider).version, help?.args);
+      const version = this.status(provider).version!;
+      const geminiPolicy = provider === 'gemini_cli' ? await timing.measure('preflightMs', () => this.#geminiPolicy(cli, version)) : undefined;
+      signal.throwIfAborted();
+      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, help?.args);
       let launchedAt: number | undefined;
       receipt = await cli.run(args, { ...copy, prompt: copy.prompt + (help?.prompt ?? ''),
-        helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async guardedJob => {
+        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy }, signal, async guardedJob => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
@@ -277,7 +340,10 @@ export class ExternalExecutor {
       stopped(receipt);
       await help?.close();
       signal.throwIfAborted();
-      if (receipt.reason === 'external-cli-start-failed' || receipt.exit !== 0) this.#ready.delete(provider);
+      if (receipt.reason === 'external-cli-start-failed' || receipt.exit !== 0) {
+        this.#ready.delete(provider);
+        if (!geminiPolicy) this.#retryGeminiOptionsAfterFailure(provider, cli, version);
+      }
       if (receipt.reason) throw new DelegationError(receipt.reason);
       const output = receipt;
       const result = cliReply(provider, output, released, () => parsedCliResult(provider, output.stdout, provider === 'claude_code'), this.#redact);
@@ -333,9 +399,12 @@ export class ExternalExecutor {
       // A BI conversion runs with the helper's sandbox on and its search off, and gets no MCP server of any kind.
       help = this.#help && limits.purpose !== 'bi-conversion'
         ? await startHelperHelp(this.#help, provider, this.#root, signal, work.root, Buffer.from(snapshot.content).toString('utf8')) : undefined;
-      const args = cliArgs(provider, 'run', limits.maxTurns, undefined, this.status(provider).version, help?.args, limits.purpose);
+      const version = this.status(provider).version!;
+      const geminiPolicy = provider === 'gemini_cli' ? await this.#geminiPolicy(candidate, version) : undefined;
+      check();
+      const args = cliArgs(provider, 'run', limits.maxTurns, undefined, version, help?.args, limits.purpose);
       const receipt = await candidate.run(args, { work, inputs, scratch, prompt: prompt + (help?.prompt ?? ''),
-        helpEnvironment: help?.environment, helpPrepare: help?.prepare }, signal, async () => {
+        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy }, signal, async () => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
@@ -346,6 +415,7 @@ export class ExternalExecutor {
       }, limits.timeoutMs);
       stopped(receipt);
       zero = true;
+      if (receipt.exit !== 0 && !geminiPolicy) this.#retryGeminiOptionsAfterFailure(provider, candidate, version);
       await help?.close();
       audit('external-job-stopped', receipt.members);
       check();

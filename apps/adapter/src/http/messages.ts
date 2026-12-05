@@ -300,6 +300,7 @@ const messages = {
   'external-cli-failed-detail': "外部幫手未能完成這則訊息。幫手回報：{detail}",
   'external-cli-invalid-output-detail': "無法驗證外部幫手的回覆。幫手回報：{detail}",
   'external-cli-start-failed': "無法啟動外部幫手。",
+  'external-cli-start-failed-detail': "無法啟動外部幫手。原因：{detail}",
   'external-cli-invalid-output': "無法驗證外部幫手的回覆。",
   'external-cli-output-limit': "外部幫手的回覆超過容量上限。",
   'external-copy-unsafe': "無法驗證外部幫手的工作副本。",

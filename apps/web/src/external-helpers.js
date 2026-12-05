@@ -11,6 +11,8 @@ const classifications = {
 const checkIssues = {
   timeout: message('externalHelpers.issue.timeout'),
   failed: message('externalHelpers.issue.failed'),
+  'options-probe-failed': message('externalHelpers.issue.options-probe-failed'),
+  'options-probe-timeout': message('externalHelpers.issue.options-probe-timeout'),
 };
 const node = (tag, text) => {
   const element = document.createElement(tag);

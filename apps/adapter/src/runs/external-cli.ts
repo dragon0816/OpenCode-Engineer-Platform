@@ -12,7 +12,7 @@ export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 
 export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' } | { action: 'key'; key: string };
 // Why the last check could not finish: it ran out of time, or the CLI could not be started or read. It carries no
 // paths or provider output.
-export type HelperIssue = 'timeout' | 'failed';
+export type HelperIssue = 'timeout' | 'failed' | 'options-probe-failed' | 'options-probe-timeout';
 export type HelperStatus = {
   installation: 'unknown' | 'missing' | 'detected' | 'unsupported';
   issue?: HelperIssue;
@@ -35,7 +35,7 @@ export const helperReady = (status: HelperStatus) => status.installation === 'de
 export const helperDoctorReason = (status: HelperStatus) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
   status.installation === 'unsupported' ? 'failed' : status.installation === 'detected' && status.login !== 'signedIn' ? 'signed-out' :
     status.arguments ? 'arguments-rejected' : undefined);
-export const helperDoctorState = (status: HelperStatus) => helperReady(status) && !status.arguments ? 'ok' :
+export const helperDoctorState = (status: HelperStatus) => helperReady(status) && !status.arguments && !status.issue ? 'ok' :
   helperDoctorReason(status) ? 'degraded' : 'unknown';
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];
@@ -58,6 +58,17 @@ function cliBefore(version: CliVersion | undefined, minorVersion: number) {
 }
 const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none'];
 const geminiExcludedTools = 'run_shell_command,save_memory';
+type GeminiPolicyFlag = '--policy' | '--admin-policy';
+export type GeminiRunPolicy = { root: string; flags: readonly GeminiPolicyFlag[] };
+
+export function geminiPolicyFlags(help: string): GeminiPolicyFlag[] {
+  const flags: GeminiPolicyFlag[] = ['--policy', '--admin-policy'];
+  return flags.filter(flag => new RegExp(`^\\s*(?:-\\w,\\s*)?${flag}(?![\\w-])`, 'm').test(help));
+}
+
+export function geminiRunWithPolicy(flags: readonly GeminiPolicyFlag[], path: string) {
+  return [...geminiRun, ...flags.flatMap(flag => [flag, path])];
+}
 // Gemini CLI has no sign-in command. Signing in with Google runs a model listing, which needs the account, and ends
 // without a model turn. Gemini CLI also has no status or sign-out command: OEP answers both from the files Gemini keeps
 // in the owner's profile, so they take no arguments.
@@ -133,11 +144,13 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
  */
 export type ArgumentCheck = { kind: 'help' | 'options' | 'config'; args: string[]; listed: string[] };
 
-export function cliArgumentChecks(provider: Provider, version?: CliVersion, help?: readonly string[]): ArgumentCheck[] {
+export function cliArgumentChecks(provider: Provider, version?: CliVersion, help?: readonly string[],
+  geminiPolicy?: readonly GeminiPolicyFlag[]): ArgumentCheck[] {
   // The arguments of a chat turn and of a delegation differ in a few options; both sets are checked.
   const resumable = provider === 'codex_cli' || provider === 'claude_code';
   const sets = [cliArgs(provider, 'run', undefined, resumable ? {} : undefined, version), cliArgs(provider, 'run', undefined, undefined, version)];
-  const unique = sets.filter((set, index) => sets.findIndex(other => other.join('\0') === set.join('\0')) === index);
+  const unique = sets.filter((set, index) => sets.findIndex(other => other.join('\0') === set.join('\0')) === index)
+    .map(set => provider === 'gemini_cli' && geminiPolicy?.length ? geminiRunWithPolicy(geminiPolicy, 'oep-gemini-policy.toml') : set);
   const options = (args: string[]) => [...new Set(args.filter(arg => /^--[a-z][\w-]*$/i.test(arg)))];
   const helpRun = help && cliArgs(provider, 'run', undefined, resumable ? {} : undefined, version, help);
   if (provider === 'codex_cli') {

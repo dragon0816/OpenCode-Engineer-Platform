@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { helperAuth, helperSettings } from '../../apps/adapter/src/http/external-helpers.ts';
-import { checkCliResult, cliArgs, cliAuthArgs, cliLoginDetails, cliVersion, helperEnvironment } from '../../apps/adapter/src/runs/external-cli.ts';
+import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliVersion, geminiPolicyFlags, helperEnvironment } from '../../apps/adapter/src/runs/external-cli.ts';
 import { loginOutput, type LoginPrompt } from '../../apps/adapter/src/runs/external-login.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
@@ -243,6 +243,24 @@ test('Gemini CLI runs headless with excluded tools and parses only its own sign-
     { action: 'key', key: 'synthetic-gemini-key' });
   const exchange = randomUUID();
   assert.deepEqual(helperAuth({ provider: 'gemini_cli', action: 'cli', exchange }), { provider: 'gemini_cli', request: { action: 'cli' }, exchange });
+});
+
+test('Gemini argument checks use the policy options advertised by the CLI', () => {
+  const base = ['--output-format', '--approval-mode', '--skip-trust', '--extensions'];
+  for (const [version, listed, flags] of [
+    ['0.71.1', ['--policy', '--admin-policy'], ['--policy', '--admin-policy']],
+    ['0.60.0', ['--policy'], ['--policy']],
+    ['0.59.0', ['--policy-extra', '--exclude-tools  See --policy for newer builds'], []],
+  ] as const) {
+    const help = [...base, ...listed, '-h, --help'].map(option => `  ${option}  Option`).join('\n');
+    const policy = geminiPolicyFlags(help);
+    assert.deepEqual(policy, flags);
+    const [options, run] = cliArgumentChecks('gemini_cli', version, undefined, policy);
+    assert.deepEqual(options.listed, [...base, ...(flags.length ? flags : ['--exclude-tools'])]);
+    assert.equal(cliArgumentIssue(options, { exit: 0, stdout: help }), undefined);
+    assert.deepEqual(run.args.slice(7), [...(flags.length ? flags.flatMap(flag => [flag, 'oep-gemini-policy.toml']) :
+      ['--exclude-tools', 'run_shell_command,save_memory,web_fetch']), '--help']);
+  }
 });
 
 // Classification labels no longer stop work from reaching a helper (DECISIONS 2026-11-30): unclassified and confidential

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { userInfo } from 'node:os';
 import { basename, join } from 'node:path';
@@ -17,6 +17,7 @@ import { helperDoctorReason, helperDoctorState, helperReady } from '../../apps/a
 import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
+import { ExternalTiming } from '../../apps/adapter/src/runs/external-timing.ts';
 import { processCreated, recordedProcess } from '../../apps/adapter/src/runs/process-identity.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { canonicalWorkspaceDirectory } from '../../apps/adapter/src/runs/workspace.ts';
@@ -489,6 +490,8 @@ test('external CLIs run directly as the owner in the work folder and settle the 
     agent: 'inspector' as const, alias: 'synthetic' };
   try {
     const fake = directCliFixture(folder);
+    const geminiOptionsProbes = () => fake.probes.filter(({ provider, args }) =>
+      provider === 'gemini_cli' && args.length === 1 && args[0] === '--help').length;
     const executor = new ExternalExecutor(root, fake.launcher);
     const delegations = new DelegationService(store, root, dispatcher);
     const external = new ExternalDelegations(store, dispatcher, sources, () => {}, { executor },
@@ -655,16 +658,83 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       }
     });
 
+    await t.test('the first Gemini chat turn uses the detected policy flags', async () => {
+      const probesBefore = geminiOptionsProbes();
+      const chat = new ExternalExecutor(root, fake.launcher);
+      const task = sources.register(session, { kind: 'owner_text', text: 'Synthetic owner task probe boundaries' });
+      mark(task);
+      const snapshot = sources.create(session, randomUUID(), 'gemini_cli', task, [file, reference]);
+      const result = await chat.executeTurn(snapshot, AbortSignal.timeout(30_000), () => {}, async () => {},
+        { timing: new ExternalTiming(), publish: () => {} });
+      assert.equal(result.reply, 'The sample source describes a public test page. [Source](https://example.test/source)');
+      assert.equal(geminiOptionsProbes() - probesBefore, 1);
+      assert.deepEqual(readdirSync(join(root, 'gemini-runs')), []);
+    });
+
+    await t.test('Gemini reports a failed options probe and falls back to legacy flags', async () => {
+      const runs = join(root, 'gemini-runs');
+      mkdirSync(runs, { recursive: true });
+      const probesBefore = geminiOptionsProbes();
+      fake.mode('gemini-help-failed');
+      try {
+        // The same CLI path and version previously advertised policy flags.
+        const status = await external.refresh('gemini_cli');
+        assert.equal(status.issue, 'options-probe-failed');
+        assert.equal(status.arguments, undefined);
+        assert.equal(helperReady(status), true);
+        assert.equal(helperDoctorState(status), 'degraded');
+        const receiptsBefore = fake.receipts.length;
+        const info = await settle(intake('gemini_cli', 'research a public source'));
+        assert.equal(info.receipt.status, 'succeeded',
+          JSON.stringify({ result: info.result, receipts: fake.receipts.slice(receiptsBefore) }));
+        assert.equal(external.status('gemini_cli').issue, 'options-probe-failed');
+        assert.equal(geminiOptionsProbes() - probesBefore, 1);
+        assert.deepEqual(readdirSync(runs), []);
+
+        const failed = await settle(intake('gemini_cli', 'nonzero'));
+        assert.equal(failed.receipt.status, 'failed');
+        assert.equal(geminiOptionsProbes() - probesBefore, 1);
+        fake.mode('normal');
+        const recovered = await settle(intake('gemini_cli', 'research a public source'));
+        assert.equal(recovered.receipt.status, 'succeeded', JSON.stringify(recovered.result));
+        assert.equal(geminiOptionsProbes() - probesBefore, 2);
+        assert.deepEqual(readdirSync(runs), []);
+      } finally {
+        fake.mode('normal');
+        await external.refresh('gemini_cli');
+      }
+    });
+
+    await t.test('Gemini policy creation failure fails the delegation before releasing the CLI', async () => {
+      const runs = join(root, 'gemini-runs');
+      rmdirSync(runs);
+      writeFileSync(runs, 'Synthetic filesystem conflict');
+      const launches = fake.launches();
+      try {
+        const job = intake('gemini_cli', 'research a public source');
+        const info = await settle(job);
+        assert.equal(info.receipt.status, 'failed');
+        assert.equal(info.result && info.result.reasonCode, 'external-cli-start-failed');
+        assert.match(info.result && info.result.reasonDetail || '', /create or validate the Gemini tool deny policy/);
+        assert.equal(fake.launches(), launches);
+        assert.equal(existsSync(job.copy), false);
+      } finally {
+        rmSync(runs);
+        mkdirSync(runs);
+      }
+    });
+
     await t.test('Gemini keeps native search for legacy or proxy-configured runs', async () => {
       const envFile = join(fake.environment.USERPROFILE!, '.gemini', '.env');
       try {
-        for (const mode of ['legacy-gemini', 'gemini-proxy', 'gemini-env-file']) {
+        for (const mode of ['legacy-gemini', 'gemini-policy-only', 'gemini-proxy', 'gemini-env-file']) {
           fake.mode(mode);
           if (mode === 'gemini-proxy') fake.environment.HTTPS_PROXY = 'http://proxy.example.test:8080';
           else delete fake.environment.HTTPS_PROXY;
           if (mode === 'gemini-env-file') writeFileSync(envFile, 'HTTPS_PROXY=http://proxy.example.test:8080\n');
           const info = await settle(intake('gemini_cli', 'research a public source'));
           assert.equal(info.receipt.status, 'succeeded', JSON.stringify({ result: info.result, receipt: fake.receipts.at(-1) }));
+          assert.deepEqual(readdirSync(join(root, 'gemini-runs')), [], 'the run policy was removed after Gemini exited');
         }
       } finally {
         delete fake.environment.HTTPS_PROXY;
