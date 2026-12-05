@@ -108,7 +108,7 @@ export class SourceGit {
     if (status.merging) throw new SourceError('git-dirty');
     if (status.dirty) {
       try {
-        if (readFolder(this.worktree, false, true).digest === digest) return digest;
+        if (readFolder(this.worktree).digest === digest) return digest;
       } catch { /* A different or incomplete worktree needs the owner's changes resolved first. */ }
       throw new SourceError('git-dirty');
     }

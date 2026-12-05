@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
+import { retainedFolderGenerations, SourceError, writeEdition } from '../../apps/adapter/src/knowledge-sources/folder.ts';
 import { BiWorkspaces } from '../../apps/adapter/src/bi/workspaces.ts';
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { processCreated } from '../../apps/adapter/src/runs/process-identity.ts';
+import { projectEdition } from '../../packages/knowledge/src/git/edition.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { writePortable } from '../../packages/knowledge/src/portable.ts';
 import { sha256, type Snapshot } from '../../packages/knowledge/src/snapshot.ts';
@@ -118,6 +123,10 @@ test('local folder generations and synced folder snapshots import explicitly and
   writeFileSync(join(generation, 'manifest (conflicted copy).json'), '{}');
   await assert.rejects(sources.import({ vault: synced.id }), expectIssue('conflict-copy'));
   rmSync(join(generation, 'manifest (conflicted copy).json'));
+  writeFileSync(join(generation, 'manifest-SYNTHETICPC.json'), '{}');
+  await assert.rejects(sources.import({ vault: synced.id }), error =>
+    error instanceof SourceError && error.issue === 'conflict-copy' && error.file === 'manifest-SYNTHETICPC.json');
+  rmSync(join(generation, 'manifest-SYNTHETICPC.json'));
   writeFileSync(join(generation, 'schema.json.placeholder'), '');
   await assert.rejects(sources.import({ vault: synced.id }), expectIssue('incomplete'));
   rmSync(join(generation, 'schema.json.placeholder'));
@@ -138,6 +147,82 @@ test('local folder generations and synced folder snapshots import explicitly and
   assert.equal(movedImport.id, synced.id);
   assert.equal(movedImport.provenance.sourceId, synced.provenance.sourceId);
   assert.equal(sources.imports().find(({ vault }) => vault === synced.id)?.sourceId, synced.provenance.sourceId);
+});
+
+test('folder imports use the working tree and never pass a checkout configuration to Git', async context => {
+  const { root, sources } = fixture(context);
+  const path = join(root, 'working');
+  mkdirSync(join(path, '.git', 'objects'), { recursive: true });
+  writeFileSync(join(path, '.git', 'config'), '[remote "origin"]\n\tuploadpack = inert-uploadpack-fixture\n' +
+    '[filter "example"]\n\tprocess = inert-filter-fixture\n[include]\n\tpath = inert-config-fixture\n');
+  const snapshot = gitSnapshot('working-edition');
+  const { files } = projectEdition(writePortable(snapshot, { classification: 'unclassified' }), {
+    repositoryId: snapshot.vault.id, epoch: 1, previousRevision: null, policy: { version: 1, windowDays: 90, dateFields: {} },
+  });
+  writeEdition(path, files);
+  const marker = join(root, 'git-invoked');
+  const run = context.mock.method(GitRunner.prototype, 'run', () => {
+    writeFileSync(marker, 'Git was invoked');
+    throw new Error('Folder imports do not require Git');
+  });
+  for (const kind of ['local', 'sharepoint']) {
+    const installed = await sources.import({ kind, path, library: 'Synthetic library' });
+    assert.equal(installed.revision, 'working-edition');
+    assert.equal(installed.provenance.commit, undefined);
+  }
+  assert.equal(run.mock.callCount(), 0);
+  assert.equal(existsSync(marker), false);
+});
+
+test('synced package imports ignore neighboring files and identify conflicts of the selected package', async context => {
+  const { root, sources } = fixture(context);
+  const path = join(root, 'Selected package.oepkb');
+  const bytes = writePortable(gitSnapshot(), { classification: 'unclassified' });
+  writeFileSync(path, bytes);
+  writeFileSync(join(root, 'Quarterly report (1).docx'), 'synthetic');
+  writeFileSync(join(root, '~$x.docx'), 'synthetic');
+  writeFileSync(join(root, 'Another package-TESTPC.oepkb'), bytes);
+  const installed = await sources.import({ kind: 'sharepoint', path, library: 'Synthetic library' });
+  for (const copy of ['Selected package (1).oepkb', 'Selected package-TESTPC.oepkb']) {
+    const conflict = join(root, copy);
+    writeFileSync(conflict, bytes);
+    await assert.rejects(sources.import({ vault: installed.id }), error =>
+      error instanceof SourceError && error.issue === 'conflict-copy' && error.file === copy);
+    rmSync(conflict);
+  }
+});
+
+test('folder saves respect live owners, recover dead locks, and retain only recent distinct generations', async context => {
+  const { root, store, sources } = fixture(context);
+  const path = join(root, 'retention');
+  mkdirSync(path);
+  const { vault } = await bind(sources, { kind: 'local', path });
+  seed(store, vault, 'edition-1', 1);
+  const lock = join(path, '.oep-write');
+  mkdirSync(lock);
+  const owner = (pid: number, token: string) => join(lock, `owner-${pid}-${Date.now()}-${randomUUID()}-${Buffer.from(token).toString('hex')}`);
+  const live = owner(process.pid, (await processCreated(process.pid))!);
+  writeFileSync(live, '');
+  await assert.rejects(sources.author(vault, 'save', { revision: 'edition-1' }), expectIssue('changed'));
+  assert.ok(existsSync(live));
+  const child = spawnSync(process.execPath, ['-e', ''], { windowsHide: true });
+  assert.equal(child.status, 0);
+  renameSync(live, owner(child.pid, '1'));
+  writeFileSync(join(lock, 'current.json'), '{}');
+  await sources.author(vault, 'save', { revision: 'edition-1' });
+  assert.equal(existsSync(lock), false);
+  const editions = join(path, '.oep-editions');
+  const first = readdirSync(editions);
+  await sources.author(vault, 'save', { revision: 'edition-1' });
+  assert.deepEqual(readdirSync(editions), first);
+  for (let index = 2; index <= retainedFolderGenerations + 2; index++) {
+    const revision = `edition-${index}`;
+    seed(store, vault, revision, index);
+    await sources.author(vault, 'save', { revision });
+  }
+  assert.equal(readdirSync(editions).length, retainedFolderGenerations);
+  assert.ok(!readdirSync(editions).includes(first[0]));
+  assert.equal((await sources.import({ kind: 'local', path })).revision, `edition-${retainedFolderGenerations + 2}`);
 });
 
 test('1.0.49 portable imports and introductions survive reopening with source bindings', async context => {
@@ -190,7 +275,8 @@ test('Git authoring initializes, clones, branches, fast-forwards and preserves d
   assert.equal(installed.provenance.branch, 'main');
   const checkout = join(root, 'plugin-data', 'oep.kb-sources', 'sources', 'c', second.sourceId.slice(0, 16));
   const fromCheckout = await sources.import({ kind: 'local', path: checkout });
-  assert.equal(fromCheckout.provenance.commit, update?.git?.commit);
+  assert.equal(fromCheckout.revision, installed.revision);
+  assert.equal(fromCheckout.provenance.commit, undefined);
   assert.notEqual(fromCheckout.id, installed.id);
   for (const [author, revision] of [[first, 'edition-3'], [second, 'edition-4']] as const) {
     seed(store, author.vault, revision, revision === 'edition-3' ? 22 : 23);

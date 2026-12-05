@@ -10,7 +10,7 @@ import type { PortableContext } from '../http/knowledge-portable.ts';
 import { GitError, GitRunner, type GitCredential } from '../knowledge-git/git.ts';
 import { windowsCredentials } from '../runs/custom-mcp-credentials.ts';
 import { projectCredential } from '../runs/project-repository.ts';
-import { checkDirectory, WorkspacePathError } from '../runs/workspace.ts';
+import { WorkspacePathError } from '../runs/workspace.ts';
 import { observedFolder, readFolder, readPackage, SourceError, stageFolder } from './folder.ts';
 import { gitBranch, SourceDivergence, SourceGit, sourceRemote } from './git.ts';
 
@@ -195,7 +195,7 @@ export class KnowledgeSources {
           secret: this.portable.secret });
         const { files } = projectEdition(bytes, { repositoryId: binding.kbId, epoch: 1, previousRevision: null,
           policy: { version: 1, windowDays: defaultWindowDays, dateFields: {} } });
-        const digest = binding.kind === 'git' ? await git!.stage(files) : stageFolder(binding.path, files, binding.observed);
+        const digest = binding.kind === 'git' ? await git!.stage(files) : await stageFolder(binding.path, files, binding.observed);
         this.save({ ...binding, observed: digest });
       } else {
         if (binding.kind !== 'git' || !git) throw new SourceError('invalid-input');
@@ -225,15 +225,6 @@ export class KnowledgeSources {
     if (source.kind !== 'git') {
       const synced = source.kind === 'sharepoint';
       if (/\.oepkb$/i.test(source.path)) return readPackage(source.path, synced);
-      const gitDir = join(source.path, '.git');
-      if (!synced && existsSync(gitDir)) {
-        checkDirectory(gitDir);
-        checkDirectory(join(gitDir, 'objects'));
-        if (existsSync(join(gitDir, 'objects', 'info', 'alternates')) || existsSync(join(gitDir, 'commondir'))) {
-          throw new SourceError('invalid-folder');
-        }
-        return new SourceGit(this.git, source.path, this.portable.secret).snapshot();
-      }
       return readFolder(source.path, synced);
     }
     if (!source.remote) throw new SourceError('git-remote');

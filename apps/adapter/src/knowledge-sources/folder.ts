@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { editionFileLimit, editionFilePath, reconstructEdition } from '../../../../packages/knowledge/src/git/edition.ts';
 import { portableLimit, readPortable } from '../../../../packages/knowledge/src/portable.ts';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
+import { processCreated, recordedProcess } from '../runs/process-identity.ts';
 import { batchWorkspaceChecks, sameFileMetadata, WorkspacePathError, type OpenFile } from '../runs/workspace.ts';
 
 export class SourceError extends Error {
@@ -19,6 +20,9 @@ export class SourceError extends Error {
 }
 
 const generationId = /^[a-f0-9-]{36}$/;
+export const retainedFolderGenerations = 3;
+const lockOwner = /^owner-(\d+)-(\d+)-([a-f0-9-]{36})-([a-f0-9]+)$/;
+const legacyLockAge = 60_000;
 const groups = new Set(['cards', 'sources', 'evidence', 'relationships']);
 const conflictName = /(?:conflict|conflicted copy|衝突| \(\d+\)(?=\.|$))/iu;
 const incompleteName = /\.(?:tmp|partial|download|crdownload|placeholder)$/i;
@@ -28,11 +32,23 @@ function sortedEntries(path: string) {
   return readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'));
 }
 
-function checkedNames(items: Dirent[], synced: boolean) {
+function isConflictCopy(name: string, original: string) {
+  const extension = extname(original);
+  if (extname(name).toLowerCase() !== extension.toLowerCase()) return false;
+  const stem = basename(original, extension);
+  if (!name.toLowerCase().startsWith(stem.toLowerCase())) return false;
+  const suffix = basename(name, extname(name)).slice(stem.length);
+  return /^(?:[ _-]+|\()/.test(suffix) && conflictName.test(suffix) ||
+    /^-[a-z0-9][a-z0-9-]{0,62}$/i.test(suffix) && /[a-z]/i.test(suffix);
+}
+
+function checkedNames(items: Dirent[], synced: boolean, canonical: readonly string[] = []) {
   const folded = new Set<string>();
   for (const { name } of items) {
     const lower = name.toLowerCase();
-    if (folded.has(lower) || synced && conflictName.test(name)) throw new SourceError('conflict-copy', name);
+    if (folded.has(lower) || synced && (conflictName.test(name) || canonical.some(original => isConflictCopy(name, original)))) {
+      throw new SourceError('conflict-copy', name);
+    }
     if (synced && (incompleteName.test(name) || name.startsWith('~$'))) throw new SourceError('incomplete', name);
     folded.add(lower);
   }
@@ -65,8 +81,8 @@ function securePaths(paths: string[], synced: boolean) {
 }
 
 function pointer(root: string, synced: boolean) {
-  const items = sortedEntries(root).filter(({ name }) => name !== '.oep-write');
-  checkedNames(items, synced);
+  const items = sortedEntries(root).filter(({ name }) => name !== '.oep-write' && name !== '.git');
+  checkedNames(items, synced, ['current.json', '.oep-editions']);
   if (!items.some(({ name }) => name === 'current.json')) return;
   const path = join(root, 'current.json');
   const bytes = securePaths([path], synced)(path).file(root, 'current.json', 256).data;
@@ -76,8 +92,8 @@ function pointer(root: string, synced: boolean) {
   return { generation: value.generation, digest: value.digest, bytes };
 }
 
-function inventory(root: string, synced: boolean, checkout = false) {
-  const entries = sortedEntries(root);
+function inventory(root: string, synced: boolean, workingTree: boolean) {
+  const entries = sortedEntries(root).filter(({ name }) => name !== '.oep-write' && !(workingTree && name === '.git'));
   checkedNames(entries, synced);
   const paths: string[] = [];
   const dirs = entries.filter(({ name }) => groups.has(name));
@@ -94,7 +110,6 @@ function inventory(root: string, synced: boolean, checkout = false) {
         paths.push(name);
       }
     } else {
-      if (item.name === '.oep-write' || checkout && item.name === '.git' && item.isDirectory()) continue;
       if (item.name !== 'manifest.json' && !editionFilePath.test(item.name) || !item.isFile()) {
         throw new SourceError(synced ? 'conflict-copy' : 'invalid-folder', item.name);
       }
@@ -105,17 +120,17 @@ function inventory(root: string, synced: boolean, checkout = false) {
   return paths;
 }
 
-export function readFolder(root: string, synced = false, checkout = false) {
+export function readFolder(root: string, synced = false) {
   securePaths([root], synced)(root).directory(root);
   const before = pointer(root, synced);
   if (before && synced) {
     const generations = join(root, '.oep-editions');
     securePaths([generations], synced)(generations).directory(generations);
-    checkedNames(sortedEntries(generations), synced);
+    checkedNames(sortedEntries(generations), synced, [before.generation]);
   }
   const path = before ? join(root, '.oep-editions', before.generation) : root;
   securePaths([path], synced)(path).directory(path);
-  const names = inventory(path, synced, checkout);
+  const names = inventory(path, synced, !before);
   const paths = names.map(name => join(path, name));
   const verify = securePaths(paths, synced);
   const files = new Map<string, Buffer>();
@@ -131,7 +146,7 @@ export function readFolder(root: string, synced = false, checkout = false) {
   const after = pointer(root, synced);
   const recheck = securePaths(paths, synced);
   if (before?.generation !== after?.generation || before?.digest !== after?.digest ||
-      JSON.stringify(inventory(path, synced, checkout)) !== JSON.stringify(names) ||
+      JSON.stringify(inventory(path, synced, !before)) !== JSON.stringify(names) ||
       paths.some((file, index) => !sameFileMetadata(recheck(file).metadata(file), identities[index]))) throw new SourceError('changed');
   const result = decodeFolder(files);
   if (before && result.digest !== before.digest) throw new SourceError('incomplete');
@@ -142,7 +157,11 @@ export function readPackage(path: string, synced = false) {
   const root = dirname(path);
   if (synced) {
     securePaths([root], true)(root).directory(root);
-    checkedNames(sortedEntries(root), true);
+    const selected = basename(path);
+    const entries = sortedEntries(root);
+    const aliases = entries.filter(({ name }) => name.toLowerCase() === selected.toLowerCase());
+    const conflict = aliases.length > 1 ? aliases.find(({ name }) => name !== selected) : entries.find(({ name }) => isConflictCopy(name, selected));
+    if (conflict) throw new SourceError('conflict-copy', conflict.name);
   }
   const data = securePaths([path], synced)(path).file(root, basename(path), portableLimit, 'project-preview').data;
   const { snapshot } = readPortable(data);
@@ -151,34 +170,101 @@ export function readPackage(path: string, synced = false) {
 
 export function observedFolder(root: string) {
   securePaths([root], false)(root).directory(root);
-  const items = sortedEntries(root).filter(({ name }) => name !== '.oep-write' && name !== '.oep-editions');
+  const items = sortedEntries(root).filter(({ name }) => !['.git', '.oep-write', '.oep-editions'].includes(name));
   return items.length ? readFolder(root).digest : undefined;
 }
 
-export function stageFolder(root: string, files: ReadonlyMap<string, Buffer>, expected?: string) {
+async function acquireLock(root: string, generations: string) {
+  const created = await processCreated(process.pid);
+  if (!created) throw new SourceError('changed');
+  const id = randomUUID();
+  const owner = `owner-${process.pid}-${Date.now()}-${id}-${Buffer.from(created).toString('hex')}`;
+  const lock = join(root, '.oep-write');
+  const prepared = join(generations, 'lock-' + id);
+  mkdirSync(prepared);
+  try {
+    writeFileSync(join(prepared, owner), '', { flag: 'wx' });
+    try { renameSync(prepared, lock); }
+    catch (error) {
+      if (!existsSync(lock)) throw error;
+      const info = securePaths([lock], false)(lock).directory(lock);
+      const entries = sortedEntries(lock);
+      const previous = entries.find(({ name }) => lockOwner.test(name));
+      if (previous) {
+        const [, pid, , , token] = lockOwner.exec(previous.name)!;
+        if (!previous.isFile() || await recordedProcess({ pid: Number(pid), created: Buffer.from(token, 'hex').toString() }) !== 'gone') {
+          throw new SourceError('changed');
+        }
+        // Claim the previous owner's exact entry. A competing recovery cannot match the replacement name.
+        try { renameSync(join(lock, previous.name), join(lock, owner)); }
+        catch { throw new SourceError('changed'); }
+      } else {
+        // Pre-upgrade locks had no owner. An old directory with only their temporary pointer can be reclaimed.
+        if (entries.some(entry => entry.name !== 'current.json' || !entry.isFile()) || Date.now() - Number(info.mtimeMs) < legacyLockAge) {
+          throw new SourceError('changed');
+        }
+        try { rmSync(join(lock, 'current.json'), { force: true }); rmdirSync(lock); renameSync(prepared, lock); }
+        catch { throw new SourceError('changed'); }
+      }
+    }
+    return { lock, owner };
+  } finally { rmSync(prepared, { recursive: true, force: true }); }
+}
+
+function pruneGenerations(generations: string, current: string) {
+  const directories = sortedEntries(generations).filter(entry => entry.name !== current && entry.isDirectory());
+  const old = directories.filter(({ name }) => generationId.test(name))
+    .map(({ name }) => ({ name, created: lstatSync(join(generations, name), { throwIfNoEntry: false })?.birthtimeMs ?? 0 }))
+    .sort((a, b) => b.created - a.created || b.name.localeCompare(a.name, 'en'));
+  const abandoned = directories.filter(({ name }) => name.startsWith('pending-') && generationId.test(name.slice(8)));
+  for (const { name } of [...old.slice(retainedFolderGenerations - 1), ...abandoned]) {
+    const path = join(generations, name);
+    try {
+      securePaths([path], false)(path).directory(path);
+      rmSync(path, { recursive: true, force: true });
+    }
+    catch { /* A sync client may have the old edition open. Retry pruning on a later save. */ }
+  }
+}
+
+export async function stageFolder(root: string, files: ReadonlyMap<string, Buffer>, expected?: string) {
   securePaths([root], false)(root).directory(root);
   const { digest } = decodeFolder(files);
   const generations = join(root, '.oep-editions');
-  if (!existsSync(generations)) mkdirSync(generations);
+  mkdirSync(generations, { recursive: true });
   securePaths([generations], false)(generations).directory(generations);
-  const generation = randomUUID();
-  const stage = join(generations, generation);
-  mkdirSync(stage);
-  writeEdition(stage, files);
-  const lock = join(root, '.oep-write');
-  try { mkdirSync(lock); } catch { throw new SourceError('changed'); }
+  const { lock, owner } = await acquireLock(root, generations);
+  const next = join(lock, 'current.json');
   try {
     const current = observedFolder(root);
-    if (current === digest) return digest;
+    if (current === digest) {
+      const previous = pointer(root, false);
+      if (previous) pruneGenerations(generations, previous.generation);
+      return digest;
+    }
     if (current !== expected) throw new SourceError('changed');
-    const next = join(lock, 'current.json');
-    writeFileSync(next, JSON.stringify({ generation, digest }), { flag: 'wx' });
-    renameSync(next, join(root, 'current.json'));
+    const generation = randomUUID();
+    const stage = join(generations, 'pending-' + generation);
+    const edition = join(generations, generation);
+    mkdirSync(stage);
+    let staged = stage;
+    try {
+      writeEdition(stage, files);
+      renameSync(stage, edition);
+      staged = edition;
+      rmSync(next, { force: true });
+      writeFileSync(next, JSON.stringify({ generation, digest }), { flag: 'wx' });
+      renameSync(next, join(root, 'current.json'));
+    } catch (error) {
+      rmSync(staged, { recursive: true, force: true });
+      throw error;
+    }
+    pruneGenerations(generations, generation);
     return digest;
   } finally {
-    // The immutable edition remains staged if the pointer could not be replaced.
-    if (existsSync(join(lock, 'current.json'))) unlinkSync(join(lock, 'current.json'));
-    rmdirSync(lock);
+    rmSync(next, { force: true });
+    rmSync(join(lock, owner));
+    try { rmdirSync(lock); } catch { /* Preserve any files a sync client put in the lock directory. */ }
   }
 }
 
