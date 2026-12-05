@@ -122,6 +122,8 @@ export class GitRunner {
     if (this.authoring) {
       const profile = process.env.USERPROFILE ?? process.env.HOME;
       const nativeSsh = process.env.SystemRoot && join(process.env.SystemRoot, 'System32', 'OpenSSH', 'ssh.exe');
+      // Win32 OpenSSH requires ProgramData even with an explicit config. It uses the default named pipe when SSH_AUTH_SOCK is unset.
+      if (process.platform === 'win32') env.ProgramData = process.env.ProgramData ?? process.env.PROGRAMDATA;
       env.OEP_KB_KNOWN_HOSTS = profile ? join(profile, '.ssh', 'known_hosts') : join(this.home, 'known_hosts');
       env.OEP_KB_SSH_CONFIG = this.config;
       env.OEP_KB_SSH = nativeSsh && existsSync(nativeSsh) ? nativeSsh : 'ssh';
