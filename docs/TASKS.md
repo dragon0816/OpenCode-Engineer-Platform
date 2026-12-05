@@ -1826,3 +1826,10 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Detect OneDrive conflict copies, recover dead folder writers, reuse identical editions, and retain three generations.
 - [x] Provide Stop for user-initiated Git transfers and document SSH agent setup in both help languages.
 - [x] Keep legacy Git subscriptions static and retain manual retry in the legacy publishing view.
+
+## Knowledge Base sources follow-up (2026-12-05)
+
+- [x] Restore Windows OpenSSH connections and verify that Stop closes the connection and tears down the Git, shell, and SSH processes.
+- [x] Save over a plain folder edition after checking its observed digest, and accept ordinary versioned package names alongside a OneDrive source.
+- [x] Respect cross-host folder locks, reuse the process start time, and document manual recovery in both help languages.
+- [x] Allow 30 minutes for background publishing commands and remove stale Git locks after stopping an OEP-owned checkout operation.
