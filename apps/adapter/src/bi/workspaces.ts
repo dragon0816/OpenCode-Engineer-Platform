@@ -18,7 +18,7 @@ export class BiWorkspaces {
   readonly root: string;
   private database?: DatabaseSync;
 
-  constructor(dataRoot: string) { this.root = join(dataRoot, 'plugin-data', 'oep.bi-knowledge'); }
+  constructor(dataRoot: string, pluginId = 'oep.bi-knowledge') { this.root = join(dataRoot, 'plugin-data', pluginId); }
 
   private db() {
     if (this.database) return this.database;

@@ -76,13 +76,15 @@ export class GitRunner {
   private readonly hooks: string;
   private readonly config: string;
   private readonly timeout: number;
+  private readonly authoring: boolean;
 
-  constructor(stateRoot: string, options: { executable?: string; timeoutMs?: number } = {}) {
+  constructor(stateRoot: string, options: { executable?: string; timeoutMs?: number; authoring?: boolean } = {}) {
     this.executable = options.executable ?? findGit();
     this.home = join(stateRoot, 'git-home');
     this.hooks = join(this.home, 'no-hooks');
     this.config = join(this.home, 'empty-config');
     this.timeout = options.timeoutMs ?? 120_000;
+    this.authoring = options.authoring ?? false;
   }
 
   get available() { return Boolean(this.executable); }
@@ -103,6 +105,17 @@ export class GitRunner {
       env.GIT_CONFIG_KEY_0 = 'http.extraHeader';
       env.GIT_CONFIG_VALUE_0 = 'Authorization: Basic ' + Buffer.from(`${credential.username}:${credential.token}`).toString('base64');
     }
+    if (this.authoring) {
+      const profile = process.env.USERPROFILE ?? process.env.HOME;
+      const nativeSsh = process.env.SystemRoot && join(process.env.SystemRoot, 'System32', 'OpenSSH', 'ssh.exe');
+      env.OEP_KB_KNOWN_HOSTS = profile ? join(profile, '.ssh', 'known_hosts') : join(this.home, 'known_hosts');
+      env.OEP_KB_SSH_CONFIG = this.config;
+      env.OEP_KB_SSH = nativeSsh && existsSync(nativeSsh) ? nativeSsh : 'ssh';
+      env.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
+      env.GIT_SSH_VARIANT = 'ssh';
+      env.GIT_SSH_COMMAND = '"$OEP_KB_SSH" -F "$OEP_KB_SSH_CONFIG" -o BatchMode=yes -o StrictHostKeyChecking=yes ' +
+        '-o "UserKnownHostsFile=$OEP_KB_KNOWN_HOSTS" -o IdentityFile=none -o ForwardAgent=no';
+    }
     return env;
   }
 
@@ -111,7 +124,8 @@ export class GitRunner {
       '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.file.allow=always',
       '-c', 'http.followRedirects=false', '-c', 'http.proxy=', '-c', 'core.symlinks=false', '-c', 'core.autocrlf=false', '-c', 'core.longpaths=true',
       '-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true', '-c', 'receive.fsckObjects=true',
-      '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'init.defaultBranch=published', '-c', 'advice.detachedHead=false'];
+      '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'init.defaultBranch=published', '-c', 'advice.detachedHead=false',
+      ...(this.authoring ? ['-c', 'protocol.ssh.allow=always', '-c', 'submodule.recurse=false', '-c', 'core.attributesFile=', '-c', 'commit.gpgSign=false'] : [])];
   }
 
   /** Runs git with a fixed argument array. Errors carry only a classified reason; output is redacted. */

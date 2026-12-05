@@ -12,7 +12,7 @@ import type { PortableContext } from './knowledge-portable.ts';
 import type { WebMessageCode } from './messages.ts';
 
 export const knowledgeGitFolder = 'knowledge-git';
-export type KnowledgeGitOptions = { secrets?: Secrets; git?: GitRunner; clock?: () => number; pollMs?: number };
+export type KnowledgeGitOptions = { secrets?: Secrets; git?: GitRunner; clock?: () => number; pollMs?: number; freezeSubscriptions?: boolean };
 
 const conflicts = new Set(['knowledge-git-confidential', 'knowledge-git-not-ready', 'knowledge-git-no-remote', 'knowledge-git-stale',
   'knowledge-git-busy', 'knowledge-git-duplicate', 'knowledge-git-not-eligible', 'knowledge-git-signing-key', 'knowledge-git-catalog-unavailable']);
@@ -45,7 +45,7 @@ export function knowledgeGitManagement(root: string, store: WebStore, knowledge:
   const state = store.knowledgeGit();
   const publisher = new KnowledgePublisher(git, folder, state, knowledge, secrets, portable,
     options.clock ? () => new Date(options.clock!()) : undefined);
-  const subscriber = new KnowledgeSubscriber(git, folder, state, knowledge, secrets, options.clock);
+  const subscriber = new KnowledgeSubscriber(git, folder, state, knowledge, secrets, options.clock, undefined, options.freezeSubscriptions);
   let timer: NodeJS.Timeout | undefined;
   let stopped = false;
   let cycle: Promise<void> | undefined;
@@ -74,7 +74,7 @@ export function knowledgeGitManagement(root: string, store: WebStore, knowledge:
   };
   return {
     publisher, subscriber,
-    start(delay = 10_000) { if (!timer && git.available) schedule(delay); },
+    start(delay = 10_000) { if (!options.freezeSubscriptions && !timer && git.available) schedule(delay); },
     async stop() {
       stopped = true;
       if (timer) clearTimeout(timer);
@@ -85,7 +85,8 @@ export function knowledgeGitManagement(root: string, store: WebStore, knowledge:
     async handle(action: string, method: string, body: () => Promise<Record<string, unknown>>) {
       try {
         if (method === 'GET' && action === '') {
-          return { available: git.available, signer: state.signer() ? publisher.signer() : null, subscriptions: subscriber.list() };
+          return { available: git.available, frozen: options.freezeSubscriptions ?? false,
+            signer: state.signer() ? publisher.signer() : null, subscriptions: subscriber.list() };
         }
         if (method !== 'POST') throw new HttpError(404, 'route-not-found');
         const input = await body();

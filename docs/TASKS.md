@@ -10,6 +10,16 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 多來源知識庫（2026-12-05）
+
+- [x] 新增可與 BI 知識庫並存的 `oep.kb-sources` 套件，沿用既有轉檔、卡片、審核、證據、基準測試與問答。
+- [x] 提供本機資料夾、OneDrive 同步的 SharePoint 與 Git 來源，以及明確匯入與重新匯入。現有 Git 訂閱升級後保留最後驗證的靜態版本。
+- [x] Windows 公開版 ZIP 含兩個外掛。多來源合約 5 項、凍結訂閱合約 1 項、升級允許清單與終端機合約共 32 項、雙語 Chromium 1 項、BI 轉檔合約 28 項及品質測試 9 項通過。SDK 指紋及雙語字串檢查通過。掃描 0 筆。
+- [ ] 完整 Windows 相容性關卡。初次完整合約執行 925 項通過、31 項失敗、2 項取消、1 項略過。既有 BI 瀏覽器測試 2/15 項通過。1.0.49 基準版和此分支在隔離測試環境均出現既有 BI 工作程序的 `isolation-unavailable`。
+- [ ] 整合 OEP 知識庫服務的認證、儲存庫和分支探索、事件重播與自動啟用。
+
+[設計](design/PROPOSAL_KNOWLEDGE_SOURCES.md) · [決策](DECISIONS.md#2026-12-05-keep-multi-source-knowledge-authoring-in-a-second-plugin)
+
 ### 專案文件第一階段（2026-12-04）
 
 - [x] 使用架構、計畫、任務、決策及交接五份文件，支援每個實體專案設定文件資料夾、版本檢查、Git 本機排除、月檔與決策年檔。

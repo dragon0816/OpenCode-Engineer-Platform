@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { test } from 'node:test';
 import { unzipSync } from 'fflate';
-import { biArtifact } from '../plugins/bi.mjs';
+import { biArtifact, kbSourcesArtifact } from '../plugins/bi.mjs';
 import { compatibleWith, verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -25,7 +25,10 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
       execFileSync(process.execPath, ['scripts/release/build-release.mjs', releaseVersion, output, ...(variant ? ['--' + variant] : [])], { stdio: 'inherit' });
       const archive = readFileSync(join(output, filename));
       assert.equal(readFileSync(join(output, 'SHA256SUMS'), 'utf8'), sha256(archive) + '  ' + filename + '\n');
-      assert.deepEqual(Buffer.from(unzipSync(archive)[biArtifact]), readFileSync(join(output, biArtifact)));
+      const files = unzipSync(archive);
+      for (const artifact of [biArtifact, kbSourcesArtifact]) {
+        assert.deepEqual(Buffer.from(files[artifact]), readFileSync(join(output, artifact)));
+      }
       return archive;
     });
     assert.equal(sha256(archives[0]), sha256(archives[1]));
@@ -45,6 +48,12 @@ test('兩次建置的 ZIP 完全相同，且清單涵蓋每個發行檔案', () 
     assert.equal(plugin.payload.has('manifest.sig'), false);
     for (const [path, data] of plugin.payload) {
       if (path.startsWith('payload/')) assert.deepEqual(Buffer.from(files['plugins/bi-knowledge/' + path]), data);
+    }
+    const multiSource = verifyPackage(Buffer.from(files[kbSourcesArtifact]));
+    assert.equal(multiSource.manifest.id, 'oep.kb-sources');
+    assert.equal(compatibleWith('1.0.49', multiSource.manifest.oepCompatibility), true);
+    for (const [path, data] of multiSource.payload) {
+      if (path.startsWith('payload/')) assert.deepEqual(Buffer.from(files['plugins/kb-sources/' + path]), data);
     }
     assert.match(Buffer.from(files['THIRD_PARTY_LICENSES.md']).toString('utf8'), /pypdf 6\.21\.4/);
     assert.match(Buffer.from(files['NOTICE']).toString('utf8'), /pypdfium2 5\.15\.2/);

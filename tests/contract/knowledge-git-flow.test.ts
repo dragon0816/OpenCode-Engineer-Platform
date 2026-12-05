@@ -382,3 +382,34 @@ test('the HTTP handler maps invalid input and missing subscriptions to safe erro
     await management.stop();
   } finally { context.close(); }
 });
+
+test('upgrade freezes a verified generic Git installation and retains its edition and query policy', async () => {
+  const context = await setup();
+  try {
+    context.publisherKnowledge.import(gitSnapshot('git-1', '2026-11-21T10:00:00.000Z'), Buffer.from('git-1'));
+    context.publisher.configure(vault, { remoteUrl: context.remote, dateFields: { event: 'event_date' } });
+    assert.equal((await context.release('git-1')).outcome, 'published');
+    const installed = await context.subscriber.subscribe({ url: context.remote, publicKey: context.publisher.signer().publicKey });
+    assert.equal(installed.active, true);
+    assert.equal((await context.release('git-2')).outcome, 'published');
+    context.advance(offlineLeaseMs * 2);
+    const management = knowledgeGitManagement(context.base, context.readerWeb, context.readerKnowledge, portable,
+      { git: context.git, freezeSubscriptions: true, clock: () => Date.parse('2026-12-30T00:00:00Z') });
+    management.start(0);
+    try {
+      const frozen = management.subscriber.view(installed.id);
+      assert.equal(frozen.frozen, true);
+      assert.equal(frozen.leaseExpiresAt, null);
+      assert.equal(frozen.revision, 'git-1');
+      assert.equal(frozen.windowDays, installed.windowDays);
+      assert.ok(frozen.vault);
+      assert.equal(context.readerKnowledge.snapshot(frozen.vault)?.publication.revision, 'git-1');
+      await management.subscriber.check(installed.id);
+      assert.equal(management.subscriber.view(installed.id).revision, 'git-2');
+      renameSync(context.remote, context.remote + '-offline');
+      await management.subscriber.check(installed.id);
+      assert.equal(management.subscriber.view(installed.id).active, true);
+      assert.equal(context.readerKnowledge.snapshot(frozen.vault)?.publication.revision, 'git-2');
+    } finally { await management.stop(); }
+  } finally { context.close(); }
+});

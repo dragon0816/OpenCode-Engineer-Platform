@@ -85,6 +85,11 @@ export function bindKnowledgeGit(container, refreshVaults) {
 
   async function render(note) {
     const current = ++generation;
+    if (selected?.sourceProvenance || selected?.id.startsWith('kb-src-')) {
+      container.hidden = true;
+      container.replaceChildren();
+      return;
+    }
     const live = () => current === generation;
     const title = element('h2', message('knowledge.git-title'));
     title.id = 'knowledge-publishing-title';
@@ -103,7 +108,7 @@ export function bindKnowledgeGit(container, refreshVaults) {
       else if (selected && selected.id !== sampleKnowledgeID && !imported(selected.id)) await renderPublisher(body, selected, overview, status, live);
       else if (selected && imported(selected.id)) body.append(element('p', message('knowledge.git-imported')));
       if (!live()) return;
-      renderSubscribe(body, overview, status, live);
+      if (!overview.frozen) renderSubscribe(body, overview, status, live);
       if (note) setText(status, note);
     } catch (error) { if (live()) setText(status, errorText(error)); }
   }
@@ -230,7 +235,7 @@ export function bindKnowledgeGit(container, refreshVaults) {
     const list = element('dl', undefined, 'knowledge-git-subscription');
     list.append(element('dt', message('knowledge.git-source')), source);
     const rows = [[message('knowledge.git-signer'), subscription.fingerprint],
-      [message('knowledge.git-state'), subscriptionStates[subscription.state]],
+      [message('knowledge.git-state'), subscription.frozen ? message('kbSources.frozen') : subscriptionStates[subscription.state]],
       [message('knowledge.git-published-at'), when(subscription.publishedAt)],
       [message('knowledge.git-checked-at'), when(subscription.checkedAt)]];
     if (subscription.sequence) rows.push([message('knowledge.git-sequence'), String(subscription.sequence)]);
@@ -238,7 +243,7 @@ export function bindKnowledgeGit(container, refreshVaults) {
     if (subscription.offline && subscription.leaseExpiresAt) rows.push([message('knowledge.git-lease'), formatDate(subscription.leaseExpiresAt)]);
     if (subscription.error) rows.push([message('knowledge.git-issue'), problem(subscription.error)]);
     body.append(details(list, rows));
-    const check = button(message('knowledge.git-check'), async () => {
+    const check = button(message(subscription.frozen ? 'kbSources.reimport' : 'knowledge.git-check'), async () => {
       check.disabled = true;
       setText(status, message('capabilities.working'));
       try {

@@ -43,8 +43,11 @@ export class KnowledgeSubscriber {
   private readonly clock: () => number;
   readonly catalog: KnowledgeCatalogBinding;
 
+  private readonly frozen: boolean;
+
   constructor(git: GitRunner, root: string, state: KnowledgeGitState, knowledge: KnowledgeStore, secrets: Secrets,
-    clock: () => number = Date.now, catalog: KnowledgeCatalogBinding = noCatalogBinding) {
+    clock: () => number = Date.now, catalog: KnowledgeCatalogBinding = noCatalogBinding, frozen = false) {
+    this.frozen = frozen;
     this.git = git;
     this.root = root;
     this.state = state;
@@ -95,9 +98,9 @@ export class KnowledgeSubscriber {
     const row = this.state.subscription(id);
     if (!row) throw new KnowledgeGitError('knowledge-git-not-found');
     const current = this.knowledge.gitEditions(id)[0];
-    const leaseExpiresAt = row.verifiedAt === null ? null : row.verifiedAt + offlineLeaseMs;
+    const leaseExpiresAt = this.frozen || row.verifiedAt === null ? null : row.verifiedAt + offlineLeaseMs;
     return { id: row.id, url: row.url, fingerprint: fingerprint(row.signerKey), title: row.title, vault: row.vault,
-      state: row.state, error: row.error, checkedAt: row.checkedAt, verifiedAt: row.verifiedAt, publishedAt: row.publishedAt,
+      state: row.state, frozen: this.frozen, error: row.error, checkedAt: row.checkedAt, verifiedAt: row.verifiedAt, publishedAt: row.publishedAt,
       sequence: row.sequence, offline: row.state === 'offline' || row.state === 'expired', leaseExpiresAt,
       revision: current?.revision ?? null, modelEnabled: Boolean(current?.active && current.modelEnabled),
       active: current?.active ?? false, windowDays: current?.policy.windowDays ?? null, hasCredential: Boolean(row.credentialRef) };
@@ -157,6 +160,7 @@ export class KnowledgeSubscriber {
   }
 
   private enforceLease(id: string, now: number) {
+    if (this.frozen) return;
     const row = this.state.subscription(id);
     if (!row?.vault || row.verifiedAt === null || now - row.verifiedAt <= offlineLeaseMs) return;
     this.knowledge.suspendGitVault(row.vault);

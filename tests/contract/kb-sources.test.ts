@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { strToU8, zipSync } from 'fflate';
+import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
+import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
+import { BiWorkspaces } from '../../apps/adapter/src/bi/workspaces.ts';
+import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { writePortable } from '../../packages/knowledge/src/portable.ts';
+import { sha256, type Snapshot } from '../../packages/knowledge/src/snapshot.ts';
+import { gitSnapshot } from '../fixtures/knowledge/git.ts';
+
+const portable = { domains: () => [], secret: () => false };
+function fixture(context: TestContext) {
+  const parent = resolve('.phase0');
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(parent, 'kb-'));
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  context.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, store, sources: new KnowledgeSources(root, store, portable) };
+}
+
+function seed(store: KnowledgeStore, vault: string, revision: string, day: number) {
+  const snapshot = gitSnapshot(revision, new Date(Date.UTC(2026, 10, day)).toISOString());
+  snapshot.vault.id = vault;
+  store.import(snapshot, Buffer.from(vault + revision));
+  return snapshot;
+}
+
+// Only the builder-specific callback is stubbed here. The Chromium test uses DocumentExtraction.
+function builder(id: string, snapshot?: Snapshot) {
+  return { id, title: snapshot?.vault.title ?? 'Synthetic', version: 0, allowModel: false, conflicts: 0,
+    offset: 0, choice: 'synthetic', cards: [] };
+}
+
+async function bind(sources: KnowledgeSources, input: Record<string, unknown>) {
+  const result = await sources.create(input, builder);
+  assert.ok(result.binding);
+  return result.binding;
+}
+
+const expectIssue = (issue: string) => (error: unknown) => sourceFailure(error).issue === issue;
+
+function packageFixture(plugin: string) {
+  const root = resolve('plugins', plugin);
+  const manifest = JSON.parse(readFileSync(join(root, 'manifest.json'), 'utf8'));
+  const payload = Object.fromEntries(readdirSync(join(root, 'payload'), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && !entry.name.endsWith('.pyc')).map(entry => {
+      const file = join(entry.parentPath, entry.name);
+      return [file.slice(root.length + 1).replaceAll('\\', '/'), readFileSync(file)];
+    }));
+  const files = Object.entries(payload).map(([path, bytes]) => ({ path: path.slice(8), size: bytes.length, sha256: sha256(bytes) }));
+  return verifyPackage(Buffer.from(zipSync({ ...payload, 'manifest.json': strToU8(JSON.stringify({ ...manifest, files })) })));
+}
+
+test('both official packages install with separate identities and byte-identical Python payloads', context => {
+  const { root } = fixture(context);
+  usingWebStore(root, (web) => {
+    const registry = web.pluginRegistry(root, '1.0.49');
+    const bi = packageFixture('bi-knowledge');
+    const multi = packageFixture('kb-sources');
+    for (const [path, bytes] of bi.payload) {
+      if (!path.endsWith('.json')) assert.deepEqual(multi.payload.get(path), bytes, path);
+    }
+    for (const [artifact, id] of [[bi, 'oep.bi-knowledge'], [multi, 'oep.kb-sources']] as const) {
+      const owner = 'synthetic-owner';
+      const preview = registry.preview(artifact.bytes, owner);
+      registry.install(preview.token, false, owner);
+      assert.equal(registry.list().find(plugin => plugin.id === id)?.status, 'enabled');
+    }
+    assert.deepEqual(registry.list().map(plugin => plugin.id).sort(), ['oep.bi-knowledge', 'oep.kb-sources']);
+  });
+  const legacy = new BiWorkspaces(root);
+  const multi = new BiWorkspaces(root, 'oep.kb-sources');
+  try {
+    const { schema } = gitSnapshot();
+    const legacyWorkspace = legacy.create('Same synthetic title', schema, false);
+    const multiWorkspace = multi.create('Same synthetic title', schema, false);
+    assert.equal(legacy.get(multiWorkspace.id), undefined);
+    assert.equal(multi.get(legacyWorkspace.id), undefined);
+    assert.notEqual(legacy.root, multi.root);
+  } finally {
+    multi.close();
+    legacy.close();
+  }
+});
+
+function usingWebStore(root: string, use: (web: WebStore) => void) {
+  const web = new WebStore(join(root, 'web.sqlite'));
+  try { use(web); } finally { web.close(); }
+}
+
+test('local folder generations and synced folder snapshots import explicitly and keep prior evidence on failure', async context => {
+  const { root, store, sources } = fixture(context);
+  const path = join(root, 'folder');
+  mkdirSync(path);
+  const author = await bind(sources, { kind: 'local', path });
+  const first = seed(store, author.vault, 'edition-1', 20);
+  await sources.author(author.vault, 'save', { revision: 'edition-1' });
+  const local = await sources.import({ kind: 'local', path });
+  const synced = await sources.import({ kind: 'sharepoint', path, library: 'Synthetic library' });
+  assert.notEqual(local.id, synced.id);
+  assert.notEqual(local.provenance.sourceId, synced.provenance.sourceId);
+  assert.equal(local.provenance.kbId, author.kbId);
+  assert.equal(synced.provenance.kbId, author.kbId);
+  assert.equal((await sources.import({ vault: local.id })).provenance.importedAt, local.provenance.importedAt);
+  assert.deepEqual(store.snapshot(synced.id)?.passages, first.passages.slice().sort((a, b) => a.id.localeCompare(b.id)));
+  seed(store, author.vault, 'edition-2', 21);
+  await sources.author(author.vault, 'save', { revision: 'edition-2' });
+  const pointer = JSON.parse(readFileSync(join(path, 'current.json'), 'utf8')) as { generation: string };
+  const generation = join(path, '.oep-editions', pointer.generation);
+  writeFileSync(join(generation, 'manifest (conflicted copy).json'), '{}');
+  await assert.rejects(sources.import({ vault: synced.id }), expectIssue('conflict-copy'));
+  rmSync(join(generation, 'manifest (conflicted copy).json'));
+  writeFileSync(join(generation, 'schema.json.placeholder'), '');
+  await assert.rejects(sources.import({ vault: synced.id }), expectIssue('incomplete'));
+  rmSync(join(generation, 'schema.json.placeholder'));
+  const schema = join(generation, 'schema.json');
+  const bytes = readFileSync(schema);
+  writeFileSync(schema, bytes.subarray(0, 20));
+  await assert.rejects(sources.import({ vault: synced.id }), expectIssue('invalid-folder'));
+  assert.equal(store.snapshot(synced.id)?.publication.revision, 'edition-1');
+  writeFileSync(schema, bytes);
+  assert.equal((await sources.import({ vault: synced.id })).revision, 'edition-2');
+  assert.equal(store.snapshot(local.id)?.publication.revision, 'edition-1');
+  assert.equal((await sources.import({ vault: local.id })).revision, 'edition-2');
+  const receipt = sources.imports().find(({ vault }) => vault === synced.id);
+  assert.equal(receipt?.kind === 'sharepoint' && receipt.library, 'Synthetic library');
+  const moved = join(root, 'moved');
+  renameSync(path, moved);
+  const movedImport = await sources.import({ vault: synced.id, path: moved });
+  assert.equal(movedImport.id, synced.id);
+  assert.equal(movedImport.provenance.sourceId, synced.provenance.sourceId);
+  assert.equal(sources.imports().find(({ vault }) => vault === synced.id)?.sourceId, synced.provenance.sourceId);
+});
+
+test('1.0.49 portable imports and introductions survive reopening with source bindings', async context => {
+  const { root, store, sources } = fixture(context);
+  const path = join(root, 'edition.oepkb');
+  const bytes = writePortable(gitSnapshot(), { classification: 'unclassified' });
+  const legacy = store.importPortable(bytes, 'edition.oepkb');
+  const introduction = { description: 'Synthetic override', useCases: [], developer: '', rating: null };
+  store.setIntroduction(legacy.id, legacy.revision, introduction);
+  writeFileSync(path, bytes);
+  const installed = await sources.import({ kind: 'local', path });
+  assert.notEqual(installed.id, legacy.id);
+  const reopened = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  try {
+    assert.equal(reopened.snapshot(legacy.id)?.publication.revision, 'git-1');
+    assert.deepEqual(reopened.overview().find(({ id }) => id === legacy.id)?.introduction, introduction);
+    const restarted = new KnowledgeSources(root, reopened, portable);
+    const result = await restarted.import({ vault: installed.id });
+    assert.equal(result.provenance.digest, sha256(bytes));
+    assert.equal(result.provenance.importedAt, installed.provenance.importedAt);
+  } finally { reopened.close(); }
+});
+
+test('Git authoring initializes, clones, branches, fast-forwards and preserves dirty and diverged trees', async context => {
+  const { root, store, sources } = fixture(context);
+  const git = new GitRunner(join(root, 'git'));
+  const remote = join(root, 'remote.git');
+  await git.run(['init', '--bare', '--template=', '--initial-branch=main', remote]);
+  const first = await bind(sources, { kind: 'git', mode: 'init', remote });
+  seed(store, first.vault, 'edition-1', 20);
+  await sources.author(first.vault, 'save', { revision: 'edition-1' });
+  const commit = (await sources.author(first.vault, 'commit', { message: 'Publish synthetic edition' }))?.git?.commit;
+  await sources.author(first.vault, 'push', {});
+  const second = await bind(sources, { kind: 'git', mode: 'clone', remote });
+  assert.equal(second.kbId, first.kbId);
+  assert.notEqual(second.sourceId, first.sourceId);
+  assert.equal((await sources.author(second.vault, 'status', {}))?.git?.commit, commit);
+  assert.ok((await sources.author(second.vault, 'branch', { branch: 'review', create: true }))?.git?.branches.includes('review'));
+  await sources.author(second.vault, 'branch', { branch: 'main' });
+  seed(store, first.vault, 'edition-2', 21);
+  await sources.author(first.vault, 'save', { revision: 'edition-2' });
+  await assert.rejects(sources.author(first.vault, 'pull', {}), expectIssue('git-dirty'));
+  await assert.rejects(sources.author(first.vault, 'branch', { branch: 'review', create: true }), expectIssue('git-dirty'));
+  await sources.author(first.vault, 'commit', { message: 'Advance synthetic edition' });
+  await sources.author(first.vault, 'push', {});
+  const update = await sources.author(second.vault, 'pull', {});
+  assert.notEqual(update?.git?.commit, commit);
+  const installed = await sources.import({ kind: 'git', remote });
+  assert.equal(installed.provenance.commit, update?.git?.commit);
+  assert.equal(installed.provenance.branch, 'main');
+  const checkout = join(root, 'plugin-data', 'oep.kb-sources', 'sources', 'c', second.sourceId.slice(0, 16));
+  const fromCheckout = await sources.import({ kind: 'local', path: checkout });
+  assert.equal(fromCheckout.provenance.commit, update?.git?.commit);
+  assert.notEqual(fromCheckout.id, installed.id);
+  for (const [author, revision] of [[first, 'edition-3'], [second, 'edition-4']] as const) {
+    seed(store, author.vault, revision, revision === 'edition-3' ? 22 : 23);
+    await sources.author(author.vault, 'save', { revision });
+    await sources.author(author.vault, 'commit', { message: 'Commit ' + revision });
+  }
+  await sources.author(first.vault, 'push', {});
+  await assert.rejects(sources.author(second.vault, 'pull', {}), expectIssue('git-diverged'));
+  await assert.rejects(sources.author(second.vault, 'push', {}), expectIssue('git-diverged'));
+  const before = (await sources.author(second.vault, 'status', {}))?.git?.commit;
+  assert.equal((await sources.author(second.vault, 'merge', {}))?.git?.merging, true);
+  assert.equal((await sources.author(second.vault, 'abort', {}))?.git?.commit, before);
+  assert.equal(store.snapshot(installed.id)?.publication.revision, 'edition-2');
+  assert.equal((await sources.import({ vault: installed.id })).revision, 'edition-3');
+});
+
+test('Git push scans intermediate commits even when the credential file was removed at the tip', async context => {
+  const { root, store, sources } = fixture(context);
+  const git = new GitRunner(join(root, 'git'));
+  const remote = join(root, 'remote.git');
+  await git.run(['init', '--bare', '--template=', '--initial-branch=main', remote]);
+  const author = await bind(sources, { kind: 'git', mode: 'init', remote });
+  seed(store, author.vault, 'edition-1', 20);
+  await sources.author(author.vault, 'save', { revision: 'edition-1' });
+  await sources.author(author.vault, 'commit', { message: 'Commit canonical synthetic files' });
+  const worktree = join(root, 'plugin-data', 'oep.kb-sources', 'sources', 'c', author.sourceId.slice(0, 16));
+  const run = (...args: string[]) => git.run(['-C', worktree, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args]);
+  writeFileSync(join(worktree, 'synthetic.txt'), ['ghp', 'x'.repeat(40)].join('_'));
+  await run('add', 'synthetic.txt');
+  await run('commit', '-m', 'Add synthetic fixture');
+  await run('rm', 'synthetic.txt');
+  await run('commit', '-m', 'Remove synthetic fixture');
+  await assert.rejects(sources.author(author.vault, 'push', {}), expectIssue('git-secret'));
+  assert.equal(await git.text(['ls-remote', remote]), '');
+});

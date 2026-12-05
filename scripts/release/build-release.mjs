@@ -15,7 +15,7 @@ import { bundleLlmGateway } from './llm-gateway.mjs';
 import { checkReleaseBinaries } from './binary-allowlist.mjs';
 import { desktopBuildTools, electronFile, electronRuntime, slimNodeModules } from './desktop.mjs';
 import { upstreamBlockingHits, upstreamReleaseText } from './release-scan.mjs';
-import { biArtifact, packBiPlugin, writeBiPlugin } from '../plugins/bi.mjs';
+import { biArtifact, kbSourcesArtifact, packBiPlugin, packKbSourcesPlugin, writeBiPlugin } from '../plugins/bi.mjs';
 import { buildProductDocs, docsIndexPath } from '../../apps/adapter/src/runs/product-docs.ts';
 import { helpPath } from '../../apps/adapter/src/help/format.ts';
 import { buildHelp } from '../help/build-help.mjs';
@@ -178,7 +178,7 @@ async function main() {
     const files = Object.create(null);
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0');
     for (const path of tracked.filter((name) => exact.has(name) ||
-      /^(apps|packages|scripts\/windows|plugins\/bi-knowledge)\//.test(name) && !/\.test\.[^/]+$/.test(name) &&
+      /^(apps|packages|scripts\/windows|plugins\/(?:bi-knowledge|kb-sources))\//.test(name) && !/\.test\.[^/]+$/.test(name) &&
         !name.startsWith('apps/desktop/') ||
       /^docs\/validation\/(gui|bi-plugin)\//.test(name) && guideImages.has(name))) {
       if (!lstatSync(join(root, path)).isFile()) throw new Error('發行來源必須是一般檔案。');
@@ -190,6 +190,11 @@ async function main() {
       if (path.startsWith('payload/')) files['plugins/bi-knowledge/' + path] = bytes;
     }
     files[biArtifact] = bi.bytes;
+    const multiSource = packKbSourcesPlugin();
+    for (const [path, bytes] of multiSource.payload) {
+      if (path.startsWith('payload/')) files['plugins/kb-sources/' + path] = bytes;
+    }
+    files[kbSourcesArtifact] = multiSource.bytes;
     for (const path of ['package.json', 'package-lock.json']) writeFileSync(join(scratch, path), files[path]);
     execFileSync(process.execPath, [npm, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
       { cwd: scratch, stdio: 'ignore' });
@@ -265,6 +270,7 @@ async function main() {
     // Setup extracts with Windows tar first; check the written archive lists cleanly with it.
     assertTarFriendly(resolve(output, filename), Object.keys(files));
     writeBiPlugin(output, bi.bytes);
+    writeBiPlugin(output, multiSource.bytes, kbSourcesArtifact);
     const sums = readdirSync(resolve(output)).filter((name) => /^OEP-\d+\.\d+\.\d+-windows-x64(?:-bundled|-desktop)?\.zip$/.test(name))
       .sort().map((name) => sha256(name === filename ? zip : readFileSync(resolve(output, name))) + '  ' + name + '\n');
     writeFileSync(resolve(output, 'SHA256SUMS'), sums.join(''));

@@ -1,6 +1,7 @@
 import { formatDate, joinText, LocalizedError, message, optionText, setText } from './i18n.js';
 import { bindKnowledgeQuality } from './knowledge-quality.js';
 import { openKnowledgeExport } from './knowledge-export.js';
+import { bindSourceImport, importProvenance } from './knowledge-sources.js';
 import { bindKnowledgeGit } from './knowledge-git.js';
 import { bindKnowledgeBrowser } from './knowledge-browser.js';
 import { bindReview } from './review.js';
@@ -78,6 +79,8 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
   const introductionForm = find('knowledge-introduction-form');
   const introductionStatus = find('knowledge-introduction-status');
   const overviewActions = find('knowledge-overview-actions');
+  find('knowledge-source-import').append(bindSourceImport(refreshVaults));
+  const sourceReceipt = find('knowledge-source-receipt');
   const technical = find('vault-technical');
   const vaultStatus = find('vault-status');
   const status = find('knowledge-status');
@@ -114,6 +117,7 @@ export function bindKnowledge(openPreview, closePreviews, sessionPath, navigate,
     const access = find('knowledge-access');
     access.replaceChildren();
     overviewActions.replaceChildren();
+    sourceReceipt.replaceChildren(...(selected?.sourceProvenance ? [importProvenance(selected, refreshVaults)] : []));
     introductionForm.hidden = true;
     setText(introductionStatus, '');
     find('vault-advanced').hidden = !selected;

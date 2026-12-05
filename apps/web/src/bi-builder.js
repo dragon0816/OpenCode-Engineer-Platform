@@ -1,6 +1,7 @@
 import { errorText, request } from './api.js';
 import { openBrowserLink, externalURL, openReader } from './document-preview.js';
 import { openKnowledgeExport } from './knowledge-export.js';
+import { bindSourceAuthor, sourcePicker, sourceResult } from './knowledge-sources.js';
 import { biDocumentIssues } from './bi-documents.js';
 import { canAcknowledgeConversion, conversionControls, conversionCheckList, showConversionComparison } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
@@ -116,7 +117,8 @@ function integer(id, min, max) {
   return input;
 }
 
-export async function openBiBuilder(area, api, signal, openReview, draft, openPanel, openKnowledge, openProject) {
+export async function openBiBuilder(area, api, signal, openReview, draft, openPanel, openKnowledge, openProject, multiSource = false) {
+  const domainScopeStorage = multiSource ? 'oep.kb-sources.domainScope.' : scopeStorage;
   const form = element('div', undefined, 'form');
   form.className = 'bi-builder';
   area.replaceChildren(form);
@@ -280,8 +282,13 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }));
   const sourceActions = element('div', undefined, 'source-actions');
   sourceActions.className = 'bi-actions';
-  sourceActions.append(createWorkspace, importWorkspace);
-  library.append(sourceActions, sourceStatus);
+  const location = multiSource ? sourcePicker('kb-build-source', (kind, locale) => api.call('bi.sourcepick', { kind, locale }), {
+    changed: controls,
+  }) : undefined;
+  const sourceAuthor = multiSource ? bindSourceAuthor(api, signal) : undefined;
+  sourceActions.append(createWorkspace);
+  if (!multiSource) sourceActions.append(importWorkspace);
+  library.append(...(location ? [location.container] : []), sourceActions, sourceStatus, ...(sourceAuthor ? [sourceAuthor.panel] : []));
   const domainManager = element('div', undefined, 'domain-manager');
   const domainPicker = element('select', undefined, 'domain-picker');
   const domainLabel = element('input', undefined, 'domain-label');
@@ -560,7 +567,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         drawScopeLines();
         throw error;
       }
-      localStorage.setItem(scopeStorage + target.vault, domain);
+      localStorage.setItem(domainScopeStorage + target.vault, domain);
       refreshInspection();
       try { await restoreScopedRun(false); }
       catch (error) { resetRun(); throw error; }
@@ -680,6 +687,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   resumeFeedback.setAttribute('role', 'status');
   inbox.append(element('summary', message('biBuilder.inboxSchedule')), element('p', message('biBuilder.inboxHint')), field(message('biBuilder.inboxTime'), inboxTime),
     field(message('biBuilder.inboxZone'), inboxZone), saveInbox, pauseInbox, inboxStatus, savedInbox, resumeInbox, resumeFeedback);
+  inbox.hidden = multiSource;
   const runSummary = button(message('biBuilder.runSummary'), 'run-summary', event => {
     runPanel = openPanel('bi-build-summary', message('biBuilder.runSummary'), event.currentTarget);
     runPanel.body.classList.add('bi-builder-details');
@@ -1356,8 +1364,17 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   async function createKnowledgeBase() {
     setText(sourceStatus, message('biBuilder.creatingWorkspace'));
     const domains = initialDomains.value.split(/[,，]/u).map(name => name.trim()).filter(Boolean);
-    const { workspace, choices } = await api.call('bi.create', { title: title.value.trim(),
-      schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }) });
+    let result;
+    try {
+      result = sourceResult(await api.call('bi.create', { title: title.value.trim() || undefined,
+        schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(location && { source: location.read() }) }));
+    } finally { location?.clearSecret(); }
+    if (result.imported) {
+      setText(sourceStatus, message('kbSources.imported'));
+      openKnowledge(result.imported.id);
+      return;
+    }
+    const { workspace, choices } = result;
     await selectWorkspace(workspace, choices);
     setText(sourceStatus, message('biBuilder.workspaceCreated', { title: workspace.title }));
   }
@@ -1622,7 +1639,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     const item = selectedTarget();
     const domains = item?.domains ?? [];
     const edit = domainPicker.value;
-    const remembered = item && localStorage.getItem(scopeStorage + item.vault);
+    const remembered = item && localStorage.getItem(domainScopeStorage + item.vault);
     packDomain = domains.some(({ id }) => id === remembered) ? remembered : '';
     domainScope.replaceChildren(optionText(message('biBuilder.allDomains'), ''), ...domainOptions(domains));
     domainScope.value = packDomain;
@@ -1677,7 +1694,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     useFolderPath.disabled = pickFolder.disabled || !folderPath.value.trim();
     for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
-    createWorkspace.disabled ||= !title.value.trim();
+    createWorkspace.disabled ||= location ? !location.usable() || location.needsTitle() && !title.value.trim() : !title.value.trim();
+    const sourceVault = selectedWorkspace();
+    sourceAuthor?.update(sourceVault, current?.vault === sourceVault && !localEdition() ? publication() : undefined);
     saveDomain.disabled = busy || domainManager.hidden;
     openSkill.disabled = busy || !skillDefaults.has(skill.value);
     drawSkillTabs();

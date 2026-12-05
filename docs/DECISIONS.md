@@ -3565,3 +3565,13 @@ Branch `t3/orchestration-phase1-fixes`, on top of the entry above (`763c805`). A
 - The Integrations question triggered the help tool group, but the bundled help did not cover the page and the domain knowledge instruction gave the assistant no explicit OEP exception. All Gateway turn guidance now gives OEP help precedence for questions about OEP. The existing help grants apply to Main and specialist assistants.
 - The compiler checks each help path against the English and Traditional Chinese web catalogs. Search and turn guidance use those labels to resolve UI references and prefer the matching public topic. The search response includes the source, query and language so the assistant can explain an empty result. Explicit `ui-anchors` in topic front matter tie public help to the layout contract.
 - Claude Code, Codex and Cursor use their existing run-scoped public help MCP. Gemini receives a public help lookup in its turn prompt because its CLI configuration disables MCP. The Integrations topic explains the Atlas entry as an optional HTTPS shortcut that opens on confirmation.
+
+## 2026-12-05 Keep multi-source knowledge authoring in a second plugin
+
+The owner chose to duplicate the BI Knowledge package as `oep.kb-sources`. Both packages install side by side with their own worker and page identities, draft stores, conversion state, and builder settings. The adapter shares conversion, evidence validation, card review, benchmarks, and local Q&A.
+
+Local folders store immutable editions behind a current-generation pointer. SharePoint bindings read hydrated OneDrive snapshots and record the library label. Git bindings use an isolated checkout and Windows Credential Manager for HTTPS tokens. Git pull uses fast-forward by default. Merge, abort, branch operations, and pushes are explicit. OEP scans outgoing commit history before sending it.
+
+Consumer imports record the knowledge base ID, binding ID, source locator, edition digest, and import time. An explicit re-import updates the active edition in the existing knowledge store. Generic Git pilot subscriptions retain their last verified edition, verification receipts, assistant bindings, and query policy after upgrade. Legacy checks become explicit re-imports.
+
+The managed OEP Knowledge Service is listed as coming soon. This slice defines the client interface for discovery, repository and branch operations, and events.

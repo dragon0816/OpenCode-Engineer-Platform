@@ -82,12 +82,12 @@ export function checkDirectory(path: string, mode?: 'local') {
 }
 
 // The Windows ancestry results belong to this operation. Directory and file identity checks still run at use time.
-export function batchWorkspaceChecks(paths: readonly string[], project?: { root: string; identity: string; grant: object }) {
+export function batchWorkspaceChecks(paths: readonly string[], project?: { root: string; identity: string; grant: object }, cloud = false) {
   const checked = new Set(paths.map(path => resolve(path)));
   if (process.platform === 'win32' && (checked.size || project)) {
     const input = JSON.stringify(project ? { ...project, paths: [...checked] } : [...checked]);
     if (Buffer.byteLength(input) > batchInputLimit) throw unsafe();
-    const args = [project ? '--helper-project' : '--batch'];
+    const args = [project ? '--helper-project' : cloud ? '--cloud' : '--batch'];
     let result = windowsProbe(args, windowsProbeTimeout, input);
     // Same cold-launch allowance as the single-path check: retry once, only after a timeout.
     if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') result = windowsProbe(args, 5_000, input);

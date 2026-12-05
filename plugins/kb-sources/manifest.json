@@ -1,0 +1,64 @@
+{
+  "format": "oep.plugin/v1",
+  "id": "oep.kb-sources",
+  "version": "1.0.0",
+  "name": {
+    "en": "Knowledge Base (multi-source)",
+    "zh-TW": "知識庫（多來源）"
+  },
+  "publisher": "OEP",
+  "category": "knowledge-building",
+  "oepCompatibility": "0.0.0 || >=1.0.49 <2.0.0",
+  "permissions": {
+    "operations": [
+      "worker.run",
+      "review.submit",
+      "publish.request"
+    ],
+    "dataScope": "none",
+    "workers": [
+      "oep.kb-sources.document"
+    ],
+    "modelBroker": "approved-gateway",
+    "sourceBroker": "approved-sources"
+  },
+  "components": {
+    "skills": [],
+    "workflows": [],
+    "pythonWorkers": [
+      {
+        "id": "oep.kb-sources.document",
+        "version": "1.5.0",
+        "entry": "document.py",
+        "timeoutMs": 600000,
+        "dependencies": [
+          {
+            "distribution": "pypdf",
+            "module": "pypdf"
+          },
+          {
+            "distribution": "pypdfium2",
+            "module": "pypdfium2"
+          }
+        ]
+      }
+    ],
+    "dataSchemas": [],
+    "pages": [
+      {
+        "id": "oep.kb-sources.build",
+        "version": "1.0.0",
+        "entry": "page.json",
+        "titleKey": "page.title",
+        "strings": {
+          "en": "en.json",
+          "zh-TW": "zh-TW.json"
+        }
+      }
+    ],
+    "panels": [],
+    "reviewTypes": [],
+    "collections": [],
+    "intake": []
+  }
+}
