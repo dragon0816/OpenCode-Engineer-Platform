@@ -200,6 +200,7 @@ export class DocumentExtraction {
   private readonly creatingProjects = new Set<string>();
   conversionAssistant?: ConvertAssistant;
   authoringProject?: AuthoringProject;
+  otherBuilderOwns?: (vault: string) => boolean;
 
   constructor(path: string, knowledge: Knowledge, origins: () => ReadonlySet<string>,
     fetchPage = readApprovedPage, model?: () => string | undefined, pluginRoot?: string, sourcePlugin?: string) {
@@ -257,6 +258,11 @@ export class DocumentExtraction {
 
   busy() { return Boolean(this.running); }
 
+  ownsPreviousBuild(vault: string) {
+    return Boolean(vault.startsWith('bi-build-') && (this.db || existsSync(this.path)) && this.database()
+      .prepare("SELECT 1 FROM runs WHERE json_extract(status,'$.vault')=? LIMIT 1").get(vault));
+  }
+
   scheduleTarget(vault: string) {
     return this.choices(true).find(choice => choice.vault === vault && !choice.vault.startsWith('bi-document-'));
   }
@@ -291,7 +297,7 @@ export class DocumentExtraction {
       ({ vault: id, title, schema, install: true })) : [];
     const workspaceIds = new Set(workspace.map(({ vault }) => vault));
     const existing = this.knowledge.reviewStore.reviewTargets().filter(({ vault }) =>
-      !workspaceIds.has(vault) && !this.sourcePlugin && !vault.startsWith('kb-src-'))
+      !workspaceIds.has(vault) && !this.sourcePlugin && !vault.startsWith('kb-src-') && !this.otherBuilderOwns?.(vault))
       .map(target => ({ ...target, install: false }));
     return new Map([...local, ...existing, ...workspace].map(target => [choiceId(target), target]));
   }
@@ -1795,9 +1801,10 @@ export class DocumentExtraction {
     const parent = options?.trial && this.load(options.trial.parent);
     const policyVault = parent ? parent.convertVault ?? target.vault : target.vault;
     const working = options && this.workspaces.get(target.vault);
-    if (options?.title !== undefined && !working) {
-      const title = string(options.title, 'title', 100).trim();
-      target = { ...target, title, vault: 'bi-build-' + sha256(canonical([title, target.schema.sha256, ...(this.sourcePlugin ? [this.sourcePlugin] : [])])), install: true };
+    if (options && !working && (options.title !== undefined || this.sourcePlugin)) {
+      const title = options.title === undefined ? target.title : string(options.title, 'title', 100).trim();
+      const prefix = this.sourcePlugin ? 'kb-src-' : 'bi-build-';
+      target = { ...target, title, vault: prefix + sha256(canonical([title, target.schema.sha256])), install: true };
     }
     if (parent?.vault) target = { ...target, vault: parent.vault, title: parent.title ?? target.title };
     const ref = options?.retained?.ref ?? ('url' in input ? this.publicUrl(input.url) : input.ref);
@@ -2290,7 +2297,7 @@ export class DocumentExtraction {
     const inVault = choices.filter(([, target]) => target.vault === status.vault);
     const exact = inVault.find(([key]) => key === status.settingsKey);
     const target = exact ?? inVault.find(([, candidate]) => candidate.schema.id === status.schema) ?? inVault[0];
-    const original = status.vault?.startsWith('bi-build-') && choices.find(([key, candidate]) =>
+    const original = /^(?:bi-build-|kb-src-[a-f0-9]{64}$)/.test(status.vault ?? '') && choices.find(([key, candidate]) =>
       status.settingsKey ? key === status.settingsKey : candidate.schema.sha256 === checkpoint?.target.schema.sha256);
     const selection = target ?? original;
     if (!selection || !status.vault || !status.conversion || status.scheduled) throw new Error('BI source is unavailable');

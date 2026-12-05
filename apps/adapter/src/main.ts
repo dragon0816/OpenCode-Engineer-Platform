@@ -567,7 +567,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const sourceExtraction = runtime.knowledge && new DocumentExtraction(join(root, 'kb-sources-documents.sqlite'), runtime.knowledge,
     () => new Set(telegram.approvedBiOrigins()), pluginOptions?.fetchBiPage,
     () => store.executionProfile('bi', 'bi')?.defaultModel ?? undefined, pluginRoot, kbSourcesPlugin);
-  const builderFor = (vault: string) => vault.startsWith(sourceVaultPrefix) ? sourceExtraction : extraction;
+  const sourceOwns = (vault: string) => vault.startsWith(sourceVaultPrefix) || Boolean(sourceExtraction?.ownsPreviousBuild(vault));
+  if (extraction) extraction.otherBuilderOwns = sourceOwns;
+  const builderFor = (vault: string) => sourceOwns(vault) ? sourceExtraction : extraction;
   const portableContext: PortableContext = { domains: (vault) => builderFor(vault)?.exportDomains(vault) ?? [],
     benchmarkScore: (vault, revision) => builderFor(vault)?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value, localEdition, vaultIdentity: (vault) => knowledgeSources?.binding(vault)?.kbId };

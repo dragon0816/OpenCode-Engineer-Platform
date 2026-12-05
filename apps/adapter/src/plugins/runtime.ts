@@ -588,6 +588,7 @@ export class PluginRuntime {
       }
       case 'bi.create':
       case 'bi.importdraft': {
+        requirePlugin(method !== 'bi.importdraft' || !sources, 'runtime-forbidden');
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
         if (method === 'bi.create') requirePlugin(params.folder === undefined, 'runtime-input');
