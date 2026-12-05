@@ -42,7 +42,7 @@ export const sensitiveKnowledgeKey = /^(?:password|passphrase|secret|client[_-]?
 
 export function sensitiveKnowledgeText(value: string) {
   return /\bbearer\s+(?!\[redacted\])[a-z0-9._~+/=-]+|\bbasic\s+[a-z0-9+/]{12,}={0,2}|\b(?:password|api[_ -]?key|secret[_ -]?value|(?:access|refresh|bot)[_ -]?token)\s*[:=]\s*["']?(?!\[redacted\])\S+/i.test(value) ||
-    detect(value).some(rule => rule !== 'internal hostname' && rule !== 'private IPv4' && rule !== 'IPv6 unique local address');
+    detect(value, [], { network: false }).length > 0;
 }
 
 function safeValue(value: unknown, secret?: (value: string) => boolean): void {

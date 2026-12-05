@@ -11,6 +11,9 @@ the Windows system library directly through ctypes. Nothing is compiled and noth
   command <executable> <line> <owner> <stop> <writer> <permit>   runs a command in a Job, in the current directory
   terminal <node> <worker> <owner> <stop> <writer> <permit>      runs an interactive terminal's worker in a Job
   helper <executable> <line> <directory> [<owner> <writer> <permit>]   runs an external helper CLI
+  identity <pid>                                                 prints the creation time of a live process
+  kb <owner> <created> <job> <executable> <line>                   runs Gitea in a Job for the verified owner process
+  kb-drain <job>                                                  stops a previous Gitea Job and waits for its release
 
 <line> is a command line as UTF-8 in Base64. "-" stands for an argument that is not given. `probe`, `members` and `end`
 answer with exit code 0 and their output, or with exit code 1 for "cannot tell". A helper run answers 251 when the CLI
@@ -101,6 +104,7 @@ IsProcessInJob = api(kernel32, 'IsProcessInJob', BOOL, HANDLE, HANDLE, ctypes.PO
 OpenProcess = api(kernel32, 'OpenProcess', HANDLE, DWORD, BOOL, DWORD)
 GetCurrentProcess = api(kernel32, 'GetCurrentProcess', HANDLE)
 GetProcessTimes = api(kernel32, 'GetProcessTimes', BOOL, HANDLE, *[ctypes.POINTER(ctypes.c_longlong)] * 4)
+GetProcessId = api(kernel32, 'GetProcessId', DWORD, HANDLE)
 QueryFullProcessImageName = api(kernel32, 'QueryFullProcessImageNameW', BOOL, HANDLE, DWORD, LPWSTR, ctypes.POINTER(DWORD))
 TerminateProcess = api(kernel32, 'TerminateProcess', BOOL, HANDLE, ctypes.c_uint)
 GetExitCodeProcess = api(kernel32, 'GetExitCodeProcess', BOOL, HANDLE, ctypes.POINTER(DWORD))
@@ -594,15 +598,19 @@ class MemberReport:
         self.written = time.monotonic()
 
 
-def run_terminal(executable, command_line, folder, owner_process, stop_file, writer, permit, report_members):
+def run_terminal(executable, command_line, folder, owner_process, stop_file, writer, permit, report_members,
+                 service=None, owner_created=None):
     """
     Runs one process in a Job until it ends, the owner ends or the stop file appears, and then ends the whole Job.
     In a writer's Job nothing starts without the launch permit. Returns the process's exit code, or 1.
     """
     stopped = lambda: bool(stop_file) and os.path.exists(stop_file)
     owner = open_owner(owner_process)
-    job = Job(writer_name(writer) if writer else None)
+    job = None
     try:
+        if owner_created is not None and created_at(owner) != owner_created:
+            return 1
+        job = Job(writer_name(writer or service) if writer or service else None)
         def start():
             if has_exited(owner) or stopped() or (writer and not consume_launch_permit(permit)):
                 return None
@@ -611,6 +619,9 @@ def run_terminal(executable, command_line, folder, owner_process, stop_file, wri
         if not worker:
             return 1
         try:
+            if service:
+                sys.stderr.write('OEP-KB-GITEA-PID %d\n' % GetProcessId(worker))
+                sys.stderr.flush()
             exits = (HANDLE * 2)(owner, worker)
             report = MemberReport(job) if report_members else None
             # Only an interactive terminal takes requests to end single programs of its Job.
@@ -626,9 +637,14 @@ def run_terminal(executable, command_line, folder, owner_process, stop_file, wri
             code = DWORD(0)
             return code.value if reason == WAIT_OBJECT_0 + 1 and GetExitCodeProcess(worker, ctypes.byref(code)) else 1
         finally:
-            job.terminate_and_wait(-1)
+            try:
+                job.terminate_and_wait(-1)
+            finally:
+                CloseHandle(worker)
     finally:
-        job.close()
+        if job:
+            job.close()
+        CloseHandle(owner)
 
 
 def given(value):
@@ -656,6 +672,36 @@ def main(arguments):
         if mode == 'probe' and count == 1:
             sys.stdout.write(PROBE_LINE + '\n')
             return 0
+        if mode == 'identity' and count == 2:
+            process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, False, int(arguments[1]))
+            if not process:
+                if ctypes.get_last_error() == ERROR_INVALID_PARAMETER:
+                    return 0
+                raise failure()
+            try:
+                if not has_exited(process):
+                    timestamp = created_at(process)
+                    if timestamp is None:
+                        raise failure()
+                    sys.stdout.write('%d\n' % timestamp)
+                return 0
+            finally:
+                CloseHandle(process)
+        if mode == 'kb' and count == 6:
+            executable = arguments[4]
+            return run_terminal(executable, line(arguments[5]), os.getcwd(), int(arguments[1]),
+                                None, None, None, False, given(arguments[3]), int(arguments[2]))
+        if mode == 'kb-drain' and count == 2:
+            if writer_members(arguments[1], True):
+                return 1
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                handle = open_writer_job(arguments[1], JOB_OBJECT_QUERY)
+                if not handle:
+                    return 0
+                CloseHandle(handle)
+                time.sleep(0.02)
+            return 1
         if mode == 'members' and (count == 2 or count == 3 and arguments[2] == 'terminate'):
             sys.stdout.write('%d\n' % writer_members(arguments[1], count == 3))
             return 0

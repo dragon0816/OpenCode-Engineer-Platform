@@ -19,6 +19,12 @@
 - [ ] 整合 OEP 知識庫服務的認證、儲存庫和分支探索、事件重播與自動啟用。
 
 [設計](design/PROPOSAL_KNOWLEDGE_SOURCES.md) · [決策](DECISIONS.md#2026-12-05-keep-multi-source-knowledge-authoring-in-a-second-plugin)
+### 受管理知識庫服務（2026-12-05）
+
+- [x] 建立獨立 Windows Node 工作區套件，固定 Gitea 版本與雜湊，提供成員權杖、Git、分支 API、SSE、推送掃描、稽核及備份還原。 [操作手冊](design/KB_SERVER.md)
+- [x] 支援區網 HTTPS 與獨立 Cloudflare 通道入口。兩個入口共用成員權杖。使用區網代理測試具名通道的轉發行為。 [決策紀錄](DECISIONS.md#2026-12-05-run-the-managed-knowledge-server-on-lan-and-cloudflare)
+- [ ] 取得擁有者核准後，設定主機與服務帳號、註冊服務、配置獨立 DNS 與具名通道，並在區網及外網各驗證 Git 與 SSE。
+- [ ] 桌面端依來源設計執行 OneDrive 快照匯入、凍結既有通用 Git 訂閱及受管理知識庫的即時索引。 [來源設計](design/PROPOSAL_KNOWLEDGE_SOURCES.md)
 
 ### 專案文件第一階段（2026-12-04）
 
@@ -1833,3 +1839,22 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Save over a plain folder edition after checking its observed digest, and accept ordinary versioned package names alongside a OneDrive source.
 - [x] Respect cross-host folder locks, reuse the process start time, and document manual recovery in both help languages.
 - [x] Allow 30 minutes for background publishing commands and remove stale Git locks after stopping an OEP-owned checkout operation.
+## 2026-12-05 Address the KB server independent review
+
+[Decision record](DECISIONS.md#2026-12-05-harden-kb-transport-recovery-and-deployment)
+
+- [x] Forward gzip for Git negotiation and exercise clone and incremental fetch with 48 branches over LAN and the simulated tunnel using Git v0 and v2.
+- [x] Issue server-only LAN certificates, surface expiry in status and logs, and add offline certificate renewal.
+- [x] Recover after a KB server crash with the Windows Job helper and a PID creation-time lock. Commit post-receive events and reconcile missed updates while clients stay connected.
+- [x] Pin WinSW, deploy the built service and hooks into a protected directory, add ACL verification and explicit repair, retire expired credentials, and require member re-enrollment after restore.
+- [x] Record ref history and protect deleted or displaced tips. Send REST branch creation through Git receive-pack. Bound inspection time and measure large synthetic pushes through the simulated tunnel.
+
+## 2026-12-05 Close the KB server re-review findings
+
+[Decision record](DECISIONS.md#2026-12-05-complete-kb-server-hardening-after-re-review)
+
+- [x] Refuse ACL repair before any filesystem change when PowerShell lacks elevation. Release the guard before changing ownership and require an administrator-controlled installation path.
+- [x] Measure the full Windows ACL walk on 10,000 synthetic files. Keep the full check after it completed in 1.31 seconds.
+- [x] Record upgrade baselines without replay events, limit new history refs to displaced tips, and pack refs periodically.
+- [x] Select renewed TLS keys and certificates atomically, detect mismatches at startup, and document legacy lock recovery.
+- [x] Suppress the internal Gitea pull-request URL and assert that native Git push output contains neither the loopback address nor the internal repository path.

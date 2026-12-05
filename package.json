@@ -59,7 +59,7 @@
     "test:e2e:browser:real": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning tests/e2e/web-browser.test.ts --real",
     "test:e2e:windows": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/windows-launch.test.ts tests/e2e/sse-recovery.test.ts tests/e2e/web-browser.test.ts",
     "runtime": "node --disable-warning=ExperimentalWarning apps/launcher/src/main.ts",
-    "build": "tsc --outDir .phase0/build",
+    "build": "tsc --outDir .phase0/build && node scripts/kb-server/build.mjs",
     "build:help": "node scripts/help/build-help.mjs",
     "scan": "node scripts/phase0/secret-scan.mjs --tree",
     "merge-check": "node scripts/phase0/merge-check.mjs",
@@ -79,7 +79,8 @@
     "test:release:bundled": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/e2e/bundled-release.test.ts",
     "test:desktop": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/contract/desktop-service.test.ts tests/contract/desktop-shell.test.ts tests/contract/desktop-installer.test.ts scripts/release/desktop.test.mjs",
     "test:e2e:desktop": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/desktop-app.test.ts",
-    "test:upgrade": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/upgrade-rollback.test.ts tests/e2e/upgrade-quarantined-helper.test.ts"
+    "test:upgrade": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/upgrade-rollback.test.ts tests/e2e/upgrade-quarantined-helper.test.ts",
+    "test:kb-server": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/integration/kb-server.test.ts"
   },
   "dependencies": {
     "@opencode/client": "2.3.2",
@@ -100,5 +101,8 @@
     "pdfjs-dist": "6.5.438",
     "resedit": "3.1.0",
     "typescript": "6.0.3"
-  }
+  },
+  "workspaces": [
+    "apps/kb-server"
+  ]
 }

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isIPv4, isIPv6 } from 'node:net';
+import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const rules = [
@@ -93,7 +94,8 @@ export function detect(text, known = [], { network = true } = {}) {
   return [...hits];
 }
 
-if (process.argv[1] && process.argv[2] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && process.argv[2] && basename(process.argv[1]) === 'secret-scan.mjs' &&
+    import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const mode = process.argv[2];
     const staged = mode === '--staged';
