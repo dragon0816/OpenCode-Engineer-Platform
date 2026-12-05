@@ -4,7 +4,9 @@ import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { ModelSeat } from '../../apps/adapter/src/opencode/model-seat.ts';
@@ -63,7 +65,10 @@ async function launch(root: string, local: string, knowledgeSourceCredentials?: 
 }
 
 async function openKnowledge(browser: Browser) {
-  await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())');
+  await browser.ready('/^(?:已連線|Connected)$/.test(document.querySelector("#connection")?.textContent.trim())', 30_000);
+  if (await browser.evaluate('document.querySelector("#session-sidebar").hidden && !document.querySelector("#open-capabilities")?.checkVisibility()')) {
+    await click(browser, '#toggle-sidebar');
+  }
   await click(browser, '#open-capabilities');
   await click(browser, '#capability-knowledge');
 }
@@ -217,7 +222,7 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   assert.deepEqual(reader.knowledge.reviewStore.sourceImports(), before);
 });
 
-test('Chromium connects, initializes and pushes a managed KB, then searches the live edition in both locales', { timeout: 360_000 }, async t => {
+test('Chromium connects, initializes and pushes a managed KB, then searches the live edition in both locales', { timeout: 600_000 }, async t => {
   const root = dataDirectory();
   const host = await hostedKnowledge(root);
   t.after(() => host.close());
@@ -244,11 +249,14 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       const writer = await launch(writerRoot, root, memoryCredentials());
       const reader = await launch(join(root, 'b' + caseIndex), root, memoryCredentials());
       subtest.after(async () => { await writer.close(); await reader.close(); });
-      const api = await webAPI(writer.app.pairURL());
-      const preview = await api.bytes('/api/plugins/preview', 'Knowledge-Base.oepplugin', artifact);
-      assert.equal(preview.status, 200);
-      const install = await api.post('/api/plugins/install', { token: (await preview.json()).token, consent: true });
-      assert.equal(install.status, 200, await install.clone().text());
+      const readerAPI = await webAPI(reader.app.pairURL());
+      async function enableSources(api: Awaited<ReturnType<typeof webAPI>>) {
+        const preview = await api.bytes('/api/plugins/preview', 'Knowledge-Base.oepplugin', artifact);
+        assert.equal(preview.status, 200);
+        const install = await api.post('/api/plugins/install', { token: (await preview.json()).token, consent: true });
+        assert.equal(install.status, 200, await install.clone().text());
+      }
+      await enableSources(await webAPI(writer.app.pairURL()));
       const browser = await chromium(join(root, 'c' + caseIndex));
       subtest.after(() => browser.close());
       const readerBrowser = await chromium(join(root, 'r' + caseIndex));
@@ -270,6 +278,7 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       assert.equal(await browser.evaluate(`document.querySelector('${authorPicker}').scrollWidth <= document.querySelector('${authorPicker}').clientWidth + 1`), true);
       const sources = join(writerRoot, 'plugin-data', 'oep.kb-sources', 'sources');
       const binding = JSON.parse(readFileSync(join(sources, readdirSync(sources).find(name => name.startsWith(vaultPrefix))!), 'utf8'));
+      await readerBrowser.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await readerBrowser.command('Page.navigate', { url: reader.app.pairURL() });
       await openKnowledge(readerBrowser);
       await selectLocale(readerBrowser, locale);
@@ -281,6 +290,11 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       await fill(readerBrowser, '#kb-import-source [name=repository]', binding.repositoryId);
       await press(readerBrowser, '#kb-source-import button[type=submit]');
       await readerBrowser.ready('document.querySelector("#kb-live-sources li")?.checkVisibility()');
+      // The subscription is durable without the plugin, and starts on install.
+      await delay(500);
+      assert.equal(host.activeStreams, 0);
+      await enableSources(readerAPI);
+      await until(async () => host.activeStreams === 1 || undefined, 15_000);
 
       const edition = gitSnapshot('synthetic-browser-live-1', '2026-11-26T10:00:00Z', ' Synthetic browserbeacon.');
       edition.vault.id = binding.vault;
@@ -306,6 +320,35 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
         throw new Error('Live search result: ' + await readerBrowser.evaluate(`document.querySelector('#knowledge-matches')?.innerText`), { cause: error });
       });
       assert.equal(await readerBrowser.evaluate(`document.querySelector('#kb-live-sources').scrollWidth <= document.querySelector('#kb-live-sources').clientWidth + 1`), true);
+      if (locale !== 'en') return;
+      const route = '/api/plugins/oep.kb-sources';
+      assert.equal((await readerAPI.post(route + '/disable', {})).status, 200);
+      await until(async () => host.activeStreams === 0 || undefined, 15_000);
+      assert.equal((await readerAPI.post(route + '/enable', {})).status, 200);
+      await until(async () => host.activeStreams === 1 || undefined, 15_000);
+
+      // Re-enter the Library to refresh its list of removable published imports.
+      await click(readerBrowser, '#capability-plugins');
+      await click(readerBrowser, '#capability-knowledge');
+      const details = '#published-knowledge-list .capability-item-details';
+      await click(readerBrowser, details + ' > summary');
+      await readerBrowser.evaluate('window.confirm = () => true');
+      await click(readerBrowser, details + ' > button');
+      const liveVault = reader.knowledge.reviewStore.liveSourceEditions(true)[0].vault;
+      await until(async () => !reader.knowledge.reviewStore.snapshot(liveVault) || undefined, 15_000);
+      const next = gitSnapshot('synthetic-browser-live-2', '2026-11-27T10:00:00Z', ' Synthetic removalbeacon.');
+      next.vault.id = binding.vault;
+      next.vault.title = title;
+      writer.knowledge.reviewStore.import(next, Buffer.from('synthetic second browser edition'));
+      await press(browser, '#kb-git-refresh');
+      await press(browser, '#kb-source-save', 60_000);
+      await fill(browser, '#kb-source-git [name=commit-message]', 'Publish after UI removal');
+      await press(browser, '#kb-git-commit', 60_000);
+      await press(browser, '#kb-git-push', 60_000);
+      await browser.ready(`document.querySelector('#kb-source-author > [role=status]')?.textContent === ${JSON.stringify(completed)}`, 60_000);
+      await until(async () => (await (await readerAPI.get('/api/knowledge/sources/live')).json()).subscriptions[0]?.stopped === true || undefined, 15_000);
+      await until(async () => host.activeStreams === 0 || undefined, 40_000);
+      assert.equal(reader.knowledge.reviewStore.snapshot(liveVault), undefined);
     });
   }
 });

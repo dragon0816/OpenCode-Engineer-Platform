@@ -1872,3 +1872,13 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Follow a managed repository branch, resume from the event cursor, verify editions and activate them with incremental search indexing. Add bilingual connection and subscription controls and help.
 - [x] Pass all six live integration cases with pinned Gitea and the simulated tunnel hop. The latest loopback run measured 4.835 seconds from the accepted push to searchable evidence. Verify that 1.0.50 data upgrades with its existing search results intact.
 - [ ] Verify the deployed service from two separate PCs after installation.
+
+## 2026-12-06 Address the live Knowledge Service review
+
+[Decision record](DECISIONS.md#2026-12-06-apply-verified-git-order-and-bound-live-knowledge-service-caches)
+
+- [x] Activate verified Git heads across clock skew and reverts. Resubscribe from the current head to recover from rewritten history.
+- [x] Respect Library removal during refresh and on restart. Tie live background work to the Knowledge Base plugin lifecycle.
+- [x] Bound edition and search history to three verified editions per live vault.
+- [x] Share a service event stream across subscriptions. Retry rate-limited Git transfers with backoff and jitter, and expose fetch timeout and certificate trust recovery.
+- [x] Cover out-of-order editions, reverts, divergence recovery, removal, rate limiting, fetch timeout, certificate transitions, and more than eight subscriptions with synthetic fixtures.

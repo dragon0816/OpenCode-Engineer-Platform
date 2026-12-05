@@ -41,8 +41,8 @@ test('KB event cursor rejects another epoch, missing ranges and future positions
     const delivery = randomUUID();
     const recorded = state.record(delivery, change)!;
     assert.equal(state.record(delivery, change), undefined);
-    assert.deepEqual(state.replay(kb, 'main', 0).map(item => ({ ...item })), [recorded]);
-    assert.equal(state.replay(kb, 'other', 0).length, 0);
+    assert.deepEqual(state.replay({ kb, branch: 'main' }, 0).map(item => ({ ...item })), [recorded]);
+    assert.equal(state.replay({ kb, branch: 'other' }, 0).length, 0);
     const cursor = state.cursor(recorded.seq);
     assert.equal(state.parseCursor(cursor, state.latest()), recorded.seq);
     assert.equal(state.parseCursor(cursor, recorded.seq + replayLimit + 1), undefined);
@@ -130,7 +130,7 @@ test('KB migration baselines current branch tips once without replay events', ()
     assert.equal(state.latest(), sequence);
     state.reconcile(kb, [{ name: 'main', oid: upgradedOid }], sequence, changes =>
       assert.deepEqual(changes.map(({ oldOid, newOid }) => [oldOid, newOid]), [[newOid, upgradedOid]]));
-    assert.equal(state.replay(kb, 'main', sequence)[0].kind, 'reconcile');
+    assert.equal(state.replay({ kb, branch: 'main' }, sequence)[0].kind, 'reconcile');
   } finally { state.close(); rmSync(root, { recursive: true, force: true }); }
 });
 

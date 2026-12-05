@@ -33,11 +33,23 @@ export async function hostedKnowledge(root: string) {
   const connectedCursors: (string | undefined)[] = [];
   let offline = false;
   let rejectPush = false;
+  let busy = false;
+  let busyResponses = 0;
+  let activeStreams = 0;
+  let stallGit = false;
   const forward = tunnelHop(hop, new URL(proxyOrigin).host, url => rejectPush && url.endsWith('/git-receive-pack') ? 413 : undefined);
   const proxy = createServer(tls, (req, res) => {
     if (req.url?.startsWith('/v1/events')) {
       connectedCursors.push(req.headers['last-event-id'] as string | undefined);
       if (offline) { res.writeHead(503).end(); return; }
+      activeStreams++;
+      res.once('close', () => { activeStreams--; });
+    }
+    if (stallGit && req.url?.startsWith('/git/')) return;
+    if (busy && req.url?.startsWith('/git/')) {
+      busyResponses++;
+      res.writeHead(429, { 'Retry-After': '1' }).end();
+      return;
     }
     forward(req, res);
   });
@@ -46,6 +58,15 @@ export async function hostedKnowledge(root: string) {
   return { config, proxyOrigin, fingerprint, certificate: tls.cert, connectedCursors,
     disconnect() { offline = true; proxy.closeAllConnections(); },
     reconnect() { offline = false; },
+    get activeStreams() { return activeStreams; },
+    async rotateProxyCertificate() {
+      const renewed = await certificate(config, true);
+      proxy.setSecureContext(renewed);
+      return renewed.cert;
+    },
+    stallGit(value: boolean) { stallGit = value; },
+    get busyResponses() { return busyResponses; },
+    busy(value: boolean) { busy = value; },
     rejectPush(value: boolean) { rejectPush = value; },
     async close() { await close(proxy); await server.stop(); },
   };

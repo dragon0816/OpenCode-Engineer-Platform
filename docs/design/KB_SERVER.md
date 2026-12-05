@@ -127,6 +127,7 @@ Use `Authorization: Bearer <member-token>` for metadata and streams. Git uses HT
 | `GET /v1/kbs/:id/branches` | Authoritative branch names and commit OIDs. |
 | `POST /v1/kbs/:id/branches` | JSON `{name, from?}`. Source defaults to `main`. Use a branch name, `refs/heads/…` or a reachable commit OID. Branch creation uses an authenticated push through Gitea and emits the same audit and SSE records. Repeat with the same target OID to get the same result. An occupied name with a different head gets `409`. |
 | `GET /v1/events?kb=<id>&branch=<name>&after=<cursor>` | SSE for one managed repository and branch. `Last-Event-ID` takes precedence over `after`. |
+| `GET /v1/events?scope=service&after=<cursor>` | Shared SSE for all managed repositories. `features.serviceEvents` advertises support. Push and reconcile events identify the repository and branch. |
 | `/git/:id.git` | Git smart HTTP discovery, upload-pack and receive-pack. Update branches with native Git. |
 
 The initial `main` tree has a canonical UTF-8 `manifest.json` and a hashed `schemas/default.json` entry. The manifest has format `oep-kb-source/1`, stable `kbId`, `kind`, schema metadata, `edition: null` and a file inventory. Records later populate the proposal's `cards/`, `sources/`, `evidence/`, `relationships/` and `meta/` directories. Git creates directories when they contain records. The initial tree is an authoring source with no published edition.
