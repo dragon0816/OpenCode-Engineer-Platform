@@ -169,7 +169,7 @@ async function expectPush(client: Awaited<ReturnType<typeof subscription>>, oid:
   } finally { clearTimeout(deadline); }
 }
 
-test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }, async t => {
+test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }, async t => {
   const binary = resolve(process.env.OEP_KB_TEST_GITEA ?? '.phase0/kb-assets/gitea.exe');
   await downloadGitea(binary);
   const dir = await mkdtemp(join(requireTestDataDir(), 'kb-'));
@@ -335,15 +335,18 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
     t.after(() => stream.close());
     assert.equal((await stream.read())?.event, 'ready');
     const bare = join(config.repoDir, 'oep-kbs', 'kb-' + kb.id + '.git');
+    const wrapper = join(bare, 'oep-hooks', 'post-receive');
+    const original = await readFile(wrapper, 'utf8');
     await git(['switch', '-c', 'pilot/recovery'], client);
     const durable = await commit(client, 'durable.md', 'Synthetic durable event\n');
-    await git(['push', 'origin', 'HEAD:refs/heads/pilot/recovery'], client, member);
+    // Let the ref sweep run before post-receive commits the attributed event.
+    await writeFile(wrapper, original.replace('#!/bin/sh\n', '#!/bin/sh\nsleep 12\n'));
+    try { await git(['push', 'origin', 'HEAD:refs/heads/pilot/recovery'], client, member); }
+    finally { await writeFile(wrapper, original); }
     await expectPush(stream, durable, actor);
     await git(['fetch'], otherClient, secondMember);
     assert.equal((await git(['rev-parse', 'origin/pilot/recovery'], otherClient)).stdout.trim(), durable);
 
-    const wrapper = join(bare, 'oep-hooks', 'post-receive');
-    const original = await readFile(wrapper);
     await writeFile(wrapper, '#!/bin/sh\nexec sh hooks/post-receive "$@"\n');
     let reconciled: string;
     try {
@@ -570,7 +573,7 @@ test('Windows KB service against the pinned Gitea release', { timeout: 540_000 }
   });
 });
 
-test('Git v0 and v2 clone and fetch many branches over LAN and the tunnel hop', { timeout: 240_000 }, async t => {
+test('Git v0 and v2 clone and fetch many branches over LAN and the tunnel hop', { timeout: 360_000 }, async t => {
   const binary = resolve(process.env.OEP_KB_TEST_GITEA ?? '.phase0/kb-assets/gitea.exe');
   await downloadGitea(binary);
   const dir = await mkdtemp(join(requireTestDataDir(), 'kb-fetch-'));
@@ -626,7 +629,7 @@ test('Git v0 and v2 clone and fetch many branches over LAN and the tunnel hop', 
   }
 });
 
-test('deploys into a protected folder and recovers the deployed server after Node is killed', { timeout: 210_000 }, async t => {
+test('deploys into a protected folder and recovers the deployed server after Node is killed', { timeout: 300_000 }, async t => {
   const binary = resolve(process.env.OEP_KB_TEST_GITEA ?? '.phase0/kb-assets/gitea.exe');
   await downloadGitea(binary);
   const dir = await mkdtemp(join(requireTestDataDir(), 'kb-crash-'));

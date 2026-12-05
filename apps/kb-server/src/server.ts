@@ -303,6 +303,7 @@ export async function startServer(config: Config) {
       response.on('close', disconnected);
       const stage = join(spool, randomUUID());
       let status = 502;
+      let releaseReceive: (() => void) | undefined;
       try {
         let length: number | undefined;
         if (request.method === 'POST') {
@@ -321,6 +322,7 @@ export async function startServer(config: Config) {
           } finally { signal.removeEventListener('abort', timer); await file.close(); }
         }
         if (!db.memberForToken(hash)) throw new HttpError(401, 'Member access has expired or was revoked.');
+        if (operation === 'git-receive-pack') releaseReceive = repos.beginReceive(id);
         const headers: Record<string, string> = { authorization: header };
         if (typeof request.headers['git-protocol'] === 'string') headers['git-protocol'] = request.headers['git-protocol'];
         if (length !== undefined) {
@@ -349,6 +351,7 @@ export async function startServer(config: Config) {
         if (error instanceof HttpError) { status = error.status; throw error; }
         throw new HttpError(502, 'Gitea Git transfer failed or timed out.');
       } finally {
+        releaseReceive?.();
         release();
         response.off('close', disconnected);
         totalGit--;

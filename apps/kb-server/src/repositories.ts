@@ -39,6 +39,7 @@ export class Repositories {
   readonly state: State;
   #team = 0;
   #work = new Map<string, Promise<unknown>>();
+  #receiving = new Map<string, number>();
 
   constructor(forge: Forge, state: State) { this.forge = forge; this.state = state; }
 
@@ -51,6 +52,15 @@ export class Repositories {
   }
 
   async settle() { await Promise.allSettled(this.#work.values()); }
+
+  beginReceive(id: string) {
+    this.#receiving.set(id, (this.#receiving.get(id) ?? 0) + 1);
+    return () => {
+      const remaining = (this.#receiving.get(id) ?? 1) - 1;
+      if (remaining) this.#receiving.set(id, remaining);
+      else this.#receiving.delete(id);
+    };
+  }
 
   async initialize() {
     const forge = this.forge;
@@ -248,10 +258,12 @@ printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
 
   async sweepRefs() {
     for (const { id } of this.state.kbs()) {
+      // Git updates the ref before post-receive can commit its attributed event.
+      if (this.#receiving.has(id)) continue;
       try {
         const before = this.state.lastChange(id);
         const refs = await this.#branches(id);
-        retainCommits(this.state.reconcile(id, refs, before), this.#directory(id));
+        if (!this.#receiving.has(id)) retainCommits(this.state.reconcile(id, refs, before), this.#directory(id));
       } catch { console.error('Could not reconcile KB branch refs. Retrying.'); }
     }
   }
@@ -276,6 +288,7 @@ printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
       }
       const target = 'refs/heads/' + name;
       const auth = Buffer.from(username + ':' + token).toString('base64');
+      const release = this.beginReceive(id);
       try {
         await git('git', ['-c', 'http.followRedirects=false', '-c', 'credential.helper=', 'push',
           '--force-with-lease=' + target + ':', this.forge.config.forgeOrigin + repoGit(id), source + ':' + target], {
@@ -287,7 +300,7 @@ printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
         const actual = (await this.branches(id)).find(branch => branch.name === name);
         if (actual?.oid === source) return actual;
         throw new HttpError(409, 'Could not create the branch. Refresh the branch list.');
-      }
+      } finally { release(); }
       return { name, oid: source };
     });
   }
