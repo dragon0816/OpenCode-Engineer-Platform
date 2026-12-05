@@ -1,0 +1,481 @@
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream, readFileSync } from 'node:fs';
+import { mkdir, open, rm } from 'node:fs/promises';
+import { createServer, request as upstreamRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { isIP } from 'node:net';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { giteaPin } from './pin.ts';
+import { gitBodyLimit, idPattern, loopback, oidPattern, org, writeNewSecrets, type Config } from './config.ts';
+import { Forge, ForgeError } from './forge.ts';
+import { branchName, sensitive } from './push-scan.ts';
+import { bodyObject, HttpError, Repositories, repoGit } from './repositories.ts';
+import { State, tokenHash, type KB, type Member, type Push } from './state.ts';
+import { acquireRoot } from './operations.ts';
+
+export const apiVersion = '0.1.0';
+const heartbeatMs = 20_000;
+const gitTimeoutMs = 300_000;
+const gitType = /^application\/x-git-(upload|receive)-pack-(?:advertisement|result)$/;
+const jsonLimit = 64 * 1024;
+const webhookLimit = 4 * 1024 * 1024;
+const gitPath = /^\/git\/([a-f0-9-]{36})\.git\/(info\/refs|git-upload-pack|git-receive-pack)$/;
+type Route = 'lan' | 'tunnel';
+type Connection = { close: () => void; expires: number };
+type Stream = { response: ServerResponse; kb: string; branch: string; flush: () => void };
+
+class Quota {
+  #buckets = new Map<string, { until: number; count: number }>();
+  #sweep = 0;
+
+  take(key: string, max: number) {
+    const now = Date.now();
+    if (now > this.#sweep) {
+      for (const [id, bucket] of this.#buckets) if (bucket.until <= now) this.#buckets.delete(id);
+      this.#sweep = now + 60_000;
+    }
+    let bucket = this.#buckets.get(key);
+    if (!bucket || bucket.until <= now) {
+      if (this.#buckets.size >= 10_000) return 60;
+      bucket = { until: now + 60_000, count: 0 };
+      this.#buckets.set(key, bucket);
+    }
+    if (bucket.count >= max) return Math.ceil((bucket.until - now) / 1_000);
+    bucket.count++;
+    return 0;
+  }
+}
+
+function json(response: ServerResponse, status: number, value: unknown) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff' }).end(JSON.stringify(value));
+}
+
+function boundHeader(request: IncomingMessage, limit: number) {
+  const declared = request.headers['content-length'];
+  if (declared !== undefined && Number(declared) > limit) {
+    throw new HttpError(413, 'Request exceeds the ' + limit + '-byte limit.');
+  }
+}
+
+async function readBody(request: IncomingMessage, limit: number) {
+  boundHeader(request, limit);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > limit) throw new HttpError(413, 'Request exceeds the ' + limit + '-byte limit.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function parseJson(bytes: Buffer): unknown {
+  try { return JSON.parse(bytes.toString('utf8')); }
+  catch { throw new HttpError(400, 'Invalid JSON.'); }
+}
+
+function same(a: string | string[] | undefined, b: string) {
+  return typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) &&
+    timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
+function peer(request: IncomingMessage, route: Route) {
+  const address = request.socket.remoteAddress ?? 'unknown';
+  const connecting = request.headers['cf-connecting-ip'];
+  if (route === 'tunnel' && address === loopback && typeof connecting === 'string' && isIP(connecting)) return connecting;
+  return address;
+}
+
+function publicOrigin(config: Config, request: IncomingMessage, route: Route) {
+  if (route === 'lan') return config.lanOrigin;
+  if (request.socket.remoteAddress !== loopback || request.headers['x-forwarded-proto'] !== 'https') {
+    throw new HttpError(400, 'An HTTPS Cloudflare proxy hop is required.');
+  }
+  const host = request.headers.host?.toLowerCase();
+  if (config.tunnelOrigin && host === new URL(config.tunnelOrigin).host) return config.tunnelOrigin;
+  if (config.quick && host && /^[a-z0-9-]{1,253}\.trycloudflare\.com$/.test(host)) return 'https://' + host;
+  throw new HttpError(421, 'The request hostname does not match this KB tunnel.');
+}
+
+function listen(server: Server, port: number, host: string) {
+  return new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => { server.off('error', reject); resolve(); });
+  });
+}
+
+function closeServer(server: Server) {
+  return new Promise<void>(resolve => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+}
+
+export async function startServer(config: Config) {
+  const release = acquireRoot(config.root);
+  const servers: Server[] = [];
+  const streams = new Set<Stream>();
+  const connections = new Map<string, Set<Connection>>();
+  const requests = new Set<Promise<void>>();
+  const metaQuota = new Quota();
+  const gitQuota = new Quota();
+  const rejectedQuota = new Quota();
+  const activeGit = new Map<string, number>();
+  let totalGit = 0;
+  let state: State | undefined;
+  let forge: Forge | undefined;
+  let repositories: Repositories | undefined;
+  let pulse: NodeJS.Timeout | undefined;
+  let stopJob: Promise<void> | undefined;
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+
+  function stop() {
+    stopJob ??= (async () => {
+      clearInterval(pulse);
+      for (const set of connections.values()) for (const connection of set) connection.close();
+      try {
+        await Promise.all(servers.map(closeServer));
+        await Promise.allSettled(requests);
+        await repositories?.settle();
+        await forge?.stop();
+      } finally {
+        try { state?.close(); } finally { release(); finish(); }
+      }
+    })();
+    return stopJob;
+  }
+
+  function hold(hash: string, connection: Connection) {
+    let set = connections.get(hash);
+    if (!set) { set = new Set(); connections.set(hash, set); }
+    set.add(connection);
+    return () => {
+      set.delete(connection);
+      if (!set.size && connections.get(hash) === set) connections.delete(hash);
+    };
+  }
+
+  try {
+    const secrets = writeNewSecrets(config);
+    const db = state = new State(config.stateFile);
+    const backend = forge = new Forge(config, secrets);
+    const repos = repositories = new Repositories(backend, db);
+    const spool = join(config.root, 'incoming');
+    await rm(spool, { recursive: true, force: true });
+    await mkdir(spool, { mode: 0o700 });
+
+    const respond = (handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>) =>
+      (request: IncomingMessage, response: ServerResponse) => {
+        const job = handler(request, response).catch(error => {
+          if (response.destroyed) return;
+          if (response.headersSent) { response.destroy(); return; }
+          if (error instanceof HttpError && error.status === 413) response.setHeader('Connection', 'close');
+          if (error instanceof HttpError) json(response, error.status, { error: error.message });
+          else if (error instanceof ForgeError) json(response, error.status === 503 ? 503 : 502, { error: 'Gitea is unavailable for this operation.' });
+          else {
+            console.error('KB server request failed.');
+            json(response, 500, { error: 'The KB server could not complete the operation.' });
+          }
+        });
+        requests.add(job);
+        void job.finally(() => { requests.delete(job); });
+      };
+
+    function publish(event: Push & { seq: number }) {
+      for (const stream of streams) {
+        if (stream.kb === event.kb && stream.branch === event.branch) stream.flush();
+      }
+    }
+
+    function webhook(request: IncomingMessage, bytes: Buffer) {
+      const signature = createHmac('sha256', secrets.hook).update(bytes).digest('hex');
+      const delivery = request.headers['x-gitea-delivery'];
+      if (!same(request.headers['x-gitea-signature'], signature) || typeof delivery !== 'string' || !idPattern.test(delivery)) {
+        throw new HttpError(401, 'Invalid webhook signature.');
+      }
+      if (request.headers['x-gitea-event'] !== 'push') return;
+      const payload = bodyObject(parseJson(bytes));
+      const repository = bodyObject(payload.repository);
+      const sender = bodyObject(payload.pusher);
+      const name = repository.full_name;
+      const ref = payload.ref;
+      const pusher = sender.login;
+      if (typeof name !== 'string' || !name.startsWith(org + '/kb-') || typeof ref !== 'string' ||
+          !ref.startsWith('refs/heads/') || !branchName(ref.slice(11)) || sensitive(ref) || typeof pusher !== 'string' ||
+          !db.member(pusher) || typeof payload.before !== 'string' || typeof payload.after !== 'string' ||
+          !oidPattern.test(payload.before) || !oidPattern.test(payload.after)) return;
+      const kb = name.slice(org.length + 4);
+      if (!db.kb(kb)) return;
+      const event = db.record(delivery, { kb, branch: ref.slice(11), oldOid: payload.before, newOid: payload.after,
+        pusher, time: new Date().toISOString() });
+      if (event) publish(event);
+    }
+
+    const internal = createServer(respond(async (request, response) => {
+      if (request.socket.remoteAddress !== loopback) throw new HttpError(404, 'Not found.');
+      if (request.method === 'POST' && request.url === '/gitea/push') {
+        webhook(request, await readBody(request, webhookLimit));
+        response.writeHead(204).end();
+        return;
+      }
+      if (!same(request.headers.authorization, 'Bearer ' + secrets.control)) throw new HttpError(404, 'Not found.');
+      if (request.method === 'GET' && request.url === '/control/member') { json(response, 200, db.members()); return; }
+      if (request.method === 'POST' && request.url === '/control/stop') {
+        response.once('finish', () => { void stop(); });
+        json(response, 200, { stopping: true });
+        return;
+      }
+      if (request.method !== 'POST' || !backend.ready) throw new HttpError(503, 'Gitea is unavailable.');
+      const { name } = bodyObject(parseJson(await readBody(request, jsonLimit)));
+      if (typeof name !== 'string') throw new HttpError(400, 'Member name is required.');
+      if (request.url === '/control/member/add') json(response, 201, await repos.addMember(name));
+      else if (request.url === '/control/member/revoke') {
+        await repos.revoke(name, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
+        json(response, 200, { revoked: true });
+      } else throw new HttpError(404, 'Not found.');
+    }));
+    await listen(internal, config.internalPort, loopback);
+    servers.push(internal);
+    await backend.start();
+    await repos.initialize();
+
+    function authenticate(request: IncomingMessage, response: ServerResponse, source: string, git: boolean) {
+      const header = request.headers.authorization ?? '';
+      let token = '';
+      let name: string | undefined;
+      if (git && /^Basic [A-Za-z0-9+/=]{1,256}$/i.test(header)) {
+        const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+        const separator = decoded.indexOf(':');
+        if (separator >= 0) { name = decoded.slice(0, separator); token = decoded.slice(separator + 1); }
+      } else if (!git && /^Bearer [a-f0-9]{40}$/i.test(header)) token = header.slice(7);
+      const hash = oidPattern.test(token) ? tokenHash(token) : '';
+      const member = hash ? db.memberForToken(hash) : undefined;
+      if (!member || git && name !== member.username) {
+        const retry = rejectedQuota.take(source, 40);
+        if (retry) { response.setHeader('Retry-After', retry); throw new HttpError(429, 'Too many authentication attempts.'); }
+        response.setHeader('WWW-Authenticate', git ? 'Basic realm="OEP Knowledge", charset="UTF-8"' : 'Bearer realm="OEP Knowledge"');
+        throw new HttpError(401, 'A valid member token is required.');
+      }
+      return { member, hash, header };
+    }
+
+    function view(kb: KB, origin: string) {
+      return { id: kb.id, repositoryId: kb.id, kbId: kb.kbId, name: kb.name, kind: kb.kind, defaultBranch: 'main',
+        createdAt: kb.createdAt, cloneUrl: origin + '/git/' + kb.id + '.git',
+        gitAuth: { username: 'your member name', password: 'your member token', credentialStore: 'Windows Credential Manager' } };
+    }
+
+    async function gitTransfer(request: IncomingMessage, response: ServerResponse, url: URL, id: string,
+      operation: string, route: Route, source: string, auth: { member: Member; hash: string; header: string }) {
+      repos.require(id);
+      const service = url.searchParams.get('service');
+      const valid = operation === 'info/refs' ? request.method === 'GET' && url.search === '?service=' + service &&
+        (service === 'git-upload-pack' || service === 'git-receive-pack') : request.method === 'POST' && !url.search &&
+        request.headers['content-type'] === 'application/x-' + operation + '-request';
+      if (!valid) throw new HttpError(404, 'Unknown Git smart HTTP operation.');
+      if (!backend.ready) throw new HttpError(503, 'Gitea is restarting. Retry shortly.');
+      const { member, hash, header } = auth;
+      const retry = gitQuota.take(hash, 120);
+      if (retry) {
+        response.setHeader('Retry-After', retry);
+        throw new HttpError(429, 'Member Git request rate exceeded.');
+      }
+      if ((activeGit.get(hash) ?? 0) >= 2 || totalGit >= 8) {
+        response.setHeader('Retry-After', 5);
+        throw new HttpError(429, 'Too many concurrent Git transfers.');
+      }
+      activeGit.set(hash, (activeGit.get(hash) ?? 0) + 1);
+      totalGit++;
+      const abort = new AbortController();
+      const release = hold(hash, { expires: member.expires, close: () => { abort.abort(); response.destroy(); } });
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(gitTimeoutMs)]);
+      const disconnected = () => { if (!response.writableFinished) abort.abort(); };
+      response.on('close', disconnected);
+      const stage = join(spool, randomUUID());
+      let status = 502;
+      try {
+        let length: number | undefined;
+        if (request.method === 'POST') {
+          const limit = operation === 'git-receive-pack' ? gitBodyLimit : jsonLimit;
+          boundHeader(request, limit);
+          const file = await open(stage, 'wx', 0o600);
+          const timer = () => request.destroy();
+          signal.addEventListener('abort', timer, { once: true });
+          try {
+            length = 0;
+            for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+              length += chunk.length;
+              if (length > limit) throw new HttpError(413, 'Git request exceeds the ' + limit + '-byte limit.');
+              await file.writeFile(chunk);
+            }
+          } finally { signal.removeEventListener('abort', timer); await file.close(); }
+        }
+        if (!db.memberForToken(hash)) throw new HttpError(401, 'Member access has expired or was revoked.');
+        const headers: Record<string, string> = { authorization: header };
+        if (typeof request.headers['git-protocol'] === 'string') headers['git-protocol'] = request.headers['git-protocol'];
+        if (length !== undefined) {
+          headers['content-type'] = String(request.headers['content-type']);
+          headers['content-length'] = String(length);
+        }
+        const upstream = await new Promise<IncomingMessage>((resolve, reject) => {
+          const connection = upstreamRequest(config.forgeOrigin + repoGit(id) + '/' + operation + url.search,
+            { method: request.method, headers, signal }, resolve);
+          connection.on('error', reject);
+          if (length === undefined) connection.end();
+          else void pipeline(createReadStream(stage), connection, { signal }).catch(reject);
+        });
+        status = upstream.statusCode ?? 502;
+        const contentType = String(upstream.headers['content-type'] ?? '').split(';')[0];
+        if (status !== 200 || !gitType.test(contentType)) {
+          upstream.resume();
+          if (status === 401 || status === 403) throw new HttpError(403, 'Gitea denied this member Git operation.');
+          throw new HttpError(502, 'Gitea did not complete the Git transfer.');
+        }
+        response.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        await pipeline(upstream, response, { signal });
+      } catch (error) {
+        if (error instanceof HttpError) { status = error.status; throw error; }
+        throw new HttpError(502, 'Gitea Git transfer failed or timed out.');
+      } finally {
+        release();
+        response.off('close', disconnected);
+        totalGit--;
+        const remaining = (activeGit.get(hash) ?? 1) - 1;
+        if (remaining) activeGit.set(hash, remaining); else activeGit.delete(hash);
+        try {
+          if (operation === 'git-receive-pack') db.transport(id, member.username, route, source, status);
+        } finally { await rm(stage, { force: true }); }
+      }
+    }
+
+    function events(request: IncomingMessage, response: ServerResponse, url: URL, member: Member, hash: string) {
+      const kb = url.searchParams.get('kb') ?? '';
+      const branch = url.searchParams.get('branch') ?? '';
+      repos.require(kb);
+      if (!branchName(branch)) throw new HttpError(400, 'A valid branch is required.');
+      if (streams.size >= 128 || (connections.get(hash)?.size ?? 0) >= 8) throw new HttpError(429, 'Too many open streams.');
+      const latest = db.latest();
+      const requested = request.headers['last-event-id'] ?? url.searchParams.get('after');
+      const after = requested === null ? latest : typeof requested === 'string' ? db.parseCursor(requested, latest) : undefined;
+      response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, no-transform', 'X-Accel-Buffering': 'no' });
+      response.flushHeaders();
+      let position = after ?? latest;
+      let reset = after === undefined;
+      let ready = false;
+      const batchSize = 64;
+
+      function send(kind: string, data: unknown, seq: number) {
+        return response.write('id: ' + db.cursor(seq) + '\nevent: ' + kind + '\ndata: ' + JSON.stringify(data) + '\n\n');
+      }
+
+      function flush() {
+        if (response.writableNeedDrain || response.destroyed || response.writableEnded) return;
+        if (reset) {
+          reset = false;
+          if (!send('reset', { reason: 'cursor-expired', kb, branch }, latest)) return;
+        }
+        const through = ready ? db.latest() : latest;
+        for (;;) {
+          const batch = db.replay(kb, branch, position, through, batchSize);
+          for (const { seq, ...event } of batch) {
+            position = seq;
+            if (!send('push', event, seq)) return;
+          }
+          if (batch.length < batchSize) break;
+        }
+        position = through;
+        if (!ready) {
+          ready = true;
+          if (send('ready', { kb, branch, reconcile: true }, latest)) flush();
+        }
+      }
+
+      const stream = { kb, branch, response, flush };
+      streams.add(stream);
+      const release = hold(hash, { expires: member.expires, close: () => response.end() });
+      response.on('drain', flush);
+      response.once('close', () => { response.off('drain', flush); streams.delete(stream); release(); });
+      flush();
+    }
+
+    function publicHandler(route: Route) {
+      return respond(async (request, response) => {
+        const origin = publicOrigin(config, request, route);
+        const source = peer(request, route);
+        if (!request.url?.startsWith('/') || request.url.startsWith('//') || request.url.includes('\\')) {
+          throw new HttpError(400, 'Invalid request path.');
+        }
+        const url = new URL(request.url, origin);
+        const path = url.pathname;
+        const git = gitPath.exec(path);
+        if (!git) boundHeader(request, jsonLimit);
+        if (request.method === 'GET' && (request.headers['transfer-encoding'] || Number(request.headers['content-length'] ?? 0))) {
+          response.setHeader('Connection', 'close');
+          throw new HttpError(400, 'GET requests cannot carry a request body.');
+        }
+        if (path === '/v1/info' && request.method === 'GET') {
+          json(response, 200, { serviceId: db.serviceId, version: apiVersion, giteaVersion: giteaPin.version,
+            features: { git: true, branches: true, events: !(route === 'tunnel' && config.quick), maxPushBytes: gitBodyLimit } });
+          return;
+        }
+        if (git) { await gitTransfer(request, response, url, git[1], git[2], route, source, authenticate(request, response, source, true)); return; }
+        if (!path.startsWith('/v1/')) throw new HttpError(404, 'Not found.');
+        const { member, hash } = authenticate(request, response, source, false);
+        const retry = metaQuota.take(hash, 60);
+        if (retry) { response.setHeader('Retry-After', retry); throw new HttpError(429, 'Member request rate exceeded.'); }
+        if (path === '/v1/me' && request.method === 'GET') {
+          json(response, 200, { id: member.forgeId, username: member.username, expiresAt: new Date(member.expires).toISOString() });
+        } else if (path === '/v1/events' && request.method === 'GET') {
+          if (route === 'tunnel' && config.quick) throw new HttpError(501, 'Cloudflare Quick Tunnels do not support SSE. Use a named tunnel.');
+          events(request, response, url, member, hash);
+        } else if (path === '/v1/kbs' && request.method === 'GET') {
+          json(response, 200, { kbs: db.kbs().map(kb => view(kb, origin)) });
+        } else if (path === '/v1/kbs' && request.method === 'POST') {
+          if (!backend.ready) throw new HttpError(503, 'Gitea is restarting. Retry shortly.');
+          const key = request.headers['idempotency-key'];
+          if (Array.isArray(key)) throw new HttpError(400, 'Invalid idempotency key.');
+          const kb = await repos.create(parseJson(await readBody(request, jsonLimit)), member.username, key);
+          json(response, 201, view(kb, origin));
+        } else {
+          const match = /^\/v1\/kbs\/([a-f0-9-]{36})(\/branches)?$/.exec(path);
+          if (!match) throw new HttpError(404, 'Not found.');
+          const [, id, branch] = match;
+          if (!branch && request.method === 'GET') json(response, 200, view(repos.require(id), origin));
+          else if (branch && request.method === 'GET') json(response, 200, { branches: await repos.branches(id) });
+          else if (branch && request.method === 'POST') {
+            json(response, 201, await repos.createBranch(id, parseJson(await readBody(request, jsonLimit))));
+          } else throw new HttpError(405, 'Method not allowed.');
+        }
+      });
+    }
+
+    if (!config.insecure) await backend.certificate();
+    const lan = config.insecure ? createServer(publicHandler('lan')) : createHttpsServer({
+      cert: readFileSync(config.cert), key: readFileSync(config.key), minVersion: 'TLSv1.2',
+    }, publicHandler('lan'));
+    await listen(lan, config.apiPort, config.host);
+    servers.push(lan);
+    if (config.tunnelPort) {
+      const tunnel = createServer(publicHandler('tunnel'));
+      await listen(tunnel, config.tunnelPort, loopback);
+      servers.push(tunnel);
+    }
+    pulse = setInterval(() => {
+      const now = Date.now();
+      for (const set of connections.values()) for (const connection of set) if (now >= connection.expires) connection.close();
+      for (const { response } of streams) {
+        if (response.writableEnded) continue;
+        if (response.writableNeedDrain) response.destroy();
+        else response.write(': heartbeat\n\n');
+      }
+    }, heartbeatMs);
+    return { stop, done, get giteaPid() { return backend.pid; } };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}

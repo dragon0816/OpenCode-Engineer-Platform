@@ -10,6 +10,13 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 受管理知識庫服務（2026-12-05）
+
+- [x] 建立獨立 Windows Node 工作區套件，固定 Gitea 版本與雜湊，提供成員權杖、Git、分支 API、SSE、推送掃描、稽核及備份還原。 [操作手冊](design/KB_SERVER.md)
+- [x] 支援區網 HTTPS 與獨立 Cloudflare 通道入口。兩個入口共用成員權杖。使用區網代理測試具名通道的轉發行為。 [決策紀錄](DECISIONS.md#2026-12-05-run-the-managed-knowledge-server-on-lan-and-cloudflare)
+- [ ] 取得擁有者核准後，設定主機與服務帳號、註冊服務、配置獨立 DNS 與具名通道，並在區網及外網各驗證 Git 與 SSE。
+- [ ] 桌面端依來源設計執行 OneDrive 快照匯入、凍結既有通用 Git 訂閱及受管理知識庫的即時索引。 [來源設計](design/PROPOSAL_KNOWLEDGE_SOURCES.md)
+
 ### 專案文件第一階段（2026-12-04）
 
 - [x] 使用架構、計畫、任務、決策及交接五份文件，支援每個實體專案設定文件資料夾、版本檢查、Git 本機排除、月檔與決策年檔。
