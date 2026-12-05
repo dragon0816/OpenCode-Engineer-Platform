@@ -144,6 +144,14 @@ test('30 live subscriptions share KB metadata and honor the member quota and Ret
   const sources = new KnowledgeSources(root, store, context, memoryCredentials());
   t.after(async () => { await sources.openLab.stop(); await host.close(); store.close(); });
   t.mock.method(SourceGit.prototype, 'follow', async () => undefined);
+  const metadataStarts: number[] = [];
+  for (const method of ['get', 'branches'] as const) {
+    const read: (this: OpenLabClient, id: string, signal: AbortSignal) => Promise<unknown> = OpenLabClient.prototype[method];
+    t.mock.method(OpenLabClient.prototype, method, function (this: OpenLabClient, id: string, signal: AbortSignal) {
+      metadataStarts.push(Date.now());
+      return read.call(this, id, signal);
+    });
+  }
   await sources.openLab.handle({ action: 'connect', url: host.origin, token: host.token, fingerprint: host.fingerprint }, signal);
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() });
   const branchReads = () => host.requests.filter(row => row.path.endsWith('/branches'));
@@ -162,8 +170,7 @@ test('30 live subscriptions share KB metadata and honor the member quota and Ret
   assert((await results).every(result => result.status === 'fulfilled'));
   assert(allLive());
   assert(branchReads().length <= 2);
-  const firstRepositoryRead = host.requests.find(row => row.path.endsWith(host.repositoryId));
-  assert(firstRepositoryRead && branchReads()[0].at - firstRepositoryRead.at >= 1250);
+  assert(metadataStarts[1] - metadataStarts[0] >= 1250);
 
   const previousReads = branchReads().length;
   await advance(245_000, undefined, 1000);
