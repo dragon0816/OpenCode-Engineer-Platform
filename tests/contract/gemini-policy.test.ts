@@ -19,6 +19,7 @@ test('Gemini policy staging requires a shell deny and reads exclusions by option
     const policy = { root, flags: ['--policy'] as const };
     assert.throws(() => stageGeminiPolicy(['--exclude-tools', 'save_memory', 'run_shell_command'], policy, root), /shell deny/);
     const staged = stageGeminiPolicy(['--exclude-tools', 'run_shell_command,save_memory', '--other'], policy, root);
+    assert.match(staged.args.at(-1)!, new RegExp(`run-${process.pid}-[a-z0-9]{6}`, 'i'));
     assert.match(readFileSync(join(root, staged.args.at(-1)!), 'utf8'), /toolName = \["run_shell_command","save_memory"\]/);
     staged.dispose();
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -43,6 +44,7 @@ test('Gemini startup cleanup removes only stale OEP policy directories and skips
     };
     const stale = create(runs, 'run-stale0', true);
     const recent = create(runs, 'run-recent', false);
+    const live = create(runs, `run-${process.pid}-live00`, true);
     const unrelated = create(runs, 'unrelated', true);
     const unexpected = create(runs, 'run-other0', true, 'extra.txt');
     const target = create(outside, 'run-target', true);
@@ -50,7 +52,7 @@ test('Gemini startup cleanup removes only stale OEP policy directories and skips
     symlinkSync(target, linked, process.platform === 'win32' ? 'junction' : 'dir');
     cleanGeminiRunPolicies(root);
     assert.equal(existsSync(stale), false);
-    for (const dir of [recent, unrelated, unexpected, linked, target]) assert.ok(existsSync(dir), dir);
+    for (const dir of [recent, live, unrelated, unexpected, linked, target]) assert.ok(existsSync(dir), dir);
 
     const otherRoot = join(root, 'other');
     mkdirSync(otherRoot);

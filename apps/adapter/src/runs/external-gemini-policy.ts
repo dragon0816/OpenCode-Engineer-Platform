@@ -26,7 +26,7 @@ export function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: 
     '[[rule]]\n' + Object.entries(rule).map(([key, value]) => key + ' = ' + JSON.stringify(value) + '\n').join('')).join('\n');
 
   const runs = ensureCopyDirectory(policy.root, runsFolder);
-  const directory = mkdtempSync(join(runs.root, 'run-'));
+  const directory = mkdtempSync(join(runs.root, `run-${process.pid}-`));
   const file = join(directory, policyName);
   const dispose = () => {
     try { unlinkSync(file); } catch { /* The file may never have been created. */ }
@@ -57,9 +57,17 @@ export function cleanGeminiRunPolicies(root: string) {
     entries = readdirSync(runs, { withFileTypes: true });
   } catch { return; }
   for (const entry of entries) {
-    if (!entry.isDirectory() || !/^run-[a-z0-9]{6}$/i.test(entry.name)) continue;
+    const match = /^run-(?:(\d{1,10})-)?[a-z0-9]{6}$/i.exec(entry.name);
+    if (!entry.isDirectory() || !match) continue;
     const directory = join(runs, entry.name);
     try {
+      const entryInfo = lstatSync(directory);
+      if (!entryInfo.isDirectory() || entryInfo.mtimeMs >= cutoff) continue;
+      // A live adapter can be preparing a run or waiting for the CLI to finish. A reused PID can defer cleanup.
+      if (match[1]) {
+        try { process.kill(Number(match[1]), 0); continue; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
+      }
       const current = checkDirectory(directory);
       if (current.mtimeMs >= cutoff) continue;
       const names = readdirSync(directory);

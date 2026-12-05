@@ -490,6 +490,8 @@ test('external CLIs run directly as the owner in the work folder and settle the 
     agent: 'inspector' as const, alias: 'synthetic' };
   try {
     const fake = directCliFixture(folder);
+    const geminiOptionsProbes = () => fake.probes.filter(({ provider, args }) =>
+      provider === 'gemini_cli' && args.length === 1 && args[0] === '--help').length;
     const executor = new ExternalExecutor(root, fake.launcher);
     const delegations = new DelegationService(store, root, dispatcher);
     const external = new ExternalDelegations(store, dispatcher, sources, () => {}, { executor },
@@ -657,6 +659,7 @@ test('external CLIs run directly as the owner in the work folder and settle the 
     });
 
     await t.test('the first Gemini chat turn uses the detected policy flags', async () => {
+      const probesBefore = geminiOptionsProbes();
       const chat = new ExternalExecutor(root, fake.launcher);
       const task = sources.register(session, { kind: 'owner_text', text: 'Synthetic owner task probe boundaries' });
       mark(task);
@@ -664,10 +667,14 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       const result = await chat.executeTurn(snapshot, AbortSignal.timeout(30_000), () => {}, async () => {},
         { timing: new ExternalTiming(), publish: () => {} });
       assert.equal(result.reply, 'The sample source describes a public test page. [Source](https://example.test/source)');
+      assert.equal(geminiOptionsProbes() - probesBefore, 1);
       assert.deepEqual(readdirSync(join(root, 'gemini-runs')), []);
     });
 
     await t.test('Gemini reports a failed options probe and falls back to legacy flags', async () => {
+      const runs = join(root, 'gemini-runs');
+      mkdirSync(runs, { recursive: true });
+      const probesBefore = geminiOptionsProbes();
       fake.mode('gemini-help-failed');
       try {
         // The same CLI path and version previously advertised policy flags.
@@ -676,9 +683,22 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         assert.equal(status.arguments, undefined);
         assert.equal(helperReady(status), true);
         assert.equal(helperDoctorState(status), 'degraded');
+        const receiptsBefore = fake.receipts.length;
         const info = await settle(intake('gemini_cli', 'research a public source'));
-        assert.equal(info.receipt.status, 'succeeded', JSON.stringify(info.result));
-        assert.deepEqual(readdirSync(join(root, 'gemini-runs')), []);
+        assert.equal(info.receipt.status, 'succeeded',
+          JSON.stringify({ result: info.result, receipts: fake.receipts.slice(receiptsBefore) }));
+        assert.equal(external.status('gemini_cli').issue, 'options-probe-failed');
+        assert.equal(geminiOptionsProbes() - probesBefore, 1);
+        assert.deepEqual(readdirSync(runs), []);
+
+        const failed = await settle(intake('gemini_cli', 'nonzero'));
+        assert.equal(failed.receipt.status, 'failed');
+        assert.equal(geminiOptionsProbes() - probesBefore, 1);
+        fake.mode('normal');
+        const recovered = await settle(intake('gemini_cli', 'research a public source'));
+        assert.equal(recovered.receipt.status, 'succeeded', JSON.stringify(recovered.result));
+        assert.equal(geminiOptionsProbes() - probesBefore, 2);
+        assert.deepEqual(readdirSync(runs), []);
       } finally {
         fake.mode('normal');
         await external.refresh('gemini_cli');

@@ -40,17 +40,24 @@ export function directCliFixture(root: string) {
   mode('normal');
   const direct = directExternalHelpers({ environment, search: false });
   const receipts: CliReceipt[] = [];
+  const probes: { provider: Provider; args: string[] }[] = [];
   let launches = 0;
   // Counts released runs and keeps their receipts, so tests can tell whether a CLI was started.
   const counted: ExternalLauncher = {
     async connect(provider, signal) {
       const cli = await direct.connect(provider, signal);
       if (!('probe' in cli)) return cli;
-      return { ...cli, run: async (args, copy, stop, release, timeoutMs, streaming) => {
-        const receipt = await cli.run(args, copy, stop, async () => { await release(); launches++; }, timeoutMs, streaming);
-        receipts.push(receipt);
-        return receipt;
-      } };
+      return { ...cli,
+        probe: (args, stop) => {
+          probes.push({ provider, args });
+          return cli.probe(args, stop);
+        },
+        run: async (args, copy, stop, release, timeoutMs, streaming) => {
+          const receipt = await cli.run(args, copy, stop, async () => { await release(); launches++; }, timeoutMs, streaming);
+          receipts.push(receipt);
+          return receipt;
+        },
+      };
     },
   };
   // fake-cli.mjs records who ran it and where, as the owner's terminal would show.
@@ -60,7 +67,7 @@ export function directCliFixture(root: string) {
         .map((line) => JSON.parse(line) as { provider: Provider; user: string; cwd: string; ownerSetting?: string });
     } catch { return []; }
   };
-  return { launcher: counted, environment, receipts, runs, mode, launches: () => launches };
+  return { launcher: counted, environment, receipts, probes, runs, mode, launches: () => launches };
 }
 
 // A process that ended can no longer be signalled.

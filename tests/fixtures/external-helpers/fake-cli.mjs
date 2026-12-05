@@ -17,7 +17,8 @@ const legacyGemini = mode === 'legacy-gemini';
 const geminiHelpFailed = mode === 'gemini-help-failed';
 const policyOnlyGemini = mode === 'gemini-policy-only';
 const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none'];
-const geminiToolFlags = legacyGemini ? ['--exclude-tools'] : policyOnlyGemini ? ['--policy'] : ['--policy', '--admin-policy'];
+const geminiToolFlags = legacyGemini || geminiHelpFailed ? ['--exclude-tools'] :
+  policyOnlyGemini ? ['--policy'] : ['--policy', '--admin-policy'];
 const reply = 'The sample source describes a public test page. [Source](https://example.test/source)';
 if (provider === 'grandchild') {
   if (mode === 'edit') writeFileSync('subagent.txt', 'Synthetic subagent change');
