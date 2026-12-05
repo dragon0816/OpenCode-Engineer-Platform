@@ -17,7 +17,8 @@ import { isObjectId, readTree } from './tree.ts';
 
 export type Secrets = { read(ref: string): unknown; write(ref: string, value?: object): void };
 export type PublishOutcome = 'published' | 'queued' | 'conflict' | 'failed';
-type PublishOperation = { unattended?: boolean; signal?: AbortSignal };
+type PublishOperation = { timeoutMs?: number; signal?: AbortSignal };
+const publishRetryTimeoutMs = 30 * 60 * 1000;
 
 export class KnowledgeGitError extends Error {
   readonly code: string;
@@ -338,7 +339,7 @@ export class KnowledgePublisher {
     for (const settings of this.state.publishers()) {
       const queued = this.state.editions(settings.vault).find(({ state, error }) => state === 'queued' && error === 'offline');
       if (!queued) continue;
-      try { await this.publish(settings.vault, queued.revision, { unattended: true }); } catch { /* reported in the view */ }
+      try { await this.publish(settings.vault, queued.revision, { timeoutMs: publishRetryTimeoutMs }); } catch { /* reported in the view */ }
     }
   }
 }

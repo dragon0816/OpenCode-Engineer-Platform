@@ -55,7 +55,7 @@ export function remoteLocation(value: unknown) {
 export const localGitRemote = (remote: string) => isAbsolute(remote) || /^file:\/\//i.test(remote);
 
 type GitOptions = { gitDir?: string; input?: string | Buffer; credential?: GitCredential; signal?: AbortSignal;
-  localTransport?: boolean; unattended?: boolean };
+  localTransport?: boolean; unattended?: boolean; timeoutMs?: number };
 
 export function redact(text: string, secrets: readonly string[]) {
   let value = text;
@@ -183,7 +183,8 @@ export class GitRunner {
       }
       const stdout = collect(child.stdout);
       const stderr = collect(child.stderr);
-      const timer = options.unattended && this.timeout > 0 ? setTimeout(() => { timedOut = true; cancel(); }, this.timeout) : undefined;
+      const timeout = options.timeoutMs ?? (options.unattended ? this.timeout : 0);
+      const timer = timeout > 0 ? setTimeout(() => { timedOut = true; cancel(); }, timeout) : undefined;
       signal?.addEventListener('abort', cancel, { once: true });
       child.on('error', error => { failed = error; });
       child.once('close', code => {
