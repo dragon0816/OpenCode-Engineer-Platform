@@ -176,14 +176,17 @@ test('folder imports use the working tree and never pass a checkout configuratio
 
 test('synced package imports ignore neighboring files and identify conflicts of the selected package', async context => {
   const { root, sources } = fixture(context);
-  const path = join(root, 'Selected package.oepkb');
+  const path = join(root, 'report.oepkb');
   const bytes = writePortable(gitSnapshot(), { classification: 'unclassified' });
   writeFileSync(path, bytes);
   writeFileSync(join(root, 'Quarterly report (1).docx'), 'synthetic');
   writeFileSync(join(root, '~$x.docx'), 'synthetic');
   writeFileSync(join(root, 'Another package-TESTPC.oepkb'), bytes);
+  for (const name of ['report-final.oepkb', 'report-v2.oepkb', 'report-old.oepkb', 'report-ABCD123456789012.oepkb']) {
+    writeFileSync(join(root, name), bytes);
+  }
   const installed = await sources.import({ kind: 'sharepoint', path, library: 'Synthetic library' });
-  for (const copy of ['Selected package (1).oepkb', 'Selected package-TESTPC.oepkb']) {
+  for (const copy of ['report (1).oepkb', 'report-A.oepkb', 'report-DESKTOP-1234567.oepkb']) {
     const conflict = join(root, copy);
     writeFileSync(conflict, bytes);
     await assert.rejects(sources.import({ vault: installed.id }), error =>

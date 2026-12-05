@@ -39,7 +39,7 @@ function isConflictCopy(name: string, original: string) {
   if (!name.toLowerCase().startsWith(stem.toLowerCase())) return false;
   const suffix = basename(name, extname(name)).slice(stem.length);
   return /^(?:[ _-]+|\()/.test(suffix) && conflictName.test(suffix) ||
-    /^-[a-z0-9][a-z0-9-]{0,62}$/i.test(suffix) && /[a-z]/i.test(suffix);
+    /^-[A-Z0-9-]{1,15}$/.test(suffix);
 }
 
 function checkedNames(items: Dirent[], synced: boolean, canonical: readonly string[] = []) {
