@@ -80,8 +80,13 @@ function securePaths(paths: string[], synced: boolean) {
   return (path: string) => checks.get(path)!;
 }
 
+function workingTreeEntries(root: string) {
+  return sortedEntries(root).filter(({ name }) => !['.git', '.oep-write', '.oep-editions'].includes(name) &&
+    !(name.startsWith('.oep-write-') && generationId.test(name.slice('.oep-write-'.length))));
+}
+
 function pointer(root: string, synced: boolean) {
-  const items = sortedEntries(root).filter(({ name }) => name !== '.oep-write' && name !== '.git');
+  const items = workingTreeEntries(root);
   checkedNames(items, synced, ['current.json', '.oep-editions']);
   if (!items.some(({ name }) => name === 'current.json')) return;
   const path = join(root, 'current.json');
@@ -93,7 +98,7 @@ function pointer(root: string, synced: boolean) {
 }
 
 function inventory(root: string, synced: boolean, workingTree: boolean) {
-  const entries = sortedEntries(root).filter(({ name }) => name !== '.oep-write' && !(workingTree && name === '.git'));
+  const entries = workingTree ? workingTreeEntries(root) : sortedEntries(root);
   checkedNames(entries, synced);
   const paths: string[] = [];
   const dirs = entries.filter(({ name }) => groups.has(name));
@@ -170,17 +175,17 @@ export function readPackage(path: string, synced = false) {
 
 export function observedFolder(root: string) {
   securePaths([root], false)(root).directory(root);
-  const items = sortedEntries(root).filter(({ name }) => !['.git', '.oep-write', '.oep-editions'].includes(name));
+  const items = workingTreeEntries(root);
   return items.length ? readFolder(root).digest : undefined;
 }
 
-async function acquireLock(root: string, generations: string) {
+async function acquireLock(root: string) {
   const created = await processCreated(process.pid);
   if (!created) throw new SourceError('changed');
   const id = randomUUID();
   const owner = `owner-${process.pid}-${Date.now()}-${id}-${Buffer.from(created).toString('hex')}`;
   const lock = join(root, '.oep-write');
-  const prepared = join(generations, 'lock-' + id);
+  const prepared = join(root, '.oep-write-' + id);
   mkdirSync(prepared);
   try {
     writeFileSync(join(prepared, owner), '', { flag: 'wx' });
@@ -231,18 +236,21 @@ export async function stageFolder(root: string, files: ReadonlyMap<string, Buffe
   securePaths([root], false)(root).directory(root);
   const { digest } = decodeFolder(files);
   const generations = join(root, '.oep-editions');
-  mkdirSync(generations, { recursive: true });
-  securePaths([generations], false)(generations).directory(generations);
-  const { lock, owner } = await acquireLock(root, generations);
+  const { lock, owner } = await acquireLock(root);
   const next = join(lock, 'current.json');
   try {
     const current = observedFolder(root);
     if (current === digest) {
       const previous = pointer(root, false);
-      if (previous) pruneGenerations(generations, previous.generation);
+      if (previous) {
+        securePaths([generations], false)(generations).directory(generations);
+        pruneGenerations(generations, previous.generation);
+      }
       return digest;
     }
     if (current !== expected) throw new SourceError('changed');
+    mkdirSync(generations, { recursive: true });
+    securePaths([generations], false)(generations).directory(generations);
     const generation = randomUUID();
     const stage = join(generations, 'pending-' + generation);
     const edition = join(generations, generation);

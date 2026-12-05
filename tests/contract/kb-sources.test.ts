@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { strToU8, zipSync } from 'fflate';
 import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
-import { retainedFolderGenerations, SourceError, writeEdition } from '../../apps/adapter/src/knowledge-sources/folder.ts';
+import { readFolder, retainedFolderGenerations, SourceError, writeEdition } from '../../apps/adapter/src/knowledge-sources/folder.ts';
 import { BiWorkspaces } from '../../apps/adapter/src/bi/workspaces.ts';
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -193,6 +193,35 @@ test('synced package imports ignore neighboring files and identify conflicts of 
       error instanceof SourceError && error.issue === 'conflict-copy' && error.file === copy);
     rmSync(conflict);
   }
+});
+
+test('saving a plain folder edition checks the observed digest before creating generations', async context => {
+  const { root, store, sources } = fixture(context);
+  const path = join(root, 'plain');
+  mkdirSync(path);
+  const original = gitSnapshot('plain-edition');
+  const project = (snapshot: Snapshot) => projectEdition(writePortable(snapshot, { classification: 'unclassified' }), {
+    repositoryId: original.vault.id, epoch: 1, previousRevision: null, policy: { version: 1, windowDays: 90, dateFields: {} },
+  }).files;
+  const originalFiles = project(original);
+  writeEdition(path, originalFiles);
+  const { vault } = await bind(sources, { kind: 'local', path });
+  seed(store, vault, 'updated-edition', 20);
+
+  const manifest = join(path, 'manifest.json');
+  const files = project(gitSnapshot('external-edition'));
+  for (const [name, bytes] of files) writeFileSync(join(path, name), bytes);
+  assert.equal(readFolder(path).snapshot.publication.revision, 'external-edition');
+  const externalManifest = readFileSync(manifest);
+  await assert.rejects(sources.author(vault, 'save', { revision: 'updated-edition' }), expectIssue('changed'));
+  assert.equal(existsSync(join(path, '.oep-editions')), false);
+  assert.deepEqual(readFileSync(manifest), externalManifest);
+
+  for (const [name, bytes] of originalFiles) writeFileSync(join(path, name), bytes);
+  mkdirSync(join(path, '.oep-editions'));
+  assert.equal(readFolder(path).snapshot.publication.revision, 'plain-edition');
+  await sources.author(vault, 'save', { revision: 'updated-edition' });
+  assert.equal(readFolder(path).snapshot.publication.revision, 'updated-edition');
 });
 
 test('folder saves respect live owners, recover dead locks, and retain only recent distinct generations', async context => {
