@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createReadStream, readFileSync } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { mkdir, open, rm } from 'node:fs/promises';
 import { createServer, request as upstreamRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
@@ -175,6 +175,7 @@ export async function startServer(config: Config) {
   }
 
   try {
+    const tls = config.insecure ? undefined : await certificate(config);
     const acl = dataAclStatus(config);
     if (acl.warning) console.warn(acl.warning);
     const secrets = writeNewSecrets(config);
@@ -469,7 +470,6 @@ export async function startServer(config: Config) {
       });
     }
 
-    if (!config.insecure) await certificate(config);
     function warnCertificate() {
       try {
         const { warning } = certificateStatus(config);
@@ -478,9 +478,8 @@ export async function startServer(config: Config) {
     }
     warnCertificate();
     let nextCertificateCheck = Date.now() + 3_600_000;
-    const lan = config.insecure ? createServer(publicHandler('lan')) : createHttpsServer({
-      cert: readFileSync(config.cert), key: readFileSync(config.key), minVersion: 'TLSv1.2',
-    }, publicHandler('lan'));
+    const lan = tls ? createHttpsServer({ ...tls, minVersion: 'TLSv1.2' }, publicHandler('lan')) :
+      createServer(publicHandler('lan'));
     await startListener(lan, ready => lan.listen(config.apiPort, config.host, ready));
     servers.push(lan);
     if (config.tunnelPort) {
