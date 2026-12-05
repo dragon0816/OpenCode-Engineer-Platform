@@ -65,6 +65,7 @@ export function sourceFailure(error: unknown) {
 
 export class KnowledgeSources {
   private readonly root: string;
+  private readonly checkouts: string;
   private readonly git: GitRunner;
   private readonly active = new Set<string>();
 
@@ -77,13 +78,13 @@ export class KnowledgeSources {
     this.portable = portable;
     this.credentials = credentials;
     this.root = join(dataRoot, 'plugin-data', kbSourcesPlugin, 'sources');
-    this.git = new GitRunner(this.root, { authoring: true });
+    this.checkouts = join(this.root, 'c');
+    this.git = new GitRunner(this.root, { authoring: true, checkouts: this.checkouts });
   }
 
   private checkout(id: string, signal?: AbortSignal) {
-    const parent = join(this.root, 'c');
-    mkdirSync(parent, { recursive: true });
-    return new SourceGit(this.git, join(parent, id.slice(0, 16)), this.portable.secret, signal);
+    mkdirSync(this.checkouts, { recursive: true });
+    return new SourceGit(this.git, join(this.checkouts, id.slice(0, 16)), this.portable.secret, signal);
   }
 
   private bindingPath(vault: string) {

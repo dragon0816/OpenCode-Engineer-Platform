@@ -2,8 +2,8 @@
 // No shell, fixed argument arrays, an isolated configuration (no system/global config, hooks,
 // credential helpers, proxies or prompts) and credentials passed only through the child environment.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 
 export type GitCredential = { username: string; token: string };
 export type GitFailure = 'git-missing' | 'offline' | 'auth' | 'rejected' | 'not-found' | 'failed' | 'cancelled' | 'timeout';
@@ -57,6 +57,18 @@ export const localGitRemote = (remote: string) => isAbsolute(remote) || /^file:\
 type GitOptions = { gitDir?: string; input?: string | Buffer; credential?: GitCredential; signal?: AbortSignal;
   localTransport?: boolean; unattended?: boolean; timeoutMs?: number };
 
+function removeGitLocks(directory: string) {
+  try {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) removeGitLocks(path);
+      else if (entry.isFile() && entry.name.endsWith('.lock')) {
+        try { rmSync(path, { force: true }); } catch { /* An inaccessible lock must not hide the Git failure. */ }
+      }
+    }
+  } catch { /* A killed clone may already have removed its directories. */ }
+}
+
 export function redact(text: string, secrets: readonly string[]) {
   let value = text;
   for (const secret of secrets) if (secret.length >= 4) value = value.split(secret).join('[redacted]');
@@ -82,14 +94,16 @@ export class GitRunner {
   private readonly config: string;
   private readonly timeout: number;
   private readonly authoring: boolean;
+  private readonly checkouts?: string;
 
-  constructor(stateRoot: string, options: { executable?: string; timeoutMs?: number; authoring?: boolean } = {}) {
+  constructor(stateRoot: string, options: { executable?: string; timeoutMs?: number; authoring?: boolean; checkouts?: string } = {}) {
     this.executable = options.executable ?? findGit();
     this.home = join(stateRoot, 'git-home');
     this.hooks = join(this.home, 'no-hooks');
     this.config = join(this.home, 'empty-config');
     this.timeout = options.timeoutMs ?? 120_000;
     this.authoring = options.authoring ?? false;
+    this.checkouts = options.checkouts;
   }
 
   get available() { return Boolean(this.executable); }
@@ -133,6 +147,16 @@ export class GitRunner {
         '-o "UserKnownHostsFile=$OEP_KB_KNOWN_HOSTS" -o PreferredAuthentications=publickey -o IdentityFile=none -o ForwardAgent=no';
     }
     return env;
+  }
+
+  private clearCheckoutLocks(gitDir: string) {
+    if (!this.checkouts || basename(gitDir) !== '.git' || dirname(dirname(gitDir)) !== this.checkouts) return;
+    try {
+      // The source service serializes this checkout. Refuse paths redirected outside its state directory.
+      const state = dirname(this.checkouts);
+      const expected = join(realpathSync.native(state), relative(state, gitDir));
+      if (!relative(expected, realpathSync.native(gitDir))) removeGitLocks(expected);
+    } catch { /* Git may have been stopped before it created any metadata. */ }
   }
 
   private baseArgs(localTransport: boolean) {
@@ -187,9 +211,10 @@ export class GitRunner {
       const timer = timeout > 0 ? setTimeout(() => { timedOut = true; cancel(); }, timeout) : undefined;
       signal?.addEventListener('abort', cancel, { once: true });
       child.on('error', error => { failed = error; });
-      child.once('close', code => {
+      child.once('close', (code, killedBy) => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
+        if (options.gitDir && (signal?.aborted || timedOut || exceeded || killedBy)) this.clearCheckoutLocks(options.gitDir);
         if (signal?.aborted || timedOut) { reject(new GitError(timedOut ? 'timeout' : 'cancelled')); return; }
         if (code === 0 && !failed && !exceeded) { resolve(Buffer.concat(stdout)); return; }
         const message = redact(Buffer.concat(stderr).toString('utf8'), secrets);
