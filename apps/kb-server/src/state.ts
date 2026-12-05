@@ -55,8 +55,6 @@ export class State {
     if (!this.db.prepare('PRAGMA table_info(push_audit)').all().some(column => column.name === 'kind')) {
       this.db.exec(`BEGIN IMMEDIATE;
         ALTER TABLE push_audit ADD COLUMN kind TEXT NOT NULL DEFAULT 'push';
-        INSERT INTO ref_state (kb, branch, oid)
-          SELECT kb, branch, newOid FROM push_audit WHERE seq IN (SELECT max(seq) FROM push_audit GROUP BY kb, branch);
         COMMIT;`);
     }
     this.serviceId = this.#identity('serviceId');
@@ -156,8 +154,17 @@ export class State {
       .run(kb, name, oid);
   }
 
+  hasRefBaseline(kb: string) {
+    return Boolean(this.db.prepare('SELECT 1 FROM metadata WHERE key = ?').get('refBaseline:' + kb));
+  }
+
   seedRefs(kb: string, refs: { name: string; oid: string }[]) {
-    this.#transaction(() => { for (const ref of refs) this.#setRef(kb, ref.name, ref.oid); });
+    this.#transaction(() => {
+      if (this.hasRefBaseline(kb)) return;
+      this.db.prepare('DELETE FROM ref_state WHERE kb = ?').run(kb);
+      for (const ref of refs) this.#setRef(kb, ref.name, ref.oid);
+      this.db.prepare('INSERT INTO metadata VALUES (?, ?)').run('refBaseline:' + kb, '1');
+    });
   }
 
   recordPushes(pushes: Push[]) {
@@ -175,8 +182,7 @@ export class State {
     return Number(this.db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM push_audit WHERE kb = ?').get(kb)?.seq);
   }
 
-  reconcile(kb: string, refs: { name: string; oid: string }[], observedAt: number) {
-    const displaced: string[] = [];
+  reconcile(kb: string, refs: { name: string; oid: string }[], observedAt: number, retain: (pushes: Push[]) => void) {
     this.#transaction(() => {
       if (this.lastChange(kb) !== observedAt) return;
       const current = new Map(refs.map(ref => [ref.name, ref.oid]));
@@ -184,16 +190,19 @@ export class State {
       const branchNames = new Set([...current.keys(), ...previous.map(ref => ref.branch)]);
       const oldRefs = new Map(previous.map(ref => [ref.branch, ref.oid]));
       const time = new Date().toISOString();
+      const changes: Push[] = [];
       for (const branch of branchNames) {
         const oldOid = oldRefs.get(branch) ?? emptyOid;
         const newOid = current.get(branch) ?? emptyOid;
         if (oldOid === newOid) continue;
-        this.record(randomUUID(), { kb, branch, oldOid, newOid, pusher: 'reconcile', time }, 'reconcile');
-        this.#setRef(kb, branch, newOid);
-        if (oldOid !== emptyOid) displaced.push(oldOid);
+        changes.push({ kb, branch, oldOid, newOid, pusher: 'reconcile', time });
+      }
+      retain(changes);
+      for (const change of changes) {
+        this.record(randomUUID(), change, 'reconcile');
+        this.#setRef(kb, change.branch, change.newOid);
       }
     });
-    return displaced;
   }
 
   refHistory(kb: string) {

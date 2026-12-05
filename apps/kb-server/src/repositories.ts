@@ -13,6 +13,7 @@ import { retainCommits } from './receive.ts';
 
 const git = promisify(execFile);
 const memberTeam = 'Members';
+const packIntervalMs = 3_600_000;
 const repoName = (id: string) => 'kb-' + id;
 export const repoApi = (id: string) => '/repos/' + org + '/' + repoName(id);
 export const repoGit = (id: string) => '/' + org + '/' + repoName(id) + '.git';
@@ -40,6 +41,7 @@ export class Repositories {
   #team = 0;
   #work = new Map<string, Promise<unknown>>();
   #receiving = new Map<string, number>();
+  #nextPack = new Map<string, number>();
 
   constructor(forge: Forge, state: State) { this.forge = forge; this.state = state; }
 
@@ -76,6 +78,7 @@ export class Repositories {
     for (const kb of this.state.kbs()) {
       await this.ensureHook(kb.id);
       await this.#ensureWebhook(kb.id);
+      if (!this.state.hasRefBaseline(kb.id)) this.state.seedRefs(kb.id, await this.#branches(kb.id));
     }
   }
 
@@ -265,7 +268,14 @@ printf '%s\\n' "$updates" | sh hooks/post-receive "$@"
       try {
         const before = this.state.lastChange(id);
         const refs = await this.#branches(id);
-        if (!this.#receiving.has(id)) retainCommits(this.state.reconcile(id, refs, before), this.#directory(id));
+        const cwd = this.#directory(id);
+        if (this.#receiving.has(id)) continue;
+        const env = this.forge.gitEnvironment();
+        this.state.reconcile(id, refs, before, changes => retainCommits(changes, cwd, env));
+        if (Date.now() >= (this.#nextPack.get(id) ?? 0)) {
+          await git('git', ['pack-refs', '--all'], { cwd, env, windowsHide: true, timeout: 30_000 });
+          this.#nextPack.set(id, Date.now() + packIntervalMs);
+        }
       } catch { console.error('Could not reconcile KB branch refs. Retrying.'); }
     }
   }

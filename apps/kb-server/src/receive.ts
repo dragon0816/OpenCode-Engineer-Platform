@@ -1,15 +1,26 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { emptyOid, idPattern, memberPattern, oidPattern } from './config.ts';
 import { branchName, sensitive } from './push-scan.ts';
 import { State, type Push } from './state.ts';
 
-export function retainCommits(oids: string[], cwd?: string) {
-  const commits = [...new Set(oids)].filter(oid => oidPattern.test(oid) && oid !== emptyOid);
-  if (!commits.length) return;
+export function retainCommits(updates: Pick<Push, 'oldOid' | 'newOid'>[], cwd?: string, env?: NodeJS.ProcessEnv) {
+  const commits = new Set<string>();
+  for (const { oldOid, newOid } of updates) {
+    if (!oidPattern.test(oldOid) || !oidPattern.test(newOid)) throw new Error('Invalid KB branch OID.');
+    if (oldOid === emptyOid || oldOid === newOid) continue;
+    if (newOid !== emptyOid) {
+      const result = spawnSync('git', ['merge-base', '--is-ancestor', oldOid, newOid],
+        { cwd, env, windowsHide: true, timeout: 10_000, stdio: 'ignore' });
+      if (result.status === 0) continue;
+      if (result.status !== 1) throw new Error('Could not check KB branch ancestry.');
+    }
+    commits.add(oldOid);
+  }
+  if (!commits.size) return;
   // Git removes a deleted branch's reflog. Keep its commits reachable under hidden refs so GC cannot discard them.
-  execFileSync('git', ['update-ref', '--stdin'], { cwd, windowsHide: true, timeout: 10_000,
-    input: commits.map(oid => `update refs/oep-history/${oid} ${oid}\n`).join(''), stdio: ['pipe', 'ignore', 'ignore'] });
+  execFileSync('git', ['update-ref', '--stdin'], { cwd, env, windowsHide: true, timeout: 10_000,
+    input: [...commits].map(oid => `update refs/oep-history/${oid} ${oid}\n`).join(''), stdio: ['pipe', 'ignore', 'ignore'] });
 }
 
 export function recordReceive(kb: string, stateFile: string) {
@@ -29,9 +40,9 @@ export function recordReceive(kb: string, stateFile: string) {
   const state = new State(stateFile);
   try {
     if (!state.kb(kb) || !state.member(pusher)) return;
+    retainCommits(entries);
     state.recordPushes(entries);
   } finally {
     state.close();
-    retainCommits(entries.map(push => push.oldOid));
   }
 }
