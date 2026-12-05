@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { cliArgumentChecks, cliArgumentIssue, helperDoctorState, helperReady } from '../../apps/adapter/src/runs/external-cli.ts';
+import { cliArgumentChecks, cliArgumentIssue, helperDoctorReason, helperDoctorState, helperReady } from '../../apps/adapter/src/runs/external-cli.ts';
 import { claudeHelpArgs, codexHelpArgs } from '../../apps/adapter/src/help/helper-mcp.ts';
 import { DelegationError } from '../../apps/adapter/src/runs/delegation-ledger.ts';
 import { cliReply, ExternalExecutor, type CliReceipt, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
@@ -92,6 +92,27 @@ test('a check that fails or cannot be read leaves the helper ready and without a
       assert.equal(helperReady(status), true);
       assert.equal(status.arguments, undefined);
     }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('a timed-out Gemini options probe is reported separately from argument rejection', async () => {
+  const folder = root();
+  try {
+    const cli: ExternalLauncher = { connect: async () => ({
+      async probe(args, signal) {
+        if (args[0] === '--version') return receipt('0.71.1');
+        if (!args.length) return receipt('{"authType":"oauth-personal"}');
+        return hung(args, signal);
+      },
+      async run() { throw new Error('not used'); },
+    }) };
+    const executor = new ExternalExecutor(folder, cli, { argumentCheckMs: 50 });
+    const [status] = await Promise.all([executor.refresh('gemini_cli', AbortSignal.timeout(10_000)), delay(100)]);
+    assert.equal(helperReady(status), true);
+    assert.equal(status.issue, 'options-probe-timeout');
+    assert.equal(status.arguments, undefined);
+    assert.equal(helperDoctorReason(status), 'options-probe-timeout');
+    assert.equal(helperDoctorState(status), 'degraded');
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 

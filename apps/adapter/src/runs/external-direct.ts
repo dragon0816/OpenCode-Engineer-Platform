@@ -1,11 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, win32 } from 'node:path';
 import { windowsArgument } from '../../../../packages/contracts/src/windows-command-line.ts';
 import { DelegationError } from './delegation-ledger.ts';
-import { cliVersion, geminiRunWithPolicy, helperEnvironment, helperOutputLimit, type GeminiRunPolicy, type HelperAuthAction } from './external-cli.ts';
-import { ensureCopyDirectory } from './external-copy.ts';
+import { cliVersion, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
+import { stageGeminiPolicy } from './external-gemini-policy.ts';
 import type { CliReceipt, ExternalLauncher, HelperCli, HelperProcessStarted } from './external-executor.ts';
 import { processCreated } from './process-identity.ts';
 import type { Provider } from './external-ledger.ts';
@@ -330,7 +330,7 @@ function mayConfigureGeminiProxy(environment: Record<string, string>, cwd: strin
   }
 }
 
-function geminiDirectRunArgs(args: string[], environment: Record<string, string>, cwd: string) {
+export function geminiDirectRunArgs(args: string[], environment: Record<string, string>, cwd: string) {
   const index = args.indexOf('--exclude-tools') + 1;
   if (index === 0 || !args[index] || args[index].split(',').includes('web_fetch')) return args;
   // Gemini's direct fetch dispatcher checks and pins public addresses. Its proxy dispatcher does not validate
@@ -342,25 +342,6 @@ function geminiDirectRunArgs(args: string[], environment: Record<string, string>
     if (process.platform !== 'win32') environment[name.toLowerCase()] = '';
   }
   return args;
-}
-
-function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: string) {
-  const tools = args.at(-1)!.split(',');
-  const runs = ensureCopyDirectory(policy.root, 'gemini-runs');
-  const directory = mkdtempSync(join(runs.root, 'run-'));
-  const file = join(directory, 'tool-deny.toml');
-  const dispose = () => {
-    try { rmSync(file, { force: true }); rmdirSync(directory); } catch { /* A cleanup failure must preserve the run receipt. */ }
-  };
-  try {
-    // Gemini splits option values on commas. The relative path avoids any comma in the OEP data root.
-    const path = relative(cwd, file);
-    writeFileSync(file, `[[rule]]\ntoolName = ${JSON.stringify(tools)}\ndecision = "deny"\npriority = 999\n`, { flag: 'wx', mode: 0o600 });
-    return { args: geminiRunWithPolicy(policy.flags, path), dispose };
-  } catch (error) {
-    dispose();
-    throw error;
-  }
 }
 
 function geminiStatus(environment: NodeJS.ProcessEnv): CliReceipt {
@@ -486,7 +467,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           let policy: ReturnType<typeof stageGeminiPolicy> | undefined;
           if (provider === 'gemini_cli' && copy.geminiPolicy) {
             try { policy = stageGeminiPolicy(runArgs, copy.geminiPolicy, copy.work.root); }
-            catch { throw new DelegationError('external-cli-start-failed'); }
+            catch { throw new DelegationError('external-cli-start-failed', undefined, 'Could not create or validate the Gemini tool deny policy.'); }
           }
           try {
             await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));

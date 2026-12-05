@@ -37,6 +37,7 @@ import { ExternalSources } from './runs/external-sources.ts';
 import { externalProvider, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
 import { loadHelp } from './help/index.ts';
 import { cleanHelperHelpDirectories } from './help/helper-directories.ts';
+import { cleanGeminiRunPolicies } from './runs/external-gemini-policy.ts';
 import type { HelpBundle } from './help/format.ts';
 import { helpGatewayProbe, helpStatus } from './help/status.ts';
 import { OepHelp } from './help/tools.ts';
@@ -321,6 +322,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe; help?: HelpBundle }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   cleanHelperHelpDirectories(root);
+  cleanGeminiRunPolicies(root);
   const officePreviews = new OfficePreviews(root, pluginOptions?.officePreview);
   const pluginRoot = pluginOptions?.dataRoot ? canonicalWorkspaceDirectory(pluginOptions.dataRoot) : root;
   for (const project of projects) {

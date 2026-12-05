@@ -52,6 +52,7 @@ const reasons = {
   'external-cli-output-limit': () => message('externalHelpers.event.outputLimit'),
   'external-cli-invalid-output': () => message('externalHelpers.event.invalidOutput'),
   'external-cli-failed': () => message('externalHelpers.event.cliFailed'),
+  'external-cli-start-failed': () => message('server.external-cli-start-failed'),
   // What the helper CLI itself reported (see external-failure.ts in the adapter).
   'external-cli-quota': () => message('externalHelpers.event.quota'),
   'external-cli-sign-in': () => message('externalHelpers.event.sign-in'),

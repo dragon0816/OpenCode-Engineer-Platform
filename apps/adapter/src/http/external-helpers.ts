@@ -9,8 +9,9 @@ import type { HelperAuthAction } from '../runs/external-cli.ts';
 import { isBrowserCode } from '../runs/external-login.ts';
 
 const namedGate = new Set(['external-confidential', 'external-secret', 'external-changed']);
-// Failures whose message can quote what the helper CLI itself reported, and the message that does.
-const quoted: Record<HelperFailureCode | 'external-cli-failed' | 'external-cli-invalid-output', WebMessageCode> = {
+// Failures with an additional safe explanation, and their corresponding messages.
+const quoted: Record<HelperFailureCode | 'external-cli-failed' | 'external-cli-invalid-output' | 'external-cli-start-failed', WebMessageCode> = {
+  'external-cli-start-failed': 'external-cli-start-failed-detail',
   'external-cli-arguments': 'external-cli-arguments-detail', 'external-cli-quota': 'external-cli-quota-detail',
   'external-cli-sign-in': 'external-cli-sign-in-detail', 'external-cli-rate-limited': 'external-cli-rate-limited-detail',
   'external-cli-model-error': 'external-cli-model-error-detail', 'external-cli-network': 'external-cli-network-detail',

@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { parse } from '@iarna/toml';
 import { fileURLToPath } from 'node:url';
 
 const [provider, mode, ...flags] = process.argv.slice(2);
@@ -13,6 +14,7 @@ const cursor = provider === 'cursor_agent';
 const gemini = provider === 'gemini_cli';
 const legacyCodex = mode === 'legacy-codex';
 const legacyGemini = mode === 'legacy-gemini';
+const geminiHelpFailed = mode === 'gemini-help-failed';
 const policyOnlyGemini = mode === 'gemini-policy-only';
 const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '--skip-trust', '--extensions', 'none'];
 const geminiToolFlags = legacyGemini ? ['--exclude-tools'] : policyOnlyGemini ? ['--policy'] : ['--policy', '--admin-policy'];
@@ -32,7 +34,10 @@ if (provider === 'grandchild') {
   // OEP asks whether this version accepts a run's arguments. A CLI that checks them first rejects one it does not
   // know; the others print their help, which lists the options they have.
   const passed = flags.filter(flag => /^--[a-z]/.test(flag) && flag !== '--help');
-  if (mode === 'rejects-arguments' && passed.length) {
+  if (gemini && geminiHelpFailed && !passed.length) {
+    console.error('Synthetic options probe failure');
+    process.exitCode = 1;
+  } else if (mode === 'rejects-arguments' && passed.length) {
     console.error(`error: unexpected argument '${passed[0]}' found\n\n  tip: a similar argument exists\n\nUsage: synthetic [OPTIONS]`);
     process.exitCode = 2;
   } else {
@@ -89,7 +94,7 @@ if (provider === 'grandchild') {
   if (gemini) {
     const searchOnly = legacyGemini || policyOnlyGemini || mode === 'gemini-proxy' || mode === 'gemini-env-file';
     const blocked = ['run_shell_command', 'save_memory', ...(searchOnly ? ['web_fetch'] : [])];
-    if (legacyGemini) assert.deepEqual(flags, [...geminiRun, '--exclude-tools', blocked.join(',')]);
+    if (legacyGemini || geminiHelpFailed) assert.deepEqual(flags, [...geminiRun, '--exclude-tools', blocked.join(',')]);
     else {
       const path = flags[geminiRun.length + 1];
       assert.deepEqual(flags, [...geminiRun, ...geminiToolFlags.flatMap(flag => [flag, path])]);
@@ -97,7 +102,11 @@ if (provider === 'grandchild') {
       const runs = dirname(dirname(file));
       assert.equal(basename(runs), 'gemini-runs');
       assert.ok(relative(dirname(runs), process.cwd()).startsWith('agents' + sep));
-      assert.equal(readFileSync(file, 'utf8'), `[[rule]]\ntoolName = ${JSON.stringify(blocked)}\ndecision = "deny"\npriority = 999\n`);
+      const { rule } = parse(readFileSync(file, 'utf8'));
+      const deny = { decision: 'deny', priority: 999 };
+      assert.deepEqual(rule, [{ toolName: blocked, ...deny },
+        { toolName: ['write_file', 'replace'], ...deny, argsPattern: rule[1]?.argsPattern }]);
+      assert.equal(typeof rule[1].argsPattern, 'string');
     }
     if (mode === 'gemini-proxy') assert.equal(process.env.HTTPS_PROXY, 'http://proxy.example.test:8080');
     if (!searchOnly) assert.equal(process.env.HTTPS_PROXY, '');

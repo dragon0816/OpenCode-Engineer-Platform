@@ -12,7 +12,7 @@ export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 
 export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' } | { action: 'key'; key: string };
 // Why the last check could not finish: it ran out of time, or the CLI could not be started or read. It carries no
 // paths or provider output.
-export type HelperIssue = 'timeout' | 'failed';
+export type HelperIssue = 'timeout' | 'failed' | 'options-probe-failed' | 'options-probe-timeout';
 export type HelperStatus = {
   installation: 'unknown' | 'missing' | 'detected' | 'unsupported';
   issue?: HelperIssue;
@@ -35,7 +35,7 @@ export const helperReady = (status: HelperStatus) => status.installation === 'de
 export const helperDoctorReason = (status: HelperStatus) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
   status.installation === 'unsupported' ? 'failed' : status.installation === 'detected' && status.login !== 'signedIn' ? 'signed-out' :
     status.arguments ? 'arguments-rejected' : undefined);
-export const helperDoctorState = (status: HelperStatus) => helperReady(status) && !status.arguments ? 'ok' :
+export const helperDoctorState = (status: HelperStatus) => helperReady(status) && !status.arguments && !status.issue ? 'ok' :
   helperDoctorReason(status) ? 'degraded' : 'unknown';
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];

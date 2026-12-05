@@ -83,6 +83,7 @@
     "test:kb-server": "node --import ./tests/require-test-data.mjs --disable-warning=ExperimentalWarning --test tests/integration/kb-server.test.ts"
   },
   "dependencies": {
+    "@iarna/toml": "2.2.5",
     "@opencode/client": "2.3.2",
     "ajv": "8.20.0",
     "fflate": "0.8.3",

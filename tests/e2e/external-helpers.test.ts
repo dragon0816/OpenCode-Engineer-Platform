@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { userInfo } from 'node:os';
 import { basename, join } from 'node:path';
@@ -665,6 +665,43 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         { timing: new ExternalTiming(), publish: () => {} });
       assert.equal(result.reply, 'The sample source describes a public test page. [Source](https://example.test/source)');
       assert.deepEqual(readdirSync(join(root, 'gemini-runs')), []);
+    });
+
+    await t.test('Gemini reports a failed options probe and falls back to legacy flags', async () => {
+      fake.mode('gemini-help-failed');
+      try {
+        // The same CLI path and version previously advertised policy flags.
+        const status = await external.refresh('gemini_cli');
+        assert.equal(status.issue, 'options-probe-failed');
+        assert.equal(status.arguments, undefined);
+        assert.equal(helperReady(status), true);
+        assert.equal(helperDoctorState(status), 'degraded');
+        const info = await settle(intake('gemini_cli', 'research a public source'));
+        assert.equal(info.receipt.status, 'succeeded', JSON.stringify(info.result));
+        assert.deepEqual(readdirSync(join(root, 'gemini-runs')), []);
+      } finally {
+        fake.mode('normal');
+        await external.refresh('gemini_cli');
+      }
+    });
+
+    await t.test('Gemini policy creation failure fails the delegation before releasing the CLI', async () => {
+      const runs = join(root, 'gemini-runs');
+      rmdirSync(runs);
+      writeFileSync(runs, 'Synthetic filesystem conflict');
+      const launches = fake.launches();
+      try {
+        const job = intake('gemini_cli', 'research a public source');
+        const info = await settle(job);
+        assert.equal(info.receipt.status, 'failed');
+        assert.equal(info.result && info.result.reasonCode, 'external-cli-start-failed');
+        assert.match(info.result && info.result.reasonDetail || '', /create or validate the Gemini tool deny policy/);
+        assert.equal(fake.launches(), launches);
+        assert.equal(existsSync(job.copy), false);
+      } finally {
+        rmSync(runs);
+        mkdirSync(runs);
+      }
     });
 
     await t.test('Gemini keeps native search for legacy or proxy-configured runs', async () => {
