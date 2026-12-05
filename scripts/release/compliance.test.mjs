@@ -30,7 +30,9 @@ test('CycloneDX fields, production coverage, license texts, and repeatable artif
   assert.equal(sbom.version, 1);
   const refs = sbom.components.map((component) => component['bom-ref']);
   assert.equal(new Set(refs).size, refs.length);
-  const expected = Object.entries(lock.packages).filter(([path, entry]) => path && !entry.dev).map(([path]) => path);
+  // Every third-party production package; workspace folders and their links are OEP's own code.
+  const expected = Object.entries(lock.packages)
+    .filter(([path, entry]) => path.startsWith('node_modules/') && !entry.dev && !entry.link).map(([path]) => path);
   expected.push('node_modules/pdfjs-dist');
   assert.deepEqual(refs.filter((ref) => ref.startsWith('node_modules/')).sort(), expected.sort());
   for (const [index, component] of sbom.components.entries()) {
@@ -67,4 +69,16 @@ test('an unknown license in a synthetic production lock fails the artifact build
   const components = productionPackages(fixture).map(([name, item]) => npmComponent(name, item,
     { [path + '/package.json']: JSON.stringify(entry), [path + '/LICENSE']: Buffer.from('Synthetic license') }, pin));
   assert.throws(() => complianceArtifacts(components), /synthetic 1.0.0/);
+});
+
+test('workspace folders and their links are not shipped as npm components', () => {
+  const fixture = { packages: {
+    '': { workspaces: ['apps/kb-server'] },
+    'apps/kb-server': { name: '@oep/kb-server', version: '0.1.0' },
+    'node_modules/@oep/kb-server': { resolved: 'apps/kb-server', link: true },
+    'node_modules/fflate': { version: '0.8.3' },
+    'node_modules/typescript': { version: '5.0.0', dev: true },
+  } };
+  assert.deepEqual(productionPackages(fixture).map(([path]) => path), ['node_modules/fflate']);
+  assert.ok(productionPackages(lock).every(([path, entry]) => path.startsWith('node_modules/') && !entry.link));
 });

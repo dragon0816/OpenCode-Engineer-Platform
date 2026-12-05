@@ -11,8 +11,11 @@ const python = {
   pypdfium2: ['5.15.2', 'Apache-2.0 OR BSD-3-Clause', 'fe/7f/8aa446529fa14523e5c18f89e823afc95526689f76a75efe68a82a10d850/pypdfium2-5.15.2-py3-none-win_amd64.whl'],
 };
 
+// Third-party packages only: workspace folders (such as the knowledge server) and their node_modules links are not
+// shipped as npm components.
 export function productionPackages(lock) {
-  return Object.entries(lock.packages).filter(([path, entry]) => path && !entry.dev).sort();
+  return Object.entries(lock.packages)
+    .filter(([path, entry]) => path.startsWith('node_modules/') && !entry.dev && !entry.link).sort();
 }
 
 export function pythonComponents(requirements) {
