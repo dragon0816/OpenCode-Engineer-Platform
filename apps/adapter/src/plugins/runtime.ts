@@ -21,6 +21,7 @@ import type { ReferencePicker } from '../runs/reference-picker.ts';
 import { windowsCredentials, type CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
+import { kbSourcesPlugin, sourceFailure, type KnowledgeSources } from '../knowledge-sources/service.ts';
 import { digestPattern, sha256, strictJSON, type IntakeRule, type VerifiedPlugin } from './package.ts';
 import type { IntakeInput } from './intake-store.ts';
 import type { IntakeDispatcher } from './intake.ts';
@@ -34,6 +35,7 @@ import { PluginError, requirePlugin } from './zip.ts';
 type Grant = { id: string; page: string; owner: string; generation: string; plugin: VerifiedPlugin; expires: number;
   sources: Map<string, Source>; stop: AbortController; picks?: Map<string, PickedRoot[]> };
 type BiBuilder = { extraction: DocumentExtraction; picker: ReferencePicker; modelNotes: WebStore['modelNotes'];
+  sources?: KnowledgeSources;
   inbox?: { status(): unknown; save(vault: string, zone: string, time: string): unknown;
     state(value: unknown): unknown; resume(vault: string): unknown } };
 type Source = { id: string; name: string; sha256: string; confidential: boolean; bytes: Buffer; mime?: string };
@@ -61,7 +63,6 @@ const describeSource = ({ bytes, ...source }: Source) => ({ ...source, size: byt
 const failure = (error: unknown) => error instanceof PluginError ? error.code : 'operation-failed';
 export const biPlugin = 'oep.bi-knowledge';
 const biPage = biPlugin + '.build';
-const biWorker = biPlugin + '.document';
 
 function text(input: unknown, max: number) {
   requirePlugin(typeof input === 'string' && input.trim() && input.length <= max, 'runtime-input');
@@ -108,13 +109,15 @@ export class PluginRuntime {
   private readonly jobs = new Map<string, Job>();
   private schemaProjection?: { grant: Grant; inputHash: string; result: unknown };
   // Folder and multi-file conversions: one runs at a time, the latest few stay readable for their result lists.
-  private readonly batches = new Map<string, { batch: SourceBatch; owner: string; build: Promise<string | undefined>; rebind(next: Grant): void }>();
+  private readonly batches = new Map<string, { batch: SourceBatch; owner: string; plugin: string;
+    build: Promise<string | undefined>; rebind(next: Grant): void }>();
   private readonly batchStop = new AbortController();
   private closed = false;
   private readonly registry: PluginRegistry;
   private readonly root: string;
   private readonly knowledge: Runtime['knowledge'];
   private readonly bi?: BiBuilder;
+  private readonly multiSource?: BiBuilder;
   private readonly intake?: IntakeDispatcher;
   private readonly mailbox?: PluginEvents;
   private readonly dashboard: DashboardServices;
@@ -122,7 +125,8 @@ export class PluginRuntime {
     { name: string; bytes: Buffer; confidential: boolean };
 
   constructor(registry: PluginRegistry, root: string, knowledge: Runtime['knowledge'], reference: PluginRuntime['reference'],
-    bi?: BiBuilder, intake?: IntakeDispatcher, mailbox?: PluginEvents, dashboard: DashboardServices = {}) {
+    bi?: BiBuilder, intake?: IntakeDispatcher, mailbox?: PluginEvents, dashboard: DashboardServices = {}, multiSource?: BiBuilder) {
+    this.multiSource = multiSource;
     this.registry = registry;
     this.root = root;
     this.knowledge = knowledge;
@@ -179,7 +183,9 @@ export class PluginRuntime {
         intake: true, intakeKinds: [...new Set(plugin.manifest.components.intake.filter(rule => rule.sources
           .some(selector => selector.type === 'web' && selector.page === component)).flatMap(rule => rule.match.kinds))],
       }),
-      ...(this.bi && pluginId === biPlugin && component === biPage && { biBuilder: true }) };
+      ...(this.bi && pluginId === biPlugin && component === biPage && { biBuilder: true }),
+      ...(this.multiSource && pluginId === kbSourcesPlugin && component === kbSourcesPlugin + '.build' &&
+        { biBuilder: true, knowledgeSources: true }) };
   }
 
   authorize(plugin: string, owner: string, token: string) {
@@ -382,11 +388,12 @@ export class PluginRuntime {
 
   private biAccess(grant: Grant) {
     const permissions = grant.plugin.manifest.permissions;
-    const worker = grant.plugin.manifest.components.pythonWorkers.find(({ id }) => id === biWorker);
-    requirePlugin(this.bi && grant.id === biPlugin && grant.page === biPage && worker &&
+    const builder = grant.id === biPlugin ? this.bi : grant.id === kbSourcesPlugin ? this.multiSource : undefined;
+    const worker = grant.plugin.manifest.components.pythonWorkers.find(({ id }) => id === grant.id + '.document');
+    requirePlugin(builder && grant.page === grant.id + '.build' && worker &&
       permissions.operations.includes('review.submit') && permissions.operations.includes('publish.request') &&
       permissions.modelBroker === 'approved-gateway' && permissions.sourceBroker === 'approved-sources', 'runtime-forbidden');
-    const bundles = gte(grant.plugin.manifest.version, '1.7.0');
+    const bundles = Boolean(builder.sources) || gte(grant.plugin.manifest.version, '1.7.0');
     const run: typeof documentWorker = async <T>([operation, ...args]: string[], bytes: Buffer, parent: AbortSignal,
       recognize?: DocumentOcr, custom?: CustomConvert) => {
       this.active(grant);
@@ -421,7 +428,7 @@ export class PluginRuntime {
         return assets ? assets.restore(result) : result;
       } finally { this.jobs.delete(job.update.id); }
     };
-    return { ...this.bi, run, bundles };
+    return { ...builder, run, bundles };
   }
 
   scheduledAvailable() {
@@ -451,11 +458,23 @@ export class PluginRuntime {
   }
 
   private async build(grant: Grant, method: string, params: Record<string, unknown>, client?: AbortSignal) {
-    const { extraction, picker, inbox, modelNotes, run, bundles } = this.biAccess(grant);
+    const { extraction, picker, inbox, modelNotes, run, bundles, sources } = this.biAccess(grant);
     const { signal } = grant.stop;
     signal.throwIfAborted();
-    const candidateRepair = gte(grant.plugin.manifest.version, '1.6.0');
+    const requestSignal = client ? AbortSignal.any([signal, client]) : signal;
+    const candidateRepair = Boolean(sources) || gte(grant.plugin.manifest.version, '1.6.0');
     switch (method) {
+      case 'bi.sourcepick': {
+        requirePlugin(sources && (params.kind === 'file' || params.kind === 'folder'), 'runtime-input');
+        const [path] = await picker(params.kind, params.locale === 'en' ? 'en' : 'zh-TW', signal, 'bi-sources');
+        this.active(grant);
+        return { path };
+      }
+      case 'bi.source': {
+        requirePlugin(sources, 'runtime-forbidden');
+        try { return await sources.author(text(params.vault, 192), text(params.action, 30), params, requestSignal); }
+        catch (error) { return sourceFailure(error); }
+      }
       case 'bi.catalog': {
         const aliases = [...this.knowledge!.benchmarks.keys()];
         return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases), candidateRepair, bundles };
@@ -549,13 +568,13 @@ export class PluginRuntime {
         grant.picks!.delete(String(params.selection));
         for (const [key, { batch: earlier }] of this.batches) if (!earlier.active() && this.batches.size >= 4) this.batches.delete(key);
         // Each progress request rebinds the batch to the newest page token, so a long batch outlives a renewed token.
-        this.batches.set(batch.id, { batch, build, owner: grant.owner, rebind: next => { current = next; } });
+        this.batches.set(batch.id, { batch, build, owner: grant.owner, plugin: grant.id, rebind: next => { current = next; } });
         return batch.view();
       }
       case 'bi.batch':
       case 'bi.cancelbatch': {
         const entry = this.batches.get(id(params.id));
-        requirePlugin(entry && entry.owner === grant.owner, 'runtime-forbidden');
+        requirePlugin(entry && entry.owner === grant.owner && entry.plugin === grant.id, 'runtime-forbidden');
         entry.rebind(grant);
         if (method === 'bi.cancelbatch') entry.batch.cancel();
         const view = entry.batch.view();
@@ -570,10 +589,21 @@ export class PluginRuntime {
       }
       case 'bi.create':
       case 'bi.importdraft': {
+        requirePlugin(method !== 'bi.importdraft' || !sources, 'runtime-forbidden');
         requirePlugin(!extraction.busy(), 'runtime-busy');
         requirePlugin(typeof params.allowModel === 'boolean', 'runtime-input');
         if (method === 'bi.create') requirePlugin(params.folder === undefined, 'runtime-input');
         const title = params.title === undefined ? undefined : text(params.title, 100);
+        if (method === 'bi.create' && sources) {
+          requirePlugin(params.source && typeof params.source === 'object' && !Array.isArray(params.source), 'runtime-input');
+          try {
+            const created = await sources.create(params.source as Record<string, unknown>, (id, snapshot) => {
+              this.active(grant);
+              return extraction.createWorkspace(title, params.schema, params.allowModel as boolean, params.domains, id, snapshot);
+            }, requestSignal);
+            return { ...created, choices: extraction.choices(true) };
+          } catch (error) { return sourceFailure(error); }
+        }
         const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel, params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
@@ -598,7 +628,7 @@ export class PluginRuntime {
           domain: params.domain === undefined ? undefined : text(params.domain, 100),
           card: params.card === undefined ? undefined : text(params.card, 192), dashboard: params.dashboard === true,
           preview: params.preview === true, run: params.run === undefined ? undefined : id(params.run) }, run,
-        client ? AbortSignal.any([signal, client]) : signal);
+        requestSignal);
       }
       case 'bi.domain': return extraction.setDomain(text(params.schema, 64), params.id, params.label, params.confidential);
       case 'bi.editworkspace': return extraction.editWorkspace(text(params.vault, 192), params.version, params.card, params.title, params.fields);

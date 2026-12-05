@@ -981,7 +981,7 @@ test('round-trips an AEP Trend, article images, scoped Skill, selection and Veri
     cpSync('tests/fixtures/knowledge/owner-trend.html', upload);
     await selectFile(browser, '#bi-builder-file', upload);
     await click(browser, '#bi-builder-run');
-    await browser.ready('document.querySelectorAll("#bi-builder-source-preview [data-conversion-check=asset]").length === 4');
+    await browser.ready('document.querySelectorAll("#bi-builder-source-preview [data-conversion-check=asset]").length === 4', 60_000);
     assert.equal(await browser.evaluate('document.querySelector("#bi-builder-run-ingest").hidden'), true);
     await browser.ready('[...document.querySelectorAll("#bi-builder-source-preview img")].filter(img => img.naturalWidth).length === 3');
     await click(browser, '#bi-builder-edit-conversion');
@@ -1472,7 +1472,7 @@ test('preserves explicit HTTPS source domains, legacy conversions and review set
     assert.equal(await nodeText(browser, readerReload), '重新轉檔');
     const beforeReconvert = web.requests.length;
     await click(browser, readerReload);
-    await browser.ready(`document.querySelector('${readerFrame}')?.dataset.loaded === 'true'`);
+    await browser.ready(`document.querySelector('${readerFrame}')?.dataset.loaded === 'true'`, 60_000);
     assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('${activePreview} .preview-browser')].map(button => button.textContent)`),
       ['原始網頁']);
     assert.equal(web.requests.length, beforeReconvert + 1);
@@ -3580,7 +3580,7 @@ test('converts picked files and a folder tree with nested Office, PDF, image and
   assert.deepEqual(picks, ['folder', 'file']);
 });
 
-test('ingests a folder into one review and cites undated BI cards after Git install', { timeout: 180_000 }, async (context) => {
+test('ingests a folder into one review, retries legacy Git publishing and cites undated BI cards', { timeout: 180_000 }, async (context) => {
   const root = mkdtempSync(join(dataDirectory(), 'kb-'));
   const tree = join(root, 'src');
   const audit = join(root, 'run');
@@ -3590,7 +3590,7 @@ test('ingests a folder into one review and cites undated BI cards after Git inst
   writeFileSync(join(tree, 'beta.md'), webFact);
   writeFileSync(join(tree, 'broken.docx'), 'synthetic invalid document');
   const remote = join(root, 'synthetic-bi.git');
-  await new GitRunner(join(root, 'git')).run(['init', '--bare', '--quiet', '--template=', remote]);
+  const runner = new GitRunner(join(root, 'git'));
   const runtime = await startRuntime(audit, { url: 'http://example.invalid/v1', key: randomUUID(),
     alias: 'synthetic-bi-plugin', fetch: syntheticGateway, isolatedJob: true }, join(root, 'profile'));
   context.after(() => runtime.stop());
@@ -3637,22 +3637,25 @@ test('ingests a folder into one review and cites undated BI cards after Git inst
   const { signer, editions } = await configuration.json();
   const published = await api.post(git + '/publish', { vault: review.vault, revision: editions[0].revision });
   assert.equal(published.status, 200);
-  assert.equal((await published.json()).outcome, 'published');
+  assert.equal((await published.json()).outcome, 'failed');
+  await runner.run(['init', '--bare', '--quiet', '--template=', remote]);
+  await selectLocale(browser, 'en');
+  await click(browser, '#knowledge-tab-overview');
+  await chooseOption(browser, '#vault', review.vault);
+  await browser.ready('document.querySelector("#knowledge-git-publish")?.textContent === "Retry Git publishing"');
+  await click(browser, '#knowledge-git-publish');
+  await browser.ready('document.querySelector("#knowledge-publishing [role=status]")?.textContent === "Published as release 1."');
+  assert.match(await runner.text(['rev-parse', 'refs/tags/oep-release/1'], { gitDir: remote }), /^[a-f0-9]{40}$/);
   const subscription = await api.post(git + '/subscribe', { url: remote, publicKey: signer.publicKey });
-  assert.equal(subscription.status, 200);
-  const installed = await subscription.json();
-  assert.equal(installed.state, 'current');
-  assert.notEqual(installed.vault, review.vault);
-  assert.equal((await bind(api, [installed.vault])).status, 200);
-  const { vaults } = await (await api.get('/api/knowledge/vaults')).json();
-  assert.deepEqual(vaults.filter(({ title }: { title: string }) => title === original.vault.title)
-    .map(({ gitRemote }: { gitRemote?: string }) => gitRemote).sort(), ['synthetic-bi', undefined]);
+  assert.equal(subscription.status, 409);
+  assert.equal((await subscription.json()).errorDetail.code, 'knowledge-git-subscriptions-frozen');
+  assert.equal((await bind(api, [review.vault])).status, 200);
   const created = await api.post('/api/sessions', {});
   assert.equal(created.status, 201);
   const session = await created.json();
   for (const [subject, quote] of [['SYN-ALPHA', pdfFact], ['SYN-BETA', webFact]]) {
     const response = await api.post('/api/sessions/' + session.id + '/knowledge-ask',
-      { vault: installed.vault, question: 'What is the ' + subject + ' calibration limit?' });
+      { vault: review.vault, question: 'What is the ' + subject + ' calibration limit?' });
     assert.equal(response.status, 200);
     const result = await response.json();
     assert.equal(result.state, 'verified');

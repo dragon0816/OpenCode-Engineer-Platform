@@ -11,6 +11,7 @@ PREFIX = SLASH * 2 + "?" + SLASH
 UNC_PREFIX = PREFIX + "UNC" + SLASH
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+UNAVAILABLE = 0x1000 | 0x40000 | 0x400000  # offline, recall on open, recall on data access
 BATCH_INPUT_LIMIT = 1024 * 1024
 
 
@@ -23,7 +24,32 @@ attributes.argtypes = [ctypes.c_wchar_p]
 attributes.restype = ctypes.c_uint32
 
 
-def check_ancestry(path, checked=None):
+def hydrated_cloud(path, flags):
+    if flags & UNAVAILABLE:
+        return False
+    if not flags & FILE_ATTRIBUTE_REPARSE_POINT:
+        return True
+    # WIN32_FIND_DATAW supplies the reparse tag without opening the file or hydrating it.
+    class FindData(ctypes.Structure):
+        _fields_ = [("attributes", ctypes.c_uint32), ("times", ctypes.c_uint32 * 6),
+                    ("size", ctypes.c_uint32 * 2), ("tag", ctypes.c_uint32),
+                    ("reserved", ctypes.c_uint32), ("name", ctypes.c_wchar * 260),
+                    ("alternate", ctypes.c_wchar * 14)]
+
+    find = ctypes.windll.kernel32.FindFirstFileW
+    find.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(FindData)]
+    find.restype = ctypes.c_void_p
+    data = FindData()
+    handle = find(namespaced(path), ctypes.byref(data))
+    if handle in (None, ctypes.c_void_p(-1).value):
+        return False
+    close = ctypes.windll.kernel32.FindClose
+    close.argtypes = [ctypes.c_void_p]
+    close(handle)
+    return not data.attributes & UNAVAILABLE and data.tag & 0xFFFF0FFF == 0x9000001A
+
+
+def check_ancestry(path, checked=None, cloud=False):
     if checked is None:
         checked = {}
     pending = []
@@ -38,7 +64,8 @@ def check_ancestry(path, checked=None):
     for current in reversed(pending):
         if safe:
             result = attributes(namespaced(current))
-            safe = result != INVALID_FILE_ATTRIBUTES and not result & FILE_ATTRIBUTE_REPARSE_POINT
+            safe = result != INVALID_FILE_ATTRIBUTES and (
+                hydrated_cloud(current, result) if cloud else not result & FILE_ATTRIBUTE_REPARSE_POINT)
         checked[current] = safe
     return checked[path]
 
@@ -54,7 +81,7 @@ def expand(path):
     return SLASH * 2 + name[len(UNC_PREFIX):] if name.startswith(UNC_PREFIX) else name.removeprefix(PREFIX)
 
 
-def check_batch(project=False):
+def check_batch(project=False, cloud=False):
     data = sys.stdin.buffer.read(BATCH_INPUT_LIMIT + 1)
     if len(data) > BATCH_INPUT_LIMIT:
         sys.exit(1)
@@ -69,13 +96,13 @@ def check_batch(project=False):
     if not isinstance(paths, list) or not all(isinstance(path, str) and os.path.isabs(path) for path in paths):
         sys.exit(1)
     checked = {}
-    sys.stdout.write("".join("1" if check_ancestry(path, checked) else "0" for path in paths))
+    sys.stdout.write("".join("1" if check_ancestry(path, checked, cloud) else "0" for path in paths))
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["--batch"], ["--helper-project"]):
+    if sys.argv[1:] in (["--batch"], ["--helper-project"], ["--cloud"]):
         try:
-            check_batch(sys.argv[1] == "--helper-project")
+            check_batch(sys.argv[1] == "--helper-project", sys.argv[1] == "--cloud")
         except (OSError, ValueError):
             sys.exit(1)
         sys.exit(0)

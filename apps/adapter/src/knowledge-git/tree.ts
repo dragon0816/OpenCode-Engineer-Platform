@@ -11,9 +11,9 @@ export const isObjectId = (value: unknown): value is string => typeof value === 
  * Reads the exact regular blobs of a commit tree. Only known file paths, regular non-executable
  * files and bounded sizes are accepted; symlinks, submodules and unexpected entries fail closed.
  */
-export async function readTree(git: GitRunner, gitDir: string, commit: string) {
+export async function readTree(git: GitRunner, gitDir: string, commit: string, signal?: AbortSignal) {
   if (!isObjectId(commit)) throw new GitEditionError('knowledge-git-invalid', 'commit');
-  const listing = (await git.run(['ls-tree', '-r', '-l', '-z', '--full-tree', commit], { gitDir })).toString('utf8');
+  const listing = (await git.run(['ls-tree', '-r', '-l', '-z', '--full-tree', commit], { gitDir, signal })).toString('utf8');
   const entries: { path: string; oid: string; size: number }[] = [];
   let total = 0;
   for (const item of listing.split('\0')) {
@@ -31,7 +31,7 @@ export async function readTree(git: GitRunner, gitDir: string, commit: string) {
   }
   const files = new Map<string, Buffer>();
   if (!entries.length) return files;
-  const output = await git.run(['cat-file', '--batch'], { gitDir, input: entries.map(({ oid }) => oid).join('\n') + '\n' });
+  const output = await git.run(['cat-file', '--batch'], { gitDir, signal, input: entries.map(({ oid }) => oid).join('\n') + '\n' });
   let offset = 0;
   for (const entry of entries) {
     const end = output.indexOf(0x0a, offset);

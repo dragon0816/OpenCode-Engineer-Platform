@@ -5,6 +5,7 @@ import type { Domain } from '../../../../packages/knowledge/src/bi/domains.ts';
 import { HttpError } from './errors.ts';
 
 export type PortableContext = { domains: (vault: string) => Domain[]; secret: (text: string) => boolean;
+  vaultIdentity?: (vault: string) => string | undefined;
   benchmarkScore?: (vault: string, revision: string) => number | undefined;
   /** An edition used only on this OEP (「在這台 OEP 使用」) is not committed to Git or offered to the marketplace. */
   localEdition?: (vault: string, revision: string) => boolean };
@@ -41,6 +42,7 @@ export function knowledgeExport(knowledge: KnowledgeStore, context: PortableCont
       return { preview: { title: edition.snapshot.vault.title, originalCount: edition.originalHashes.length } } as const;
     }
     const data = knowledge.exportPortable(vault, revision, { domains, benchmarkScore: context.benchmarkScore?.(vault, revision),
+      vaultIdentity: context.vaultIdentity?.(vault),
       includeOriginals: input.includeOriginals === true, secret: context.secret });
     return { download: { name: 'knowledge-' + sha256(vault + '\0' + revision).slice(0, 12) + '.oepkb', data, sha256: sha256(data) } } as const;
   } catch (error) { portableFailure(error); }

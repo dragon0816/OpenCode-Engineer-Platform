@@ -193,23 +193,26 @@ export class DocumentExtraction {
   private readonly workspaces: BiWorkspaces;
   private readonly assist: BiAssist;
   private readonly convertFiles: ConvertFiles;
+  private readonly sourcePlugin?: string;
   private readonly conversionChecks = new Map<string, {
     revision: number; issues: ConvertIssue[]; preview?: ReturnType<typeof conversionPreview>;
   }>();
   private readonly creatingProjects = new Set<string>();
   conversionAssistant?: ConvertAssistant;
   authoringProject?: AuthoringProject;
+  otherBuilderOwns?: (vault: string) => boolean;
 
   constructor(path: string, knowledge: Knowledge, origins: () => ReadonlySet<string>,
-    fetchPage = readApprovedPage, model?: () => string | undefined, pluginRoot?: string) {
+    fetchPage = readApprovedPage, model?: () => string | undefined, pluginRoot?: string, sourcePlugin?: string) {
+    this.sourcePlugin = sourcePlugin;
     this.path = path;
     this.knowledge = knowledge;
     this.origins = origins;
     this.fetchPage = fetchPage;
     this.model = model;
-    this.workspaces = new BiWorkspaces(pluginRoot ?? dirname(path));
+    this.workspaces = new BiWorkspaces(pluginRoot ?? dirname(path), sourcePlugin);
     this.assist = new BiAssist(this.workspaces);
-    this.convertFiles = new ConvertFiles(dirname(path));
+    this.convertFiles = new ConvertFiles(sourcePlugin ? this.workspaces.root : dirname(path));
   }
 
   private database() {
@@ -255,6 +258,11 @@ export class DocumentExtraction {
 
   busy() { return Boolean(this.running); }
 
+  ownsPreviousBuild(vault: string) {
+    return Boolean(vault.startsWith('bi-build-') && (this.db || existsSync(this.path)) && this.database()
+      .prepare("SELECT 1 FROM runs WHERE json_extract(status,'$.vault')=? LIMIT 1").get(vault));
+  }
+
   scheduleTarget(vault: string) {
     return this.choices(true).find(choice => choice.vault === vault && !choice.vault.startsWith('bi-document-'));
   }
@@ -288,7 +296,8 @@ export class DocumentExtraction {
     const workspace = includeWorkspaces ? this.workspaces.list().map(({ id, title, schema }) =>
       ({ vault: id, title, schema, install: true })) : [];
     const workspaceIds = new Set(workspace.map(({ vault }) => vault));
-    const existing = this.knowledge.reviewStore.reviewTargets().filter(({ vault }) => !workspaceIds.has(vault))
+    const existing = this.knowledge.reviewStore.reviewTargets().filter(({ vault }) =>
+      !workspaceIds.has(vault) && !this.sourcePlugin && !vault.startsWith('kb-src-') && !this.otherBuilderOwns?.(vault))
       .map(target => ({ ...target, install: false }));
     return new Map([...local, ...existing, ...workspace].map(target => [choiceId(target), target]));
   }
@@ -660,15 +669,15 @@ export class DocumentExtraction {
     return this.status(id)!;
   }
 
-  createWorkspace(title: string | undefined, target: unknown, allowModel: boolean, names?: unknown) {
-    const schema = typeof target === 'string' && this.targets().get(target)?.schema;
+  createWorkspace(title: string | undefined, target: unknown, allowModel: boolean, names?: unknown, id?: string, snapshot?: Snapshot) {
+    const schema = snapshot?.schema ?? (typeof target === 'string' && this.targets().get(target)?.schema);
     if (!schema) throw new Error('Schema unavailable');
     if (names !== undefined && (!Array.isArray(names) || names.length > 100 || !names.every(validDomainLabel) ||
         new Set(names.map(normalizeDomain)).size !== names.length)) throw new Error('Invalid domain names');
     const supplied: Domain[] = Array.isArray(names) ? names.map(label => domainList(label)[0] ?? { id: 'domain-' + randomUUID(), label }) : [];
-    const domains = domainList([...domainList(schema.document.domains), ...supplied]);
-    const item = this.workspaces.create(string(title?.trim(), 'title', 100), schema, allowModel, undefined, 0, undefined,
-      domains.length ? domains : undefined);
+    const domains = domainList([...domainList(schema.document.domains), ...snapshot?.biEdition?.domains ?? [], ...supplied]);
+    const item = this.workspaces.create(string(title?.trim() || snapshot?.vault.title, 'title', 100), schema, allowModel, snapshot, 0, undefined,
+      domains.length ? domains : undefined, id);
     this.workspaces.configure(choiceId({ vault: item.id, title: item.title, schema, install: true }),
       this.withSchemaRules({ ...this.settings(target), testing: defaults.testing, dashboard: defaults.dashboard }, schema));
     return this.workspace(item.id);
@@ -1792,9 +1801,10 @@ export class DocumentExtraction {
     const parent = options?.trial && this.load(options.trial.parent);
     const policyVault = parent ? parent.convertVault ?? target.vault : target.vault;
     const working = options && this.workspaces.get(target.vault);
-    if (options?.title !== undefined && !working) {
-      const title = string(options.title, 'title', 100).trim();
-      target = { ...target, title, vault: 'bi-build-' + sha256(canonical([title, target.schema.sha256])), install: true };
+    if (options && !working && (options.title !== undefined || this.sourcePlugin)) {
+      const title = options.title === undefined ? target.title : string(options.title, 'title', 100).trim();
+      const prefix = this.sourcePlugin ? 'kb-src-' : 'bi-build-';
+      target = { ...target, title, vault: prefix + sha256(canonical([title, target.schema.sha256])), install: true };
     }
     if (parent?.vault) target = { ...target, vault: parent.vault, title: parent.title ?? target.title };
     const ref = options?.retained?.ref ?? ('url' in input ? this.publicUrl(input.url) : input.ref);
@@ -2287,7 +2297,7 @@ export class DocumentExtraction {
     const inVault = choices.filter(([, target]) => target.vault === status.vault);
     const exact = inVault.find(([key]) => key === status.settingsKey);
     const target = exact ?? inVault.find(([, candidate]) => candidate.schema.id === status.schema) ?? inVault[0];
-    const original = status.vault?.startsWith('bi-build-') && choices.find(([key, candidate]) =>
+    const original = /^(?:bi-build-|kb-src-[a-f0-9]{64}$)/.test(status.vault ?? '') && choices.find(([key, candidate]) =>
       status.settingsKey ? key === status.settingsKey : candidate.schema.sha256 === checkpoint?.target.schema.sha256);
     const selection = target ?? original;
     if (!selection || !status.vault || !status.conversion || status.scheduled) throw new Error('BI source is unavailable');

@@ -504,6 +504,12 @@ export class KnowledgeStore {
     return typeof row?.hash === 'string' ? row.hash : undefined;
   }
 
+  sourceImports() {
+    return this.shareImports('kb-source:').map(({ id, source }) => ({
+      vault: id, receipt: source.slice(source.indexOf(':', 'kb-source:'.length) + 1),
+    }));
+  }
+
   portableEdition(vault: string, revision: string, extraDomains: Parameters<typeof editionDomains>[1] = []) {
     const publication = this.publication(vault);
     if (!publication || publication.revision !== revision) throw new PortableError('knowledge-import-changed');
@@ -522,14 +528,15 @@ export class KnowledgeStore {
 
   exportPortable(vault: string, revision: string, options: {
     includeOriginals?: boolean; domains?: Parameters<typeof editionDomains>[1];
-    pluginVersion?: string; exportedAt?: string; secret?: (value: string) => boolean; benchmarkScore?: number;
+    pluginVersion?: string; exportedAt?: string; secret?: (value: string) => boolean; benchmarkScore?: number; vaultIdentity?: string;
   }) {
     const { snapshot, portable, classification, originalHashes, domains } = this.portableEdition(vault, revision, options.domains);
     const originals = new Map<string, Buffer>();
     if (options.includeOriginals) {
       for (const hash of originalHashes) originals.set(hash, portable?.originals.get(hash) ?? this.blob(hash));
     }
-    return writePortable(snapshot, { ...options, domains, classification, originals, introduction: this.introduction(vault),
+    const projected = options.vaultIdentity ? { ...snapshot, vault: { ...snapshot.vault, id: options.vaultIdentity } } : snapshot;
+    return writePortable(projected, { ...options, domains, classification, originals, introduction: this.introduction(vault),
       benchmarkScore: snapshot.biEdition?.benchmarkScore ?? portable?.benchmarkScore ?? options.benchmarkScore,
       pluginVersion: portable ? portable.manifest.pluginVersion ?? undefined : options.pluginVersion,
       benchmarks: portable?.benchmarks.core ?? this.benchmarkSets(vault), biBenchmarks: portable?.benchmarks.bi });
@@ -537,6 +544,17 @@ export class KnowledgeStore {
 
   importPortable(bytes: Buffer, name: string, marketplace?: { binding: string; namespace: string; source: string; artifact: Buffer }) {
     return this.transaction(() => this.importPortableEdition(bytes, name, marketplace));
+  }
+
+  importSourceEdition(bytes: Buffer, sourceId: string, receipt: string, relocated = false) {
+    return this.transaction(() => {
+      const result = this.importPortableEdition(bytes, receipt, undefined, undefined, sourceId);
+      if (relocated) {
+        this.db.prepare('UPDATE published_imports SET source=? WHERE publication=?')
+          .run('kb-source:' + sourceId + ':' + receipt, this.publication(result.id, result.revision)!.id);
+      }
+      return result;
+    });
   }
 
   /**
@@ -602,11 +620,13 @@ export class KnowledgeStore {
   }
 
   private importPortableEdition(bytes: Buffer, name: string, marketplace?: { binding: string; namespace: string; source: string; artifact: Buffer },
-    gitSubscription?: string) {
+    gitSubscription?: string, sourceId?: string) {
     const { manifest, snapshot, editionHash, domains, benchmarks, introduction, benchmarkScore } = readPortable(bytes);
-    const scope = marketplace ? ['marketplace', marketplace.binding, marketplace.namespace] : gitSubscription ? ['git', gitSubscription] : ['file'];
+    const scope = marketplace ? ['marketplace', marketplace.binding, marketplace.namespace] : gitSubscription ? ['git', gitSubscription] :
+      sourceId ? ['kb-source', sourceId] : ['file'];
     const id = 'oepkb/' + sha256(canonical([...scope, snapshot.vault.id]));
-    const prefix = marketplace ? 'marketplace:' + marketplace.binding + ':' : gitSubscription ? 'git:' + gitSubscription + ':' : 'oepkb:';
+    const prefix = marketplace ? 'marketplace:' + marketplace.binding + ':' : gitSubscription ? 'git:' + gitSubscription + ':' :
+      sourceId ? 'kb-source:' + sourceId + ':' : 'oepkb:';
     const source = marketplace?.source ?? prefix + name;
     const fileHash = sha256(bytes);
     const revision = snapshot.publication.revision;
@@ -646,6 +666,7 @@ export class KnowledgeStore {
         if (stored && stored.index_hash === stored.manifest_hash) this.activate(id, stored.id);
       }
       const active = this.publication(id);
+      if (sourceId && active?.revision !== revision) throw new PortableError('knowledge-import-changed');
       if (introduction && active?.revision === revision) this.writeIntroduction(id, introduction, false);
       return { id, revision, changed: active?.id !== current?.id };
     }

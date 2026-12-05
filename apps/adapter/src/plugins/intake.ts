@@ -95,7 +95,7 @@ export class IntakeDispatcher {
 
   // Earlier BI versions and a missing BI installation use the same legacy inbox.
   bi(context: IntakeContext, item: IntakeMatch) {
-    const declared = this.registry.list().find(({ id }) => id === reserved)?.intake;
+    const declared = this.registry.list().find(({ id }) => id === (context.type === 'web' ? context.plugin : reserved))?.intake;
     return !declared?.length || this.matching(context, item, 'bi').length > 0;
   }
 

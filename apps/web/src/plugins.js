@@ -170,6 +170,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   mailboxBadge.hidden = true;
   rail.append(mailboxBadge);
   const biDraft = {};
+  const sourceDraft = {};
   // Marketplace plugin installs use this same consent dialog, with the marketplace details added.
   const tabs = bindCapabilityTabs(capabilityView, loadMcp, openPanel, openKnowledge, openSkillChat, activateKnowledge,
     (consent, installed, proposal, decline) => review(consent.preview, undefined,
@@ -213,7 +214,8 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       const api = pageAPI(plugin, view.token, selection.stop.signal);
       const mailbox = hasMailbox(plugin) ? mailboxPanel(plugin, selection.stop.signal) : undefined;
       if (view.biBuilder) {
-        await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, biDraft, openPanel, openKnowledge, openProject);
+        await openBiBuilder(pageActions, api, selection.stop.signal, openBiReview, view.knowledgeSources ? sourceDraft : biDraft,
+          openPanel, openKnowledge, openProject, view.knowledgeSources);
       } else {
         if (view.intake) pageActions.append(intakePanel(api, view.intakeKinds, selection.stop.signal));
         if (view.settings) pageActions.append(settingsPanel(api));

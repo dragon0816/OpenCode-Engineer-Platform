@@ -11,12 +11,14 @@ import { PortableError } from '../../../../packages/knowledge/src/portable.ts';
 import { identifier, sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import type { PortableContext } from '../http/knowledge-portable.ts';
-import { GitError, remoteLocation, type GitCredential, type GitRunner } from './git.ts';
+import { GitError, localGitRemote, remoteLocation, type GitCredential, type GitRunner } from './git.ts';
 import type { KnowledgeGitState } from './state.ts';
 import { isObjectId, readTree } from './tree.ts';
 
 export type Secrets = { read(ref: string): unknown; write(ref: string, value?: object): void };
 export type PublishOutcome = 'published' | 'queued' | 'conflict' | 'failed';
+type PublishOperation = { timeoutMs?: number; signal?: AbortSignal };
+const publishRetryTimeoutMs = 30 * 60 * 1000;
 
 export class KnowledgeGitError extends Error {
   readonly code: string;
@@ -232,8 +234,9 @@ export class KnowledgePublisher {
     } finally { this.busy.delete(vault); }
   }
 
-  private async remoteState(url: string, credential: GitCredential | undefined, gitDir: string) {
-    const listing = await this.git.text(['ls-remote', '--', url, publishedRef, 'refs/tags/oep-release/*'], { gitDir, credential });
+  private async remoteState(url: string, credential: GitCredential | undefined, gitDir: string, operation: PublishOperation) {
+    const listing = await this.git.text(['ls-remote', '--', url, publishedRef, 'refs/tags/oep-release/*'],
+      { gitDir, credential, localTransport: localGitRemote(url), ...operation });
     const refs = new Map(listing.split('\n').filter(Boolean).map(line => {
       const [oid, name] = line.split('\t');
       return [name, oid] as const;
@@ -243,7 +246,7 @@ export class KnowledgePublisher {
   }
 
   /** Signs and pushes one committed edition after an explicit owner action. */
-  async publish(vault: string, revision: string): Promise<{ outcome: PublishOutcome; sequence?: number; error?: string }> {
+  async publish(vault: string, revision: string, operation: PublishOperation = {}): Promise<{ outcome: PublishOutcome; sequence?: number; error?: string }> {
     const settings = this.state.publisher(vault);
     const edition = settings && this.state.edition(vault, revision);
     if (!settings || !edition || edition.state === 'superseded' || edition.state === 'published') {
@@ -258,7 +261,7 @@ export class KnowledgePublisher {
       const credential = readCredential(this.secrets, settings.credentialRef);
       const previous = this.state.lastPublished(vault);
       let remote;
-      try { remote = await this.remoteState(settings.remoteUrl, credential, gitDir); }
+      try { remote = await this.remoteState(settings.remoteUrl, credential, gitDir, operation); }
       catch (error) { return this.failed(vault, revision, error); }
       const expectedSequence = previous?.sequence ?? 0;
       if (remote.head !== edition.parent || remote.sequence !== expectedSequence) {
@@ -295,12 +298,14 @@ export class KnowledgePublisher {
         this.state.updateEdition(vault, revision, { state: 'queued', sequence, tag, publishedAt: signedAt, error: null });
       }
       try {
-        await this.git.run(['push', '--atomic', '--porcelain', '--no-verify', `--force-with-lease=${publishedRef}:${edition.parent ?? ''}`,
+        await this.git.run(['push', '--atomic', '--porcelain', '--no-verify', ...this.git.receivePack(settings.remoteUrl),
+          `--force-with-lease=${publishedRef}:${edition.parent ?? ''}`,
           '--', settings.remoteUrl, `${edition.commit}:${publishedRef}`, `${releaseRef(sequence)}:${releaseRef(sequence)}`],
-        { gitDir, credential });
+        { gitDir, credential, localTransport: localGitRemote(settings.remoteUrl), ...operation });
       } catch (error) {
+        if (operation.signal?.aborted) return this.failed(vault, revision, error);
         try {
-          const after = await this.remoteState(settings.remoteUrl, credential, gitDir);
+          const after = await this.remoteState(settings.remoteUrl, credential, gitDir, operation);
           if (after.head === edition.commit && after.refs.get(releaseRef(sequence)) === tag) {
             return this.accepted(vault, revision, sequence, gitDir, edition.commit);
           }
@@ -334,7 +339,7 @@ export class KnowledgePublisher {
     for (const settings of this.state.publishers()) {
       const queued = this.state.editions(settings.vault).find(({ state, error }) => state === 'queued' && error === 'offline');
       if (!queued) continue;
-      try { await this.publish(settings.vault, queued.revision); } catch { /* reported in the view */ }
+      try { await this.publish(settings.vault, queued.revision, { timeoutMs: publishRetryTimeoutMs }); } catch { /* reported in the view */ }
     }
   }
 }

@@ -117,6 +117,7 @@ import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
 import { knowledgeGitManagement } from './http/knowledge-git.ts';
+import { kbSourcesPlugin, KnowledgeSources, sourceFailure, sourceVaultPrefix } from './knowledge-sources/service.ts';
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
@@ -207,6 +208,7 @@ const assets = new Map([
   ['/knowledge-quality.js', ['src/knowledge-quality.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-browser.js', ['src/knowledge-browser.js', 'text/javascript; charset=utf-8']],
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
+  ['/knowledge-sources.js', ['src/knowledge-sources.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-export.js', ['src/knowledge-export.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-git.js', ['src/knowledge-git.js', 'text/javascript; charset=utf-8']],
   ['/bi-documents.js', ['src/bi-documents.js', 'text/javascript; charset=utf-8']],
@@ -562,11 +564,22 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const extraction = runtime.knowledge && new DocumentExtraction(join(root, 'bi-documents.sqlite'), runtime.knowledge,
     () => new Set(telegram.approvedBiOrigins()), pluginOptions?.fetchBiPage,
     () => store.executionProfile('bi', 'bi')?.defaultModel ?? undefined, pluginRoot);
+  const sourceExtraction = runtime.knowledge && new DocumentExtraction(join(root, 'kb-sources-documents.sqlite'), runtime.knowledge,
+    () => new Set(telegram.approvedBiOrigins()), pluginOptions?.fetchBiPage,
+    () => store.executionProfile('bi', 'bi')?.defaultModel ?? undefined, pluginRoot, kbSourcesPlugin);
+  const sourceOwns = (vault: string) => vault.startsWith(sourceVaultPrefix) || Boolean(sourceExtraction?.ownsPreviousBuild(vault));
+  if (extraction) extraction.otherBuilderOwns = sourceOwns;
+  const builderFor = (vault: string) => sourceOwns(vault) ? sourceExtraction : extraction;
+  const portableContext: PortableContext = { domains: (vault) => builderFor(vault)?.exportDomains(vault) ?? [],
+    benchmarkScore: (vault, revision) => builderFor(vault)?.publishedBenchmarkScore(vault, revision),
+    secret: (value) => runtime.redact(value) !== value, localEdition, vaultIdentity: (vault) => knowledgeSources?.binding(vault)?.kbId };
+  const knowledgeSources = knowledgeStore && new KnowledgeSources(pluginRoot, knowledgeStore, portableContext);
   let receivingBiDocument = false;
   const externalSources = new ExternalSources(store, chat, root, knowledgeStore);
   const external = new ExternalDelegations(store, dispatcher, externalSources, (id) => events.notify(id, 'delegation'), externalOptions,
     (id, directory, digest) => delegations.exportExternalChanges(id, directory, digest), runtime.redact);
   if (extraction) extraction.conversionAssistant = external.biConversion();
+  if (sourceExtraction) sourceExtraction.conversionAssistant = external.biConversion();
   pluginRuntime = new PluginRuntime(plugins, pluginRoot, runtime.knowledge, (sessionId, source, hash) => {
     const session = sessions.get(sessionId);
     if (!session || store.sessionOwner(session)?.origin !== 'web') throw new HttpError(404, 'plugin-not-installed');
@@ -574,7 +587,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }, extraction && { extraction, picker: referencePicker ?? pickLocalReference, inbox: telegram.inboxSchedule,
     modelNotes: (aliases) => store.modelNotes(aliases) }, intake, mailbox,
     { knowledge: pluginKnowledge, readCredentials: pluginOptions?.pluginCredentials, request: pluginOptions?.pluginNetwork,
-      markSecret, redact: runtime.redact });
+      markSecret, redact: runtime.redact },
+    sourceExtraction && knowledgeSources && { extraction: sourceExtraction, sources: knowledgeSources,
+      picker: referencePicker ?? pickLocalReference, modelNotes: (aliases) => store.modelNotes(aliases) });
   mailbox.runWorker = pluginRuntime.runEvent.bind(pluginRuntime);
   plugins.onActivate = (id) => { intake.activated(id); mailbox.kick(); };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
@@ -610,6 +625,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     path: id => store.agents().some(agent => agent.id === id && agent.state === 'active') ? store.assistantProjects?.get(id)?.path : undefined,
     withWriter: (id, owner, signal, action) => store.assistantProjects!.withWriter(id, owner, signal, action),
   };
+  if (sourceExtraction) sourceExtraction.authoringProject = extraction?.authoringProject;
   const terminals = new ProjectTerminals(root);
   // The Job helper is started once now, in the background, so a Python that cannot start here (blocked by antivirus,
   // removed or broken) is in the log before the first command or terminal needs it.
@@ -638,11 +654,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           return { name: read.name, data: read.data };
         } catch { return undefined; }
       } });
-  const portableContext: PortableContext = { domains: (vault) => extraction?.exportDomains(vault) ?? [],
-    benchmarkScore: (vault, revision) => extraction?.publishedBenchmarkScore(vault, revision),
-    secret: (value) => runtime.redact(value) !== value, localEdition };
   const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins);
-  const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext);
+  const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext, { freezeSubscriptions: true });
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
@@ -840,7 +853,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   let restarting = false;
   function restartRuntime(response: ServerResponse, save?: () => void, result: Record<string, unknown> = {}, keepPairing = false) {
     if (!requestRestart) throw new HttpError(503, 'restart-unavailable');
-    if (restarting || active.size > 1 || chat.busy() || dispatcher.busy() || extraction?.busy() || !telegram.pauseForRestart()) {
+    if (restarting || active.size > 1 || chat.busy() || dispatcher.busy() || extraction?.busy() || sourceExtraction?.busy() ||
+        !telegram.pauseForRestart()) {
       throw new HttpError(409, 'restart-busy');
     }
     try { save?.(); }
@@ -864,7 +878,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   async function connectReadyBuiltin(found: NonNullable<Awaited<ReturnType<typeof findBuiltinGateway>>>,
     observed?: Awaited<ReturnType<BuiltinGateway['status']>>, requestedAlias?: string) {
     if (!gateway || !builtinGateway) return;
-    if (refreshingModels || chat.busy() || dispatcher.busy() || extraction?.busy()) throw new HttpError(409, 'model-check-busy');
+    if (refreshingModels || chat.busy() || dispatcher.busy() || extraction?.busy() || sourceExtraction?.busy()) {
+      throw new HttpError(409, 'model-check-busy');
+    }
     refreshingModels = true;
     try {
       const status = observed ?? await builtinGateway.status();
@@ -1273,7 +1289,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return;
     }
     if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
-      const limit = path === '/api/plugins/oep.bi-knowledge/runtime' ? 1024 * 1024 : 256 * 1024;
+      const limit = ['/api/plugins/oep.bi-knowledge/runtime', '/api/plugins/' + kbSourcesPlugin + '/runtime'].includes(path) ?
+        1024 * 1024 : 256 * 1024;
       const input = proposalHeader && method === 'POST' ? await body(request, limit) : undefined;
       const approved = await claimProposal(input);
       try {
@@ -1315,10 +1332,29 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const input = proposalHeader && method === 'POST' ? await body(request, 16 * 1024) : undefined;
       const approved = await claimProposal(input);
       try {
-        const result = await knowledgeGit.handle(path.slice(knowledgeGitPath.length), method, () => input ? Promise.resolve(input) : body(request, 16 * 1024));
+        const client = new AbortController();
+        response.once('close', () => client.abort());
+        if (response.destroyed) return;
+        const result = await knowledgeGit.handle(path.slice(knowledgeGitPath.length), method,
+          () => input ? Promise.resolve(input) : body(request, 16 * 1024), client.signal);
         approved?.finish(true);
-        send(response, 200, result);
+        if (!response.destroyed) send(response, 200, result);
       } finally { approved?.finish(false); }
+      return;
+    }
+    if (knowledgeSources && path === '/api/knowledge/sources' && method === 'POST') {
+      const input = await body(request, 16 * 1024);
+      const client = new AbortController();
+      response.once('close', () => client.abort());
+      if (response.destroyed) return;
+      if (input.action === 'pick') {
+        if (input.kind !== 'folder' && input.kind !== 'file') throw new HttpError(400, 'knowledge-package-invalid');
+        const [path] = await (referencePicker ?? pickLocalReference)(input.kind, input.locale === 'en' ? 'en' : 'zh-TW', client.signal, 'bi-sources');
+        if (!response.destroyed) send(response, 200, { path });
+      } else {
+        const result = await knowledgeSources.import(input, client.signal).catch(sourceFailure);
+        if (!response.destroyed) send(response, 200, result);
+      }
       return;
     }
     if (knowledgeStore && method === 'POST' &&
@@ -2536,7 +2572,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const client = new AbortController();
       response.once('close', () => client.abort());
       try {
-        const result = await extraction.reviewMarkdown(input, client.signal);
+        const review = knowledgeStore?.reviewStatus(String(input.id));
+        const result = await (builderFor(String(review?.vault)) ?? extraction).reviewMarkdown(input, client.signal);
         if (!response.destroyed) send(response, 200, result);
       } catch { throw new HttpError(422, 'review-failed'); }
       return;
@@ -2571,13 +2608,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
             const review = reviewStore.reviewStatus(id);
             if (!review) throw new Error('Review is unavailable');
             const comparison = reviewStore.compareReview(id, true);
-            const domains = comparison.domains && (extraction?.domains(String(review.vault), undefined, comparison.domains) ?? comparison.domains);
+            const builder = builderFor(String(review.vault));
+            const domains = comparison.domains && (builder?.domains(String(review.vault), undefined, comparison.domains) ?? comparison.domains);
             if (input.action === 'card-domain') {
               const selected = domains?.find(({ id }) => id === input.domain);
               if (!selected || typeof input.edit !== 'number') throw new Error('Unknown review domain');
               reviewStore.setReviewDomain(id, input.edit, String(input.card), { ...selected, basis: 'owner' });
               send(response, 200, { id });
-            } else send(response, 200, { ...comparison, domains, conversionWarnings: extraction?.reviewConversionWarnings(id) });
+            } else send(response, 200, { ...comparison, domains, conversionWarnings: builder?.reviewConversionWarnings(id) });
           } else if (input.action === 'progress') {
             const id = String(input.id);
             send(response, 200, withLocalEdition(localEditions, reviewAction(reviewStore, input) as { publication?: unknown },
@@ -2696,11 +2734,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }
     if (runtime.knowledge && path === '/api/knowledge/vaults' && method === 'GET') {
       const names = gitRemoteNames();
+      const sourceImports = new Map(knowledgeSources?.imports().map(({ vault, ...provenance }) => [vault, provenance]));
       send(response, 200, { vaults: runtime.knowledge.overview().map((vault) => {
         const classification = knowledgeStore?.vaultClassification(vault.id)?.label;
-        const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? extraction?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
+        const benchmarkScore = vault.benchmarkScore ?? (vault.kind === 'bi' ? builderFor(vault.id)?.publishedBenchmarkScore(vault.id, vault.revision) : undefined);
         const kind = editionKind(vault.id, vault.revision);
-        return { ...vault, classification, benchmarkScore, gitRemote: names.get(vault.id),
+        return { ...vault, classification, benchmarkScore, gitRemote: names.get(vault.id), sourceProvenance: sourceImports.get(vault.id),
           ...(kind === 'local' && { localEdition: true }), ...(kind === 'imported' && { importedEdition: true }) };
       }) });
       return;
@@ -3341,7 +3380,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await closed;
       await dispatcher.close();
       await intakeStopped;
-      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), knowledgeGit?.stop(),
+      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), sourceExtraction?.close(), knowledgeGit?.stop(),
         external.close(), terminalsStopped, watchingGateway, ...active]);
       store.close();
     },
