@@ -7,21 +7,26 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
-import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
-import { discover } from '../../apps/adapter/src/knowledge-sources/openlab-client.ts';
+import { unzipSync } from 'fflate';
+import { GitRunner, type GitCredential } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { SourceError } from '../../apps/adapter/src/knowledge-sources/folder.ts';
+import { SourceGit } from '../../apps/adapter/src/knowledge-sources/git.ts';
+import { discover, OpenLabClient } from '../../apps/adapter/src/knowledge-sources/openlab-client.ts';
 import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
+import { State } from '../../apps/kb-server/src/state.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
 import { writePortable } from '../../packages/knowledge/src/portable.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
 import { operator } from '../fixtures/knowledge/kb-server.ts';
-import { hostedKnowledge, member, memoryCredentials } from '../fixtures/knowledge/openlab.ts';
+import { hostedKnowledge, liveMetadataService, member, memoryCredentials } from '../fixtures/knowledge/openlab.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 
 const title = 'Synthetic live knowledge base';
 const signal = new AbortController().signal;
 const context = { secret: () => false, domains: () => [] };
 const build = () => ({}) as ReturnType<Parameters<KnowledgeSources['create']>[1]>;
+const realTimeout = globalThis.setTimeout;
 
 async function waitFor<T>(fn: () => T | undefined | false, ms = 15_000) {
   const end = Date.now() + ms;
@@ -89,6 +94,145 @@ test('live imports follow verified commit order and bound stored editions and in
   } finally { store.close(); }
 });
 
+test('live import prunes hundreds of expired blobs with 50,000 unrelated passages', t => {
+  const store = new KnowledgeStore(join(mkdtempSync(join(requireTestDataDir(), 'live-gc-')), 'knowledge.sqlite'));
+  t.after(() => store.close());
+  const unrelated = gitSnapshot();
+  unrelated.passages = Array.from({ length: 50_000 }, (_, i) => ({ ...unrelated.passages[0], id: `unrelated-${i}`,
+    locator: `unrelated.txt#L${i + 1}` }));
+  store.import(unrelated, Buffer.from('Synthetic unrelated evidence'));
+  const source = randomUUID();
+  const editions = Array.from({ length: 4 }, (_, edition) => {
+    const snapshot = gitSnapshot(`gc-${edition}`);
+    snapshot.passages = Array.from({ length: 600 }, (_, i) => {
+      const text = `Synthetic evidence ${edition} ${i}`;
+      return { ...snapshot.passages[0], id: `evidence-${i}`, locator: `evidence.txt#L${i + 1}`, text, sha256: sha256(text) };
+    });
+    return writePortable(snapshot, { classification: 'unclassified' });
+  });
+  for (const bytes of editions.slice(0, 3)) store.importLiveSourceEdition(bytes, source, JSON.stringify({ sourceId: source }));
+  const start = performance.now();
+  store.importLiveSourceEdition(editions[3], source, JSON.stringify({ sourceId: source }));
+  const elapsed = Math.round(performance.now() - start);
+  t.diagnostic(`Live import with unrelated data and GC: ${elapsed} ms`);
+  assert(elapsed < 2500, `Live import blocked for ${elapsed} ms`);
+});
+
+test('live GC preserves workflow attachments that share an expired passage hash', t => {
+  const path = join(mkdtempSync(join(requireTestDataDir(), 'live-workflow-')), 'knowledge.sqlite');
+  const store = new KnowledgeStore(path);
+  t.after(() => store.close());
+  const vault = { id: 'synthetic-workflow', title: 'Synthetic notes', type: 'meeting-note' };
+  const id = sha256('synthetic-note');
+  const attachment = Buffer.from('Synthetic attachment fixture');
+  store.upsertWorkflowCard({ vault, id, operation: 'synthetic-create', fields: {}, confidence: {}, provenance: {},
+    raw: { text: 'Synthetic note', metadata: {}, photos: [{ bytes: attachment, mime: 'image/png', ocr: null }] } }, () => {});
+  const source = randomUUID();
+  for (let i = 0; i < 4; i++) {
+    const snapshot = gitSnapshot(`attachment-${i}`);
+    if (i === 0) Object.assign(snapshot.passages[0], { text: attachment.toString(), sha256: sha256(attachment) });
+    store.importLiveSourceEdition(writePortable(snapshot, { classification: 'unclassified' }), source, JSON.stringify({ sourceId: source }));
+  }
+  assert.deepEqual(Buffer.from(unzipSync(store.workflowCardSource(vault.id, id)!)['photo-1.png']), attachment);
+});
+
+test('30 live subscriptions share KB metadata and honor the member quota and Retry-After', { timeout: 40_000 }, async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'live-quota-'));
+  const names = Array.from({ length: 30 }, (_, i) => `branch-${i}`);
+  const host = await liveMetadataService(join(root, 'service'), new Map(names.map(name => [name, 'a'.repeat(40)])));
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const sources = new KnowledgeSources(root, store, context, memoryCredentials());
+  t.after(async () => { await sources.openLab.stop(); await host.close(); store.close(); });
+  t.mock.method(SourceGit.prototype, 'follow', async () => undefined);
+  await sources.openLab.handle({ action: 'connect', url: host.origin, token: host.token, fingerprint: host.fingerprint }, signal);
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.now() });
+  const branchReads = () => host.requests.filter(row => row.path.endsWith('/branches'));
+  const subscriptionInput = { action: 'subscribe', serviceId: host.serviceId, repositoryId: host.repositoryId };
+  async function advance(ms: number, until = () => false, step = 250) {
+    for (let elapsed = 0; elapsed < ms && !until(); elapsed += step) {
+      t.mock.timers.tick(Math.min(step, ms - elapsed));
+      await new Promise<void>(resolve => realTimeout(resolve, 5));
+    }
+  }
+
+  sources.openLab.start();
+  const results = Promise.allSettled(names.map(branch => sources.openLab.handle({ ...subscriptionInput, branch }, signal)));
+  const allLive = () => sources.openLab.subscriptions().filter(item => item.state === 'live').length === names.length;
+  await advance(60_000, allLive);
+  assert((await results).every(result => result.status === 'fulfilled'));
+  assert(allLive());
+  assert(branchReads().length <= 2);
+  const firstRepositoryRead = host.requests.find(row => row.path.endsWith(host.repositoryId));
+  assert(firstRepositoryRead && branchReads()[0].at - firstRepositoryRead.at >= 1250);
+
+  const previousReads = branchReads().length;
+  await advance(245_000, undefined, 1000);
+  assert.equal(branchReads().length - previousReads, 2);
+  assert.equal(host.requests.filter(row => row.path.endsWith(host.repositoryId)).length, 1);
+  assert.equal(host.requests.filter(row => row.status === 429).length, 0);
+  assert(allLive());
+
+  host.rateLimitNextBranchRead();
+  host.push(names[0], 'b'.repeat(40));
+  const firstBusy = () => sources.openLab.subscriptions().some(item => item.branch === names[0] && item.issue === 'service-busy');
+  await advance(15_000, firstBusy);
+  assert(firstBusy());
+  const limited = branchReads().at(-1)!;
+  assert.equal(limited.status, 429);
+  const recorded = host.requests.length;
+  host.push(names[1], 'b'.repeat(40));
+  const beforeRetry = limited.at + 59_000 - Date.now();
+  assert(beforeRetry > 0);
+  await advance(beforeRetry, undefined, 1000);
+  assert.equal(host.requests.length, recorded);
+  assert(firstBusy());
+  await advance(20_000, allLive);
+  assert(allLive(), JSON.stringify({ after429: Date.now() - limited.at, requests: host.requests.slice(recorded),
+    remaining: sources.openLab.subscriptions().filter(item => item.state !== 'live').map(({ branch, state, issue }) => ({ branch, state, issue })) }));
+  assert(host.requests[recorded].at >= limited.at + 60_000);
+  t.diagnostic(`${host.requests.length} authenticated metadata requests, including one injected 429, over ${Math.round((Date.now() - host.requests[0].at) / 1000)} simulated seconds`);
+});
+
+test('resubscribing anchors ancestry at the chosen head even when its import fails', { timeout: 30_000 }, async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'live-restart-'));
+  const original = 'a'.repeat(40);
+  const rewind = 'b'.repeat(40);
+  const later = 'c'.repeat(40);
+  const host = await liveMetadataService(join(root, 'service'), new Map([['main', original]]));
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const credentials = memoryCredentials();
+  let sources = new KnowledgeSources(root, store, context, credentials);
+  t.after(async () => { await sources.openLab.stop(); await host.close(); store.close(); });
+  const snapshot = gitSnapshot('synthetic-original');
+  const portable = writePortable(snapshot, { classification: 'unclassified' });
+  let laterBase: string | undefined;
+  t.mock.method(SourceGit.prototype, 'follow', async (_remote: string, _branch: string, previous: string | undefined, head: string) => {
+    if (head === later) laterBase = previous;
+    if (previous) throw new SourceError('live-diverged');
+    if (head === rewind) throw new SourceError('invalid-folder');
+    return { snapshot, portable };
+  });
+  await sources.openLab.handle({ action: 'connect', url: host.origin, token: host.token, fingerprint: host.fingerprint }, signal);
+  const subscribe = () => sources.openLab.handle({ action: 'subscribe', serviceId: host.serviceId, repositoryId: host.repositoryId, branch: 'main' }, signal);
+  const current = () => sources.openLab.subscriptions()[0];
+  sources.openLab.start();
+  await subscribe();
+  await waitFor(() => current()?.commit === original);
+  host.push('main', rewind);
+  await waitFor(() => current()?.issue === 'live-diverged');
+  await subscribe();
+  await waitFor(() => current()?.issue === 'knowledge-package-invalid');
+  assert.equal(current()?.commit, original);
+  await sources.openLab.stop();
+  host.push('main', later);
+  sources = new KnowledgeSources(root, store, context, credentials);
+  sources.openLab.start();
+  await waitFor(() => current()?.issue === 'live-diverged' || current()?.commit === later);
+  assert.equal(laterBase, rewind);
+  assert.equal(current()?.issue, 'live-diverged');
+  assert.equal(current()?.commit, original);
+});
+
 test('OpenLab client activates verified editions across two OEP data directories', { timeout: 900_000 }, async t => {
   const root = mkdtempSync(join(requireTestDataDir(), 'live-'));
   const host = await hostedKnowledge(root);
@@ -121,6 +265,30 @@ test('OpenLab client activates verified editions across two OEP data directories
   const statePath = join(readerDir, 'plugin-data', 'oep.kb-sources', 'sources', 'openlab.json');
   const getStatus = () => b.openLab.subscriptions().find(item => item.id === subscription);
   const matches = (text: string) => consumer.retrieve(installedVault, text)?.passages.some(passage => passage.text.includes(text));
+  let measuredCommit = '';
+  const phases: { event?: number; fetch?: number; imported?: number; searchable?: number } = {};
+  const events = OpenLabClient.prototype.events;
+  t.mock.method(OpenLabClient.prototype, 'events', async function* (this: OpenLabClient, ...args: Parameters<typeof events>) {
+    for await (const event of events.apply(this, args)) {
+      if (measuredCommit && event.kind === 'push' && event.target.kb === repositoryId && event.target.branch === 'main') phases.event ??= Date.now();
+      yield event;
+    }
+  });
+  const git = SourceGit.prototype as unknown as {
+    fetch(remote: string, branch: string, credential?: GitCredential, timeoutMs?: number): Promise<string>;
+  };
+  const fetchHead = git.fetch;
+  t.mock.method(git, 'fetch', async function (this: typeof git, ...args: Parameters<typeof fetchHead>) {
+    const commit = await fetchHead.apply(this, args);
+    if (measuredCommit && measuredCommit === commit) phases.fetch ??= Date.now();
+    return commit;
+  });
+  const importEdition = consumer.importLiveSourceEdition.bind(consumer);
+  t.mock.method(consumer, 'importLiveSourceEdition', (...args: Parameters<typeof importEdition>) => {
+    const result = importEdition(...args);
+    if (measuredCommit && measuredCommit === JSON.parse(args[2]).commit) phases.imported ??= Date.now();
+    return result;
+  });
 
   async function signIn(sources: KnowledgeSources, url: string, token: string) {
     const result = await sources.openLab.handle({ action: 'connect', url, token }, signal).catch(sourceFailure);
@@ -172,31 +340,41 @@ test('OpenLab client activates verified editions across two OEP data directories
     assert(!readFileSync(statePath, 'utf8').includes(reader.token));
   });
 
-  await t.test('uses a hardened push and activates the first searchable edition within ten seconds', async () => {
+  await t.test('uses a hardened push and activates the first searchable edition within ten seconds', async t => {
     const text = 'Synthetic quartzbeacon identifies the latest main edition.';
     last = await publish(1, text);
+    measuredCommit = last;
     using journal = new DatabaseSync(host.config.stateFile, { readOnly: true });
-    async function pushAndMeasure() {
-      const [_, { item, searchedAt }] = await Promise.all([a.author(vault, 'push', {}), waitFor(() => {
+    const accepted = journal.prepare("SELECT time FROM push_audit WHERE kb=? AND branch='main' AND newOid=? AND kind='push'");
+    let active: ReturnType<typeof getStatus>;
+    let acceptedAt = NaN;
+    const pushStarted = Date.now();
+    async function findSearchable() {
+      // The acceptance journal starts the latency budget after the server's receive hook.
+      const row = await waitFor(() => accepted.get(repositoryId, last), 180_000);
+      acceptedAt = Date.parse(String(row.time));
+      return waitFor(() => {
         const item = getStatus();
         if (item?.commit !== last || !item.vault) return;
         installedVault = item.vault;
-        return matches('quartzbeacon') && { item, searchedAt: Date.now() };
-      }, 45_000)]);
-      const accepted = journal.prepare('SELECT time FROM push_audit WHERE kb=? AND newOid=?').get(repositoryId, last);
-      assert.equal(typeof accepted?.time, 'string');
-      const latency = searchedAt - Date.parse(String(accepted?.time));
-      t.diagnostic(`Loopback accepted push to assistant retrieval: ${latency} ms`);
-      return { active: item, latency };
+        if (!matches('quartzbeacon')) return;
+        phases.searchable = Date.now();
+        return item;
+      }, 45_000);
     }
-    let measurement = await pushAndMeasure();
-    if (measurement.latency >= 10_000) {
-      await runner.run(['-C', worktree, ...author, 'commit', '--allow-empty', '-m', 'Repeat the live latency measurement']);
-      last = await runner.text(['-C', worktree, 'rev-parse', 'HEAD']);
-      measurement = await pushAndMeasure();
+    try {
+      const [, item] = await Promise.all([a.author(vault, 'push', {}), findSearchable()]);
+      active = item;
+    } finally {
+      const elapsed = (start?: number, end?: number) => start !== undefined && Number.isFinite(start) && end !== undefined ? `${end - start} ms` : 'unobserved';
+      t.diagnostic(`Accepted → event ${elapsed(acceptedAt, phases.event)}, event → fetch ${elapsed(phases.event, phases.fetch)}, ` +
+        `fetch → import ${elapsed(phases.fetch, phases.imported)}, import → searchable ${elapsed(phases.imported, phases.searchable)}, ` +
+        `total ${elapsed(acceptedAt, phases.searchable)} (pre-acceptance ${elapsed(pushStarted, acceptedAt)})`);
+      measuredCommit = '';
     }
-    assert(measurement.latency < 10_000);
-    const { active } = measurement;
+    assert(phases.event && phases.fetch && phases.imported && phases.searchable);
+    assert(acceptedAt <= phases.event && phases.event <= phases.fetch && phases.fetch <= phases.imported && phases.imported <= phases.searchable);
+    assert(phases.searchable - acceptedAt < 10_000);
     firstEdition = last;
     assert.equal(active.state, 'live');
     assert.equal(consumer.assistantSnapshot(installedVault, active.revision!)?.publication.revision, 'synthetic-live-1');
@@ -325,7 +503,7 @@ test('OpenLab client activates verified editions across two OEP data directories
     }
   });
 
-  await t.test('keeps the last good edition on bad digests and force-reconcile, then handles revocation', async () => {
+  await t.test('keeps the last good edition on bad digests and force-reconcile, then handles revocation', async t => {
     const file = join(worktree, 'evidence', readdirSync(join(worktree, 'evidence'))[0]);
     const evidence = JSON.parse(readFileSync(file, 'utf8'));
     writeFileSync(file, JSON.stringify({ ...evidence, text: 'Synthetic invalid evidence.' }) + '\n');
@@ -341,10 +519,17 @@ test('OpenLab client activates verified editions across two OEP data directories
     assert.equal(getStatus()?.issue, 'knowledge-package-invalid');
     assert.equal(getStatus()?.commit, last);
     assert(matches('scarlettag'));
-    await runner.run(['-C', bare(), 'update-ref', 'refs/heads/main', firstEdition]);
-    await waitFor(() => getStatus()?.issue === 'live-diverged', 20_000);
     using journal = new DatabaseSync(host.config.stateFile, { readOnly: true });
-    assert(journal.prepare("SELECT 1 FROM push_audit WHERE kind='reconcile' AND newOid=?").get(firstEdition));
+    const reconciled = journal.prepare("SELECT 1 FROM push_audit WHERE kb=? AND branch='main' AND kind='reconcile' AND newOid=?");
+    const reconcile = t.mock.method(State.prototype, 'reconcile', () => {});
+    try {
+      await runner.run(['-C', bare(), 'update-ref', 'refs/heads/main', firstEdition]);
+      b.openLab.pause();
+      b.openLab.start();
+      await waitFor(() => getStatus()?.issue === 'live-diverged', 20_000);
+      assert.equal(reconciled.get(repositoryId, firstEdition), undefined);
+    } finally { reconcile.mock.restore(); }
+    await waitFor(() => reconciled.get(repositoryId, firstEdition), 20_000);
     assert.equal(getStatus()?.commit, last);
     await b.openLab.stop();
     b = new KnowledgeSources(readerDir, consumer, context, readerCredentials);
@@ -387,8 +572,11 @@ test('OpenLab client activates verified editions across two OEP data directories
     try {
       const replacement = await member(host.config, 'synthetic-system-trust');
       const input = { action: 'connect', url: host.proxyOrigin, token: replacement.token };
-      await assert.rejects(b.openLab.handle(input, signal), { issue: 'service-use-system-trust' });
-      const { connection } = await b.openLab.handle({ ...input, useSystemTrust: true }, signal);
+      const certificate = new X509Certificate(publicRoot);
+      const offer = { issue: 'service-use-system-trust', issuer: certificate.issuer, fingerprint: certificate.fingerprint256 };
+      assert.deepEqual(await b.openLab.handle(input, signal).catch(sourceFailure), offer);
+      assert.deepEqual(await b.openLab.handle({ ...input, useSystemTrust: true, fingerprint: 'unverified' }, signal).catch(sourceFailure), offer);
+      const { connection } = await b.openLab.handle({ ...input, useSystemTrust: true, fingerprint: offer.fingerprint }, signal);
       assert.equal(connection?.serviceId, serviceId);
       assert.equal(connection?.fingerprint, undefined);
       assert(!JSON.parse(readFileSync(statePath, 'utf8')).connections[serviceId].certificate);

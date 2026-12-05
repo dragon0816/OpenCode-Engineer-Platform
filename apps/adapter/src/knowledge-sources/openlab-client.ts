@@ -3,13 +3,16 @@ import type { IncomingMessage } from 'node:http';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
-import { checkServerIdentity, connect, type PeerCertificate } from 'node:tls';
+import { checkServerIdentity, connect, TLSSocket, type PeerCertificate } from 'node:tls';
 import { SourceError } from './folder.ts';
 import { gitBranch } from './git.ts';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const oid = /^[a-f0-9]{40}$/;
 const maxMetadata = 4 * 1024 * 1024;
+const metadataTimeout = 30_000;
+const metadataSpacing = 1250;
+type Cached<T> = { until: number; value: Promise<T> };
 export const memberToken = (value: unknown): value is string => typeof value === 'string' && oid.test(value);
 
 export function repositoryId(value: unknown) {
@@ -32,7 +35,24 @@ const hostname = (url: URL) => url.hostname.replace(/^\[|\]$/g, '');
 
 export class CertificateOffer extends SourceError {
   readonly fingerprint: string;
-  constructor(fingerprint: string) { super('service-trust'); this.fingerprint = fingerprint; }
+  readonly issuer?: string;
+  constructor(fingerprint: string, issuer?: string) {
+    super(issuer === undefined ? 'service-trust' : 'service-use-system-trust');
+    this.fingerprint = fingerprint;
+    this.issuer = issuer;
+  }
+}
+
+export class ServiceBusy extends SourceError {
+  readonly retryAt: number;
+  constructor(retryAt: number) { super('service-busy'); this.retryAt = retryAt; }
+}
+
+function retryTime(header: string | undefined) {
+  const now = Date.now();
+  if (!header) return 0;
+  const time = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
+  return Number.isSafeInteger(time) && time > now ? time : 0;
 }
 
 /** The unauthenticated probe only obtains the proposed leaf. Identity and dates still have to match the URL. */
@@ -63,18 +83,29 @@ async function inspectCertificate(origin: string, signal: AbortSignal) {
 
 export async function discover(origin: string, known: string | undefined, fingerprint: unknown, signal: AbortSignal, useSystemTrust = false) {
   const infoSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-  const info = (certificate?: string) => new OpenLabClient(origin, '', certificate).info(infoSignal);
-  if (useSystemTrust) return { info: await info(), cert: undefined };
+  const info = (certificate?: string, peer?: (cert: X509Certificate) => void) =>
+    new OpenLabClient(origin, '', certificate).info(infoSignal, peer);
+  const systemInfo = async () => {
+    let peer: X509Certificate | undefined;
+    const result = await info(undefined, cert => { peer = cert; });
+    if (!peer) throw new SourceError('service-certificate');
+    return { result, peer };
+  };
+  if (useSystemTrust) {
+    const { result, peer } = await systemInfo();
+    if (fingerprint !== peer.fingerprint256) throw new CertificateOffer(peer.fingerprint256, peer.issuer);
+    return { info: result, cert: undefined };
+  }
   try {
     if (fingerprint === undefined) return { info: await info(known), cert: known };
   } catch (error) {
     if (!(error instanceof SourceError) || error.issue !== 'service-certificate') throw error;
     if (known) {
       // Probe with default trust before proposing a new self-signed pin. No credentials are sent.
-      const trusted = await info().catch(untrusted => {
+      const trusted = await systemInfo().catch(untrusted => {
         if (!(untrusted instanceof SourceError) || untrusted.issue !== 'service-certificate') throw untrusted;
       });
-      if (trusted) throw new SourceError('service-use-system-trust');
+      if (trusted) throw new CertificateOffer(trusted.peer.fingerprint256, trusted.peer.issuer);
     }
   }
   const offered = await inspectCertificate(origin, signal).catch(error => { signal.throwIfAborted();
@@ -104,7 +135,6 @@ function httpIssue(code: number) {
   if (code === 404) return 'service-repository';
   if (code === 409) return 'service-conflict';
   if (code === 501) return 'live-unavailable';
-  if (code === 429) return 'service-busy';
   if (code >= 500) return 'service-offline';
   return 'service-protocol';
 }
@@ -121,6 +151,10 @@ export class OpenLabClient {
   readonly origin: string;
   readonly #token: string;
   readonly #cert?: X509Certificate;
+  readonly #repositories = new Map<string, Cached<Repository>>();
+  readonly #branches = new Map<string, Cached<Branch[]>>();
+  #nextMetadata = 0;
+  #retryAt = 0;
 
   constructor(origin: string, token: string, certificate?: string) {
     this.origin = origin;
@@ -129,6 +163,8 @@ export class OpenLabClient {
   }
 
   private async open(path: string, signal: AbortSignal, options: { body?: object; key?: string; cursor?: string; stream?: boolean } = {}) {
+    signal.throwIfAborted();
+    if (this.#retryAt > Date.now()) throw new ServiceBusy(this.#retryAt);
     const url = new URL(this.origin + path);
     const bytes = options.body && Buffer.from(JSON.stringify(options.body));
     const cert = this.#cert;
@@ -151,13 +187,19 @@ export class OpenLabClient {
     const status = response.statusCode ?? 502;
     if (status < 200 || status >= 300) {
       response.destroy();
+      if (status === 429) {
+        this.#retryAt = Math.max(this.#retryAt, retryTime(response.headers['retry-after']));
+        throw new ServiceBusy(this.#retryAt);
+      }
       throw new SourceError(httpIssue(status));
     }
     return response;
   }
 
-  private async json(path: string, signal: AbortSignal, body?: object, key?: string) {
+  private async json(path: string, signal: AbortSignal, body?: object, key?: string, peer?: (cert: X509Certificate) => void) {
     const response = await this.open(path, signal, { body, key });
+    const certificate = peer && response.socket instanceof TLSSocket && response.socket.getPeerX509Certificate();
+    if (certificate) peer?.(certificate);
     const chunks: Buffer[] = [];
     let total = 0;
     try {
@@ -174,8 +216,8 @@ export class OpenLabClient {
     catch { throw new SourceError('service-protocol'); }
   }
 
-  async info(signal: AbortSignal): Promise<ServiceInfo> {
-    const { serviceId, version, giteaVersion, features } = await this.json('/v1/info', signal);
+  async info(signal: AbortSignal, peer?: (cert: X509Certificate) => void): Promise<ServiceInfo> {
+    const { serviceId, version, giteaVersion, features } = await this.json('/v1/info', signal, undefined, undefined, peer);
     const { git, branches, events, serviceEvents, maxPushBytes } = record(features);
     if (typeof serviceId !== 'string' || !uuid.test(serviceId) || typeof version !== 'string' || !/^0\.1\.\d+$/.test(version) ||
         typeof giteaVersion !== 'string' || git !== true || branches !== true || typeof events !== 'boolean' ||
@@ -208,6 +250,40 @@ export class OpenLabClient {
     return this.repository(await this.json('/v1/kbs/' + repositoryId(id), signal));
   }
 
+  private cached<T>(cache: Map<string, Cached<T>>, id: string, ttl: number, read: (signal: AbortSignal) => Promise<T>) {
+    const current = cache.get(id);
+    const now = Date.now();
+    if (current && current.until > now) return current.value;
+    if (this.#retryAt > now) return Promise.reject(new ServiceBusy(this.#retryAt));
+    // Only live metadata uses this queue. Leave headroom in the member's 60/min quota for user actions and SSE.
+    const slot = Math.max(now, this.#nextMetadata);
+    this.#nextMetadata = slot + metadataSpacing;
+    const entry: Cached<T> = { until: Infinity, value: (async () => {
+      if (slot > now) await new Promise<void>(resolve => setTimeout(resolve, slot - now).unref());
+      const deadline = AbortSignal.timeout(metadataTimeout);
+      try { return await read(deadline); }
+      catch (error) { throw deadline.aborted ? new SourceError('service-offline') : error; }
+    })() };
+    cache.set(id, entry);
+    void entry.value.then(() => { entry.until = Date.now() + ttl; }, () => {
+      if (cache.get(id) === entry) cache.delete(id);
+    });
+    return entry.value;
+  }
+
+  liveRepository(id: string) {
+    return this.cached(this.#repositories, id, 300_000, signal => this.get(id, signal));
+  }
+
+  liveBranches(id: string) {
+    return this.cached(this.#branches, id, 2000, signal => this.branches(id, signal));
+  }
+
+  invalidateBranches(id?: string) {
+    if (id) this.#branches.delete(id);
+    else this.#branches.clear();
+  }
+
   async initialize(name: string, key: string, signal: AbortSignal) {
     return this.repository(await this.json('/v1/kbs', signal, { name, kind: 'bi' }, key));
   }
@@ -225,8 +301,10 @@ export class OpenLabClient {
   }
 
   async createBranch(id: string, name: string, from: string, signal: AbortSignal) {
-    return this.branch(await this.json('/v1/kbs/' + repositoryId(id) + '/branches', signal,
+    const branch = this.branch(await this.json('/v1/kbs/' + repositoryId(id) + '/branches', signal,
       { name: gitBranch(name), from: gitBranch(from) }));
+    this.invalidateBranches(id);
+    return branch;
   }
 
   async *events(target: EventTarget | undefined, cursor: string | undefined, signal: AbortSignal): AsyncIterable<LiveEvent> {

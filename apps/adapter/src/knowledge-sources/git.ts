@@ -181,7 +181,15 @@ export class SourceGit {
     if (!existsSync(this.gitDir)) await this.initialize(branch);
     const commit = await this.fetch(remote, branch, credential, timeoutMs);
     if (commit !== head) throw new SourceError('changed');
-    if (previous && (await this.counts(previous, commit)).ahead) throw new SourceError('live-diverged');
+    if (previous) {
+      const counts = await this.counts(previous, commit).catch(async error => {
+        this.signal?.throwIfAborted();
+        // A resubscription can select a head that was displaced before its first fetch.
+        if (!(await this.ref(previous + '^{commit}'))) throw new SourceError('live-diverged');
+        throw error;
+      });
+      if (counts.ahead) throw new SourceError('live-diverged');
+    }
     return (await this.tree(commit)).edition;
   }
 

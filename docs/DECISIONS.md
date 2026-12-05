@@ -3622,3 +3622,11 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Library removal makes a live subscription inactive across restarts and refreshes. An explicit subscription can resume from the prior verified commit. Start stream and refresh work while the Knowledge Base plugin is enabled.
 - Share one event stream per service connection and queue refreshes serially. Older servers use a branch stream with periodic catch-up for every subscription. Push notifications are jittered. HTTP 429 retries use exponential backoff on the open stream.
 - Live Git fetches default to 120 seconds. Set `OEP_KB_LIVE_FETCH_TIMEOUT_MS` to an integer from 1000 through 1800000 before launching OEP to accommodate larger repositories. Limit untrusted leaf inspection to five seconds. After certificate rotation, verify a new self-signed fingerprint or explicitly switch to system trust for the same service identity.
+
+## 2026-12-06 Keep live sync within the member quota and bound import cleanup
+
+- Share the branch list across subscriptions checked together and cache repository identity for five minutes. Spread live metadata cache misses over time. Use events to refresh changed branches and check all subscriptions every two minutes while the shared service stream is open. Keep 30-second checks for older servers with branch-scoped streams. Pause authenticated metadata requests for the server's `Retry-After` window when it returns HTTP 429.
+- Index passage and publication blob references. Backfill the hashes for workflow note manifests and attachments in the SQLite upgrade, then record new hashes when notes are written. Live imports can check whether a blob is referenced without reading historical workflow editions.
+- Record the chosen resubscription head before fetching it. Check later heads against that commit even if fetching, validating or importing the chosen edition fails.
+- Show the issuer and SHA-256 fingerprint before switching a pinned address to system trust. Ask the user to confirm both with the administrator and renew the offer if the displayed certificate changes before confirmation.
+- Measure one accepted push through event receipt, Git fetch, import and successful retrieval against the ten-second target. Wait for the server's asynchronous reconciliation journal independently of the client's divergence status.

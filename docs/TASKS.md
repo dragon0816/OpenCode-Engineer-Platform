@@ -1882,3 +1882,13 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Bound edition and search history to three verified editions per live vault.
 - [x] Share a service event stream across subscriptions. Retry rate-limited Git transfers with backoff and jitter, and expose fetch timeout and certificate trust recovery.
 - [x] Cover out-of-order editions, reverts, divergence recovery, removal, rate limiting, fetch timeout, certificate transitions, and more than eight subscriptions with synthetic fixtures.
+
+## 2026-12-06 Close the second live Knowledge Service review
+
+[Decision record](DECISIONS.md#2026-12-06-keep-live-sync-within-the-member-quota-and-bound-import-cleanup)
+
+- [x] Coalesce branch metadata across subscriptions, pace cache misses, and respect the member's metadata cooldown. Exercise 30 subscriptions and an injected 60-second `Retry-After` with a simulated clock.
+- [x] Index blob references and migrate workflow attachment hashes from 1.0.50. Exercise GC with 50,000 unrelated passages and with a workflow photo that shares an expired passage's hash.
+- [x] Wait for the reconciliation journal and time every phase of one push-to-search measurement.
+- [x] Show the replacement certificate's issuer and fingerprint in both locales. Prompt for administrator confirmation and require the displayed fingerprint on confirmation.
+- [x] Check Git ancestry from the resubscription head even when its edition fails validation.

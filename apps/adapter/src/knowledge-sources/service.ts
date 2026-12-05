@@ -46,7 +46,8 @@ const credentialManager: CredentialStore = {
 };
 
 export function sourceFailure(error: unknown) {
-  if (error instanceof CertificateOffer) return { issue: error.issue, fingerprint: error.fingerprint };
+  if (error instanceof CertificateOffer) return { issue: error.issue, fingerprint: error.fingerprint,
+    ...(error.issuer !== undefined && { issuer: error.issuer }) };
   if (error instanceof SourceDivergence) return { issue: error.issue, comparison: error.comparison };
   if (error instanceof SourceError) return { issue: error.issue, ...(error.file && { file: error.file }) };
   if (error instanceof PortableError) return { issue: error.code };

@@ -1,6 +1,7 @@
 export default {
   'kbSources.unpin': "Remove pin and use system trust",
-  'kbSources.service-use-system-trust': "This address now uses a system-trusted certificate. Select Remove pin and use system trust to reconnect.",
+  'kbSources.service-use-system-trust': "This address presented a new system-trusted certificate issued by {issuer}. Its SHA-256 fingerprint is {fingerprint}.",
+  'kbSources.confirm-system-trust': "Confirm this issuer and fingerprint with your administrator before removing the pin. A TLS-inspecting proxy may have issued the new certificate.",
   'kbSources.resubscribe': "Resubscribe from current branch head",
   'kbSources.state-busy': "Busy",
   'kbSources.git-busy': "The Knowledge Service is limiting Git transfers. Live updates retry automatically.",

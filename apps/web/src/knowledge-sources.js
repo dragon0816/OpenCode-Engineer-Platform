@@ -140,6 +140,7 @@ function servicePicker(id, importing, changed) {
   token.autocomplete = 'new-password';
   const identity = status();
   const feedback = status();
+  const trustConfirmation = node('p', message('kbSources.confirm-system-trust'));
   const mode = node('select');
   mode.name = 'service-mode';
   mode.append(optionText(message('kbSources.init'), 'init'), optionText(message('kbSources.clone'), 'clone'));
@@ -158,7 +159,7 @@ function servicePicker(id, importing, changed) {
   connect.dataset.serviceAction = 'connect';
   const trust = button(message('kbSources.trust'), () => void run(signal => signIn(signal, offer)));
   trust.dataset.serviceAction = 'trust';
-  const unpin = button(message('kbSources.unpin'), () => void run(signal => signIn(signal, undefined, true)));
+  const unpin = button(message('kbSources.unpin'), () => void run(signal => signIn(signal, systemTrust, true)));
   unpin.dataset.serviceAction = 'unpin';
   const list = button(message('kbSources.refresh-repositories'), () => void run(loadRepositories));
   const create = button(message('kbSources.create-remote-branch'), () => void run(async signal => {
@@ -172,7 +173,7 @@ function servicePicker(id, importing, changed) {
   if (!importing) catalog.append(branchActions);
   picker.append(...(importing ? [] : [modeField]), catalog);
   panel.append(label(message('kbSources.service-url-label'), url), label(message('kbSources.token'), token),
-    connect, trust, unpin, operation.button, feedback, identity, picker);
+    connect, trust, unpin, operation.button, feedback, trustConfirmation, identity, picker);
 
   const needsRepository = () => importing || mode.value === 'clone';
   function draw() {
@@ -181,6 +182,7 @@ function servicePicker(id, importing, changed) {
     branchActions.hidden = !branch.value;
     trust.hidden = !offer;
     unpin.hidden = !systemTrust;
+    trustConfirmation.hidden = !systemTrust;
     connect.disabled = busy || !url.value.trim() || !token.value.trim();
     trust.disabled = unpin.disabled = connect.disabled;
     create.disabled = busy || !branchName.value.trim() || !branch.value;
@@ -197,10 +199,10 @@ function servicePicker(id, importing, changed) {
 
   async function signIn(signal, fingerprint, useSystemTrust) {
     const result = await serviceRequest('connect', { url: url.value.trim(), token: token.value, fingerprint, useSystemTrust }, signal);
-    systemTrust = result.issue === 'service-use-system-trust';
+    systemTrust = result.issue === 'service-use-system-trust' ? result.fingerprint : undefined;
     offer = undefined;
     if (systemTrust) {
-      setText(feedback, message('kbSources.service-use-system-trust'));
+      setText(feedback, message('kbSources.service-use-system-trust', result));
       return;
     }
     if (result.issue === 'service-trust' && result.fingerprint) {
@@ -248,6 +250,7 @@ function servicePicker(id, importing, changed) {
   }
 
   url.addEventListener('input', () => {
+    if (offer || systemTrust) setText(feedback, '');
     offer = systemTrust = undefined;
     if (connection && url.value.trim() !== connection.origin) {
       connection = undefined;

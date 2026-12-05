@@ -1,4 +1,5 @@
 import { createHash, randomUUID, X509Certificate } from 'node:crypto';
+import { addAbortListener } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -6,13 +7,13 @@ import { GitError, type GitCredential } from '../knowledge-git/git.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { SourceError } from './folder.ts';
 import { gitBranch, type SourceGit } from './git.ts';
-import { discover, memberToken, OpenLabClient, repositoryId, serviceOrigin, type Repository, type ServiceInfo } from './openlab-client.ts';
+import { discover, memberToken, OpenLabClient, repositoryId, ServiceBusy, serviceOrigin, type Repository, type ServiceInfo } from './openlab-client.ts';
 
 export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
 export type ManagedSource = { kind: 'service'; serviceId: string; repositoryId: string; name: string; repositoryKind: Repository['kind'] };
 type Connection = ServiceInfo & { origin: string; username: string; certificate?: string };
 type Subscription = ManagedSource & { id: string; kbId: string; branch: string; cursor?: string; stopped?: boolean; authRequired?: boolean;
-  diverged?: boolean; restart?: boolean; restore?: boolean };
+  diverged?: boolean; restart?: boolean; restartHead?: string; restore?: boolean };
 export type LiveReceipt = { sourceId: string; kbId: string; commit: string; importedAt: string; revision: string };
 type State = { current?: string; connections: Record<string, Connection>; subscriptions: Record<string, Subscription> };
 type SubscriptionView = ManagedSource & { id: string; kbId: string; branch: string; stopped?: boolean; vault?: string } & Partial<LiveReceipt> & Status;
@@ -26,6 +27,14 @@ const offline = (issue: string) => issue === 'service-offline' || issue === 'git
 const needsSignIn = (issue: string) => issue === 'service-auth' || issue === 'git-auth';
 const jitter = (max: number) => Math.floor(Math.random() * max);
 const metadataTimeout = 30_000;
+const reconcileInterval = 120_000;
+async function waitForMetadata<T>(value: Promise<T>, signal: AbortSignal) {
+  // A caller can stop waiting without cancelling the read shared by other subscriptions.
+  const cancelled = Promise.withResolvers<never>();
+  using listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
+  return Promise.race([value, cancelled.promise]);
+}
+
 function liveFetchTimeout() {
   const requested = Number(process.env.OEP_KB_LIVE_FETCH_TIMEOUT_MS);
   return Number.isSafeInteger(requested) && requested >= 1_000 && requested <= 1_800_000 ? requested : 120_000;
@@ -47,6 +56,7 @@ export class OpenLab {
   readonly #failure: Failure;
   #state: State;
   readonly #tokens = new Map<string, string>();
+  #clients = new WeakMap<Connection, OpenLabClient>();
   readonly #workers = new Map<string, Worker>();
   readonly #status = new Map<string, Status>();
   readonly #refreshes = new Map<string, AbortController>();
@@ -106,6 +116,7 @@ export class OpenLab {
     this.pause();
     await Promise.allSettled([...this.#workers.values()].map(worker => worker.job));
     this.#tokens.clear();
+    this.#clients = new WeakMap();
   }
 
   private connection(id: unknown = this.#state.current) {
@@ -134,8 +145,13 @@ export class OpenLab {
       catch { throw new SourceError('service-credentials'); }
       if (!memberToken(token)) throw new SourceError('service-auth');
       this.#tokens.set(key, token);
+      this.#clients.delete(connection);
     }
-    const client = new OpenLabClient(connection.origin, token, connection.certificate);
+    let client = this.#clients.get(connection);
+    if (!client) {
+      client = new OpenLabClient(connection.origin, token, connection.certificate);
+      this.#clients.set(connection, client);
+    }
     const tls = connection.certificate && this.certificateFile(connection.certificate) || undefined;
     return { client, connection, credential: { username: connection.username, token, tls } };
   }
@@ -182,7 +198,7 @@ export class OpenLab {
   subscriptions(): SubscriptionView[] {
     const receipts = this.receipts();
     return Object.values(this.#state.subscriptions).map(item => {
-      const { cursor: _cursor, authRequired, diverged, restart: _restart, restore, ...source } = item;
+      const { cursor: _cursor, authRequired, diverged, restart: _restart, restartHead: _restartHead, restore, ...source } = item;
       const receipt = receipts.get(item.id);
       const removed = receipt && !receipt.active && !restore;
       const status = this.#status.get(item.id) ?? (authRequired ? { state: 'error', issue: 'service-auth' } :
@@ -220,17 +236,22 @@ export class OpenLab {
     if (input.action !== 'subscribe') throw new SourceError('invalid-input');
     if (!info.events) throw new SourceError('live-unavailable');
     const branch = gitBranch(input.branch);
-    const repo = await client.get(id, signal);
-    if (!(await client.branches(id, signal)).some(entry => entry.name === branch)) throw new SourceError('live-branch-missing');
+    const existing = () => Object.values(this.#state.subscriptions)
+      .find(item => item.serviceId === info.serviceId && item.repositoryId === id && item.branch === branch);
+    const before = existing();
+    if (before?.diverged || before?.restart) client.invalidateBranches(id);
+    const [repo, branches] = await waitForMetadata(Promise.all([client.liveRepository(id), client.liveBranches(id)]), signal);
     signal.throwIfAborted();
-    const previous = Object.values(this.#state.subscriptions).find(item => item.serviceId === info.serviceId && item.repositoryId === id && item.branch === branch);
+    const head = branches.find(entry => entry.name === branch);
+    if (!head) throw new SourceError('live-branch-missing');
+    const previous = existing();
     if (previous && previous.kbId !== repo.kbId) throw new SourceError('identity-changed');
     const idToUse = previous?.id ?? randomUUID();
     const installed = this.receipts().get(idToUse);
     const restart = previous?.restart || previous?.diverged;
     const subscription = { ...previous, ...this.source(info.serviceId, repo), id: idToUse, kbId: repo.kbId, branch,
-      stopped: undefined, authRequired: undefined, diverged: undefined, restart,
-      ...(restart && { cursor: undefined }), restore: installed && !installed.active || undefined };
+      stopped: undefined, authRequired: undefined, diverged: undefined, restart: undefined,
+      ...(restart && { cursor: undefined, restartHead: head.oid }), restore: installed && !installed.active || undefined };
     this.saveSubscription(subscription);
     this.#refreshes.get(subscription.id)?.abort();
     if (this.#enabled) this.#status.set(subscription.id, { state: 'updating' });
@@ -295,6 +316,7 @@ export class OpenLab {
     let backoff = 500;
     while (!signal.aborted) {
       const started = Date.now();
+      let retryAt = 0;
       try {
         const access = this.access(serviceId);
         const info = await this.checkService(access, AbortSignal.any([signal, AbortSignal.timeout(metadataTimeout)]));
@@ -303,6 +325,7 @@ export class OpenLab {
         throw new SourceError('service-offline');
       } catch (error) {
         if (signal.aborted) return;
+        if (error instanceof ServiceBusy) retryAt = error.retryAt;
         const { issue } = this.#failure(error instanceof DOMException && error.name === 'TimeoutError' ? new SourceError('service-offline') : error);
         const items = this.activeSubscriptions(serviceId);
         for (const item of items) this.#status.set(item.id, { ...this.#status.get(item.id),
@@ -317,7 +340,8 @@ export class OpenLab {
         if (!items.length) return;
       }
       if (Date.now() - started > 20_000) backoff = 500;
-      await delay(backoff + jitter(backoff / 4), undefined, { signal, ref: false }).catch(() => {});
+      await delay(Math.min(2_147_483_647, Math.max(backoff + jitter(backoff / 4), retryAt - Date.now())),
+        undefined, { signal, ref: false }).catch(() => {});
       backoff = Math.min(backoff * 2, 30_000);
     }
   }
@@ -334,11 +358,12 @@ export class OpenLab {
     let job: Promise<void> | undefined;
     let fatal: unknown;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let branchQueries: Map<string, ReturnType<OpenLabClient['liveBranches']>> | undefined;
 
     const schedule = () => {
       clearTimeout(timer);
       if (!ready || signal.aborted || job || !due.size) return;
-      timer = setTimeout(run, Math.max(0, Math.min(...due.values()) - Date.now()));
+      timer = setTimeout(run, Math.min(2_147_483_647, Math.max(0, Math.min(...due.values()) - Date.now())));
       timer.unref();
     };
     const queue = (id: string, wait = 0) => {
@@ -348,12 +373,16 @@ export class OpenLab {
       schedule();
     };
     const enqueueAll = () => {
+      access.client.invalidateBranches();
+      branchQueries?.clear();
       const items = this.activeSubscriptions(serviceId);
       if (!items.length) worker.abort.abort();
       for (const item of items) queue(item.id);
     };
 
     const run = () => {
+      const queries = new Map<string, ReturnType<OpenLabClient['liveBranches']>>();
+      branchQueries = queries;
       job = (async () => {
         for (const [id, when] of due) {
           if (signal.aborted || when > Date.now()) continue;
@@ -365,12 +394,17 @@ export class OpenLab {
           this.#refreshes.set(id, refresh);
           const refreshSignal = AbortSignal.any([signal, refresh.signal]);
           try {
-            const issue = await this.refresh(item, access, refreshSignal);
+            let branches = queries.get(item.repositoryId);
+            if (!branches) {
+              branches = access.client.liveBranches(item.repositoryId);
+              queries.set(item.repositoryId, branches);
+            }
+            const issue = await this.refresh(item, access, branches, refreshSignal);
             refreshSignal.throwIfAborted();
             retry.delete(id);
             const current = this.#state.subscriptions[id];
-            if (checked !== current.cursor || current.diverged || current.restart || current.restore) {
-              this.saveSubscription({ ...current, cursor: checked, ...(!issue && { diverged: undefined, restart: undefined, restore: undefined }) });
+            if (checked !== current.cursor || current.diverged || current.restartHead || current.restore) {
+              this.saveSubscription({ ...current, cursor: checked, ...(!issue && { diverged: undefined, restartHead: undefined, restore: undefined }) });
             }
             this.#status.set(id, { state: 'live', issue });
           } catch (error) {
@@ -381,23 +415,28 @@ export class OpenLab {
               abort.abort();
               return;
             }
-            if (issue === 'live-diverged' && !item.diverged) this.saveSubscription({ ...item, diverged: true });
+            if (issue === 'live-diverged' && !item.diverged) this.saveSubscription({ ...this.#state.subscriptions[id], diverged: true });
             const busy = isBusy(issue);
             this.#status.set(id, { ...this.#status.get(id), state: busy ? 'busy' : 'error',
               issue: ['invalid-folder', 'knowledge-package-invalid'].includes(issue) ? 'knowledge-package-invalid' :
                 issue === 'git-timeout' ? 'live-fetch-timeout' : issue });
-            if (busy || issue === 'git-timeout') {
+            if (issue === 'changed') {
+              queries.delete(item.repositoryId);
+              access.client.invalidateBranches(item.repositoryId);
+            }
+            if (busy || issue === 'git-timeout' || issue === 'changed') {
               const backoff = Math.min((retry.get(id) ?? 500) * 2, 30_000);
               retry.set(id, backoff);
-              due.set(id, Date.now() + backoff + jitter(backoff));
+              const retryAt = error instanceof ServiceBusy ? error.retryAt : 0;
+              due.set(id, Math.max(retryAt, Date.now() + backoff) + jitter(backoff));
             } else retry.delete(id);
           } finally { this.#refreshes.delete(id); }
         }
-      })().catch(error => { fatal = error; abort.abort(); }).finally(() => { job = undefined; schedule(); });
+      })().catch(error => { fatal = error; abort.abort(); }).finally(() => { branchQueries = undefined; job = undefined; schedule(); });
     };
 
-    worker.wake = id => queue(id);
-    const reconcile = setInterval(enqueueAll, 30_000);
+    worker.wake = id => queue(id, jitter(750));
+    const reconcile = setInterval(enqueueAll, shared ? reconcileInterval : 30_000);
     reconcile.unref();
     try {
       const target = shared ? undefined : { kb: first.repositoryId, branch: first.branch };
@@ -411,7 +450,11 @@ export class OpenLab {
           ready = true;
           enqueueAll();
         } else if ('target' in event) {
-          for (const item of this.activeSubscriptions(serviceId)) {
+          access.client.invalidateBranches(event.target.kb);
+          branchQueries?.delete(event.target.kb);
+          const items = this.activeSubscriptions(serviceId);
+          if (!items.length) worker.abort.abort();
+          for (const item of items) {
             if (item.repositoryId === event.target.kb && item.branch === event.target.branch) queue(item.id, jitter(750));
           }
         }
@@ -428,26 +471,26 @@ export class OpenLab {
     }
   }
 
-  private async refresh(item: Subscription, { client, credential }: Access, signal: AbortSignal) {
+  private async refresh(item: Subscription, { client, credential }: Access, heads: ReturnType<OpenLabClient['liveBranches']>, signal: AbortSignal) {
     const previous = this.receipts().get(item.id);
     if (previous && !previous.active && !item.restore) return;
-    const metadata = AbortSignal.timeout(metadataTimeout);
-    const metadataSignal = AbortSignal.any([signal, metadata]);
-    const [repo, branches] = await Promise.all([
-      client.get(item.repositoryId, metadataSignal), client.branches(item.repositoryId, metadataSignal),
-    ]).catch(error => { throw metadata.aborted ? new SourceError('service-offline') : error; });
+    const [repo, branches] = await waitForMetadata(Promise.all([client.liveRepository(item.repositoryId), heads]), signal);
+    signal.throwIfAborted();
     if (repo.kbId !== item.kbId || repo.kind !== item.repositoryKind) throw new SourceError('identity-changed');
     const branch = branches.find(row => row.name === item.branch);
     if (!branch) throw new SourceError('live-branch-missing');
-    if (branch.oid === previous?.commit && !item.restart && !item.restore) {
+    if (branch.oid === previous?.commit && !item.restart && !item.restartHead && !item.restore) {
       this.#store.trimLiveSourceHistory(previous.vault);
       return;
     }
+    const restartHead = item.restart ? branch.oid : item.restartHead;
+    if (item.restart) this.saveSubscription({ ...item, restart: undefined, restartHead });
     const fetchTimeout = liveFetchTimeout();
     this.#status.set(item.id, { ...this.#status.get(item.id), state: 'updating' });
     const deadline = AbortSignal.timeout(fetchTimeout + 60_000);
     const git = this.#checkout(item.id, repo, AbortSignal.any([signal, deadline]));
-    const candidate = await git.follow(repo.remote, item.branch, item.restart ? undefined : previous?.commit, branch.oid, credential,
+    const base = restartHead ?? previous?.commit;
+    const candidate = await git.follow(repo.remote, item.branch, base === branch.oid ? undefined : base, branch.oid, credential,
       fetchTimeout).catch(error => { throw deadline.aborted ? new GitError('timeout') : error; });
     signal.throwIfAborted();
     if (!candidate) {

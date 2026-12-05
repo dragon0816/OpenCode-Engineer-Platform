@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { X509Certificate } from 'node:crypto';
+import { randomUUID, X509Certificate } from 'node:crypto';
+import type { ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import { join, resolve } from 'node:path';
 import { certificate } from '../../../apps/kb-server/src/certificate.ts';
@@ -64,10 +65,69 @@ export async function hostedKnowledge(root: string) {
       proxy.setSecureContext(renewed);
       return renewed.cert;
     },
+    restoreProxyCertificate() { proxy.setSecureContext(tls); },
     stallGit(value: boolean) { stallGit = value; },
     get busyResponses() { return busyResponses; },
     busy(value: boolean) { busy = value; },
     rejectPush(value: boolean) { rejectPush = value; },
     async close() { await close(proxy); await server.stop(); },
+  };
+}
+
+export async function liveMetadataService(root: string, branches: Map<string, string>) {
+  const binary = resolve(process.env.OEP_KB_TEST_GITEA ?? '.phase0/kb-assets/gitea.exe');
+  await downloadGitea(binary);
+  const tls = await certificate(loadConfig({ OEP_KB_ROOT: root, OEP_KB_GITEA: binary }));
+  const fingerprint = new X509Certificate(tls.cert).fingerprint256;
+  const serviceId = randomUUID();
+  const repositoryId = randomUUID();
+  const kbId = randomUUID();
+  const token = 'a'.repeat(40);
+  const requests: { path: string; at: number; status: number }[] = [];
+  const streams = new Set<ServerResponse>();
+  let cursor = 0;
+  let limitNext = false;
+  let origin: string;
+  function send(stream: ServerResponse, kind: 'ready' | 'push', body: object) {
+    stream.write(`id: ${cursor}\nevent: ${kind}\ndata: ${JSON.stringify(body)}\n\n`);
+  }
+  const server = createServer(tls, (req, res) => {
+    const path = req.url!.split('?')[0];
+    const json = (value: object) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    if (path === '/v1/info') {
+      json({ serviceId, version: '0.1.0', giteaVersion: 'synthetic', features: {
+        git: true, branches: true, events: true, serviceEvents: true, maxPushBytes: 1000,
+      } });
+      return;
+    }
+    if (req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401).end(); return; }
+    const at = Date.now();
+    const overQuota = requests.filter(row => row.at > at - 60_000).length >= 60;
+    const limited = overQuota || limitNext && path.endsWith('/branches');
+    requests.push({ path, at, status: limited ? 429 : 200 });
+    if (limited) { limitNext = false; res.writeHead(429, { 'Retry-After': '60' }).end(); return; }
+    if (path === '/v1/me') { json({ username: 'synthetic-reader' }); return; }
+    if (path === '/v1/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      streams.add(res);
+      res.on('close', () => streams.delete(res));
+      send(res, 'ready', {});
+      return;
+    }
+    const repo = '/v1/kbs/' + repositoryId;
+    if (path === repo + '/branches') json({ branches: [...branches].map(([name, oid]) => ({ name, oid })) });
+    else if (path === repo) json({ id: repositoryId, repositoryId, kbId, kind: 'bi', name: 'Synthetic KB', defaultBranch: 'main',
+      cloneUrl: `${origin}/git/${repositoryId}.git` });
+    else res.writeHead(404).end();
+  });
+  origin = `https://${loopback}:${await listen(server)}`;
+  return { origin, serviceId, repositoryId, token, fingerprint, requests,
+    rateLimitNextBranchRead() { limitNext = true; },
+    push(branch: string, oid: string) {
+      branches.set(branch, oid);
+      cursor++;
+      for (const stream of streams) send(stream, 'push', { kb: repositoryId, branch });
+    },
+    close: () => close(server),
   };
 }

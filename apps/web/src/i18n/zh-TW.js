@@ -1,6 +1,7 @@
 export default {
   'kbSources.unpin': "移除憑證釘選並使用系統信任",
-  'kbSources.service-use-system-trust': "此位址現在使用系統信任的憑證。請選擇「移除憑證釘選並使用系統信任」以重新連線。",
+  'kbSources.service-use-system-trust': "此位址出示了新的系統信任憑證。簽發者為 {issuer}，SHA-256 指紋為 {fingerprint}。",
+  'kbSources.confirm-system-trust': "移除憑證釘選前，請先向系統管理員確認簽發者與指紋。這張新憑證可能是由檢查 TLS 流量的代理伺服器簽發。",
   'kbSources.resubscribe': "從目前分支頂端重新訂閱",
   'kbSources.state-busy': "忙碌",
   'kbSources.git-busy': "知識庫服務正在限制 Git 傳輸。即時更新會自動重試。",

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, X509Certificate } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
@@ -288,6 +289,24 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       await readerBrowser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await press(readerBrowser, '#knowledge-source-import summary');
       await connectService(readerBrowser, '#kb-import-source', host.proxyOrigin, viewer.token);
+      const roots = getCACertificates('default');
+      const replacement = await host.rotateProxyCertificate();
+      try {
+        setDefaultCACertificates([...roots, replacement]);
+        const { issuer, fingerprint } = new X509Certificate(replacement);
+        await fill(readerBrowser, '#kb-import-source [name=service-token]', viewer.token);
+        await press(readerBrowser, '#kb-import-source [data-service-action=connect]');
+        const confirmation = locale === 'en' ? 'Confirm this issuer and fingerprint with your administrator' : '請先向系統管理員確認簽發者與指紋';
+        await readerBrowser.ready(`${JSON.stringify([issuer, fingerprint, confirmation])}.every(text =>
+          document.querySelector('#kb-import-source').textContent.includes(text)) &&
+          document.querySelector('#kb-import-source [data-service-action=unpin]').checkVisibility()`);
+      } finally {
+        host.restoreProxyCertificate();
+        setDefaultCACertificates(roots);
+      }
+      await press(readerBrowser, '#kb-import-source [data-service-action=connect]');
+      await readerBrowser.ready(`!document.querySelector('#kb-import-source [data-service-action=unpin]').checkVisibility() &&
+        !document.querySelector('#kb-import-source [name=service-token]').value`);
       await readerBrowser.ready(`Array.from(document.querySelectorAll('#kb-import-source [name=repository] option')).some(option => option.value === ${JSON.stringify(binding.repositoryId)})`);
       await fill(readerBrowser, '#kb-import-source [name=repository]', binding.repositoryId);
       await press(readerBrowser, '#kb-source-import button[type=submit]');
