@@ -533,10 +533,13 @@ export class KnowledgeStore {
     }));
   }
 
-  liveSourceEditions() {
-    return this.shareImports(liveSourcePrefix).map(({ id, source }) => ({
-      vault: id, receipt: source.slice(source.indexOf(':', liveSourcePrefix.length) + 1),
-    }));
+  liveSourceEditions(includeInactive = false) {
+    return this.db.prepare(`SELECT v.id AS vault, i.source, ${this.activeFilter} AS active
+      FROM vaults v JOIN published_imports i ON i.publication=v.publication
+      WHERE substr(i.source,1,length(?))=? AND (${this.activeFilter} OR ?)`)
+      .all(liveSourcePrefix, liveSourcePrefix, Number(includeInactive)).map(({ vault, source, active }) => ({
+        vault: String(vault), receipt: String(source).slice(String(source).indexOf(':', liveSourcePrefix.length) + 1), active: Boolean(active),
+      }));
   }
 
   portableEdition(vault: string, revision: string, extraDomains: Parameters<typeof editionDomains>[1] = []) {
@@ -589,10 +592,62 @@ export class KnowledgeStore {
   importLiveSourceEdition(bytes: Buffer, sourceId: string, receipt: string) {
     return this.transaction(() => {
       const result = this.importPortableEdition(bytes, receipt, undefined, undefined, sourceId, true);
-      this.db.prepare('UPDATE published_imports SET source=? WHERE publication=?')
-        .run(liveSourcePrefix + sourceId + ':' + receipt, this.publication(result.id, result.revision)!.id);
-      return result;
+      this.pruneLiveSourceHistory(result.id, this.publication(result.id, result.revision)!.id, result.previous);
+      return { id: result.id, revision: result.revision, changed: result.changed };
     });
+  }
+
+  trimLiveSourceHistory(vault: string) {
+    // A caught-up subscription may still have an unbounded cache from an earlier client.
+    const active = this.publication(vault);
+    if (active && this.livePublication(active.id) && this.db.prepare('SELECT 1 FROM publications WHERE vault=? LIMIT 1 OFFSET 3').get(vault)) {
+      this.transaction(() => this.pruneLiveSourceHistory(vault, active.id));
+    }
+  }
+
+  private pruneLiveSourceHistory(vault: string, active: number, previous?: number) {
+    // Keep the immediately displaced edition and the newest other verified import.
+    const expired = this.db.prepare(`SELECT id,manifest_hash,input_hash FROM publications WHERE vault=? AND id<>?
+      ORDER BY (id=?) DESC, id DESC LIMIT -1 OFFSET 2`).all(vault, active, previous ?? active);
+    if (!expired.length) return;
+    const hashes = new Set<string>();
+    const passages = this.db.prepare('SELECT hash FROM passages WHERE publication=?');
+    const reanchor = this.db.prepare(`SELECT t.indexed, min(t.passage) AS replacement FROM live_passage_terms t
+      JOIN passages old ON old.id=t.indexed WHERE old.publication=? GROUP BY t.indexed`);
+    for (const { id, manifest_hash, input_hash } of expired) {
+      hashes.add(String(manifest_hash));
+      hashes.add(String(input_hash));
+      for (const { hash } of passages.all(id)) hashes.add(String(hash));
+      this.db.prepare('DELETE FROM live_passage_terms WHERE passage IN (SELECT id FROM passages WHERE publication=?)').run(id);
+      for (const { indexed, replacement } of reanchor.all(id)) {
+        this.db.prepare(`INSERT INTO passage_index(rowid,parts,specs,words,singles,publication)
+          SELECT p.id,i.parts,i.specs,i.words,i.singles,p.publication FROM passage_index i CROSS JOIN passages p
+          WHERE i.rowid=? AND p.id=?`).run(indexed, replacement);
+        this.db.prepare('UPDATE live_passage_terms SET indexed=? WHERE indexed=?').run(replacement, indexed);
+      }
+      this.db.prepare('DELETE FROM passage_index WHERE rowid IN (SELECT id FROM passages WHERE publication=?)').run(id);
+      this.db.prepare('DELETE FROM passages WHERE publication=?').run(id);
+      this.db.prepare('DELETE FROM published_imports WHERE publication=?').run(id);
+      this.db.prepare('DELETE FROM bi_publication_ownership WHERE publication_id=?').run(id);
+      this.db.prepare('DELETE FROM publications WHERE id=?').run(id);
+    }
+    // Workflow notes and their photos also claim blobs through their manifests.
+    const workflow = this.db.prepare("SELECT * FROM publications WHERE revision GLOB 'workflow-*' AND vault NOT LIKE '%/%'");
+    for (const row of workflow.iterate()) {
+      const snapshot = this.readSnapshot(row as Publication);
+      if (snapshot.publication.publisher !== workflowCardPublisher) continue;
+      for (const { id, ref, sha256: hash } of snapshot.sources) {
+        if (!hash || ref !== workflowSourceRef(snapshot.vault.id, id)) continue;
+        hashes.delete(hash);
+        const { photos } = JSON.parse(this.blob(hash).toString('utf8'));
+        for (const photo of photos) hashes.delete(photo.sha256);
+      }
+    }
+    const remove = this.db.prepare(`DELETE FROM blobs WHERE hash=?
+      AND NOT EXISTS (SELECT 1 FROM publications WHERE manifest_hash=blobs.hash OR input_hash=blobs.hash)
+      AND NOT EXISTS (SELECT 1 FROM passages WHERE hash=blobs.hash)
+      AND NOT EXISTS (SELECT 1 FROM review_uploads WHERE hash=blobs.hash)`);
+    for (const hash of hashes) remove.run(hash);
   }
 
   /**
@@ -681,7 +736,7 @@ export class KnowledgeStore {
         if (recorded?.editionHash !== editionHash || marketplace && known.input_hash !== sha256(marketplace.artifact)) {
           throw new PortableError('knowledge-import-changed');
         }
-        if (!current && last?.id === known.id && known.index_hash === known.manifest_hash) this.activate(id, known.id);
+        if (!live && !current && last?.id === known.id && known.index_hash === known.manifest_hash) this.activate(id, known.id);
       } else {
         const indexed: Snapshot = { ...snapshot, vault: { ...snapshot.vault, id },
           biEdition: { ...(manifest.pluginVersion && { pluginVersion: manifest.pluginVersion }), domains, biBenchmarks: benchmarks.bi,
@@ -691,22 +746,22 @@ export class KnowledgeStore {
         this.writeSnapshot(indexed, marketplace?.artifact ?? bytes, false, undefined, undefined, false, live);
         const stored = this.publication(id, revision)!;
         this.db.prepare('INSERT INTO published_imports VALUES (?,?)').run(stored.id, source);
-        // Git editions are ordered by their signed sequence; the caller activates them.
-        const newer = !gitSubscription && (!last || stored.published_at > last.published_at ||
+        // Ordered Git sources activate after verification, independent of the author clock.
+        const newer = !gitSubscription && !live && (!last || stored.published_at > last.published_at ||
           stored.published_at === last.published_at && compareRevision(revision, last.revision) > 0);
         if (newer) {
           this.activate(id, stored.id);
         }
       }
       if (manifest.classification === 'confidential') this.markConfidential(id);
-      if (gitSubscription) {
+      if (gitSubscription || live) {
         const stored = this.publication(id, revision);
         if (stored && stored.index_hash === stored.manifest_hash) this.activate(id, stored.id);
       }
       const active = this.publication(id);
       if (sourceId && active?.revision !== revision) throw new PortableError('knowledge-import-changed');
       if (introduction && active?.revision === revision) this.writeIntroduction(id, introduction, false);
-      return { id, revision, changed: active?.id !== current?.id };
+      return { id, revision, changed: active?.id !== current?.id, ...(live && { previous: last?.id }) };
     }
   }
 
