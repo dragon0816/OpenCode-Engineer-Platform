@@ -36,14 +36,29 @@ function Test-Exposed($acl, $allowed, $mask) {
 
 # Include generic write/all, delete, delete-child, and changes to ownership or permissions.
 $writeMask = 0x500D0156
+$parentTrusted = @($system, $administrators, 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+function Test-InstallParentAcl($acl) {
+  # Creating a sibling cannot replace an existing pinned directory. Inheritable
+  # rights that reach the install tree are checked separately on that tree.
+  return -not (Test-Exposed $acl $parentTrusted ($writeMask -band (-bnot 0x6)))
+}
+
+function Test-InstallParents($parent) {
+  for (; $null -ne $parent; $parent = $parent.Parent) {
+    if (($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        -not (Test-InstallParentAcl ($parent.GetAccessControl()))) { return $false }
+  }
+  return $true
+}
+
+if ($mode -eq 'parents') {
+  if (Test-InstallParents $root) { Write-Output 'private' } else { Write-Output 'parent' }
+  return
+}
+
 if ($mode -eq 'install') {
   if ($root.GetAccessControl().GetOwner($sidType).Value -ne $administrators) { Write-Output 'owner'; return }
-  # Windows servicing can own system directories such as Program Files.
-  $parentTrusted = @($system, $administrators, 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-  for ($parent = $root.Parent; $null -ne $parent; $parent = $parent.Parent) {
-    if (($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        (Test-Exposed ($parent.GetAccessControl()) $parentTrusted $writeMask)) { Write-Output 'parent'; return }
-  }
+  if (-not (Test-InstallParents $root.Parent)) { Write-Output 'parent'; return }
 }
 
 $mask = if ($mode -eq 'install') { $writeMask } else { 0xD01F01FF }

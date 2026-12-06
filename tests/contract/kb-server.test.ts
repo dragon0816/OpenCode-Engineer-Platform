@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { secureDataRoot } from '../../apps/kb-server/src/acl.ts';
 import { emptyOid, loadConfig, loopback, org, writeNewSecrets } from '../../apps/kb-server/src/config.ts';
@@ -95,6 +96,34 @@ test('KB ACL preflight refuses before creating a root and applies after releasin
       assert.deepEqual(modes, ['preflight', 'secure', 'data']);
       acquireRoot(root)();
     } finally { rmSync(parent, { recursive: true, force: true }); }
+  });
+
+test('KB install parents allow creating siblings but reject replacing or changing the protected path',
+  { skip: process.platform !== 'win32' }, () => {
+    const script = fileURLToPath(new URL('../../scripts/windows/KB-DataAcl.ps1', import.meta.url));
+    const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const command = `
+      $null = . $env:OEP_KB_TEST_ACL_SCRIPT
+      $acl = [Security.AccessControl.DirectorySecurity]::new()
+      foreach ($entry in @(
+        @{ Sddl = 'O:BAD:(A;;FA;;;BA)(A;;0x6;;;AU)'; Expected = $true },
+        @{ Sddl = 'O:BAD:(A;;FA;;;BA)(A;;0x40;;;AU)'; Expected = $false },
+        @{ Sddl = 'O:BAD:(A;;FA;;;BA)(A;;WD;;;AU)'; Expected = $false },
+        @{ Sddl = 'O:AUD:(A;;FA;;;BA)'; Expected = $false }
+      )) {
+        $acl.SetSecurityDescriptorSddlForm($entry.Sddl)
+        if ((Test-InstallParentAcl $acl) -ne $entry.Expected) { throw "Unexpected parent ACL result: $($entry.Sddl)" }
+      }
+      $acl.SetSecurityDescriptorSddlForm('O:BAD:(A;;FA;;;BA)(A;;0x6;;;AU)')
+      if (-not (Test-Exposed $acl $parentTrusted $writeMask)) { throw 'The install directory itself must reject those writes.' }
+      Write-Output 'checked'
+    `;
+    const result = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], {
+      encoding: 'utf8', windowsHide: true,
+      env: { ...process.env, OEP_KB_TEST_ACL_SCRIPT: script, OEP_KB_ACL_MODE: 'parents', OEP_KB_ACL_ACCOUNT: '',
+        OEP_KB_ACL_PATH: requireTestDataDir() },
+    });
+    assert.equal(result.trim(), 'checked');
   });
 
 test('KB legacy lock explains how to recover when its PID still exists', () => {
