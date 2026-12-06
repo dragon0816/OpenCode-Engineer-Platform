@@ -1,7 +1,5 @@
 import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import { parse } from '@iarna/toml';
 import { geminiRunWithPolicy, type GeminiRunPolicy } from './external-cli.ts';
 import { ensureCopyDirectory } from './external-copy.ts';
 import { checkDirectory } from './workspace.ts';
@@ -37,7 +35,8 @@ export function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: 
     const path = relative(cwd, file);
     if (path.includes(',')) throw new Error('Gemini policy path contains a comma');
     writeFileSync(file, content, { flag: 'wx', mode: 0o600 });
-    if (!isDeepStrictEqual(parse(readFileSync(resolve(cwd, path), 'utf8')), { rule: rules })) {
+    // Gemini ignores an unreadable policy file, so read back exactly what it will load.
+    if (readFileSync(resolve(cwd, path), 'utf8') !== content) {
       throw new Error('Gemini policy does not contain the expected deny rules');
     }
     return { args: geminiRunWithPolicy(policy.flags, path), dispose };
