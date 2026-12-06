@@ -379,10 +379,10 @@ test('OpenLab client activates verified editions across two OEP data directories
         `total ${elapsed(acceptedAt, phases.searchable)} (pre-acceptance ${elapsed(pushStarted, acceptedAt)})`);
       measuredCommit = '';
     }
+    firstEdition = last;
     assert(phases.event && phases.fetch && phases.imported && phases.searchable);
     assert(acceptedAt <= phases.event && phases.event <= phases.fetch && phases.fetch <= phases.imported && phases.imported <= phases.searchable);
     assert(phases.searchable - acceptedAt < 10_000);
-    firstEdition = last;
     assert.equal(active.state, 'live');
     assert.equal(consumer.assistantSnapshot(installedVault, active.revision!)?.publication.revision, 'synthetic-live-1');
     const clone = await b.create({ kind: 'service', serviceId, repositoryId, branch: 'main', mode: 'clone' }, build, signal);

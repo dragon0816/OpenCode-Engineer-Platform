@@ -293,11 +293,11 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       const replacement = await host.rotateProxyCertificate();
       try {
         setDefaultCACertificates([...roots, replacement]);
-        const { issuer, fingerprint } = new X509Certificate(replacement);
+        const { issuer, fingerprint256 } = new X509Certificate(replacement);
         await fill(readerBrowser, '#kb-import-source [name=service-token]', viewer.token);
         await press(readerBrowser, '#kb-import-source [data-service-action=connect]');
         const confirmation = locale === 'en' ? 'Confirm this issuer and fingerprint with your administrator' : '請先向系統管理員確認簽發者與指紋';
-        await readerBrowser.ready(`${JSON.stringify([issuer, fingerprint, confirmation])}.every(text =>
+        await readerBrowser.ready(`${JSON.stringify([issuer, fingerprint256, confirmation])}.every(text =>
           document.querySelector('#kb-import-source').textContent.includes(text)) &&
           document.querySelector('#kb-import-source [data-service-action=unpin]').checkVisibility()`);
       } finally {
