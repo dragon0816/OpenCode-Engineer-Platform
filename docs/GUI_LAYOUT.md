@@ -128,6 +128,7 @@
 | 設定／外部工具 | 能力／MCP | 自訂伺服器、信任及重新信任本機 stdio 工具、助理與工作區授權 | <!-- ui:capabilities-mcp -->
 | 知識庫／內容上方 | 知識庫／頁首 | 已發布知識庫選單、讀取與可搜尋狀態、概覽／問答／品質／建置頁籤 | <!-- ui:feature-knowledge-header -->
 | 知識庫／概覽 | 知識庫／概覽 | 應用描述、排名、使用案例、開發者、空狀態 | <!-- ui:feature-knowledge-overview -->
+| 知識庫／概覽 | 匯入快照或訂閱 | 匯入本機、SharePoint 或 Git 快照，或連線至 OEP 知識庫服務並訂閱指定分支。查看即時更新狀態、上次更新時間及提交。 | <!-- ui:feature-knowledge-live -->
 | 知識庫／概覽 | 知識庫／概覽／進階 | 知識庫識別碼、發布版本、結構版本、索引狀態 | <!-- ui:feature-knowledge-advanced -->
 | 知識庫／概覽／索引維護 | 知識庫／概覽／進階 | 重建索引、確認與操作狀態 | <!-- ui:feature-knowledge-index -->
 | 知識庫／概覽 | 知識庫／概覽／更多 | 載入及移除範例知識庫、允許範例供模型回答、操作狀態 | <!-- ui:feature-knowledge-sample -->

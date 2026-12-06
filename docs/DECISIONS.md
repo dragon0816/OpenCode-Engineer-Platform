@@ -3621,3 +3621,26 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Older Gemini builds with `save_memory` have that tool excluded by the legacy flag or denied by the Policy Engine when available. Gemini 0.71.1 writes memory through `write_file` and `replace`. The policy denies both when `file_path` names a `.gemini` directory, including the global `GEMINI.md` and project memory under `.gemini/tmp`. Gemini's `auto_edit` workspace check also blocks writes to the owner's memory outside the working copy. When only legacy flags are available, that workspace check still provides the outside-workspace guard for file edits.
 - An unavailable or timed-out `--help` probe is shown in Settings and Doctor. Runs reuse that result and use the legacy tool flags when the probe cannot identify Policy Engine support. A manual status recheck or a failed run with those flags causes the next check to read the options again.
 - User-configured trusted MCP servers remain available without an OEP tool restriction.
+
+## 2026-12-05 Follow managed Knowledge Service branches in OEP
+
+- Connect by HTTPS and verify the reported service ID. Save the member token in Windows Credential Manager. A LAN deployment can pin its self-signed leaf by SHA-256 fingerprint. Use the same origin and isolated Git configuration for authoring and subscription fetches.
+- Keep one read-only cache per subscribed repository and branch. Treat SSE notifications as hints to check the current branch head, and persist the cursor separately from the installed commit. Reject a diverged or invalid candidate and keep the previous edition searchable. A newly provisioned repository can be cloned before its first edition is published.
+- Activate a verified edition and its receipt in one KnowledgeStore transaction. Store historical passage metadata with its publication and reuse FTS terms for unchanged passage IDs and digests. Assistant grants retain the same installed vault ID across updates. Local folders, OneDrive-synced SharePoint and generic Git remain snapshot imports.
+
+## 2026-12-06 Apply verified Git order and bound live Knowledge Service caches
+
+- Advance a live vault in verified Git commit order regardless of the edition's publication date. A new commit can reactivate a retained revision after matching its edition digest. When history diverges, keep serving the installed edition until the owner verifies the rewrite and resubscribes from the current branch head.
+- Keep the active edition, the immediately displaced edition, and the newest other verified import per live vault when available. Prune older publications, receipts, and passages after verification. Reassign shared FTS rows to retained passages and delete unreferenced blobs. A catch-up check trims older caches even when the Git head is unchanged.
+- Library removal makes a live subscription inactive across restarts and refreshes. An explicit subscription can resume from the prior verified commit. Start stream and refresh work while the Knowledge Base plugin is enabled.
+- Share one event stream per service connection and queue refreshes serially. Older servers use a branch stream with periodic catch-up for every subscription. Push notifications are jittered. HTTP 429 retries use exponential backoff on the open stream.
+- Live Git fetches default to 120 seconds. Set `OEP_KB_LIVE_FETCH_TIMEOUT_MS` to an integer from 1000 through 1800000 before launching OEP to accommodate larger repositories. Limit untrusted leaf inspection to five seconds. After certificate rotation, verify a new self-signed fingerprint or explicitly switch to system trust for the same service identity.
+
+## 2026-12-06 Keep live sync within the member quota and bound import cleanup
+
+- Share the branch list across subscriptions checked together and cache repository identity for five minutes. Spread live metadata cache misses over time. Use events to refresh changed branches and check all subscriptions every two minutes while the shared service stream is open. Keep 30-second checks for older servers with branch-scoped streams. Pause authenticated metadata requests for the server's `Retry-After` window when it returns HTTP 429.
+- Refresh a cached branch list once when a subscription names a missing branch. A newly created branch can be visible to the service before its event arrives.
+- Index passage and publication blob references. Backfill the hashes for workflow note manifests and attachments in the SQLite upgrade, then record new hashes when notes are written. Live imports can check whether a blob is referenced without reading historical workflow editions.
+- Record the chosen resubscription head before fetching it. Check later heads against that commit even if fetching, validating or importing the chosen edition fails.
+- Show the issuer and SHA-256 fingerprint before switching a pinned address to system trust. Ask the user to confirm both with the administrator and renew the offer if the displayed certificate changes before confirmation.
+- Measure one accepted push through event receipt, Git fetch, import and successful retrieval against the ten-second target. Wait for the server's asynchronous reconciliation journal independently of the client's divergence status.

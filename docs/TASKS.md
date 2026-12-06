@@ -1866,3 +1866,30 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] Install the knowledge server on OpenLab01, LAN only (owner approval: service account, ACL, LAN port 3180, cert, WinSW service).
 - [ ] Outside access through a named Cloudflare tunnel: deferred. Owner decided on 2026-12-06 to open the LAN only for now; it needs a domain on the owner's Cloudflare account and IT agreement first.
 - [ ] Wire the plugin's OpenLab01 source to the server (live sync), then a two-PC live test with TP401555.
+
+## 2026-12-05 Add live Knowledge Service subscriptions
+
+- [x] Connect with a member token, confirm the LAN certificate fingerprint, and provision, clone or update BI repositories using the knowledge Git runner.
+- [x] Follow a managed repository branch, resume from the event cursor, verify editions and activate them with incremental search indexing. Add bilingual connection and subscription controls and help.
+- [x] Pass all six live integration cases with pinned Gitea and the simulated tunnel hop. The latest loopback run measured 4.835 seconds from the accepted push to searchable evidence. Verify that 1.0.50 data upgrades with its existing search results intact.
+- [ ] Verify the deployed service from two separate PCs after installation.
+
+## 2026-12-06 Address the live Knowledge Service review
+
+[Decision record](DECISIONS.md#2026-12-06-apply-verified-git-order-and-bound-live-knowledge-service-caches)
+
+- [x] Activate verified Git heads across clock skew and reverts. Resubscribe from the current head to recover from rewritten history.
+- [x] Respect Library removal during refresh and on restart. Tie live background work to the Knowledge Base plugin lifecycle.
+- [x] Bound edition and search history to three verified editions per live vault.
+- [x] Share a service event stream across subscriptions. Retry rate-limited Git transfers with backoff and jitter, and expose fetch timeout and certificate trust recovery.
+- [x] Cover out-of-order editions, reverts, divergence recovery, removal, rate limiting, fetch timeout, certificate transitions, and more than eight subscriptions with synthetic fixtures.
+
+## 2026-12-06 Close the second live Knowledge Service review
+
+[Decision record](DECISIONS.md#2026-12-06-keep-live-sync-within-the-member-quota-and-bound-import-cleanup)
+
+- [x] Coalesce branch metadata across subscriptions, pace cache misses, and respect the member's metadata cooldown. Exercise 30 subscriptions and an injected 60-second `Retry-After` with a simulated clock.
+- [x] Index blob references and migrate workflow attachment hashes from 1.0.50. Exercise GC with 50,000 unrelated passages and with a workflow photo that shares an expired passage's hash.
+- [x] Wait for the reconciliation journal and time every phase of one push-to-search measurement.
+- [x] Show the replacement certificate's issuer and fingerprint in both locales. Prompt for administrator confirmation and require the displayed fingerprint on confirmation.
+- [x] Check Git ancestry from the resubscription head even when its edition fails validation.

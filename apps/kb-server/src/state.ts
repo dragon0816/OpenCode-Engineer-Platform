@@ -213,10 +213,10 @@ export class State {
     return (this.db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM push_audit').get() as { seq: number }).seq;
   }
 
-  replay(kb: string, branch: string, after: number, through = Number.MAX_SAFE_INTEGER, limit = replayLimit) {
-    return this.db.prepare('SELECT seq, kb, branch, oldOid, newOid, pusher, time, kind FROM push_audit ' +
-      'WHERE kb = ? AND branch = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?')
-      .all(kb, branch, after, through, limit) as RecordedPush[];
+  replay(target: { kb: string; branch: string } | undefined, after: number, through = Number.MAX_SAFE_INTEGER, limit = replayLimit) {
+    return this.db.prepare(`SELECT seq, kb, branch, oldOid, newOid, pusher, time, kind FROM push_audit
+      WHERE seq > ? AND seq <= ? ${target ? 'AND kb = ? AND branch = ?' : ''} ORDER BY seq LIMIT ?`)
+      .all(after, through, ...(target ? [target.kb, target.branch] : []), limit) as RecordedPush[];
   }
 
   cursor(seq: number) { return this.epoch + ':' + seq; }

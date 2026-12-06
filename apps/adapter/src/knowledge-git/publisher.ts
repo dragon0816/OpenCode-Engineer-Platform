@@ -329,7 +329,7 @@ export class KnowledgePublisher {
       return { outcome: 'conflict' as const, error: 'remote-changed' };
     }
     // Offline and transient failures stay queued with the same signed release and retry automatically.
-    const queued = reason === 'offline';
+    const queued = reason === 'offline' || reason === 'busy';
     this.state.updateEdition(vault, revision, { state: queued ? 'queued' : 'failed', error: reason });
     return { outcome: queued ? 'queued' as const : 'failed' as const, error: reason };
   }
@@ -337,7 +337,7 @@ export class KnowledgePublisher {
   /** Retries queued pushes, e.g. after the device comes back online. */
   async retryQueued() {
     for (const settings of this.state.publishers()) {
-      const queued = this.state.editions(settings.vault).find(({ state, error }) => state === 'queued' && error === 'offline');
+      const queued = this.state.editions(settings.vault).find(({ state, error }) => state === 'queued' && (error === 'offline' || error === 'busy'));
       if (!queued) continue;
       try { await this.publish(settings.vault, queued.revision, { timeoutMs: publishRetryTimeoutMs }); } catch { /* reported in the view */ }
     }

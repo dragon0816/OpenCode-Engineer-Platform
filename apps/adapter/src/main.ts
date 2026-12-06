@@ -314,6 +314,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     fetchGateway?: typeof fetch; gatewayDetect?: { handoffPath: string; homes: GatewayHomes }; openPreviewBrowser?: typeof openBrowser; companyConnectors?: CompanyConnectors;
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
     pluginCredentials?: CredentialEnvironment['readCredentials']; pluginNetwork?: NonNullable<ConstructorParameters<typeof PluginRuntime>[7]>['request'];
+    knowledgeSourceCredentials?: ConstructorParameters<typeof KnowledgeSources>[3];
     builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener>;
     startupTiming?: (phase: string, started: number) => void;
     /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
@@ -575,7 +576,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const portableContext: PortableContext = { domains: (vault) => builderFor(vault)?.exportDomains(vault) ?? [],
     benchmarkScore: (vault, revision) => builderFor(vault)?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value, localEdition, vaultIdentity: (vault) => knowledgeSources?.binding(vault)?.kbId };
-  const knowledgeSources = knowledgeStore && new KnowledgeSources(pluginRoot, knowledgeStore, portableContext);
+  const knowledgeSources = knowledgeStore && new KnowledgeSources(pluginRoot, knowledgeStore, portableContext, pluginOptions?.knowledgeSourceCredentials);
   let receivingBiDocument = false;
   const externalSources = new ExternalSources(store, chat, root, knowledgeStore);
   const external = new ExternalDelegations(store, dispatcher, externalSources, (id) => events.notify(id, 'delegation'), externalOptions,
@@ -593,7 +594,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     sourceExtraction && knowledgeSources && { extraction: sourceExtraction, sources: knowledgeSources,
       picker: referencePicker ?? pickLocalReference, modelNotes: (aliases) => store.modelNotes(aliases) });
   mailbox.runWorker = pluginRuntime.runEvent.bind(pluginRuntime);
-  plugins.onActivate = (id) => { intake.activated(id); mailbox.kick(); };
+  const deactivatePlugin = plugins.onDeactivate;
+  plugins.onDeactivate = (id) => {
+    deactivatePlugin?.(id);
+    if (id === kbSourcesPlugin) knowledgeSources?.openLab.pause();
+  };
+  plugins.onActivate = (id) => {
+    intake.activated(id);
+    mailbox.kick();
+    if (id === kbSourcesPlugin) knowledgeSources?.openLab.start();
+  };
   delegations.registerWorker(store, chat, telegram.delegationBi, intake);
   delegations.registerExternal(external);
   const projectGitState = join(root, projectGitFolder);
@@ -1344,6 +1354,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       } finally { approved?.finish(false); }
       return;
     }
+    if (knowledgeSources && path === '/api/knowledge/sources/live' && method === 'GET') {
+      send(response, 200, { subscriptions: knowledgeSources.openLab.subscriptions() });
+      return;
+    }
     if (knowledgeSources && path === '/api/knowledge/sources' && method === 'POST') {
       const input = await body(request, 16 * 1024);
       const client = new AbortController();
@@ -1354,7 +1368,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const [path] = await (referencePicker ?? pickLocalReference)(input.kind, input.locale === 'en' ? 'en' : 'zh-TW', client.signal, 'bi-sources');
         if (!response.destroyed) send(response, 200, { path });
       } else {
-        const result = await knowledgeSources.import(input, client.signal).catch(sourceFailure);
+        const result = await (input.kind === 'service' ? knowledgeSources.openLab.handle(input, client.signal) :
+          knowledgeSources.import(input, client.signal)).catch(sourceFailure);
         if (!response.destroyed) send(response, 200, result);
       }
       return;
@@ -3283,6 +3298,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     throw error;
   }
   knowledgeGit?.start();
+  if (plugins.list().some(({ id, status }) => id === kbSourcesPlugin && status === 'enabled')) knowledgeSources?.openLab.start();
   external.checkAll();
   const trustTimer = setInterval(() => {
     try { refreshLocalMcpTrust(); } catch { /* Request-driven refresh will retry. */ }
@@ -3382,7 +3398,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await closed;
       await dispatcher.close();
       await intakeStopped;
-      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), sourceExtraction?.close(), knowledgeGit?.stop(),
+      await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), sourceExtraction?.close(), knowledgeGit?.stop(), knowledgeSources?.openLab.stop(),
         external.close(), terminalsStopped, watchingGateway, ...active]);
       store.close();
     },

@@ -34,7 +34,10 @@ export const knowledgeIntroductionVersion = 7;
 export const biWorkingDeletionVersion = 8;
 export const gitEditionsVersion = 9;
 export const conversionArtifactsVersion = 10;
-export const knowledgeSchemaVersion = conversionArtifactsVersion;
+export const liveSourceIndexVersion = 11;
+export const liveBlobIndexVersion = 12;
+export const knowledgeSchemaVersion = liveBlobIndexVersion;
+const liveSourcePrefix = 'kb-live:';
 
 type ConversionRevision = { revision: number; markdown: string | null; actor: string; at: string; artifact?: string | null };
 type SourceRevision = { source: string; revision: number };
@@ -63,6 +66,44 @@ export function verifyConversionReviews(db: DatabaseSync) {
 
 export function verifyConversionArtifacts(db: DatabaseSync) {
   db.prepare('SELECT artifact FROM bi_conversion_revisions LIMIT 0');
+}
+
+export function verifyLiveSourceIndex(db: DatabaseSync) {
+  db.prepare('SELECT passage, indexed FROM live_passage_terms INDEXED BY live_passage_terms_index LIMIT 0');
+}
+
+export function verifyLiveBlobIndex(db: DatabaseSync) {
+  db.prepare('SELECT hash FROM passages INDEXED BY passages_hash LIMIT 0');
+  db.prepare('SELECT manifest_hash FROM publications INDEXED BY publications_manifest_hash LIMIT 0');
+  db.prepare('SELECT input_hash FROM publications INDEXED BY publications_input_hash LIMIT 0');
+  db.prepare('SELECT hash FROM workflow_source_blobs LIMIT 0');
+}
+
+// Legacy workflow editions keep their raw notes and photo hashes in content-addressed manifests.
+export function* workflowSourceBlobHashes(db: DatabaseSync) {
+  const versions = db.prepare("SELECT manifest_hash FROM publications WHERE revision GLOB 'workflow-*' AND vault NOT LIKE '%/%'");
+  const blob = db.prepare('SELECT bytes FROM blobs WHERE hash=?');
+  const json = (hash: string) => {
+    const { bytes } = blob.get(hash) ?? {};
+    if (!(bytes instanceof Uint8Array) || sha256(bytes) !== hash) throw new Error('Knowledge blob checksum mismatch');
+    return JSON.parse(Buffer.from(bytes).toString('utf8'));
+  };
+  const manifests = new Set<string>();
+  const hashes = new Set<string>();
+  for (const { manifest_hash } of versions.iterate()) {
+    const snapshot = validateSnapshot(json(String(manifest_hash)));
+    if (snapshot.publication.publisher !== workflowCardPublisher) continue;
+    for (const { id, ref, sha256: hash } of snapshot.sources) {
+      if (!hash || manifests.has(hash) || ref !== workflowSourceRef(snapshot.vault.id, id)) continue;
+      manifests.add(hash);
+      const { photos } = json(hash) as { photos: { sha256: string }[] };
+      for (const reference of [hash, ...photos.map(photo => photo.sha256)]) {
+        if (hashes.has(reference)) continue;
+        hashes.add(reference);
+        yield reference;
+      }
+    }
+  }
 }
 
 const benchmarksMigration = `
@@ -139,6 +180,7 @@ export class KnowledgeStore {
   private readonly ownsBi: boolean;
   private readonly hasCardDecisions: boolean;
   private readonly hasGitEditions: boolean;
+  private readonly hasLiveIndex: boolean;
   private readonly path: string;
 
   constructor(path: string, readOnly = false) {
@@ -206,6 +248,22 @@ export class KnowledgeStore {
             this.db.exec(`ALTER TABLE bi_conversion_revisions ADD COLUMN artifact TEXT;
               PRAGMA user_version=${conversionArtifactsVersion};`);
           }
+          if (version < liveSourceIndexVersion) {
+            this.db.exec(`CREATE TABLE live_passage_terms (
+                passage INTEGER PRIMARY KEY REFERENCES passages(id), indexed INTEGER NOT NULL REFERENCES passages(id)
+              ) STRICT;
+              CREATE INDEX live_passage_terms_index ON live_passage_terms(indexed);
+              PRAGMA user_version=${liveSourceIndexVersion};`);
+          }
+          if (version < liveBlobIndexVersion) {
+            this.db.exec(`CREATE INDEX IF NOT EXISTS passages_hash ON passages(hash);
+              CREATE INDEX IF NOT EXISTS publications_manifest_hash ON publications(manifest_hash);
+              CREATE INDEX IF NOT EXISTS publications_input_hash ON publications(input_hash);
+              CREATE TABLE IF NOT EXISTS workflow_source_blobs (hash TEXT PRIMARY KEY REFERENCES blobs(hash)) STRICT;`);
+            const keep = this.db.prepare('INSERT OR IGNORE INTO workflow_source_blobs VALUES (?)');
+            for (const hash of workflowSourceBlobHashes(this.db)) keep.run(hash);
+            this.db.exec(`PRAGMA user_version=${liveBlobIndexVersion}`);
+          }
         });
       }
       if (readOnly && version >= importedKnowledgeVersion) verifyPublishedImports(this.db);
@@ -221,6 +279,9 @@ export class KnowledgeStore {
         this.db.prepare('SELECT review FROM stale_bi_working_reviews LIMIT 0');
       }
       if (currentVersion >= gitEditionsVersion) verifyGitEditions(this.db);
+      this.hasLiveIndex = currentVersion >= liveSourceIndexVersion;
+      if (this.hasLiveIndex) verifyLiveSourceIndex(this.db);
+      if (currentVersion >= liveBlobIndexVersion) verifyLiveBlobIndex(this.db);
       this.hasGitEditions = currentVersion >= gitEditionsVersion;
       this.ownsBi = currentVersion >= biOwnershipVersion;
       this.hasCardDecisions = currentVersion >= cardReviewVersion;
@@ -379,8 +440,13 @@ export class KnowledgeStore {
       const { snapshot, revision, card, rawData } = workflowCardEdition(input, current && this.readSnapshot(current),
         current?.published_at ?? 0, Date.now());
       if (rawData) {
+        const keep = this.db.prepare('INSERT OR IGNORE INTO workflow_source_blobs VALUES (?)');
         this.putBlob(rawData.hash, rawData.manifest);
-        for (const { bytes, sha256 } of rawData.attachments) this.putBlob(sha256, bytes);
+        keep.run(rawData.hash);
+        for (const { bytes, sha256 } of rawData.attachments) {
+          this.putBlob(sha256, bytes);
+          keep.run(sha256);
+        }
       }
       markLocal(input.vault.id, revision);
       this.writeSnapshot(snapshot, Buffer.from(canonical(snapshot)), false);
@@ -409,14 +475,21 @@ export class KnowledgeStore {
     return validateSnapshot(JSON.parse(this.blob(publication.manifest_hash).toString('utf8')));
   }
 
-  private index(publication: number, hash: string, snapshot: Snapshot) {
+  private index(publication: number, hash: string, snapshot: Snapshot, live = false, previous?: number) {
     const insertPassage = this.db.prepare('INSERT INTO passages(publication, passage, source, locator, hash) VALUES (?, ?, ?, ?, ?)');
     const insertIndex = this.db.prepare('INSERT INTO passage_index(rowid,parts,specs,words,singles,publication) VALUES (?, ?, ?, ?, ?, ?)');
+    const link = live ? this.db.prepare('INSERT INTO live_passage_terms VALUES (?,?)') : undefined;
+    const reusable = previous === undefined ? undefined : new Map(this.db.prepare(`SELECT p.passage, p.hash, terms.indexed
+      FROM passages p JOIN live_passage_terms terms ON terms.passage=p.id WHERE p.publication=?`).all(previous)
+      .map(row => [String(row.passage), { hash: row.hash, indexed: Number(row.indexed) }]));
     for (const passage of snapshot.passages) {
       const bytes = Buffer.from(passage.text);
       this.putBlob(passage.sha256, bytes);
       const { lastInsertRowid } = insertPassage.run(publication, passage.id, passage.sourceId, passage.locator, passage.sha256);
-      insertIndex.run(lastInsertRowid, ...indexedTerms(passage.text), publication);
+      const prior = reusable?.get(passage.id);
+      const indexed = prior?.hash === passage.sha256 ? prior.indexed : lastInsertRowid;
+      if (indexed === lastInsertRowid) insertIndex.run(lastInsertRowid, ...indexedTerms(passage.text), publication);
+      link?.run(lastInsertRowid, indexed);
     }
     this.db.prepare('UPDATE publications SET index_hash=? WHERE id=?').run(hash, publication);
   }
@@ -510,6 +583,15 @@ export class KnowledgeStore {
     }));
   }
 
+  liveSourceEditions(includeInactive = false) {
+    return this.db.prepare(`SELECT v.id AS vault, i.source, ${this.activeFilter} AS active
+      FROM vaults v JOIN published_imports i ON i.publication=v.publication
+      WHERE substr(i.source,1,length(?))=? AND (${this.activeFilter} OR ?)`)
+      .all(liveSourcePrefix, liveSourcePrefix, Number(includeInactive)).map(({ vault, source, active }) => ({
+        vault: String(vault), receipt: String(source).slice(String(source).indexOf(':', liveSourcePrefix.length) + 1), active: Boolean(active),
+      }));
+  }
+
   portableEdition(vault: string, revision: string, extraDomains: Parameters<typeof editionDomains>[1] = []) {
     const publication = this.publication(vault);
     if (!publication || publication.revision !== revision) throw new PortableError('knowledge-import-changed');
@@ -555,6 +637,64 @@ export class KnowledgeStore {
       }
       return result;
     });
+  }
+
+  importLiveSourceEdition(bytes: Buffer, sourceId: string, receipt: string, restore = false) {
+    return this.transaction(() => {
+      const prefix = liveSourcePrefix + sourceId + ':';
+      if (!restore && this.db.prepare(`SELECT 1 FROM inactive_vaults i JOIN vaults v ON v.id=i.vault
+        JOIN published_imports p ON p.publication=v.publication WHERE substr(p.source,1,length(?))=?`).get(prefix, prefix)) {
+        throw new PortableError('knowledge-import-changed');
+      }
+      const result = this.importPortableEdition(bytes, receipt, undefined, undefined, sourceId, true);
+      const active = this.publication(result.id, result.revision)!.id;
+      this.db.prepare('UPDATE published_imports SET source=? WHERE publication=?').run(prefix + receipt, active);
+      this.pruneLiveSourceHistory(result.id, active, result.previous);
+      return { id: result.id, revision: result.revision, changed: result.changed };
+    });
+  }
+
+  trimLiveSourceHistory(vault: string) {
+    // A caught-up subscription may still have an unbounded cache from an earlier client.
+    const active = this.publication(vault);
+    if (active && this.livePublication(active.id) && this.db.prepare('SELECT 1 FROM publications WHERE vault=? LIMIT 1 OFFSET 3').get(vault)) {
+      this.transaction(() => this.pruneLiveSourceHistory(vault, active.id));
+    }
+  }
+
+  private pruneLiveSourceHistory(vault: string, active: number, previous?: number) {
+    // Keep the immediately displaced edition and the newest other verified import.
+    const expired = this.db.prepare(`SELECT id,manifest_hash,input_hash FROM publications WHERE vault=? AND id<>?
+      ORDER BY (id=?) DESC, id DESC LIMIT -1 OFFSET 2`).all(vault, active, previous ?? active);
+    if (!expired.length) return;
+    const hashes = new Set<string>();
+    const passages = this.db.prepare('SELECT hash FROM passages WHERE publication=?');
+    const reanchor = this.db.prepare(`SELECT t.indexed, min(t.passage) AS replacement FROM live_passage_terms t
+      JOIN passages old ON old.id=t.indexed WHERE old.publication=? GROUP BY t.indexed`);
+    for (const { id, manifest_hash, input_hash } of expired) {
+      hashes.add(String(manifest_hash));
+      hashes.add(String(input_hash));
+      for (const { hash } of passages.all(id)) hashes.add(String(hash));
+      this.db.prepare('DELETE FROM live_passage_terms WHERE passage IN (SELECT id FROM passages WHERE publication=?)').run(id);
+      for (const { indexed, replacement } of reanchor.all(id)) {
+        this.db.prepare(`INSERT INTO passage_index(rowid,parts,specs,words,singles,publication)
+          SELECT p.id,i.parts,i.specs,i.words,i.singles,p.publication FROM passage_index i CROSS JOIN passages p
+          WHERE i.rowid=? AND p.id=?`).run(indexed, replacement);
+        this.db.prepare('UPDATE live_passage_terms SET indexed=? WHERE indexed=?').run(replacement, indexed);
+      }
+      this.db.prepare('DELETE FROM passage_index WHERE rowid IN (SELECT id FROM passages WHERE publication=?)').run(id);
+      this.db.prepare('DELETE FROM passages WHERE publication=?').run(id);
+      this.db.prepare('DELETE FROM published_imports WHERE publication=?').run(id);
+      this.db.prepare('DELETE FROM bi_publication_ownership WHERE publication_id=?').run(id);
+      this.db.prepare('DELETE FROM publications WHERE id=?').run(id);
+    }
+    const remove = this.db.prepare(`DELETE FROM blobs WHERE hash=?
+      AND NOT EXISTS (SELECT 1 FROM publications WHERE manifest_hash=blobs.hash)
+      AND NOT EXISTS (SELECT 1 FROM publications WHERE input_hash=blobs.hash)
+      AND NOT EXISTS (SELECT 1 FROM passages WHERE hash=blobs.hash)
+      AND NOT EXISTS (SELECT 1 FROM review_uploads WHERE hash=blobs.hash)
+      AND NOT EXISTS (SELECT 1 FROM workflow_source_blobs WHERE hash=blobs.hash)`);
+    for (const hash of hashes) remove.run(hash);
   }
 
   /**
@@ -620,13 +760,13 @@ export class KnowledgeStore {
   }
 
   private importPortableEdition(bytes: Buffer, name: string, marketplace?: { binding: string; namespace: string; source: string; artifact: Buffer },
-    gitSubscription?: string, sourceId?: string) {
+    gitSubscription?: string, sourceId?: string, live = false) {
     const { manifest, snapshot, editionHash, domains, benchmarks, introduction, benchmarkScore } = readPortable(bytes);
     const scope = marketplace ? ['marketplace', marketplace.binding, marketplace.namespace] : gitSubscription ? ['git', gitSubscription] :
-      sourceId ? ['kb-source', sourceId] : ['file'];
+      sourceId ? [live ? 'kb-live' : 'kb-source', sourceId] : ['file'];
     const id = 'oepkb/' + sha256(canonical([...scope, snapshot.vault.id]));
     const prefix = marketplace ? 'marketplace:' + marketplace.binding + ':' : gitSubscription ? 'git:' + gitSubscription + ':' :
-      sourceId ? 'kb-source:' + sourceId + ':' : 'oepkb:';
+      sourceId ? (live ? liveSourcePrefix : 'kb-source:') + sourceId + ':' : 'oepkb:';
     const source = marketplace?.source ?? prefix + name;
     const fileHash = sha256(bytes);
     const revision = snapshot.publication.revision;
@@ -643,32 +783,32 @@ export class KnowledgeStore {
         if (recorded?.editionHash !== editionHash || marketplace && known.input_hash !== sha256(marketplace.artifact)) {
           throw new PortableError('knowledge-import-changed');
         }
-        if (!current && last?.id === known.id && known.index_hash === known.manifest_hash) this.activate(id, known.id);
+        if (!live && !current && last?.id === known.id && known.index_hash === known.manifest_hash) this.activate(id, known.id);
       } else {
         const indexed: Snapshot = { ...snapshot, vault: { ...snapshot.vault, id },
           biEdition: { ...(manifest.pluginVersion && { pluginVersion: manifest.pluginVersion }), domains, biBenchmarks: benchmarks.bi,
             ...(benchmarkScore !== undefined && { benchmarkScore }) },
           portableImport: { fileHash, editionHash } };
         this.putBlob(fileHash, bytes);
-        this.writeSnapshot(indexed, marketplace?.artifact ?? bytes, false, undefined, undefined, false);
+        this.writeSnapshot(indexed, marketplace?.artifact ?? bytes, false, undefined, undefined, false, live);
         const stored = this.publication(id, revision)!;
         this.db.prepare('INSERT INTO published_imports VALUES (?,?)').run(stored.id, source);
-        // Git editions are ordered by their signed sequence; the caller activates them.
-        const newer = !gitSubscription && (!last || stored.published_at > last.published_at ||
+        // Ordered Git sources activate after verification, independent of the author clock.
+        const newer = !gitSubscription && !live && (!last || stored.published_at > last.published_at ||
           stored.published_at === last.published_at && compareRevision(revision, last.revision) > 0);
         if (newer) {
           this.activate(id, stored.id);
         }
       }
       if (manifest.classification === 'confidential') this.markConfidential(id);
-      if (gitSubscription) {
+      if (gitSubscription || live) {
         const stored = this.publication(id, revision);
         if (stored && stored.index_hash === stored.manifest_hash) this.activate(id, stored.id);
       }
       const active = this.publication(id);
       if (sourceId && active?.revision !== revision) throw new PortableError('knowledge-import-changed');
       if (introduction && active?.revision === revision) this.writeIntroduction(id, introduction, false);
-      return { id, revision, changed: active?.id !== current?.id };
+      return { id, revision, changed: active?.id !== current?.id, ...(live && { previous: last?.id }) };
     }
   }
 
@@ -698,6 +838,20 @@ export class KnowledgeStore {
     return Boolean(this.db.prepare("SELECT 1 FROM published_imports WHERE publication=? AND substr(source,1,12)='marketplace:'").get(id));
   }
 
+  private livePublication(id: number) {
+    return this.hasLiveIndex && Boolean(this.db.prepare("SELECT 1 FROM published_imports WHERE publication=? AND substr(source,1,8)='kb-live:'").get(id));
+  }
+
+  private indexedMatches(publication: Publication, order: 'browse' | 'retrieve') {
+    const live = this.livePublication(publication.id);
+    const join = live ? 'JOIN live_passage_terms t ON t.indexed=passage_index.rowid CROSS JOIN passages p ON p.id=t.passage' :
+      'CROSS JOIN passages p ON p.id=passage_index.rowid';
+    return this.db.prepare(`SELECT p.passage, p.source, p.locator, p.hash, bm25(passage_index, 12, 8, 3, 1) AS score
+      FROM passage_index ${join} WHERE passage_index MATCH ? AND p.publication=?
+      ${!live && order === 'retrieve' ? 'AND passage_index.publication=p.publication' : ''}
+      ${order === 'browse' ? 'ORDER BY score, p.passage LIMIT 25' : 'ORDER BY p.passage'}`);
+  }
+
   removePublishedImport(vault: string, revision: string) {
     return this.transaction(() => {
       const publication = this.publication(vault);
@@ -708,7 +862,7 @@ export class KnowledgeStore {
     });
   }
 
-  private writeSnapshot(snapshot: Snapshot, input: Uint8Array, allowModel: boolean, reviewID?: string, midCommit?: () => void, activate = true) {
+  private writeSnapshot(snapshot: Snapshot, input: Uint8Array, allowModel: boolean, reviewID?: string, midCommit?: () => void, activate = true, live = false) {
     validateSnapshot(snapshot);
     const bytes = Buffer.from(canonical(snapshot));
     const hash = sha256(bytes);
@@ -745,7 +899,7 @@ export class KnowledgeStore {
     const id = Number(lastInsertRowid);
     if (this.ownsBi && vault.kind === 'bi') this.db.prepare("INSERT INTO bi_publication_ownership VALUES (?,'bi',?)")
       .run(id, reviewID ?? null);
-    this.index(id, hash, snapshot);
+    this.index(id, hash, snapshot, live, live ? current?.id : undefined);
     const revisionOrder = current ? compareRevision(publication.revision, current.revision) : 0;
     const newer = current && (publishedAt > current.published_at ||
       publishedAt === current.published_at && revisionOrder > 0);
@@ -1538,12 +1692,7 @@ const schema = this.reviewSchema(vault, base);
     if (typeof input.query === 'string') {
       const query = matchQuery(input.query);
       const ready = publication.index_hash === publication.manifest_hash;
-      // Drive the join from the FTS matches so SQLite probes each matching passage by rowid.
-      const matches = query && ready ? this.db.prepare(`
-        SELECT p.passage FROM passage_index CROSS JOIN passages p ON p.id=passage_index.rowid
-        WHERE passage_index MATCH ? AND p.publication=?
-        ORDER BY bm25(passage_index, 12, 8, 3, 1), p.passage LIMIT 25
-      `).all(query, publication.id) : [];
+      const matches = query && ready ? this.indexedMatches(publication, 'browse').all(query, publication.id) : [];
       return { ready, passages: matches.map(({ passage }) => view.describePassage(String(passage))) };
     }
     return view.list(input);
@@ -1583,12 +1732,7 @@ const schema = this.reviewSchema(vault, base);
           ...(source.sha256 && { sourceSha256: source.sha256 }), ...(original.cardId && { cardId: original.cardId }) });
         groups.set(key, group);
       }
-      const matches = this.db.prepare(`
-        SELECT p.passage, p.source, p.locator, p.hash, bm25(passage_index, 12, 8, 3, 1) AS score
-        FROM passage_index JOIN passages p ON p.id=passage_index.rowid
-        WHERE passage_index MATCH ? AND passage_index.publication=? AND p.publication=?
-        ORDER BY p.passage
-      `).iterate(query, publication.id, publication.id);
+      const matches = this.indexedMatches(publication, 'retrieve').iterate(query, publication.id);
       const candidates = new Map<string, { id: string; anchored: boolean; rank: number }>();
       const rank = evidenceRanker(question);
       const anchors = snapshot.repository && passageAnchor(question);
@@ -1646,10 +1790,14 @@ const schema = this.reviewSchema(vault, base);
   rebuild() {
     return this.transaction(() => {
       const publications = this.db.prepare('SELECT * FROM publications ORDER BY id').all() as unknown as Publication[];
+      if (this.hasLiveIndex) this.db.exec('DELETE FROM live_passage_terms');
       this.db.exec('DELETE FROM passage_index; DELETE FROM passages;');
+      const previous = new Map<string, number>();
       for (const publication of publications) {
         this.blob(publication.input_hash);
-        this.index(publication.id, publication.manifest_hash, this.readSnapshot(publication));
+        const live = this.livePublication(publication.id);
+        this.index(publication.id, publication.manifest_hash, this.readSnapshot(publication), live, previous.get(publication.vault));
+        if (live) previous.set(publication.vault, publication.id);
       }
       this.db.exec("INSERT INTO passage_index(passage_index) VALUES ('integrity-check')");
       return publications.length;

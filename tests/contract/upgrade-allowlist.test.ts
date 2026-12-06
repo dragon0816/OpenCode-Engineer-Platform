@@ -19,7 +19,8 @@ import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-c
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
 import { legacyScheduledRows } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
-import { knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { gitSnapshot } from '../fixtures/knowledge/git.ts';
+import { conversionArtifactsVersion, knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 
 // Tables present before any upgrade-tracked addition; everything else must be allow-listed.
 const original = new Set(['runs', 'run_events']);
@@ -62,7 +63,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
     { file: web, prior: 26, latest: webLedgerVersion,
       tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39, 40].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
     { file: knowledge, prior: 6, latest: knowledgeSchemaVersion,
-      tables: [7, 8, 9].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
+      tables: [7, 8, 9, 11].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
   for (const { file, prior, latest, tables } of historical) {
     using db = new DatabaseSync(file);
@@ -86,6 +87,46 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
     }
   }
   run(snapshot, ['reconcile-upgrade', data, copy]);
+});
+
+test('a 1.0.50 KnowledgeStore adds live indexes and preserves searchable editions and workflow attachments', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'kb-live-upgrade-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const file = join(data, 'knowledge.sqlite');
+  const edition = gitSnapshot();
+  const original = new KnowledgeStore(file);
+  original.import(edition, Buffer.from('synthetic published edition'));
+  const oldEvidence = original.retrieve(edition.vault.id, 'tuner Bravo');
+  assert(oldEvidence?.passages.length);
+  const workflowVault = { id: 'synthetic-workflow', title: 'Synthetic notes', type: 'meeting-note' };
+  const attachment = Buffer.from('Synthetic legacy attachment');
+  const id = 'f'.repeat(64);
+  original.upsertWorkflowCard({ vault: workflowVault, id, operation: 'synthetic-create', fields: {}, confidence: {}, provenance: {},
+    raw: { text: 'Synthetic note', metadata: {}, photos: [{ bytes: attachment, mime: 'image/png', ocr: null }] } }, () => {});
+  const oldArchive = original.workflowCardSource(workflowVault.id, id);
+  assert(oldArchive);
+  original.close();
+  {
+    using db = new DatabaseSync(file);
+    db.exec(`DROP TABLE IF EXISTS workflow_source_blobs; DROP INDEX IF EXISTS passages_hash;
+      DROP INDEX IF EXISTS publications_input_hash; DROP INDEX IF EXISTS publications_manifest_hash;
+      DROP TABLE live_passage_terms; PRAGMA user_version=${conversionArtifactsVersion}`);
+  }
+  backup(data, copy);
+  const result = JSON.parse(migrate(data))['knowledge.sqlite'];
+  assert.deepEqual([result.before.userVersion, result.after.userVersion], [conversionArtifactsVersion, knowledgeSchemaVersion]);
+  assert.equal(result.after.counts.live_passage_terms, 0);
+  assert.equal(result.after.counts.workflow_source_blobs, 2);
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+  const upgraded = new KnowledgeStore(file, true);
+  try {
+    assert.deepEqual(upgraded.retrieve(edition.vault.id, 'tuner Bravo'), oldEvidence);
+    assert.deepEqual(upgraded.workflowCardSource(workflowVault.id, id), oldArchive);
+  }
+  finally { upgraded.close(); }
 });
 
 test('a 1.0.20 data folder gains host grants and terminal proposals without losing existing changes', (t) => {

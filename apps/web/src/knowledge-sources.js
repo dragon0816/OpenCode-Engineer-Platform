@@ -1,5 +1,5 @@
 import { errorText, request } from './api.js';
-import { formatDate, getLocale, LocalizedError, message, optionText, setText } from './i18n.js';
+import { formatDate, getLocale, joinText, LocalizedError, message, optionText, setText } from './i18n.js';
 
 const endpoint = '/api/knowledge/sources';
 const kinds = {
@@ -31,15 +31,36 @@ const issues = {
   'git-invalid-tree': message('kbSources.git-invalid-tree'),
   'git-push-unknown': message('kbSources.git-push-unknown'),
   'git-missing': message('kbSources.git-missing'),
+  'git-busy': message('kbSources.git-busy'),
   'git-offline': message('kbSources.git-offline'),
   'git-auth': message('kbSources.git-auth'),
   'git-rejected': message('kbSources.git-rejected'),
   'git-not-found': message('kbSources.git-not-found'),
   'git-cancelled': message('kbSources.git-cancelled'),
   'git-timeout': message('kbSources.git-timeout'),
+  'git-too-large': message('kbSources.git-too-large'),
   'git-failed': message('kbSources.git-failed'),
   'knowledge-package-sensitive': message('kbSources.knowledge-package-sensitive'),
+  'knowledge-package-invalid': message('kbSources.knowledge-package-invalid'),
   'knowledge-import-changed': message('kbSources.knowledge-import-changed'),
+  'service-url': message('kbSources.service-url'),
+  'service-connect': message('kbSources.service-connect'),
+  'service-state': message('kbSources.service-state'),
+  'service-credentials': message('kbSources.service-credentials'),
+  'service-certificate': message('kbSources.service-certificate'),
+  'service-offline': message('kbSources.service-offline'),
+  'service-auth': message('kbSources.service-auth'),
+  'service-too-large': message('kbSources.service-too-large'),
+  'service-conflict': message('kbSources.service-conflict'),
+  'service-busy': message('kbSources.service-busy'),
+  'service-protocol': message('kbSources.service-protocol'),
+  'service-repository': message('kbSources.service-repository'),
+  'service-bi-only': message('kbSources.service-bi-only'),
+  'live-unavailable': message('kbSources.live-unavailable'),
+  'live-branch-missing': message('kbSources.live-branch-missing'),
+  'live-diverged': message('kbSources.live-diverged'),
+  'live-fetch-timeout': message('kbSources.live-fetch-timeout'),
+  'live-unpublished': message('kbSources.live-unpublished'),
 };
 
 export function sourceResult(result) {
@@ -47,10 +68,16 @@ export function sourceResult(result) {
   if (result?.issue === 'conflict-copy') throw new LocalizedError(message('kbSources.conflict-copy', { file }));
   if (result?.issue === 'git-secret') throw new LocalizedError(message('kbSources.git-secret', { file }));
   if (result?.issue) {
-    throw new LocalizedError(Object.hasOwn(issues, result.issue) ? issues[result.issue] : message('kbSources.operation-failed'));
+    throw new LocalizedError(issueMessage(result.issue));
   }
   return result;
 }
+
+function issueMessage(issue) {
+  return Object.hasOwn(issues, issue) ? issues[issue] : message('kbSources.operation-failed');
+}
+
+const serviceRequest = (action, data = {}, signal) => request(endpoint, { data: { ...data, kind: 'service', action }, signal });
 
 function node(tag, value) {
   const el = document.createElement(tag);
@@ -103,6 +130,161 @@ export function sourceStop(id) {
   } };
 }
 
+function servicePicker(id, importing, changed) {
+  const panel = node('div');
+  panel.hidden = true;
+  const url = input('service-url');
+  url.type = 'url';
+  const token = input('service-token', 2560);
+  token.type = 'password';
+  token.autocomplete = 'new-password';
+  const identity = status();
+  const feedback = status();
+  const trustConfirmation = node('p', message('kbSources.confirm-system-trust'));
+  const mode = node('select');
+  mode.name = 'service-mode';
+  mode.append(optionText(message('kbSources.init'), 'init'), optionText(message('kbSources.clone'), 'clone'));
+  const repository = node('select');
+  repository.name = 'repository';
+  const branch = node('select');
+  branch.name = 'service-branch';
+  const branchName = input('service-new-branch', 240);
+  const branchActions = node('details');
+  const picker = node('div');
+  const modeField = label(message('kbSources.git-mode'), mode);
+  const catalog = node('div');
+  const operation = sourceStop(id + '-service-stop');
+  let connection, offer, systemTrust, busy, loaded, initialization;
+  const connect = button(message('kbSources.connect'), () => void run(signal => signIn(signal)));
+  connect.dataset.serviceAction = 'connect';
+  const trust = button(message('kbSources.trust'), () => void run(signal => signIn(signal, offer)));
+  trust.dataset.serviceAction = 'trust';
+  const unpin = button(message('kbSources.unpin'), () => void run(signal => signIn(signal, systemTrust, true)));
+  unpin.dataset.serviceAction = 'unpin';
+  const list = button(message('kbSources.refresh-repositories'), () => void run(loadRepositories));
+  const create = button(message('kbSources.create-remote-branch'), () => void run(async signal => {
+    const { branch: created } = sourceResult(await serviceRequest('create-branch', { serviceId: connection.serviceId,
+      repositoryId: repository.value, branch: branchName.value.trim(), from: branch.value }, signal));
+    branchName.value = '';
+    await loadBranches(signal, created.name);
+  }));
+  branchActions.append(node('summary', message('kbSources.create-remote-branch')), label(message('kbSources.new-branch'), branchName), create);
+  catalog.append(label(message('kbSources.repositories'), repository), label(message('kbSources.remote-branches'), branch), list);
+  if (!importing) catalog.append(branchActions);
+  picker.append(...(importing ? [] : [modeField]), catalog);
+  panel.append(label(message('kbSources.service-url-label'), url), label(message('kbSources.token'), token),
+    connect, trust, unpin, operation.button, feedback, trustConfirmation, identity, picker);
+
+  const needsRepository = () => importing || mode.value === 'clone';
+  function draw() {
+    picker.hidden = !connection;
+    catalog.hidden = !needsRepository();
+    branchActions.hidden = !branch.value;
+    trust.hidden = !offer;
+    unpin.hidden = !systemTrust;
+    trustConfirmation.hidden = !systemTrust;
+    connect.disabled = busy || !url.value.trim() || !token.value.trim();
+    trust.disabled = unpin.disabled = connect.disabled;
+    create.disabled = busy || !branchName.value.trim() || !branch.value;
+    for (const field of [url, token, mode, repository, branch, list, branchName]) field.disabled = Boolean(busy);
+    changed();
+  }
+
+  function show(value) {
+    connection = value;
+    if (!connection) return;
+    url.value = connection.origin;
+    setText(identity, message('kbSources.service-identity', { ...connection, fingerprint: connection.fingerprint ?? 'HTTPS' }));
+  }
+
+  async function signIn(signal, fingerprint, useSystemTrust) {
+    const result = await serviceRequest('connect', { url: url.value.trim(), token: token.value, fingerprint, useSystemTrust }, signal);
+    systemTrust = result.issue === 'service-use-system-trust' ? result.fingerprint : undefined;
+    offer = undefined;
+    if (systemTrust) {
+      setText(feedback, message('kbSources.service-use-system-trust', result));
+      return;
+    }
+    if (result.issue === 'service-trust' && result.fingerprint) {
+      offer = result.fingerprint;
+      setText(feedback, message('kbSources.fingerprint', { fingerprint: offer }));
+      return;
+    }
+    token.value = '';
+    offer = undefined;
+    sourceResult(result);
+    show(result.connection);
+    if (needsRepository()) await loadRepositories(signal);
+  }
+
+  async function loadBranches(signal, preferred) {
+    branch.replaceChildren();
+    if (!repository.value) return;
+    const { branches } = sourceResult(await serviceRequest('branches', { serviceId: connection.serviceId, repositoryId: repository.value }, signal));
+    branch.append(...branches.map(item => optionText(item.name, item.name)));
+    if (branches.some(item => item.name === preferred)) branch.value = preferred;
+  }
+
+  async function loadRepositories(signal) {
+    const selected = repository.value;
+    const selectedBranch = branch.value;
+    repository.replaceChildren();
+    branch.replaceChildren();
+    const { repositories } = sourceResult(await serviceRequest('repositories', { serviceId: connection.serviceId }, signal));
+    const choices = importing ? repositories : repositories.filter(item => item.kind === 'bi');
+    repository.append(...choices.map(item => optionText(item.name, item.id)));
+    if (choices.some(item => item.id === selected)) repository.value = selected;
+    await loadBranches(signal, selected === repository.value && selectedBranch || choices.find(item => item.id === repository.value)?.defaultBranch);
+    if (!choices.length) setText(feedback, message('kbSources.no-repositories'));
+  }
+
+  async function run(action) {
+    if (busy) return;
+    busy = true;
+    setText(feedback, message('kbSources.working'));
+    draw();
+    try {
+      await operation.run(async signal => { setText(feedback, ''); await action(signal); });
+    } catch (error) { setText(feedback, errorText(error)); }
+    finally { busy = false; draw(); }
+  }
+
+  url.addEventListener('input', () => {
+    if (offer || systemTrust) setText(feedback, '');
+    offer = systemTrust = undefined;
+    if (connection && url.value.trim() !== connection.origin) {
+      connection = undefined;
+      setText(identity, '');
+    }
+    draw();
+  });
+  token.addEventListener('input', draw);
+  branchName.addEventListener('input', draw);
+  branch.addEventListener('change', draw);
+  repository.addEventListener('change', () => void run(loadBranches));
+  mode.addEventListener('change', () => {
+    draw();
+    if (needsRepository() && connection) void run(loadRepositories);
+  });
+  return { panel, show(visible) {
+    panel.hidden = !visible;
+    if (visible && !loaded) {
+      loaded = true;
+      void run(async signal => {
+        show(sourceResult(await serviceRequest('connection', {}, signal)).connection);
+        if (connection && needsRepository()) await loadRepositories(signal);
+      });
+    }
+  }, usable: () => Boolean(connection && !busy && (needsRepository() ? repository.value && branch.value : true)),
+  needsTitle: () => !needsRepository(), created: () => { initialization = undefined; }, clearSecret: () => { token.value = ''; offer = undefined; }, read(title) {
+    if (!importing && mode.value === 'init' && (!initialization || initialization.title !== title || initialization.serviceId !== connection?.serviceId)) {
+      initialization = { title, serviceId: connection?.serviceId, id: crypto.randomUUID() };
+    }
+    return { kind: 'service', action: importing ? 'subscribe' : undefined, serviceId: connection?.serviceId,
+      repositoryId: repository.value, branch: branch.value, mode: mode.value, requestId: initialization?.id };
+  } };
+}
+
 export function sourcePicker(id, choose, { importing = false, changed = () => {} } = {}) {
   const container = node('fieldset');
   container.id = id;
@@ -147,28 +329,28 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   sshHelp.append(node('summary', message('kbSources.ssh-help-title')), node('p', message('kbSources.ssh-help')));
   if (!importing) git.append(label(message('kbSources.git-mode'), mode));
   git.append(label(message('kbSources.remote'), remote), label(message('kbSources.branch'), branch), credentials, sshHelp);
-  const unavailable = node('p', message('kbSources.coming-soon'));
-  container.append(node('legend', message('kbSources.source')), label(message('kbSources.source-type'), kind), pathFields, git, unavailable, feedback);
+  const service = servicePicker(id, importing, changed);
+  container.append(node('legend', message('kbSources.source')), label(message('kbSources.source-type'), kind), pathFields, git, service.panel, feedback);
   function draw() {
     pathFields.hidden = !['local', 'sharepoint'].includes(kind.value);
     libraryField.hidden = kind.value !== 'sharepoint';
     pickFile.hidden = !importing && kind.value !== 'sharepoint';
     git.hidden = kind.value !== 'git';
-    unavailable.hidden = kind.value !== 'service';
+    service.show(kind.value === 'service');
     changed();
   }
   kind.addEventListener('change', draw);
   container.addEventListener('input', changed);
-  const usable = () => kind.value === 'git' ? (importing || mode.value === 'clone' ? Boolean(remote.value.trim()) : true) :
+  const usable = () => kind.value === 'service' ? service.usable() : kind.value === 'git' ? (importing || mode.value === 'clone' ? Boolean(remote.value.trim()) : true) :
     kind.value === 'local' ? Boolean(path.value.trim()) : kind.value === 'sharepoint' && Boolean(path.value.trim() && library.value.trim());
-  const read = () => kind.value === 'git' ? { kind: kind.value, mode: mode.value, remote: remote.value.trim(), branch: branch.value.trim(),
+  const read = title => kind.value === 'service' ? service.read(title) : kind.value === 'git' ? { kind: kind.value, mode: mode.value, remote: remote.value.trim(), branch: branch.value.trim(),
     username: user.value.trim(), token: secret.value } : { kind: kind.value, path: path.value.trim(), library: library.value.trim() };
   pathFields.hidden = false;
   libraryField.hidden = true;
   pickFile.hidden = !importing;
-  git.hidden = unavailable.hidden = true;
-  return { container, usable, read, clearSecret: () => { secret.value = ''; },
-    needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' };
+  git.hidden = true;
+  return { container, usable, read, created: service.created, kind: () => kind.value, clearSecret: () => { secret.value = ''; service.clearSecret(); },
+    needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle() };
 }
 
 export function bindSourceAuthor(api, signal) {
@@ -218,7 +400,7 @@ export function bindSourceAuthor(api, signal) {
     save.disabled = busy || !(revision ?? current?.revision) || Boolean(git?.merging);
     if (!current) return;
     const { binding } = current;
-    setText(where, binding.path ?? binding.remote ?? message('kbSources.local-repository'));
+    setText(where, binding.path ?? binding.remote ?? (binding.kind === 'service' ? joinText([binding.name, git.remote]) : message('kbSources.local-repository')));
     if (!git) return;
     const fields = { branch: git.branch, commit: git.commit?.slice(0, 12) ?? '' };
     setText(details, git.merging ? message('kbSources.merging', fields) : git.dirty ?
@@ -247,7 +429,7 @@ export function bindSourceAuthor(api, signal) {
     if (action !== 'status') setText(feedback, message('kbSources.working'));
     try {
       const call = stop => api.call('bi.source', { vault: target, action, ...params }, stop);
-      const result = ['pull', 'push', 'merge'].includes(action) ? await operation.run(call) : await call();
+      const result = ['commit', 'pull', 'push', 'merge'].includes(action) ? await operation.run(call) : await call();
       if (target !== vault || signal.aborted) return;
       comparison.hidden = !result?.comparison;
       if (result?.comparison) {
@@ -280,11 +462,14 @@ export function bindSourceAuthor(api, signal) {
   } };
 }
 
-export function bindSourceImport(refreshVaults) {
+export function bindSourceImport(refreshVaults, visible, refreshLive) {
   const form = node('form');
   form.id = 'kb-source-import';
   const picker = sourcePicker('kb-import-source', (kind, locale) => request(endpoint, { data: { action: 'pick', kind, locale } }),
-    { importing: true, changed: () => { submit.disabled = !picker.usable(); } });
+    { importing: true, changed: () => {
+      submit.disabled = busy || !picker.usable();
+      setText(submit, picker.kind() === 'service' ? message('kbSources.subscribe') : message('kbSources.import'));
+    } });
   const submit = node('button', message('kbSources.import'));
   submit.type = 'submit';
   submit.disabled = true;
@@ -292,6 +477,7 @@ export function bindSourceImport(refreshVaults) {
   const separate = button(message('kbSources.import-separate'), () => void install(true));
   separate.hidden = true;
   const operation = sourceStop('kb-import-stop');
+  const live = liveSubscriptions(refreshVaults, visible, refreshLive);
   let busy = false;
   form.append(picker.container, submit, separate, operation.button, feedback);
   async function install(asSeparate = false) {
@@ -302,9 +488,14 @@ export function bindSourceImport(refreshVaults) {
     try {
       const data = { ...picker.read(), separate: asSeparate };
       const call = signal => request(endpoint, { data, signal });
-      const result = data.kind === 'git' ? await operation.run(call) : await call();
+      const result = data.kind === 'git' || data.kind === 'service' ? await operation.run(call) : await call();
       separate.hidden = !['identity-changed', 'knowledge-import-changed'].includes(result.issue);
       sourceResult(result);
+      if (result.subscription) {
+        live.follow(result.subscription);
+        setText(feedback, message('kbSources.subscribed'));
+        return;
+      }
       await refreshVaults(result.id);
       setText(feedback, message('kbSources.imported'));
     } catch (error) { setText(feedback, errorText(error)); }
@@ -320,8 +511,86 @@ export function bindSourceImport(refreshVaults) {
     void install();
   });
   const disclosure = node('details');
-  disclosure.append(node('summary', message('kbSources.import')), form);
-  return disclosure;
+  disclosure.append(node('summary', message('kbSources.import-or-subscribe')), form);
+  return [disclosure, live.panel];
+}
+
+function liveSubscriptions(open, visible, refresh) {
+  const panel = node('section');
+  panel.id = 'kb-live-sources';
+  panel.hidden = true;
+  const list = node('ul');
+  panel.append(node('h3', message('kbSources.live-subscriptions')), list);
+  const rows = new Map();
+  const commits = new Map();
+  const states = { live: message('kbSources.state-live'), offline: message('kbSources.state-offline'),
+    updating: message('kbSources.state-updating'), busy: message('kbSources.state-busy'), error: message('kbSources.state-error') };
+  let watching, selected, loaded;
+
+  function render(item) {
+    let row = rows.get(item.id);
+    if (!row) {
+      const element = node('li');
+      const heading = node('p');
+      const line = status();
+      const detail = node('p');
+      const failure = status();
+      const actions = node('div');
+      actions.className = 'knowledge-pager';
+      const openVault = button(message('kbSources.open-live'), () => void open(row.item.vault));
+      const stop = button(message('kbSources.stop-live'), async () => {
+        stop.disabled = true;
+        try { sourceResult(await serviceRequest('live-stop', { subscription: item.id })); await poll(); }
+        catch (error) { setText(failure, errorText(error)); }
+        finally { stop.disabled = false; }
+      });
+      const resume = button(message('kbSources.resubscribe'), async () => {
+        resume.disabled = true;
+        try {
+          const { serviceId, repositoryId, branch } = row.item;
+          sourceResult(await serviceRequest('subscribe', { serviceId, repositoryId, branch }));
+          await poll();
+        } catch (error) { setText(failure, errorText(error)); }
+        finally { resume.disabled = false; }
+      });
+      actions.append(openVault, stop, resume);
+      element.append(heading, line, detail, actions, failure);
+      list.append(element);
+      row = { element, heading, line, detail, openVault, stop, resume };
+      rows.set(item.id, row);
+    }
+    const changed = JSON.stringify(item) !== JSON.stringify(row.item);
+    row.item = item;
+    if (!changed) return;
+    setText(row.heading, item.name + ' · ' + item.branch);
+    const state = states[item.state];
+    setText(row.line, item.issue ? joinText([state, issueMessage(item.issue)]) : state);
+    setText(row.detail, joinText([item.importedAt && message('kbSources.last-update', { time: formatDate(item.importedAt), commit: item.commit }),
+      item.reset && message('kbSources.live-reset')].filter(Boolean)));
+    row.openVault.hidden = !item.vault;
+    row.stop.hidden = item.stopped;
+    row.resume.hidden = item.issue !== 'live-diverged' || item.stopped;
+  }
+
+  async function poll() {
+    if (watching || !visible()) return;
+    watching = true;
+    try {
+      const { subscriptions } = await request(endpoint + '/live');
+      panel.hidden = !subscriptions.length;
+      subscriptions.forEach(render);
+      const updated = subscriptions.some(item => (loaded || selected === item.id) && commits.get(item.id) !== item.commit);
+      const target = subscriptions.find(item => item.id === selected && item.vault);
+      if (!updated || await refresh(target?.vault)) {
+        subscriptions.forEach(item => commits.set(item.id, item.commit));
+        if (target) selected = undefined;
+      }
+      loaded = true;
+    } catch { /* Keep the most recent state until the local adapter reconnects. */ }
+    finally { watching = false; }
+  }
+  setInterval(() => void poll(), 1500);
+  return { panel, follow(id) { selected = id; void poll(); } };
 }
 
 export function importProvenance(vault, refreshVaults) {

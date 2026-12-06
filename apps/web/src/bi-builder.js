@@ -1366,18 +1366,19 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   async function createKnowledgeBase() {
     setText(sourceStatus, message('biBuilder.creatingWorkspace'));
     const domains = initialDomains.value.split(/[,，]/u).map(name => name.trim()).filter(Boolean);
-    const source = location?.read();
+    const source = location?.read(title.value.trim());
     const call = stop => api.call('bi.create', { title: title.value.trim() || undefined,
       schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
     let result;
     try {
-      result = sourceResult(source?.kind === 'git' ? await sourceOperation.run(call) : await call());
+      result = sourceResult(source?.kind === 'git' || source?.kind === 'service' ? await sourceOperation.run(call) : await call());
     } finally { location?.clearSecret(); }
     if (result.imported) {
       setText(sourceStatus, message('kbSources.imported'));
       openKnowledge(result.imported.id);
       return;
     }
+    location?.created();
     const { workspace, choices } = result;
     await selectWorkspace(workspace, choices);
     setText(sourceStatus, message('biBuilder.workspaceCreated', { title: workspace.title }));
