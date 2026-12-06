@@ -6,8 +6,9 @@ import { test } from 'node:test';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { maintenanceFixture } from './maintenance-fixture.ts';
 
-// Field shape: endpoint protection quarantined or changed OEP's packaged helper executables right after extraction.
-// A changed helper stops the upgrade before the installed version is touched; a missing one is skipped.
+// Field shape: endpoint protection quarantined or changed packaged executables right after extraction.
+// A changed binary stops the upgrade before the installed version is touched. Since 1.0.46 OEP ships none of its own
+// helpers, so a missing one is only exercised when a release still contains them.
 const manifestName = 'config/release.manifest.json';
 const jobHelper = 'vendor/oep/oep-job-helper.exe';
 const proxyHelper = 'vendor/oep/oep-system-proxy.exe';
@@ -19,7 +20,10 @@ test('a changed helper fails the upgrade and keeps the installed version; a miss
     try {
       const files = unzipSync(readFileSync(resolve(process.env.OEP_TEST_RELEASE ?? 'dist/OEP-0.0.0-windows-x64.zip')));
       const manifest = JSON.parse(strFromU8(files[manifestName]));
-      assert.ok(files[jobHelper] && files[proxyHelper], 'the release ships both helpers');
+      const shipsHelpers = Boolean(files[jobHelper] && files[proxyHelper]);
+      // Any packaged third-party binary is covered by the same inventory check.
+      const binary = shipsHelpers ? proxyHelper : Object.keys(files).filter(name => name.endsWith('.exe')).sort()[0];
+      assert.ok(binary, 'the release ships at least one executable');
       const [major, minor, patch] = manifest.version.split('.').map(Number);
       // Each ZIP keeps the release manifest's sizes and hashes; only its payload differs, as after a scanner acted.
       const release = (folder: string, version: string, change: (payload: Record<string, Uint8Array>) => void) => {
@@ -40,16 +44,18 @@ test('a changed helper fails the upgrade and keeps the installed version; a miss
       const before = readFileSync(pointer, 'utf8');
       const oldRoot = join(fixture.install, v1);
 
-      const altered = release('altered', v2, payload => { payload[proxyHelper] = strToU8('changed by security software'); });
+      const altered = release('altered', v2, payload => { payload[binary] = strToU8('changed by security software'); });
+      const escaped = binary.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
       fixture.run('Upgrade-OEP', ['-Source', altered],
-        /【vendor\/oep\/oep-system-proxy\.exe】檔案大小或 SHA-256 不符，安全軟體可能已修改或隔離此檔案[\s\S]*security software may have changed/);
+        new RegExp(`【${escaped}】檔案大小或 SHA-256 不符，安全軟體可能已修改或隔離此檔案[\\s\\S]*security software may have changed`));
       assert.equal(readFileSync(pointer, 'utf8'), before, 'the previous version stays selected');
       assert.ok(!existsSync(join(fixture.install, v2)) && !existsSync(join(fixture.install, 'upgrade.active')));
       assert.ok(!existsSync(join(fixture.install, 'upgrade.journal.json')), 'no upgrade started');
-      assert.equal(sha256(readFileSync(join(oldRoot, proxyHelper))), sha256(files[proxyHelper]));
+      assert.equal(sha256(readFileSync(join(oldRoot, binary))), sha256(files[binary]));
       // The previous version still passes its own inventory check, so it can start.
       fixture.run('Upgrade-OEP', ['-Source', original, '-Repair', '-WhatIf']);
 
+      if (!shipsHelpers) return;
       const quarantined = release('quarantined', v2, payload => { delete payload[jobHelper]; });
       const output = fixture.run('Upgrade-OEP', ['-Source', quarantined]);
       assert.match(output, /helper-missing-after-extract \(possibly quarantined by security software\): vendor\/oep\/oep-job-helper\.exe/);
