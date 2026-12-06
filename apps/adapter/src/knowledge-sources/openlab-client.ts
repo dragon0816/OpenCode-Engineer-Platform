@@ -48,11 +48,13 @@ export class ServiceBusy extends SourceError {
   constructor(retryAt: number) { super('service-busy'); this.retryAt = retryAt; }
 }
 
-function retryTime(header: string | undefined) {
-  const now = Date.now();
+// A server, proxy or skewed clock must not lock the client out for longer than this.
+const maxRetryAfterMs = 10 * 60_000;
+
+export function retryTime(header: string | undefined, now = Date.now()) {
   if (!header) return 0;
   const time = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
-  return Number.isSafeInteger(time) && time > now ? time : 0;
+  return Number.isFinite(time) && time > now ? Math.min(time, now + maxRetryAfterMs) : 0;
 }
 
 /** The unauthenticated probe only obtains the proposed leaf. Identity and dates still have to match the URL. */

@@ -75,8 +75,8 @@ export async function hostedKnowledge(root: string) {
 }
 
 export async function liveMetadataService(root: string, branches: Map<string, string>) {
+  // Only the TLS identity is needed; this synthetic service never starts the forge.
   const binary = resolve(process.env.OEP_KB_TEST_GITEA ?? '.phase0/kb-assets/gitea.exe');
-  await downloadGitea(binary);
   const tls = await certificate(loadConfig({ OEP_KB_ROOT: root, OEP_KB_GITEA: binary }));
   const fingerprint = new X509Certificate(tls.cert).fingerprint256;
   const serviceId = randomUUID();

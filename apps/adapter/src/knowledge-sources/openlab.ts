@@ -28,11 +28,12 @@ const needsSignIn = (issue: string) => issue === 'service-auth' || issue === 'gi
 const jitter = (max: number) => Math.floor(Math.random() * max);
 const metadataTimeout = 30_000;
 const reconcileInterval = 120_000;
-async function waitForMetadata<T>(value: Promise<T>, signal: AbortSignal) {
+export async function waitForMetadata<T>(value: Promise<T>, signal: AbortSignal) {
   // A caller can stop waiting without cancelling the read shared by other subscriptions.
   const cancelled = Promise.withResolvers<never>();
   using listener = addAbortListener(signal, () => cancelled.reject(signal.reason));
-  return Promise.race([value, cancelled.promise]);
+  // Await inside the scope: returning the race directly would dispose the abort listener before it settles.
+  return await Promise.race([value, cancelled.promise]);
 }
 
 function liveFetchTimeout() {
