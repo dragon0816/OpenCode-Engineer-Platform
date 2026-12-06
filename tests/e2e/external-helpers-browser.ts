@@ -432,11 +432,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     assert.equal(await page.evaluate("document.querySelectorAll('#provider-gemini_cli-detail input[type=number]').length"), 0);
     await activate(manage('gemini_cli'));
     await page.ready(contains(signIn));
-    await activate(advanced + ' summary');
-    await page.ready(`document.querySelector('${advanced} code')?.checkVisibility()`);
-    assert.equal(await page.evaluate(`document.querySelector('${advanced} code').textContent`), 'GEMINI_API_KEY');
-    assert.ok(await page.evaluate(`document.querySelector('${advanced}').textContent.includes(${JSON.stringify(keyLabel)})`));
-    await activate(advanced + ' summary');
+    await page.ready(`document.querySelector('${dialog} [data-gemini-key]')?.checkVisibility()`);
+    assert.ok(await page.evaluate(`document.querySelector('${dialog} [data-gemini-key]').closest('label').textContent.includes(${JSON.stringify(keyLabel)})`));
     assert.equal(await page.evaluate(`document.querySelector('${device}').hidden`), true);
     await activate(accept);
     await page.ready(`document.querySelector('${link}')?.checkVisibility()`);

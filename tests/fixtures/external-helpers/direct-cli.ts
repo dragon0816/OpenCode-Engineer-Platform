@@ -4,12 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { configuredPathVariable, directExternalHelpers } from '../../../apps/adapter/src/runs/external-direct.ts';
 import type { CliReceipt, ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 import { helpers, type Provider } from '../../../apps/adapter/src/runs/external-ledger.ts';
+import type { CredentialEnvironment } from '../../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 
 const fakeCli = fileURLToPath(new URL('./fake-cli.mjs', import.meta.url));
 
 // Runs the real direct launcher against fake-cli.mjs. Each provider's CLI is a .cmd launcher, like the ones npm installs,
 // on its configured path; fake.mode() rewrites the launchers. The launcher never searches the test computer.
-export function directCliFixture(root: string) {
+export function directCliFixture(root: string, geminiCredentials?: CredentialEnvironment) {
   const profile = join(root, 'owner-profile');
   const bin = join(profile, 'bin');
   mkdirSync(bin, { recursive: true });
@@ -38,7 +39,7 @@ export function directCliFixture(root: string) {
     geminiAccount(value !== 'signed-out' && value !== 'missing');
   };
   mode('normal');
-  const direct = directExternalHelpers({ environment, search: false });
+  const direct = directExternalHelpers({ environment, search: false, geminiCredentials });
   const receipts: CliReceipt[] = [];
   const probes: { provider: Provider; args: string[] }[] = [];
   let launches = 0;

@@ -31,6 +31,79 @@ import { LocalReferences } from '../../apps/adapter/src/runs/local-references.ts
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
+import { chromium } from './chromium.ts';
+import { selectLocale } from './gui-locales.ts';
+
+test('Gemini API keys can be saved, replaced and removed in Settings in both locales', { timeout: 120_000 }, async () => {
+  const root = dataDirectory();
+  let credential: string | undefined;
+  const fake = directCliFixture(root, {
+    readCredentials: () => ({ GEMINI_API_KEY: credential }),
+    writeCredential: (_name, value) => { credential = value ?? undefined; },
+  });
+  const executor = new ExternalExecutor(root, fake.launcher);
+  let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
+  let page: Awaited<ReturnType<typeof chromium>> | undefined;
+  const query = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
+  const dialog = 'dialog.external-dialog[open]';
+  const field = dialog + ' [data-gemini-key]';
+  const save = dialog + ' [data-gemini-key-save]';
+  const remove = dialog + ' [data-gemini-key-remove]';
+  const queryText = (selector: string, text: string) => `${query(selector)}?.textContent.includes(${JSON.stringify(text)})`;
+  try {
+    adapter = await startAdapter(root, helperAdapterRuntime(root, 'synthetic-gemini-key-ui'), () => {}, true, undefined, undefined, { executor });
+    page = await chromium(join(root, 'c'));
+    const click = async (selector: string) => {
+      await page!.ready(`${query(selector)}?.checkVisibility() && !${query(selector)}.disabled`, 30_000);
+      await page!.evaluate(`${query(selector)}.click()`);
+    };
+    const setKey = async (key: string) => {
+      await page!.evaluate(`${query(field)}.value = ${JSON.stringify(key)}`);
+      await click(save);
+      await page!.ready(`${query(field)}.value === '' && !${query(save)}.disabled`);
+      assert.equal(credential, key);
+      assert.equal(await page!.evaluate(queryText(dialog, key)), false);
+    };
+    await page.command('Page.navigate', { url: adapter.pairURL() });
+    await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
+    await click('#open-settings');
+    await click('#settings-nav [data-section="model"]');
+    const card = '#provider-gemini_cli';
+    for (const [locale, manage, saved, replace, removed, signedIn, close] of [
+      ['en', 'Manage sign-in', 'Using Gemini API key', 'Replace key', 'Remove key', 'Signed in', 'Close'],
+      ['zh-TW', '管理登入', '使用 Gemini API 金鑰', '更換金鑰', '移除金鑰', '已登入', '關閉'],
+    ] as const) {
+      await selectLocale(page, locale);
+      await page.ready(queryText(card, signedIn), 30_000);
+      if (!await page.evaluate(`${query(card + '-detail')}.checkVisibility()`)) await click(card);
+      await page.ready(queryText(card + '-login', manage));
+      await click(card + '-login');
+      await page.ready(`${query(field)}?.checkVisibility()`);
+      assert.equal(await page.evaluate(`${query(field)}.type`), 'password');
+      assert.equal(await page.evaluate(`${query(dialog + ' a[href*="aistudio.google.com"]')}.href`), 'https://aistudio.google.com/apikey');
+      await setKey('synthetic-gemini-key-' + locale);
+      await page.ready(queryText(dialog, saved));
+      await page.evaluate(`Array.from(${query(dialog)}.querySelectorAll('button')).find(button =>
+        button.textContent === ${JSON.stringify(close)}).click()`);
+      await page.ready(queryText(card, saved));
+      if (!await page.evaluate(`${query(card + '-detail')}.checkVisibility()`)) await click(card);
+      await click(card + '-login');
+      await page.ready(queryText(save, replace));
+      await setKey('synthetic-gemini-replacement-' + locale);
+      assert.equal(await page.evaluate(`${query(remove)}.textContent`), removed);
+      await click(remove);
+      await page.ready(`${query(remove)}.hidden && ${queryText(dialog, signedIn)}`);
+      assert.equal(credential, undefined);
+      await page.evaluate(`Array.from(${query(dialog)}.querySelectorAll('button')).find(button =>
+        button.textContent === ${JSON.stringify(close)}).click()`);
+      await page.ready(queryText(card, signedIn));
+    }
+    assert.equal(fake.launches(), 0, 'Settings did not run a Gemini prompt');
+  } finally {
+    await page?.close();
+    await adapter?.close();
+  }
+});
 
 async function assertDirectPolicy(provider: Provider) {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'direct-helper-')));
@@ -786,6 +859,13 @@ test('external CLIs run directly as the owner in the work folder and settle the 
         assert.equal(existsSync(job.copy), false);
         assert.equal(fake.receipts.at(-1)?.orphans, 0);
       }
+    });
+
+    await t.test('Gemini Code Assist retirement is reported on both the failure and the card', async () => {
+      const { result } = await settle(intake('gemini_cli', 'reports code assist retirement'));
+      assert.equal(result && result.reasonCode, 'external-cli-gemini-google-discontinued');
+      assert.equal(external.status('gemini_cli').geminiGoogleSignInDiscontinued, true);
+      assert.equal((await external.refresh('gemini_cli')).geminiGoogleSignInDiscontinued, true);
     });
 
     await t.test('helper changes use the main stream and exclude alternate stream content', async () => {

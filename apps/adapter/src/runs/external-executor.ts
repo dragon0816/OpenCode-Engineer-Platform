@@ -89,6 +89,7 @@ export class ExternalExecutor {
   readonly #ready = new Map<Provider, HelperCli>();
   readonly #workingFiles = new Map<string, WorkingCopy>();
   #authenticating = false;
+  #geminiGoogleSignInDiscontinued = false;
   #help?: OepHelp;
   // Finished argument checks by helper, version and program, and the ones that are running.
   readonly #arguments = new Map<string, ArgumentStatus>();
@@ -108,6 +109,12 @@ export class ExternalExecutor {
   useHelp(help: OepHelp) { this.#help = help; }
 
   status(provider: Provider) { return this.#status.get(provider) ?? unavailableHelper; }
+
+  #noteHelperFailure(provider: Provider, error: unknown) {
+    if (provider !== 'gemini_cli' || !(error instanceof DelegationError) || error.code !== 'external-cli-gemini-google-discontinued') return;
+    this.#geminiGoogleSignInDiscontinued = true;
+    this.#status.set(provider, { ...this.status(provider), geminiGoogleSignInDiscontinued: true });
+  }
 
   /**
    * Checks a helper for Settings and Doctor. Readiness is decided by the program, its version and its sign-in. The
@@ -141,7 +148,9 @@ export class ExternalExecutor {
       if (!candidate?.authenticate) throw new DelegationError('external-auth-unavailable');
       try {
         await candidate.authenticate(cliAuthArgs(provider, action.action), action, signal, relay);
+        if (provider === 'gemini_cli' && action.action === 'cli') this.#geminiGoogleSignInDiscontinued = false;
       } catch (error) {
+        this.#noteHelperFailure(provider, error);
         if (!signal.aborted) {
           try { await this.#probe(provider, signal); } catch { /* Preserve the sign-in error. */ }
         }
@@ -187,7 +196,8 @@ export class ExternalExecutor {
     if (auth.reason || auth.exit === null) return record(detected);
     let details = cliLoginDetails(provider, auth.exit, auth.stdout);
     if (details.login === 'probeFailed' && auth.stderr) details = cliLoginDetails(provider, auth.exit, auth.stderr);
-    const status: HelperStatus = { ...detected, ...details };
+    const status: HelperStatus = { ...detected, ...details,
+      ...(provider === 'gemini_cli' && this.#geminiGoogleSignInDiscontinued && { geminiGoogleSignInDiscontinued: true }) };
     if (details.login !== 'signedIn') return record(status);
     // The helper is ready from here on, whatever the argument check below finds or fails to find.
     const key = argumentCheckKey(provider, version, candidate);
@@ -365,6 +375,7 @@ export class ExternalExecutor {
       if (this.#workingFiles.size > 8) this.#workingFiles.delete(this.#workingFiles.keys().next().value!);
       return { ...result, ...changes };
     } catch (error) {
+      this.#noteHelperFailure(provider, error);
       this.#workingFiles.delete(key);
       if (error instanceof ExternalExecutionUnknown || released && !receipt) throw new ExternalExecutionUnknown();
       signal.throwIfAborted();
@@ -435,6 +446,7 @@ export class ExternalExecutor {
       return { summary: `${changes.count} ${changes.count === 1 ? 'file changed' : 'files changed'}.`,
         reply, changes, copyDirectory: run.root };
     } catch (error) {
+      this.#noteHelperFailure(provider, error);
       if (released && !zero || error instanceof UnverifiedWorkspaceCleanup) throw new ExternalExecutionUnknown();
       try {
         if (run) {

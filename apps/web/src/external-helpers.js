@@ -38,8 +38,18 @@ const loginLabels = {
   probeFailed: message('externalHelpers.status.probeFailed'), unknown: message('externalHelpers.status.loginUnknown'),
   reauthRequired: message('externalHelpers.status.reauthRequired'),
 };
-const loginLabel = ({ login, account }) => login === 'signedIn' && account ?
-  message('externalHelpers.status.signedInAccount', { account }) : loginLabels[login];
+const loginLabel = ({ login, account, geminiKeySource, geminiGoogleSignInDiscontinued }) => geminiKeySource ?
+  (geminiKeySource === 'stored' ? message('externalHelpers.status.geminiKey') : message('externalHelpers.status.geminiEnvironmentKey')) :
+  geminiGoogleSignInDiscontinued ? message('externalHelpers.status.geminiGoogleDiscontinued') :
+    login === 'signedIn' && account ? message('externalHelpers.status.signedInAccount', { account }) : loginLabels[login];
+
+function geminiAiStudio() {
+  const link = node('a', message('externalHelpers.login.aiStudio'));
+  link.href = 'https://aistudio.google.com/apikey';
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
 
 export const modelChoice = (source, alias) => source === 'gateway' ? alias ?? '' : `external:${source}`;
 
@@ -138,8 +148,7 @@ const installGuides = {
   cursor_agent: () => ({ link: message('externalHelpers.settings.cursorInstall'), href: 'https://cursor.com/docs/cli/installation' }),
   gemini_cli: () => ({ link: message('externalHelpers.settings.geminiInstall'), href: 'https://github.com/google-gemini/gemini-cli#readme' }),
 };
-// Only Codex keeps an API key itself. The other CLIs read their key from the owner's environment, as in a terminal.
-const keyVariables = { claude_code: 'ANTHROPIC_API_KEY', cursor_agent: 'CURSOR_API_KEY', gemini_cli: 'GEMINI_API_KEY' };
+const keyVariables = { claude_code: 'ANTHROPIC_API_KEY', cursor_agent: 'CURSOR_API_KEY' };
 
 async function installUpdates(provider, signal, showStage) {
   const response = await request(settingsRoute + '/install', { data: { provider }, signal, raw: true });
@@ -293,8 +302,15 @@ export function openExternalLogin(setting, opener, onChange) {
     if (key.value) void change({ action: 'key', key: key.value });
     else key.focus();
   });
+  const removeKey = button(message('externalHelpers.login.removeKey'), () => change({ action: 'remove-key' }));
+  const geminiKeyControls = node('div');
   advanced.append(node('summary', message('externalHelpers.login.advanced')), node('p', message('externalHelpers.login.apiBilling')));
-  if (Object.hasOwn(keyVariables, setting.provider)) {
+  if (isGemini) {
+    key.dataset.geminiKey = '';
+    keyButton.dataset.geminiKeySave = '';
+    removeKey.dataset.geminiKeyRemove = '';
+    geminiKeyControls.append(field(key, keyChoice), keyButton, removeKey, node('p', message('externalHelpers.login.apiBilling')), geminiAiStudio());
+  } else if (Object.hasOwn(keyVariables, setting.provider)) {
     advanced.append(node('p', message('externalHelpers.login.environmentKey', { key: keyChoice })), content('code', keyVariables[setting.provider]));
   } else advanced.append(field(key, keyChoice), keyButton);
   const prompt = node('div');
@@ -349,6 +365,12 @@ export function openExternalLogin(setting, opener, onChange) {
       'externalHelpers.status.installationUnknown') : status.installation === 'missing' ?
       message('externalHelpers.login.installFirst', { name: setting.name }) : message('server.external-cli-unsupported'));
     signIn.disabled = device.disabled = key.disabled = keyButton.disabled = busy || !installed;
+    if (isGemini) {
+      setText(keyButton, status.geminiKeySource === 'stored' ? message('externalHelpers.login.replaceKey') : message('externalHelpers.login.saveKey'));
+      removeKey.hidden = status.geminiKeySource !== 'stored';
+      removeKey.disabled = busy || !installed;
+      signOut.hidden = Boolean(status.geminiKeySource);
+    }
     device.hidden = setting.provider !== 'codex_cli';
     cancel.hidden = !exchange;
     signOut.disabled = busy || !installed || !['signedIn', 'reauthRequired', 'probeFailed'].includes(status.login);
@@ -440,8 +462,9 @@ export function openExternalLogin(setting, opener, onChange) {
     if (!signIn.disabled) void change({ action: 'cli' });
   });
   view.body.append(node('p', message('externalHelpers.login.sentTo', { provider: setting.name })), live, setup, prompt);
+  if (isGemini) view.body.append(geminiKeyControls);
   view.actions.prepend(signIn, device, signOut, cancel);
-  view.form.append(advanced);
+  if (!isGemini) view.form.append(advanced);
   showPrompt();
   render();
   if (!signIn.disabled) {
@@ -660,6 +683,7 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     install.target = '_blank';
     install.rel = 'noopener noreferrer';
     group.append(install);
+    if (check.geminiGoogleSignInDiscontinued && !check.geminiKeySource) group.append(geminiAiStudio());
     group.append(node('p', message('providers.cli-model', { name: setting.name })));
 
     // Enabling is one click: no warning dialog, terms checkbox or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).

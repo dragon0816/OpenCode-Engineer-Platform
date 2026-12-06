@@ -56,6 +56,7 @@ const reasons = {
   // What the helper CLI itself reported (see external-failure.ts in the adapter).
   'external-cli-quota': () => message('externalHelpers.event.quota'),
   'external-cli-sign-in': () => message('externalHelpers.event.sign-in'),
+  'external-cli-gemini-google-discontinued': () => message('server.external-cli-gemini-google-discontinued'),
   'external-cli-rate-limited': () => message('externalHelpers.event.rate-limited'),
   'external-cli-model-error': () => message('externalHelpers.event.model-error'),
   'external-cli-network': () => message('externalHelpers.event.network'),

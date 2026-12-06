@@ -8,7 +8,7 @@ import { credentialMarker, delegationSummaryText } from './local-path-redaction.
  * `diagnostics` is what OEP keeps of the failed run so the cause can be found later.
  */
 export const helperFailureCodes = ['external-cli-quota', 'external-cli-sign-in', 'external-cli-rate-limited',
-  'external-cli-model-error', 'external-cli-network', 'external-cli-arguments'] as const;
+  'external-cli-model-error', 'external-cli-network', 'external-cli-arguments', 'external-cli-gemini-google-discontinued'] as const;
 export type HelperFailureCode = typeof helperFailureCodes[number];
 /**
  * Kept for a failed run: the exit code, the sanitized end of the error stream, and of the output either its sanitized
@@ -157,6 +157,10 @@ export function helperFailure(provider: Provider, receipt: Receipt, redact: (tex
   const reported = protocolError(provider, stdout) ?? streamError(receipt.stderr) ??
     // A CLI that prints its error as plain text on stdout (no protocol frame at all).
     (protocol ? undefined : streamError(stdout, true));
+  if (provider === 'gemini_cli' && [reported, receipt.stderr, protocol ? undefined : stdout].some(output =>
+    /no longer supported for Gemini Code Assist for individuals/i.test(output?.replace(ansi, '') ?? ''))) {
+    return { code: 'external-cli-gemini-google-discontinued', diagnostics };
+  }
   if (!reported) return { diagnostics };
   // The whole error stream helps to classify, also when the protocol error is terse ("exit 1").
   const evidence = [reported, receipt.stderr?.replace(ansi, '').slice(-4000)].filter(Boolean).join('\n');

@@ -289,6 +289,7 @@ const messages = {
   'external-cli-quota-detail': "外部幫手的用量額度已用完。請向供應商確認方案與用量，或改用其他模型來源。幫手回報：{detail}",
   'external-cli-sign-in': "外部幫手需要重新登入。請在「設定 → 模型提供者」登入後再試一次。",
   'external-cli-sign-in-detail': "外部幫手需要重新登入。請在「設定 → 模型提供者」登入後再試一次。幫手回報：{detail}",
+  'external-cli-gemini-google-discontinued': "Gemini CLI 已停止支援個人 Google 帳號登入。請到 https://aistudio.google.com/apikey 取得 Gemini API 金鑰，並在「設定 → 外部幫手 → Gemini CLI → 管理登入」儲存。",
   'external-cli-rate-limited': "外部幫手的供應商暫時限制了請求。請稍後再試一次。",
   'external-cli-rate-limited-detail': "外部幫手的供應商暫時限制了請求。請稍後再試一次。幫手回報：{detail}",
   'external-cli-model-error': "外部幫手的模型服務回報錯誤，未能完成這則訊息。",
