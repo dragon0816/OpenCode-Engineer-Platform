@@ -10,6 +10,11 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### Antigravity 外部幫手（2026-12-07）
+
+- [x] 確認 Google 支援並允許第三方使用官方 CLI 的無介面模式與 ACP。完成 Windows 唯讀檢查及 OEP 權限對照。 [提案](design/PROPOSAL_ANTIGRAVITY_HELPER.md) · [決策紀錄](DECISIONS.md#2026-12-07-evaluate-the-official-antigravity-cli-for-external-helpers)
+- [ ] 取得擁有者核准安裝官方 Windows CLI，或取得既有執行檔路徑。確認 Google 登入、啟動設定隔離、命令封鎖、工作副本外寫入限制及網頁存取限制後，再實作幫手及 Gemini CLI 錯誤提示。
+
 ### 多來源知識庫（2026-12-05）
 
 - [x] 新增可與 BI 知識庫並存的 `oep.kb-sources` 套件，沿用既有轉檔、卡片、審核、證據、基準測試與問答。

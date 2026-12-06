@@ -3644,3 +3644,8 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Record the chosen resubscription head before fetching it. Check later heads against that commit even if fetching, validating or importing the chosen edition fails.
 - Show the issuer and SHA-256 fingerprint before switching a pinned address to system trust. Ask the user to confirm both with the administrator and renew the offer if the displayed certificate changes before confirmation.
 - Measure one accepted push through event receipt, Git fetch, import and successful retrieval against the ten-second target. Wait for the server's asynchronous reconciliation journal independently of the client's divergence status.
+
+## 2026-12-07 Evaluate the official Antigravity CLI for external helpers
+
+- Use Google's supported headless CLI as the candidate for Antigravity external helper turns. Google permits third-party clients to invoke the unmodified runtime. Personal Google sign-in belongs to the official runtime and uses the Windows keyring locally.
+- Defer provider implementation until an approved Windows runtime is available and OEP can verify isolated settings, no startup command execution and the required write and web restrictions. The research check found profile directories but no usable CLI in the checked locations. [Proposal](design/PROPOSAL_ANTIGRAVITY_HELPER.md)
