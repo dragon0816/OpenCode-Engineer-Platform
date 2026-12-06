@@ -240,7 +240,7 @@ export class OpenLab {
       .find(item => item.serviceId === info.serviceId && item.repositoryId === id && item.branch === branch);
     const before = existing();
     if (before?.diverged || before?.restart) client.invalidateBranches(id);
-    const [repo, branches] = await waitForMetadata(Promise.all([client.liveRepository(id), client.liveBranches(id)]), signal);
+    const [repo, branches] = await waitForMetadata(Promise.all([client.liveRepository(id), client.liveBranches(id, branch)]), signal);
     signal.throwIfAborted();
     const head = branches.find(entry => entry.name === branch);
     if (!head) throw new SourceError('live-branch-missing');

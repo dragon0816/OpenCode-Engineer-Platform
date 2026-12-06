@@ -275,8 +275,16 @@ export class OpenLabClient {
     return this.cached(this.#repositories, id, 300_000, signal => this.get(id, signal));
   }
 
-  liveBranches(id: string) {
-    return this.cached(this.#branches, id, 2000, signal => this.branches(id, signal));
+  liveBranches(id: string, branch?: string): Promise<Branch[]> {
+    const previous = this.#branches.get(id);
+    const pending = this.cached(this.#branches, id, 2000, signal => this.branches(id, signal));
+    if (!branch || pending !== previous?.value) return pending;
+    return pending.then(branches => {
+      if (branches.some(entry => entry.name === branch)) return branches;
+      // A branch can be created before its event is delivered. Share one fresh read for a cached miss.
+      if (this.#branches.get(id) === previous) this.invalidateBranches(id);
+      return this.liveBranches(id);
+    });
   }
 
   invalidateBranches(id?: string) {

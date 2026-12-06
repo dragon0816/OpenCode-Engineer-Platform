@@ -200,6 +200,24 @@ test('30 live subscriptions share KB metadata and honor the member quota and Ret
   t.diagnostic(`${host.requests.length} authenticated metadata requests, including one injected 429, over ${Math.round((Date.now() - host.requests[0].at) / 1000)} simulated seconds`);
 });
 
+test('subscription rechecks a cached branch list when a new branch is missing', { timeout: 20_000 }, async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'live-branch-'));
+  const head = 'a'.repeat(40);
+  const branches = new Map([['main', head]]);
+  const host = await liveMetadataService(join(root, 'service'), branches);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const sources = new KnowledgeSources(root, store, context, memoryCredentials());
+  t.after(async () => { await sources.openLab.stop(); await host.close(); store.close(); });
+  await sources.openLab.handle({ action: 'connect', url: host.origin, token: host.token, fingerprint: host.fingerprint }, signal);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const input = { action: 'subscribe', serviceId: host.serviceId, repositoryId: host.repositoryId };
+  await sources.openLab.handle({ ...input, branch: 'main' }, signal);
+  branches.set('new-branch', head);
+  const result = await sources.openLab.handle({ ...input, branch: 'new-branch' }, signal);
+  assert(result.subscription);
+  assert.equal(host.requests.filter(row => row.path.endsWith('/branches')).length, 2);
+});
+
 test('resubscribing anchors ancestry at the chosen head even when its import fails', { timeout: 30_000 }, async t => {
   const root = mkdtempSync(join(requireTestDataDir(), 'live-restart-'));
   const original = 'a'.repeat(40);

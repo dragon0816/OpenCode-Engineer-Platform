@@ -3626,6 +3626,7 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 ## 2026-12-06 Keep live sync within the member quota and bound import cleanup
 
 - Share the branch list across subscriptions checked together and cache repository identity for five minutes. Spread live metadata cache misses over time. Use events to refresh changed branches and check all subscriptions every two minutes while the shared service stream is open. Keep 30-second checks for older servers with branch-scoped streams. Pause authenticated metadata requests for the server's `Retry-After` window when it returns HTTP 429.
+- Refresh a cached branch list once when a subscription names a missing branch. A newly created branch can be visible to the service before its event arrives.
 - Index passage and publication blob references. Backfill the hashes for workflow note manifests and attachments in the SQLite upgrade, then record new hashes when notes are written. Live imports can check whether a blob is referenced without reading historical workflow editions.
 - Record the chosen resubscription head before fetching it. Check later heads against that commit even if fetching, validating or importing the chosen edition fails.
 - Show the issuer and SHA-256 fingerprint before switching a pinned address to system trust. Ask the user to confirm both with the administrator and renew the offer if the displayed certificate changes before confirmation.
