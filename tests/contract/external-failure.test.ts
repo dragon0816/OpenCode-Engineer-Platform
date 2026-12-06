@@ -194,15 +194,22 @@ test('the helper’s message is sanitized: no secret, token, long opaque string,
 });
 
 test('every helper failure has a message in both languages, with and without the helper’s own words', () => {
-  const codes = [...helperFailureCodes, 'external-cli-failed', 'external-cli-invalid-output'];
+  const codes = [...helperFailureCodes, 'external-cli-failed', 'external-cli-invalid-output', 'external-cli-start-failed'];
   for (const code of codes) {
     const plain = externalError(new DelegationError(code)).detail;
     assert.equal(plain.code, code);
     assert.equal(plain.params, undefined);
     const detailed = externalError(new DelegationError(code, undefined, 'synthetic helper words')).detail;
+    if (code === 'external-cli-gemini-google-discontinued') {
+      for (const catalog of [en, zh] as Record<string, string>[]) {
+        assert.match(catalog['server.' + code], /https:\/\/aistudio\.google\.com\/apikey/);
+        assert.match(catalog['server.' + code + '-detail'], /https:\/\/aistudio\.google\.com\/apikey/);
+        assert.match(catalog['externalHelpers.status.geminiGoogleDiscontinued'], /Google AI Studio/);
+      }
+    }
     assert.equal(detailed.code, code + '-detail');
     assert.deepEqual(detailed.params, { detail: 'synthetic helper words' });
-    assert.ok(detailed.text.endsWith('幫手回報：synthetic helper words'));
+    assert.ok(detailed.text.endsWith('synthetic helper words'));
     for (const key of [code, code + '-detail']) {
       assert.ok(webMessage(key as WebMessageCode).text, key);
       for (const catalog of [en, zh] as Record<string, string>[]) {

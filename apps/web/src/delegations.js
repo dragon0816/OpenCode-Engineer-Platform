@@ -48,6 +48,7 @@ const reasons = {
   'external-job-stopped': () => message('externalHelpers.event.jobStopped'),
   'external-copy-discarded': () => message('externalHelpers.event.copyDiscarded'),
   'external-copy-unsafe': () => message('externalHelpers.event.copyUnsafe'),
+  'external-gemini-copy-reset': () => message('server.external-gemini-copy-reset'),
   'external-output-limit': () => message('externalHelpers.event.outputLimit'),
   'external-cli-output-limit': () => message('externalHelpers.event.outputLimit'),
   'external-cli-invalid-output': () => message('externalHelpers.event.invalidOutput'),
@@ -56,6 +57,7 @@ const reasons = {
   // What the helper CLI itself reported (see external-failure.ts in the adapter).
   'external-cli-quota': () => message('externalHelpers.event.quota'),
   'external-cli-sign-in': () => message('externalHelpers.event.sign-in'),
+  'external-cli-gemini-google-discontinued': () => message('server.external-cli-gemini-google-discontinued'),
   'external-cli-rate-limited': () => message('externalHelpers.event.rate-limited'),
   'external-cli-model-error': () => message('externalHelpers.event.model-error'),
   'external-cli-network': () => message('externalHelpers.event.network'),

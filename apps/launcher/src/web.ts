@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { startAdapter, workbenchListener } from '../../adapter/src/main.ts';
 import { ExternalExecutor } from '../../adapter/src/runs/external-executor.ts';
 import { directExternalHelpers } from '../../adapter/src/runs/external-direct.ts';
+import { windowsGeminiCredentials } from '../../adapter/src/runs/external-gemini-auth.ts';
 import { externalHelperInstaller } from '../../adapter/src/runs/external-install.ts';
 import { WebStore } from '../../adapter/src/runs/web-store.ts';
 import { adoptUntrustedLocalMcp } from '../../adapter/src/runs/mcp-trust.ts';
@@ -149,7 +150,8 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         // Helpers run directly as the owner. Tests never look for CLIs installed on the test computer: only the
         // packaged desktop test runs helpers, and only the fake CLIs it names by their configured paths.
         const external = test || synthetic && !desktopTest ? undefined : {
-          executor: new ExternalExecutor(root, directExternalHelpers({ search: !synthetic && !desktopTest }),
+          executor: new ExternalExecutor(root, directExternalHelpers({ search: !synthetic && !desktopTest,
+            geminiCredentials: !synthetic && !desktopTest && process.platform === 'win32' ? windowsGeminiCredentials() : undefined }),
             { redact: text => runtime.redact(text) }), checkOnStart: true,
           ...(!synthetic && !desktopTest && process.platform === 'win32' && { installHelper: externalHelperInstaller() }),
         };

@@ -1,15 +1,17 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configuredPathVariable, directExternalHelpers } from '../../../apps/adapter/src/runs/external-direct.ts';
 import type { CliReceipt, ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 import { helpers, type Provider } from '../../../apps/adapter/src/runs/external-ledger.ts';
+import type { CredentialEnvironment } from '../../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 
 const fakeCli = fileURLToPath(new URL('./fake-cli.mjs', import.meta.url));
 
 // Runs the real direct launcher against fake-cli.mjs. Each provider's CLI is a .cmd launcher, like the ones npm installs,
 // on its configured path; fake.mode() rewrites the launchers. The launcher never searches the test computer.
-export function directCliFixture(root: string) {
+export function directCliFixture(root: string, geminiCredentials?: CredentialEnvironment) {
   const profile = join(root, 'owner-profile');
   const bin = join(profile, 'bin');
   mkdirSync(bin, { recursive: true });
@@ -38,7 +40,14 @@ export function directCliFixture(root: string) {
     geminiAccount(value !== 'signed-out' && value !== 'missing');
   };
   mode('normal');
-  const direct = directExternalHelpers({ environment, search: false });
+  const expectGeminiKey = (key: string) => {
+    environment.SYNTHETIC_GEMINI_KEY_DIGEST = createHash('sha256').update(key).digest('hex');
+    const system = join(root, 'synthetic-gemini-system.json');
+    writeFileSync(system, '{"security":{"auth":{"enforcedType":"gemini-api-key"}}}');
+    environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH = system;
+    writeFileSync(join(profile, '.gemini', 'settings.json'), '{"security":{"auth":{"selectedType":"oauth-personal"}}}');
+  };
+  const direct = directExternalHelpers({ environment, search: false, geminiCredentials });
   const receipts: CliReceipt[] = [];
   const probes: { provider: Provider; args: string[] }[] = [];
   let launches = 0;
@@ -67,7 +76,7 @@ export function directCliFixture(root: string) {
         .map((line) => JSON.parse(line) as { provider: Provider; user: string; cwd: string; ownerSetting?: string });
     } catch { return []; }
   };
-  return { launcher: counted, environment, receipts, probes, runs, mode, launches: () => launches };
+  return { launcher: counted, environment, receipts, probes, runs, mode, expectGeminiKey, launches: () => launches };
 }
 
 // A process that ended can no longer be signalled.
