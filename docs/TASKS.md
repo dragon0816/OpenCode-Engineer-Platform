@@ -1863,9 +1863,10 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 
 - [x] Built from main `5764c00`: 1.0.49 + `oep.kb-sources` (multi-source knowledge plugin duplicated from BI Knowledge: local folder, OneDrive-synced SharePoint, Git with init/clone/commit/pull/push/branch; import-only consumption; frozen legacy Git subscriptions) + the `apps/kb-server` OpenLab01 knowledge server (shipped in the repo, NOT in the desktop release, NOT installed yet). Each went through two or three independent reviews plus fixes. Release fix: ship only third-party npm packages and exclude the knowledge server workspace.
 - [x] Gates: lint, typecheck, build, scan 0 hits; desktop 73/73; contracts 972/973 (1 skip); kb-server with real Gitea 16/16; compliance 4/4; release determinism 1/1; e2e bi-plugin 15/15, kb-sources 1/1, project-documents 3/3, company-workflows 8/8; packaged upgrade-rollback 8/8, install 1/1, external-helpers 26/26, project-terminal 5/5 (run on the first, failed build attempt's tests — the helper and terminal suites do not depend on the zip). 128 binaries, all allowlisted.
-- [ ] Install the knowledge server on OpenLab01, LAN only (owner approval: service account, ACL, LAN port 3180, cert, WinSW service).
+- [ ] Install the knowledge server on OpenLab01, LAN only. Owner approved on 2026-12-06; OpenLab01 is the development PC and needs no IT approval. The elevated one-shot installer is ready outside the repo (virtual account `NT SERVICE\OepKnowledge`, network set to Private, firewall TCP 3180 from 10/8, 172.16/12 and 192.168/16). Waiting for the owner to run it.
 - [ ] Outside access through a named Cloudflare tunnel: deferred. Owner decided on 2026-12-06 to open the LAN only for now; it needs a domain on the owner's Cloudflare account and IT agreement first.
-- [ ] Wire the plugin's OpenLab01 source to the server (live sync), then a two-PC live test with TP401555.
+- [x] Wire the plugin's OpenLab01 source to the server (live sync). Shipped in 1.0.51.
+- [ ] Two-PC live test with TP401555 (blocked: TP401555's T3 link needs HTTPS; its firewall must not be changed).
 
 ## 2026-12-05 Add live Knowledge Service subscriptions
 
@@ -1893,3 +1894,11 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Wait for the reconciliation journal and time every phase of one push-to-search measurement.
 - [x] Show the replacement certificate's issuer and fingerprint in both locales. Prompt for administrator confirmation and require the displayed fingerprint on confirmation.
 - [x] Check Git ancestry from the resubscription head even when its edition fails validation.
+
+## 1.0.51 release (2026-12-06)
+
+- [x] Built from main `16ef9af`: 1.0.50 + OpenLab01 live sync for `oep.kb-sources` (three review rounds; push-to-search 2.6–3.8 s on loopback) + Gemini CLI tool restrictions through its Policy Engine (two review rounds; Gemini 0.71+ rejected `--exclude-tools`). The TOML parser is a test-only dependency; production checks the policy file by its exact bytes.
+- [x] Gates: lint, typecheck, build, scan 0 hits; desktop 73/73; contracts 981/982 (1 skip); llm-gateway 84/85 (1 skip); kb-server 16/16; kb-openlab-live 17/17; compliance 4/4; determinism 1/1; e2e bi-plugin 15/15, kb-sources 4/4, company-workflows 8/8, external-helpers 28/29; packaged upgrade 9/9 (after fixing a stale test), install 1/1. 128 binaries, all allowlisted.
+- [x] Fixed a stale packaged test: `upgrade-quarantined-helper` expected OEP's own helpers, removed in 1.0.46; it now checks the changed-binary guard on a shipped third-party executable.
+- [ ] Flaky, pre-existing: e2e external-helpers "under an owner cap of one, a helper turn runs in its place ahead of Gateway turns" fails about 2 in 5 runs on main before this release too (`c288567`). The `finishedAt <= gateway-2 start` assertion races at millisecond scale. Fix the ordering assertion or the seat hand-off.
+- [ ] Live Gemini turn with a signed-in account (the development PC's Gemini is not signed in).
