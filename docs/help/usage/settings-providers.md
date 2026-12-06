@@ -19,7 +19,9 @@ Use {{path:2}} to select a provider, enable its helper, sign in or recheck statu
 
 Personal Google sign-in for Gemini CLI has been discontinued. Sign in to [Google AI Studio](https://aistudio.google.com/apikey), open **API keys**, choose **Create API key**, and select or create a project when prompted. Copy the key. In {{path:2}}, open **Gemini CLI → Manage sign-in**, paste the key into **Gemini API key**, and select **Save key**. The card shows **Using Gemini API key**. To rotate it, paste the new key and select **Replace key**.
 
-OEP saves the key in Windows Credential Manager. It uses the saved key first, then the Windows environment value from `GEMINI_API_KEY` or `GOOGLE_API_KEY` in that order, then Google sign-in. **Remove key** deletes the saved key and the card shows the available fallback. The status check does not make a model request.
+OEP saves the key in Windows Credential Manager when key storage is available. It uses the saved key first, then `GEMINI_API_KEY` from the environment, then an existing Google sign-in. `GOOGLE_API_KEY` is a fallback when no Google sign-in is present. A saved key or `GEMINI_API_KEY` takes precedence over Google sign-in and hides **Sign out**. Select **Remove key** and confirm to delete the saved key. Changes apply from the next turn. The status check does not make a model request.
+
+If OEP reports that it could not clear the Gemini working copy, retry after the file is released or start a new chat for a clean copy. To reset the same chat, select **Quit OEP** from the notification-area icon. Move the affected session’s `.gemini` folder out of `web/agents/external-gemini-cli/external-sessions/<session ID>` under OEP’s data folder. Reopen OEP and retry the turn.
 
 In the provider’s search settings, choose the Gateway search option and local search fallback as needed. Test search there and open **{{path:3}}** to inspect recorded lookups.
 
@@ -33,6 +35,8 @@ In the provider’s search settings, choose the Gateway search option and local 
 
 Gemini CLI 已停止支援個人 Google 帳號登入。請登入 [Google AI Studio](https://aistudio.google.com/apikey)，在 **API 金鑰** 頁面選擇 **建立 API 金鑰**，並依提示選擇或建立專案。複製金鑰後，在 {{path:2}} 開啟 **Gemini CLI → 管理登入**，貼到 **Gemini API 金鑰** 欄位，再選擇 **儲存金鑰**。卡片會顯示 **使用 Gemini API 金鑰**。需要輪替時，貼上新金鑰並選擇 **更換金鑰**。
 
-OEP 將金鑰存於 Windows 認證管理員。使用順序為儲存的金鑰、Windows 環境變數 `GEMINI_API_KEY`、`GOOGLE_API_KEY`，最後是 Google 帳號登入。選擇 **移除金鑰** 後，已儲存的金鑰會被刪除，卡片會顯示可用的備援方式。狀態檢查不會呼叫模型。
+支援金鑰儲存時，OEP 將金鑰存於 Windows 認證管理員。OEP 依序使用已儲存的金鑰、環境變數 `GEMINI_API_KEY` 和現有的 Google 帳號登入。只有未登入 Google 時，才使用 `GOOGLE_API_KEY` 作為備援。已儲存的金鑰或 `GEMINI_API_KEY` 會優先於 Google 帳號登入，並隱藏 **登出**。選擇 **移除金鑰** 並確認即可刪除已儲存的金鑰。變更自下一個回合起生效。狀態檢查不會呼叫模型。
+
+如果 OEP 無法清除 Gemini 的工作副本，請等檔案解除使用後重試，或開始新對話以建立乾淨的副本。若要重設同一個對話，請從系統匣的 OEP 圖示選擇 **結束 OEP**，再從 OEP 資料目錄下的 `web/agents/external-gemini-cli/external-sessions/<對話 ID>` 移出該對話的 `.gemini` 資料夾。重新開啟 OEP 後重試該回合。
 
 在供應商的搜尋設定依需求選擇 Gateway 搜尋與本機搜尋備援。可在此測試搜尋，也可開啟 **{{path:3}}** 查看查詢紀錄。

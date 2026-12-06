@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { strFromU8, unzipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
@@ -22,6 +23,7 @@ import { processCreated, recordedProcess } from '../../apps/adapter/src/runs/pro
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { canonicalWorkspaceDirectory } from '../../apps/adapter/src/runs/workspace.ts';
 import { sha256 } from '../../packages/knowledge/src/snapshot.ts';
+import type { RunRecord } from '../../packages/contracts/src/run.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
 import { directCliFixture, processGone } from '../fixtures/external-helpers/direct-cli.ts';
 import { helperAdapterRuntime, memoryHelper } from '../fixtures/external-helpers/memory-cli.ts';
@@ -37,8 +39,12 @@ import { selectLocale } from './gui-locales.ts';
 test('Gemini API keys can be saved, replaced and removed in Settings in both locales', { timeout: 120_000 }, async () => {
   const root = dataDirectory();
   let credential: string | undefined;
+  let readFailed = false;
   const fake = directCliFixture(root, {
-    readCredentials: () => ({ GEMINI_API_KEY: credential }),
+    readCredentials: () => {
+      if (readFailed) throw new Error('synthetic credential read timeout');
+      return { GEMINI_API_KEY: credential };
+    },
     writeCredential: (_name, value) => { credential = value ?? undefined; },
   });
   const executor = new ExternalExecutor(root, fake.launcher);
@@ -69,9 +75,9 @@ test('Gemini API keys can be saved, replaced and removed in Settings in both loc
     await click('#open-settings');
     await click('#settings-nav [data-section="model"]');
     const card = '#provider-gemini_cli';
-    for (const [locale, manage, saved, replace, removed, signedIn, close] of [
-      ['en', 'Manage sign-in', 'Using Gemini API key', 'Replace key', 'Remove key', 'Signed in', 'Close'],
-      ['zh-TW', '管理登入', '使用 Gemini API 金鑰', '更換金鑰', '移除金鑰', '已登入', '關閉'],
+    for (const [locale, manage, saved, replace, removed, confirmation, signedIn, close] of [
+      ['en', 'Manage sign-in', 'Using Gemini API key', 'Replace key', 'Remove key', 'Remove the saved Gemini API key?', 'Signed in', 'Close'],
+      ['zh-TW', '管理登入', '使用 Gemini API 金鑰', '更換金鑰', '移除金鑰', '要移除已儲存的 Gemini API 金鑰嗎？', '已登入', '關閉'],
     ] as const) {
       await selectLocale(page, locale);
       await page.ready(queryText(card, signedIn), 30_000);
@@ -91,6 +97,11 @@ test('Gemini API keys can be saved, replaced and removed in Settings in both loc
       await page.ready(queryText(save, replace));
       await setKey('synthetic-gemini-replacement-' + locale);
       assert.equal(await page.evaluate(`${query(remove)}.textContent`), removed);
+      await page.evaluate("window.confirm = text => { window.removeConfirmation = text; return false; }");
+      await click(remove);
+      assert.equal(String(await page.evaluate('window.removeConfirmation')).startsWith(confirmation), true);
+      assert.equal(credential, 'synthetic-gemini-replacement-' + locale);
+      await page.evaluate('window.confirm = () => true');
       await click(remove);
       await page.ready(`${query(remove)}.hidden && ${queryText(dialog, signedIn)}`);
       assert.equal(credential, undefined);
@@ -98,12 +109,138 @@ test('Gemini API keys can be saved, replaced and removed in Settings in both loc
         button.textContent === ${JSON.stringify(close)}).click()`);
       await page.ready(queryText(card, signedIn));
     }
+    await selectLocale(page, 'en');
+    fake.environment.GOOGLE_API_KEY = 'synthetic-google-fallback';
+    readFailed = true;
+    if (!await page.evaluate(`${query(card + '-detail')}.checkVisibility()`)) await click(card);
+    await click(card + '-recheck');
+    await page.ready(queryText(card + '-detail', 'OEP could not read the saved Gemini API key'));
+    await click(card + '-login');
+    await page.ready(queryText(dialog, 'Signed in'));
+    const logout = `Array.from(${query(dialog)}.querySelectorAll('button')).find(button => button.textContent === 'Sign out')`;
+    assert.equal(await page.evaluate(`${logout}.checkVisibility() && !${logout}.disabled`), true);
+    await page.evaluate(`${logout}.click()`);
+    await page.ready(queryText(dialog, 'Using GOOGLE_API_KEY as a fallback'));
+    assert.equal(await page.evaluate(`${logout}.checkVisibility() && ${logout}.disabled`), true);
     assert.equal(fake.launches(), 0, 'Settings did not run a Gemini prompt');
+
+    await adapter.close();
+    const noStorage = directCliFixture(join(root, 'no-key-storage'));
+    adapter = await startAdapter(root, helperAdapterRuntime(root, 'synthetic-gemini-key-ui'), () => {}, true, undefined, undefined,
+      { executor: new ExternalExecutor(root, noStorage.launcher) });
+    await page.command('Page.navigate', { url: adapter.pairURL() });
+    await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
+    await selectLocale(page, 'en');
+    await click('#open-settings');
+    await click('#settings-nav [data-section="model"]');
+    await page.ready(queryText(card, 'Signed in'), 30_000);
+    if (!await page.evaluate(`${query(card + '-detail')}.checkVisibility()`)) await click(card);
+    await click(card + '-login');
+    await page.ready(queryText(dialog, 'Signed in'));
+    assert.equal(await page.evaluate(`Boolean(${query(field)}?.checkVisibility())`), false);
   } finally {
     await page?.close();
     await adapter?.close();
   }
 });
+
+const assertGeminiKeyAbsent = (text: string, key: string, surface: string) => {
+  assert.equal(text.includes(key) || text.includes(JSON.stringify(key).slice(1, -1)), false, surface);
+};
+
+test('stored Gemini key stays out of chat replies, diagnostics, HTTP, Doctor and logs, and a stale copy can recover',
+  { timeout: 120_000 }, async () => {
+    const root = dataDirectory();
+    const provider = 'gemini_cli';
+    const key = 'synthetic-stored-chat"\\credential';
+    let stored: string | undefined;
+    const fake = directCliFixture(root, {
+      readCredentials: () => ({ GEMINI_API_KEY: stored }),
+      writeCredential: (_name, value) => { stored = value ?? undefined; },
+    });
+    fake.expectGeminiKey(key);
+    const executor = new ExternalExecutor(root, fake.launcher);
+    const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, true, undefined, undefined, { executor });
+    try {
+      const api = await webAPI(adapter.pairURL());
+      const json = async (response: Response, status = 200) => {
+        const output = await response.text();
+        assertGeminiKeyAbsent(output, key, 'HTTP response');
+        assert.equal(response.status, status, output);
+        return JSON.parse(output);
+      };
+      const settingsPath = '/api/settings/external-helpers';
+      const auth = await json(await api.post(settingsPath + '/auth', { provider, action: 'key', key }));
+      assert.equal(auth.geminiKeySource, 'stored');
+      const settings = await json(await api.get(settingsPath));
+      const { revision } = settings.find((setting: { provider: Provider }) => setting.provider === provider);
+      await json(await api.post(settingsPath, { provider, revision, enabled: true }));
+      const { revision: agentRevision } = await json(await api.get('/api/agents'));
+      const { agent } = await json(await api.post('/api/agents', {
+        revision: agentRevision, name: 'Synthetic Gemini assistant', modelSource: provider,
+      }), 201);
+      const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+      const sessions = `/api/agents/${agent.id}/workspaces/${workspace}/sessions`;
+      const { id } = await json(await api.post(sessions, {}), 201);
+      const route = sessions + '/' + id;
+      const config = join(root, 'agents', helpers[provider].id, 'external-sessions', id, '.gemini');
+      mkdirSync(config, { recursive: true });
+      writeFileSync(join(config, 'settings.json'), '{"security":{"auth":{"selectedType":"gemini-api-key"}}}');
+      using ledger = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+      const read = ledger.prepare('SELECT record FROM runs WHERE id=?');
+      const turn = async (task: string) => {
+        const turnId = randomUUID();
+        await json(await api.post(route + '/turns', { id: turnId, text: 'Synthetic owner task ' + task, attachments: [], workbook: false }), 202);
+        return until(async () => {
+          const record = read.get(turnId)?.record;
+          if (typeof record !== 'string') return;
+          const run = JSON.parse(record) as RunRecord;
+          if (!['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return;
+          assertGeminiKeyAbsent(record, key, 'durable chat run');
+          return run;
+        }, 30_000);
+      };
+      const first = await turn('reply after a crash');
+      assert.equal(first.state, 'verified', JSON.stringify(first.external?.issue));
+      assert.equal(first.external?.reply, 'Synthetic credential echo: [redacted]');
+      assert.equal(existsSync(config), false);
+      const failed = await turn('reports key error');
+      assert.equal(failed.state, 'failed');
+      assert.equal(failed.external?.issue?.code, 'external-cli-sign-in');
+      assert.match(failed.external?.issue?.diagnostics?.stderr ?? '', /credential echo: \[redacted\]/);
+      const state = await json(await api.get(route + '/state'));
+      assert.ok(state.messages.some((item: { text: string }) => item.text === first.external?.reply));
+      assert.match(JSON.stringify(state.runs.find((run: { id: string }) => run.id === failed.id)), /credential echo: \[redacted\]/);
+
+      const dirty = await turn('leave extra Gemini settings');
+      assert.equal(dirty.external?.issue?.code, 'external-gemini-copy-reset');
+      const extra = join(config, 'synthetic-extra.txt');
+      assert.equal(readFileSync(extra, 'utf8'), 'Keep this Gemini file');
+      const launches = fake.launches();
+      const blocked = await turn('reply before resetting');
+      assert.equal(blocked.external?.issue?.code, 'external-gemini-copy-reset');
+      assert.equal(fake.launches(), launches);
+      assert.equal(readFileSync(extra, 'utf8'), 'Keep this Gemini file');
+      const view = await json(await api.get(route + '/state'));
+      assert.equal(view.runs.find((run: { id: string }) => run.id === blocked.id)?.errorDetail?.code, 'external-gemini-copy-reset');
+      rmSync(extra);
+      assert.equal((await turn('reply after resetting')).state, 'verified');
+      assert.equal(existsSync(config), false);
+
+      await json(await api.post('/api/doctor/v1/status', { area: 'helpers' }));
+      const report = await json(await api.post('/api/doctor/v1/report', { areas: ['helpers'] }));
+      assert.ok(Object.keys(report.files).length > 0);
+      const download = await api.post('/api/doctor/v1/report', { reportId: report.reportId });
+      assert.equal(download.status, 200);
+      for (const [name, bytes] of Object.entries(unzipSync(new Uint8Array(await download.arrayBuffer())))) {
+        assertGeminiKeyAbsent(strFromU8(bytes), key, name);
+      }
+      const log = readFileSync(join(root, 'web-turns.jsonl'), 'utf8');
+      assert.match(log, /external-helper-failed.*credential echo: \[redacted\]/);
+      assertGeminiKeyAbsent(log, key, 'chat audit log');
+      assertGeminiKeyAbsent(JSON.stringify(fake.runs()), key, 'helper launch log');
+    } finally { await adapter.close(); }
+  });
 
 async function assertDirectPolicy(provider: Provider) {
   const folder = canonicalWorkspaceDirectory(mkdtempSync(join(process.env.OEP_DATA_DIR!, 'direct-helper-')));
@@ -562,7 +699,11 @@ test('external CLIs run directly as the owner in the work folder and settle the 
   const session = { project: 'default' as const, id: randomUUID(), upstreamID: 'synthetic-parent', createdAt: Date.now(),
     agent: 'inspector' as const, alias: 'synthetic' };
   try {
-    const fake = directCliFixture(folder);
+    let storedKey: string | undefined;
+    const fake = directCliFixture(folder, {
+      readCredentials: () => ({ GEMINI_API_KEY: storedKey }),
+      writeCredential: (_name, value) => { storedKey = value ?? undefined; },
+    });
     const geminiOptionsProbes = () => fake.probes.filter(({ provider, args }) =>
       provider === 'gemini_cli' && args.length === 1 && args[0] === '--help').length;
     const executor = new ExternalExecutor(root, fake.launcher);
@@ -622,7 +763,8 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       assert.throws(() => external.requiresReady('claude_code'), { code: 'external-cli-login-unavailable' });
       assert.equal((await external.refresh('cursor_agent')).login, 'signedOut');
       assert.throws(() => external.requiresReady('cursor_agent'), { code: 'external-cli-login-unavailable' });
-      assert.deepEqual(await external.refresh('gemini_cli'), { installation: 'detected', version: '0.72.0', login: 'signedOut' });
+      assert.deepEqual(await external.refresh('gemini_cli'),
+        { installation: 'detected', version: '0.72.0', login: 'signedOut', geminiKeyStorage: true });
       assert.throws(() => external.requiresReady('gemini_cli'), { code: 'external-cli-login-unavailable' });
       fake.mode('normal');
       assert.equal((await external.refresh('gemini_cli')).account, 'synthetic@example.test');
@@ -945,6 +1087,35 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       assert.equal(fake.launches(), count);
       fake.mode('normal');
       assert.equal((await external.refresh('codex_cli')).login, 'signedIn');
+    });
+
+    await t.test('a stored Gemini key stays out of durable delegation results and HTTP', async () => {
+      const provider = 'gemini_cli';
+      const key = 'synthetic-stored-delegation"\\credential';
+      fake.expectGeminiKey(key);
+      await executor.authenticate(provider, { action: 'key', key }, AbortSignal.timeout(30_000));
+      const success = await settle(intake(provider, 'reply'));
+      assert.equal(success.result && success.result.status, 'succeeded', JSON.stringify(success.result));
+      assert.equal(success.result && success.result.reply, 'Synthetic credential echo: [redacted]');
+      const failure = await settle(intake(provider, 'reports key error'));
+      assert.equal(failure.result && failure.result.reasonCode, 'external-cli-sign-in');
+      assert.match(failure.result && failure.result.helperOutput?.stderr || '', /credential echo: \[redacted\]/);
+      for (const { receipt: { delegationId } } of [success, failure]) {
+        const record = store.delegations.get(delegationId)?.result;
+        assert.ok(record);
+        assertGeminiKeyAbsent(record, key, 'durable delegation result');
+      }
+      const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, true, undefined, undefined, { executor });
+      try {
+        const api = await webAPI(adapter.pairURL());
+        for (const { receipt: { delegationId } } of [success, failure]) {
+          const response = await api.get('/api/delegations/' + delegationId);
+          assert.equal(response.status, 200);
+          const output = await response.text();
+          assertGeminiKeyAbsent(output, key, 'delegation HTTP response');
+          assert.match(output, /credential echo: \[redacted\]/);
+        }
+      } finally { await adapter.close(); }
     });
   } finally {
     await dispatcher.close();

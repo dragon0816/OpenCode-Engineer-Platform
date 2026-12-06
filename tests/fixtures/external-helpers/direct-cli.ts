@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configuredPathVariable, directExternalHelpers } from '../../../apps/adapter/src/runs/external-direct.ts';
@@ -39,6 +40,13 @@ export function directCliFixture(root: string, geminiCredentials?: CredentialEnv
     geminiAccount(value !== 'signed-out' && value !== 'missing');
   };
   mode('normal');
+  const expectGeminiKey = (key: string) => {
+    environment.SYNTHETIC_GEMINI_KEY_DIGEST = createHash('sha256').update(key).digest('hex');
+    const system = join(root, 'synthetic-gemini-system.json');
+    writeFileSync(system, '{"security":{"auth":{"enforcedType":"gemini-api-key"}}}');
+    environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH = system;
+    writeFileSync(join(profile, '.gemini', 'settings.json'), '{"security":{"auth":{"selectedType":"oauth-personal"}}}');
+  };
   const direct = directExternalHelpers({ environment, search: false, geminiCredentials });
   const receipts: CliReceipt[] = [];
   const probes: { provider: Provider; args: string[] }[] = [];
@@ -68,7 +76,7 @@ export function directCliFixture(root: string, geminiCredentials?: CredentialEnv
         .map((line) => JSON.parse(line) as { provider: Provider; user: string; cwd: string; ownerSetting?: string });
     } catch { return []; }
   };
-  return { launcher: counted, environment, receipts, probes, runs, mode, launches: () => launches };
+  return { launcher: counted, environment, receipts, probes, runs, mode, expectGeminiKey, launches: () => launches };
 }
 
 // A process that ended can no longer be signalled.

@@ -12,12 +12,13 @@ import type { WorkingCopy } from './external-turn-copy.ts';
 import type { WriterJob } from './project-writer-jobs.ts';
 import { claudeHelpArgs, codexHelpArgs, startHelperHelp } from '../help/helper-mcp.ts';
 import type { OepHelp } from '../help/tools.ts';
+import type { geminiCopyReset } from './external-gemini-auth.ts';
 
 type Copy = WorkspaceTask['stageCopy']['result']['staged'];
 export type CliReceipt = {
   exit: number | null; stdout: string; members: number; orphans: number;
   stderr?: string;
-  reason?: 'external-cli-output-limit' | 'external-cli-start-failed';
+  reason?: 'external-cli-output-limit' | 'external-cli-start-failed' | typeof geminiCopyReset;
 };
 // A helper CLI found on this computer. It runs directly under the owner's Windows account.
 /**
@@ -28,11 +29,13 @@ export type HelperProcessStarted = (pid: number, created: Promise<string | undef
 export type HelperCli = {
   /** Which program this is (its path), so what was found out about one program is not taken for another. */
   identity?: string;
+  geminiKeyStorage?: true;
   prepare?(): Promise<void>;
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>> &
-    { helpEnvironment?: Record<string, string>; helpPrepare?: string[]; geminiPolicy?: GeminiRunPolicy }, signal: AbortSignal,
+    { helpEnvironment?: Record<string, string>; helpPrepare?: string[]; geminiPolicy?: GeminiRunPolicy;
+      onGeminiKeyRead?: (failed: boolean) => void }, signal: AbortSignal,
     release: (guardedJob?: boolean) => void | Promise<void>, timeoutMs?: number, streaming?: {
       stdout?: ReturnType<typeof cliTextStream>;
       onJob?: HelperProcessStarted;
@@ -109,6 +112,13 @@ export class ExternalExecutor {
   useHelp(help: OepHelp) { this.#help = help; }
 
   status(provider: Provider) { return this.#status.get(provider) ?? unavailableHelper; }
+
+  #noteGeminiKeyRead = (failed: boolean) => {
+    const { geminiKeyReadFailed, ...status } = this.status('gemini_cli');
+    if (failed !== Boolean(geminiKeyReadFailed)) {
+      this.#status.set('gemini_cli', { ...status, ...(failed && { geminiKeyReadFailed: true }) });
+    }
+  };
 
   #noteHelperFailure(provider: Provider, error: unknown) {
     if (provider !== 'gemini_cli' || !(error instanceof DelegationError) || error.code !== 'external-cli-gemini-google-discontinued') return;
@@ -188,7 +198,8 @@ export class ExternalExecutor {
     if (versionReceipt.reason || versionReceipt.exit !== 0) return record(base);
     const version = cliVersion(provider, versionReceipt.stdout);
     if (!version) return record(base);
-    const detected = { installation: 'detected', version, login: 'probeFailed' } as const;
+    const detected: HelperStatus = { installation: 'detected', version, login: 'probeFailed',
+      ...(candidate.geminiKeyStorage && { geminiKeyStorage: true }) };
     if (!checkLogin) { record(detected); return candidate; }
     const auth = await candidate.probe(cliArgs(provider, 'login'), signal);
     stopped(auth);
@@ -329,7 +340,8 @@ export class ExternalExecutor {
       const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, help?.args);
       let launchedAt: number | undefined;
       receipt = await cli.run(args, { ...copy, prompt: copy.prompt + (help?.prompt ?? ''),
-        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy }, signal, async guardedJob => {
+        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy,
+        onGeminiKeyRead: this.#noteGeminiKeyRead }, signal, async guardedJob => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
@@ -415,7 +427,8 @@ export class ExternalExecutor {
       check();
       const args = cliArgs(provider, 'run', limits.maxTurns, undefined, version, help?.args, limits.purpose);
       const receipt = await candidate.run(args, { work, inputs, scratch, prompt: prompt + (help?.prompt ?? ''),
-        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy }, signal, async () => {
+        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy,
+        onGeminiKeyRead: this.#noteGeminiKeyRead }, signal, async () => {
         if (released || this.#authenticating || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }

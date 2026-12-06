@@ -5,6 +5,7 @@ import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
 import { maxUpload, MiB, uuid } from './attachments.ts';
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
 import { checkedCopyPath, createExternalCopy, ensureCopyDirectory, externalCopyInputs, externalInputsFolder } from './external-copy.ts';
+import { recoverGeminiKeyAuth } from './external-gemini-auth.ts';
 import { helpers, type Snapshot } from './external-ledger.ts';
 import { batchWorkspaceChecks, checkDirectory, sameFileMetadata } from './workspace.ts';
 import { syncWorkspaceCopy, type CopyOperation, type OutputDirectory } from './workspace-write.ts';
@@ -96,12 +97,14 @@ function workingDirectory(root: string, provider: Snapshot['provider'], session:
   return ensureCopyDirectory(ensureCopyDirectory(target, 'external-sessions'), session);
 }
 
-export function stageHelperTurn(root: string, snapshot: Snapshot, previous: WorkingCopy | undefined, check: () => void): Staged {
+export async function stageHelperTurn(root: string, snapshot: Snapshot, previous: WorkingCopy | undefined, check: () => void): Promise<Staged> {
   const { files, prompt } = desiredFiles(snapshot, check);
   const folders = directories(files.keys(), true);
   const pathCount = files.size + folders.size;
   const work = previous?.work ?? workingDirectory(root, snapshot.provider, snapshot.sessionId);
   const index = previous?.index ?? new Map();
+  if (snapshot.provider === 'gemini_cli') await recoverGeminiKeyAuth(work.root, work.inode);
+  check();
   const existing = scan(work, index, Math.max(pathCount, index.size + directories(index.keys()).size) + maxExtraPaths, check);
   const operations: CopyOperation[] = [];
   const baseline: FileIndex = new Map();
@@ -133,7 +136,9 @@ export function stageHelperTurn(root: string, snapshot: Snapshot, previous: Work
     baseline: new Map([...files.keys()].map(path => [path, baseline.get(path)!])), pathCount, prompt, documentRoots: snapshot.manifest.project?.documentRoots };
 }
 
-export function collectHelperTurn(root: string, snapshot: Pick<Snapshot, 'provider' | 'id'>, staged: Staged, check: () => void) {
+export async function collectHelperTurn(root: string, snapshot: Pick<Snapshot, 'provider' | 'id'>, staged: Staged, check: () => void) {
+  if (snapshot.provider === 'gemini_cli') await recoverGeminiKeyAuth(staged.work.root, staged.work.inode);
+  check();
   const project = scan(staged.work, staged.baseline, staged.pathCount + maxExtraPaths, check, staged.documentRoots ?? []);
   if (project.inputs !== staged.inputs.inode) throw new DelegationError(externalCopyUnsafe);
   const proposed: { path: string; before: string | null; after: Buffer | null }[] = [];

@@ -6,7 +6,7 @@ import { windowsArgument } from '../../../../packages/contracts/src/windows-comm
 import { DelegationError } from './delegation-ledger.ts';
 import { cliVersion, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
 import { stageGeminiPolicy } from './external-gemini-policy.ts';
-import { geminiKeyFormat, geminiKeyName, redactGeminiReceipt, stageGeminiKeyAuth } from './external-gemini-auth.ts';
+import { geminiCopyReset, geminiKeyFormat, geminiKeyName, redactGeminiReceipt, stageGeminiKeyAuth } from './external-gemini-auth.ts';
 import type { CredentialEnvironment } from './custom-mcp-credentials.ts';
 import { helperFailure } from './external-failure.ts';
 import type { CliReceipt, ExternalLauncher, HelperCli, HelperProcessStarted } from './external-executor.ts';
@@ -347,16 +347,29 @@ export function geminiDirectRunArgs(args: string[], environment: Record<string, 
   return args;
 }
 
-function geminiStatus(environment: NodeJS.ProcessEnv, keySource?: 'stored' | 'environment'): CliReceipt {
-  const receipt = (value: object, exit: number) => ({ exit, stdout: JSON.stringify(value), members: 0, orphans: 0 });
-  if (keySource) return receipt({ authType: 'gemini-api-key', keySource }, 0);
-  const folder = geminiFolder(environment);
+type GeminiAuth = {
+  key?: { value: string; source: 'stored' | 'environment' | 'google-environment' };
+  google?: boolean;
+  keyReadFailed?: boolean;
+};
+
+function geminiGoogleSignIn(folder: string) {
   try {
-    if (!statSync(join(folder, 'oauth_creds.json')).size) return receipt({ authType: 'none' }, 1);
-  } catch { return receipt({ authType: 'none' }, 1); }
+    const file = statSync(join(folder, 'oauth_creds.json'));
+    return file.isFile() && file.size > 0;
+  }
+  catch { return false; }
+}
+
+function geminiStatus(environment: NodeJS.ProcessEnv, { key, google, keyReadFailed }: GeminiAuth): CliReceipt {
+  const receipt = (value: object, exit: number) => ({
+    exit, stdout: JSON.stringify({ ...value, ...(keyReadFailed && { keyReadFailed }) }), members: 0, orphans: 0,
+  });
+  if (key) return receipt({ authType: 'gemini-api-key', keySource: key.source }, 0);
+  if (!google) return receipt({ authType: 'none' }, 1);
   let account: string | undefined;
   try {
-    const accounts = join(folder, 'google_accounts.json');
+    const accounts = join(geminiFolder(environment), 'google_accounts.json');
     if (statSync(accounts).size <= 65_536) {
       const active: unknown = JSON.parse(readFileSync(accounts, 'utf8')).active;
       if (typeof active === 'string') account = active;
@@ -385,11 +398,19 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
   const prepareJob = () => job && process.platform === 'win32' ? runner ??= jobHelper() : undefined;
   const loginTimeoutMs = options.loginTimeoutMs ?? loginDeadline;
   const credentials = options.geminiCredentials;
-  const geminiKey = () => {
-    const stored = credentials?.readCredentials([geminiKeyName])[geminiKeyName];
-    if (stored) return { value: stored, source: 'stored' } as const;
-    const inherited = environmentValue(owner, geminiKeyName) || environmentValue(owner, 'GOOGLE_API_KEY');
-    if (inherited) return { value: inherited, source: 'environment' } as const;
+  const geminiAuth = (): GeminiAuth => {
+    let keyReadFailed = false;
+    if (credentials) {
+      try {
+        const stored = credentials.readCredentials([geminiKeyName])[geminiKeyName];
+        if (stored) return { key: { value: stored, source: 'stored' } };
+      } catch { keyReadFailed = true; }
+    }
+    const geminiKey = environmentValue(owner, geminiKeyName);
+    if (geminiKey) return { key: { value: geminiKey, source: 'environment' }, keyReadFailed };
+    if (geminiGoogleSignIn(geminiFolder(owner))) return { google: true, keyReadFailed };
+    const googleKey = environmentValue(owner, 'GOOGLE_API_KEY');
+    return { ...(googleKey && { key: { value: googleKey, source: 'google-environment' } }), keyReadFailed };
   };
   return {
     async connect(provider, signal) {
@@ -409,11 +430,11 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
       const cli: HelperCli = {
         identity: file,
+        ...(provider === 'gemini_cli' && credentials && { geminiKeyStorage: true }),
         prepare: async () => { await prepareJob(); },
         probe: async (args, stop) => {
           if (provider === 'gemini_cli' && !args.length) {
-            try { return geminiStatus(owner, geminiKey()?.source); }
-            catch { return { exit: 1, stdout: '', members: 0, orphans: 0 }; }
+            return geminiStatus(owner, geminiAuth());
           }
           return launch(args, stop, 'probe');
         },
@@ -487,18 +508,29 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             }
           }
           const runArgs = provider === 'gemini_cli' ? geminiDirectRunArgs(args, env, copy.work.root) : args;
-          const key = provider === 'gemini_cli' ? geminiKey()?.value : undefined;
+          const auth = provider === 'gemini_cli' ? geminiAuth() : undefined;
+          if (auth) copy.onGeminiKeyRead?.(Boolean(auth.keyReadFailed));
+          const key = auth?.key?.value;
           let policy: ReturnType<typeof stageGeminiPolicy> | undefined;
-          let disposeAuth: ReturnType<typeof stageGeminiKeyAuth> | undefined;
+          let disposeAuth: Awaited<ReturnType<typeof stageGeminiKeyAuth>> | undefined;
+          let authCleanupFailed = false;
+          let receipt: CliReceipt;
           try {
             if (key) {
-              try { disposeAuth = stageGeminiKeyAuth(copy.work.root); }
-              catch { throw new DelegationError('external-cli-start-failed', undefined, 'Could not stage the Gemini workspace auth settings.'); }
+              try { disposeAuth = await stageGeminiKeyAuth(copy.work.root, copy.work.inode || undefined); }
+              catch (error) {
+                if (error instanceof DelegationError) throw error;
+                throw new DelegationError('external-cli-start-failed', undefined, 'Could not stage the Gemini workspace auth settings.');
+              }
               for (const name of Object.keys(env)) {
-                if (/^(?:GEMINI_CLI_TRUST_WORKSPACE|GOOGLE_GENAI_USE_GCA|GOOGLE_GENAI_USE_VERTEXAI)$/i.test(name)) delete env[name];
+                if (/^(?:GEMINI_CLI_TRUST_WORKSPACE|GEMINI_RESTRICTED_MODE|GOOGLE_GENAI_USE_GCA|GOOGLE_GENAI_USE_VERTEXAI|GOOGLE_GEMINI_BASE_URL)$/i.test(name)) {
+                  delete env[name];
+                }
               }
               // Gemini loads trusted workspace settings before it parses --skip-trust. This is OEP's copy only.
               env.GEMINI_CLI_TRUST_WORKSPACE = 'true';
+              // Gemini's dotenv loader preserves even an empty inherited value. Use the default Google endpoint.
+              env.GOOGLE_GEMINI_BASE_URL = '';
               env[geminiKeyName] = key;
             }
             if (provider === 'gemini_cli' && copy.geminiPolicy) {
@@ -508,13 +540,15 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
             stop.throwIfAborted();
             // A keyed run publishes only after redacting complete output, including secrets split across chunks.
-            const receipt = await runHelperProcess({ file, args: policy?.args ?? runArgs, cwd: copy.work.root, environment: env, signal: stop,
+            receipt = await runHelperProcess({ file, args: policy?.args ?? runArgs, cwd: copy.work.root, environment: env, signal: stop,
               timeoutMs, input: copy.prompt, job, jobRunner, ...streaming, ...(key && { stdout: undefined }) });
-            return key ? redactGeminiReceipt(receipt, key) : receipt;
           } finally {
             policy?.dispose();
-            disposeAuth?.();
+            try { await disposeAuth?.(); }
+            catch { authCleanupFailed = true; }
           }
+          if (authCleanupFailed && receipt.exit === 0 && !receipt.reason) receipt = { ...receipt, reason: geminiCopyReset };
+          return key ? redactGeminiReceipt(receipt, key) : receipt;
         },
       };
       return cli;

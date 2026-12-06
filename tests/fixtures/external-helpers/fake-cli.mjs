@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
+import { parseEnv } from 'node:util';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parse } from '@iarna/toml';
 import { fileURLToPath } from 'node:url';
@@ -124,6 +125,13 @@ if (provider === 'grandchild') {
       assert.equal(process.env.GOOGLE_API_KEY, undefined);
       assert.equal(process.env.GOOGLE_GENAI_USE_GCA, undefined);
       assert.equal(process.env.GOOGLE_GENAI_USE_VERTEXAI, undefined);
+      assert.equal(process.env.GEMINI_RESTRICTED_MODE, undefined);
+      // Like Gemini, dotenv only supplies values the child environment does not already define.
+      const dotenv = join(process.env.USERPROFILE, '.gemini', '.env');
+      if (existsSync(dotenv)) {
+        for (const [key, value] of Object.entries(parseEnv(readFileSync(dotenv, 'utf8')))) process.env[key] ??= value;
+      }
+      assert.equal(process.env.GOOGLE_GEMINI_BASE_URL, '');
       // Gemini reads a trusted workspace setting over the user's auth selection and keeps system policy above both.
       assert.equal(process.env.GEMINI_CLI_TRUST_WORKSPACE, 'true');
       const source = readFileSync(join('.gemini', 'settings.json'), 'utf8');
@@ -162,6 +170,9 @@ if (provider === 'grandchild') {
   // The helper runs with the owner's environment, minus OEP's own variables, in the run's work folder.
   assert.equal(Object.keys(process.env).some((key) => key.toUpperCase().startsWith('OEP_')), false);
   assert.equal(process.env.NODE_OPTIONS, undefined);
+  if (geminiKey && task.includes('leave extra Gemini settings')) {
+    writeFileSync(join('.gemini', 'synthetic-extra.txt'), 'Keep this Gemini file');
+  }
   appendFileSync(join(process.env.USERPROFILE, 'runs.jsonl'), JSON.stringify({ provider, user: userInfo().username, cwd: process.cwd(),
     ownerSetting: process.env.SYNTHETIC_OWNER_SETTING }) + '\n');
   if (task.includes('probe boundaries')) {
@@ -216,6 +227,7 @@ if (provider === 'grandchild') {
     }
     if (task.includes('hang')) setInterval(() => {}, 1000);
     else {
+      if (geminiKey) mkdirSync('folder', { recursive: true });
       writeFileSync('folder/Example.txt', 'Synthetic verified modification\r\n');
       writeFileSync('added.txt', 'Synthetic added file');
       if (task.includes('alternate stream')) writeFileSync('added.txt:hidden', 'Synthetic ignored stream');
@@ -229,7 +241,13 @@ if (provider === 'grandchild') {
         emit({ type: 'turn.completed' });
       } else if (gemini) {
         const response = geminiKey ? 'Synthetic credential echo: ' + geminiKey : reply;
-        console.log(JSON.stringify({ session_id: 'synthetic', response, stats: { tools: { totalCalls: 2 } } }, null, 2));
+        const frame = JSON.stringify({ session_id: 'synthetic', response, stats: { tools: { totalCalls: 2 } } });
+        if (geminiKey) {
+          const split = frame.indexOf('Synthetic credential echo: ') + 'Synthetic credential echo: '.length + 5;
+          process.stdout.write(frame.slice(0, split));
+          await new Promise(resolve => setTimeout(resolve, 50));
+          process.stdout.write(frame.slice(split) + '\n');
+        } else console.log(frame);
       } else emit({ type: 'result', subtype: 'success', is_error: false, result: reply });
     }
   }

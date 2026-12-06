@@ -48,6 +48,7 @@ const reasons = {
   'external-job-stopped': () => message('externalHelpers.event.jobStopped'),
   'external-copy-discarded': () => message('externalHelpers.event.copyDiscarded'),
   'external-copy-unsafe': () => message('externalHelpers.event.copyUnsafe'),
+  'external-gemini-copy-reset': () => message('server.external-gemini-copy-reset'),
   'external-output-limit': () => message('externalHelpers.event.outputLimit'),
   'external-cli-output-limit': () => message('externalHelpers.event.outputLimit'),
   'external-cli-invalid-output': () => message('externalHelpers.event.invalidOutput'),

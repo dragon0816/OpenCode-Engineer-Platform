@@ -188,7 +188,7 @@ test('Gemini CLI runs headless with excluded tools and parses only its own sign-
   assert.deepEqual(run, { USERPROFILE: 'C:\\Users\\owner', PATH: 'C:\\Windows\\System32', NO_BROWSER: 'true', GOOGLE_GENAI_USE_GCA: 'true' });
   assert.deepEqual(helperEnvironment('gemini_cli', owner, 'login'), { USERPROFILE: 'C:\\Users\\owner', PATH: 'C:\\Windows\\System32',
     GOOGLE_GENAI_USE_GCA: 'true' });
-  assert.equal(helperEnvironment('gemini_cli', { ...owner, GEMINI_API_KEY: 'synthetic' }, 'run').GOOGLE_GENAI_USE_GCA, undefined);
+  assert.equal(helperEnvironment('gemini_cli', { ...owner, GEMINI_API_KEY: 'synthetic' }, 'run').GOOGLE_GENAI_USE_GCA, 'true');
   assert.deepEqual(helperEnvironment('claude_code', owner, 'run'), { USERPROFILE: 'C:\\Users\\owner', PATH: 'C:\\Windows\\System32' });
   assert.equal(helperEnvironment('cursor_agent', owner, 'probe').NO_OPEN_BROWSER, '1');
   assert.equal(helperEnvironment('cursor_agent', owner, 'login').NO_OPEN_BROWSER, undefined);

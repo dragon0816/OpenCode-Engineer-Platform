@@ -189,6 +189,11 @@ test('Gemini CLI signs in with Google through the loopback relay or with an API 
   assert.equal((await post(auth, { provider: gemini, action: 'cli' }, 400)).errorDetail.code, 'external-invalid-input');
   assert.equal((await post(auth, { provider: gemini, action: 'device', exchange: randomUUID() }, 400)).errorDetail.code,
     'external-invalid-input');
+  for (const input of [
+    { provider: 'codex_cli', action: 'remove-key' },
+    { provider: gemini, action: 'remove-key', key: 'synthetic-invalid-remove' },
+    { provider: gemini, action: 'remove-key', exchange: randomUUID() },
+  ]) assert.equal((await post(auth, input, 400)).errorDetail.code, 'external-invalid-input');
 
   const login = start(gemini);
   const prompt = await login.poll();
