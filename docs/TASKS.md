@@ -1936,3 +1936,11 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Exercise the real release path for Unicode folder names and verify that a replacement folder keeps its permissions.
 - [x] Track Doctor failures by folder and keep selection denials informational.
 - [x] Document recovery from an interrupted archive or delete. Check that a failed settings revision restores the original DACL.
+
+## 2026-12-07 · Harden pooled project file requests before 1.0.52
+
+[Decision record](DECISIONS.md#2026-12-07--bound-pooled-windows-file-probes-and-pair-replies)
+
+- [x] Bound individual probes and verify the request sequence in each reply. Cover cancellation, worker exit and respawn, stale replies, and the missing Python diagnostic.
+- [x] Verify that a replacement directory carrying the original grant still fails the inode check.
+- [x] Test that Explorer loads the listing while the watcher connects and that a new watcher wakes a pending Git cooldown.

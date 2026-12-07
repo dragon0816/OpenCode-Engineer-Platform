@@ -683,10 +683,28 @@ async function verifyExplorer(db: WebStore) {
   const projectRow = '[data-project-agent="' + entry.id + '"]';
   await wait(projectRow + ' .project-rail-open[aria-current=true]');
   assert.equal(await page.evaluate(`document.querySelector('${toggle}').title`), 'Show project files');
-  await click(toggle);
-  await wait(toggle + '[aria-pressed=true]');
   const item = (path: string) => '[data-project-path="' + path + '"]';
-  await wait(item('docs') + '[aria-expanded=false]');
+  await page.evaluate(`(() => {
+    const original = window.fetch;
+    let resume;
+    const gate = new Promise(resolve => { resume = resolve; });
+    window.projectFileRequests = [];
+    window.releaseProjectWatch = () => { window.fetch = original; resume(); };
+    window.fetch = async (url, options) => {
+      if (url === ${JSON.stringify('/api/agents/' + entry.id + '/project-files')}) {
+        const { action } = JSON.parse(options.body);
+        window.projectFileRequests.push(action);
+        if (action === 'watch') await gate;
+      }
+      return original(url, options);
+    };
+  })()`);
+  try {
+    await click(toggle);
+    await wait(toggle + '[aria-pressed=true]');
+    await wait(item('docs') + '[aria-expanded=false]');
+    assert.deepEqual(await page.evaluate('window.projectFileRequests.slice(0, 2)'), ['list', 'watch']);
+  } finally { await page.evaluate('window.releaseProjectWatch()'); }
   assert.equal(await page.evaluate("document.querySelector('.project-tree > li').dataset.projectPath"), 'docs');
   assert.equal(await page.evaluate("document.querySelector('.project-tree [data-project-path=\"docs/Read me.md\"]')"), null);
   for (const noise of ['.git', '__pycache__', '.pytest_cache', 'node_modules']) {

@@ -3704,3 +3704,9 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Before 1.0.52, extend migration 041 to save the original path and directory identity on each grant. Backfill from surviving bindings, including archived bindings. Release compares the saved identity at the original path and pins that directory during the ACL change. This supersedes the release profile comparison from the first review. If the original folder is missing or replaced, discard its ledger record without editing a replacement folder. Retain pre-upgrade orphan records with no surviving binding for recovery. Rebinding the original folder can refresh such a record when the stored grant matches it.
 - Keep Doctor failures associated with the affected folder. Recovery or removal of another folder leaves the reported failure available. An access denial during folder selection is recorded in the adapter log as a selection refusal.
 - Delete and archive reserve the binding while OEP stops the assistant's work. If stopping work never returns, restarting the adapter clears this in-memory reservation. The project and its channel stay in the state of the last committed transaction.
+
+## 2026-12-07 · Bound pooled Windows file probes and pair replies
+
+- Each pooled Windows file request has a ten-second deadline within the caller's original deadline. Cancellation, a probe timeout, a disconnected child, or a bad reply retires that child. The line protocol echoes the request sequence so a buffered reply can only satisfy its own request.
+- A read can retry once on a fresh child after losing a reused worker. A memory mutation whose reply was lost leaves recovery to the existing transaction journal. Folder reads keep the same live path, inode and DACL checks.
+- Reconnecting an Explorer watcher can interrupt a Git scan cooldown already in progress. A Chromium regression withholds the watcher request until the first directory listing is visible.
