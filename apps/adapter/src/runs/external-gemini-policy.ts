@@ -37,14 +37,25 @@ export const geminiWriteBypass = [
 // A percent escape in a read tool's arguments: Gemini decodes it, so `%2Eenv` would name `.env`.
 const percentEscape = '%[0-9a-fA-F]{2}';
 // The names the project copy used to leave out (blockedExternalName), wherever they appear in a read tool's arguments.
+// A name may end in a dot, a space (Windows drops both) or a colon (an NTFS stream) as well as a separator or the quote.
+const nameEnd = String.raw`(?:[./" :]|\\\\)`;
 const secretName = String.raw`(?:/|\\\\|")(?:` + [
-  String.raw`\.(?:` + ['git', 'env', 'ssh', 'claude', 'codex'].map(anyCase).join('|') + String.raw`)(?:[./"]|\\\\)`,
-  anyCase('.oep') + String.raw`(?:[/"]|\\\\)`,
-  '(?:' + ['AGENTS', 'CLAUDE'].map(anyCase).join('|') + String.raw`)\.[mM][dD]"`,
-  anyCase('.mcp.json') + '"',
-  '(?:' + ['credentials', 'secrets'].map(anyCase).join('|') + String.raw`)(?:[./"]|\\\\)`,
-  String.raw`[^\x00"]*\.(?:` + ['pem', 'pfx', 'key'].map(anyCase).join('|') + ')"',
+  String.raw`\.(?:` + ['git', 'env', 'ssh', 'claude', 'codex'].map(anyCase).join('|') + ')' + nameEnd,
+  anyCase('.oep') + nameEnd,
+  '(?:' + ['AGENTS', 'CLAUDE'].map(anyCase).join('|') + String.raw`)\.[mM][dD]` + nameEnd,
+  anyCase('.mcp.json') + nameEnd,
+  '(?:' + ['credentials', 'secrets'].map(anyCase).join('|') + ')' + nameEnd,
+  String.raw`[^\x00"]*\.(?:` + ['pem', 'pfx', 'key'].map(anyCase).join('|') + ')' + nameEnd,
 ].join('|') + ')';
+// A pattern inside the named arguments only (their whole value, a string or a list).
+const inKeys = (keys: string, pattern: string) => String.raw`\x00"(?:${keys})":[^\x00]*` + pattern;
+// The read and search tools and the arguments that name files. With folders read in place each of them is denied a
+// secret-bearing name, a percent escape, an 8.3 short name (`~`: `ENV~1` is `.env`) and a colon after the drive (an NTFS
+// stream: `.env::$DATA` is `.env`). grep_search's `pattern` is the text it looks for, so it is left out.
+const readRules = [
+  { tools: ['read_file', 'read_many_files', 'glob'], keys: 'file_path|absolute_path|dir_path|paths|include|exclude|pattern' },
+  { tools: ['grep_search'], keys: 'dir_path|include_pattern' },
+];
 
 /**
  * Writes the run's tool policy. Besides the shell, memory and Gemini settings rules, Gemini may write only below its own
@@ -71,7 +82,8 @@ export function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: 
     { toolName: readOnly.length ? ['write_file'] : writeTools, decision: 'allow', priority: 990,
       argsPattern: String.raw`\x00"file_path":"[^\x00"/\\@](?:"|[^\x00":][^\x00"]*")\x00` },
     { toolName: writeTools, decision: 'deny', priority: 980 },
-    ...readOnly.length ? [secretName, percentEscape].map(argsPattern => ({ toolName: ['read_file', 'read_many_files'], ...deny, argsPattern })) : [],
+    ...readOnly.length ? readRules.flatMap(({ tools: toolName, keys }) =>
+      [secretName, percentEscape, '~', String.raw`"[^\x00"]{2,}:`].map(pattern => ({ toolName, ...deny, argsPattern: inKeys(keys, pattern) }))) : [],
   ];
   const include = args.flatMap((arg, position) => arg === '--include-directories' ? [arg, args[position + 1]] : []);
   const content = rules.map(rule =>

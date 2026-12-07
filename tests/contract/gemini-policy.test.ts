@@ -177,15 +177,33 @@ test('installed Gemini policy engine enforces OEP denies against its own allows 
       }
       assert.equal(await decision('write_file', { file_path: 'src/app.ts', content: 'synthetic' }), 'allow');
       assert.equal(await decision('write_file', { file_path: join(project, 'src', 'app.ts'), content: 'synthetic' }), 'deny');
-      const read = (args: Record<string, unknown>) => decision(args.paths ? 'read_many_files' : 'read_file', args);
+      const read = (args: Record<string, unknown>) => decision(args.include ? 'read_many_files' : 'read_file', args);
       assert.equal(await read({ file_path: join(project, 'notes.txt') }), 'allow');
       assert.equal(await read({ file_path: join(project, '50% plan.txt') }), 'allow');
+      assert.equal(await read({ file_path: join(project, 'sub', 'notes.txt'), start_line: 2, end_line: 9 }), 'allow');
+      // Secret names, percent escapes, 8.3 short names and NTFS streams (third review m1).
       for (const name of ['.env', '.git\\config', 'server.pem', 'AGENTS.md', '.mcp.json', 'secrets\\token.txt', '%2Eenv', '%2egit\\config',
-        'sub%5C.env']) {
+        'sub%5C.env', '.env::$DATA', '.env:secret', 'ENV~1', 'GIT~1\\config', 'notes.txt::$DATA', '.env ', '.env.', '.git .\\config',
+        'AGENTS.md ', 'server.pem.', '.mcp.json ']) {
         assert.equal(await read({ file_path: join(project, name) }), 'deny', name);
       }
-      assert.equal(await read({ paths: [join(project, 'a.txt'), join(project, '.env')] }), 'deny');
-      assert.equal(await read({ paths: [join(project, '%2Eenv')] }), 'deny');
+      assert.equal(await read({ include: [join(project, 'a.txt')] }), 'allow');
+      assert.equal(await read({ include: [join(project, 'a.txt'), join(project, '.env')] }), 'deny');
+      assert.equal(await read({ include: [join(project, '%2Eenv')] }), 'deny');
+      assert.equal(await read({ include: [project + '/**/.env'] }), 'deny');
+      assert.equal(await read({ include: ['**/*.md'], exclude: ['ENV~1'] }), 'deny');
+      // The search tools name files too; grep_search's pattern is only the text it looks for.
+      const grep = (args: Record<string, unknown>) => decision('grep_search', args);
+      assert.equal(await grep({ pattern: 'TODO: .env ~ 50%2E', dir_path: project }), 'allow');
+      assert.equal(await grep({ pattern: 'TODO', dir_path: project, include_pattern: '*.ts' }), 'allow');
+      for (const args of [{ include_pattern: '.env' }, { include_pattern: '**/.env' }, { include_pattern: '*.pem' }, { include_pattern: 'ENV~1' },
+        { include_pattern: '%2Eenv' }, { dir_path: join(project, '.git') }, { dir_path: project + '\\.env::$DATA' }]) {
+        assert.equal(await grep({ pattern: '.', dir_path: project, ...args }), 'deny', JSON.stringify(args));
+      }
+      assert.equal(await decision('glob', { pattern: '**/*.ts', dir_path: project }), 'allow');
+      for (const pattern of ['**/.env', '.git/**', '**/*.key', 'ENV~1', '%2Eenv']) {
+        assert.equal(await decision('glob', { pattern, dir_path: project }), 'deny', pattern);
+      }
     } finally { staged.dispose(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
