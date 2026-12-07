@@ -102,13 +102,14 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
 
   function open() {
     if (!offered) return false;
+    if (dialog.open) return true;
     resetModels();
     address.value = saved ? '' : storedAddress ?? '';
     key.value = '';
     keyEdited = false;
     language.value = getLocale();
     setText(status, saved ? message('gateway.saved') : handoffMessages.get(handoffStage));
-    dialog.showModal();
+    dialog.show();
     return true;
   }
 
@@ -138,6 +139,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
 
   const connection = () => ({ url: address.value.trim(), ...(keyEdited && { key: key.value }) });
   dialog.addEventListener('close', () => { key.value = ''; });
+  find('gateway-dismiss').addEventListener('click', () => dialog.close());
   language.addEventListener('change', () => {
     setLocale(language.value);
     find('menu-locale').value = getLocale();

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ChatService } from '../../../apps/adapter/src/http/chat.ts';
@@ -48,8 +49,9 @@ export async function helperChat(provider: 'codex_cli' | 'claude_code') {
   const close = async () => {
     await chat.close();
     store.close();
-    rmSync(project, { recursive: true, force: true });
-    rmSync(root, { recursive: true, force: true });
+    for (const directory of [project, root]) {
+      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   };
   try {
     store.external.ensureTarget(provider);

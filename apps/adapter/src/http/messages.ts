@@ -533,6 +533,7 @@ const messages = {
   'message-text-limit': "一則訊息的文字附件最多 1 MiB。請選擇較小的檔案。",
   'method-not-allowed': "不支援這項操作。",
   'model-change-busy': "請等這次處理結束後再切換模型。",
+  'model-change-queued': "有訊息正在排隊。請等候處理完成或取消排隊後再切換模型。",
   'model-changing': "請等模型切換完成。",
   'no-browsable-data': "找不到可瀏覽的資料。",
   'origin-required': "請在 OEP 工作台內操作。",

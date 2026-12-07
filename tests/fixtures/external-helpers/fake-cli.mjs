@@ -113,15 +113,20 @@ if (provider === 'antigravity_cli') {
   for (const event of [{ type: 'thread.started' }, { type: 'turn.started' },
     { type: 'item.completed', item: { type: 'agent_message', text: `Synthetic help read Gateway status: ${gateway.issueCode}` } },
     { type: 'turn.completed' }]) console.log(JSON.stringify(event));
-} else if (mode === 'model-picker') {
+} else if (mode === 'model-picker' || mode === 'model-picker-automatic') {
   assert.match(readFileSync(0, 'utf8'), /^Synthetic owner task/);
   const selected = flags[flags.indexOf('--model') + 1];
   const expected = { codex_cli: 'synthetic-codex', cursor_agent: 'synthetic-cursor', gemini_cli: 'synthetic-gemini', claude_code: 'opus' };
-  assert.equal(selected, expected[provider]);
-  if (provider === 'codex_cli') assert.ok(flags.includes('model_reasoning_effort="high"'));
+  if (mode === 'model-picker-automatic') {
+    assert.equal(flags.includes('--model'), false);
+    assert.equal(flags.some(flag => flag.startsWith('model_reasoning_effort=')), false);
+  } else {
+    assert.equal(selected, expected[provider]);
+    if (provider === 'codex_cli') assert.ok(flags.includes('model_reasoning_effort="high"'));
+  }
   if (provider === 'claude_code') assert.equal(flags[flags.indexOf('--effort') + 1], 'high');
   if (gemini) assert.ok(flags.includes('--policy'));
-  const text = 'Synthetic selected ' + selected;
+  const text = 'Synthetic selected ' + (mode === 'model-picker-automatic' ? 'Automatic' : selected);
   if (provider === 'codex_cli') {
     for (const event of [{ type: 'thread.started' }, { type: 'turn.started' },
       { type: 'item.completed', item: { type: 'agent_message', text } }, { type: 'turn.completed' }]) console.log(JSON.stringify(event));

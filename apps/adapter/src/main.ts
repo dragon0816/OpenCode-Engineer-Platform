@@ -679,12 +679,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (typeof alias !== 'string' || !runtime.aliases.includes(alias)) throw new HttpError(400, 'unapproved-model');
     return alias;
   };
-  const approvedSelection = (input: unknown) => {
+  const approvedSelection = (input: unknown, allowUnavailable = false) => {
     const selection = modelSelectionInput(input);
     if (!selection) throw new HttpError(400, 'select-model');
     if (selection.provider === 'gateway') return { provider: 'gateway' as const, model: approvedAlias(selection.model) };
     if (!store.external.settings(selection.provider).enabled) throw new HttpError(409, 'external-disabled');
-    if (!supportsHelperModel(selection, external.models(selection.provider))) throw new HttpError(400, 'unapproved-model');
+    if (!allowUnavailable && !supportsHelperModel(selection, external.models(selection.provider))) throw new HttpError(400, 'unapproved-model');
     return selection;
   };
   const modelSelection = () => store.modelSelection(runtime.builtInAliases, runtime.alias);
@@ -1608,6 +1608,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         ...(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup && { gatewayBuiltinActive: true }),
         ...(builtinGateway && builtinSetupPending() && { gatewayBuiltinSetup: true }),
         ...(setup && !remoteSetup && handoffStage && { gatewayHandoffStage: handoffStage }),
+        ...(setup && (setupSaved || handoffNeedsModel || handoffStage === 'select-model') && { gatewaySetupSuggested: true }),
         ...(setup && !remoteSetup && handoffNeedsModel && runtime.credentialsConfigured && { gatewaySetupAddress: setup.state().url }),
         knowledge: Boolean(runtime.knowledge),
         projects, sessions: [...sessions.values()].filter((session) => sessionOwner(session, 'main', legacyWorkspace('default')))
@@ -2866,7 +2867,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const provider = store.agentModelSource(agentID);
       const suggested = profile.defaultModel && runtime.aliases.includes(profile.defaultModel) ? profile.defaultModel : runtime.alias;
       const fallback = provider === 'gateway' ? { provider, model: suggested } : store.assistantHelperModel(agentID, provider) ?? { provider, model: null };
-      const selection = input.modelSelection !== undefined ? approvedSelection(input.modelSelection) : input.freezeModel === true ? fallback : undefined;
+      const selection = input.modelSelection !== undefined ? approvedSelection(input.modelSelection, true) : input.freezeModel === true ? fallback : undefined;
       const alias = selection?.provider === 'gateway' ? approvedAlias(selection.model) : input.alias === undefined ? undefined : approvedAlias(input.alias);
       const session = await chat.create('inspector', project, alias, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
         AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]), undefined, undefined, selection);
@@ -3352,11 +3353,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   // It has its own guard, so the owner's 「重新整理」 is never answered "busy" because of it.
   let catalogRefreshing = false;
   const catalogTimer = setInterval(() => {
-    if (!runtime.credentialsConfigured || refreshingModels || catalogRefreshing || store.gatewayUsesBuiltin()) return;
-    const check = runtime.modelsCurrent === false ? () => runtime.refreshModels(store) : runtime.observeGateway;
-    if (!check) return;
+    if (!runtime.credentialsConfigured || runtime.modelsCurrent !== false || refreshingModels || catalogRefreshing || store.gatewayUsesBuiltin()) return;
     catalogRefreshing = true;
-    void check().catch(() => false).finally(() => { catalogRefreshing = false; });
+    void runtime.refreshModels(store).catch(() => false).finally(() => { catalogRefreshing = false; });
   }, pluginOptions?.catalogRefreshMs ?? 15_000);
   catalogTimer.unref();
   const gatewayWatch = new AbortController();

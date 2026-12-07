@@ -68,6 +68,7 @@ test('an empty Main conversation can choose a helper and reach Doctor with the G
     assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
     assert.equal(await page.evaluate(`${modelName}.textContent`), initial);
     await click('#open-model-picker');
+    await page.ready(`${element('[data-model-provider="gateway"]')}?.hasAttribute('data-offline')`);
     await click(`[data-model-choice="${alternate}"]`);
     await page.ready(`${modelName}.textContent === ${JSON.stringify(alternate)} && !${model}.disabled`);
     assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
@@ -96,6 +97,9 @@ test('an empty Main conversation can choose a helper and reach Doctor with the G
     await page.evaluate(`${search}.value = 'atlas'; ${search}.dispatchEvent(new Event('input'))`);
     await page.ready(`${element('[data-model-choice="synthetic-codex-a"]')}?.checkVisibility() &&
       !${element('[data-model-choice="synthetic-codex-b"]')}`);
+    await page.evaluate(`${search}.focus()`);
+    await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+    await page.ready(`document.activeElement === ${element('[data-model-choice="synthetic-codex-a"]')}`);
     assert.equal(await page.evaluate(`(() => {
       const panel = ${element('#model-picker')};
       const area = panel.getBoundingClientRect();
@@ -110,7 +114,8 @@ test('an empty Main conversation can choose a helper and reach Doctor with the G
       await page!.command('Input.dispatchKeyEvent', { type: 'keyUp', key: '1', code: 'Digit1', modifiers: 2, windowsVirtualKeyCode: 49 });
     };
     await selectFirst();
-    await page.ready(`${element('[data-effort="low"]')}?.getAttribute('aria-pressed') === 'true'`);
+    await page.ready(`${element('[data-effort="default"]')}?.getAttribute('aria-pressed') === 'true' &&
+      ${element('[data-effort="low"]')}?.getAttribute('aria-pressed') === 'false'`);
     await click('[data-effort="high"]');
     await page.ready(`${modelName}.textContent.includes('High') && ${element('[data-effort="high"]')}?.getAttribute('aria-pressed') === 'true'`);
     await selectFirst();
@@ -683,6 +688,8 @@ test('a message merged into a running helper turn becomes the next input of the 
     assert.equal(merged.state, 'routed');
     assert.ok('routed' in merged);
     assert.deepEqual([merged.routed.decision, merged.routed.reason, merged.routed.state], ['queue', 'helper-needs-follow-up', 'pending']);
+    await assert.rejects(helper.chat.switchModel(helper.session, helper.session.alias, { provider: 'gateway', model: helper.session.alias }),
+      (error: unknown) => error instanceof Error && 'detail' in error && (error.detail as { code: string }).code === 'model-change-queued');
     const initial = await first.complete;
     assert.equal(initial.state, 'verified', JSON.stringify(initial.external?.issue));
     // A helper CLI cannot take input mid-run: the merged message is queued as the next turn and resumes the same session.
@@ -709,6 +716,8 @@ test('a message merged into a running helper turn becomes the next input of the 
     await until(async () => ((await helper.chat.state(other)).runs.find(run => run.id === waiting.id) as { queued?: string } | undefined)
       ?.queued === 'project' || undefined, 15_000);
     assert.equal(queued.state, 'accepted');
+    await assert.rejects(helper.chat.switchModel(other, other.alias, { provider: 'gateway', model: other.alias }),
+      (error: unknown) => error instanceof Error && 'detail' in error && (error.detail as { code: string }).code === 'model-change-queued');
     const [done, second] = await Promise.all([writer.complete, waiting.complete]);
     assert.deepEqual([done.state, second.state], ['verified', 'verified']);
     assert.ok(second.finishedAt! >= done.finishedAt!, 'the waiting turn ran after the project writer');

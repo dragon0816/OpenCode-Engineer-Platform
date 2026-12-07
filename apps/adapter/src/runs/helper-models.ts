@@ -63,9 +63,7 @@ function helpOption(help: string, flag: string) {
 
 export async function discoverHelperModels(provider: Provider, cli: HelperCli, signal: AbortSignal, geminiHelp?: () => Promise<string>): Promise<HelperModel[]> {
   if (provider === 'codex_cli') {
-    const found = await cli.modelCatalog?.(signal).catch(() => []);
-    // Older Codex versions do not have app-server. Keep the CLI's automatic model as the default.
-    return found?.length ? found : [{ id: 'gpt-5.4' }, { id: 'gpt-5.4-mini' }];
+    return await cli.modelCatalog?.(signal).catch(() => []) ?? [];
   }
   if (provider === 'antigravity_cli') return await cli.modelCatalog?.(signal) ?? [];
   const ask = async (args: string[]) => {

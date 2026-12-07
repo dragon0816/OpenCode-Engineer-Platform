@@ -350,6 +350,7 @@ h2 { font-size: var(--text-base); margin-bottom: var(--space-2); }
 .model-picker-providers, #model-picker-effort-list { display: grid; align-content: start; gap: var(--space-1); }
 .model-picker-providers button { display: grid; place-items: center; min-width: 36px; min-height: 36px; padding: var(--space-1); }
 .model-picker-providers svg { width: 1.15rem; height: 1.15rem; }
+.model-picker-providers [data-offline] { border-style: dashed; }
 .model-picker button[aria-pressed="true"] { background: var(--selected); }
 .model-picker button[aria-disabled="true"] { color: var(--disabled-text); background: var(--disabled-surface); }
 .model-picker-middle { display: grid; grid-template-rows: max-content auto minmax(0, 1fr); min-height: 0; min-width: 0; gap: var(--space-1); }
@@ -1221,6 +1222,7 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
   border: 1px solid var(--control-border); border-radius: var(--radius-control); overflow-wrap: anywhere;
 }
 .settings-dialog::backdrop { background: var(--backdrop); }
+#gateway-setup[open] { position: fixed; inset: var(--space-4) var(--space-4) auto auto; margin: 0; z-index: 20; }
 .model-gateway { margin-block: var(--space-3); }
 .model-gateway h3 { margin-block: 0 var(--space-2); }
 #gateway-search-settings, #browser-search-settings, #web-lookup-audit { margin-block: var(--space-3); }

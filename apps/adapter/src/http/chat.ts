@@ -6,7 +6,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate as background, setTimeout as delay } from 'node:timers/promises';
 import type { ModelCall, RunRecord, RunState, WorkflowRound } from '../../../../packages/contracts/src/run.ts';
-import type { ModelSelection } from '../runs/helper-models.ts';
+import { supportsHelperModel, type ModelSelection } from '../runs/helper-models.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import type { AskRequest } from '../../../../packages/knowledge/src/ask.ts';
 import { parseBiQuery } from '../../../../packages/knowledge/src/bi/query.ts';
@@ -297,6 +297,7 @@ export function publicRun(run: RunRecord) {
   const errorDetail = issue ? externalError(new DelegationError(issue.code, issue.item, issue.detail)).detail : recorded ? describeTurnError(recorded) : undefined;
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
     ...(run.external && { external: true }), externalFiles: run.external?.files,
+    externalModelFallback: run.external?.modelFallback,
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
     ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
     helperTiming: run.external?.timings, ...(run.timing && { timing: run.timing }),
@@ -1104,7 +1105,14 @@ export class ChatService {
   }
 
   async switchModel(session: WebSession, alias: string, selection?: ModelSelection) {
+    const owner = this.store.sessionOwner(session);
+    const external = owner && this.ledger.conversationSource(owner.agentID, session) !== 'gateway';
+    if (external && this.store.runStore === 'web' && this.store.routedMessages().forSession(session.id)
+      .some(({ state, decision }) => state === 'pending' && decision === 'queue')) {
+      throw new HttpError(409, 'model-change-queued');
+    }
     const latest = this.store.turns(session.id).at(-1);
+    if (external && latest?.state === 'accepted') throw new HttpError(409, 'model-change-queued');
     if (this.switching.has(session.id) || latest && !['verified', 'failed', 'cancelled'].includes(latest.state)) {
       throw new HttpError(409, 'model-change-busy');
     }
@@ -1915,7 +1923,7 @@ export class ChatService {
   // The helper decides when to give up; OEP sets no run deadline or turn count (owner decision 2026-12-01).
   private async executeExternal(session: WebSession, run: RunRecord, input: Turn, signal: AbortSignal,
     start: () => void, poolStatus: (waiting: boolean) => void, channel?: Destination, delegation?: DelegatedTurn) {
-    const item = run.external!;
+    let item = run.external!;
     const started = performance.now();
     const timing = new ExternalTiming();
     let executionSignal = signal;
@@ -1958,14 +1966,18 @@ export class ChatService {
       if (!worker) throw new DelegationError('external-helper-unavailable');
       const launch = (writerJob: WriterJob | undefined, active: AbortSignal) => {
         executionSignal = active;
-        return worker.executeTurn(initial, active, async (_version, guardedJob) => {
+        const selection = initial.modelSelection;
+        const fallback = selection?.model && !supportsHelperModel(selection, worker.models(item.provider)) ? selection.model : undefined;
+        const snapshot = fallback ? { ...initial, modelSelection: undefined } : initial;
+        if (fallback) item = { ...item, modelFallback: fallback };
+        return worker.executeTurn(snapshot, active, async (_version, guardedJob) => {
           await capture();
           active.throwIfAborted();
           delegation?.beforeRequest();
           start();
           if (project) documentEvidence = (await this.projectMemory?.capture(project.assistant, false, signal))?.capture;
           const helperJob = writerJob ? { id: writerJob.id, projectIdentity } : guardedJob ? { projectIdentity } : undefined;
-          this.store.change(run.id, 'running', helperJob ? { external: { ...item, helperJob } } : {});
+          this.store.change(run.id, 'running', { external: helperJob ? { ...item, helperJob } : item });
           this.notify(session.id);
         }, capture, { timing, writerJob,
           onJob: writerJob ? undefined : (pid, created) => {

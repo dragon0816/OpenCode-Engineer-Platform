@@ -57,7 +57,7 @@ export function bindModelPicker(trigger, choose) {
   function renderRail() {
     const entries = [{ id: 'favorites', name: message('modelPicker.favorites'), available: true }, ...providers];
     rail.replaceChildren(...entries.map(provider => {
-      const name = provider.available ? provider.name : unavailableLabel(provider);
+      const name = provider.available && !provider.offline ? provider.name : unavailableLabel(provider);
       const mark = provider.id === 'favorites' ? '★' : provider.id === 'gateway' ? '◇' : resolveText(provider.name).slice(0, 1);
       const item = button(mark);
       const logo = providerLogo(provider.id);
@@ -65,6 +65,7 @@ export function bindModelPicker(trigger, choose) {
       setAttribute(item, 'aria-label', name);
       setAttribute(item, 'title', name);
       item.dataset.modelProvider = provider.id;
+      item.toggleAttribute('data-offline', Boolean(provider.offline));
       item.setAttribute('aria-pressed', String(tab === provider.id));
       if (!provider.available) item.setAttribute('aria-disabled', 'true');
       item.addEventListener('click', () => {
@@ -124,7 +125,7 @@ export function bindModelPicker(trigger, choose) {
 
   function renderHint() {
     const provider = providers.find(item => item.id === tab);
-    const text = problem ?? (!visible.length ? provider && !provider.available ? unavailableLabel(provider) :
+    const text = problem ?? (provider?.offline ? unavailableLabel(provider) : !visible.length ? provider && !provider.available ? unavailableLabel(provider) :
       message('modelPicker.noModels') : undefined);
     hint.hidden = !text;
     setText(hint, text ?? '');
@@ -179,11 +180,10 @@ export function bindModelPicker(trigger, choose) {
 
   function renderEfforts(row, chosen) {
     efforts.hidden = !row?.efforts?.length || row.disabled;
-    const checked = chosen ?? row?.defaultEffort;
     effortList.replaceChildren(...(!row?.efforts?.length ? [] : [undefined, ...row.efforts]).map(level => {
       const item = button(level ? effortLabel(level) : defaultLabel);
       item.dataset.effort = level ?? 'default';
-      item.setAttribute('aria-pressed', String(level === checked));
+      item.setAttribute('aria-pressed', String(level === chosen));
       item.addEventListener('click', () => void select(row, level));
       return item;
     }));
@@ -231,9 +231,16 @@ export function bindModelPicker(trigger, choose) {
     if (event.ctrlKey && /^[1-9]$/.test(event.key)) {
       const row = visible[Number(event.key) - 1];
       if (row && !row.disabled) { event.preventDefault(); event.stopPropagation(); void selectModel(row); }
-    } else if (event.target === search && event.key === 'ArrowDown') {
+    } else if (!event.ctrlKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
+        (event.target === search || list.contains(event.target))) {
+      const choices = Array.from(list.querySelectorAll('[data-model-choice]:enabled'));
+      if (!choices.length) return;
       event.preventDefault();
-      list.querySelector('[data-model-choice]:enabled')?.focus();
+      const forward = event.key === 'ArrowDown';
+      const index = choices.indexOf(event.target.closest('li')?.querySelector('[data-model-choice]'));
+      if (index === -1) choices[forward ? 0 : choices.length - 1].focus();
+      else if (!forward && index === 0) search.focus();
+      else choices[Math.min(choices.length - 1, index + (forward ? 1 : -1))].focus();
     }
   });
   window.addEventListener('resize', () => { if (shown()) position(); });

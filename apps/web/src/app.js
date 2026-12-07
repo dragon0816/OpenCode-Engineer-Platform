@@ -3205,7 +3205,7 @@ function updateSessionAlias() {
   const fallback = !external && session && modelSettings && !aliases.includes(session.alias) ? modelSettings.defaultAlias : undefined;
   const selected = source === 'gateway' ? { ...selection, model: fallback ??
     (available.has(selection.model) ? selection.model : modelSettings?.defaultAlias) } : selection;
-  const gateway = { id: 'gateway', name: message('providers.gateway'), available: Boolean(aliases.length), models: aliases.map(id => {
+  const gateway = { id: 'gateway', name: message('providers.gateway'), available: Boolean(aliases.length), offline: gatewayUnavailable, models: aliases.map(id => {
     const { note, mappedModel } = modelSettings.modelNotes?.[id] ?? {};
     return { id, note: note ? '· ' + note : mappedModel && mappedModel !== id ? message('model.mapped-to', { model: mappedModel }) : undefined };
   }) };
@@ -3222,7 +3222,13 @@ function updateSessionAlias() {
   externalStatus.hidden = !external || external.available;
   setText(find('session-external-model-reason'), external ? externalModelBlock(external) : '');
   let notice = '';
-  if (fallback) notice = message('model.fallback-next', { model: fallback });
+  const helperFallback = current?.state?.runs.at(-1)?.externalModelFallback;
+  const supported = external?.models?.find(({ id }) => id === selected.model);
+  if (helperFallback && helperFallback === selected.model) {
+    notice = message('modelPicker.fallbackUsed', { model: helperFallback });
+  } else if (external?.available && selected.model && (!supported || selected.effort && !supported.efforts?.includes(selected.effort))) {
+    notice = message('modelPicker.unavailable', { model: selected.model });
+  } else if (fallback) notice = message('model.fallback-next', { model: fallback });
   else if (current?.modelFallback) notice = message('model.fallback-used', { model: current.modelFallback });
   setText(find('session-model-fallback'), notice);
 }
@@ -3574,6 +3580,7 @@ async function chooseComposerModel(selection) {
   } catch (error) {
     if (current === context) setText(status, error.detail?.code === 'model-change-busy' ? message('chat.wait-for-this-turn-to-finish') :
       errorText(error, message('chat.could-not-switch-models-try-again')));
+    if (error.detail?.code === 'model-change-queued') sessionPicker.close(true);
     return false;
   } finally {
     if (context) context.aliasUpdating = false;
@@ -5024,6 +5031,7 @@ try {
   if (attentionLink) attention.show(attentionLink);
   showProductDocs(docsLink);
   showDoctorTarget(docsLink);
+  if (bootstrap.gatewaySetupSuggested && !attentionLink && (!docsLink || pairedLaunch)) openGatewaySetup();
   window.setInterval(() => {
     if (!stopped && !document.hidden) {
       void refreshAgents().catch(() => {});

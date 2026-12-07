@@ -24,15 +24,20 @@ test('the built-in model list only stands in until the gateway answers /v1/model
     mkdirSync(profile);
     let served = ['gpt-5.4-mini', 'gpt-5.5', 'gpt-5.4'];
     let listing = false;
+    let listings = 0;
+    let healthFailure: 'rate-limit' | 'transport' | undefined;
     const asked: string[] = [];
     const synthetic: typeof fetch = async (target, init) => {
       const path = new URL(String(target)).pathname;
       if (path.endsWith('/models')) {
+        listings++;
         return listing ? Response.json({ object: 'list', data: served.map(id => ({ object: 'model', id })) }) : new Response(null, { status: 503 });
       }
       if (path.endsWith('/model/info')) return new Response(null, { status: 404 });
       const body = JSON.parse(String(init?.body)) as { model: string; stream?: boolean };
       asked.push(body.model);
+      if (healthFailure === 'rate-limit') return new Response(null, { status: 429 });
+      if (healthFailure === 'transport') throw new TypeError('Synthetic connection refused');
       if (!served.includes(body.model)) {
         return Response.json({ error: { message: `Invalid model name passed in model=${body.model}` } }, { status: 400 });
       }
@@ -75,14 +80,25 @@ test('the built-in model list only stands in until the gateway answers /v1/model
         assert.equal(runtime.alias, 'gpt-5.4-mini');
         assert.equal(runtime.modelsCurrent, true);
 
-        // A stopped Gateway is visible even when the last model health check succeeded.
+        // A settled catalog does not cause recurring /v1/models probes.
         assert.equal(after.gatewayAvailable, true);
-        const beforeStop = asked.length;
-        listing = false;
-        await until(value => value.gatewayAvailable === false);
-        listing = true;
-        await until(value => value.gatewayAvailable === true);
-        assert.equal(asked.length, beforeStop, 'connection observations do not send prompts');
+        const lastListing = listings;
+        await new Promise(resolve => setTimeout(resolve, 350));
+        assert.equal(listings, lastListing);
+
+        const testModel = async () => {
+          assert.equal((await api.post('/api/settings/model/test', { alias: 'gpt-5.4-mini' })).status, 200);
+          return (await settings()).gatewayAvailable;
+        };
+        healthFailure = 'rate-limit';
+        assert.equal(await testModel(), true, 'a single rate limit keeps the composer available');
+        healthFailure = undefined;
+        assert.equal(await testModel(), true);
+        healthFailure = 'transport';
+        assert.equal(await testModel(), true, 'a single transport error keeps the composer available');
+        assert.equal(await testModel(), false, 'consecutive failures mark the Gateway unavailable');
+        healthFailure = undefined;
+        assert.equal(await testModel(), true, 'a successful check restores availability');
 
         const mark = asked.length;
         assert.equal((await api.post('/api/settings/model/recheck', {})).status, 200);
