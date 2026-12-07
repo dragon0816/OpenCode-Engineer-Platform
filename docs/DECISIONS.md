@@ -3678,3 +3678,22 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - A live reservation protects the binding while OEP prepares permissions or stops work for deletion or archive. Unbinding can proceed after a failed restore leaves only the persisted journal. Seal the settings transaction before publishing a prepared grant and compensate if a newer assistant revision wins or the transaction callback omits its seal.
 - ACL release checks the saved profile inside the asynchronous Python worker using the Windows invariant casing function that created it. This keeps the comparison tied to the pinned directory and avoids a separate planning process on startup.
 - The overlapping project error names the assistant as it appears in settings. The existing-assistant dialog shows binding progress and explains that a concurrent edit can cancel the operation.
+
+## 2026-12-07 · Reuse Windows folder probes when opening projects
+
+- The Windows benchmark used synthetic nested NTFS trees with 50, 5,000, and 80,000 files and a separate 5,000-file Git worktree. Explorer listed the immediate directory. The 80,000-file fixture opened as quickly as the smaller fixtures before the change. Standalone Windows path, ACL and listing workers cost roughly 45, 67 and 67 ms per start, respectively. The browser also waited for the watcher to acknowledge its subscription before asking for the first list.
+- Use the existing workspace worker pool and a dedicated read-only Python line protocol for navigation. Repeat the Windows reparse and NTFS checks, the adapter's canonical path and identity checks, and the pinned DACL verification for each request. Keep the pinned preview streaming process and retain the existing checks on writes. Reuse the same navigation worker for session directory checks so the adapter still checks each parent before creating a child.
+- Start the first directory listing alongside the watcher. Refresh when the watcher acknowledges the subscription to cover changes between the snapshot and the start of watching. Scan Git immediately on a new subscription and keep the cooldown for ordinary file changes. Reconnecting within the existing 750 ms cooldown previously stalled the initial list even for folders without Git.
+
+  Times in milliseconds. Each cell gives first pass / repeat, before → after. The first pass is the first run for that fixture in the benchmark, and later fixtures can reuse the process pool. API repeats are the median of three runs. Browser measurements are one open and close per pass with the first tree item present before close.
+
+  | Step | 50 files | 5,000 files | 80,000 files | Git, 5,000 files |
+  | --- | ---: | ---: | ---: | ---: |
+  | Path and DACL approval | 283/247 → 184/2 | 275/254 → 3/1 | 232/233 → 3/2 | 227/232 → 2/2 |
+  | Start session | 596/517 → 68/55 | 532/495 → 62/56 | 493/483 → 55/54 | 489/475 → 54/57 |
+  | List project root | 336/321 → 21/4 | 323/306 → 16/4 | 308/315 → 10/4 | 418/303 → 116/4 |
+  | Expand a subfolder | 336/348 → 5/4 | 314/306 → 5/5 | 297/311 → 4/4 | 299/303 → 4/4 |
+  | Read a file preview | 330/297 → 83/77 | 318/314 → 76/70 | 325/301 → 82/78 | 295/296 → 80/79 |
+  | Read project memory | 231/34 → 96/34 | 37/33 → 33/32 | 35/33 → 35/34 | 38/37 → 36/32 |
+  | Scan Git directly | — | — | — | 104/97 → 107/102 |
+  | Open Explorer in Chromium | 672/764 → 117/119 | 779/670 → 108/124 | 663/657 → 117/110 | 764/872 → 224/219 |
