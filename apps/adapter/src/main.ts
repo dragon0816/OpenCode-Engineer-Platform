@@ -36,6 +36,7 @@ import { helperDoctorReason, helperDoctorState, helperReady } from './runs/exter
 import { LoginExchange } from './runs/external-login.ts';
 import { ExternalSources } from './runs/external-sources.ts';
 import { externalProvider, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
+import { helperModelId, modelSelectionInput, supportsHelperModel } from './runs/helper-models.ts';
 import { loadHelp } from './help/index.ts';
 import { cleanHelperHelpDirectories } from './help/helper-directories.ts';
 import { cleanGeminiRunPolicies } from './runs/external-gemini-policy.ts';
@@ -200,6 +201,7 @@ const assets = new Map([
   ['/packages/mcp/header-policy.js', ['../../packages/mcp/header-policy.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['src/api.js', 'text/javascript; charset=utf-8']],
   ['/gateway-setup.js', ['src/gateway-setup.js', 'text/javascript; charset=utf-8']],
+  ['/model-picker.js', ['src/model-picker.js', 'text/javascript; charset=utf-8']],
   ['/llm-gateway.js', ['src/llm-gateway.js', 'text/javascript; charset=utf-8']],
   ['/review.js', ['src/review.js', 'text/javascript; charset=utf-8']],
   ['/card-review.js', ['src/card-review.js', 'text/javascript; charset=utf-8']],
@@ -684,13 +686,29 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (typeof alias !== 'string' || !runtime.aliases.includes(alias)) throw new HttpError(400, 'unapproved-model');
     return alias;
   };
+  const approvedSelection = (input: unknown, allowUnavailable = false) => {
+    const selection = modelSelectionInput(input);
+    if (!selection) throw new HttpError(400, 'select-model');
+    if (selection.provider === 'gateway') return { provider: 'gateway' as const, model: approvedAlias(selection.model) };
+    if (!store.external.settings(selection.provider).enabled) throw new HttpError(409, 'external-disabled');
+    if (!allowUnavailable && !supportsHelperModel(selection, external.models(selection.provider))) throw new HttpError(400, 'unapproved-model');
+    return selection;
+  };
   const modelSelection = () => store.modelSelection(runtime.builtInAliases, runtime.alias);
   const sameModels = (ids: readonly string[]) => ids.length === runtime.aliases.length && ids.every((id) => runtime.aliases.includes(id));
+  const gatewayAvailability = (aliases = runtime.aliasHealth()) => {
+    const builtin = store.gatewayUsesBuiltin() && !remoteSetup ? builtinGateway?.snapshot() : undefined;
+    if (!runtime.credentialsConfigured || builtin && (builtin.state !== 'serving' || builtin.issue || builtin.configStale)) return false;
+    return runtime.gatewayReachable ?? (runtime.gatewayObservation?.()?.at === undefined ? undefined : aliases.some(model => model.healthy));
+  };
   const modelSettings = () => {
     const selection = modelSelection();
     const choices = store.modelChoices(runtime.builtInAliases);
     const modelNotes = store.modelNotes([...new Set([...choices, ...runtime.aliases])]);
-    return { defaultAlias: runtime.alias, aliases: runtime.aliasHealth(), credentialsConfigured: runtime.credentialsConfigured,
+    const aliases = runtime.aliasHealth();
+    const reachable = gatewayAvailability(aliases);
+    return { defaultAlias: runtime.alias, aliases, credentialsConfigured: runtime.credentialsConfigured,
+      ...(reachable !== undefined && { gatewayAvailable: reachable }),
       ...(!runtime.credentialsConfigured && returningBuiltin() && { gatewayConnecting: true }),
       selected: selection.ids, configuredDefaultAlias: selection.defaultAlias, choices,
       ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
@@ -732,9 +750,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   doctor.readFrom('gateway', () => {
     const { at, duration } = runtime.gatewayObservation();
     const aliases = runtime.aliasHealth();
-    const available = at === undefined ? undefined : aliases.filter(entry => entry.healthy).length;
-    const defaultAvailable = at === undefined ? undefined : aliases.find(entry => entry.alias === runtime.alias)?.healthy;
-    return { at: at ?? null, status: !runtime.credentialsConfigured ? 'unavailable' : at === undefined ? 'unknown' : defaultAvailable ? 'ok' : 'degraded',
+    const reachable = gatewayAvailability(aliases);
+    const available = reachable === false ? 0 : at === undefined ? undefined : aliases.filter(entry => entry.healthy).length;
+    const defaultAvailable = reachable === false ? false : at === undefined ? undefined : aliases.find(entry => entry.alias === runtime.alias)?.healthy;
+    return { at: at ?? null, status: !runtime.credentialsConfigured ? 'unavailable' : defaultAvailable === undefined ? 'unknown' : defaultAvailable ? 'ok' : 'degraded',
       reason: !runtime.credentialsConfigured ? 'unconfigured' : defaultAvailable === false ? 'check-failed' : undefined,
       values: { ...builtinValues(), configured: runtime.credentialsConfigured, approved: modelSelection().ids.length, available, defaultAvailable, handoffStage,
         latency: duration === undefined ? undefined : duration < 1000 ? 'under-1s' : duration < 5000 ? '1-5s' : 'over-5s' } };
@@ -862,7 +881,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const help = new OepHelp(helpBundle, recent => helpStatus({
     doctor, probe: helpProbe, selected: Boolean(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup),
     configured: runtime.credentialsConfigured, version: helpVersion, jobHelper: jobHelperStatus(),
-    modelHealthy: runtime.gatewayObservation().at === undefined ? undefined : runtime.aliasHealth().find(row => row.alias === runtime.alias)?.healthy,
+    modelHealthy: gatewayAvailability() === false ? false : runtime.gatewayObservation().at === undefined
+      ? undefined : runtime.aliasHealth().find(row => row.alias === runtime.alias)?.healthy,
     projects: new Set(store.agents().filter(agent => agent.state === 'active')
       .flatMap(({ id }) => store.assistantProjects?.get(id)?.path ?? [])).size,
     recent: [...recent, ...store.recentRunErrors(Date.now() - 24 * 60 * 60_000)],
@@ -1671,6 +1691,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         ...(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup && { gatewayBuiltinActive: true }),
         ...(builtinGateway && builtinSetupPending() && { gatewayBuiltinSetup: true }),
         ...(setup && !remoteSetup && handoffStage && { gatewayHandoffStage: handoffStage }),
+        ...(setup && (setupSaved || handoffNeedsModel || handoffStage === 'select-model') && { gatewaySetupSuggested: true }),
         ...(setup && !remoteSetup && handoffNeedsModel && runtime.credentialsConfigured && { gatewaySetupAddress: setup.state().url }),
         knowledge: Boolean(runtime.knowledge),
         projects, sessions: [...sessions.values()].filter((session) => sessionOwner(session, 'main', legacyWorkspace('default')))
@@ -1805,6 +1826,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           name: helpers[provider].name, targetId: helpers[provider].id };
       }));
       return;
+    }
+    if (path === '/api/model-favorites') {
+      if (method === 'GET') return send(response, 200, store.modelFavorites());
+      if (method === 'POST') {
+        const { provider, model, favorite } = await body(request, 1024);
+        if ((provider !== 'gateway' && !isProvider(provider)) || !helperModelId(model) || typeof favorite !== 'boolean') {
+          throw new HttpError(400, 'select-model');
+        }
+        if (favorite) approvedSelection({ provider, model });
+        return send(response, 200, store.setModelFavorite(provider, model, favorite));
+      }
     }
     if (path === '/api/settings/external-helpers/recheck' && method === 'POST') {
       const { provider, ...extra } = await body(request);
@@ -2911,11 +2943,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (path === '/api/sessions' && method === 'POST') {
       const input = await body(request);
       if (input.agent !== undefined && input.agent !== 'inspector' && input.agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
-      if (!store.executionProfile(agentID, workspaceID)) throw new HttpError(409, 'agent-inactive');
+      const profile = store.executionProfile(agentID, workspaceID);
+      if (!profile) throw new HttpError(409, 'agent-inactive');
       const client = new AbortController();
       response.once('close', () => client.abort());
-      const session = await chat.create('inspector', project, undefined, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
-        AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]));
+      const provider = store.agentModelSource(agentID);
+      const suggested = profile.defaultModel && runtime.aliases.includes(profile.defaultModel) ? profile.defaultModel : runtime.alias;
+      const fallback = provider === 'gateway' ? { provider, model: suggested } : store.assistantHelperModel(agentID, provider) ?? { provider, model: null };
+      const selection = input.modelSelection !== undefined ? approvedSelection(input.modelSelection, true) : input.freezeModel === true ? fallback : undefined;
+      const alias = selection?.provider === 'gateway' ? approvedAlias(selection.model) : input.alias === undefined ? undefined : approvedAlias(input.alias);
+      const session = await chat.create('inspector', project, alias, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
+        AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]), undefined, undefined, selection);
       sessions.set(session.id, session);
       upstreamIDs.set(session.upstreamID, session.id);
       send(response, 201, publicSession(session));
@@ -3195,9 +3233,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (method === 'POST' && resource === 'model') {
       const input = await body(request);
       if (Object.keys(input).length !== 1) throw new HttpError(400, 'select-model');
-      const alias = approvedAlias(input.alias);
+      const selection = input.selection === undefined ? undefined : approvedSelection(input.selection);
+      const alias = selection ? selection.provider === 'gateway' ? approvedAlias(selection.model) : session.alias : approvedAlias(input.alias);
       if (!sessions.has(id)) throw new HttpError(404, 'session-not-found');
-      send(response, 200, await chat.switchModel(session, alias));
+      send(response, 200, await chat.switchModel(session, alias, selection));
       return;
     }
     if (method === 'POST' && resource === 'read-project-file') {

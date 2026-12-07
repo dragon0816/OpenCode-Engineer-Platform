@@ -2,6 +2,7 @@ import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
 import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, geminiPolicyFlags, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
   type GeminiRunPolicy, type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
+import { discoverHelperModels, type HelperModel, type ModelSelection } from './helper-models.ts';
 import { helperFailure, helperFailureDetail, sanitizeHelperMessage, type HelperFailureCode } from './external-failure.ts';
 import type { LoginRelay } from './external-login.ts';
 import { UnverifiedWorkspaceCleanup, workspaceTask } from './workspace-task.ts';
@@ -35,9 +36,10 @@ export type HelperCli = {
   geminiKeyStorage?: true;
   prepare?(): Promise<void>;
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
+  modelCatalog?(signal: AbortSignal): Promise<HelperModel[]>;
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void | CliReceipt>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>> &
-    { helpEnvironment?: Record<string, string>; helpPrepare?: string[]; geminiPolicy?: GeminiRunPolicy;
+    { helpEnvironment?: Record<string, string>; helpPrepare?: string[]; geminiPolicy?: GeminiRunPolicy; modelSelection?: ModelSelection;
       onGeminiKeyRead?: (failed: boolean) => void }, signal: AbortSignal,
     release: (guardedJob?: boolean) => void | Promise<void>, timeoutMs?: number, streaming?: {
       stdout?: ReturnType<typeof cliTextStream>;
@@ -94,6 +96,7 @@ export class ExternalExecutor {
   readonly #launcher?: ExternalLauncher;
   readonly #status = new Map<Provider, HelperStatus>();
   readonly #ready = new Map<Provider, HelperCli>();
+  readonly #models = new Map<Provider, { key: string; models?: HelperModel[] }>();
   readonly #workingFiles = new Map<string, WorkingCopy>();
   #authenticating = new Set<Provider>();
   #geminiGoogleSignInDiscontinued = false;
@@ -116,6 +119,8 @@ export class ExternalExecutor {
   useHelp(help: OepHelp) { this.#help = help; }
 
   status(provider: Provider) { return this.#status.get(provider) ?? unavailableHelper; }
+
+  models(provider: Provider) { return this.#models.get(provider)?.models ?? []; }
 
   #noteGeminiKeyRead = (failed: boolean) => {
     const { geminiKeyReadFailed, ...status } = this.status('gemini_cli');
@@ -144,22 +149,56 @@ export class ExternalExecutor {
     if (this.#authenticating.has(provider)) return this.status(provider);
     // The owner's own 「重新檢查」 asks the program again; every other check uses what is known about that program.
     if (again) {
+      this.#models.delete(provider);
       for (const key of this.#arguments.keys()) if (key.startsWith(provider + '\0')) this.#arguments.delete(key);
       if (provider === 'gemini_cli') {
         this.#geminiHelp.clear();
         for (const key of this.#argumentChecks.keys()) if (key.startsWith(provider + '\0')) this.#argumentChecks.delete(key);
       }
     }
-    try { await this.#probe(provider, signal); }
+    let candidate: HelperCli | undefined;
+    try { candidate = await this.#probe(provider, signal); }
     catch { this.#ready.delete(provider); this.#status.set(provider, unavailableHelper); return this.status(provider); }
-    await Promise.race([this.argumentsChecked(provider),
+    // Explicit rechecks return the refreshed catalog. Startup status checks publish readiness while discovery runs.
+    const models = candidate && this.#refreshModels(provider, candidate, signal, again);
+    await Promise.race([Promise.all([this.argumentsChecked(provider), again && models]),
       new Promise<void>(resolve => { if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true }); })]);
     return this.status(provider);
+  }
+
+  async #refreshModels(provider: Provider, candidate: HelperCli, signal: AbortSignal, again = false) {
+    const version = this.status(provider).version;
+    if (!version || signal.aborted) return;
+    const key = argumentCheckKey(provider, version, candidate);
+    if (!again && this.#models.get(provider)?.key === key) return;
+    const entry: { key: string; models?: HelperModel[] } = { key };
+    this.#models.set(provider, entry);
+    try {
+      const budget = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+      const pending = discoverHelperModels(provider, candidate, budget, provider === 'gemini_cli' ? async () => {
+        const help = await this.#readGeminiHelp(candidate, version);
+        return 'receipt' in help ? help.receipt.stdout : '';
+      } : undefined);
+      const catalog = await Promise.race([pending, new Promise<undefined>(resolve => {
+        if (budget.aborted) resolve(undefined);
+        else budget.addEventListener('abort', () => resolve(undefined), { once: true });
+      })]);
+      if (!catalog || budget.aborted) return;
+      const models = catalog
+        .filter(model => this.#redact(model.id) === model.id && (!model.name || this.#redact(model.name) === model.name));
+      const ready = this.#ready.get(provider);
+      const readyVersion = this.status(provider).version;
+      if (this.#models.get(provider) === entry && ready && readyVersion && argumentCheckKey(provider, readyVersion, ready) === key) {
+        entry.models = models;
+      }
+    } catch { /* Discovery cannot make a signed-in helper unavailable. */ }
+    finally { if (this.#models.get(provider) === entry && !entry.models) this.#models.delete(provider); }
   }
 
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {
     if (this.#authenticating.has(provider)) throw new DelegationError('external-auth-busy');
     this.#authenticating.add(provider);
+    this.#models.delete(provider);
     try {
       const candidate = await this.#probe(provider, signal, false);
       if (!this.#launcher) throw new DelegationError('external-helper-unavailable');
@@ -172,6 +211,7 @@ export class ExternalExecutor {
           const status = { ...this.status(provider), login: 'signedIn' as const, ...(verified.probeIssue && { issue: verified.probeIssue }) };
           this.#status.set(provider, status);
           this.#ready.set(provider, candidate);
+          void this.#refreshModels(provider, candidate, signal, true);
           return status;
         }
         if (provider === 'gemini_cli' && action.action === 'cli') this.#geminiGoogleSignInDiscontinued = false;
@@ -182,7 +222,8 @@ export class ExternalExecutor {
         }
         throw error;
       }
-      await this.#probe(provider, signal);
+      const ready = await this.#probe(provider, signal);
+      if (ready) void this.#refreshModels(provider, ready, signal, true);
       if ((relay || provider === 'antigravity_cli' && action.action === 'cli') && this.status(provider).login !== 'signedIn') {
         throw new DelegationError('external-auth-failed');
       }
@@ -357,10 +398,10 @@ export class ExternalExecutor {
       const version = this.status(provider).version!;
       const geminiPolicy = provider === 'gemini_cli' ? await timing.measure('preflightMs', () => this.#geminiPolicy(cli, version)) : undefined;
       signal.throwIfAborted();
-      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, help?.args);
+      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, help?.args, undefined, snapshot.modelSelection);
       let launchedAt: number | undefined;
       receipt = await cli.run(args, { ...copy, prompt: copy.prompt + (help?.prompt ?? ''),
-        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy,
+        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy, modelSelection: snapshot.modelSelection,
         onGeminiKeyRead: this.#noteGeminiKeyRead }, signal, async guardedJob => {
         if (released || this.#authenticating.has(provider) || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');

@@ -6,6 +6,7 @@ import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setImmediate as background, setTimeout as delay } from 'node:timers/promises';
 import type { ModelCall, RunRecord, RunState, WorkflowRound } from '../../../../packages/contracts/src/run.ts';
+import { supportsHelperModel, type ModelSelection } from '../runs/helper-models.ts';
 import { parseAsk } from '../../../../packages/knowledge/src/ask.ts';
 import type { AskRequest } from '../../../../packages/knowledge/src/ask.ts';
 import { parseBiQuery } from '../../../../packages/knowledge/src/bi/query.ts';
@@ -296,6 +297,7 @@ export function publicRun(run: RunRecord) {
   const errorDetail = issue ? externalError(new DelegationError(issue.code, issue.item, issue.detail)).detail : recorded ? describeTurnError(recorded) : undefined;
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
     ...(run.external && { external: true }), externalFiles: run.external?.files,
+    externalModelFallback: run.external?.modelFallback,
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
     ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
     helperTiming: run.external?.timings, ...(run.timing && { timing: run.timing }),
@@ -307,14 +309,14 @@ export function publicRun(run: RunRecord) {
       ? { name: workbookName, mime: workbookMime, bytes: run.artifact.bytes, sha256: run.artifact.sha256 } : undefined };
 }
 
-export function publicSession({ id, agent, alias, createdAt, title, project, knowledgeDisabled,
+export function publicSession({ id, agent, alias, createdAt, title, project, knowledgeDisabled, modelSelection,
   knowledgeAllowed = !knowledgeDisabled }: WebSession & { knowledgeAllowed?: boolean }) {
   return { id, agent, alias, createdAt, project, tools: knowledgeAllowed ? [`${knowledgeMcpName}_${knowledgeToolName}`] : [],
-    ...(title ? { title } : {}) };
+    ...(title ? { title } : {}), ...(modelSelection && { modelSelection }) };
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'exaSearch' | 'webSearch' | 'browserSearch' | 'logWebSearch' |
+  Partial<Pick<Runtime, 'credentialsConfigured' | 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'exaSearch' | 'webSearch' | 'browserSearch' | 'logWebSearch' |
     'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
 type Pairing = { owner: string; current: () => boolean };
 type SubmitResult = (ReturnType<typeof publicRun> & { modelFallback?: string }) | ReturnType<ChatService['routedResult']>;
@@ -638,7 +640,7 @@ export class ChatService {
     search?: SearchProvider, confidential = false, task?: AgentTaskPolicy) {
     const delegated = Boolean(delegation);
     const { owner, profile, origin } = this.executionOwner(session, channel, delegated);
-    this.requireGateway(owner.agentID);
+    this.requireGatewaySource(owner.agentID, session);
     if (!this.runtime.aliases.includes(session.alias)) throw new HttpError(400, 'unapproved-model');
     if (delegation?.projectRevision !== undefined) {
       const project = this.ledger.assistantProjects?.get(owner.agentID);
@@ -718,7 +720,7 @@ export class ChatService {
       try {
         if (session) return this.executionScope(session, channel);
         if (!channel) return;
-        this.requireGateway(channel.agentId);
+        this.requireGatewaySource(channel.agentId);
         const workspaceID = this.ledger.defaultWorkspace(channel.agentId);
         if (!workspaceID) return;
         const profile = this.profile(channel.agentId, workspaceID, 'default');
@@ -727,8 +729,9 @@ export class ChatService {
     }));
   }
 
-  private requireGateway(agentID: string) {
-    const source = this.ledger.agentModelSource(agentID);
+  // OpenCode inference (including generated knowledge answers) is only used for Gateway-sourced turns.
+  private requireGatewaySource(agentID: string, session?: WebSession) {
+    const source = session ? this.ledger.conversationModel(session, agentID).provider : this.ledger.agentModelSource(agentID);
     if (source === 'gateway') return;
     const status = this.delegations?.externalStatus(source);
     if (!this.ledger.external.settings(source).enabled) throw new HttpError(409, 'external-disabled');
@@ -740,7 +743,7 @@ export class ChatService {
 
   async create(agent: Agent, project: ProjectID = 'default', requestedAlias?: string, channel?: Destination,
     owner?: { agentId: string; workspaceID: string; origin?: 'delegation' }, signal = AbortSignal.timeout(30_000), task?: AgentTaskPolicy,
-    id: string = randomUUID()) {
+    id: string = randomUUID(), modelSelection?: ModelSelection) {
     if (agent !== 'inspector' && agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
     const agentID = channel?.agentId ?? owner?.agentId ?? 'main';
     const workspaceID = channel ? this.ledger.defaultWorkspace(agentID) : owner?.workspaceID ?? legacyWorkspace(project);
@@ -769,7 +772,7 @@ export class ChatService {
     signal.throwIfAborted();
     if (this.stoppingAgents.has(agentID)) throw new HttpError(409, 'agent-inactive');
     this.profile(agentID, workspaceID, project);
-    const session = { ...local, upstreamID };
+    const session = { ...local, upstreamID, ...(modelSelection && { modelSelection }) };
     this.store.createSession(session, channel && { ...channel, workspaceID }, owner);
     return session;
   }
@@ -1064,7 +1067,7 @@ export class ChatService {
     }
     runs = this.store.turns(session.id);
     const owner = this.store.sessionOwner(session);
-    const knowledgeAllowed = Boolean(owner && this.ledger.agentModelSource(owner.agentID) === 'gateway' && this.runtime.toolTickets &&
+    const knowledgeAllowed = Boolean(owner && this.ledger.conversationModel(session, owner.agentID).provider === 'gateway' && this.runtime.toolTickets &&
       this.knowledgeVaults(owner.agentID, owner.workspaceID, session.knowledgeDisabled).length);
     const projectChanges = owner && this.ledger.assistantProjects?.pendingHelperChanges(owner.agentID, session.id);
     const memoryBinding = owner && this.ledger.assistantProjects?.get(owner.agentID);
@@ -1086,26 +1089,42 @@ export class ChatService {
   modelSwitchPending(id: string) { return this.switching.has(id); }
 
 
-  private async applyModel<T>(session: WebSession, alias: string, complete: () => T, clearUpdate?: boolean | number) {
+  private async applyModel<T>(session: WebSession, alias: string, complete: () => T, clearUpdate?: boolean | number, selection?: ModelSelection) {
     this.switching.add(session.id);
     try {
       if (alias !== session.alias || clearUpdate === true) {
         await this.runtime.client.session.switchModel({ sessionID: session.upstreamID, model: { id: alias, providerID } }, call());
       }
-      this.store.saveSessionAlias(session.id, alias, clearUpdate);
+      const updated = selection ?? (session.modelSelection?.provider === 'gateway' ? { provider: 'gateway' as const, model: alias } : undefined);
+      this.store.saveSessionAlias(session.id, alias, clearUpdate, updated);
+      if (updated) session.modelSelection = updated;
       session.alias = alias;
       this.notify(session.id);
       return complete();
     } finally { this.switching.delete(session.id); }
   }
 
-  async switchModel(session: WebSession, alias: string) {
-    if (!this.runtime.aliases.includes(alias)) throw new HttpError(400, 'unapproved-model');
+  async switchModel(session: WebSession, alias: string, selection?: ModelSelection) {
+    const owner = this.store.sessionOwner(session);
+    const involvesHelper = (selection && selection.provider !== 'gateway') ||
+      (owner && this.ledger.conversationSource(owner.agentID, session) !== 'gateway');
+    if (involvesHelper && this.store.runStore === 'web' && this.store.routedMessages().forSession(session.id)
+      .some(({ state, decision }) => state === 'pending' && decision === 'queue')) {
+      throw new HttpError(409, 'model-change-queued');
+    }
     const latest = this.store.turns(session.id).at(-1);
+    if (involvesHelper && latest?.state === 'accepted') throw new HttpError(409, 'model-change-queued');
     if (this.switching.has(session.id) || latest && !['verified', 'failed', 'cancelled'].includes(latest.state)) {
       throw new HttpError(409, 'model-change-busy');
     }
-    return this.applyModel(session, alias, () => publicSession(session), true);
+    if (selection && selection.provider !== 'gateway') {
+      this.store.saveConversationModel(session.id, selection);
+      session.modelSelection = selection;
+      this.notify(session.id);
+      return publicSession(session);
+    }
+    if (!this.runtime.aliases.includes(alias)) throw new HttpError(400, 'unapproved-model');
+    return this.applyModel(session, alias, () => publicSession(session), true, selection);
   }
 
   async submit(session: WebSession, input: Turn, reply?: { id: string; text: string }, channel?: Destination,
@@ -1147,15 +1166,15 @@ export class ChatService {
     this.requireTurnSlot(session, lease);
     if (input.workbook && !this.ledger.workbookEnabled(owner.agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     const projectDelegation = lease?.delegation?.project;
-    const source = projectDelegation?.provider ?? this.ledger.agentModelSource(owner.agentID);
+    const source = projectDelegation?.provider ?? this.ledger.conversationModel(session, owner.agentID).provider;
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
     if (source !== 'gateway') {
       try {
         const started = performance.now();
         const timing = new ExternalTiming();
         const worker = this.delegations?.externalWorker();
-        if (!worker) this.requireGateway(owner.agentID);
-        worker!.requiresReady(source);
+        if (!worker) throw new DelegationError('external-helper-unavailable');
+        worker.requiresReady(source);
         const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, source, input, reply, this.attachments,
           this.workspace(session), signal, this.references, timing, true, projectDelegation?.current);
         signal.throwIfAborted();
@@ -1179,8 +1198,9 @@ export class ChatService {
         return publicRun(lease ? this.store.get(run.id) : run);
       } catch (error) { throw error instanceof DelegationError ? externalError(error) : error; }
     }
+    if (this.runtime.credentialsConfigured === false) throw new HttpError(503, 'gateway-unavailable');
     if (input.externalConfirmation || input.projectFiles?.length) throw new HttpError(409, 'external-settings-changed');
-    const pendingModel = this.store.pendingSessionModel(session.id);
+    const pendingModel = session.modelSelection ? undefined : this.store.pendingSessionModel(session.id);
     // Telegram has no conversation model override. Resolve the assistant's saved default when its queued work is admitted.
     const channelModel = channel && (profile.defaultModel && this.runtime.aliases.includes(profile.defaultModel)
       ? profile.defaultModel : this.runtime.alias);
@@ -1229,7 +1249,7 @@ export class ChatService {
   /** Routes busy input according to the owner's choice or saved default. */
   private async route(session: WebSession, input: Turn, hash: string, reply: { id: string; text: string } | undefined,
     running: RunRecord, agentID: string, signal: AbortSignal, pair?: Pairing): Promise<SubmitResult> {
-    const gateway = this.ledger.agentModelSource(agentID) === 'gateway';
+    const gateway = this.ledger.conversationModel(session, agentID).provider === 'gateway';
     if (gateway && (input.externalConfirmation || input.projectFiles?.length)) throw new HttpError(409, 'external-settings-changed');
     if (input.workbook && !this.ledger.workbookEnabled(agentID)) throw new HttpError(403, 'workbook-capability-disabled');
     this.pendingFiles(session, input.attachments, true, gateway);
@@ -1407,7 +1427,7 @@ export class ChatService {
       created = this.store.sessions(false, forkSession)[0];
       if (!created) {
         created = await this.create(session.agent, session.project, this.runtime.aliases.includes(session.alias) ? session.alias : undefined,
-          undefined, { agentId: owner.agentID, workspaceID: owner.workspaceID }, active, undefined, forkSession);
+          undefined, { agentId: owner.agentID, workspaceID: owner.workspaceID }, active, undefined, forkSession, session.modelSelection);
         check();
         this.sessionCreated?.(created);
       }
@@ -1578,7 +1598,7 @@ export class ChatService {
       if (pair) this.routedPairs.set(id, pair);
       const current = this.runningTurn(session);
       const target = current ?? this.store.turns(session.id).at(-1);
-      const gateway = this.ledger.agentModelSource(owner.agentID) === 'gateway';
+      const gateway = this.ledger.conversationModel(session, owner.agentID).provider === 'gateway';
       const canMergeInput = gateway && this.canMergeInput(session, record.input, record.reply);
       const decision = to === 'merge' && (!canMergeInput || current?.state === 'indeterminate') ? 'queue' : to;
       const reason: RouteReason = decision !== to ? !gateway ? 'helper-needs-follow-up' : 'input-needs-follow-up' :
@@ -1904,7 +1924,7 @@ export class ChatService {
   // The helper decides when to give up; OEP sets no run deadline or turn count (owner decision 2026-12-01).
   private async executeExternal(session: WebSession, run: RunRecord, input: Turn, signal: AbortSignal,
     start: () => void, poolStatus: (waiting: boolean) => void, channel?: Destination, delegation?: DelegatedTurn) {
-    const item = run.external!;
+    let item = run.external!;
     const started = performance.now();
     const timing = new ExternalTiming();
     let executionSignal = signal;
@@ -1947,14 +1967,19 @@ export class ChatService {
       if (!worker) throw new DelegationError('external-helper-unavailable');
       const launch = (writerJob: WriterJob | undefined, active: AbortSignal) => {
         executionSignal = active;
-        return worker.executeTurn(initial, active, async (_version, guardedJob) => {
+        const selection = initial.modelSelection;
+        const models = selection?.model ? worker.models(item.provider) : [];
+        const fallback = models.length > 0 && selection?.model && !supportsHelperModel(selection, models) ? selection.model : undefined;
+        const snapshot = fallback ? { ...initial, modelSelection: undefined } : initial;
+        if (fallback) item = { ...item, modelFallback: fallback };
+        return worker.executeTurn(snapshot, active, async (_version, guardedJob) => {
           await capture();
           active.throwIfAborted();
           delegation?.beforeRequest();
           start();
           if (project) documentEvidence = (await this.projectMemory?.capture(project.assistant, false, signal))?.capture;
           const helperJob = writerJob ? { id: writerJob.id, projectIdentity } : guardedJob ? { projectIdentity } : undefined;
-          this.store.change(run.id, 'running', helperJob ? { external: { ...item, helperJob } } : {});
+          this.store.change(run.id, 'running', { external: helperJob ? { ...item, helperJob } : item });
           this.notify(session.id);
         }, capture, { timing, writerJob,
           onJob: writerJob ? undefined : (pid, created) => {
@@ -3140,7 +3165,7 @@ export class ChatService {
           if (!building || !liveScope() || !allowedModelTool(scope.permissions, name)) return { isError: true, error: 'builder-unavailable' };
           const owner = { agent: scope.agentID, project: session.project, session: session.id };
           // D12: sandbox OCR may use the Gateway image model only for an assistant on the company Gateway.
-          const ocr = () => sandboxOcr(ocrOptions('auto', 'auto', this.ledger.agentModelSource(scope.agentID) === 'gateway'),
+          const ocr = () => sandboxOcr(ocrOptions('auto', 'auto', this.ledger.conversationModel(session, scope.agentID).provider === 'gateway'),
             this.runtime.knowledge, scope.model);
           return invokeBuilderTool(name, args, { owner, model: scope.model, signal: toolSignal, ocr, progress: reportWorkflowRound,
             // The owner's own message of this turn decides whether a plan made now may be built now (field report on 1.0.38).

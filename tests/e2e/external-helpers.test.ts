@@ -37,6 +37,121 @@ import { webAPI } from './web-api.ts';
 import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
 
+test('an empty Main conversation can choose a helper and reach Doctor with the Gateway down', { timeout: 120_000 }, async () => {
+  const root = dataDirectory();
+  const { executor, launched } = memoryHelper(root, undefined, undefined, undefined, [
+    { id: 'synthetic-codex-a', name: 'Synthetic Atlas', efforts: ['low', 'high'], defaultEffort: 'low' },
+    { id: 'synthetic-codex-b', name: 'Synthetic Birch' },
+  ]);
+  const initial = 'synthetic-default';
+  const alternate = 'synthetic-alternate';
+  const runtime = Object.assign(helperAdapterRuntime(root, initial), {
+    aliases: [initial, alternate], builtInAliases: [initial, alternate], gatewayReachable: false,
+    aliasHealth: () => [initial, alternate].map(alias => ({ alias, healthy: false })),
+  });
+  const adapter = await startAdapter(root, runtime, () => {}, true, undefined, undefined, { executor });
+  let page: Awaited<ReturnType<typeof chromium>> | undefined;
+  try {
+    const api = await webAPI(adapter.pairURL());
+    page = await chromium(join(root, 'c'));
+    const element = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
+    const click = async (selector: string) => {
+      await page!.ready(`${element(selector)}?.checkVisibility() && !${element(selector)}.disabled`, 25_000);
+      await page!.evaluate(`${element(selector)}.click()`);
+    };
+    const model = element('#open-model-picker');
+    const modelName = element('#composer-model-name');
+    const recovery = element('#session-gateway-reason');
+    await page.command('Page.navigate', { url: adapter.pairURL() });
+    await page.ready(`${recovery}?.checkVisibility() && !${model}.disabled`, 25_000);
+    assert.equal(await page.evaluate('Boolean(document.querySelector("#gateway-setup[open]"))'), false);
+    assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
+    assert.equal(await page.evaluate(`${modelName}.textContent`), initial);
+    await click('#open-model-picker');
+    await page.ready(`${element('[data-model-provider="gateway"]')}?.hasAttribute('data-offline')`);
+    await click(`[data-model-choice="${alternate}"]`);
+    await page.ready(`${modelName}.textContent === ${JSON.stringify(alternate)} && !${model}.disabled`);
+    assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
+    await selectLocale(page, 'zh-TW');
+    await page.ready(`${recovery}.textContent.includes('目前無法使用 Gateway')`);
+    await click('#session-gateway-action');
+    await page.ready(`${element('#provider-codex_cli-detail')}?.checkVisibility()`);
+    await click('#settings-nav [data-section="about"]');
+    await click('#open-doctor');
+    await page.ready(`${element('#doctor-panel')}?.open && ${element('[data-doctor-area="gateway"]')}?.checkVisibility()`);
+    await page.evaluate(`${element('#doctor-panel')}.close()`);
+    await click('#close-settings');
+
+    const helpers = await (await api.get('/api/settings/external-helpers')).json();
+    const { provider, revision } = helpers.find((item: { provider: Provider }) => item.provider === 'codex_cli');
+    assert.equal((await api.post('/api/settings/external-helpers', { provider, revision, enabled: true })).status, 200);
+    await selectLocale(page, 'en');
+    await page.ready(`${recovery}.textContent.includes('The Gateway is unavailable') && ` +
+      `${element('#session-gateway-action')}.textContent.includes('Codex')`, 25_000);
+    await click('#session-gateway-action');
+    await page.ready(`${modelName}.textContent === 'Codex' && !${model}.disabled && !${recovery}.checkVisibility()`);
+    assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
+    await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await click('#open-model-picker');
+    const search = element('#model-picker-search');
+    await page.evaluate(`${search}.value = 'atlas'; ${search}.dispatchEvent(new Event('input'))`);
+    await page.ready(`${element('[data-model-choice="synthetic-codex-a"]')}?.checkVisibility() &&
+      !${element('[data-model-choice="synthetic-codex-b"]')}`);
+    await page.evaluate(`${search}.focus()`);
+    await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+    await page.ready(`document.activeElement === ${element('[data-model-choice="synthetic-codex-a"]')}`);
+    assert.equal(await page.evaluate(`(() => {
+      const panel = ${element('#model-picker')};
+      const area = panel.getBoundingClientRect();
+      return area.left >= 0 && area.right <= innerWidth && panel.scrollWidth <= panel.clientWidth;
+    })()`), true);
+    await click('[data-model-favorite="synthetic-codex-a"]');
+    await page.ready(`${element('[data-model-favorite="synthetic-codex-a"]')}.getAttribute('aria-pressed') === 'true'`);
+    await click('[data-model-provider="favorites"]');
+    await page.ready(`${element('[data-model-choice="synthetic-codex-a"]')}?.checkVisibility()`);
+    const selectFirst = async () => {
+      await page!.command('Input.dispatchKeyEvent', { type: 'keyDown', key: '1', code: 'Digit1', modifiers: 2, windowsVirtualKeyCode: 49 });
+      await page!.command('Input.dispatchKeyEvent', { type: 'keyUp', key: '1', code: 'Digit1', modifiers: 2, windowsVirtualKeyCode: 49 });
+    };
+    await selectFirst();
+    await page.ready(`${element('[data-effort="default"]')}?.getAttribute('aria-pressed') === 'true' &&
+      ${element('[data-effort="low"]')}?.getAttribute('aria-pressed') === 'false'`);
+    await click('[data-effort="high"]');
+    await page.ready(`${modelName}.textContent.includes('High') && ${element('[data-effort="high"]')}?.getAttribute('aria-pressed') === 'true'`);
+    await selectFirst();
+    await page.ready(`${modelName}.textContent.includes('High')`);
+    await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await page.ready(`!${element('#model-picker')}.matches(':popover-open') && document.activeElement === ${model}`);
+    await page.evaluate(`${element('#prompt')}.value = 'Synthetic offline conversation'`);
+    await click('#send');
+    await page.ready("document.querySelector('#messages').textContent.includes('Synthetic external reply')", 25_000);
+    assert.equal(launched.length, 1);
+    const { agents } = await (await api.get('/api/agents')).json();
+    const main = agents.find((item: { id: string }) => item.id === 'main');
+    assert.equal(main.modelSource, 'gateway');
+    const sessions = await (await api.get(`/api/agents/main/workspaces/${main.workspaces[0].id}/sessions`)).json();
+    assert.deepEqual(sessions[0].modelSelection, { provider, model: 'synthetic-codex-a', effort: 'high' });
+    assert.deepEqual(await (await api.get('/api/model-favorites')).json(), [{ provider, model: 'synthetic-codex-a' }]);
+    await click('#composer-agent-settings');
+    await click('#agent-tab-model');
+    const change = (selector: string, value: string) => page!.evaluate(
+      `${element(selector)}.value = ${JSON.stringify(value)}; ${element(selector)}.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await change('#agent-model', 'external:codex_cli');
+    await change('#agent-helper-model', 'synthetic-codex-a');
+    await change('#agent-helper-effort', 'low');
+    await click('#save-assistant');
+    await until(async () => {
+      const { agent } = await (await api.get('/api/agents/main')).json();
+      return agent.helperModel?.effort === 'low' ? true : undefined;
+    }, 20_000);
+    const retained = await (await api.get(`/api/agents/main/workspaces/${main.workspaces[0].id}/sessions`)).json();
+    assert.equal(retained[0].modelSelection.effort, 'high');
+  } finally {
+    await page?.close();
+    await adapter.close();
+  }
+});
+
 test('Gemini API keys can be saved, replaced and removed in Settings in both locales', { timeout: 120_000 }, async () => {
   const root = dataDirectory();
   let credential: string | undefined;
@@ -311,6 +426,7 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
     assert.deepEqual(unknown, { installation: 'detected', version: '1.5.25', login: 'unknown' });
     assert.equal(helperDoctorState(unknown, provider), 'unknown');
     fake.mode('agy-login-closed');
+    assert.equal((await json(await api.post(settings + '/recheck', { provider }))).login, 'signedOut');
     page = await chromium(join(root, 'c'));
     await page.command('Page.navigate', { url: adapter.pairURL() });
     await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
@@ -572,6 +688,8 @@ test('a message merged into a running helper turn becomes the next input of the 
     assert.equal(merged.state, 'routed');
     assert.ok('routed' in merged);
     assert.deepEqual([merged.routed.decision, merged.routed.reason, merged.routed.state], ['queue', 'helper-needs-follow-up', 'pending']);
+    await assert.rejects(helper.chat.switchModel(helper.session, helper.session.alias, { provider: 'gateway', model: helper.session.alias }),
+      (error: unknown) => error instanceof Error && 'detail' in error && (error.detail as { code: string }).code === 'model-change-queued');
     const initial = await first.complete;
     assert.equal(initial.state, 'verified', JSON.stringify(initial.external?.issue));
     // A helper CLI cannot take input mid-run: the merged message is queued as the next turn and resumes the same session.
@@ -598,6 +716,8 @@ test('a message merged into a running helper turn becomes the next input of the 
     await until(async () => ((await helper.chat.state(other)).runs.find(run => run.id === waiting.id) as { queued?: string } | undefined)
       ?.queued === 'project' || undefined, 15_000);
     assert.equal(queued.state, 'accepted');
+    await assert.rejects(helper.chat.switchModel(other, other.alias, { provider: 'gateway', model: other.alias }),
+      (error: unknown) => error instanceof Error && 'detail' in error && (error.detail as { code: string }).code === 'model-change-queued');
     const [done, second] = await Promise.all([writer.complete, waiting.complete]);
     assert.deepEqual([done.state, second.state], ['verified', 'verified']);
     assert.ok(second.finishedAt! >= done.finishedAt!, 'the waiting turn ran after the project writer');

@@ -191,8 +191,13 @@ test('Enter leaves an unchanged cached default to the server', async () => {
 
 // Field report on 1.0.41 (P4): Enter 418 ms after 「新對話」 posted the turn to the previous conversation, because the new
 // one was selected only when its request returned 3.3 s later.
-function composerPage(createSession: () => Promise<{ id: string }>) {
+type DraftGatewayModel = { provider: 'gateway'; model: string };
+type SessionRequest = { modelSelection?: DraftGatewayModel; freezeModel?: boolean };
+
+function composerPage(createSession: (data: SessionRequest) => Promise<{ id: string }>,
+  modelSettings?: { defaultAlias: string; aliases: { alias: string }[] }) {
   const opening = slice('/**\n * Opens a conversation that needs a request first', 'const attachOptions');
+  const refreshDraftModel = slice('function updateDraftGatewayModel', 'function applyModel');
   const keyHandlers: ((event: object) => void)[] = [];
   const drafts = new Map<string, { text: string }>();
   const turns: { route: string; text: string }[] = [];
@@ -216,6 +221,8 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
     current: conversation('previous', true) as ReturnType<typeof conversation> | undefined, arriving: undefined as { held: boolean | string } | undefined,
     prompt, send, sendWhileRunning: { hidden: false, disabled: false }, sendMode: { value: '' }, cancelTurn: { hidden: true, disabled: true },
     crypto, stopped: false, projectBusy: false, sending: false, submitted: new Map(), replies: new Map(), drafts,
+    newSessionSelection: undefined as DraftGatewayModel | undefined, newSessionModelFallback: undefined,
+    receiveModelUpdate: noOp, updateSessionAlias: noOp,
     knownSessions: new Map<string, object>([['previous', {}], ['other', {}]]),
     assistantEntries: [{ id: 'main', workspaces: [{ id: 'workspace', isDefault: true }] }], agentEditor: { leave: () => true },
     narrowNavigation: { matches: false }, sessionsPath: () => '/sessions', renderAgents: noOp, renderSessions: noOp,
@@ -237,14 +244,16 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
     },
     find: (id: string) => id === 'composer' ? composer : id === 'command-toast' ? toast :
       { hidden: id !== 'chat-view', click: noOp },
-    submitWithResend, request: async (route: string, { data }: { data: { text?: string } }) => {
-      if (route === '/sessions') return createSession();
-      turns.push({ route, text: data.text! });
+    submitWithResend, request: async (route: string, { data }: { data?: SessionRequest & { text?: string } } = {}) => {
+      if (route === '/api/settings/model') return modelSettings;
+      if (route === '/sessions') return createSession(data!);
+      turns.push({ route, text: data!.text! });
       return {};
     },
   };
   sandbox.setControls();
-  const page = runInNewContext(opening + source.slice(start, end) + submit + '\n({ createAgentSession, leaveArrival, heldForArrival, clearKeptNote })', sandbox) as
+  const page = runInNewContext(refreshDraftModel + opening + source.slice(start, end) + submit +
+    '\n({ createAgentSession, leaveArrival, heldForArrival, clearKeptNote })', sandbox) as
     { createAgentSession: (agent: string) => Promise<unknown>; leaveArrival: () => void; heldForArrival: (kind?: string) => Promise<boolean>;
       clearKeptNote: () => void };
   return { page, sandbox, prompt, send, drafts, turns, errors, toasts, toast,
@@ -322,6 +331,23 @@ test('the first message with no conversation open creates one and is sent there'
   created.resolve({ id: 'created' });
   await sent;
   assert.deepEqual(turns, [{ route: '/sessions/created/turns', text: 'First message' }]);
+});
+
+test('sending the first message retries session creation when its draft Gateway alias was just removed', async () => {
+  const attempts: (string | undefined)[] = [];
+  const { sandbox, prompt, turns, errors, enter } = composerPage(async ({ modelSelection }) => {
+    attempts.push(modelSelection?.model);
+    if (modelSelection?.model === 'retired') throw Object.assign(new Error('Unapproved alias'), { detail: { code: 'unapproved-model' } });
+    return { id: 'created' };
+  }, { defaultAlias: 'available', aliases: [{ alias: 'available' }] });
+  sandbox.current = undefined;
+  sandbox.newSessionSelection = { provider: 'gateway', model: 'retired' };
+  sandbox.setControls();
+  prompt.value = 'First message with a stale selection';
+  await enter();
+  assert.deepEqual(attempts, ['retired', 'available']);
+  assert.deepEqual(turns, [{ route: '/sessions/created/turns', text: 'First message with a stale selection' }]);
+  assert.deepEqual(errors, []);
 });
 
 // Review of the 1.0.41 field fixes (F2). The buttons of the other conversations stay usable while a new one is created.

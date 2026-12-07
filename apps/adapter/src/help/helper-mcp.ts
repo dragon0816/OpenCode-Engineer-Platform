@@ -3,12 +3,13 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startLoopbackMcp } from '../opencode/loopback-mcp.ts';
 import type { Provider } from '../runs/external-ledger.ts';
-import { helpGuidance, helpTools, helpTriggers, type OepHelp } from './tools.ts';
+import { helpGuidance, helpTools, helpTriggers, statusTool, type OepHelp } from './tools.ts';
 import { stageCursorHelp } from './cursor-profile.ts';
 import { createHelperHelpDirectory } from './helper-directories.ts';
 
 const serverName = 'oep_help';
 const headerName = 'OEP_HELP_MCP_TOKEN';
+const statusQuery = /\b(?:doctor|gateway|diagnos\w*|troubleshoot\w*)\b|診斷|故障|無法/i;
 
 export function codexHelpArgs(url: string) {
   return ['-c', `mcp_servers={ ${serverName}={ url=${JSON.stringify(url)}, bearer_token_env_var="${headerName}" } }`,
@@ -35,7 +36,11 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
   const match = query && help.uiGuidance(query);
   if (query !== undefined && !match && !helpTriggers.test(query)) return;
   if (provider === 'gemini_cli' || provider === 'antigravity_cli') {
-    return query ? { args: [], environment: {}, prompt: help.publicReference(query), close: async () => {} } : undefined;
+    if (!query) return;
+    const status = statusQuery.test(query) ? await Promise.resolve(help.invoke(statusTool, {}, 'public')).catch(() => undefined) : undefined;
+    signal.throwIfAborted();
+    const diagnostics = status ? '\nOEP status at the start of this turn: ' + JSON.stringify(status) : '';
+    return { args: [], environment: {}, prompt: help.publicReference(query) + diagnostics, close: async () => {} };
   }
   const bridge = await startLoopbackMcp({
     name: serverName, instructions: helpGuidance, timeout: 8000,

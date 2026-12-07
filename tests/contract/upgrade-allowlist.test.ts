@@ -93,51 +93,90 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   run(snapshot, ['reconcile-upgrade', data, copy]);
 });
 
-test('both version 41 Web schemas upgrade to 42 and reconcile with their rollback backups', (t) => {
-  assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, webLedgerVersion], [41, 42, 42]);
+test('Web schemas 41, 42 and 43 converge to 43 and reconcile with their rollback backups', (t) => {
+  assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, webLedgerVersion], [41, 42, 43]);
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v41-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
-  for (const fromPreview of [false, true]) {
-    const label = fromPreview ? 'preview' : 'acl';
+  const pickerTables = ['web_conversation_models', 'web_assistant_helper_models', 'web_model_favorites'];
+  for (const { version, fromPreview, legacyGrants } of [
+    { version: 41, fromPreview: false, legacyGrants: true },
+    { version: 41, fromPreview: true, legacyGrants: true },
+    { version: 42, fromPreview: false, legacyGrants: true },
+    { version: 42, fromPreview: false, legacyGrants: false },
+    { version: 42, fromPreview: true, legacyGrants: true },
+    { version: 43, fromPreview: false, legacyGrants: false },
+  ]) {
+    const label = (fromPreview ? 'preview' : legacyGrants ? 'legacy-grants' : 'acl') + version;
     const data = join(root, label);
     const copy = join(root, label + '-backup');
     const restored = join(root, label + '-restored');
     mkdirSync(data);
     const file = join(data, 'web.sqlite');
-    new WebStore(file).close();
+    const keepPicker = version === 43 || version === 42 && fromPreview;
+    {
+      const store = new WebStore(file);
+      try {
+        if (keepPicker) store.createSession({ id: 'synthetic-picker-session', upstreamID: 'synthetic-picker-upstream',
+          agent: 'inspector', alias: 'synthetic', project: 'default', createdAt: 1 });
+      } finally { store.close(); }
+    }
     const source = fromPreview ? 'antigravity_cli' : 'gemini_cli';
     {
       using db = new DatabaseSync(file);
-      restoreProjectGrantsSchema(db, !fromPreview);
+      db.prepare("INSERT INTO assistant_project_folders VALUES ('main', ?, ?, ?, 'public','review','write',1,NULL,NULL)")
+        .run(pending[1], pending[0], pending[2]);
+      db.prepare("INSERT INTO assistant_project_grants VALUES (?, 'synthetic-profile','S-1-15-2-1-2-3-4-5-6-7',NULL,NULL,?,?)")
+        .run(pending[0], pending[1], pending[2]);
+      if (legacyGrants) restoreProjectGrantsSchema(db, !fromPreview);
+      if (!keepPicker) {
+        for (const table of pickerTables) db.exec(`DROP TABLE ${table}`);
+      } else {
+        const selection = JSON.stringify({ provider: 'antigravity_cli', model: 'synthetic-model' });
+        db.prepare("INSERT INTO web_conversation_models VALUES ('synthetic-picker-session',?)").run(selection);
+        db.prepare("INSERT INTO web_assistant_helper_models VALUES ('main',?)").run(selection);
+        db.exec("INSERT INTO web_model_favorites VALUES ('antigravity_cli','synthetic-model')");
+      }
       if (!fromPreview) {
-        restoreCursorHelperSchema(db, true);
-        migrateGeminiCli(db);
+        if (version === 41) {
+          restoreCursorHelperSchema(db, true);
+          migrateGeminiCli(db);
+          assert.throws(() => db.exec("INSERT INTO external_helper_settings VALUES ('antigravity_cli',0,0,0,1)"), /CHECK constraint failed/);
+        }
         db.prepare('INSERT INTO assistant_project_acl_pending (path_key, path, identity, old_grant, new_grant) VALUES (?, ?, ?, ?, ?)').run(...pending);
-        assert.throws(() => db.exec("INSERT INTO external_helper_settings VALUES ('antigravity_cli',0,0,0,1)"), /CHECK constraint failed/);
       }
       db.prepare('INSERT INTO external_helper_settings VALUES (?,1,0,0,3)').run(source);
       db.prepare("INSERT INTO agent_model_sources VALUES ('main',?)").run(source);
-      db.exec(`PRAGMA user_version=${projectAclPendingVersion}`);
+      db.exec(`PRAGMA user_version=${version}`);
     }
     backup(data, copy);
     const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
-    assert.deepEqual([before.userVersion, after.userVersion], [41, 42], label);
+    assert.deepEqual([before.userVersion, after.userVersion], [version, 43], label);
+    for (const table of pickerTables) assert.equal(after.counts[table], Number(keepPicker), label + ' ' + table);
     assert.equal(after.counts.assistant_project_acl_pending, fromPreview ? 0 : 1, label);
     run(snapshot, ['reconcile-upgrade', data, copy]);
     {
       using db = new DatabaseSync(file);
       const row = db.prepare('SELECT path_key, path, identity, old_grant, new_grant FROM assistant_project_acl_pending').get();
       assert.deepEqual(row && Object.values(row), fromPreview ? undefined : [...pending], label);
+      const grant = db.prepare('SELECT path, identity FROM assistant_project_grants').get()!;
+      assert.deepEqual(Object.values(grant), pending.slice(1, 3), label);
       assert.equal(db.prepare("SELECT source FROM agent_model_sources WHERE agent_id='main'").get()?.source, source);
       if (!fromPreview) db.exec("INSERT INTO external_helper_settings VALUES ('antigravity_cli',0,0,0,1)");
     }
     cpSync(copy, restored, { recursive: true });
     run(snapshot, ['reconcile-restore', restored, join(copy, 'backup.manifest.json')]);
     using db = new DatabaseSync(join(restored, 'web.sqlite'), { readOnly: true });
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 41, label);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, version, label);
     const acl = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='assistant_project_acl_pending'").get();
     assert.equal(Boolean(acl), !fromPreview, label);
+    const grantColumns = db.prepare("SELECT name FROM pragma_table_info('assistant_project_grants')").all().map(({ name }) => name);
+    assert.equal(grantColumns.includes('path') && grantColumns.includes('identity'), !legacyGrants, label);
+    if (!legacyGrants) {
+      const grant = db.prepare('SELECT path, identity FROM assistant_project_grants').get()!;
+      assert.deepEqual(Object.values(grant), pending.slice(1, 3), label);
+    }
+    if (keepPicker) for (const table of pickerTables) assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count, 1, label);
   }
 });
 
@@ -810,7 +849,8 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV27Empty'), ...allowedEmptyTables('webV28Empty'), ...allowedEmptyTables('webV29Empty'), ...allowedEmptyTables('webV30Empty'),
       ...allowedEmptyTables('webV31Empty'), ...allowedEmptyTables('webV33Empty'), ...allowedEmptyTables('webV34Empty'), ...allowedEmptyTables('webV35Empty'),
       ...allowedEmptyTables('webV37Empty'), ...allowedEmptyTables('webV38Empty'), ...allowedEmptyTables('webV39Empty'), ...allowedEmptyTables('webV40Empty'),
-      ...allowedEmptyTables('webV41Empty'), 'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
+      ...allowedEmptyTables('webV41Empty'), ...allowedEmptyTables('webV43Empty'),
+      'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');
   } finally { rmSync(root, { recursive: true, force: true }); }

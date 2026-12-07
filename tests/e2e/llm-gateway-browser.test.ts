@@ -13,12 +13,50 @@ import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { launch } from '../../apps/launcher/src/web.ts';
 import { gatewayBuiltinSetupFile, gatewayHandoffStatusFile } from '../../packages/contracts/src/gateway-handoff.ts';
 import { until } from '../../scripts/phase0/probe-http.ts';
+import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts';
 import { chromium } from './chromium.ts';
 import { assertUiText } from './forbidden-shell-text.ts';
 import { selectLocale } from './gui-locales.ts';
 import { completion } from './synthetic-completion.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
+
+test('company installer staged settings and restart are offered without blocking the workbench', { timeout: 120_000 }, async () => {
+  const root = dataDirectory();
+  const address = 'https://staged.example.test/v1';
+  const alias = 'synthetic-staged-model';
+  const runtime = helperAdapterRuntime(root, alias);
+  const store = new WebStore(join(root, 'web.sqlite'));
+  store.saveGatewayHandoff(undefined, [alias]);
+  store.close();
+  const adapter = await startAdapter(root, runtime, () => {}, true, undefined, undefined, undefined, undefined, undefined, {
+    dataRoot: root, builtinGateway: null, gatewayCurrent: { url: address, key: 'synthetic-install-credential' },
+    gatewayCredentials: { readCredentials: () => ({}), writeCredential: () => {} },
+    fetchGateway: async () => Response.json({ object: 'list', data: [{ id: alias }] }),
+  });
+  let page: Awaited<ReturnType<typeof chromium>> | undefined;
+  try {
+    const api = await webAPI(adapter.pairURL());
+    page = await chromium(join(root, 'c'));
+    const navigate = () => page!.command('Page.navigate', { url: adapter.pairURL() });
+    const offered = "document.querySelector('#gateway-setup').open && !document.querySelector('#gateway-setup').matches(':modal')";
+    await navigate();
+    await page.ready(offered + " && document.querySelector('#gateway-url').value === " + JSON.stringify(address));
+    assert.equal(await page.evaluate("document.querySelector('#open-settings').closest('[inert]') === null"), true);
+    await page.evaluate("document.querySelector('#gateway-dismiss').click()");
+    await page.ready("!document.querySelector('#gateway-setup').open && !document.querySelector('#stop').disabled");
+    assert.equal((await api.post('/api/settings/gateway/test', { url: address })).status, 200);
+    assert.equal((await api.post('/api/settings/gateway/save', { url: address, selected: [alias], alias, locale: 'en' })).status, 200);
+    assert.equal((await (await api.get('/api/bootstrap')).json()).gatewaySetup, 'saved');
+    await page.command('Page.reload');
+    await page.ready(offered + " && document.querySelector('#gateway-restart').checkVisibility()");
+    await page.evaluate("document.querySelector('#gateway-dismiss').click()");
+    await page.ready("!document.querySelector('#gateway-setup').open && !document.querySelector('#stop').disabled");
+  } finally {
+    await page?.close();
+    await adapter.close();
+  }
+});
 
 // Settings > Models > Built-in LLM gateway in both languages, with a fake gateway, firewall and clipboard: no real
 // gateway, scheduled task, firewall rule or clipboard is touched.
@@ -81,8 +119,7 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           await click('#open-settings');
           await click('#settings-nav [data-section=model]');
           await page.ready(shown('#llm-gateway-card') + " && document.querySelector('#llm-gateway-state').textContent !== ''");
-          assert.equal(await text('#provider-gateway-required'), '必要');
-          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required').title"), '公司 Gateway 為必要連線');
+          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required') === null"), true);
           assert.equal(await page.evaluate("document.querySelector('#provider-gateway').closest('.provider-row').querySelector('[role=switch]')"), null);
           assert.equal(await text('#llm-gateway-title'), '內建 LLM Gateway');
           assert.equal(await text('#llm-gateway-state'), '運作中（連接埠 4000）');
@@ -125,8 +162,7 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           await page.ready("document.querySelector('#llm-gateway-title').textContent === 'Built-in LLM gateway'");
           await page.ready("document.querySelector('#llm-gateway-state').textContent === 'Running (port 4000)'");
           assert.equal(await text('#llm-gateway-token'), 'The company sign-in expires in 21 days.');
-          assert.equal(await text('#provider-gateway-required'), 'Required');
-          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required').title"), 'Company Gateway is required');
+          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required') === null"), true);
           assert.equal(await text('#llm-gateway-copy-key'), 'Copy key for another computer');
           await click('#llm-gateway-stop');
           await page.ready("document.querySelector('#llm-gateway-state').textContent === 'Stopped (port 4000)'");
@@ -280,14 +316,13 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
   try {
     await page.command('Page.navigate', { url: await Promise.race([handoff.promise, opened.then(() => { throw new Error('The test launcher closed'); })]) });
     const bootstrapInstance = "fetch('/api/bootstrap').then(res => res.json()).then(value => value.instance)";
-    await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
-    const initialInstance = await page.evaluate(bootstrapInstance);
-    await click('#open-chat');
     await page.ready(shown(chat) + ' && ' + textIs(chat + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
+    const initialInstance = await page.evaluate(bootstrapInstance);
     assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
     assert.equal(values.size, 0);
     await click('#open-settings');
     await click('#settings-nav [data-section=model]');
+    await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
     await click('#open-gateway-settings');
     await page.ready(shown('#gateway-editor-test') + ' && document.querySelector("#gateway-editor-test").disabled === false');
     await click('#gateway-editor-test');

@@ -319,7 +319,7 @@ test('migration 041 backfills exact bind paths and keeps an unidentifiable legac
   } finally { migrated.close(); }
 });
 
-test('old migration 041 stores open at 042 and preserve the pending ACL journal', t => {
+test('old migration 041 stores open at the current version and preserve the pending ACL journal', t => {
   const { data, db, folder, id } = fixture(t);
   const pathKey = folder.toLowerCase();
   using old = new DatabaseSync(join(data, 'web.sqlite'));
@@ -333,7 +333,7 @@ test('old migration 041 stores open at 042 and preserve the pending ACL journal'
   for (const version of [41, webLedgerVersion]) {
     old.exec(`PRAGMA user_version=${version}`);
     new WebStore(join(data, 'web.sqlite')).close();
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 42);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, webLedgerVersion);
     assert.deepEqual({ ...db.prepare('SELECT path, identity FROM assistant_project_grants WHERE path_key=?').get(pathKey) },
       { path: folder, identity: '1:2:3' });
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_acl_pending').get()?.count, 1);

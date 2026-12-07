@@ -6,14 +6,20 @@ title:
 tags: ["providers", "helpers", "web search", "Gateway", "模型", "幫手", "搜尋"]
 applies-to: ">=1.0.48"
 ui-anchors: ["ui:settings-model-controls", "ui:settings-model-status", "ui:settings-model-providers", "ui:settings-model-search"]
-ui-paths: [["ui.settings","providers.title","providers.gateway"],["ui.settings","providers.title","externalHelpers.settings.title"],["web.audit"]]
+ui-paths: [["ui.settings","providers.title","providers.gateway"],["ui.settings","providers.title","externalHelpers.settings.title"],["web.audit"],["ui.chat","ui.model"],["ui.assistant-settings","agents.tab-model"],["ui.settings","providers.title","providers.recheck"]]
 ---
 
 ## en
 
 Open {{path:1}} to choose which Gateway models OEP offers. Filter the list and check its count. Enable models individually or use the bulk disable action, then choose the default with the star or selector. Reorder rows or edit notes as needed. Save and apply the changes. Check credential status and the result shown for each model when diagnosing a connection.
 
-Use {{path:2}} to select a provider, enable its helper, sign in or recheck status. The helper settings show the available isolation, execution and strict-mode controls. Review the provider’s status before using it in a conversation.
+Use {{path:2}} to enable a helper and sign in. Use **{{path:6}}** to refresh status and the model lists. Model discovery reads provider or CLI metadata without sending a conversation prompt.
+
+### Choose a conversation model
+
+Open **{{path:4}}** in the composer. Choose an enabled provider, then search by model name. A provider that needs sign-in shows a sign-in hint. Star a model to find it under **Favorites** in later conversations. Press **Ctrl+1** through **Ctrl+9** to choose a model from the filtered list. When the selected model advertises reasoning levels, choose the level in the same picker.
+
+The picker applies to this conversation. You can choose before sending the first message. For future conversations, open **{{path:5}}** and save the assistant’s default model, provider and reasoning effort. Older conversations that have never had an explicit choice can still follow their assistant’s settings.
 
 ### Gemini CLI
 
@@ -41,7 +47,13 @@ In the provider’s search settings, choose the Gateway search option and local 
 
 在 {{path:1}} 選擇 OEP 提供的 Gateway 模型。可篩選清單並查看筆數。逐列啟用模型，或使用全部停用，再用星號或選單指定預設。視需要調整順序或備註，然後儲存並套用。排查連線時查看憑證狀態與各模型的檢查結果。
 
-在 {{path:2}} 選擇供應商、啟用幫手、登入或重新檢查狀態。幫手設定顯示可用的隔離、執行及嚴格模式控制。開始對話前可先確認該供應商的狀態。
+在 {{path:2}} 啟用幫手並登入。使用「{{path:6}}」更新狀態及模型清單。OEP 讀取提供者或命令列程式的模型資料，不會送出對話提示。
+
+### 選擇對話模型
+
+在輸入區開啟「{{path:4}}」，選擇已啟用的提供者，再依模型名稱搜尋。需要登入時，提供者圖示會顯示登入提示。按模型旁的星號即可收藏，之後從「收藏」快速找到。按 **Ctrl+1** 到 **Ctrl+9** 可以選取篩選後的模型。模型有支援的推理強度時，可在同一個選單調整。
+
+模型選單的變更套用至目前對話。也可以在送出第一則訊息前選擇。若要指定日後新對話的提供者、模型和推理強度，請到「{{path:5}}」儲存助理的預設值。先前未個別設定模型的對話仍可沿用助理設定。
 
 ### Gemini CLI
 

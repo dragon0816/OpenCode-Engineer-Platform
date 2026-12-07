@@ -47,6 +47,7 @@
         <button id="gateway-save" type="button" class="button-primary" data-i18n="gateway.save" hidden></button>
         <button id="gateway-restart" type="button" class="button-primary" data-i18n="gateway.restart" hidden></button>
         <button id="gateway-skip" type="button" data-i18n="gateway.skip"></button>
+        <button id="gateway-dismiss" type="button" data-i18n="gateway.dismiss"></button>
       </div>
     </form>
   </dialog>
@@ -260,8 +261,6 @@
                         <small id="provider-gateway-status" data-i18n="chat.checking"></small>
                       </span>
                     </button>
-                    <span id="provider-gateway-required" class="runtime-badge" data-i18n="providers.required"
-                      data-i18n-title="providers.gateway-required"></span>
                   </div>
                 </nav>
               </div>
@@ -804,7 +803,10 @@
               <span id="attachment-help" hidden data-i18n="chat.attachment-help"></span>
               <button id="manage-attachments" type="button" aria-controls="chat-files" hidden data-i18n="ui.selected-attachments"></button>
             </div>
-            <label class="composer-model"><span data-i18n="ui.model"></span> <select id="session-alias" aria-describedby="session-model-help session-model-status session-model-fallback session-external-model-reason" disabled></select></label>
+            <button id="open-model-picker" class="composer-model" type="button" aria-haspopup="dialog" aria-controls="model-picker"
+              aria-expanded="false" aria-describedby="session-model-help session-model-status session-model-fallback session-gateway-reason session-external-model-reason" disabled>
+              <span data-i18n="ui.model"></span><strong id="composer-model-name"></strong>
+            </button>
             <div class="composer-input-options">
               <button id="microphone" type="button" aria-pressed="false" hidden data-i18n="ui.start-dictation"></button>
               <button id="composer-agent-settings" type="button" class="composer-icon-button" disabled data-i18n-aria-label="ui.assistant-settings" data-i18n-title="ui.assistant-settings">
@@ -832,6 +834,8 @@
           <small id="session-model-hint" hidden><a id="choose-more-models" href="#settings-model" data-i18n="model.choose-more"></a></small>
           <small id="session-model-status" role="status"></small>
           <small id="session-model-fallback" role="status"></small>
+          <small id="session-gateway-status" hidden><span id="session-gateway-reason" role="status" data-i18n="chat.gateway-offline"></span>
+            <button id="session-gateway-action" type="button"></button></small>
           <small id="session-external-model-status" hidden><span id="session-external-model-reason" role="status"></span>
             <button id="session-external-model-settings" type="button" data-i18n="externalHelpers.settings.title"></button></small>
           <small id="upload-status" role="status"></small>
@@ -845,6 +849,18 @@
           </details>
         </div>
       </form>
+        <section id="model-picker" class="model-picker" popover="auto" role="dialog" data-i18n-aria-label="ui.model">
+          <nav id="model-picker-providers" class="model-picker-providers" data-i18n-aria-label="providers.title"></nav>
+          <div class="model-picker-middle">
+            <input id="model-picker-search" type="search" data-i18n-aria-label="modelPicker.search" data-i18n-placeholder="modelPicker.search" autocomplete="off">
+            <p id="model-picker-hint" role="status" hidden></p>
+            <ul id="model-picker-list"></ul>
+          </div>
+          <section id="model-picker-efforts" class="model-picker-efforts" data-i18n-aria-label="modelPicker.effort" hidden>
+            <h3 data-i18n="modelPicker.effort"></h3>
+            <div id="model-picker-effort-list"></div>
+          </section>
+        </section>
       <div id="project-terminal" role="tabpanel" aria-labelledby="composer-terminal-tab" hidden>
         <div class="terminal-toolbar">
           <label><span data-i18n="terminal.shell-choice"></span><select id="terminal-shell"></select></label>

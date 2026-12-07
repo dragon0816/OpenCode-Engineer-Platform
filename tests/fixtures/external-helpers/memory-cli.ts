@@ -3,6 +3,7 @@ import { readdirSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { ExternalExecutor, type ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 import type { Runtime } from '../../../apps/launcher/src/runtime.ts';
+import type { HelperModel } from '../../../apps/adapter/src/runs/helper-models.ts';
 
 export function helperAdapterRuntime(root: string, alias = 'synthetic') {
   return {
@@ -17,7 +18,8 @@ export function helperAdapterRuntime(root: string, alias = 'synthetic') {
 }
 
 export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalLauncher | undefined,
-  edit = (work: string, _prompt: string) => writeFileSync(join(work, 'synthetic-result.txt'), 'Synthetic verified output\n')) {
+  edit = (work: string, _prompt: string) => writeFileSync(join(work, 'synthetic-result.txt'), 'Synthetic verified output\n'),
+  models?: HelperModel[]) {
   const launched: string[] = [];
   // The files each run found in its work folder, as relative paths with forward slashes.
   const seen: string[][] = [];
@@ -27,6 +29,7 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
       const auth = await authFixture?.()?.connect(provider, signal);
       if (auth && !('probe' in auth)) return auth;
       return {
+        ...(provider === 'codex_cli' && models && { modelCatalog: async () => models }),
         async probe(args) {
           if (provider === 'gemini_cli') return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? '1.2.3' :
             '{"authType":"oauth-personal"}' };

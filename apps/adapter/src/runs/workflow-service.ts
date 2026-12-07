@@ -474,18 +474,24 @@ export class WorkflowService {
   }
 
   startOwner(workflow: Workflow, mode: WorkflowRun['mode'], values: unknown, budget: unknown,
-    { assistant, defaultModel, fromChat = false, signal, current, admit, ownerClick = false, onProgress }:
+    { assistant, defaultModel, sessionId, fromChat = false, signal, current, admit, ownerClick = false, onProgress }:
     Pick<Context, 'assistant' | 'signal' | 'current' | 'onProgress'> & {
-      defaultModel: string; fromChat?: boolean; admit?: (id: string) => void; ownerClick?: boolean;
+      defaultModel: string; sessionId?: string; fromChat?: boolean; admit?: (id: string) => void; ownerClick?: boolean;
     }) {
     const active = () => this.web.agents().find(({ id, state }) => id === assistant && state === 'active');
     const agent = active();
     const granted = () => this.store.grants(assistant).includes(workflow.id);
     if (!agent || fromChat && (mode !== 'run' || !granted())) throw unavailable();
-    const source = this.web.agentModelSource(assistant);
-    return this.start(workflow, mode, values, budget, { assistant, model: agent.defaultModel ?? defaultModel,
+    const session = sessionId ? this.web.sessions(false, sessionId)[0] : undefined;
+    if (sessionId && !session) throw unavailable();
+    const source = this.web.conversationSource(assistant, session);
+    return this.start(workflow, mode, values, budget, { assistant, model: session?.alias ?? agent.defaultModel ?? defaultModel,
       gateway: source === 'gateway', hostOwner: true, signal, onProgress, approveOnRun: ownerClick && !fromChat && mode === 'run',
-      current: () => current?.() !== false && !!active() && this.web.agentModelSource(assistant) === source && (!fromChat || granted()),
+      current: () => {
+        const conversation = sessionId ? this.web.sessions(false, sessionId)[0] : undefined;
+        return current?.() !== false && !!active() && (!sessionId || Boolean(conversation)) &&
+          this.web.conversationSource(assistant, conversation) === source && (!fromChat || granted());
+      },
     }, 'owner', admit);
   }
 

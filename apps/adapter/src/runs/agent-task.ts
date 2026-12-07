@@ -121,8 +121,8 @@ export class AgentTaskRunner {
     }));
   }
 
-  validate(task: Pick<AgentTaskRequest, 'assistantId' | 'capabilities' | 'workflow' | 'instruction' | 'input'>) {
-    if (!text(task.assistantId, 338) || this.store.agentModelSource(task.assistantId) !== 'gateway') throw unavailable();
+  validate(task: Pick<AgentTaskRequest, 'assistantId' | 'capabilities' | 'workflow' | 'instruction' | 'input'>, session?: WebSession) {
+    if (!text(task.assistantId, 338) || this.store.conversationSource(task.assistantId, session) !== 'gateway') throw unavailable();
     const options = this.options(task.assistantId);
     for (const key of ['skills', 'mcp', 'knowledge'] as const) {
       if (!task.capabilities[key].every(id => options[key].some(item => item.id === id))) throw unavailable();
@@ -135,10 +135,10 @@ export class AgentTaskRunner {
     return options;
   }
 
-  validateScheduledInstruction(assistantId: string, instruction: string) {
+  validateScheduledInstruction(assistantId: string, instruction: string, session?: WebSession) {
     if (!text(instruction, 12_000) || this.runtime.redact(instruction) !== instruction) throw invalid();
     const workspace = this.store.defaultWorkspace(assistantId);
-    if (!text(assistantId, 338) || !workspace || this.store.agentModelSource(assistantId) !== 'gateway' ||
+    if (!text(assistantId, 338) || !workspace || this.store.conversationSource(assistantId, session) !== 'gateway' ||
         !this.store.executionProfile(assistantId, workspace)) throw unavailable();
     return workspace;
   }
@@ -147,6 +147,7 @@ export class AgentTaskRunner {
     const workspace = this.validateScheduledInstruction(assistantId, instruction);
     const session = await this.chat.create('inspector', 'default', undefined, undefined,
       { agentId: assistantId, workspaceID: workspace }, execution.signal);
+    this.validateScheduledInstruction(assistantId, instruction, session);
     this.onConversation(session);
     execution.conversation?.(session, workspace);
     return this.chat.runAgentInstruction(session, instruction, undefined, execution);
@@ -166,9 +167,12 @@ export class AgentTaskRunner {
         !Array.isArray(task.approvedEffects) || !task.approvedEffects.every(id => text(id, 100))) throw invalid();
     const { workspace } = this.validate(task);
     const capabilities = taskCapabilities(task.capabilities);
+    let conversationId: string | undefined;
     const current = () => {
       if (execution.current?.() === false) return false;
-      try { return this.validate(task).workspace === workspace; }
+      const session = conversationId ? this.store.sessions(false, conversationId)[0] : undefined;
+      if (conversationId && !session) return false;
+      try { return this.validate(task, session).workspace === workspace; }
       catch { return false; }
     };
     let pending: Promise<boolean> | undefined;
@@ -203,6 +207,7 @@ export class AgentTaskRunner {
       } };
     const session = await this.chat.create('inspector', 'default', undefined, undefined,
       { agentId: task.assistantId, workspaceID: workspace }, execution.signal, policy);
+    conversationId = session.id;
     this.onConversation(session);
     execution.conversation?.(session, workspace);
     if (task.instruction !== undefined) {

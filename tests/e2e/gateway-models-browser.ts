@@ -139,7 +139,11 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
         })()`), { value: prefill, placeholder: label, label, model: a });
         await assertPicker('#default-alias', annotation);
         await click('#open-chat');
-        await assertPicker('#session-alias', annotation);
+        await click('#open-model-picker');
+        const modelRow = `[data-model-choice="${a}"]`;
+        await visible(modelRow);
+        assert.ok((await evaluate<string>(`document.querySelector(${JSON.stringify(modelRow + ' .model-annotation')}).textContent`)).includes(annotation));
+        await evaluate("document.querySelector('#model-picker').hidePopover()");
         await click('[data-agent="main"] .agent-row-open');
         await visible('#agent-tab-model');
         await click('#agent-tab-model');
@@ -156,10 +160,15 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
       await selectLocale(browser, 'zh-TW');
     }
     const composerModels = async (aliases: string[]) => {
-      assert.deepEqual(await values('#session-alias optgroup:first-child option'), aliases);
-      const external = ['external:codex_cli', 'external:claude_code', 'external:cursor_agent', 'external:gemini_cli', 'external:antigravity_cli'];
-      assert.deepEqual(await values('#session-alias option'), [...aliases, ...external]);
-      assert.deepEqual(await values('#session-alias option:disabled'), external);
+      const restoreSettings = await evaluate("!document.querySelector('#settings-view').hidden");
+      if (restoreSettings) await click('#open-chat');
+      await click('#open-model-picker');
+      await visible('[data-model-choice]');
+      assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('[data-model-choice]'), item => item.dataset.modelChoice)"), aliases);
+      assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('[data-model-provider]'), item => item.dataset.modelProvider)"),
+        ['favorites', 'gateway']);
+      await evaluate("document.querySelector('#model-picker').hidePopover()");
+      if (restoreSettings) await settings();
     };
     const status = (match: string) => ready(`document.querySelector('#model-settings-status').textContent.includes(${JSON.stringify(match)})`);
     const turn = (text: string) => evaluate(`{
@@ -210,7 +219,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await ready("document.querySelector('#refresh-models')?.disabled === false");
     await settings();
     assert.deepEqual(await ordered(), [b, a]);
-    assert.deepEqual(await values('#session-alias optgroup:first-child option'), [b, a]);
+    await composerModels([b, a]);
     await click(modelRow(b) + ' .model-down');
     await click('#save-model');
     await status('Saved');
@@ -220,15 +229,12 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     assert.ok(await evaluate("document.querySelector('#providers-checked').title.length > 0"));
     await click('#open-chat');
     await click('#new-session');
-    await ready("!document.querySelector('#session-alias').disabled");
+    await ready("!document.querySelector('#open-model-picker').disabled");
     await checkPickers('→ gpt-5.5', 'gpt-5.5');
     const oldSession = await evaluate<string>("localStorage.getItem('oep.activeSession.default')");
     assert.equal(await sessionAlias(oldSession), a);
-    await evaluate(`{
-      const menu = document.querySelector('#session-alias');
-      menu.value = ${JSON.stringify(b)};
-      menu.dispatchEvent(new Event('change'));
-    }`);
+    await click('#open-model-picker');
+    await click(`[data-model-choice="${b}"]`);
     await ready("document.querySelector('#session-model-status').textContent === '模型已切換'");
     await settings();
     ids = [a, b, c, d];
@@ -331,7 +337,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await status(deferred);
     await ready("!document.querySelector('#model-restart-bar').hidden && !document.querySelector('#model-restart').disabled");
     await draftStatus(false);
-    await composerModels([a, b]);
+    assert.deepEqual(await evaluate("fetch('/api/settings/model').then(response => response.json()).then(value => value.aliases.map(({ alias }) => alias))"), [a, b]);
     await ready('window.__modelRestartRequests >= 2');
     await click('#settings-nav [data-section="assistant"]');
     await ready("!document.querySelector('#settings-assistant').hidden");
@@ -377,7 +383,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await ready("document.querySelector('#messages').textContent.includes('Synthetic model reply') && !document.querySelector('#send').disabled");
     await checkPickers('· ' + ownerNote, ownerNote);
     await composerModels([a, c]);
-    assert.match(await evaluate<string>("document.querySelector('#session-alias option:checked').textContent"), /設定預設 · synthetic-model-c/);
+    assert.equal(await evaluate<string>("document.querySelector('#composer-model-name').textContent"), c);
     assert.match(await evaluate<string>("document.querySelector('#session-model-help').textContent"), /下一則訊息/);
     assert.match(await evaluate<string>("document.querySelector('#session-model-fallback').textContent"), /下一則訊息將使用預設模型 synthetic-model-c/);
     assert.equal(await sessionAlias(oldSession), b);
@@ -443,7 +449,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await restart.promise;
     await closeRuntime();
     await openRuntime();
-    await ready("document.querySelector('#session-model-status').textContent === '已套用' && !document.querySelector('#session-alias').disabled");
+    await ready("document.querySelector('#session-model-status').textContent === '已套用' && !document.querySelector('#open-model-picker').disabled");
     await composerModels([c]);
     await ready("document.querySelector('#choose-more-models').checkVisibility() && document.querySelector('#choose-more-models').textContent === '到設定選擇更多模型'");
     await click('#choose-more-models');

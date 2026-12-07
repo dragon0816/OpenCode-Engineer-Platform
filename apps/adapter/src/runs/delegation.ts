@@ -140,8 +140,12 @@ export class DelegationService {
       const projectRevision = item.payload.projectRevision;
       const project = item.payload.project as ProjectDelegation | undefined;
       const agentId = project?.agentId ?? row.targetAgentId;
-      const currentProject = () => project && this.ledger.activeOrchestrator(project.parentAgentId) &&
-        JSON.stringify(this.projectDelegation(project.parentAgentId, row.targetAgentId)) === JSON.stringify(project);
+      const currentProject = () => {
+        if (!project || !this.ledger.activeOrchestrator(project.parentAgentId)) return false;
+        const parent = store.sessions(false, row.parentSessionId)[0];
+        return Boolean(parent && store.conversationSource(project.parentAgentId, parent) === 'gateway' &&
+          JSON.stringify(this.projectDelegation(project.parentAgentId, row.targetAgentId)) === JSON.stringify(project));
+      };
       const check = () => {
         if (performance.now() >= deadline) abort('execution-deadline');
         signal.throwIfAborted();
@@ -341,7 +345,7 @@ export class DelegationService {
   private projectDelegation(parentAgentId: string, target: string): ProjectDelegation | undefined {
     const folders = this.central.assistantProjects;
     const parent = folders?.get(parentAgentId);
-    if (!folders || !parent || target === parentAgentId || target === 'bi' || this.central.agentModelSource(parentAgentId) !== 'gateway') return;
+    if (!folders || !parent || target === parentAgentId || target === 'bi') return;
     const standing = externalProvider(target);
     // Standing specialists take the folder's configured writer and settings. Named specialists keep their own binding.
     const writer = standing && folders.writerFor(parent.identity);
@@ -361,6 +365,7 @@ export class DelegationService {
       const owner = store.sessionOwner(session);
       const run = store.turn(session.id, input.id);
       if (!owner ||
+          store.conversationSource(owner.agentID, session) !== 'gateway' ||
           owner.origin !== (channel ? 'channel' : 'web') || store.runStore !== (channel ? 'channel' : 'web') ||
           channel && (owner.channelAccount !== channel.accountId || owner.conversationKey !== channel.conversationKey ||
             owner.bindingRevision !== channel.bindingRevision || channel.agentId !== owner.agentID) ||

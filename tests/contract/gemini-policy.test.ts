@@ -18,7 +18,9 @@ test('Gemini policy staging requires a shell deny and reads exclusions by option
   try {
     const policy = { root, flags: ['--policy'] as const };
     assert.throws(() => stageGeminiPolicy(['--exclude-tools', 'save_memory', 'run_shell_command'], policy, root), /shell deny/);
-    const staged = stageGeminiPolicy(['--exclude-tools', 'run_shell_command,save_memory', '--other'], policy, root);
+    const staged = stageGeminiPolicy(['--exclude-tools', 'run_shell_command,save_memory', '--other', '--model', 'synthetic-gemini'], policy, root);
+    assert.deepEqual(staged.args.slice(0, 2), ['--model', 'synthetic-gemini']);
+    assert.equal(staged.args.includes('--other'), false);
     assert.match(staged.args.at(-1)!, new RegExp(`run-${process.pid}-[a-z0-9]{6}`, 'i'));
     assert.match(readFileSync(join(root, staged.args.at(-1)!), 'utf8'), /toolName = \["run_shell_command","save_memory"\]/);
     staged.dispose();
