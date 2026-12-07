@@ -3658,3 +3658,11 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Gemini’s Code Assist for individuals retirement error points the owner to the API key in Settings and Google AI Studio in both locales. Tests use a synthetic CLI and a unique Windows credential target.
 
 [Gemini CLI settings and dotenv precedence](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/config/settings.ts) · [Gemini API endpoint selection](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/core/src/core/contentGenerator.ts) · [Headless auth validation](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/validateNonInterActiveAuth.ts) · [Workspace trust](https://geminicli.com/docs/cli/trusted-folders/) · [Gemini API key authentication](https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/authentication.mdx)
+
+## 2026-12-07 Keep Antigravity helper execution unavailable pending isolated validation
+
+- The owner reported signing in with Google OAuth. With disposable Windows settings and no copied credentials, `agy` 1.5.25 returned `Authentication required` from ACP `session/new`. Headless startup looked under the redirected home, emitted OAuth diagnostics even with empty stdin, and yielded no authenticated model result.
+- Keep Antigravity helper execution unavailable. An authenticated disposable profile is needed before checking command denial, file writes outside the workspace, URL access, startup customizations and runtime state. Keep ACP as the candidate for a silent sign-in status check.
+- When OEP detects the Gemini Code Assist retirement error, the Gemini CLI card links to both Google’s Antigravity migration guide and the existing AI Studio key setup.
+
+[Windows probe results](design/PROPOSAL_ANTIGRAVITY_HELPER.md#isolated-sign-in-follow-up-2026-12-07) · [Google migration guide](https://antigravity.google/docs/cli/gcli-migration/)

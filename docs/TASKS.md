@@ -13,7 +13,9 @@
 ### Antigravity 外部幫手（2026-12-07）
 
 - [x] 確認 Google 支援並允許第三方使用官方 CLI 的無介面模式與 ACP。完成 Windows 唯讀檢查及 OEP 權限對照。 [提案](design/PROPOSAL_ANTIGRAVITY_HELPER.md) · [決策紀錄](DECISIONS.md#2026-12-07-evaluate-the-official-antigravity-cli-for-external-helpers)
-- [ ] 取得擁有者核准安裝官方 Windows CLI，或取得既有執行檔路徑。確認 Google 登入、啟動設定隔離、命令封鎖、工作副本外寫入限制及網頁存取限制後，再實作幫手及 Gemini CLI 錯誤提示。
+- [x] 安裝官方 Windows CLI `1.5.25` 並重查隔離設定檔的登入狀態。ACP 回報需要驗證，無介面模式未取得模型結果。已記錄啟動寫入的位置與檔案。 [實測紀錄](design/PROPOSAL_ANTIGRAVITY_HELPER.md#isolated-sign-in-follow-up-2026-12-07)
+- [x] Gemini CLI 卡片偵測到 Code Assist 停用錯誤時，提供 Google 的 Antigravity 移轉說明與 AI Studio 連結。
+- [ ] 先讓官方 CLI 在隔離設定檔完成驗證，再確認啟動設定隔離、命令封鎖、工作副本外寫入限制及網頁存取限制。完成驗證前維持 Antigravity 幫手停用。 [決策紀錄](DECISIONS.md#2026-12-07-keep-antigravity-helper-execution-unavailable-pending-isolated-validation)
 
 ### Gemini CLI API 金鑰（2026-12-07）
 

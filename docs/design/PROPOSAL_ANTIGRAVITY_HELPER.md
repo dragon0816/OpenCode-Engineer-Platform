@@ -4,7 +4,7 @@
 
 ## Decision
 
-Google supports and permits headless use of the unmodified Antigravity CLI. `agy -p` is the proposed OEP interface. Windows CLI installation and the no-prompt ACP status probe are complete. Phase 2 is blocked on owner sign-in, then verification that authenticated headless runs enforce OEP’s isolated policy. Google lists the [Windows CLI installation](https://antigravity.google/docs/getting-started/) separately from its desktop products. The [headless guide](https://antigravity.google/docs/cli/headless/) and [Antigravity terms](https://antigravity.google/terms/) cover the proposed use.
+Google supports and permits headless use of the unmodified Antigravity CLI. `agy -p` is the proposed OEP interface. Windows CLI installation is complete. After the owner signed in, a fresh isolated ACP profile still required authentication, and isolated headless mode never returned a model result. OEP keeps Antigravity unavailable as a helper until isolated authentication and the runtime policy are verified. Google lists the [Windows CLI installation](https://antigravity.google/docs/getting-started/) separately from its desktop products. The [headless guide](https://antigravity.google/docs/cli/headless/) and [Antigravity terms](https://antigravity.google/terms/) cover the proposed use.
 
 The initial read-only Windows check found profile directories at `%USERPROFILE%\.antigravity`, `%USERPROFILE%\.gemini\antigravity`, and `%APPDATA%\Antigravity`. It found no executable on `PATH`, in Google's documented `%LOCALAPPDATA%\agy\bin` location, or in the checked T3-managed locations. Common desktop installation paths and uninstall entries also produced no executable. The profile directories establish neither an installed CLI nor a valid sign-in. No conversation, brain, or credential contents were inspected. The initial check started no Antigravity process.
 
@@ -27,14 +27,36 @@ With an allowlisted environment and redirected home, app data and temp directori
 
 The probe created `gemini/oep-probe/settings.json` with deny rules for shell, file writes, MCP, URL reads and URL execution before starting ACP. The runtime created `gemini/config/.migrated`, `gemini/config/config.json`, `gemini/config/mcp_config.json`, and `gemini/oep-probe/{conversation_summaries.db,installation_id,jetski_state.pbtxt}`. It extracted 50 files under `gemini/oep-probe/builtin/` and wrote `acp.log` and one empty `gemini/oep-probe/crashes/crash_*.log`. These paths are relative to `.phase0/antigravity-windows`. The synthetic workspace, redirected Windows profile and temp directory contained zero files at the end of the check.
 
-The owner can sign in locally from the synthetic workspace in a private PowerShell terminal. Run the following from the worktree root.
+The original proposal asked the owner to sign in locally by running the CLI from the synthetic workspace. The command below uses the regular CLI profile because changing the working directory does not select an isolated home.
 
 ```powershell
 Set-Location -LiteralPath .phase0/antigravity-windows/empty-workspace
 & "$env:LOCALAPPDATA\agy\bin\agy.exe"
 ```
 
-On first launch, choose Google OAuth for a personal account and complete sign-in in the browser. The CLI may also ask for display preferences and workspace trust. Google documents local Windows authentication through Windows Credential Manager and describes `agy acp --login` as a terminal-code alternative. Verify credential reuse from the isolated profile after the owner completes sign-in. [Authenticate](https://antigravity.google/docs/install/?tab=cli) · [ACP authentication](https://antigravity.google/docs/ide/extensions/acp/#authentication)
+On first launch, choose Google OAuth for a personal account and complete sign-in in the browser. The CLI may also ask for display preferences and workspace trust. Google documents local Windows authentication through Windows Credential Manager and describes `agy acp --login` as a terminal-code alternative. The follow-up below records what happened when an isolated profile tried to reuse the owner’s sign-in. [Authenticate](https://antigravity.google/docs/install/?tab=cli) · [ACP authentication](https://antigravity.google/docs/ide/extensions/acp/#authentication)
+
+## Isolated sign-in follow-up (2026-12-07)
+
+After the owner reported completing personal Google OAuth, the same official Windows CLI `1.5.25` ran with a filtered environment and redirected `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP`. Each attempt used a fresh empty synthetic workspace. The probes supplied neither an API key nor a copied credential. No existing owner profiles, conversation databases, brain files or credential files were inspected. Google documents silent sign-in through the Windows keyring when the CLI finds a valid token profile. These probes could only determine whether the isolated runtime reused that sign-in. [Authenticate](https://antigravity.google/docs/install/?tab=cli)
+
+| Check | Result |
+| --- | --- |
+| Bounded ACP status | With `GEMINI_HOME`, `--gemini-dir`, `--app-data-dir antigravity-cli`, `--include-default-customizations=false`, `--disable-telemetry` and `--log-file`, the client sent `initialize` and `session/new` with `mcpServers: []`. Protocol negotiation succeeded. `session/new` returned JSON-RPC `-32000`, `Authentication required`, and the CLI exited `0` on stdin closure. Explicitly choosing `auth.type = oauth-personal` in the fresh profile produced the same result. Neither check issued `authenticate` or sent a model prompt. |
+| First headless attempt | Sent one NDJSON user event asking for `OK` via `--input-format stream-json --output-format stream-json --disable-slash-commands --print-timeout 40s --mode plan --settings <file> --log-file <file>`. The settings overlay denied `command(*)`, `write_file(*)`, `mcp(*)`, `read_url(*)` and `execute_url(*)`. Authentication diagnostics included an OAuth URL. The probe withheld that URL and stopped the child at its 50-second bound. Stdout was empty. |
+| Second headless attempt | Sent the same NDJSON event with `auth.type = oauth-personal` added to the native settings and the overlay. The CLI exited `1` before creating runtime files or emitting a result. A no-prompt reproduction confirmed `Error: --settings: unknown setting "auth"`. |
+| Headless startup with no prompt | Moved `auth.type = oauth-personal` out of the overlay and left it in the native settings. The child received an empty stdin stream. It still printed authentication and OAuth diagnostics. The probe stopped the child as soon as it detected OAuth output. Stdout was empty. This rules out headless startup as a silent status check for this configuration. |
+| Policy denials | Neither submitted reply event produced evidence of a model turn. Shell, outside-workspace write, and URL fetch prompts were withheld because an authenticated session was unavailable. Two reply inputs were supplied to the CLI, zero model turns were verified, and no OAuth flow was completed during the probes. |
+
+The write inventory below lists new or modified runtime files under each disposable probe root. Workspace, redirected Windows app-data and temp directories had no files. Generated profile names and runtime output stay in ignored probe storage.
+
+| Probe | New or modified files |
+| --- | --- |
+| ACP, with or without explicit personal OAuth | `runtime.log`; `gemini/config/{.migrated,config.json,mcp_config.json}`; `gemini/antigravity-cli/{conversation_summaries.db,installation_id,jetski_state.pbtxt,crashes/crash_*.log}`; 50 files under `gemini/antigravity-cli/builtin/`. The staged settings file was unchanged. |
+| First headless attempt | `runtime.log`; `profile-home/.gemini/config/{.migrated,config.json,mcp_config.json,projects/default-cli-project.json}`; `profile-home/.gemini/antigravity-cli/{conversation_summaries.db,installation_id,jetski_state.pbtxt,last_check.timestamp,cache/default_project_id.txt,crashes/crash_*.log,updater/update.lock,updater/update_status.json}`; 50 files under `profile-home/.gemini/antigravity-cli/builtin/`. |
+| Headless startup with native personal OAuth settings | `runtime.log`; `profile-home/.gemini/config/{.migrated,config.json,mcp_config.json,projects/default-cli-project.json}`; `profile-home/.gemini/antigravity-cli/{conversation_summaries.db,conversation_summaries.db-shm,conversation_summaries.db-wal,installation_id,jetski_state.pbtxt,settings.json,cache/default_project_id.txt,crashes/crash_*.log}`; 50 files under `profile-home/.gemini/antigravity-cli/builtin/`. With `AGY_CLI_DISABLE_AUTO_UPDATE=true`, this attempt produced no updater files before it stopped. |
+
+ACP wrote into the explicitly selected Gemini directory. Headless mode initialized `profile-home/.gemini` despite the separate `GEMINI_HOME` value. This shows the observed startup write locations under a redirected home. It leaves authenticated writes, keyring reuse, customization discovery, the available tool set and policy enforcement unverified.
 
 ## Supported interfaces and licence
 
@@ -68,6 +90,6 @@ The Antigravity Additional Terms expressly permit wrapping the unmodified runtim
 
 ## Verification and estimate
 
-After the owner signs in, rerun the no-prompt ACP probe and verify that the headless process can use the approved Windows sign-in with a disposable profile. Send one small reply prompt against the empty synthetic workspace and verify representative denials for shell, outside-workspace writes and web access within the approved prompt cap. Check whether the runtime consumes global or workspace customizations, which built-ins it enables, and which additional settings and logs it writes. Leave the owner’s existing T3 login outside this validation. No provider code has been added. The implementation gates apply after this validation.
+Resume validation after the owner authenticates the official CLI in the disposable profile or Google documents a supported way to reuse the Windows keyring sign-in with the isolated home. The next check should obtain a successful no-prompt ACP setup and a valid headless completion receipt. Then test shell, outside-workspace write and URL denials, startup customization discovery, the enabled tool set and authenticated profile writes. Use only fresh synthetic input and the approved prompt budget. Keep Antigravity execution unavailable until the controls required for a turn hold. The Gemini CLI card can independently point users to Google’s migration guide.
 
 Estimate two to three engineering days after Windows validation for the launcher, status, UI, help and fake CLI coverage and one day for validation and fixes. Add two to three engineering days if ACP is needed for approvals or help tools. If a supported profile cannot satisfy the run policy, keep the provider unavailable and record the missing controls. Main risks are shared-profile startup execution, provider-side retention, authentication and permission changes across CLI releases, and Windows sandbox availability.
