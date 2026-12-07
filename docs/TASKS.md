@@ -1917,3 +1917,4 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Add Windows contracts for inherited grants, rollback and recovery, timeout classification, and overlap.
 - [x] Identify archived and active projects that still hold the folder. Retry tracked releases, request fresh permissions for recreated folders, and show a specific error for conflicting ACL rules.
 - [x] Keep the create button visibly busy and show the localized failure when the request ends. Reproduce and fix the false discard prompt on the Model Providers page in Chromium.
+- [x] Verify the ACL review findings with regressions for Doctor recovery, settings revisions, live reservations, legacy ACL compensation, Unicode release profiles, and the existing-assistant binding dialog.
