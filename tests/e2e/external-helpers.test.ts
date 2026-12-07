@@ -735,7 +735,7 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       const { workId } = store.delegations.get(id)!;
       const { runId } = store.workItems.get(workId)!;
       const copy = join(root, 'agents', helpers[provider].id, 'external', runId!);
-      return { id, workId, copy };
+      return { id, workId, copy, snapshot };
     };
     const settle = async ({ id, workId }: ReturnType<typeof intake>) => {
       await dispatcher.wait(workId);
@@ -1004,13 +1004,17 @@ test('external CLIs run directly as the owner in the work folder and settle the 
     });
 
     await t.test('Gemini Code Assist retirement links to Antigravity and AI Studio in both locales', async () => {
-      const { result } = await settle(intake('gemini_cli', 'reports code assist retirement'));
+      const retired = intake('gemini_cli', 'reports code assist retirement');
+      const { result } = await settle(retired);
       assert.equal(result && result.reasonCode, 'external-cli-gemini-google-discontinued');
       assert.equal(external.status('gemini_cli').geminiGoogleSignInDiscontinued, true);
       assert.equal((await external.refresh('gemini_cli')).geminiGoogleSignInDiscontinued, true);
 
       const uiRoot = dataDirectory();
-      const adapter = await startAdapter(uiRoot, helperAdapterRuntime(uiRoot), () => {}, true, undefined, undefined, { executor });
+      const uiExecutor = new ExternalExecutor(uiRoot, directCliFixture(uiRoot).launcher);
+      await assert.rejects(uiExecutor.executeTurn(retired.snapshot, AbortSignal.timeout(30_000), () => {}, async () => {},
+        { timing: new ExternalTiming(), publish: () => {} }), { code: 'external-cli-gemini-google-discontinued' });
+      const adapter = await startAdapter(uiRoot, helperAdapterRuntime(uiRoot), () => {}, true, undefined, undefined, { executor: uiExecutor });
       let page: Awaited<ReturnType<typeof chromium>> | undefined;
       try {
         page = await chromium(join(uiRoot, 'c'));
