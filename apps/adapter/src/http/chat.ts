@@ -2034,6 +2034,12 @@ export class ChatService {
     try {
       const accepted = this.externalSnapshots.get(run.id);
       this.externalSnapshots.delete(run.id);
+      // A turn of any origin accepted before its project was marked 機密專案 is refused when it is dispatched, with that
+      // reason rather than a project change (review minor 3, 2026-12-07). The capture before launch checks it again.
+      const owner = this.store.sessionOwner(session);
+      if (owner && this.ledger.assistantProjects?.get(owner.agentID)?.classification === 'confidential') {
+        throw new DelegationError('external-project-confidential');
+      }
       const initial = accepted ?? await capture(true);
       const turns = this.store.turns(session.id);
       const index = turns.findIndex(({ id }) => id === run.id);

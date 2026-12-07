@@ -353,3 +353,29 @@ test('a confidential project refuses external helpers for Telegram and Web turns
     (error: Error & { code?: string }) => error.code === 'external-project-confidential');
   }
 });
+
+// Review minor 3: dispatch takes the turn's snapshot again just before the helper starts, so a Telegram turn accepted
+// before the owner ticked 機密專案 is refused then.
+test('a Telegram turn accepted before its project became confidential is refused when it is dispatched', { skip: process.platform !== 'win32' }, async () => {
+  using f = fixture();
+  const project = guardedFixtureDirectory('oep-later-confidential-contract-');
+  f.store.createAgent(f.store.agentCreation('later-secret', { name: 'later-secret' }, () => {}));
+  const bind = (classification: 'unclassified' | 'confidential') => f.folders.configure('later-secret',
+    { ...folderSettings, classification, path: project }, seal => {
+      const current = f.store.agents().find(({ id }) => id === 'later-secret')!;
+      return f.store.updateAgent('later-secret', current.revision, { orchestrationEnabled: false }, 'available', false, seal);
+    });
+  await bind('unclassified');
+  const agent = f.store.agents().find(({ id }) => id === 'later-secret')!;
+  f.store.updateAgent(agent.id, agent.revision, { modelSource: provider }, 'available');
+  const telegram: WebSession = { id: randomUUID(), upstreamID: randomUUID(), agent: 'inspector', alias: 'synthetic',
+    project: 'default', createdAt: Date.now() };
+  f.store.createSession(telegram, { agentId: agent.id, workspaceID: f.store.defaultWorkspace(agent.id)!, accountId: 'synthetic-bot',
+    conversationKey: 'synthetic-chat', bindingRevision: 1 } as never);
+  const input = { id: randomUUID(), text: 'Synthetic question before the box was ticked', attachments: [], workbook: false };
+  const snapshot = () => externalTurnSnapshot(f.store, f.store, telegram, provider, input, undefined, new AttachmentService(f.store), project,
+    AbortSignal.timeout(15_000));
+  assert.match((await snapshot()).digest, /^[0-9a-f]{64}$/);
+  await bind('confidential');
+  await assert.rejects(snapshot(), (error: Error & { code?: string }) => error.code === 'external-project-confidential');
+});
