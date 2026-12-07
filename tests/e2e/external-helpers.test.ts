@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { strFromU8, unzipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
@@ -416,12 +417,15 @@ test('Antigravity sign-in and reset leave other providers available while the pr
   const root = dataDirectory();
   const fake = directCliFixture(root);
   fake.mode('agy-login-held');
+  const claude = 'claude_code';
+  const chatFixture = fileURLToPath(new URL('../fixtures/external-helpers/benchmark-cli.mjs', import.meta.url));
+  // This fixture accepts the resumable chat arguments through the same Windows launcher as the Antigravity fake.
+  writeFileSync(fake.environment.OEP_CLAUDE_CODE_PATH!, `@"${process.execPath}" "${chatFixture}" ${claude} %*\r\n`);
   const executor = new ExternalExecutor(root, fake.launcher);
   const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, true, undefined, undefined, { executor });
   const stop = new AbortController();
   const settings = '/api/settings/external-helpers';
   const antigravity = 'antigravity_cli';
-  const claude = 'claude_code';
   const home = join(root, 'antigravity-profile', 'home', '.gemini');
   const eventLog = join(home, 'fixture-events.jsonl');
   const events = () => existsSync(eventLog) ? readFileSync(eventLog, 'utf8') : '';
