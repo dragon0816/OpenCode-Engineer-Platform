@@ -337,7 +337,7 @@ export async function verifyGatewayModelsInBrowser(root: string, capture: boolea
     await status(deferred);
     await ready("!document.querySelector('#model-restart-bar').hidden && !document.querySelector('#model-restart').disabled");
     await draftStatus(false);
-    await composerModels([a, b]);
+    assert.deepEqual(await evaluate("fetch('/api/settings/model').then(response => response.json()).then(value => value.aliases.map(({ alias }) => alias))"), [a, b]);
     await ready('window.__modelRestartRequests >= 2');
     await click('#settings-nav [data-section="assistant"]');
     await ready("!document.querySelector('#settings-assistant').hidden");
