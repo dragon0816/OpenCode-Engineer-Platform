@@ -2048,3 +2048,13 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Claude Code project turns pass `--add-dir` for the project and allowed folders (`--restricted` blocked every read outside the work folder in the live test); an allowed file brings its folder with every other entry denied by name; a request for an already-readable path ends with a note instead of a card. Live whole-folder check and write probe pass with Claude Code 2.1.337 (DECISIONS 2026-12-07).
 - [ ] Claude Code allowed file: an entry created in the file's folder after the turn starts is not denied; a folder over the 16,000-character deny budget refuses the turn. Move the deny rules to a `--settings` file if either shows up in practice.
 - [ ] An edit area path containing `~` or a segment ending in a dot or space blocks every Gemini write (the bypass rules match it); a project file named `oep-deletions.txt` cannot be edited.
+
+## 2026-12-07 · Release 1.0.53
+
+- [x] Merged: project orchestration on by default (migration 044), shared conversation memory across AI switches, helpers reading the bound project folder in place (consent card, confidential checkbox), Claude Code `--add-dir` under `--restricted`, and the relaxed quoted-reply rule.
+- [x] Live check with the real Claude Code 2.1.337 on a synthetic 3,105-file project: the reply named all three chip folders, the edit request was queued for review, and a direct write was refused.
+- [x] Gates on main 59f0df3: lint, typecheck, scan, build, both plugins, desktop 73/73, contracts 1088/1088 (1 skipped), llm-gateway 84/84, kb-server 16/16, kb-live 17/17, compliance 4/4, e2e bi 15/15, kb-sources 4/4, external helpers 44/44 + install 8/8, company workflows 8/8, project panel 6/6, gateway catalog 2/2, project orchestration 1/1, determinism 1/1. Known failures also on 1.0.52: prompt budget, delegation "Telegram Main and BI route durable notices".
+- [x] Packaged upgrade 9/9 and isolated install 1/1. Public setup and the new Knowledge-Base.oepplugin (connect code) published with SHA256SUMS; 1.0.52 archived; company setup kept with the internal company material.
+- [ ] Release note: projects already marked confidential refuse external helpers after the upgrade; Cursor is refused for project turns on Windows.
+- [ ] `test:e2e:desktop` fails the same way on 1.0.52 and 1.0.53 (`#session-gateway-status` no longer visible after the model picker change): update the test.
+- [ ] Owner steps: redeploy the KB server on OpenLab for the connect-code launcher, then verify UAC → clipboard → Teams.
