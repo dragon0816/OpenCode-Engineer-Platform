@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { hostname } from 'node:os';
@@ -356,6 +357,10 @@ process.exit(child.status ?? 1);
   // Attach a rejection handler while the fixture waits for the transport marker.
   void pushing.catch(() => {});
   const pid = await until(async () => existsSync(started) ? Number(readFileSync(started, 'utf8')) || undefined : undefined, 15_000);
+  const { agents } = await panelJSON(await fixture.api.get('/api/agents'));
+  const { revision } = agents.find(({ id }: { id: string }) => id === repo.id);
+  const detach = () => fixture.api.post(repo.scope, { action: 'edit', revision, projectFolder: null });
+  assert.equal((await panelJSON(await detach(), 409)).errorDetail.code, 'project-folder-busy');
   const queued = new AbortController();
   const create = git('create', { name: 'should-not-exist', operationId: randomUUID() }, queued.signal);
   const disconnected = assert.rejects(create);
@@ -377,6 +382,7 @@ process.exit(child.status ?? 1);
   assert.equal(local('branch', '--list', 'should-not-exist'), '');
   await panelJSON(await git('create', { name: 'lock-is-free' }));
   assert.equal(local('branch', '--show-current'), 'lock-is-free');
+  await panelJSON(await detach());
 });
 
 test('Git follows an initial HTTPS redirect to a bare remote and uses the repository symlink setting', windows, async t => {
@@ -552,6 +558,81 @@ test('nested repositories stay out of panel commits and a failed commit preserve
   for (const upstream of ['refs/heads/branch:other', 'refs/heads/branches/*', 'refs/heads/..']) {
     local('config', 'branch.synthetic.merge', upstream);
     assert.equal((await git('push', {}, 409)).errorDetail.code, 'project-git-panel-upstream-invalid');
+  }
+});
+
+test('Git installs the reviewed index after a Windows reader releases it, or reports how to recover', windows, async t => {
+  const fixture = await panelFixture(t);
+  const root = join(fixture.scratch, 'working');
+  mkdirSync(root);
+  const local = syntheticProjectGit(root);
+  const remote = join(fixture.scratch, 'origin.git');
+  local('init', '--bare', remote);
+  local('remote', 'add', 'origin', remote);
+  local('config', 'user.name', 'Synthetic');
+  local('config', 'user.email', 'synthetic@example.invalid');
+  writeFileSync(join(root, 'initial.txt'), 'initial\n');
+  local('add', 'initial.txt');
+  local('commit', '-qm', 'Track fixture file');
+  const repo = await fixture.project('Synthetic index sharing', root);
+  const git = (action: string, fields: object = {}) => fixture.api.post(repo.scope + '/project-git',
+    { action, revision: repo.revision, ...fields }).then(response => panelJSON(response));
+  const index = join(root, '.git', 'index');
+
+  for (const releaseDuringRetry of [true, false]) {
+    await t.test(releaseDuringRetry ? 'transient sharing violation' : 'persistent sharing violation', async () => {
+      const name = releaseDuringRetry ? 'retry' : 'recovery';
+      const ready = join(fixture.scratch, name + '-ready');
+      const release = join(fixture.scratch, name + '-release');
+      const path = name + '.txt';
+      const head = local('rev-parse', 'HEAD');
+      writeFileSync(join(root, path), 'reviewed\n');
+      const staging = (await git('status')).staging.digest;
+      const reader = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+$index = [IO.File]::Open($env:OEP_FIXTURE_INDEX, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+try {
+  [IO.File]::WriteAllText($env:OEP_FIXTURE_READY, 'ready')
+  while (![IO.File]::Exists($env:OEP_FIXTURE_RELEASE)) { Start-Sleep -Milliseconds 20 }
+} finally { $index.Dispose() }
+`], { windowsHide: true, stdio: 'ignore', env: { ...process.env,
+        OEP_FIXTURE_INDEX: index, OEP_FIXTURE_READY: ready, OEP_FIXTURE_RELEASE: release } });
+      const exited = once(reader, 'exit');
+      void exited.catch(() => {});
+      let pending: ReturnType<typeof git> | undefined;
+      try {
+        await until(async () => existsSync(ready) || undefined);
+        pending = git('commit-push', { message: name, staging });
+        void pending.catch(() => {});
+        await until(async () => local('rev-parse', 'HEAD') !== head || undefined);
+        if (releaseDuringRetry) {
+          await delay(300);
+          const scratchIndex = readdirSync(fixture.data).find(entry => entry.startsWith('project-git-index-'));
+          assert.ok(scratchIndex, 'index installation still waits on the reader');
+          const { mtimeMs } = statSync(join(fixture.data, scratchIndex, 'index'));
+          writeFileSync(release, 'release');
+          assert.deepEqual(await pending, { committed: true });
+          assert.ok(Math.abs(statSync(index).mtimeMs - mtimeMs) < 1, 'installed index keeps the reviewed index mtime');
+          assert.equal(local('show', `refs/remotes/origin/synthetic:${path}`), 'reviewed');
+          assert.equal(local('ls-remote', remote, 'refs/heads/synthetic'), `${local('rev-parse', 'HEAD')}\trefs/heads/synthetic`);
+        } else {
+          const result = await pending;
+          assert.equal(result.committed, true);
+          assert.equal(result.issue.code, 'project-git-panel-index-outdated');
+          assert.doesNotMatch(local('ls-files'), /recovery\.txt/);
+          writeFileSync(release, 'release');
+          assert.deepEqual(await exited, [0, null]);
+          local('reset');
+          assert.equal(local('show', `HEAD:${path}`), 'reviewed');
+        }
+        assert.equal(existsSync(index + '.lock'), false);
+        assert.equal(local('status', '--short'), '');
+      } finally {
+        writeFileSync(release, 'release');
+        try { await until(async () => reader.exitCode !== null || reader.signalCode !== null || undefined, 5_000); }
+        catch { reader.kill(); }
+        await pending?.catch(() => {});
+      }
+    });
   }
 });
 

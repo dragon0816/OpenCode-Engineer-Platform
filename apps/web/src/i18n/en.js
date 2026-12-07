@@ -2,6 +2,7 @@ export default {
   'projectPanel.exclude-warning': "Git was initialized. OEP could not update the local ignore file. The panel still excludes .oep when staging.",
   'server.project-git-panel-upstream-invalid': "This branch has an invalid Git upstream ref. Fix its tracking configuration in the project terminal.",
   'server.project-git-panel-index-lock': "Git’s index is locked. Let the other Git command finish. If a stopped command left the lock behind, check it in the project terminal.",
+  'server.project-git-panel-index-outdated': "The commit succeeded, but Git’s staging area is out of date. Run git reset in the terminal.",
   'server.project-git-panel-filter': "A Git content filter for these files is unavailable or defined only in this repository. Use the project terminal to protect the filtered content.",
   'server.project-git-panel-worktree': "This folder is a linked Git worktree or uses separate Git metadata. Manage it in the project terminal.",
   'server.project-git-panel-nested': "This folder is inside another Git repository. Choose Initialize nested repository to continue.",

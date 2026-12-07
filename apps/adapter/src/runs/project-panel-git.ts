@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, constants, lstatSync, mkdirSync, realpathSync } from 'node:fs';
-import { copyFile, mkdtemp, open, readFile, rename, rm, rmdir } from 'node:fs/promises';
+import { copyFile, mkdtemp, open, readFile, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { HttpError } from '../http/errors.ts';
 import { classify } from '../knowledge-git/git.ts';
@@ -60,6 +61,17 @@ function sshOptions(configured: string) {
   return command + ' -o ConnectTimeout=15 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4';
 }
 
+async function retryIndexInstall(operation: () => Promise<void>) {
+  const backoff = [25, 50, 100, 200, 400, 800, 1200];
+  for (let attempt = 0; ; attempt++) {
+    try { return await operation(); }
+    catch (error) {
+      if (attempt === backoff.length || !['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      await delay(backoff[attempt]);
+    }
+  }
+}
+
 async function withReviewIndex(metadata: string, dataRoot: string,
   commit: (index: string) => Promise<void>) {
   const index = join(metadata, 'index');
@@ -68,7 +80,10 @@ async function withReviewIndex(metadata: string, dataRoot: string,
   const temporary = join(scratch, 'index');
   try {
     const handle = await open(lock, 'wx');
-    const owner = await handle.stat({ bigint: true });
+    const owner = await handle.stat({ bigint: true }).catch(async error => {
+      await handle.close().catch(() => {});
+      throw error;
+    });
     const stillOwned = () => {
       const current = lstatSync(lock, { bigint: true, throwIfNoEntry: false });
       return current?.ino === owner.ino && current.dev === owner.dev;
@@ -78,19 +93,36 @@ async function withReviewIndex(metadata: string, dataRoot: string,
       try { await copyFile(index, temporary); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
       await commit(temporary);
-      await handle.writeFile(await readFile(temporary));
-      await handle.close();
-      if (!stillOwned()) throw new HttpError(409, 'project-git-panel-index-lock');
-      await rename(lock, index);
-      installed = true;
+      try {
+        const { atimeMs, mtimeMs } = await stat(temporary);
+        const data = await readFile(temporary);
+        await retryIndexInstall(async () => {
+          // Explicit offsets let a retry restart after a partial write.
+          for (let offset = 0; offset < data.length;) {
+            const { bytesWritten } = await handle.write(data, offset, data.length - offset, offset);
+            if (!bytesWritten) throw new Error('Git index write made no progress');
+            offset += bytesWritten;
+          }
+          await handle.utimes(atimeMs / 1000, mtimeMs / 1000);
+        });
+        await handle.close();
+        await retryIndexInstall(async () => {
+          if (!stillOwned()) throw new Error('Git index lock changed during installation');
+          await rename(lock, index);
+        });
+        installed = true;
+      } catch {
+        throw new HttpError(409, 'project-git-panel-index-outdated');
+      }
     } finally {
-      await handle.close();
-      if (!installed && stillOwned()) await rm(lock, { force: true });
+      await handle.close().catch(() => {});
+      if (!installed) {
+        try { if (stillOwned()) await rm(lock, { force: true }); } catch { /* best effort */ }
+      }
     }
   } finally {
-    await rm(temporary, { force: true });
-    await rm(temporary + '.lock', { force: true });
-    await rmdir(scratch);
+    await Promise.allSettled([rm(temporary, { force: true }), rm(temporary + '.lock', { force: true })]);
+    await rmdir(scratch).catch(() => {});
   }
 }
 
@@ -423,7 +455,8 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
   } catch (error) {
     const output = errorOutput(error);
     const kind = classify(output);
-    const fault = signal.aborted ? new HttpError(409, 'project-git-panel-cancelled') : error instanceof HttpError ? error :
+    const fault = error instanceof HttpError && error.detail.code === 'project-git-panel-index-outdated' ? error :
+      signal.aborted ? new HttpError(409, 'project-git-panel-cancelled') : error instanceof HttpError ? error :
       /index\.lock/i.test(output + ' ' + (error as Error).message) ? new HttpError(409, 'project-git-panel-index-lock') :
       /(?:clean|smudge|external) filter|git-lfs.*not found/i.test(output) ? new HttpError(409, 'project-git-panel-filter') :
       /nothing (?:added|to commit)|no changes added to commit/i.test(output) ? new HttpError(409, 'project-git-panel-nothing') :
