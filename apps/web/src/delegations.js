@@ -64,7 +64,8 @@ const reasons = {
   'external-cli-arguments': () => message('externalHelpers.event.arguments'),
   'external-stop-unverified': () => message('externalHelpers.event.stopUnverified'),
 };
-const statusText = (status) => statuses[status] ?? message('delegations.status.indeterminate');
+export const delegationStatusText = (status) => statuses[status] ?? message('delegations.status.indeterminate');
+const statusText = delegationStatusText;
 const route = (id) => '/api/delegations/' + id;
 const pending = (status) => status === 'running' || status === 'queued' || status === 'awaiting_confirmation';
 
@@ -209,6 +210,18 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
       });
   }
 
+  function openRun(id, title, context, opener, unread = false) {
+    context.delegationRuns ??= new Map();
+    const tab = openRunTab('delegation-' + id, title, opener);
+    if (!context.delegationRuns.has(id)) {
+      context.delegationRuns.set(id, { tab });
+      tab.signal.addEventListener('abort', () => context.delegationRuns.delete(id), { once: true });
+      setText(tab.body, message('delegations.loading'));
+    }
+    updateRun(context, id);
+    if (unread) void seen(context, id);
+  }
+
   function card(item, context) {
     const id = item.delegationId;
     const name = item.targetAgentId === 'bi' && item.specialistName === 'BI 資料處理'
@@ -256,17 +269,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
     appendProjectChanges(section, item);
     appendFiles(section, item, context);
     const actions = node('div', undefined, 'delegation-actions');
-    const open = control(message('delegations.view-run'), id, 'run', () => {
-      context.delegationRuns ??= new Map();
-      const tab = openRunTab('delegation-' + id, name, open);
-      if (!context.delegationRuns.has(id)) {
-        context.delegationRuns.set(id, { tab });
-        tab.signal.addEventListener('abort', () => context.delegationRuns.delete(id), { once: true });
-        setText(tab.body, message('delegations.loading'));
-      }
-      updateRun(context, id);
-      if (item.unread) void seen(context, id);
-    });
+    const open = control(message('delegations.view-run'), id, 'run', () => openRun(id, name, context, open, item.unread));
     actions.append(open);
     if (item.status === 'awaiting_confirmation') actions.append(control(message('externalHelpers.confirm.review'), id, 'confirm',
       (event) => void confirmExternal(id, resolveText(name), event.currentTarget, context.abort.signal, () => refresh(context))
@@ -293,6 +296,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
   }
 
   return {
+    openRun,
     place(context, fragment, anchors) {
       const previous = context.delegationCards ?? new Map();
       const next = new Map();

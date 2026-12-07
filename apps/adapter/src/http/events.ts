@@ -22,6 +22,7 @@ const toolNames = new Set(['write', 'edit', 'read']);
 export class WebEvents {
   private readonly subscribers = new Map<ServerResponse, string>();
   private readonly projectSubscribers = new Map<ServerResponse, () => boolean>();
+  private readonly lineageSubscribers = new Set<ServerResponse>();
   private readonly harness = new Map<string, (event: HarnessActivity) => void>();
   private readonly history = new Map<string, Map<string, ActivityCard>>();
   private readonly stop = new AbortController();
@@ -66,11 +67,17 @@ export class WebEvents {
     else if (valid) response.end();
   }
 
+  addLineage(response: ServerResponse, valid: () => boolean) {
+    this.addProject(response, valid, () => this.lineageSubscribers.delete(response));
+    if (this.projectSubscribers.has(response)) this.lineageSubscribers.add(response);
+  }
+
   notify(sessionID?: string, kind = 'refresh', tool?: string) {
     const frame = `event: activity\ndata: ${JSON.stringify({ kind, tool })}\n\n`;
     for (const [response, id] of this.subscribers) {
       if (!sessionID || id === sessionID) this.write(response, frame);
     }
+    if (kind === 'delegation') for (const response of this.lineageSubscribers) this.projectChanged(response);
   }
 
   cards(sessionID: string) { return [...(this.history.get(sessionID)?.values() ?? [])]; }

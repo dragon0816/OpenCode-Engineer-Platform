@@ -15,6 +15,7 @@ import { refreshAssistantsNotes } from './bi-publication.js';
 import { bindProjectDialog } from './project-dialog.js';
 import { bindTabs } from './tabs.js';
 import { openProjectExplorer } from './project-explorer.js';
+import { bindProjectPanel, renderProjectGitChanges } from './project-panel.js';
 import { renderProjectDiff } from './project-diff.js';
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
@@ -420,6 +421,10 @@ const delegationResults = bindDelegationResults({ node, action, openPreview, ope
     if (!knowledge) throw new LocalizedError(message('review.could-not-open-this-review-item-refresh'));
     await knowledge.openBiReview(id, opener, signal);
   },
+});
+const projectPanel = bindProjectPanel({ node, action,
+  openChanges(entry, base, ref, opener) { openProjectChanges(entry.id, opener, undefined, { entry, base, ref }); },
+  openRun(item, opener) { if (current) delegationResults.openRun(item.id, item.title || message('projectPanel.untitled'), current, opener); },
 });
 
 function helperChangeNotice(context, assistant, change, previous) {
@@ -1827,6 +1832,7 @@ function closeProjectFiles(restoreFocus) {
 function syncProjectControls(assistant) {
   const eligible = !stopped && assistant?.state === 'active' && assistant.role === 'specialist' && assistant.projectFolder;
   projectTerminal.update(eligible ? assistant : undefined, assistantEntries);
+  projectPanel.update(eligible && !chatView.hidden ? assistant : undefined);
   const scope = eligible ? assistant.id + ':' + assistant.projectFolder.revision : undefined;
   if (scope !== explorerScope) closeProjectFiles(false);
   explorerScope = scope;
@@ -2779,9 +2785,13 @@ async function openProjectMemory(agentId, opener, continueWork = false) {
   preview.memoryTabs(continueWork);
 }
 
-function openProjectChanges(agentId, opener, changeId) {
-  const key = 'project-changes-' + agentId;
+function openProjectChanges(agentId, opener, changeId, git) {
+  const key = 'project-changes-' + agentId + (git ? '-git-' + git.base : '');
   const preview = openFeaturePreview(key, message('project.changes'), opener);
+  if (git) {
+    renderProjectGitChanges(preview, git.entry, git.base, git.ref, node, action);
+    return;
+  }
   const path = '/api/agents/' + agentId + '/project-changes';
   const states = { pending: message('project.state-pending'), applying: message('project.state-applying'),
     applied: message('project.state-applied'), reverting: message('project.state-reverting'),
@@ -4052,6 +4062,7 @@ for (const section of document.querySelectorAll('details.rail-section, #rail-fun
 }
 function syncNavigation() {
   const view = ['chat', 'jobs', 'review'].find((id) => !find(id + '-view').hidden);
+  syncProjectControls(sessionAgent(current?.id));
   const visible = 'open-' + view;
   if (visible !== 'open-chat' || panelTabs.get(activeTab)?.preview) closePanel(false);
   for (const entry of ['open-chat', 'open-jobs', 'open-review']) {
@@ -5037,6 +5048,7 @@ try {
     }
   } });
   attention.connect();
+  find('attention').after(find('project-panel-toggle'));
   const pendingSchedules = find('review-scheduled-tasks');
   const drawScheduledReviews = () => {
     const body = pendingSchedules.querySelector('div');

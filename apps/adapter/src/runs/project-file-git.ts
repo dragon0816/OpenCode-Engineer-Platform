@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { accessSync, constants, lstatSync, realpathSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,7 +18,7 @@ const gitScans = new ModelSeat(2);
 const run = promisify(execFile);
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 
-export function parseProjectPorcelain(output: string) {
+export function parseProjectPorcelain(output: string, includeIndex = false) {
   const files = new Map<string, GitMark>();
   const records = output.split('\0');
   for (let i = 0; i < records.length; i++) {
@@ -37,7 +37,7 @@ export function parseProjectPorcelain(output: string) {
         if (original && xy.includes('R')) files.set(original, 'D');
         if (path !== tail) files.set(path, xy[1] === 'D' ? 'D' : 'A');
       } else if (xy[0] === 'A') {
-        if (xy[1] !== 'D') files.set(tail, 'A');
+        if (xy[1] !== 'D' || includeIndex) files.set(tail, 'A');
       } else files.set(tail, xy.includes('D') ? 'D' : 'M');
     }
   }
@@ -77,7 +77,7 @@ export function rollUpGitChanges(files: Map<string, GitMark>) {
   return directories;
 }
 
-function gitMetadata(root: string) {
+export function gitMetadata(root: string) {
   const path = join(root, '.git');
   try {
     if (!lstatSync(path).isDirectory() || projectPathKey(realpathSync.native(path)) !== projectPathKey(path)) return;
@@ -93,7 +93,7 @@ function gitMetadata(root: string) {
   } catch { return undefined; }
 }
 
-function gitOnPath(program: string) {
+export function gitOnPath(program: string) {
   const executable = process.platform === 'win32' ? program + '.exe' : program;
   for (const entry of (process.env.PATH ?? '').split(delimiter)) {
     const folder = entry.replace(/^"(.*)"$/, '$1');
@@ -107,21 +107,64 @@ function gitOnPath(program: string) {
   }
 }
 
-function gitCommand(root: string, metadata: string, executable: string, signal: AbortSignal) {
+export function gitCommand(root: string, metadata: string, executable: string, signal: AbortSignal,
+  options?: { owner: true; protocols: string; overrides: [string, string][]; sshCommand?: string; indexFile?: string }) {
   const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
-    'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'XDG_CONFIG_HOME', 'TEMP', 'TMP'].map(key => [key, process.env[key]]));
-  return (args: string[], maxBuffer = maxGitOutput, filters: [string, string][] = []) => {
-    const config = [['core.fsmonitor', 'false'], ['core.untrackedCache', 'false'], ...filters];
+    'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'SSH_AUTH_SOCK',
+    ...options ? ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT'] : [],
+  ].map(key => [key, process.env[key]]));
+  if (options?.sshCommand) env.GIT_SSH_COMMAND = options.sshCommand;
+  if (options?.indexFile) env.GIT_INDEX_FILE = options.indexFile;
+  return (args: string[], maxBuffer = maxGitOutput, filters: [string, string][] = [], input?: Buffer) => {
+    const config = [['core.fsmonitor', 'false'], ['core.untrackedCache', 'false'], ...options?.overrides ?? [], ...filters];
     // Git splits -c at the first "=". Its indexed environment can represent that character in a subsection name.
     const overrides = Object.fromEntries(config.flatMap(([key, value], i) =>
       [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]]));
-    return run(executable, ['--no-pager', '--no-optional-locks', '--no-replace-objects', '--literal-pathspecs',
-      '--git-dir=' + metadata, '--work-tree=' + root, ...args], {
-      env: { ...env, ...overrides, GIT_CONFIG_COUNT: String(config.length),
-        GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
-      windowsHide: true, encoding: 'buffer', timeout: 3500, maxBuffer, signal,
-    }).then(({ stdout }) => stdout);
+    // Owner commands use fixed pathspecs. Stash needs Git's internal pathspec matching to clear its saved files.
+    const argv = ['--no-pager', '--no-optional-locks', '--no-replace-objects', ...(!options ? ['--literal-pathspecs'] : []),
+      '--git-dir=' + metadata, '--work-tree=' + root, ...args];
+    const processOptions = {
+      cwd: options ? root : undefined,
+      env: { ...env, ...overrides, GIT_CONFIG_COUNT: String(config.length), LC_ALL: 'C',
+        GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: options?.protocols ?? '' },
+      windowsHide: true, encoding: 'buffer' as const, maxBuffer,
+    };
+    if (!options) return run(executable, argv, { ...processOptions, timeout: 3500, signal }).then(({ stdout }) => stdout);
+    signal.throwIfAborted();
+    return new Promise<Buffer>((resolve, reject) => {
+      const child = execFile(executable, argv, processOptions, (error, stdout, stderr) => {
+        signal.removeEventListener('abort', cancel);
+        if (signal.aborted) reject(signal.reason);
+        else if (error) reject(Object.assign(error, { stdout, stderr }));
+        else resolve(stdout);
+      });
+      const cancel = () => {
+        if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+        if (process.platform === 'win32' && process.env.SystemRoot) {
+          spawnSync(join(process.env.SystemRoot, 'System32/taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)],
+            { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+          child.kill();
+        } else child.kill();
+      };
+      signal.addEventListener('abort', cancel, { once: true });
+      child.stdin?.on('error', () => { /* Git can stop reading on an error. */ });
+      child.stdin?.end(input);
+    });
   };
+}
+
+export async function projectGitFilters(git: ReturnType<typeof gitCommand>) {
+  const configured = await git(['config', '-z', '--name-only', '--get-regexp', '^filter\\.'], 8192)
+    .catch(error => { if (error.code !== 1) throw error; return Buffer.alloc(0); });
+  const drivers = new Set<string>();
+  for (const key of new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(configured).split('\0').filter(Boolean)) {
+    const driver = /^(filter\.[^\x00-\x1f\x7f]+)\.[a-z][a-z0-9-]*$/.exec(key)?.[1];
+    if (!driver) throw new Error('Invalid Git filter name');
+    drivers.add(driver);
+  }
+  return [...drivers].flatMap<[string, string]>(driver => [
+    [driver + '.clean', ''], [driver + '.smudge', ''], [driver + '.process', ''], [driver + '.required', 'false'],
+  ]);
 }
 
 export async function projectGitStatus(root: string, signal: AbortSignal, executable = 'git'): Promise<GitSnapshot | undefined> {
@@ -131,17 +174,7 @@ export async function projectGitStatus(root: string, signal: AbortSignal, execut
   const git = gitCommand(root, metadata, command, signal);
   try {
     // Status can normalize a working file via a custom clean or process filter. Suppress those commands.
-    const configured = await git(['config', '-z', '--name-only', '--get-regexp', '^filter\\.'], 8192)
-      .catch(error => { if (error.code !== 1) throw error; return Buffer.alloc(0); });
-    const drivers = new Set<string>();
-    for (const key of new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(configured).split('\0').filter(Boolean)) {
-      const driver = /^(filter\.[^\x00-\x1f\x7f]+)\.[a-z][a-z0-9-]*$/.exec(key)?.[1];
-      if (!driver) return;
-      drivers.add(driver);
-    }
-    const filters = [...drivers].flatMap<[string, string]>(driver => [
-      [driver + '.clean', ''], [driver + '.smudge', ''], [driver + '.process', ''], [driver + '.required', 'false'],
-    ]);
+    const filters = await projectGitFilters(git);
     const [status, candidate] = await Promise.all([
       git(['status', '--porcelain=v2', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=all'], maxGitOutput, filters),
       git(['rev-parse', '--verify', '-q', 'HEAD'], 1024).catch(error => {

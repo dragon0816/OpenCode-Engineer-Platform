@@ -50,6 +50,9 @@ if (provider === 'antigravity_cli') {
   }
 } else if (cursor && flags[0] === 'models') {
   if (mode === 'model-picker') console.log('synthetic-cursor - Synthetic Cursor');
+} else if (cursor && flags[0] === 'mcp' && flags[1] === 'enable' && mode === 'model-picker') {
+  assert.equal(flags.length, 3);
+  assert.match(flags[2], /^oep_help_[a-f0-9]{12}$/);
 } else if (gemini && flags[0] === '--list-models' && mode === 'model-picker') {
   console.log(JSON.stringify({ models: [{ id: 'synthetic-gemini', name: 'Synthetic Gemini' }] }));
 } else if (flags.includes('--version')) {

@@ -120,7 +120,12 @@
         <button id="progress-writer" class="link-button" type="button" hidden></button>
       </div>
       <div class="top-actions">
-        <div class="top-identity"><strong id="top-agent" data-i18n="agents.main"></strong><span data-i18n="ui.oep-local-user"></span><span id="top-version" class="top-version" data-i18n-title="chat.oep-version" hidden></span><span id="connection" role="status" data-i18n="ui.connecting"></span></div>
+        <div class="top-identity"><strong id="top-agent" data-i18n="agents.main"></strong><span data-i18n="ui.oep-local-user"></span><span id="top-version" class="top-version" data-i18n-title="chat.oep-version" hidden></span><span id="connection" role="status" data-i18n="ui.connecting"></span>
+          <button type="button" id="project-panel-toggle" class="attention-toggle" aria-haspopup="dialog" aria-controls="project-panel"
+            aria-expanded="false" data-i18n-title="projectPanel.title" data-i18n-aria-label="projectPanel.title" hidden>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+          </button>
+        </div>
         <details id="top-menu">
           <summary id="top-menu-trigger" class="menu-trigger" data-i18n-aria-label="ui.more-workbench-options" data-i18n-title="ui.more">⋯</summary>
           <div class="menu-actions">
@@ -687,6 +692,25 @@
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v11H3z"/></svg>
         </button>
       </header>
+      <dialog id="project-panel" aria-labelledby="project-panel-title">
+        <header class="project-panel-header">
+          <h2 id="project-panel-title" data-i18n="projectPanel.title"></h2>
+          <button type="button" id="project-panel-close" data-i18n="projectPanel.close" autofocus></button>
+        </header>
+        <section aria-labelledby="project-panel-host-title">
+          <h3 id="project-panel-host-title" data-i18n="projectPanel.host"></h3>
+          <div id="project-panel-host"></div>
+        </section>
+        <section aria-labelledby="project-panel-git-title">
+          <h3 id="project-panel-git-title" data-i18n="projectPanel.git"></h3>
+          <p id="project-panel-git-status" role="status" tabindex="-1" hidden></p>
+          <fieldset id="project-panel-git" data-i18n-aria-label="projectPanel.git"></fieldset>
+        </section>
+        <section aria-labelledby="project-panel-lineage-title">
+          <h3 id="project-panel-lineage-title" data-i18n="projectPanel.lineage"></h3>
+          <div id="project-panel-lineage"></div>
+        </section>
+      </dialog>
       <div id="chat-gateway-sign-in" class="gateway-sign-in" hidden>
         <p role="status"></p><button type="button" data-i18n="llmGateway.sign-in"></button>
       </div>

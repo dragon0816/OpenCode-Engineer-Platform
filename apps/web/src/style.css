@@ -2003,7 +2003,9 @@ option .provider-logo { margin-inline-end: var(--space-1); }
 
 /* New items: the top bar button and list, and numeric badges in the navigation. */
 .top-identity:has(> .attention) { grid-template-columns: auto auto; column-gap: var(--space-3); align-items: center; }
-.top-identity:has(> .attention) > :not(.attention) { grid-column: 1; }
+.top-identity:has(> .attention) > :not(.attention, #project-panel-toggle) { grid-column: 1; }
+.top-identity:has(> #project-panel-toggle:not([hidden])) { grid-template-columns: minmax(0, auto) auto auto; }
+#project-panel-toggle { grid-column: 3; grid-row: 1 / span 4; justify-content: center; }
 .top-identity > .attention {
   grid-column: 2; grid-row: 1 / span 4; position: relative; white-space: normal; text-align: start; font-size: var(--text-sm);
 }
@@ -2053,7 +2055,37 @@ summary > .attention-badge, h3 > .attention-badge { margin-inline-start: var(--s
 li[data-important] .attention-flag:last-child { background: var(--danger); color: var(--danger-text); }
 .attention-empty { margin: 0; color: var(--muted); }
 #attention-settings label { margin-block: var(--space-2); }
+
+#project-panel {
+  position: fixed; inset: var(--space-3) var(--space-3) auto auto; margin: 0;
+  inline-size: min(27rem, calc(100% - 2 * var(--space-3))); max-block-size: calc(100dvh - 2 * var(--space-3));
+  box-sizing: border-box; overflow: auto; overflow-wrap: anywhere; overscroll-behavior: contain;
+  color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-control);
+  padding: var(--space-3); box-shadow: 0 8px 24px var(--shadow); font-size: var(--text-sm);
+}
+#project-panel::backdrop { background: var(--shadow); }
+.project-panel-header, .project-panel-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.project-panel-header { justify-content: space-between; }
+#project-panel h2, #project-panel h3 { margin: 0; font-size: var(--text-base); }
+#project-panel section { border-block-start: 1px solid var(--line); margin-block-start: var(--space-3); padding-block-start: var(--space-3); }
+#project-panel p, #project-panel h3 { margin-block-end: var(--space-2); }
+#project-panel fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+#project-panel details { margin-block: var(--space-2); }
+#project-panel summary { cursor: pointer; }
+#project-panel button { max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
+#project-panel :is(input, textarea, select) { inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
+.project-panel-row label { flex: 1 1 12rem; min-inline-size: 0; }
+.project-panel-form { display: grid; justify-items: start; gap: var(--space-2); padding-block: var(--space-2); }
+.project-panel-form label { inline-size: 100%; }
+.project-panel-dirty { margin-block-end: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-control); }
+.project-lineage { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+.project-lineage li button { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-1); inline-size: 100%; text-align: start; }
+.project-lineage-provider { display: flex; align-items: center; gap: var(--space-1); }
+.project-lineage-provider svg, .project-lineage-mark { inline-size: 1em; block-size: 1em; flex: none; }
+.project-lineage-mark { display: grid; place-content: center; border-radius: 50%; background: var(--selected); font-weight: 700; }
+.project-lineage small, #project-panel-host small { color: var(--muted); }
 @media (width < 520px) {
+  .top-identity:has(> #project-panel-toggle:not([hidden])) { column-gap: var(--space-1); }
   .attention-label { display: none; }
   .attention-toggle { min-inline-size: 40px; min-block-size: 40px; justify-content: center; }
   .attention-panel {

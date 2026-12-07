@@ -11,7 +11,8 @@ import { jsonInput, send } from '../../../scripts/phase0/probe-http.ts';
 import { testCustomMcp } from '../../launcher/src/custom-mcp-probe.ts';
 import { atRepo } from '../../launcher/src/paths.ts';
 import { ProjectTerminals } from './http/project-terminal.ts';
-import { localHostId } from './runs/project-host.ts';
+import { localHostId, projectHost } from './runs/project-host.ts';
+import { projectPanelGit } from './runs/project-panel-git.ts';
 import { openBrowser } from '../../launcher/src/browser.ts';
 import type { Runtime } from '../../launcher/src/runtime.ts';
 import { goldFixture } from '../../../tests/fixtures/knowledge/gold.ts';
@@ -179,6 +180,7 @@ const assets = new Map([
   ['/share-platform.js', ['src/share-platform.js', 'text/javascript; charset=utf-8']],
   ['/agents.js', ['src/agents.js', 'text/javascript; charset=utf-8']],
   ['/project-explorer.js', ['src/project-explorer.js', 'text/javascript; charset=utf-8']],
+  ['/project-panel.js', ['src/project-panel.js', 'text/javascript; charset=utf-8']],
   ['/project-diff.js', ['src/project-diff.js', 'text/javascript; charset=utf-8']],
   ['/project-highlight.js', ['vendor/project-highlight.js', 'text/javascript; charset=utf-8']],
   ['/project-terminal.js', ['src/project-terminal.js', 'text/javascript; charset=utf-8']],
@@ -646,9 +648,12 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const helperStarted = performance.now();
   void checkJobHelper().finally(() => pluginOptions?.startupTiming?.('job-helper', helperStarted));
   removeLegacyJobHelper();
-  const terminalBinding = (id: string) => {
+  const projectBinding = (id: string) => {
     if (!store.agents().some(agent => agent.id === id && agent.role === 'specialist' && agent.state === 'active')) return;
-    const binding = store.assistantProjects?.view(id);
+    return store.assistantProjects?.view(id);
+  };
+  const terminalBinding = (id: string) => {
+    const binding = projectBinding(id);
     if (binding?.hostId === localHostId) return binding;
   };
   const reconcileTerminals = () => terminals.reconcile(terminalBinding, owner => auth.stillPaired(owner));
@@ -675,6 +680,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     return owner?.origin === 'web' && owner.agentID === agentID && owner.workspaceID === workspaceID;
   };
   const active = new Set<Promise<void>>();
+  const projectPanelLifetime = new AbortController();
+  const projectGitOperations = new Map<string, { assistant: string; csrf: string; id: string; controller: AbortController; entered: boolean }>();
   const approvedAlias = (alias: unknown) => {
     if (typeof alias !== 'string' || !runtime.aliases.includes(alias)) throw new HttpError(400, 'unapproved-model');
     return alias;
@@ -1095,6 +1102,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const projectChanges = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-changes(?:\/([a-f\d-]+))?$/.exec(path);
     const projectMemory = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-documents(?:\/([a-zA-Z\d-]+))?$/.exec(path);
     const projectFiles = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files$/.exec(path);
+    const projectPanel = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-(host(?:\/open)?|git|lineage(?:\/events)?)$/.exec(path);
     const projectContent = /^\/api\/agents\/([a-z\d_-]{1,80})\/project-files\/content\/([\w-]{1,4500})\.([a-f\d]{64})$/.exec(path);
     const terminal = /^\/api\/agents\/([a-z\d_-]{1,80})\/terminal\/(list|open|([a-f\d-]{36})\/(stream|input|resize|close))$/.exec(path);
     const projectWriter = /^\/api\/agents\/([a-z\d_-]{1,80})\/writer\/([a-f\d-]{36})\/stop$/.exec(path);
@@ -1103,8 +1111,83 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       path === '/api/settings/model/gateway' || path === '/api/settings/model/gateway/search' ||
       path === '/api/settings/model/search' || path === '/api/settings/web-audit' || path === '/api/web/browser-handoff' ||
       path === '/api/settings/channels' || path === '/api/settings/delegation-budgets' ||
-      agentControl || Boolean(telegramHistory || projectChanges || projectMemory || projectFiles || terminal || projectWriter) || path.endsWith('/voice-policy') ||
+      agentControl || Boolean(telegramHistory || projectChanges || projectMemory || projectFiles || terminal || projectWriter ||
+        projectPanel && projectPanel[2] !== 'lineage/events') || path.endsWith('/voice-policy') ||
       path === '/api/settings/host-grants' || path === '/api/python-envs');
+    if (projectPanel) {
+      const [, assistant, resource] = projectPanel;
+      const binding = projectBinding(assistant);
+      const host = binding && projectHost(binding.hostId);
+      if (!binding || !host) throw new HttpError(404, 'terminal-unbound');
+      const valid = () => auth.stillPaired(csrf) && projectBinding(assistant)?.revision === binding.revision;
+      const check = () => {
+        if (!auth.stillPaired(csrf)) throw new HttpError(403, 'pairing-expired');
+        if (!valid()) throw new HttpError(409, 'project-folder-conflict');
+      };
+      if (method === 'GET' && resource === 'lineage/events') {
+        events.addLineage(response, valid);
+        return;
+      }
+      response.setHeader('Cache-Control', 'no-store');
+      if (method === 'GET' && resource === 'lineage') {
+        return send(response, 200, { runs: store.delegations.projectLineage(assistant, binding.revision, value => runtime.redact(value)) });
+      }
+      if (method === 'GET' && resource === 'host') {
+        const { id, kind, computerName, label } = host;
+        return send(response, 200, { id, kind, computerName, label, canOpenFolder: Boolean(host.openFolder) });
+      }
+      if (method !== 'POST' || resource !== 'host/open' && resource !== 'git') throw new HttpError(405, 'method-not-allowed');
+      const { revision, ...input } = await body(request, 24 * 1024);
+      if (!Number.isSafeInteger(revision) || revision !== binding.revision) throw new HttpError(409, 'project-folder-conflict');
+      check();
+      const folders = store.assistantProjects!;
+      if (resource === 'host/open') {
+        if (Object.keys(input).length) throw new HttpError(400, 'invalid-json');
+        await folders.withPanelDirectory(assistant, binding.revision, projectPanelLifetime.signal, false, async directory => {
+          check();
+          if (!host.openFolder) throw new HttpError(503, 'project-git-panel-explorer');
+          await host.openFolder(directory);
+        });
+        return send(response, 200, {});
+      }
+      const { operationId, ...gitInput } = input;
+      if (operationId !== undefined && (typeof operationId !== 'string' || !/^[a-f\d-]{36}$/.test(operationId))) {
+        throw new HttpError(400, 'invalid-json');
+      }
+      const currentWrite = () => [...projectGitOperations.values()].find(operation => operation.assistant === assistant &&
+        operation.csrf === csrf && operation.entered);
+      const id = operationId ?? randomUUID();
+      const operationKey = JSON.stringify([csrf, assistant, id]);
+      if (gitInput.action === 'cancel') {
+        if (Object.keys(gitInput).length !== 1) throw new HttpError(400, 'invalid-json');
+        (operationId ? projectGitOperations.get(operationKey) : currentWrite())?.controller.abort();
+        return send(response, 200, {});
+      }
+      if (gitInput.action === 'status' && Object.keys(gitInput).length === 1) {
+        const operation = currentWrite();
+        if (operation) return send(response, 200, { operationId: operation.id });
+      }
+      const write = !['status', 'changes', 'diff'].includes(String(gitInput.action));
+      const client = new AbortController();
+      const operation = { assistant, csrf, id, controller: client, entered: false };
+      if (write) {
+        if (projectGitOperations.has(operationKey)) throw new HttpError(409, 'project-folder-conflict');
+        projectGitOperations.set(operationKey, operation);
+      }
+      response.once('close', () => { if (!operation.entered || !write) client.abort(); });
+      const signal = AbortSignal.any([client.signal, projectPanelLifetime.signal]);
+      try {
+        const result = await folders.withPanelDirectory(assistant, binding.revision, signal, write, directory => {
+          check();
+          operation.entered = true;
+          return projectPanelGit(directory, root, binding.defaultBranch, gitInput, signal);
+        });
+        if (!response.destroyed) send(response, 200, result);
+      } catch (error) {
+        if (!response.destroyed) throw signal.aborted ? new HttpError(409, 'project-git-panel-cancelled') : error;
+      } finally { if (write) projectGitOperations.delete(operationKey); }
+      return;
+    }
     if (projectWriter) {
       if (method !== 'POST') throw new HttpError(405, 'method-not-allowed');
       const [, project, id] = projectWriter;
@@ -3307,6 +3390,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     }).finally(() => {
       if (request.method === 'POST' && response.headersSent && response.statusCode < 300 &&
           request.url !== '/api/settings/external-helpers/auth/prompt' &&
+          !/\/project-(?:git|host\/open)$/.test(request.url ?? '') &&
           /^\/api\/(?:classification\/|agents(?:\/|$)|settings\/(?:external-helpers|knowledge)|knowledge\/|capabilities\/knowledge\/)/.test(request.url ?? '')) {
         external.recheckActive();
       }
@@ -3420,6 +3504,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     /** Name → value of one project's secrets, for that project's owner terminal sessions. Never sent to a browser. */
     projectSecretEnvironment: (projectId: string) => projectEnvSecrets.environment(projectId),
     async close(keepPairing = false) {
+      projectPanelLifetime.abort();
       stopEditionEvents?.();
       clearInterval(trustTimer);
       clearInterval(catalogTimer);

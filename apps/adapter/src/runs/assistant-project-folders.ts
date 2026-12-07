@@ -562,6 +562,7 @@ export class ProjectFolders {
   /** Reads the remote of an existing checkout. Without Git, OEP records no remote. */
   git?: Pick<ProjectGit, 'checkoutRemote'>;
   private readonly preparing = new Set<Reservation>();
+  private readonly panelWriters = new Map<string, number>();
   private readonly folderFailures = new Map<string, FolderIssue & { at: number }>();
   private readonly releasing = new Map<string, { identity: string; task: Promise<void> }>();
   private readonly closed = new AbortController();
@@ -642,6 +643,33 @@ export class ProjectFolders {
     const binding = this.get(agent);
     if (!binding || binding.revision !== revision) throw conflict();
     return this.checked(binding);
+  }
+
+  async withPanelDirectory<T>(agent: string, revision: number, signal: AbortSignal, write: boolean,
+    operation: (path: string) => Promise<T>) {
+    const binding = this.get(agent);
+    if (!binding || binding.revision !== revision) throw conflict();
+    if (write && binding.access !== 'write') throw new HttpError(403, 'project-git-panel-read-only');
+    const run = async () => {
+      const path = await workspaceTask('checkProjectPreview', [binding, this.root, this.requireGrant(binding), ''], signal);
+      signal.throwIfAborted();
+      this.requireBinding(agent, binding);
+      try { return await operation(path); }
+      finally {
+        if (write) this.fileCaches.get(this.fileScope(agent, binding))?.invalidate();
+        else this.requireBinding(agent, binding);
+      }
+    };
+    if (!write) return run();
+    const { identity, path_key: key } = binding;
+    this.checkReservation({ agents: [agent], targets: [{ key, identity }] });
+    this.panelWriters.set(identity, (this.panelWriters.get(identity) ?? 0) + 1);
+    try { return await this.withWriter(agent, randomUUID(), signal, run); }
+    finally {
+      const remaining = this.panelWriters.get(identity)! - 1;
+      if (remaining) this.panelWriters.set(identity, remaining);
+      else this.panelWriters.delete(identity);
+    }
   }
 
   view(agent: string) {
@@ -1123,6 +1151,10 @@ export class ProjectFolders {
   }
 
   private busy(identity: string) {
+    return this.panelWriters.has(identity) || this.applyingChange(identity);
+  }
+
+  private applyingChange(identity: string) {
     return Boolean(this.db.prepare("SELECT 1 FROM assistant_project_changes WHERE binding_identity=? AND state IN ('applying','reverting') LIMIT 1").get(identity));
   }
 
@@ -1549,7 +1581,7 @@ export class ProjectFolders {
     const running = action === 'apply' ? 'applying' : 'reverting';
     this.transaction(() => {
       this.requireBinding(agent, binding);
-      if (this.busy(binding.identity)) throw new HttpError(409, 'project-change-busy');
+      if (this.applyingChange(binding.identity)) throw new HttpError(409, 'project-change-busy');
       if (!this.db.prepare('UPDATE assistant_project_changes SET state=? WHERE id=? AND state=?').run(running, id, expected).changes) throw conflict();
       this.audit('project-change-' + running + ':' + agent + ':' + id);
     });
