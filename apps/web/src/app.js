@@ -729,6 +729,11 @@ function render(context) {
         note.setAttribute('role', 'status');
         anchor.after(note);
       }
+      if (run.externalReadablePath) {
+        const note = node('p', message('chat.helper-path-readable', { path: run.externalReadablePath }), 'helper-project-notice');
+        note.setAttribute('role', 'status');
+        anchor.after(note);
+      }
       if (run.externalSkipped?.length) {
         const note = node('p', message('chat.helper-edits-skipped', { paths: run.externalSkipped.map(({ path, reason }) =>
           path + ' (' + (reason === 'folder' ? message('chat.helper-edit-folder') : message('chat.helper-edit-large')) + ')').join(', ') }),

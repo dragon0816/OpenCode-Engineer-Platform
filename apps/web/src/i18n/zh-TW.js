@@ -2986,6 +2986,7 @@ export default {
   'chat.helper-edit-folder': "這是資料夾，不是檔案",
   'chat.helper-edit-large': "專案中的這個檔案超過 20 MiB",
   'chat.helper-index-partial': "這個專案的檔案數超過 OEP 能列給外部幫手的上限。已告訴外部幫手清單不完整，它可以自己開啟資料夾查看。",
+  'chat.helper-path-readable': "外部幫手要求讀取 {path}，但它本來就能讀取（在專案資料夾內，或先前已允許）。不需要再授權：請重新送出要求，並請它直接開啟這個路徑。",
   'server.external-project-confidential': "這個專案已設為機密專案，外部幫手不能處理。請改用 LLM Gateway 的模型。",
   'server.external-path-request-missing': "外部幫手的讀取要求已處理或不存在。請重新整理對話。",
   'server.external-cursor-project-windows': "在 Windows 上沒辦法讓 Cursor Agent 保持唯讀，為了不讓它改到專案資料夾，專案的工作無法交給它。請改用 LLM Gateway、Codex 或 Claude Code 處理專案；沒有綁定專案的對話仍可使用 Cursor Agent。",

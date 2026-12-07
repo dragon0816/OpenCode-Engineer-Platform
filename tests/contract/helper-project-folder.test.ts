@@ -242,8 +242,12 @@ test('a helper request to read outside the project becomes one consent card, and
   assert.equal(helperPathRequest('OEP-REQUEST-PATH: C:\\', 'C:\\OEPData', snapshot)?.exposesData, true);
   assert.equal(helperPathRequest('OEP-REQUEST-PATH: c:\\users', 'C:\\Users\\owner\\OEPData', snapshot)?.exposesData, true);
   assert.equal(helperPathRequest('OEP-REQUEST-PATH: C:\\OEP', 'C:\\OEPData', snapshot)?.exposesData, undefined);
-  for (const reply of ['OEP-REQUEST-PATH: C:\\Projects\\Synthetic\\3_gamma', 'OEP-REQUEST-PATH: d:\\shared\\specs\\a.pdf',
-    'OEP-REQUEST-PATH: C:\\OEPData\\web.sqlite', 'OEP-REQUEST-PATH: C:\\Users\\x\\.ssh', 'OEP-REQUEST-PATH: C:\\keys\\server.pem',
+  // A path the helper can already read gets no card, only a note (live test 2026-12-07); the request line is removed.
+  assert.deepEqual(helperPathRequest('Please allow it.\nOEP-REQUEST-PATH: C:\\Projects\\Synthetic\\3_gamma', 'C:\\OEPData', snapshot),
+    { path: 'C:\\Projects\\Synthetic\\3_gamma', reply: 'Please allow it.', readable: true });
+  assert.equal(helperPathRequest('OEP-REQUEST-PATH: d:\\shared\\specs\\a.pdf', 'C:\\OEPData', snapshot)?.readable, true);
+  assert.equal(helperPathRequest('OEP-REQUEST-PATH: \\\\?\\C:\\Projects\\Synthetic', 'C:\\OEPData', snapshot)?.readable, true);
+  for (const reply of ['OEP-REQUEST-PATH: C:\\OEPData\\web.sqlite', 'OEP-REQUEST-PATH: C:\\Users\\x\\.ssh', 'OEP-REQUEST-PATH: C:\\keys\\server.pem',
     'OEP-REQUEST-PATH: relative\\path', 'No request here']) {
     assert.equal(helperPathRequest(reply, 'C:\\OEPData', snapshot), undefined, reply);
   }
@@ -260,6 +264,9 @@ test('a helper request to read outside the project becomes one consent card, and
     'OEP-REQUEST-PATH: \\\\localhost\\c$\\OEPData\\keys', 'OEP-REQUEST-PATH: E:\\Draw\u202eings',
     'OEP-REQUEST-PATH: E:\\Drawings\u2066\\x', 'OEP-REQUEST-PATH: \\\\.\\pipe\\synthetic']) {
     assert.equal(helperPathRequest(reply, 'C:\\OEPData', snapshot), undefined, reply);
+  }
+  for (const reply of ['OEP-REQUEST-PATH: \\\\?\\C:\\Projects\\Synthetic\\3_gamma', 'OEP-REQUEST-PATH: \\\\127.0.0.1\\d$\\Shared\\Specs\\a.pdf']) {
+    assert.equal(helperPathRequest(reply, 'C:\\OEPData', snapshot)?.readable, true, reply);
   }
   assert.equal(helperPathRequest('OEP-REQUEST-PATH: \\\\?\\E:\\Drawings', 'C:\\OEPData', snapshot)?.path, 'E:\\Drawings');
   const run = (id: string, grantedPath?: string) => ({ id, external: grantedPath ? { grantedPath } : undefined }) as RunRecord;

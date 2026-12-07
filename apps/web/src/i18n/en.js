@@ -2986,6 +2986,7 @@ export default {
   'chat.helper-edit-folder': "a folder, not a file",
   'chat.helper-edit-large': "the project file is larger than 20 MiB",
   'chat.helper-index-partial': "The project has more files than OEP lists for a helper. The helper was told the list is incomplete and can open the folders itself.",
+  'chat.helper-path-readable': "The helper asked to read {path}, which it can already read (it is in the project or was allowed earlier). No permission is needed: send your request again and ask it to open the path directly.",
   'server.external-project-confidential': "This project is marked confidential, so external helpers cannot process it. Use an LLM Gateway model instead.",
   'server.external-path-request-missing': "This read request was already answered or no longer exists. Refresh the conversation.",
   'server.external-cursor-project-windows': "Cursor Agent cannot be kept read-only on Windows, so project work is not handed to it, to keep the project folder unchanged. Use the LLM Gateway, Codex or Claude Code for project work. Conversations without a project can still use Cursor Agent.",

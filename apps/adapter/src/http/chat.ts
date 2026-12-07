@@ -315,7 +315,8 @@ export function plainWindowsPath(raw: string) {
   return win32.resolve(path);
 }
 
-export function helperPathRequest(reply: string, dataRoot: string, snapshot: Pick<Snapshot, 'manifest'>) {
+export function helperPathRequest(reply: string, dataRoot: string, snapshot: Pick<Snapshot, 'manifest'>):
+  { path: string; reply: string; readable?: true; exposesData?: true } | undefined {
   const match = /^[ \t>*`-]*OEP-REQUEST-PATH:[ \t]*(.+?)[ \t`*]*$/m.exec(reply);
   if (!match) return;
   const raw = match[1].trim().replace(/^["'<]|["'>]$/g, '');
@@ -326,12 +327,14 @@ export function helperPathRequest(reply: string, dataRoot: string, snapshot: Pic
   const key = (value: string) => value.normalize('NFC').toLowerCase().replace(/[\\/]+$/, '');
   const inside = (parent: string) => key(path) === key(parent) || key(path).startsWith(key(parent) + '\\');
   const readable = [snapshot.manifest.project?.root, ...snapshot.manifest.access?.grants ?? []].filter((item): item is string => Boolean(item));
-  if (readable.some(inside) || inside(dataRoot) || path.split('\\').some(part => blockedExternalName.test(part))) return;
+  if (inside(dataRoot) || path.split('\\').some(part => blockedExternalName.test(part))) return;
+  const rest = (reply.slice(0, match.index) + reply.slice(match.index + match[0].length)).trim();
+  // A path the helper can already read gets no card: the turn ends with a note that says so (live test, 2026-12-07).
+  if (readable.some(inside)) return { path, reply: rest, readable: true as const };
   // A folder above OEP's data folder (a drive, the user profile) is still asked, and the card says it exposes OEP's data.
   // `key` drops a trailing separator, so `C:\` is `c:` and still a parent of `c:\...`.
   const holdsData = key(dataRoot).startsWith(key(path) + '\\');
-  return { path, reply: (reply.slice(0, match.index) + reply.slice(match.index + match[0].length)).trim(),
-    ...(holdsData && { exposesData: true as const }) };
+  return { path, reply: rest, ...(holdsData && { exposesData: true as const }) };
 }
 
 export function publicRun(run: RunRecord) {
@@ -343,6 +346,7 @@ export function publicRun(run: RunRecord) {
     externalModelFallback: run.external?.modelFallback,
     ...(run.external?.pathRequest && { externalPathRequest: run.external.pathRequest }),
     ...(run.external?.notice && { externalNotice: run.external.notice }),
+    ...(run.external?.readablePath && { externalReadablePath: run.external.readablePath }),
     ...(run.external?.skipped && { externalSkipped: run.external.skipped }),
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
     ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
@@ -2139,7 +2143,9 @@ export class ChatService {
         ...(documentEvidence && { projectMemory: { ...documentEvidence, helperOutcome: 'completed' } }),
         ...(delegation && { ...this.delegatedReply(result.reply, applied), delegationProjectReviews: pendingReview }),
         external: { ...item, reply, copyDirectory, manifestSha256, timings: report(),
-          ...(asked && { pathRequest: { path: asked.path, ...(asked.exposesData && { exposesData: true as const }) } }), ...(result.notice && { notice: result.notice }),
+          ...(asked && (asked.readable ? { readablePath: asked.path } :
+            { pathRequest: { path: asked.path, ...(asked.exposesData && { exposesData: true as const }) } })),
+          ...(result.notice && { notice: result.notice }),
           ...(result.skipped?.length && { skipped: result.skipped.slice(0, 20) }),
           ...(result.session && { helperSession: { id: result.session, scope } }),
           files: changes.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });

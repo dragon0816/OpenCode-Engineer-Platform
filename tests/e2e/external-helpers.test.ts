@@ -1102,7 +1102,7 @@ test('external helpers read the whole bound project in place, ask before reading
       put(work, 'notes.txt', 'Synthetic direct edit\n');
       return;
     }
-    if (/Synthetic need drawings( again)?$/.test(prompt)) return `I need the drawings.\nOEP-REQUEST-PATH: ${outside}`;
+    if (/Synthetic need drawings( again| once more)?$/.test(prompt)) return `I need the drawings.\nOEP-REQUEST-PATH: ${outside}`;
     if (prompt.endsWith('Synthetic continue with drawings')) {
       assert.equal(readFileSync(join(outside, 'drawing.txt'), 'utf8'), 'Synthetic drawing\n');
       return 'Read the drawing.';
@@ -1206,6 +1206,12 @@ test('external helpers read the whole bound project in place, ask before reading
     await send(large.route, 'Synthetic continue with drawings', { grantPath: outside }, 409);
     await settle(large.route, (await send(large.route, 'Synthetic follow-up')).id);
     assert.deepEqual(helper.accesses.at(-1)?.grants, [outside]);
+    // Asking again for a path it can already read shows no card: the turn ends with a note (live test 2026-12-07).
+    const again = await settle(large.route, (await send(large.route, 'Synthetic need drawings once more')).id);
+    assert.equal(again.state, 'verified');
+    assert.equal(again.externalPathRequest, undefined);
+    assert.equal(again.externalReadablePath, outside);
+    assert.equal(await replyOf(large.route, again.id), 'I need the drawings.');
 
     // A project marked 機密專案 is never handed to an external helper; the owner is told to use the Gateway.
     const runs = helper.launched.length;
