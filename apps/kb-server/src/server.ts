@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, rm } from 'node:fs/promises';
 import { createServer, request as upstreamRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -15,6 +15,7 @@ import { State, tokenHash, type KB, type Member } from './state.ts';
 import { acquireRoot } from './operations.ts';
 import { certificate, certificateStatus } from './certificate.ts';
 import { dataAclStatus } from './acl.ts';
+import { encodeConnectCode } from '../../../packages/contracts/src/kb-connect-code.ts';
 
 export const apiVersion = '0.1.0';
 const heartbeatMs = 20_000;
@@ -239,7 +240,13 @@ export async function startServer(config: Config) {
       if (typeof name !== 'string') throw new HttpError(400, 'Member name is required.');
       if (request.url === '/control/member/add') json(response, 201, await repos.addMember(name));
       else if (request.url === '/control/member/enable') json(response, 201, await repos.addMember(name, true));
-      else if (request.url === '/control/member/revoke') {
+      else if (request.url === '/control/member/connect-code') {
+        if (!tls) throw new HttpError(409, 'Connect codes need the HTTPS LAN listener. Turn off OEP_KB_INSECURE_LOOPBACK.');
+        const issued = await repos.connectMember(name, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
+        const fingerprint = new X509Certificate(tls.cert).fingerprint256;
+        const code = encodeConnectCode({ origin: config.lanOrigin, serviceId: db.serviceId, fingerprint, member: issued.username, token: issued.token });
+        json(response, 201, { member: issued.username, origin: config.lanOrigin, fingerprint, expiresAt: issued.expiresAt, code });
+      } else if (request.url === '/control/member/revoke') {
         await repos.revoke(name, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
         json(response, 200, { revoked: true });
       } else throw new HttpError(404, 'Not found.');

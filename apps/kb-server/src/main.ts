@@ -2,7 +2,7 @@
 import { existsSync } from 'node:fs';
 import { parentPort, Worker, workerData } from 'node:worker_threads';
 import { idPattern, loadConfig, loopback, readSecrets } from './config.ts';
-import { acquireRoot, backup, deploy, namedTunnel, restore, serviceXml, withRootOffline } from './operations.ts';
+import { acquireRoot, backup, connectLauncher, deploy, namedTunnel, restore, serviceXml, withRootOffline } from './operations.ts';
 import { downloadGitea, giteaPin, winswPin } from './pin.ts';
 import { certificate, certificateStatus } from './certificate.ts';
 import { dataAclStatus, secureDataRoot } from './acl.ts';
@@ -108,6 +108,8 @@ async function main() {
     if ((action === 'add' || action === 'revoke' || action === 'enable') && argument) {
       await local('member/' + action, 'POST', argument); return;
     }
+    // Prints {member, origin, fingerprint, expiresAt, code}. The token appears only inside the code.
+    if (action === 'connect-code' && argument) { await local('member/connect-code', 'POST', argument); return; }
   }
   if (command === 'backup' && action) { backup(loadConfig(), action); console.log('KB backup created.'); return; }
   if (command === 'restore' && action) {
@@ -129,6 +131,7 @@ async function main() {
   if (command === 'deploy' && action) {
     const install = await deploy(loadConfig(), action);
     console.log('Deployed the KB bundle and verified WinSW in ' + install + '.');
+    console.log('Double-click ' + connectLauncher + ' in that folder to create a member connect code.');
     console.log('Generate the service configuration with kb-server install-service <install-dir>.');
     return;
   }
@@ -139,7 +142,7 @@ async function main() {
     return;
   }
   throw new Error('Usage: kb-server download | deploy <install-dir> | serve | stop | status | cert renew | secure-data-root | ' +
-    'member add|enable|revoke <name> | member list | refs history <kb> | backup <new-dir> | restore <backup-dir> | ' +
+    'member add|enable|revoke|connect-code <name> | member list | refs history <kb> | backup <new-dir> | restore <backup-dir> | ' +
     'install-service <install-dir> | tunnel config <uuid> <credentials-file> | tunnel quick | pin [winsw]');
 }
 

@@ -12,10 +12,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { gitBodyLimit, loadConfig, loopback, readSecrets, type Config } from '../../apps/kb-server/src/config.ts';
-import { backup, namedTunnel } from '../../apps/kb-server/src/operations.ts';
+import { backup, connectLauncher, namedTunnel } from '../../apps/kb-server/src/operations.ts';
 import { downloadGitea } from '../../apps/kb-server/src/pin.ts';
 import { startServer } from '../../apps/kb-server/src/server.ts';
 import { certificateStatus } from '../../apps/kb-server/src/certificate.ts';
+import { decodeConnectCode } from '../../packages/contracts/src/kb-connect-code.ts';
 import { requireTestDataDir } from '../test-data-guard.ts';
 import { close, listen, operator, reservePorts, tunnelHop, tunnelHost as domain, tunnelPeer as forwarded } from '../fixtures/knowledge/kb-server.ts';
 
@@ -456,6 +457,7 @@ test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }
     const destination = join(dir, 'backup');
     const before = audit(config, 'SELECT count(*) AS count FROM push_audit')[0].count;
     assert.throws(() => backup(config, destination), /locked/);
+    await assert.rejects(cli(config, 'member', 'connect-code', 'plain-http'), /HTTPS LAN listener/);
     await server.stop();
     backup(config, destination);
     const restored = await configUnder(join(dir, 'r'), binary, true, true);
@@ -506,6 +508,27 @@ test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }
     const returning = JSON.parse((await cli(restored, 'member', 'enable', actor)).stdout) as Credential;
     assert.notEqual(returning.token, member.token);
     assert.equal(JSON.parse((await tlsGet('/v1/kbs/' + kb.id, returning)).body).kbId, kb.kbId);
+    // One connect code carries the LAN origin, service ID, active certificate fingerprint and a fresh member token.
+    async function connectCode(name: string) {
+      const { stdout } = await cli(restored, 'member', 'connect-code', name);
+      const issued = JSON.parse(stdout) as { member: string; origin: string; fingerprint: string; expiresAt: string; code: string };
+      assert.deepEqual(Object.keys(issued).sort(), ['code', 'expiresAt', 'fingerprint', 'member', 'origin']);
+      const decoded = decodeConnectCode(issued.code);
+      assert(!stdout.includes(decoded.token), 'the token appears only inside the code');
+      assert.deepEqual({ ...decoded, token: undefined }, { v: 1, origin: restored.lanOrigin, serviceId: baseline.serviceId,
+        fingerprint: leaf.fingerprint256, member: name, token: undefined });
+      assert.equal(issued.fingerprint, leaf.fingerprint256);
+      return { username: decoded.member, token: decoded.token };
+    }
+    const reenabled = await connectCode(another);
+    assert.equal(JSON.parse((await tlsGet('/v1/me', reenabled)).body).username, another);
+    const reissued = await connectCode(another);
+    assert.notEqual(reissued.token, reenabled.token);
+    assert.equal((await tlsGet('/v1/me', reenabled)).status, 401);
+    assert.equal((await tlsGet('/v1/me', reissued)).status, 200);
+    const added = await connectCode('code-editor');
+    assert.equal(JSON.parse((await tlsGet('/v1/kbs/' + kb.id, added)).body).kbId, kb.kbId);
+    await assert.rejects(cli(restored, 'member', 'connect-code', 'Not-Valid'), /Invalid member name/);
     const quickProxy = tunnelProxy(restored.tunnelPort!, 'sample.trycloudflare.com');
     const endpoint = 'http://' + loopback + ':' + await listen(quickProxy);
     t.after(() => close(quickProxy));
@@ -634,6 +657,8 @@ test('enforces install trust and recovers the bundled server after Node is kille
     deployedByCli = true;
   } catch (error) { assert.match(String(error), aclRejection); }
   if (deployedByCli) {
+    assert.match(await readFile(join(install, connectLauncher), 'utf8'), /KB-ConnectCode\.ps1/);
+    assert.equal(JSON.parse(await readFile(join(install, 'kb-connect.json'), 'utf8')).env.OEP_KB_ROOT, config.root);
     const xml = (await cli(tls, 'install-service', install)).stdout;
     assert(xml.includes(deployed));
     assert(!xml.includes(entry));
