@@ -42,12 +42,11 @@ test('a racing recall keeps new typing and drops the independently staged text o
   }
   const prompt = { value: '', focus() {} };
   const context = { id: 'synthetic', state: { attachments: [], routed: [] }, selected: new Map() };
-  const projectInput = { value: '' };
   const noOp = () => {};
   const storage = new Map();
   const notices: string[] = [];
   const takeBack = runInNewContext(recall + '\ntakeBackWaiting', {
-    stopped: false, prompt, find: () => projectInput, sendMode: { value: 'merge' }, replies: new Map(),
+    stopped: false, prompt, sendMode: { value: 'merge' }, replies: new Map(),
     renderReply: noOp, updateAttachmentCount: noOp, setControls: noOp, request: () => request.promise,
     RequestError, current: context, render: noOp, refresh: noOp, showError: (notice: string) => notices.push(notice),
     message: (key: string) => key,
@@ -55,8 +54,10 @@ test('a racing recall keeps new typing and drops the independently staged text o
     sessionStorage: { getItem: (key: string) => storage.get(key), setItem: (key: string, data: string) => storage.set(key, data),
       removeItem: (key: string) => storage.delete(key) },
   });
-  const pending = takeBack(context, { id: 'first', draft: { text: 'Queued synthetic text', attachments: [] },
+  const pending = takeBack(context, { id: 'first', draft: { text: 'Queued synthetic text', attachments: [], projectFiles: ['sample.txt'] },
     reason: 'owner-queue', decision: 'queue', revision: 1 });
+  const stored = JSON.parse(storage.get('oep.recalledDraft.synthetic'));
+  assert.equal('projectFiles' in stored.composer || 'projectFiles' in stored.pending.draft, false);
   prompt.value += 'more owner text';
   request.reject(new RequestError());
   await pending;
@@ -96,7 +97,6 @@ test('a recalled draft preserves its send ID when reloaded after server admissio
     const context = { id: 'synthetic', path: '/synthetic', state: { attachments: [], runs: [], routed: [] },
       selected: new Map(), draftUploads: new Set(), recall: JSON.parse(store.get('oep.recalledDraft.synthetic') ?? 'null') };
     const prompt = { value: context.recall.composer.text };
-    const projectInput = { value: '', closest: () => null };
     const hooks = {} as { submit?: () => Promise<void> };
     const noOp = () => {};
     const page = runInNewContext(recall + submit + '\n({ saveRecallComposer })', {
@@ -104,7 +104,7 @@ test('a recalled draft preserves its send ID when reloaded after server admissio
       defaultBusyInputMode: 'merge', submitted: new Map(), replies: new Map(), drafts: new Map(), knownSessions: new Map(), crypto,
       find: (id: string) => id === 'composer' ? { addEventListener: (_event: string, fn: (event: object) => Promise<void>) => {
         hooks.submit = () => fn({ preventDefault: noOp });
-      } } : projectInput,
+      } } : undefined,
       RequestError: Error, setControls: noOp, showError: noOp, sending: false, updateAttachmentCount: noOp, renderReply: noOp,
       updateProgress: noOp, refresh: noOp, stopped: false, clearKeptNote: noOp,
       submitWithResend, request: async (_route: string, { data }: { data: { id: string; text: string } }) => {
@@ -115,10 +115,11 @@ test('a recalled draft preserves its send ID when reloaded after server admissio
     });
     return { submit: hooks.submit!, pagehide: () => page.saveRecallComposer(context) };
   }
-  store.set('oep.recalledDraft.synthetic', JSON.stringify({ composer: { text: 'Synthetic recalled message' } }));
+  store.set('oep.recalledDraft.synthetic', JSON.stringify({ composer: { text: 'Synthetic recalled message', projectFiles: 'sample.txt' } }));
   const original = tab(true);
   const inFlight = original.submit();
   assert.equal(requests.length, 1);
+  assert.equal('projectFiles' in requests[0], false);
   const reloaded = tab(false);
   try {
     await reloaded.submit();
@@ -146,7 +147,7 @@ test('Tab transmits queue explicitly even if the displayed default also queues',
     sendMode: { value: 'queue' }, defaultBusyInputMode: 'queue', stopped: false, submitted: new Map(), replies: new Map(),
     drafts: new Map(), sending: false, setControls: noOp, showError: noOp, renderReply: noOp, refresh: noOp,
     updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp, clearKeptNote: noOp,
-    find: (id: string) => id === 'composer' ? composer : { hidden: true, value: '', closest: () => null },
+    find: (id: string) => id === 'composer' ? composer : { hidden: true },
     submitWithResend, request: async (_url: string, { data }: { data: { route?: string } }) => { sent.push(data); return {}; },
   });
   for (const handler of keyHandlers) handler({ key: 'Tab', preventDefault: noOp });
@@ -180,7 +181,7 @@ test('Enter leaves an unchanged cached default to the server', async () => {
     sendMode: { value: '' }, defaultBusyInputMode: 'interrupt', stopped: false, submitted: new Map(), replies: new Map(),
     drafts: new Map(), sending: false, setControls: noOp, showError: noOp, renderReply: noOp, refresh: noOp,
     updateAttachmentCount: noOp, updateProgress: noOp, forgetRecall: noOp, clearKeptNote: noOp,
-    find: (id: string) => id === 'composer' ? composer : { hidden: true, value: '', closest: () => null },
+    find: (id: string) => id === 'composer' ? composer : { hidden: true },
     submitWithResend, request: async (_url: string, { data }: { data: { route?: string } }) => { sent.push(data); return {}; },
   });
   for (const handler of keyHandlers) handler({ key: 'Enter', preventDefault: noOp });
@@ -235,7 +236,7 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
       prompt.value = drafts.get(id)?.text ?? '';
     },
     find: (id: string) => id === 'composer' ? composer : id === 'command-toast' ? toast :
-      { hidden: id !== 'chat-view', value: '', click: noOp, closest: () => null },
+      { hidden: id !== 'chat-view', click: noOp },
     submitWithResend, request: async (route: string, { data }: { data: { text?: string } }) => {
       if (route === '/sessions') return createSession();
       turns.push({ route, text: data.text! });

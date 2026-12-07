@@ -549,6 +549,8 @@ test('the adapter answers health requests during external project work', { timeo
     const { id } = await json(await api.post(sessions, {}), 201);
     const route = sessions + '/' + id;
     writeFileSync(join(project, 'removed.txt'), 'Synthetic original\n');
+    mkdirSync(join(project, 'src'));
+    writeFileSync(join(project, 'src', 'extra.txt'), 'Synthetic nested input');
     const input = { id: randomUUID(), text: 'Synthetic project review', attachments: [], workbook: false, projectFiles: ['example.txt', 'removed.txt'] };
     const probe = () => new Promise<number>((resolve, reject) => {
       get(api.origin, { agent: false, signal: AbortSignal.timeout(15_000) }, response => {
@@ -591,12 +593,11 @@ test('the adapter answers health requests during external project work', { timeo
     assert.ok(slowest < 500, `health request took ${slowest.toFixed(1)} ms`);
     assert.equal((await json(await api.get('/api/agents/' + agent.id + '/project-changes/' + input.id))).state, 'pending');
     assert.ok(helper.seen[0].some(path => path.endsWith('example.txt')));
+    assert.ok(!helper.seen[0].some(path => path.endsWith('src/extra.txt')), 'API file selection still limits the project input');
 
     // Without listed files the helper gets the project folder, minus tool folders and secret files, and its edits
     // still come back as a project change.
-    mkdirSync(join(project, 'src'));
     mkdirSync(join(project, 'node_modules'));
-    writeFileSync(join(project, 'src', 'extra.txt'), 'Synthetic nested input');
     writeFileSync(join(project, 'node_modules', 'dep.js'), 'module.exports = 1');
     writeFileSync(join(project, '.env'), 'TOKEN=synthetic');
     const whole = { id: randomUUID(), text: 'Synthetic whole project review', attachments: [], workbook: false };

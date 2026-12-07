@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { chromium } from './chromium.ts';
 import type { webAPI } from './web-api.ts';
@@ -14,11 +14,13 @@ type Options = {
   reload: (connection?: string) => Promise<void>;
   selectSetting: (section: string) => Promise<unknown>;
   signOut: () => void;
+  lastHelperFiles: () => string[] | undefined;
   referencePicker?: boolean;
   startSubscriptionTests: () => ReturnType<typeof subscriptionHelper>;
 };
 
-export async function verifyExternalHelpersInBrowser({ page, api, key, reload, selectSetting, signOut, referencePicker, startSubscriptionTests }: Options) {
+export async function verifyExternalHelpersInBrowser({ page, api, key, reload, selectSetting, signOut, lastHelperFiles,
+  referencePicker, startSubscriptionTests }: Options) {
   const enter = () => key('Enter', 'Enter', 13);
   const escape = () => key('Escape', 'Escape', 27);
   const focus = async (selector: string) => {
@@ -212,6 +214,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   let specialist: { id: string; revision: number } | undefined;
   try {
     writeFileSync(join(folder, 'sample.txt'), 'Synthetic project input');
+    mkdirSync(join(folder, 'src'));
+    writeFileSync(join(folder, 'src', 'nested.txt'), 'Synthetic nested project input');
     const { revision } = await json(await api.get('/api/agents'));
     const { agent } = await json(await api.post('/api/agents', { revision, name: 'Synthetic external Project',
       modelSource: 'codex_cli', projectFolder: { path: folder, confirm: true } }), 201);
@@ -221,9 +225,8 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     const projectSession = await json(await api.post(sessions, {}), 201);
     await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(projectSession.id) + ')');
     await reload('Connected');
-    await page.ready("document.querySelector('#composer-project-files').checkVisibility()");
-    await page.evaluate(`document.querySelector('#composer-project-files').value = 'sample.txt';
-      document.querySelector('#prompt').value = 'Synthetic project change';`);
+    assert.equal(await page.evaluate('document.querySelector("#composer-project-input, #composer-project-files") === null'), true);
+    await page.evaluate("document.querySelector('#prompt').value = 'Synthetic project change'");
     await activate('#send');
     // Project files go to the helper with the message: no confirmation dialog (DECISIONS 2026-11-30, 1.0.23 gates).
     const settled = async () => {
@@ -233,9 +236,12 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
     for (let tries = 0; tries < 300 && !await settled(); tries++) await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(await page.evaluate('!!document.querySelector("dialog.external-dialog[open]")'), false);
     await page.ready("!document.querySelector('#send').disabled");
+    assert.equal(await page.evaluate("document.querySelector('#error').hidden"), true);
     const last = (await json(await api.get(sessions + '/' + projectSession.id + '/state'))).runs.at(-1);
     assert.notEqual(last.id, direct.id);
     assert.equal(last.state, 'verified', JSON.stringify(last));
+    const files = lastHelperFiles();
+    assert.ok(files?.includes('sample.txt') && files.includes('src/nested.txt'), JSON.stringify(files));
     const changes = '/api/agents/' + agent.id + '/project-changes/' + last.id;
     assert.equal((await json(await api.get(changes))).state, 'pending');
     assert.equal(existsSync(changedFile), false);
