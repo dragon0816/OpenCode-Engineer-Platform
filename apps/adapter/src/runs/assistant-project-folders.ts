@@ -653,7 +653,7 @@ export class ProjectFolders {
       try { return await operation(path); }
       finally {
         if (write) this.fileCaches.get(this.fileScope(agent, binding))?.invalidate();
-        this.requireBinding(agent, binding);
+        else this.requireBinding(agent, binding);
       }
     };
     return write ? this.withWriter(agent, randomUUID(), signal, run) : run();

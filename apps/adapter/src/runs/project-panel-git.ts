@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, constants, lstatSync, mkdirSync, realpathSync } from 'node:fs';
-import { open } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { copyFile, mkdtemp, open, readFile, rename, rm, rmdir } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HttpError } from '../http/errors.ts';
 import { classify } from '../knowledge-git/git.ts';
@@ -17,7 +17,7 @@ const tracking = 'refs/remotes/';
 const localConfig: [string, string][] = [
   ['core.hooksPath', '/dev/null'], ['core.askPass', ''],
   ['submodule.recurse', 'false'], ['push.recurseSubmodules', 'no'], ['gc.auto', '0'], ['maintenance.auto', 'false'],
-  ['core.longpaths', 'true'], ['http.followRedirects', 'initial'], ['http.lowSpeedLimit', '1'], ['http.lowSpeedTime', '30'],
+  ['core.longpaths', 'true'], ['http.followRedirects', 'initial'], ['http.lowSpeedLimit', '1'], ['http.lowSpeedTime', '120'],
 ];
 const diffArgs = ['--numstat', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all'];
 const nul = (data: Buffer) => data.toString('utf8').split('\0').filter(Boolean);
@@ -57,7 +57,41 @@ function sshOptions(configured: string) {
   if (process.env.GIT_SSH_VARIANT && process.env.GIT_SSH_VARIANT !== 'ssh' ||
       !/^(?:"(?:[^"\r\n]*[/\\])?ssh(?:\.exe)?"|'(?:[^'\r\n]*[/\\])?ssh(?:\.exe)?'|(?:[^\s;&|]*[/\\])?ssh(?:\.exe)?)(?:\s|$)/i.test(command) ||
       /[\r\n;&|]/.test(command)) return;
-  return command + ' -o ConnectTimeout=15 -o BatchMode=yes';
+  return command + ' -o ConnectTimeout=15 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4';
+}
+
+async function withReviewIndex(metadata: string, dataRoot: string,
+  commit: (index: string) => Promise<void>) {
+  const index = join(metadata, 'index');
+  const lock = index + '.lock';
+  const scratch = await mkdtemp(join(dataRoot, 'project-git-index-'));
+  const temporary = join(scratch, 'index');
+  try {
+    const handle = await open(lock, 'wx');
+    const owner = await handle.stat({ bigint: true });
+    const stillOwned = () => {
+      const current = lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+      return current?.ino === owner.ino && current.dev === owner.dev;
+    };
+    let installed = false;
+    try {
+      try { await copyFile(index, temporary); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      await commit(temporary);
+      await handle.writeFile(await readFile(temporary));
+      await handle.close();
+      if (!stillOwned()) throw new HttpError(409, 'project-git-panel-index-lock');
+      await rename(lock, index);
+      installed = true;
+    } finally {
+      await handle.close();
+      if (!installed && stillOwned()) await rm(lock, { force: true });
+    }
+  } finally {
+    await rm(temporary, { force: true });
+    await rm(temporary + '.lock', { force: true });
+    await rmdir(scratch);
+  }
 }
 
 function checkedPath(root: string, path: string) {
@@ -133,12 +167,12 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
     if (action !== 'init') throw new HttpError(409, 'project-git-panel-not-repo');
     if (inside && !nested) throw new HttpError(409, 'project-git-panel-nested');
     const git = gitCommand(root, dotGit, executable, signal, { owner: true, protocols: '', overrides: localConfig });
+    try { await git(['init', '--template=', ...(defaultBranch ? ['--initial-branch=' + defaultBranch] : [])]); }
+    catch { throw new HttpError(409, 'project-git-panel-failed'); }
     try {
-      await git(['init', '--template=', ...(defaultBranch ? ['--initial-branch=' + defaultBranch] : [])]);
       mkdirSync(resolve(dotGit, 'info'), { recursive: true });
       appendFileSync(resolve(dotGit, 'info/exclude'), '\n/.oep/\n');
-    }
-    catch { throw new HttpError(409, 'project-git-panel-failed'); }
+    } catch { return { warning: 'exclude' }; }
     return {};
   }
   if (action === 'init') throw new HttpError(409, 'project-git-panel-initialized');
@@ -179,10 +213,12 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
       }
     }
     const rev = async (ref: string) => (await optional(git(['rev-parse', '--verify', '-q', '--end-of-options', ref + '^{commit}']))).toString().trim();
-    const [head, current, refs, remotes, porcelain] = await Promise.all([
+    const stagedNames = ['diff', '--cached', '--name-only', '-z', '--no-renames', '--ignore-submodules=dirty'];
+    const [head, current, refs, remotes, porcelain, staged] = await Promise.all([
       rev('HEAD'), optional(git(['symbolic-ref', '-q', 'HEAD'])),
       git(['for-each-ref', '--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)', heads, tracking]),
       git(['remote']), git(['status', '--porcelain=v2', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=all']),
+      git(stagedNames).then(nul),
     ]);
     const branch = current.toString().trim().slice(heads.length);
     const local: Branch[] = [];
@@ -203,10 +239,12 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
       }
     }
     const entries = nul(porcelain);
-    const hasChanges = entries.length > 0;
+    const hasChanges = entries.length > 0 || staged.length > 0;
     const untracked = entries.filter(record => record.startsWith('? ')).map(record => record.slice(2));
-    const changedPaths = [...parseProjectPorcelain(porcelain.toString('utf8'), true).keys()];
-    const commitFiles = changedPaths.filter(path => !oepPath.test(path)).sort();
+    const changedPaths = [...new Set([...parseProjectPorcelain(porcelain.toString('utf8'), true).keys(), ...staged])];
+    // Git reports an embedded checkout as a directory but would stage it as a gitlink without the slash.
+    const commitFiles = changedPaths.filter(path => !oepPath.test(path) &&
+      !(path.endsWith('/') && lstatSync(resolve(root, path, '.git'), { throwIfNoEntry: false }))).sort();
     const stagingDigest = createHash('sha256').update(JSON.stringify([branch, head, commitFiles])).digest('hex');
     const preferredRemote = remoteNames.includes('origin') ? 'origin' : remoteNames.length === 1 ? remoteNames[0] : '';
     const hasRemote = remoteNames.length > 0;
@@ -297,12 +335,22 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
     if (!hasRemote && upstreamRemote !== '.') throw new HttpError(409, 'project-git-panel-no-remote');
     const destination = upstreamRemote || preferredRemote;
     if (!destination) throw new HttpError(409, 'project-git-panel-remote-ambiguous');
-    if (action === 'pull' && (!upstreamRemote || !upstreamBranch)) throw new HttpError(409, 'project-git-panel-no-upstream');
     if (action !== 'pull' && (!remoteNames.includes(destination) || destination.startsWith('-'))) {
       throw new HttpError(409, 'project-git-panel-no-remote');
     }
     const remoteRef = upstreamBranch || heads + branch;
-    if (!remoteRef.startsWith(heads) || !destination || destination.startsWith('-')) throw new HttpError(409, 'project-git-panel-failed');
+    const mergeConfig = await optional(git(['config', '-z', '--get-all', `branch.${branch}.merge`]));
+    const mergeRefs = mergeConfig.length ? mergeConfig.toString('utf8').slice(0, -1).split('\0') : [];
+    if (mergeRefs.length > 1 || [...new Set([remoteRef, ...mergeRefs])].some(ref => !ref.startsWith(heads) || /[:*]/.test(ref))) {
+      throw new HttpError(409, 'project-git-panel-upstream-invalid');
+    }
+    for (const ref of new Set([remoteRef, ...mergeRefs])) {
+      if (!(await optional(git(['check-ref-format', '--normalize', ref]))).equals(Buffer.from(ref + '\n'))) {
+        throw new HttpError(409, 'project-git-panel-upstream-invalid');
+      }
+    }
+    if (action === 'pull' && (!upstreamRemote || !upstreamBranch)) throw new HttpError(409, 'project-git-panel-no-upstream');
+    if (!destination || destination.startsWith('-')) throw new HttpError(409, 'project-git-panel-failed');
 
     if (destination === '.') {
       await checkCheckout(upstreamTip);
@@ -331,28 +379,31 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
     if (pushing) {
       if (action === 'commit-push') {
         if (staging !== stagingDigest) throw new HttpError(409, 'project-git-panel-staging-changed');
-        const staged = () => git(['diff', '--cached', '--name-only', '-z', '--no-renames']).then(nul);
-        const before = await staged();
-        if (before.some(path => oepPath.test(path))) throw new HttpError(409, 'project-git-panel-state-staged');
+        if (staged.some(path => oepPath.test(path))) throw new HttpError(409, 'project-git-panel-state-staged');
         if (!commitFiles.length) throw new HttpError(409, 'project-git-panel-nothing');
         await checkFilters(commitFiles);
         const unstaged = new Set([...untracked, ...nul(await git(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv']))]);
         const workPaths = commitFiles.filter(path => unstaged.has(path));
-        if (workPaths.length) await writeGit(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'],
-          Buffer.from([...workPaths.map(path => ':(top,literal)' + path), ':(top,exclude,icase).oep'].join('\0') + '\0'));
-        const actual = (await staged()).sort();
-        if (!actual.length) throw new HttpError(409, 'project-git-panel-nothing');
-        if (actual.length !== commitFiles.length || actual.some((path, index) => path !== commitFiles[index])) {
-          throw new HttpError(409, 'project-git-panel-staging-changed');
-        }
-        try { await writeGit(['commit', '--no-gpg-sign', '-m', (message as string).trim()]); }
-        catch (error) {
-          if (/tell me who you are|author identity unknown|unable to auto-detect email/i.test(errorOutput(error))) {
-            throw new HttpError(409, 'project-git-panel-author');
+        await withReviewIndex(metadata, dataRoot, async indexFile => {
+          const alternate = gitCommand(root, metadata, executable, signal, { owner: true, protocols: '', indexFile,
+            overrides: [...localConfig, ['core.splitIndex', 'false']] });
+          if (workPaths.length) await alternate(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], undefined, writableFilters,
+            Buffer.from([...workPaths.map(path => ':(top,literal)' + path), ':(top,exclude,icase).oep'].join('\0') + '\0'));
+          const actual = nul(await alternate(stagedNames)).sort();
+          if (!actual.length) throw new HttpError(409, 'project-git-panel-nothing');
+          if (actual.length !== commitFiles.length || actual.some((path, index) => path !== commitFiles[index]) ||
+              await rev('HEAD') !== head || !(await git(['symbolic-ref', '-q', 'HEAD'])).equals(current)) {
+            throw new HttpError(409, 'project-git-panel-staging-changed');
           }
-          throw error;
-        }
-        committed = true;
+          try { await alternate(['commit', '--no-gpg-sign', '-m', (message as string).trim()], undefined, writableFilters); }
+          catch (error) {
+            if (/tell me who you are|author identity unknown|unable to auto-detect email/i.test(errorOutput(error))) {
+              throw new HttpError(409, 'project-git-panel-author');
+            }
+            throw error;
+          }
+          committed = true;
+        });
       }
       if (!head && !committed) throw new HttpError(409, 'project-git-panel-no-commit');
       const lfs = [...trusted].some(([key, value]) => /^filter\.lfs\.(process|clean)$/.test(key) && /\bgit(?:-lfs|\s+lfs)\b/i.test(value));
@@ -373,6 +424,7 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
     const output = errorOutput(error);
     const kind = classify(output);
     const fault = signal.aborted ? new HttpError(409, 'project-git-panel-cancelled') : error instanceof HttpError ? error :
+      /index\.lock/i.test(output + ' ' + (error as Error).message) ? new HttpError(409, 'project-git-panel-index-lock') :
       /(?:clean|smudge|external) filter|git-lfs.*not found/i.test(output) ? new HttpError(409, 'project-git-panel-filter') :
       /nothing (?:added|to commit)|no changes added to commit/i.test(output) ? new HttpError(409, 'project-git-panel-nothing') :
       /not possible to fast-forward|diverging branches/i.test(output) ? new HttpError(409, 'project-git-panel-diverged') :

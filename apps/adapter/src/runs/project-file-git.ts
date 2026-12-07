@@ -108,12 +108,13 @@ export function gitOnPath(program: string) {
 }
 
 export function gitCommand(root: string, metadata: string, executable: string, signal: AbortSignal,
-  options?: { owner: true; protocols: string; overrides: [string, string][]; sshCommand?: string }) {
+  options?: { owner: true; protocols: string; overrides: [string, string][]; sshCommand?: string; indexFile?: string }) {
   const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
     'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'SSH_AUTH_SOCK',
     ...options ? ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT'] : [],
   ].map(key => [key, process.env[key]]));
   if (options?.sshCommand) env.GIT_SSH_COMMAND = options.sshCommand;
+  if (options?.indexFile) env.GIT_INDEX_FILE = options.indexFile;
   return (args: string[], maxBuffer = maxGitOutput, filters: [string, string][] = [], input?: Buffer) => {
     const config = [['core.fsmonitor', 'false'], ['core.untrackedCache', 'false'], ...options?.overrides ?? [], ...filters];
     // Git splits -c at the first "=". Its indexed environment can represent that character in a subsection name.

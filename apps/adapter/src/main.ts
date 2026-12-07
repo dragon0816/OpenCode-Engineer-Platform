@@ -679,7 +679,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   };
   const active = new Set<Promise<void>>();
   const projectPanelLifetime = new AbortController();
-  const projectGitOperations = new Map<string, AbortController>();
+  const projectGitOperations = new Map<string, { assistant: string; csrf: string; id: string; controller: AbortController; entered: boolean }>();
   const approvedAlias = (alias: unknown) => {
     if (typeof alias !== 'string' || !runtime.aliases.includes(alias)) throw new HttpError(400, 'unapproved-model');
     return alias;
@@ -1134,31 +1134,38 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (operationId !== undefined && (typeof operationId !== 'string' || !/^[a-f\d-]{36}$/.test(operationId))) {
         throw new HttpError(400, 'invalid-json');
       }
-      const operationKey = operationId && JSON.stringify([csrf, assistant, operationId]);
+      const currentWrite = () => [...projectGitOperations.values()].find(operation => operation.assistant === assistant &&
+        operation.csrf === csrf && operation.entered);
+      const id = operationId ?? randomUUID();
+      const operationKey = JSON.stringify([csrf, assistant, id]);
       if (gitInput.action === 'cancel') {
-        if (!operationKey || Object.keys(gitInput).length !== 1) throw new HttpError(400, 'invalid-json');
-        projectGitOperations.get(operationKey)?.abort();
+        if (Object.keys(gitInput).length !== 1) throw new HttpError(400, 'invalid-json');
+        (operationId ? projectGitOperations.get(operationKey) : currentWrite())?.controller.abort();
         return send(response, 200, {});
+      }
+      if (gitInput.action === 'status' && Object.keys(gitInput).length === 1) {
+        const operation = currentWrite();
+        if (operation) return send(response, 200, { operationId: operation.id });
       }
       const write = !['status', 'changes', 'diff'].includes(String(gitInput.action));
       const client = new AbortController();
-      if (operationKey && write) {
+      const operation = { assistant, csrf, id, controller: client, entered: false };
+      if (write) {
         if (projectGitOperations.has(operationKey)) throw new HttpError(409, 'project-folder-conflict');
-        projectGitOperations.set(operationKey, client);
+        projectGitOperations.set(operationKey, operation);
       }
-      let entered = false;
-      response.once('close', () => { if (!entered || !write) client.abort(); });
+      response.once('close', () => { if (!operation.entered || !write) client.abort(); });
       const signal = AbortSignal.any([client.signal, projectPanelLifetime.signal]);
       try {
         const result = await folders.withPanelDirectory(assistant, binding.revision, signal, write, directory => {
           check();
-          entered = true;
+          operation.entered = true;
           return projectPanelGit(directory, root, binding.defaultBranch, gitInput, signal);
         });
         if (!response.destroyed) send(response, 200, result);
       } catch (error) {
         if (!response.destroyed) throw signal.aborted ? new HttpError(409, 'project-git-panel-cancelled') : error;
-      } finally { if (operationKey && write) projectGitOperations.delete(operationKey); }
+      } finally { if (write) projectGitOperations.delete(operationKey); }
       return;
     }
     if (projectWriter) {

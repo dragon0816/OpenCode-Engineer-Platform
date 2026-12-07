@@ -1,4 +1,7 @@
 export default {
+  'projectPanel.exclude-warning': "Git 已初始化。OEP 無法更新本機忽略設定。面板加入暫存區時仍會排除 .oep。",
+  'server.project-git-panel-upstream-invalid': "此分支的 Git 上游參照無效。請在專案終端機修正追蹤設定。",
+  'server.project-git-panel-index-lock': "Git 索引已鎖定。請等其他 Git 指令完成。若鎖定是中止的指令所留下，請在專案終端機檢查。",
   'server.project-git-panel-filter': "這些檔案的 Git 內容篩選器無法使用，或只在此儲存庫設定。請使用專案終端機，以保護篩選後的內容。",
   'server.project-git-panel-worktree': "此資料夾是連結的 Git 工作目錄，或使用獨立的 Git 中繼資料。請在專案終端機管理。",
   'server.project-git-panel-nested': "此資料夾位於另一個 Git 儲存庫內。請選擇「初始化巢狀儲存庫」以繼續。",

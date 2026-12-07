@@ -29,6 +29,8 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
 
   function dismiss(restore = true) {
     if (!view) return;
+    view.resumedCancel?.remove();
+    clearTimeout(view.gitPoll);
     view.abort.abort();
     view.events.close();
     clearInterval(view.clock);
@@ -171,7 +173,7 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
         files.append(item);
       }
       form.prepend(node('strong', message('projectPanel.stage-files')), files);
-      if (options.staging.some(path => /(?:^|\/)\.env(?:\.|$)|\.(?:pem|key|pfx)$/i.test(path))) {
+      if (options.staging.some(path => /(?:^|\/)(?:\.env(?:\.|$)|id_rsa[^/]*$|\.npmrc$|credentials\.json$)|\.(?:pem|key|p12|pfx)$/i.test(path))) {
         form.prepend(node('p', message('projectPanel.stage-secrets')));
       }
     }
@@ -275,13 +277,49 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
   async function loadGit(state) {
     try {
       const info = await gitRequest(state.entry, { action: 'status' }, state.abort.signal);
-      if (view === state) drawGit(state, info);
+      if (view !== state) return;
+      if (info.operationId) {
+        if (state.resumedOperation !== info.operationId) {
+          state.resumedCancel?.remove();
+          state.resumedOperation = info.operationId;
+          state.resumedCancel = cancelControl(state, info.operationId);
+          git.replaceChildren();
+          git.disabled = true;
+          git.setAttribute('aria-busy', 'true');
+          setStatus(message('projectPanel.working'));
+        }
+        state.gitPoll = setTimeout(() => void loadGit(state), 750);
+        return;
+      }
+      if (state.resumedCancel) {
+        const focused = document.activeElement === state.resumedCancel;
+        state.resumedCancel.remove();
+        state.resumedCancel = state.resumedOperation = undefined;
+        git.disabled = false;
+        git.removeAttribute('aria-busy');
+        setStatus();
+        if (focused) close.focus();
+      }
+      drawGit(state, info);
     } catch (error) {
       if (view === state) {
         git.replaceChildren();
         setStatus(errorText(error));
       }
     }
+  }
+
+  function cancelControl(state, operationId) {
+    const cancel = action(message('projectPanel.cancel-git'), async () => {
+      cancel.disabled = true;
+      try { await gitRequest(state.entry, { action: 'cancel', operationId }, state.abort.signal); }
+      catch (error) {
+        if (view === state && cancel.isConnected) { setStatus(errorText(error)); cancel.disabled = false; }
+      }
+    });
+    cancel.dataset.projectGitCancel = '';
+    status.after(cancel);
+    return cancel;
   }
 
   async function mutate(state, input) {
@@ -292,14 +330,7 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
     git.setAttribute('aria-busy', 'true');
     setStatus(message('projectPanel.working'));
     const operationId = crypto.randomUUID();
-    const cancel = action(message('projectPanel.cancel-git'), async () => {
-      cancel.disabled = true;
-      try { await gitRequest(state.entry, { action: 'cancel', operationId }, state.abort.signal); }
-      catch (error) {
-        if (view === state && cancel.isConnected) { setStatus(errorText(error)); cancel.disabled = false; }
-      }
-    });
-    status.after(cancel);
+    const cancel = cancelControl(state, operationId);
     cancel.focus({ preventScroll: true });
     let dirtyInput;
     try {
@@ -307,7 +338,8 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
       if (view !== state) return;
       if (result.committed) state.commitMessage = '';
       const issue = result.issue && { error: serverText(result.issue) };
-      const notice = issue ? result.committed ? message('projectPanel.committed-error', issue) : message('projectPanel.stashed-error', issue) :
+      const notice = result.warning === 'exclude' ? message('projectPanel.exclude-warning') :
+        issue ? result.committed ? message('projectPanel.committed-error', issue) : message('projectPanel.stashed-error', issue) :
         result.stashed ? message('projectPanel.stashed') : message('projectPanel.done');
       await loadGit(state);
       if (view === state) setStatus(notice);
