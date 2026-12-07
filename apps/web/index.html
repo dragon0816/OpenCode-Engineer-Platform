@@ -1475,12 +1475,8 @@
           <input id="project-create-name" maxlength="80" autocomplete="off" data-i18n-placeholder="project.assistant-name-optional">
           <label id="project-create-instructions-label" for="project-create-instructions" data-i18n="ui.assistant-instructions"></label>
           <textarea id="project-create-instructions" maxlength="4000" rows="4"></textarea>
-          <label for="project-create-classification" data-i18n="project.classification"></label>
-          <select id="project-create-classification">
-            <option value="unclassified" data-i18n="project.unclassified"></option>
-            <option value="public" data-i18n="project.public"></option>
-            <option value="confidential" data-i18n="project.confidential"></option>
-          </select>
+          <label class="project-confidential"><input id="project-create-confidential" type="checkbox" aria-describedby="project-create-confidential-hint"> <span data-i18n="project.confidential-project"></span></label>
+          <small id="project-create-confidential-hint" data-i18n="project.confidential-project-hint"></small>
           <label for="project-create-helper" data-i18n="project.external-helper"></label>
           <select id="project-create-helper"></select>
           <div id="project-create-capabilities"></div>

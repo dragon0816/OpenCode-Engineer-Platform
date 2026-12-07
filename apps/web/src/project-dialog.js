@@ -23,7 +23,7 @@ export function bindProjectDialog(onSaved) {
   const instructions = get('create-instructions');
   const path = get('create-path');
   const preview = get('create-preview');
-  const classification = get('create-classification');
+  const confidential = get('create-confidential');
   const helper = get('create-helper');
   const capabilities = get('create-capabilities');
   const status = get('create-status');
@@ -72,10 +72,11 @@ export function bindProjectDialog(onSaved) {
     }
   }
 
-  // The classification is informational: a confidential project may use an external helper (DECISIONS 2026-11-30).
+  // A project marked 機密專案 is never processed by an external helper (owner decision 2026-12-07), so it offers the
+  // Gateway only. The owner's helper choice comes back when the box is cleared.
   function helperChoices(source) {
     helper.replaceChildren(optionText(message('project.no-helper'), 'gateway'));
-    for (const { provider, enabled, name } of snapshot.externalModels) {
+    for (const { provider, enabled, name } of confidential.checked ? [] : snapshot.externalModels) {
       if (!enabled && provider !== source) continue;
       const option = optionText(name, provider);
       const logo = providerLogo(provider);
@@ -138,7 +139,7 @@ export function bindProjectDialog(onSaved) {
 
   for (const radio of form.elements.repositoryMode) radio.addEventListener('change', () => { showClone(); updatePreview(); });
   assistant.addEventListener('change', () => { useAssistant(); updatePreview(); });
-  classification.addEventListener('change', () => { helperChoices(preferredHelper); });
+  confidential.addEventListener('change', () => { helperChoices(preferredHelper); });
   helper.addEventListener('change', () => { preferredHelper = helper.value; });
   for (const input of [path, name, projectName, repoUrl]) input.addEventListener('input', updatePreview);
   picker.addEventListener('click', async () => {
@@ -175,7 +176,7 @@ export function bindProjectDialog(onSaved) {
     const data = { modelSource: helper.value, skills: values.getAll('skills'), knowledgeReads: values.getAll('knowledgeReads'),
       mcpGrants: values.getAll('mcpGrants'), workflows: values.getAll('workflows'),
       projectCreation: { name: projectName.value.trim(), locale: getLocale(), ...(!path.value.trim() && { expectedPath: previewPath }) },
-      projectFolder: { path: path.value.trim(), mode: 'review', classification: classification.value, confirm: true,
+      projectFolder: { path: path.value.trim(), mode: 'review', classification: confidential.checked ? 'confidential' : 'unclassified', confirm: true,
         defaultBranch: get('create-branch').value.trim() || null, hostId: host.value, ...(repository && { repository }) } };
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });
     else Object.assign(data, { name: name.value.trim(), instructions: instructions.value.trim(), revision: snapshot.revision });

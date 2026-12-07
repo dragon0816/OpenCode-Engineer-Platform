@@ -14,6 +14,7 @@ type Options = {
   reload: (connection?: string) => Promise<void>;
   selectSetting: (section: string) => Promise<unknown>;
   signOut: () => void;
+  /** The project file names the last helper turn was given in its index; it reads them in the project folder. */
   lastHelperFiles: () => string[] | undefined;
   referencePicker?: boolean;
   startSubscriptionTests: () => ReturnType<typeof subscriptionHelper>;

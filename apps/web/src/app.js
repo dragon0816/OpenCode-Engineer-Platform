@@ -467,6 +467,44 @@ function helperChangeNotice(context, assistant, change, previous) {
   return card;
 }
 
+/**
+ * An external helper asked to read a path outside the project: one consent card in the chat (owner decision
+ * 2026-12-07). Allow sends a short turn that grants the path for the rest of the conversation and lets the helper
+ * continue; Deny keeps the path unreadable.
+ */
+function helperPathCard(context, run, readOnly, previous) {
+  const { path, decision } = run.externalPathRequest;
+  if (previous && previous.dataset.decision === (decision ?? '')) return previous;
+  const card = node('section', undefined, 'helper-project-notice');
+  card.dataset.helperPathRequest = run.id;
+  card.dataset.decision = decision ?? '';
+  const question = node('p', message('chat.helper-path-request', { path }));
+  question.setAttribute('role', 'status');
+  card.append(question);
+  if (decision) {
+    card.append(node('p', decision === 'allowed' ? message('chat.helper-path-allowed') : message('chat.helper-path-denied')));
+    return card;
+  }
+  if (readOnly) return card;
+  const buttons = [];
+  const answer = async (allow) => {
+    for (const button of buttons) button.disabled = true;
+    try {
+      if (allow) {
+        await request(`${context.path}/turns`, { data: { id: crypto.randomUUID(), text: message('chat.helper-path-continue', { path }),
+          attachments: [], workbook: false, grantPath: path } });
+      } else await request(`${context.path}/path-requests/${run.id}`, { data: { decision: 'deny' } });
+      if (current === context) refresh(context);
+    } catch (error) {
+      if (current === context) { showError(error); refresh(context); }
+    } finally { for (const button of buttons) button.disabled = false; }
+  };
+  buttons.push(action(message('chat.helper-path-allow'), () => void answer(true)),
+    action(message('chat.helper-path-deny'), () => void answer(false)));
+  card.append(...buttons);
+  return card;
+}
+
 function helperTimingDetails(timing, runId, previous, handoff) {
   if (previous) return previous;
   const details = node('details', undefined, 'helper-turn-timing');
@@ -532,6 +570,7 @@ function render(context) {
     const eventCards = new Map([...messages.querySelectorAll('.event-card')].map((card) => [card.dataset.event, card]));
     const priorProposals = new Map([...messages.querySelectorAll('[data-proposal]')].map(card => [card.dataset.proposal, card]));
     const priorChanges = new Map([...messages.querySelectorAll('[data-helper-project-change]')].map(card => [card.dataset.helperProjectChange, card]));
+    const priorPathCards = new Map([...messages.querySelectorAll('[data-helper-path-request]')].map(card => [card.dataset.helperPathRequest, card]));
     const priorTimings = new Map([...messages.querySelectorAll('[data-helper-timing]')].map(card => [card.dataset.helperTiming, card]));
     const priorTurnTimings = new Map([...messages.querySelectorAll('.turn-timing')].map(card => [card.dataset.timing, card]));
     const activity = [...(state.activity ?? [])].sort((left, right) => left.createdAt - right.createdAt);
@@ -679,6 +718,23 @@ function render(context) {
       const anchor = lastOfRun.get(update.run) ?? anchors.get(update.run);
       if (anchor) anchor.after(note);
       else fragment.append(note);
+    }
+    for (const run of state.runs) {
+      const anchor = lastOfRun.get(run.id) ?? anchors.get(run.id);
+      if (!anchor) continue;
+      if (run.externalNotice === 'project-index-partial') {
+        const note = node('p', message('chat.helper-index-partial'), 'helper-project-notice');
+        note.setAttribute('role', 'status');
+        anchor.after(note);
+      }
+      if (run.externalSkipped?.length) {
+        const note = node('p', message('chat.helper-edits-skipped', { paths: run.externalSkipped.map(({ path, reason }) =>
+          path + ' (' + (reason === 'folder' ? message('chat.helper-edit-folder') : message('chat.helper-edit-large')) + ')').join(', ') }),
+        'helper-project-notice');
+        note.setAttribute('role', 'status');
+        anchor.after(note);
+      }
+      if (run.externalPathRequest) anchor.after(helperPathCard(context, run, readOnly, priorPathCards.get(run.id)));
     }
     if (!readOnly && assistant) for (const change of state.projectChanges ?? []) {
       const card = helperChangeNotice(context, assistant, change, priorChanges.get(change.id));

@@ -280,11 +280,16 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     mode.id = 'agent-project-mode';
     mode.append(optionText(message('project.review'), 'review'), optionText(message('project.direct'), 'direct'));
     mode.value = draft.projectFolder?.mode ?? 'review';
-    const classification = node('select');
-    classification.id = 'agent-project-classification';
-    classification.append(optionText(message('project.unclassified'), 'unclassified'),
-      optionText(message('project.public'), 'public'), optionText(message('project.confidential'), 'confidential'));
-    classification.value = draft.projectFolder?.classification ?? 'unclassified';
+    // 機密專案 (owner decision 2026-12-07): external helpers refuse a confidential project; the Gateway still works.
+    // Clearing the box keeps a project's earlier non-confidential label.
+    const confidential = node('input');
+    confidential.type = 'checkbox';
+    confidential.id = 'agent-project-confidential';
+    confidential.checked = draft.projectFolder?.classification === 'confidential';
+    const openLabel = draft.projectFolder?.classification && draft.projectFolder.classification !== 'confidential'
+      ? draft.projectFolder.classification : 'unclassified';
+    const classification = { get value() { return confidential.checked ? 'confidential' : openLabel; },
+      set disabled(value) { confidential.disabled = value; } };
     const host = node('select');
     host.id = 'agent-project-host';
     host.append(...(snapshot.hosts ?? [{ id: 'local' }]).map(({ id, label }) =>
@@ -295,10 +300,16 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     defaultBranch.maxLength = 240;
     defaultBranch.value = draft.projectFolder?.defaultBranch ?? '';
     for (const [input, text] of [[host, message('project.host')], [path, message('project.path')], [mode, message('project.write-mode')],
-      [classification, message('project.classification')], [defaultBranch, message('project.default-branch')]]) {
-      const label = node('label', text);
+      [confidential, message('project.confidential-project')], [defaultBranch, message('project.default-branch')]]) {
+      const label = node('label', input === confidential ? undefined : text);
       label.htmlFor = input.id;
-      group.append(label, input);
+      if (input === confidential) {
+        const hint = node('small', message('project.confidential-project-hint'));
+        hint.id = 'agent-project-confidential-hint';
+        confidential.setAttribute('aria-describedby', hint.id);
+        label.append(confidential, ' ', node('span', text));
+        group.append(label, hint);
+      } else group.append(label, input);
     }
     if (current) {
       const repository = current.repository;
@@ -327,7 +338,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       confirmation.hidden = !filled || !changed() && liveAccess !== 'read';
       removal.hidden = filled || !current;
     };
-    for (const input of [path, mode, classification]) input.addEventListener(input === path ? 'input' : 'change', () => show());
+    for (const input of [path, mode, confidential]) input.addEventListener(input === path ? 'input' : 'change', () => show());
     show();
     controls.set('projectFolder', { read(retryWrite) {
       if (!path.value.trim()) return null;
