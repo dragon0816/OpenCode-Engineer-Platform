@@ -29,8 +29,10 @@ test('tool groups wait until the Skill is loaded, a group tool was used or the o
   // F7: listing specialists and delegating are offered when the owner's words are about delegation or other agents, or
   // when the chat service keeps the group (Main always, a project orchestrator once its conversation has delegations).
   for (const name of [listSpecialistsTool, delegateTool]) assert.ok(plain.withheld.has(name), name);
+  // The colleague's request of 2026-12-07 and other sub-agent wordings count as well.
   for (const text of ['Delegate the tests to a specialist', 'Ask Claude Code to write the tests', 'Let the helpers split the work',
-    '請交辦給其他智能體', '讓幫手寫測試']) {
+    '請交辦給其他智能體', '讓幫手寫測試', '你可以開一個codex sub agent把目前的程式轉成OEP可以用的plugin', 'Open a sub agent',
+    'Start a subagent', '開一個子智能體', '委派這件工作']) {
     assert.ok(!withheldTools([], text).withheld.has(delegateTool), text);
   }
   assert.ok(withheldTools([], 'Explain this function').withheld.has(delegateTool));

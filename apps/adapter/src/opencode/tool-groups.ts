@@ -21,7 +21,7 @@ export const toolGroups = [
   // Listing specialists and delegating (about 300 tokens): offered when the owner's message is about delegation or work
   // with other agents, or while the conversation has delegations. Main always keeps them (kept by the chat service).
   { name: 'delegation', skills: [], tools: [listSpecialistsTool, delegateTool],
-    triggers: /delegat|specialist|orchestrat|multi-?agent|sub-?agent|other (?:assistants?|agents?)|\bhelpers?\b|claude code|codex|cursor|gemini|交辦|委派|分派|分工|協作|協調|多智能體|多個智能體|其他智能體|專家|幫手/i },
+    triggers: /delegat|specialist|orchestrat|multi-?agent|sub[- ]?agents?|other (?:assistants?|agents?)|\bhelpers?\b|claude code|codex|cursor|gemini|交辦|委派|分派|分工|協作|協調|子智能體|子代理|多智能體|多個智能體|其他智能體|專家|幫手/i },
   // Reading a delegation's result again: offered while the conversation has a finished delegation (kept by the chat
   // service) or when the owner's message is about one. It has no Skill.
   { name: 'delegation-results', skills: [], tools: [delegationResultTool], triggers: /delegat|交辦|委派/i },
