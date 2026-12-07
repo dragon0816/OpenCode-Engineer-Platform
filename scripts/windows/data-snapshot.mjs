@@ -520,8 +520,7 @@ async function reconcileUpgrade() {
     const addAgentOrchestration = file === 'web.sqlite' && prior.userVersion < agentOrchestrationVersion && next.userVersion >= agentOrchestrationVersion;
     const addChatWorkflowPreviews = file === 'web.sqlite' && prior.userVersion < chatWorkflowPreviewsVersion && next.userVersion >= chatWorkflowPreviewsVersion;
     const addProjectAclPending = file === 'web.sqlite' && next.userVersion >= projectAclPendingVersion &&
-      (prior.userVersion < projectAclPendingVersion || (prior.userVersion === projectAclPendingVersion &&
-        next.userVersion > projectAclPendingVersion && !Object.hasOwn(prior.counts, 'assistant_project_acl_pending')));
+      !Object.hasOwn(prior.counts, 'assistant_project_acl_pending');
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -589,6 +588,14 @@ async function reconcileUpgrade() {
         if (addAgentOrchestration) verifyEmptyAdditions(name, next.counts, webV39Empty);
         if (addChatWorkflowPreviews) verifyEmptyAdditions(name, next.counts, webV40Empty);
         if (addProjectAclPending) verifyEmptyAdditions(name, next.counts, webV41Empty);
+        if (file === 'web.sqlite' && next.userVersion >= projectAclPendingVersion &&
+            !columnsOf(oldDb, 'assistant_project_grants').includes('path')) {
+          if (newDb.prepare(`SELECT 1 FROM assistant_project_grants AS grant_record
+            WHERE (path, identity) IS NOT (SELECT path, identity FROM assistant_project_folders
+              WHERE path_key=grant_record.path_key ORDER BY (access='write') DESC, agent_id LIMIT 1) LIMIT 1`).get()) {
+            throw new SnapshotError(name, '升級比對失敗。專案資料夾的權限記錄與既有的綁定不符。');
+          }
+        }
         if (addGitEditions) verifyEmptyAdditions(name, next.counts, knowledgeV9Empty);
         if (addLiveSourceIndex) verifyEmptyAdditions(name, next.counts, knowledgeV11Empty);
         if (addLiveBlobIndex) verifySeedRows(name, newDb, next.counts, 'workflow_source_blobs',
@@ -665,7 +672,10 @@ async function reconcileUpgrade() {
           if (next.userVersion >= sessionModelUpdatesVersion) newDb.prepare('SELECT session_id, revision, alias FROM web_session_model_updates LIMIT 0');
           if (next.userVersion >= agentOrchestrationVersion) newDb.prepare('SELECT agent_id, enabled FROM agent_orchestration_settings LIMIT 0');
           if (next.userVersion >= chatWorkflowPreviewsVersion) newDb.prepare('SELECT run_id, session_id FROM chat_workflow_previews LIMIT 0');
-          if (next.userVersion >= projectAclPendingVersion) newDb.prepare('SELECT path_key, path, identity, old_grant, new_grant FROM assistant_project_acl_pending LIMIT 0');
+          if (next.userVersion >= projectAclPendingVersion) {
+            newDb.prepare('SELECT path_key, path, identity, old_grant, new_grant FROM assistant_project_acl_pending LIMIT 0');
+            newDb.prepare('SELECT path, identity FROM assistant_project_grants LIMIT 0');
+          }
         }
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);

@@ -683,10 +683,28 @@ async function verifyExplorer(db: WebStore) {
   const projectRow = '[data-project-agent="' + entry.id + '"]';
   await wait(projectRow + ' .project-rail-open[aria-current=true]');
   assert.equal(await page.evaluate(`document.querySelector('${toggle}').title`), 'Show project files');
-  await click(toggle);
-  await wait(toggle + '[aria-pressed=true]');
   const item = (path: string) => '[data-project-path="' + path + '"]';
-  await wait(item('docs') + '[aria-expanded=false]');
+  await page.evaluate(`(() => {
+    const original = window.fetch;
+    let resume;
+    const gate = new Promise(resolve => { resume = resolve; });
+    window.projectFileRequests = [];
+    window.releaseProjectWatch = () => { window.fetch = original; resume(); };
+    window.fetch = async (url, options) => {
+      if (url === ${JSON.stringify('/api/agents/' + entry.id + '/project-files')}) {
+        const { action } = JSON.parse(options.body);
+        window.projectFileRequests.push(action);
+        if (action === 'watch') await gate;
+      }
+      return original(url, options);
+    };
+  })()`);
+  try {
+    await click(toggle);
+    await wait(toggle + '[aria-pressed=true]');
+    await wait(item('docs') + '[aria-expanded=false]');
+    assert.deepEqual(await page.evaluate('window.projectFileRequests.slice(0, 2)'), ['list', 'watch']);
+  } finally { await page.evaluate('window.releaseProjectWatch()'); }
   assert.equal(await page.evaluate("document.querySelector('.project-tree > li').dataset.projectPath"), 'docs');
   assert.equal(await page.evaluate("document.querySelector('.project-tree [data-project-path=\"docs/Read me.md\"]')"), null);
   for (const noise of ['.git', '__pycache__', '.pytest_cache', 'node_modules']) {
@@ -1194,6 +1212,32 @@ async function verifyHandover() {
   assert.ok(binding);
   assert.equal(db.prepare("UPDATE assistant_project_folders SET agent_id='main' WHERE agent_id=?").run(specialist).changes, 1);
   await reload();
+  const api = await webAPI(server.pairURL());
+  const { revision } = await (await api.get('/api/agents')).json();
+  const named = db.prepare("SELECT name FROM agents WHERE id='main'").get()!;
+  db.exec("UPDATE agents SET name='' WHERE id='main'");
+  let overlap: Response;
+  try {
+    overlap = await api.post('/api/agents', { revision, name: 'Synthetic Main overlap',
+      projectFolder: { path: join(project, 'tests'), confirm: true } });
+  } finally { db.prepare("UPDATE agents SET name=? WHERE id='main'").run(named.name); }
+  assert.equal(overlap.status, 409);
+  const { errorDetail } = await overlap.json();
+  assert.equal(errorDetail.code, 'project-folder-owned-overlap');
+  assert.equal(errorDetail.params.project, 'main');
+  const labels = await page.evaluate<string[]>(`(async () => {
+    const { serverText } = await import('/api.js');
+    const { getLocale, setLocale } = await import('/i18n.js');
+    const previous = getLocale();
+    try {
+      return ['en', 'zh-TW'].map(locale => {
+        setLocale(locale);
+        return serverText(${JSON.stringify(errorDetail)})();
+      });
+    } finally { setLocale(previous); }
+  })()`);
+  assert.match(labels[0], /“Main assistant”/);
+  assert.match(labels[1], /「主智能體」/);
   await wait('#open-project-handover');
   await click('#open-project-handover');
   await wait('#project-handover-target');

@@ -15,6 +15,7 @@ import { goldFixture } from '../fixtures/knowledge/gold.ts';
 import { historicalKnowledgeStore, knowledgeStorePath as storeFile } from '../fixtures/upgrade/historical-knowledge.ts';
 import { seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
 import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
+import { restoreProjectGrantsSchema } from '../fixtures/upgrade/project-grants-schema.ts';
 import { maintenanceFixture } from './maintenance-fixture.ts';
 
 const manifestName = 'config/release.manifest.json';
@@ -348,6 +349,7 @@ test('upgrade and rollback reconcile data and recover interrupted swaps', { skip
         {
           using db = new DatabaseSync(webDatabase);
           restoreCursorHelperSchema(db, prior >= 24);
+          restoreProjectGrantsSchema(db);
           db.exec(`DROP TABLE chat_workflow_previews; DROP TABLE agent_orchestration_settings; DROP TABLE web_session_model_updates; DROP TABLE web_routed_messages; DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
             DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
             DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
