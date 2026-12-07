@@ -346,7 +346,7 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
       const issue = result.issue && serverText(result.issue);
       const notice = result.issue?.code === 'project-git-panel-index-outdated' ? issue :
         result.warning === 'exclude' ? message('projectPanel.exclude-warning') :
-        issue ? message(result.committed ? 'projectPanel.committed-error' : 'projectPanel.stashed-error', { error: issue }) :
+        issue ? result.committed ? message('projectPanel.committed-error', { error: issue }) : message('projectPanel.stashed-error', { error: issue }) :
         result.stashed ? message('projectPanel.stashed') : message('projectPanel.done');
       await loadGit(state);
       if (view === state) setStatus(notice);
