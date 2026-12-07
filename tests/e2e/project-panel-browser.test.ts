@@ -23,7 +23,7 @@ test('the project panel works in Chromium at 390 px and 1440 px in English and T
   const parent = await project('Synthetic panel project', root);
   const child = await project('Synthetic helper', root);
   for (let i = 0; i < 5; i++) seed(parent, child, `Synthetic finished task ${i}`, 'succeeded', 'codex_cli');
-  const active = seed(parent, child, 'Synthetic active task', 'running');
+  const active = seed(parent, child, 'Synthetic active task', 'running', 'antigravity_cli');
   const queued = seed(parent, child, 'Synthetic queued task', 'queued');
 
   const page = await chromium(join(data, 'chromium'));
@@ -67,6 +67,7 @@ test('the project panel works in Chromium at 390 px and 1440 px in English and T
           const expectedPrevious = cancelled ? expected[4].replace('2', '3') : expected[4];
           assert.equal(await page.evaluate(query('#project-panel-lineage summary') + '.textContent'), expectedPrevious);
           assert.match(await page.evaluate<string>(query(`[data-lineage-run="${active}"]`) + '.textContent'), /\d{2}:\d{2}/);
+          assert.equal(await page.evaluate(query(`[data-lineage-run="${active}"] .project-lineage-provider > :last-child`) + '.textContent'), 'Antigravity');
           assert.equal(await page.evaluate(`(() => {
             const panel = ${query('#project-panel')};
             return panel.scrollWidth <= panel.clientWidth && document.documentElement.scrollWidth <= ${width}
@@ -83,6 +84,7 @@ test('the project panel works in Chromium at 390 px and 1440 px in English and T
           assert.equal(await page.evaluate("[...document.querySelectorAll('.project-panel-dirty button')].length"), 3);
           await click('.project-panel-dirty button:last-child');
           assert.equal(git('branch', '--show-current'), 'synthetic');
+          assert.equal(await page.evaluate(query('#project-panel-git select') + '.value'), 'refs/heads/synthetic');
 
           if (!cancelled) {
             await panelJSON(await api.post(`/api/delegations/${queued}/cancel`, {}));

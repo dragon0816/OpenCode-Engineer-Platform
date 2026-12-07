@@ -4,14 +4,13 @@ import { formatDate, formatNumber, getLocale, message, optionText, setAttribute,
 import { renderProjectDiff } from './project-diff.js';
 import { providerLogo } from './provider-logos.js';
 
-const antigravity = { name: message('projectPanel.provider.antigravity'), initial: 'A' };
 const providers = {
   gateway: { name: message('projectPanel.provider.gateway'), initial: 'G' },
   codex_cli: { name: message('projectPanel.provider.codex') },
   claude_code: { name: message('projectPanel.provider.claude') },
   cursor_agent: { name: message('projectPanel.provider.cursor') },
   gemini_cli: { name: message('projectPanel.provider.gemini') },
-  antigravity, antigravity_cli: antigravity,
+  antigravity_cli: { name: message('projectPanel.provider.antigravity'), initial: 'A' },
 };
 const counts = ({ added, removed }) => ({ added: formatNumber(added), removed: formatNumber(removed) });
 const gitRequest = (entry, data, signal) => request(`/api/agents/${entry.id}/project-git`,
@@ -171,7 +170,15 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
   function dirtyChoices(state, operations, input, blocked) {
     const choices = node('div', undefined, 'project-panel-dirty');
     choices.append(node('p', blocked ? message('projectPanel.dirty-blocked') : message('projectPanel.dirty')));
-    const cancel = action(message('ui.cancel'), () => { choices.remove(); operations.hidden = false; operations.querySelector('select').focus(); });
+    const cancel = action(message('ui.cancel'), () => {
+      choices.remove();
+      operations.hidden = false;
+      const selector = operations.querySelector('select');
+      selector.value = state.gitInfo.localBranches.find(branch => branch.name === state.gitInfo.branch)?.ref ?? '';
+      selector.dispatchEvent(new Event('change'));
+      setStatus();
+      selector.focus();
+    });
     const stash = action(message('projectPanel.stash'), () => void mutate(state, { ...input, dirty: 'stash' }));
     const carry = action(message('projectPanel.carry'), () => void mutate(state, { ...input, dirty: 'carry' }));
     choices.append(blocked ? row(stash, cancel) : row(carry, stash, cancel));

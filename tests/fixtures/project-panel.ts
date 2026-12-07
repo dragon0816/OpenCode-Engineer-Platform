@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import type { Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { dataDirectory } from '../e2e/test-data.ts';
@@ -51,7 +52,7 @@ export async function panelFixture(t: TestContext) {
   }
 
   type Project = Awaited<ReturnType<typeof project>>;
-  function seed(parent: Project, child: Project, task: string, status: 'queued' | 'running' | 'succeeded', provider?: 'codex_cli') {
+  function seed(parent: Project, child: Project, task: string, status: 'queued' | 'running' | 'succeeded', provider?: Provider) {
     const id = randomUUID();
     db.delegations.atomic(() => {
       db.delegations.admit(id, randomUUID(), { store: 'web', sessionId: parent.session, runId: randomUUID() },
