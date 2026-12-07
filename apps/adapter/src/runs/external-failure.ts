@@ -45,6 +45,10 @@ const text = (value: unknown): string | undefined => {
   return parts.filter(Boolean).join(' · ') || undefined;
 };
 
+export function classifyHelperFailure(evidence: string) {
+  return kinds.find(([, pattern]) => pattern.test(evidence))?.[0];
+}
+
 const frames = (stdout: string) => stdout.split(/\r?\n/).flatMap(line => {
   if (!line.trim().startsWith('{')) return [];
   try { const item = record(JSON.parse(line)); return item ? [item] : []; } catch { return []; }
@@ -164,7 +168,7 @@ export function helperFailure(provider: Provider, receipt: Receipt, redact: (tex
   if (!reported) return { diagnostics };
   // The whole error stream helps to classify, also when the protocol error is terse ("exit 1").
   const evidence = [reported, receipt.stderr?.replace(ansi, '').slice(-4000)].filter(Boolean).join('\n');
-  const code = kinds.find(([, pattern]) => pattern.test(evidence))?.[0];
+  const code = classifyHelperFailure(evidence);
   const message = sanitizeHelperMessage(reported, redact);
   return { ...(code && { code }), ...(message && { message }), diagnostics };
 }

@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { dirname, isAbsolute, join, relative, win32 } from 'node:path';
 import { windowsArgument } from '../../../../packages/contracts/src/windows-command-line.ts';
 import { DelegationError } from './delegation-ledger.ts';
@@ -17,7 +18,7 @@ import type { WriterJob } from './project-writer-jobs.ts';
 import { jobHelper, jobHelperFailed, jobHelperNow, type JobHelper } from './windows-job-helper.ts';
 import { stageClaudeHelpProfile } from '../help/claude-profile.ts';
 import { cursorHelpCommands } from '../help/cursor-profile.ts';
-import { antigravityExchange, antigravityProfile } from './external-antigravity.ts';
+import { antigravityExchange, antigravityProfile, antigravityTransportLimit, resetAntigravityProfile } from './external-antigravity.ts';
 
 // The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
 const helperRunMaxMs = 1_800_000;
@@ -254,11 +255,14 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
     };
     const deadline = timeoutMs === undefined ? undefined : setTimeout(stop, timeoutMs);
     signal.addEventListener('abort', stop, { once: true });
+    const outputLimit = () => {
+      reason ??= 'external-cli-output-limit';
+      stop();
+    };
     const countOutput = (bytes: number) => {
       size += bytes;
-      if (size > helperOutputLimit) {
-        reason ??= 'external-cli-output-limit';
-        stop();
+      if (size > (dialogue ? antigravityTransportLimit : helperOutputLimit)) {
+        outputLimit();
         return false;
       }
       return true;
@@ -271,8 +275,7 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
     const collect = (stream: 0 | 1) => (chunk: Buffer) => {
       firstOutput ??= performance.now() - started;
       if (dialogue) {
-        // Count transport bytes against the existing limit, but keep neither raw ACP frames nor stderr.
-        if (!stopped && countOutput(chunk.length) && stream === 0) dialogue.receive(chunk);
+        if (!stopped && countOutput(chunk.length) && !dialogue.receive(chunk, stream)) outputLimit();
         return;
       }
       output?.(stream, chunk);
@@ -414,6 +417,13 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
   let runner: Promise<JobHelper | undefined> | undefined;
   const prepareJob = () => job && process.platform === 'win32' ? runner ??= jobHelper() : undefined;
   const loginTimeoutMs = options.loginTimeoutMs ?? loginDeadline;
+  const antigravityActivity = new Set<Promise<unknown>>();
+  const minimalAntigravitySettings = new Set<string>();
+  const useAntigravityProfile = <T>(run: () => Promise<T>) => {
+    const active = run().finally(() => { antigravityActivity.delete(active); });
+    antigravityActivity.add(active);
+    return active;
+  };
   const credentials = options.geminiCredentials;
   const geminiAuth = (): GeminiAuth => {
     let keyReadFailed = false;
@@ -437,29 +447,73 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
       if (provider === 'antigravity_cli') {
         const root = options.root;
         if (!root) return { installation: 'unknown' };
-        const profile = () => antigravityProfile(root, owner);
-        return {
-          identity: file,
-          prepare: async () => { await prepareJob(); },
-          async probe(args, stop) {
+        const profile = () => antigravityProfile(root, owner, minimalAntigravitySettings.has(file));
+        const probe = (args: string[], stop: AbortSignal) => useAntigravityProfile<CliReceipt>(async () => {
+          const run = async () => {
             const { cwd, environment, selectors } = profile();
             if (args[0] === '--version') {
               return runHelperProcess({ file, args, cwd, environment, signal: stop, timeoutMs: probeDeadline });
             }
             const dialogue = antigravityExchange(cwd);
             const receipt = await runHelperProcess({ file, args: [...args, ...selectors], cwd, environment, signal: stop,
-              timeoutMs: probeDeadline, job, jobRunner: await prepareJob(), dialogue });
-            return dialogue.result(receipt);
-          },
+              timeoutMs: 60_000, job, jobRunner: await prepareJob(), dialogue });
+            const result = dialogue.result(receipt);
+            return result.exit === null && !result.reason && !result.orphans && !stop.aborted
+              ? { ...result, probeIssue: 'timeout' as const } : result;
+          };
+          let receipt = await run();
+          if (receipt.probeIssue === 'antigravity-settings-rejected' && !minimalAntigravitySettings.has(file)) {
+            minimalAntigravitySettings.add(file);
+            receipt = await run();
+          }
+          return args[0] === 'acp' && minimalAntigravitySettings.has(file) && !receipt.probeIssue
+            ? { ...receipt, probeIssue: 'antigravity-settings-rejected' } : receipt;
+        });
+        return {
+          identity: file,
+          prepare: async () => { await prepareJob(); },
+          probe,
           async authenticate(args, action, stop) {
+            if (action.action === 'logout') {
+              // Keep the current profile available until the helpers already using it have finished.
+              while (antigravityActivity.size) await delay(100, undefined, { signal: stop });
+              stop.throwIfAborted();
+              resetAntigravityProfile(root);
+              minimalAntigravitySettings.clear();
+              return;
+            }
             if (action.action !== 'cli' || !job || process.platform !== 'win32') throw new DelegationError('external-auth-unavailable');
+            const ready = (receipt: CliReceipt) => receipt.exit === 0 && receipt.stdout === 'ready' && !receipt.orphans && !receipt.reason;
+            // Discover any settings fallback before the interactive process reads the file.
+            const initial = await probe(['acp'], stop);
+            if (ready(initial)) return initial;
             const { cwd, environment, selectors } = profile();
-            const receipt = await runHelperProcess({ file, args: [...args, ...selectors], cwd, environment, signal: stop,
-              timeoutMs: loginTimeoutMs, job, jobRunner: await prepareJob(), console: true });
-            stop.throwIfAborted();
-            if (receipt.exit !== 0 || receipt.reason || receipt.orphans) throw new DelegationError('external-auth-failed');
+            const consoleStop = new AbortController();
+            const signal = AbortSignal.any([stop, AbortSignal.timeout(loginTimeoutMs)]);
+            const jobRunner = await prepareJob();
+            const login = runHelperProcess({ file, args: [...args, ...selectors], cwd, environment,
+              signal: AbortSignal.any([signal, consoleStop.signal]), job, jobRunner, console: true });
+            let closed = false;
+            const ended = login.then(() => { closed = true; });
+            try {
+              while (!closed) {
+                await Promise.race([ended, delay(1_000, undefined, { signal })]);
+                if (closed) break;
+                const verified = await probe(['acp'], signal);
+                if (ready(verified)) return verified;
+              }
+            } catch (error) {
+              if (!signal.aborted || stop.aborted) throw error;
+            } finally {
+              consoleStop.abort();
+              await ended;
+            }
+            // Some versions finish the terminal with a nonzero exit after the keyring has already been updated.
+            const verified = await probe(['acp'], stop);
+            if (ready(verified)) return verified;
+            throw new DelegationError(signal.aborted ? 'external-auth-timeout' : 'external-auth-failed');
           },
-          async run(args, copy, stop, release, timeoutMs, streaming) {
+          run: (args, copy, stop, release, timeoutMs, streaming) => useAntigravityProfile(async () => {
             const { environment, selectors } = profile();
             const jobRunner = await prepareJob();
             const cwd = copy.work.root;
@@ -469,7 +523,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             const receipt = await runHelperProcess({ file, args: [...args, ...selectors], cwd, environment, signal: stop,
               timeoutMs, job, jobRunner, ...streaming, stdout: undefined, dialogue });
             return dialogue.result(receipt);
-          },
+          }),
         };
       }
       // OEP may still have an old PATH when the owner installs Node, or OEP installs an npm CLI, while the workbench is

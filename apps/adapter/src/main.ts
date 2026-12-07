@@ -760,7 +760,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const helperRefs = new Map(helperProviders.map(provider => [provider, doctor.setItem('helpers', provider, () => {
     const status = external.status(provider);
     const active = store.external.settings(provider).enabled;
-    return { reason: helperDoctorReason(status), status: helperDoctorState(status),
+    return { reason: helperDoctorReason(status, provider), status: helperDoctorState(status, provider),
       values: { provider, preview: enabledPreviews().includes('externalAgents'), active, ...status } };
   })]));
   doctor.readFrom('helpers', () => {
@@ -1725,7 +1725,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { provider, ...extra } = await body(request);
       if (!isProvider(provider) || Object.keys(extra).length) throw invalidExternal();
       const result = await external.refresh(provider);
-      doctor.observe('helpers', { status: helperDoctorState(result) === 'ok' ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
+      doctor.observe('helpers', { status: helperDoctorState(result, provider), reason: helperDoctorReason(result, provider) }, helperRefs.get(provider));
       send(response, 200, result);
       return;
     }
@@ -1742,7 +1742,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
       if (response.destroyed) return;
       if ('status' in result) {
-        doctor.observe('helpers', { status: helperDoctorState(result.status), reason: helperDoctorReason(result.status) }, helperRefs.get(provider));
+        doctor.observe('helpers', { status: helperDoctorState(result.status, provider), reason: helperDoctorReason(result.status, provider) }, helperRefs.get(provider));
       }
       response.end(JSON.stringify(result) + '\n');
       return;

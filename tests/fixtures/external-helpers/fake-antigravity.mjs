@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const privateText = 'synthetic-account@example.test https://example.test/sign-in?state=synthetic-private-state';
+const naturalReply = 'Passed 4/5 tests. git@github.com:org/repo and user@example.com.';
 
 export async function fakeAntigravity(flags, mode) {
   const env = process.env;
@@ -19,14 +20,23 @@ export async function fakeAntigravity(flags, mode) {
   assert.equal(flags[0], 'acp');
   const arg = name => flags[flags.indexOf(name) + 1];
   assert.equal(arg('--gemini-dir'), home);
-  assert.equal(arg('--app-data-dir'), 'antigravity-cli');
-  assert.equal(arg('--log-file'), 'NUL');
+  assert.match(arg('--app-data-dir'), /^antigravity-cli(?:-[a-f0-9-]+)?$/);
+  assert.equal(flags.includes('--log-file'), false);
   assert.ok(flags.includes('--include-default-customizations=false'));
   assert.ok(flags.includes('--disable-telemetry'));
   assert.equal(flags.includes('--continue'), false);
   const settings = JSON.parse(readFileSync(join(home, arg('--app-data-dir'), 'settings.json'), 'utf8'));
-  assert.equal(settings.agentMode, 'accept-edits');
-  assert.equal(settings.allowNonWorkspaceAccess, false);
+  if (mode === 'agy-settings-legacy') {
+    if (settings.agentMode !== undefined) {
+      console.error('Unknown setting agentMode ' + privateText);
+      process.exitCode = 1;
+      return;
+    }
+    assert.deepEqual(Object.keys(settings), ['permissions']);
+  } else {
+    assert.equal(settings.agentMode, 'accept-edits');
+    assert.equal(settings.allowNonWorkspaceAccess, false);
+  }
   for (const tool of ['command', 'mcp', 'read_url', 'execute_url', 'download_url']) {
     assert.ok(settings.permissions.deny.includes(tool + '(*)'));
   }
@@ -37,12 +47,17 @@ export async function fakeAntigravity(flags, mode) {
     event('login');
     console.log(privateText);
     writeFileSync(marker, 'Synthetic sign-in');
+    if (mode === 'agy-settings-legacy') setInterval(() => {}, 1000);
+    if (mode === 'agy-login-nonzero') process.exitCode = 1;
     return;
   }
   const send = data => console.log(JSON.stringify({ jsonrpc: '2.0', ...data }));
   const sessionId = 'synthetic-provider-session';
   let phase = 'initialize';
   let promptId;
+  let large = false;
+  const update = (sessionUpdate, text, fields = {}) =>
+    send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, content: { type: 'text', text }, ...fields } } });
   for await (const line of createInterface({ input: process.stdin })) {
     const message = JSON.parse(line);
     assert.equal(message.jsonrpc, '2.0');
@@ -73,24 +88,42 @@ export async function fakeAntigravity(flags, mode) {
         continue;
       }
       if (message.params.prompt[0].text.includes('edit copy')) writeFileSync('added.txt', 'Synthetic added file');
-      send({ id: 'permission', method: 'session/request_permission', params: { sessionId } });
+      large = message.params.prompt[0].text.endsWith(' reply');
+      if (large) {
+        update('agent_message_chunk', naturalReply);
+        update('tool_call', '', { toolCallId: 'synthetic-tool' });
+        update('tool_call_update', '', { toolCallId: 'synthetic-tool',
+          content: [{ type: 'diff', path: 'synthetic.txt', oldText: 'a'.repeat(600_000), newText: 'b'.repeat(600_000) }] });
+        for (let index = 0; index < 1500; index++) update('agent_thought_chunk', privateText);
+      }
+      send({ id: 'permission', method: 'session/request_permission', params: { sessionId, options: [
+        { kind: 'allow_once', optionId: 'allow', name: 'Allow' }, { kind: 'reject_always', optionId: 'never', name: 'Always reject' },
+        { kind: 'reject_once', optionId: 'once', name: 'Reject' },
+      ] } });
       phase = 'permission';
     } else if (phase === 'permission') {
       assert.equal(message.id, 'permission');
-      assert.deepEqual(message.result, { outcome: { outcome: 'cancelled' } });
+      if (message.result?.outcome?.outcome === 'cancelled') {
+        send({ id: promptId, result: { stopReason: 'cancelled' } });
+        phase = 'done';
+        continue;
+      }
+      assert.deepEqual(message.result, { outcome: { outcome: 'selected', optionId: 'once' } });
       send({ id: 'terminal', method: 'terminal/create', params: { sessionId } });
       phase = 'terminal';
     } else {
       assert.equal(phase, 'terminal');
       assert.equal(message.id, 'terminal');
       assert.equal(message.error.code, -32601);
-      const update = (sessionUpdate, text) =>
-        send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, content: { type: 'text', text } } } });
       update('agent_thought_chunk', privateText);
       update('tool_call_update', privateText);
       update('agent_message_chunk', 'O');
       update('agent_message_chunk', 'K');
-      send({ id: promptId, result: { stopReason: 'end_turn' } });
+      const final = JSON.stringify({ jsonrpc: '2.0', id: promptId, result: { stopReason: 'end_turn' } }) + '\n';
+      process.stdout.write(final.slice(0, 12));
+      // Separate the writes so the client also exercises incomplete frame buffering.
+      await new Promise(resolve => setTimeout(resolve, 20));
+      process.stdout.write(final.slice(12));
       phase = 'done';
     }
   }

@@ -12,7 +12,7 @@ export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 
 export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' | 'remove-key' } | { action: 'key'; key: string };
 // Why the last check could not finish: it ran out of time, or the CLI could not be started or read. It carries no
 // paths or provider output.
-export type HelperIssue = 'timeout' | 'failed' | 'options-probe-failed' | 'options-probe-timeout';
+export type HelperIssue = 'timeout' | 'failed' | 'options-probe-failed' | 'options-probe-timeout' | 'antigravity-settings-rejected';
 export type HelperStatus = {
   installation: 'unknown' | 'missing' | 'detected' | 'unsupported';
   issue?: HelperIssue;
@@ -36,12 +36,13 @@ export const helperReady = (status: HelperStatus) => status.installation === 'de
 // Doctor reports whether the CLI was found, whether it is signed in, whether it accepts OEP's arguments, and its version.
 // A CLI that rejects the arguments is still offered (it is a warning, not a gate): the check reads the CLI's help, and a
 // CLI may accept more than its help lists.
-export const helperDoctorReason = (status: HelperStatus) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
+export const helperDoctorReason = (status: HelperStatus, provider?: Provider) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
   status.installation === 'unsupported' ? 'failed' : status.geminiKeyReadFailed ? 'gemini-key-read-failed' :
-    status.installation === 'detected' && status.login !== 'signedIn' && status.login !== 'unknown' ? 'signed-out' :
+    status.installation === 'detected' && status.login !== 'signedIn' &&
+      !(provider === 'antigravity_cli' && status.login === 'unknown') ? 'signed-out' :
     status.arguments ? 'arguments-rejected' : undefined);
-export const helperDoctorState = (status: HelperStatus) => helperReady(status) && !helperDoctorReason(status) ? 'ok' :
-  helperDoctorReason(status) ? 'degraded' : 'unknown';
+export const helperDoctorState = (status: HelperStatus, provider?: Provider) => helperReady(status) && !helperDoctorReason(status, provider) ? 'ok' :
+  helperDoctorReason(status, provider) ? 'degraded' : 'unknown';
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];
 // Restricted mode requires Claude Code 2.1.248 or later, where the tool is named Agent.

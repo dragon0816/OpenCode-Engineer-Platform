@@ -13,6 +13,7 @@ const checkIssues = {
   failed: message('externalHelpers.issue.failed'),
   'options-probe-failed': message('externalHelpers.issue.options-probe-failed'),
   'options-probe-timeout': message('externalHelpers.issue.options-probe-timeout'),
+  'antigravity-settings-rejected': message('externalHelpers.issue.antigravity-settings-rejected'),
 };
 const node = (tag, text) => {
   const element = document.createElement(tag);
@@ -296,8 +297,9 @@ export function openExternalLogin(setting, opener, onChange) {
   const signIn = node('button', account);
   signIn.type = 'submit';
   const device = button(message('externalHelpers.login.device'), () => change({ action: 'device' }));
-  const signOut = button(message('externalHelpers.login.signOut'), () => change({ action: 'logout' }));
-  signOut.hidden = isAntigravity;
+  const signOut = button(isAntigravity ? message('externalHelpers.login.antigravityReset') : message('externalHelpers.login.signOut'), () => {
+    if (!isAntigravity || window.confirm(t('externalHelpers.login.antigravityConfirmReset'))) void change({ action: 'logout' });
+  });
   const cancel = button(message('externalHelpers.login.cancel'), () => promptAction('cancel'));
   cancel.dataset.loginCancel = '';
   const advanced = node('details');
@@ -391,8 +393,8 @@ export function openExternalLogin(setting, opener, onChange) {
     }
     device.hidden = setting.provider !== 'codex_cli';
     cancel.hidden = !exchange;
-    signOut.disabled = busy || !installed || status.geminiKeySource === 'google-environment' ||
-      !['signedIn', 'reauthRequired', 'probeFailed'].includes(status.login);
+    signOut.disabled = busy || !installed || !isAntigravity && (status.geminiKeySource === 'google-environment' ||
+      !['signedIn', 'reauthRequired', 'probeFailed'].includes(status.login));
   }
   async function readPrompt(id) {
     if (exchange !== id || stop.signal.aborted) return;

@@ -308,8 +308,8 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
     fake.mode('agy-unknown');
     const unknown: HelperStatus = await json(await api.post(settings + '/recheck', { provider }));
     assert.deepEqual(unknown, { installation: 'detected', version: '1.5.25', login: 'unknown' });
-    assert.equal(helperDoctorState(unknown), 'unknown');
-    fake.mode('normal');
+    assert.equal(helperDoctorState(unknown, provider), 'unknown');
+    fake.mode('agy-settings-legacy');
     page = await chromium(join(root, 'c'));
     await page.command('Page.navigate', { url: adapter.pairURL() });
     await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
@@ -346,7 +346,8 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
     page = undefined;
 
     const configured = (await json(await api.get(settings))).find((setting: { provider: Provider }) => setting.provider === provider);
-    assert.deepEqual(configured.status, { installation: 'detected', version: '1.5.25', login: 'signedIn' });
+    assert.deepEqual(configured.status, { installation: 'detected', version: '1.5.25', login: 'signedIn',
+      issue: 'antigravity-settings-rejected' });
     await json(await api.post(settings, { provider, revision: configured.revision, enabled: true }));
     const { revision } = await json(await api.get('/api/agents'));
     const { agent } = await json(await api.post('/api/agents', { revision, name: 'Synthetic Antigravity assistant', modelSource: provider }), 201);
@@ -371,7 +372,8 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
         assert.equal(run.external?.issue?.code, 'external-cli-sign-in');
       } else {
         assert.equal(run.state, 'verified', JSON.stringify(run.external?.issue));
-        assert.equal(run.external?.reply, 'OK');
+        assert.equal(run.external?.reply, task === 'reply'
+          ? 'Passed 4/5 tests. git@github.com:org/repo and user@example.com.\n\nOK' : 'OK');
         assert.equal(run.external?.helperSession, undefined);
         if (task === 'edit copy') {
           const { copyDirectory, manifestSha256 } = run.external!;
@@ -390,6 +392,9 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
     assert.equal(download.status, 200);
     for (const bytes of Object.values(unzipSync(new Uint8Array(await download.arrayBuffer())))) noAuthData(strFromU8(bytes));
     noAuthData(readFileSync(join(root, 'web-turns.jsonl'), 'utf8'));
+    const reset = await json(await api.post(settings + '/auth', { provider, action: 'logout' }));
+    assert.equal(reset.login, 'signedOut');
+    assert.equal(existsSync(fixtureEvents), false, 'the retired profile was removed');
   } finally {
     await page?.close();
     await adapter.close();

@@ -261,7 +261,7 @@ export class ExternalDelegations {
   private check(provider: Provider, signal = this.closing.signal, again = false) {
     if (this.options.executor) this.pendingChecks.set(provider, (this.pendingChecks.get(provider) ?? 0) + 1);
     const turn = this.checks.then(() => signal.aborted ? undefined :
-      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal]), again));
+      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(provider === 'antigravity_cli' ? 90_000 : 30_000), signal]), again));
     this.checks = turn.catch(() => {});
     return turn.finally(() => {
       if (!this.options.executor) return;

@@ -34,6 +34,7 @@ const advice = {
   'signed-out': ['Sign in from Settings → Model providers → the helper → Manage sign-in.', '到「設定 → 模型提供者 → 該幫手 → 登入管理」登入。'],
   'options-probe-failed': ['The Gemini --help probe failed. OEP will use the legacy tool exclusion flag.', '無法讀取 Gemini 的 --help 選項清單。OEP 將使用舊版工具排除參數。'],
   'options-probe-timeout': ['The Gemini --help probe timed out. OEP will use the legacy tool exclusion flag.', '讀取 Gemini 的 --help 選項清單逾時。OEP 將使用舊版工具排除參數。'],
+  'antigravity-settings-rejected': ['Antigravity rejected the profile settings. OEP retried with the tool deny rules only.', 'Antigravity 拒絕設定檔。OEP 已僅保留工具封鎖規則並重試。'],
   'gemini-key-read-failed': ['OEP could not read the saved Gemini API key and will use an available fallback.', 'OEP 無法讀取已儲存的 Gemini API 金鑰，將使用可用的備援方式。'],
   'arguments-rejected': ['This version of the CLI does not accept the arguments OEP passes, so its turns would fail. Update the CLI, then recheck the helper in Settings; the helper row shows what the CLI said.', '這個版本的命令列程式不接受 OEP 傳給它的參數，它的回合會失敗。請更新這個命令列程式，再到設定重新檢查該幫手；幫手那一列會顯示它回報的內容。'],
   failed: ['Make sure the CLI runs in a terminal under your Windows account, then recheck.', '確認命令列程式能以你的 Windows 帳號在終端機執行，再重新檢查。'],

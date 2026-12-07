@@ -2,7 +2,7 @@ import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
 import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, geminiPolicyFlags, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
   type GeminiRunPolicy, type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
-import { helperFailure, helperFailureDetail, sanitizeHelperMessage } from './external-failure.ts';
+import { helperFailure, helperFailureDetail, sanitizeHelperMessage, type HelperFailureCode } from './external-failure.ts';
 import type { LoginRelay } from './external-login.ts';
 import { UnverifiedWorkspaceCleanup, workspaceTask } from './workspace-task.ts';
 import type { WorkspaceTask } from './workspace-task-worker.ts';
@@ -18,6 +18,8 @@ type Copy = WorkspaceTask['stageCopy']['result']['staged'];
 export type CliReceipt = {
   exit: number | null; stdout: string; members: number; orphans: number;
   stderr?: string;
+  failureCode?: HelperFailureCode;
+  probeIssue?: HelperIssue;
   reason?: 'external-cli-output-limit' | 'external-cli-start-failed' | typeof geminiCopyReset;
 };
 // A helper CLI found on this computer. It runs directly under the owner's Windows account.
@@ -32,7 +34,7 @@ export type HelperCli = {
   geminiKeyStorage?: true;
   prepare?(): Promise<void>;
   probe(args: string[], signal: AbortSignal): Promise<CliReceipt>;
-  authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void>;
+  authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void | CliReceipt>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>> &
     { helpEnvironment?: Record<string, string>; helpPrepare?: string[]; geminiPolicy?: GeminiRunPolicy;
       onGeminiKeyRead?: (failed: boolean) => void }, signal: AbortSignal,
@@ -61,6 +63,7 @@ export class ExternalExecutionUnknown extends Error {
 export function cliReply<T>(provider: Provider, receipt: CliReceipt, released: boolean, parse: () => T,
   redact: (text: string) => string = text => text): T {
   const failed = (fallback: string) => {
+    if (provider === 'antigravity_cli') return new DelegationError(receipt.failureCode ?? fallback);
     // The secrets OEP knows are removed from the whole output first. What is kept of it is cut afterwards: a secret that
     // the cut ran through would leave a piece no later removal recognizes.
     const failure = helperFailure(provider, receipt, redact);
@@ -162,7 +165,14 @@ export class ExternalExecutor {
       if (this.status(provider).installation !== 'detected') throw new DelegationError('external-cli-unsupported');
       if (!candidate?.authenticate) throw new DelegationError('external-auth-unavailable');
       try {
-        await candidate.authenticate(cliAuthArgs(provider, action.action), action, signal, relay);
+        const verified = await candidate.authenticate(cliAuthArgs(provider, action.action), action, signal, relay);
+        if (provider === 'antigravity_cli' && verified?.exit === 0 && verified.stdout === 'ready') {
+          signal.throwIfAborted();
+          const status = { ...this.status(provider), login: 'signedIn' as const, ...(verified.probeIssue && { issue: verified.probeIssue }) };
+          this.#status.set(provider, status);
+          this.#ready.set(provider, candidate);
+          return status;
+        }
         if (provider === 'gemini_cli' && action.action === 'cli') this.#geminiGoogleSignInDiscontinued = false;
       } catch (error) {
         this.#noteHelperFailure(provider, error);
@@ -172,7 +182,7 @@ export class ExternalExecutor {
         throw error;
       }
       await this.#probe(provider, signal);
-      if ((relay || provider === 'antigravity_cli') && this.status(provider).login !== 'signedIn') {
+      if ((relay || provider === 'antigravity_cli' && action.action === 'cli') && this.status(provider).login !== 'signedIn') {
         throw new DelegationError('external-auth-failed');
       }
       return this.status(provider);
@@ -209,6 +219,7 @@ export class ExternalExecutor {
       ...(candidate.geminiKeyStorage && { geminiKeyStorage: true }) };
     if (!checkLogin) { record(detected); return candidate; }
     const auth = await candidate.probe(cliArgs(provider, 'login'), signal);
+    if (auth.probeIssue) detected.issue = auth.probeIssue;
     stopped(auth);
     signal.throwIfAborted();
     if (auth.reason || auth.exit === null) return record(detected);
@@ -217,6 +228,7 @@ export class ExternalExecutor {
     const status: HelperStatus = { ...detected, ...details,
       ...(provider === 'gemini_cli' && this.#geminiGoogleSignInDiscontinued && { geminiGoogleSignInDiscontinued: true }) };
     if (details.login !== 'signedIn') return record(status);
+    if (provider === 'antigravity_cli') return record(status, candidate);
     // The helper is ready from here on, whatever the argument check below finds or fails to find.
     const key = argumentCheckKey(provider, version, candidate);
     const known = this.#arguments.get(key);
