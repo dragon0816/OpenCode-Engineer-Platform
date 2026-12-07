@@ -46,6 +46,9 @@ test('the helper catalog probes without prompting and conversation selections re
       await json(await api.post(settings, { provider, revision, enabled: true }));
     }
     assert.equal(cli.launches(), 0, 'model discovery never launched a prompt');
+    const second = executor.models('antigravity_cli').find(item => item.id === 'synthetic-agy-b');
+    assert.deepEqual(second?.efforts, ['medium', 'max']);
+    assert.equal(second?.defaultEffort, 'medium');
     const { agents } = await json(await api.get('/api/agents'));
     const main = agents.find((item: { id: string }) => item.id === 'main');
     sessions = `/api/agents/main/workspaces/${main.workspaces[0].id}/sessions`;

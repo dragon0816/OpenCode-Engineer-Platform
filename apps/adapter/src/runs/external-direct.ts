@@ -450,6 +450,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
         if (!root) return { installation: 'unknown' };
         const profile = () => antigravityProfile(root, owner, minimalAntigravitySettings.has(file));
         let models: ReturnType<ReturnType<typeof antigravityExchange>['models']> = [];
+        let canInspectModels = false;
         const probe = (args: string[], stop: AbortSignal) => useAntigravityProfile<CliReceipt>(async () => {
           const run = async () => {
             const { cwd, environment, selectors } = profile();
@@ -461,6 +462,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
               timeoutMs: 60_000, job, jobRunner: await prepareJob(), dialogue });
             const result = dialogue.result(receipt);
             models = result.exit === 0 && result.stdout === 'ready' && !result.orphans ? dialogue.models() : [];
+            canInspectModels = Boolean(models.length && dialogue.canInspectModels());
             return result.exit === null && !result.reason && !result.orphans && !stop.aborted
               ? { ...result, probeIssue: 'timeout' as const } : result;
           };
@@ -476,7 +478,17 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           identity: file,
           prepare: async () => { await prepareJob(); },
           probe,
-          modelCatalog: async () => models,
+          modelCatalog: async (stop: AbortSignal) => {
+            if (!canInspectModels) return models;
+            return useAntigravityProfile(async () => {
+              const { cwd, environment, selectors } = profile();
+              const dialogue = antigravityExchange(cwd, undefined, undefined, true);
+              const receipt = await runHelperProcess({ file, args: ['acp', ...selectors], cwd, environment, signal: stop,
+                timeoutMs: probeDeadline, job, jobRunner: await prepareJob(), dialogue });
+              const found = dialogue.models();
+              return !receipt.orphans && found.length ? found : models;
+            });
+          },
           async authenticate(args, action, stop) {
             if (action.action === 'logout') {
               // Keep the current profile available until the helpers already using it have finished.

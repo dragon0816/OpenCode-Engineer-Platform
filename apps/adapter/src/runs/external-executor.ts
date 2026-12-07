@@ -157,7 +157,9 @@ export class ExternalExecutor {
     let candidate: HelperCli | undefined;
     try { candidate = await this.#probe(provider, signal); }
     catch { this.#ready.delete(provider); this.#status.set(provider, unavailableHelper); return this.status(provider); }
-    await Promise.race([Promise.all([this.argumentsChecked(provider), candidate && this.#refreshModels(provider, candidate, signal, again)]),
+    // Explicit rechecks return the refreshed catalog. Startup status checks publish readiness while discovery runs.
+    const models = candidate && this.#refreshModels(provider, candidate, signal, again);
+    await Promise.race([Promise.all([this.argumentsChecked(provider), again && models]),
       new Promise<void>(resolve => { if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true }); })]);
     return this.status(provider);
   }
@@ -168,9 +170,19 @@ export class ExternalExecutor {
     const key = argumentCheckKey(provider, version, candidate);
     if (!again && this.#models.get(provider)?.key === key) return;
     try {
-      const models = (await discoverHelperModels(provider, candidate, AbortSignal.any([signal, AbortSignal.timeout(8_000)])))
+      const budget = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+      const pending = discoverHelperModels(provider, candidate, budget, provider === 'gemini_cli' ? async () => {
+        const help = await this.#readGeminiHelp(candidate, version);
+        return 'receipt' in help ? help.receipt.stdout : '';
+      } : undefined);
+      const catalog = await Promise.race([pending, new Promise<undefined>(resolve => {
+        if (budget.aborted) resolve(undefined);
+        else budget.addEventListener('abort', () => resolve(undefined), { once: true });
+      })]);
+      if (!catalog || signal.aborted) return;
+      const models = catalog
         .filter(model => this.#redact(model.id) === model.id && (!model.name || this.#redact(model.name) === model.name));
-      if (this.#ready.get(provider) === candidate && !signal.aborted) this.#models.set(provider, { key, models });
+      if (this.#ready.get(provider) === candidate) this.#models.set(provider, { key, models });
     } catch { /* Discovery cannot make a signed-in helper unavailable. */ }
   }
 
@@ -189,6 +201,7 @@ export class ExternalExecutor {
           const status = { ...this.status(provider), login: 'signedIn' as const, ...(verified.probeIssue && { issue: verified.probeIssue }) };
           this.#status.set(provider, status);
           this.#ready.set(provider, candidate);
+          void this.#refreshModels(provider, candidate, signal, true);
           return status;
         }
         if (provider === 'gemini_cli' && action.action === 'cli') this.#geminiGoogleSignInDiscontinued = false;
@@ -200,7 +213,7 @@ export class ExternalExecutor {
         throw error;
       }
       const ready = await this.#probe(provider, signal);
-      if (ready) await this.#refreshModels(provider, ready, signal, true);
+      if (ready) void this.#refreshModels(provider, ready, signal, true);
       if ((relay || provider === 'antigravity_cli' && action.action === 'cli') && this.status(provider).login !== 'signedIn') {
         throw new DelegationError('external-auth-failed');
       }

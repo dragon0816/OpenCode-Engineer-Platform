@@ -61,7 +61,7 @@ function helpOption(help: string, flag: string) {
   return lines.slice(start, end === -1 ? start + 3 : Math.min(end, start + 3)).join(' ');
 }
 
-export async function discoverHelperModels(provider: Provider, cli: HelperCli, signal: AbortSignal): Promise<HelperModel[]> {
+export async function discoverHelperModels(provider: Provider, cli: HelperCli, signal: AbortSignal, geminiHelp?: () => Promise<string>): Promise<HelperModel[]> {
   if (provider === 'codex_cli') {
     const found = await cli.modelCatalog?.(signal).catch(() => []);
     // Older Codex versions do not have app-server. Keep the CLI's automatic model as the default.
@@ -84,13 +84,15 @@ export async function discoverHelperModels(provider: Provider, cli: HelperCli, s
     const models = cursorModels(await ask(['models']));
     return models.length ? models : cursorModels(await ask(['--list-models']));
   }
-  const help = await ask(['--help']);
-  const modelOption = helpOption(help, '--model');
   if (provider === 'gemini_cli') {
     const models = await ask(['--list-models', '--output-format', 'json']);
     const listed = listOutput(models);
-    return listed.length ? listed : modelOption ? catalog(['auto', 'pro', 'flash', 'flash-lite']) : [];
+    if (listed.length) return listed;
+    const help = await (geminiHelp?.() ?? ask(['--help']));
+    return helpOption(help, '--model') ? catalog(['auto', 'pro', 'flash', 'flash-lite']) : [];
   }
+  const help = await ask(['--help']);
+  const modelOption = helpOption(help, '--model');
   if (!modelOption) return [];
   const effortOption = helpOption(help, '--effort') ?? '';
   const efforts = effortLevels.filter(level => new RegExp(`\\b${level}\\b`, 'i').test(effortOption));
@@ -146,6 +148,7 @@ export function antigravityModelOptions(value: unknown) {
   const models = model ? catalog(values(model).map(item => ({ id: item?.value, name: item?.name, efforts: item?.efforts,
     ...(item?.value === model.currentValue && { efforts: levels, defaultEffort: effort?.currentValue }) }))) :
     catalog(objectRecord(config?.models)?.availableModels);
-  return { models, modelOption: typeof model?.id === 'string' ? model.id : undefined,
-    effortOption: typeof effort?.id === 'string' ? effort.id : undefined, effortLevels: levels };
+  return { models, modelOption: typeof model?.id === 'string' ? model.id : undefined, currentModel: model?.currentValue,
+    effortOption: typeof effort?.id === 'string' ? effort.id : undefined, effortLevels: levels,
+    defaultEffort: validEffort(effort?.currentValue) && levels.includes(effort.currentValue) ? effort.currentValue : undefined };
 }
