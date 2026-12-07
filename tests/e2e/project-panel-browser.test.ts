@@ -19,7 +19,11 @@ test('the project panel works in Chromium at 390 px and 1440 px in English and T
   git('add', '.');
   git('commit', '-qm', 'Add synthetic file');
   git('branch', 'synthetic-' + 'long'.repeat(25));
+  const remote = join(scratch, 'origin.git');
+  git('init', '--bare', remote);
+  git('remote', 'add', 'origin', remote);
   writeFileSync(path, 'after\n');
+  writeFileSync(join(root, '.env'), 'SYNTHETIC_MODE=example\n');
   const parent = await project('Synthetic panel project', root);
   const child = await project('Synthetic helper', root);
   for (let i = 0; i < 5; i++) seed(parent, child, `Synthetic finished task ${i}`, 'succeeded', 'codex_cli');
@@ -85,6 +89,11 @@ test('the project panel works in Chromium at 390 px and 1440 px in English and T
           await click('.project-panel-dirty button:last-child');
           assert.equal(git('branch', '--show-current'), 'synthetic');
           assert.equal(await page.evaluate(query('#project-panel-git select') + '.value'), 'refs/heads/synthetic');
+          await click('[data-project-form="commit"] summary');
+          assert.deepEqual(await page.evaluate("[...document.querySelectorAll('.project-panel-stage-files li')].map(el => el.textContent)"),
+            ['.env', 'sample.txt']);
+          assert.match(await page.evaluate<string>(query('[data-project-form="commit"] form p') + '.textContent'),
+            locale === 'en' ? /secrets/ : /敏感資料/);
 
           if (!cancelled) {
             await panelJSON(await api.post(`/api/delegations/${queued}/cancel`, {}));
@@ -103,7 +112,7 @@ test('the project panel works in Chromium at 390 px and 1440 px in English and T
     await wait('#project-panel-git .project-panel-row:nth-child(2) button');
     await click('#project-panel-git .project-panel-row:nth-child(2) button');
     await wait('.project-changes button');
-    await click('.project-changes button');
+    await page.evaluate("[...document.querySelectorAll('.project-changes button')].find(button => button.textContent.includes('sample.txt')).click()");
     await wait('.project-diff-row[data-change="added"]');
     assert.match(await page.evaluate<string>(query('.project-diff-row[data-change="added"]') + '.textContent'), /after/);
     await click('#project-panel-toggle');

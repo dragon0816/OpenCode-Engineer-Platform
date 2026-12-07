@@ -18,7 +18,9 @@ Open **{{path:10}}** with the ⋯ button next to **New items** in project chat. 
 
 Select a line-count summary to inspect the working tree against HEAD or against the upstream or default branch, when available. **Commit and push** stages the project’s changes and asks for a commit message. **Push** sends the current branch to its upstream and sets tracking on the first push. **Pull** only fast-forwards. Ahead and behind counts use the latest locally known upstream. Git uses your usual credentials on this PC. With a writable project folder, use **Initialize Git** to turn a regular folder into a Git repository.
 
-Use the project terminal for signed commits and repositories that rely on Git hooks or content filters such as Git LFS.
+Review the file list before submitting the commit message. The panel asks you to review it again if the list changes. It flags filenames that may contain secrets and keeps `.oep/` out of the files it stages. Use **Cancel Git operation** to stop a queued or running operation and then check which steps completed.
+
+The panel uses content filters configured in system or global Git settings. Use the terminal for signed commits, linked worktrees, repositories that depend on local hooks, and filters configured only in the repository. Initializing a folder inside another repository requires choosing **Initialize nested repository**.
 
 **Sub-agents** shows live status for delegated runs and an elapsed time while they run. Select a run to open its result or transcript. Expand **Previous agents** to see older finished runs.
 
@@ -32,6 +34,8 @@ Use the project terminal for signed commits and repositories that rely on Git ho
 
 選取行數摘要可查看工作目錄與 HEAD 的差異，或與可用的上游或預設分支比較。「提交並推送」會將專案變更加到暫存區，並請你填寫提交訊息。「推送」會將目前分支送到上游，第一次推送時會設定上游。「拉取」僅能快轉。領先及落後數量依本機已知的最近上游狀態計算。Git 使用你在這台電腦上原有的憑證。若有寫入權限，可用「初始化 Git」將一般資料夾設為 Git 儲存庫。
 
-如需簽署提交，或儲存庫依賴 Git 掛鉤或內容篩選器（例如 Git LFS），請使用專案終端機。
+送出提交訊息前，請先查看檔案清單。清單若有變更，面板會請你重新確認。面板會標示可能含有敏感資料的檔名，並排除 `.oep/` 狀態資料。按「取消 Git 操作」可停止排隊中或正在執行的工作，之後請查看哪些步驟已完成。
+
+面板使用 Git 系統或全域設定的內容篩選器。如需簽署提交、操作連結的工作目錄，或儲存庫依賴本機掛鉤或只在該儲存庫設定的篩選器，請使用專案終端機。若資料夾位於另一個儲存庫內，請選擇「初始化巢狀儲存庫」。
 
 「子智能體」即時顯示委派狀態，執行中的項目會顯示經過時間。選取項目可開啟結果或對話紀錄。展開「先前的子智能體」可查看較早完成的項目。

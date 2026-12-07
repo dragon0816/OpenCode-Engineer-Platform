@@ -355,7 +355,8 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
         committed = true;
       }
       if (!head && !committed) throw new HttpError(409, 'project-git-panel-no-commit');
-      if ([...trusted].some(([key, value]) => /^filter\.lfs\.(process|clean)$/.test(key) && /\bgit(?:-lfs|\s+lfs)\b/i.test(value))) {
+      const lfs = [...trusted].some(([key, value]) => /^filter\.lfs\.(process|clean)$/.test(key) && /\bgit(?:-lfs|\s+lfs)\b/i.test(value));
+      if (lfs && (await git(['lfs', 'ls-files', '--all', '--name-only'])).length) {
         await network(['lfs', 'push', destination, heads + branch], undefined, writableFilters);
       }
       await network(['push', '--porcelain', '--no-follow-tags', '--no-mirror', '--receive-pack=git-receive-pack',

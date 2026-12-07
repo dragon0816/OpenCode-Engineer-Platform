@@ -52,12 +52,13 @@ export async function panelFixture(t: TestContext) {
   }
 
   type Project = Awaited<ReturnType<typeof project>>;
-  function seed(parent: Project, child: Project, task: string, status: 'queued' | 'running' | 'succeeded', provider?: Provider) {
+  function seed(parent: Project, child: Project, task: string, status: 'queued' | 'running' | 'succeeded', provider?: Provider,
+    legacy = false) {
     const id = randomUUID();
     db.delegations.atomic(() => {
       db.delegations.admit(id, randomUUID(), { store: 'web', sessionId: parent.session, runId: randomUUID() },
-        { specialistId: child.id, requestKey: id, task }, 'a'.repeat(64), [], undefined, child.revision,
-        { agentId: child.id, revision: child.revision, parentAgentId: parent.id, parentRevision: parent.revision,
+        { specialistId: child.id, requestKey: id, task }, 'a'.repeat(64), [], undefined, legacy ? undefined : child.revision,
+        legacy ? undefined : { agentId: child.id, revision: child.revision, parentAgentId: parent.id, parentRevision: parent.revision,
           writable: true, provider });
     });
     if (status === 'queued') {
