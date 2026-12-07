@@ -679,6 +679,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   };
   const active = new Set<Promise<void>>();
   const projectPanelLifetime = new AbortController();
+  const projectGitOperations = new Map<string, AbortController>();
   const approvedAlias = (alias: unknown) => {
     if (typeof alias !== 'string' || !runtime.aliases.includes(alias)) throw new HttpError(400, 'unapproved-model');
     return alias;
@@ -1129,15 +1130,35 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         });
         return send(response, 200, {});
       }
-      const write = !['status', 'changes', 'diff'].includes(String(input.action));
+      const { operationId, ...gitInput } = input;
+      if (operationId !== undefined && (typeof operationId !== 'string' || !/^[a-f\d-]{36}$/.test(operationId))) {
+        throw new HttpError(400, 'invalid-json');
+      }
+      const operationKey = operationId && JSON.stringify([csrf, assistant, operationId]);
+      if (gitInput.action === 'cancel') {
+        if (!operationKey || Object.keys(gitInput).length !== 1) throw new HttpError(400, 'invalid-json');
+        projectGitOperations.get(operationKey)?.abort();
+        return send(response, 200, {});
+      }
+      const write = !['status', 'changes', 'diff'].includes(String(gitInput.action));
       const client = new AbortController();
-      if (!write) response.once('close', () => client.abort());
+      if (operationKey && write) {
+        if (projectGitOperations.has(operationKey)) throw new HttpError(409, 'project-folder-conflict');
+        projectGitOperations.set(operationKey, client);
+      }
+      let entered = false;
+      response.once('close', () => { if (!entered || !write) client.abort(); });
       const signal = AbortSignal.any([client.signal, projectPanelLifetime.signal]);
-      const result = await folders.withPanelDirectory(assistant, binding.revision, signal, write, directory => {
-        check();
-        return projectPanelGit(directory, root, binding.defaultBranch, input, signal);
-      });
-      if (!response.destroyed) send(response, 200, result);
+      try {
+        const result = await folders.withPanelDirectory(assistant, binding.revision, signal, write, directory => {
+          check();
+          entered = true;
+          return projectPanelGit(directory, root, binding.defaultBranch, gitInput, signal);
+        });
+        if (!response.destroyed) send(response, 200, result);
+      } catch (error) {
+        if (!response.destroyed) throw signal.aborted ? new HttpError(409, 'project-git-panel-cancelled') : error;
+      } finally { if (operationKey && write) projectGitOperations.delete(operationKey); }
       return;
     }
     if (projectWriter) {

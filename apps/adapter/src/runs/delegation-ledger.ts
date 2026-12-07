@@ -123,9 +123,9 @@ export class DelegationLedger {
       FROM delegations d JOIN agent_work_items w ON w.id=d.work_id JOIN agents a ON a.id=d.target_agent_id
       LEFT JOIN session_ownership o ON o.session_id=d.parent_session_id AND d.parent_store='web'
       LEFT JOIN external_confirmations c ON c.delegation_id=d.id LEFT JOIN external_snapshots s ON s.id=c.snapshot_id
-      WHERE (o.agent_id=? AND COALESCE(json_extract(w.payload, '$.project.parentRevision'), ?)=?)
+      WHERE (o.agent_id=? AND json_extract(w.payload, '$.project.parentRevision')=?)
          OR (w.agent_id=? AND json_extract(w.payload, '$.projectRevision')=?)
-      ORDER BY d.created_at DESC, d.id DESC`).all(agent, revision, revision, agent, revision);
+      ORDER BY d.created_at DESC, d.id DESC`).all(agent, revision, agent, revision);
     return rows.map(({ awaiting, name, task, ...row }) => ({ ...row,
       status: awaiting ? 'awaiting_confirmation' : row.status,
       title: redact(String(task || name)).trim().split(/\r?\n/, 1)[0].slice(0, 160) }));

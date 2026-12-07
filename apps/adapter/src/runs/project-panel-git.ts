@@ -1,11 +1,12 @@
-import { constants, lstatSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, constants, lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HttpError } from '../http/errors.ts';
 import { classify } from '../knowledge-git/git.ts';
 import { diffSide, gitCommand, gitMetadata, gitOnPath, projectDiffBytes, projectGitBase, projectGitFilters,
-  projectPathKey } from './project-file-git.ts';
+  parseProjectPorcelain, projectPathKey } from './project-file-git.ts';
 import { projectRepoUrl } from './project-repository.ts';
 import { openWorkspaceFile, scopedPath } from './workspace.ts';
 
@@ -14,9 +15,9 @@ type Change = { path: string; added: number; removed: number };
 const heads = 'refs/heads/';
 const tracking = 'refs/remotes/';
 const localConfig: [string, string][] = [
-  ['core.hooksPath', '/dev/null'], ['core.askPass', ''], ['core.sshCommand', 'ssh -o BatchMode=yes'],
+  ['core.hooksPath', '/dev/null'], ['core.askPass', ''],
   ['submodule.recurse', 'false'], ['push.recurseSubmodules', 'no'], ['gc.auto', '0'], ['maintenance.auto', 'false'],
-  ['core.symlinks', 'false'], ['core.longpaths', 'true'], ['http.followRedirects', 'false'],
+  ['core.longpaths', 'true'], ['http.followRedirects', 'initial'], ['http.lowSpeedLimit', '1'], ['http.lowSpeedTime', '30'],
 ];
 const diffArgs = ['--numstat', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all'];
 const nul = (data: Buffer) => data.toString('utf8').split('\0').filter(Boolean);
@@ -28,6 +29,36 @@ const errorOutput = (error: unknown) => {
   const { stderr, stdout } = error as { stderr?: Buffer; stdout?: Buffer };
   return `${stderr ?? ''}\n${stdout ?? ''}`;
 };
+type Git = ReturnType<typeof gitCommand>;
+type Config = [string, string];
+const filterKey = /^(filter\..+)\.(clean|smudge|process|required)$/;
+const oepPath = /^\.oep(?:\/|$)/i;
+
+async function configEntries(git: Git, scope: string[], pattern: string): Promise<Config[]> {
+  const values = await optional(git(['config', ...scope, '--includes', '-z', '--get-regexp', pattern]), scope.length ? [1, 128] : [1]);
+  return nul(values).map(record => {
+    const newline = record.indexOf('\n');
+    return newline < 0 ? [record, ''] : [record.slice(0, newline), record.slice(newline + 1)];
+  });
+}
+
+function enclosingRepo(root: string) {
+  for (let parent = dirname(root); parent !== root; root = parent, parent = dirname(parent)) {
+    if (lstatSync(resolve(parent, '.git'), { throwIfNoEntry: false })) return true;
+  }
+  return false;
+}
+
+function sshOptions(configured: string) {
+  const fromEnv = process.env.GIT_SSH_COMMAND;
+  const program = process.env.GIT_SSH;
+  const command = fromEnv || configured || (program && '"' + program.replaceAll('\\', '/') + '"') || 'ssh';
+  // Append options for OpenSSH. Leave custom transports and non-OpenSSH implementations to their owner configuration.
+  if (process.env.GIT_SSH_VARIANT && process.env.GIT_SSH_VARIANT !== 'ssh' ||
+      !/^(?:"(?:[^"\r\n]*[/\\])?ssh(?:\.exe)?"|'(?:[^'\r\n]*[/\\])?ssh(?:\.exe)?'|(?:[^\s;&|]*[/\\])?ssh(?:\.exe)?)(?:\s|$)/i.test(command) ||
+      /[\r\n;&|]/.test(command)) return;
+  return command + ' -o ConnectTimeout=15 -o BatchMode=yes';
+}
 
 function checkedPath(root: string, path: string) {
   if (path.includes('\ufffd') || path.split('/').some(part => part.toLowerCase() === '.git')) return false;
@@ -74,16 +105,18 @@ async function addedLines(root: string, path: string) {
 
 export async function projectPanelGit(root: string, dataRoot: string, defaultBranch: string | null,
   input: Record<string, unknown>, signal: AbortSignal) {
-  const { action, ref, dirty, name, message, base, path, ...extra } = input;
-  const fields = { ref, dirty, name, message, base, path };
-  const allowed: Record<string, (keyof typeof fields)[]> = { status: [], init: [], switch: ['ref', 'dirty'],
-    create: ['name', 'dirty'], push: [], 'commit-push': ['message'], pull: [], changes: ['base'], diff: ['base', 'path'] };
+  const { action, ref, dirty, name, message, base, path, staging, nested, ...extra } = input;
+  const fields = { ref, dirty, name, message, base, path, staging, nested };
+  const allowed: Record<string, (keyof typeof fields)[]> = { status: [], init: ['nested'], switch: ['ref', 'dirty'],
+    create: ['name', 'dirty'], push: [], 'commit-push': ['message', 'staging'], pull: [], changes: ['base'], diff: ['base', 'path'] };
   if (typeof action !== 'string' || !Object.hasOwn(allowed, action) || Object.keys(extra).length ||
       Object.entries(fields).some(([key, value]) => value !== undefined && !allowed[action].includes(key as keyof typeof fields)) ||
       dirty !== undefined && dirty !== 'carry' && dirty !== 'stash' ||
       (action === 'changes' || action === 'diff') && base !== 'head' && base !== 'comparison' ||
       action === 'diff' && (typeof path !== 'string' || !checkedPath(root, path)) ||
-      action === 'commit-push' && (typeof message !== 'string' || !message.trim() || message.length > 4000 || message.includes('\0'))) {
+      nested !== undefined && nested !== true ||
+      action === 'commit-push' && (typeof staging !== 'string' || !/^[a-f\d]{64}$/.test(staging) ||
+        typeof message !== 'string' || !message.trim() || message.length > 4000 || message.includes('\0'))) {
     throw new HttpError(400, 'invalid-json');
   }
 
@@ -92,11 +125,19 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
   const metadata = gitMetadata(root);
   const dotGit = resolve(root, '.git');
   if (!metadata) {
-    if (lstatSync(dotGit, { throwIfNoEntry: false })) throw new HttpError(409, 'project-git-panel-metadata');
-    if (action === 'status') return { repository: false };
+    const marker = lstatSync(dotGit, { throwIfNoEntry: false });
+    if (marker?.isFile()) throw new HttpError(409, 'project-git-panel-worktree');
+    if (marker) throw new HttpError(409, 'project-git-panel-metadata');
+    const inside = enclosingRepo(root);
+    if (action === 'status') return { repository: false, ...(inside && { nested: true }) };
     if (action !== 'init') throw new HttpError(409, 'project-git-panel-not-repo');
+    if (inside && !nested) throw new HttpError(409, 'project-git-panel-nested');
     const git = gitCommand(root, dotGit, executable, signal, { owner: true, protocols: '', overrides: localConfig });
-    try { await git(['init', '--template=', ...(defaultBranch ? ['--initial-branch=' + defaultBranch] : [])]); }
+    try {
+      await git(['init', '--template=', ...(defaultBranch ? ['--initial-branch=' + defaultBranch] : [])]);
+      mkdirSync(resolve(dotGit, 'info'), { recursive: true });
+      appendFileSync(resolve(dotGit, 'info/exclude'), '\n/.oep/\n');
+    }
     catch { throw new HttpError(409, 'project-git-panel-failed'); }
     return {};
   }
@@ -109,8 +150,34 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
     if ((await raw(['rev-parse', '--is-bare-repository'])).toString().trim() !== 'false') {
       throw new HttpError(409, 'project-git-panel-metadata');
     }
-    const filters = await projectGitFilters(raw);
+    const credentialPattern = '^credential(\\..+)?\\.helper$';
+    const [disabled, system, global, credentialConfig, filterConfig] = await Promise.all([
+      projectGitFilters(raw), ...['--system', '--global'].map(scope =>
+        configEntries(raw, [scope], `^filter\\.|${credentialPattern}`)), configEntries(raw, [], credentialPattern),
+      configEntries(raw, [], '^filter\\.'),
+    ]);
+    const trusted = new Map([...system, ...global].filter(([key]) => filterKey.test(key)));
+    const configuredKeys = new Set(filterConfig.map(([key]) => key));
+    // An empty process key masks one-shot clean and smudge commands in Git. Only reset a process key when it exists.
+    const filters = [...disabled.filter(([key]) => !key.endsWith('.process') || configuredKeys.has(key))
+      .map(([key, value]): Config => [key, trusted.get(key) ?? value]),
+      ...[...trusted].filter(([key]) => !disabled.some(([blocked]) => key === blocked))];
+    const writableFilters = filters.map(([key, value]): Config => [key, key.endsWith('.required') ? 'true' : value]);
     const git = (args: string[]) => raw(args, undefined, filters);
+    const writeGit = (args: string[], input?: Buffer) => raw(args, undefined, writableFilters, input);
+    async function checkFilters(paths: string[], source?: string) {
+      if (!paths.length) return;
+      const values = (await raw(['check-attr', '-z', ...(source ? ['--source=' + source] : []), 'filter', '--stdin'],
+        undefined, filters, Buffer.from(paths.join('\0') + '\0'))).toString('utf8').split('\0');
+      for (let i = 2; i < values.length - 1; i += 3) {
+        const driver = values[i];
+        if (!['unspecified', 'unset', 'set'].includes(driver) && !trusted.get(`filter.${driver}.process`) &&
+            !(trusted.get(`filter.${driver}.clean`) && trusted.get(`filter.${driver}.smudge`) &&
+              !configuredKeys.has(`filter.${driver}.process`))) {
+          throw new HttpError(409, 'project-git-panel-filter');
+        }
+      }
+    }
     const rev = async (ref: string) => (await optional(git(['rev-parse', '--verify', '-q', '--end-of-options', ref + '^{commit}']))).toString().trim();
     const [head, current, refs, remotes, porcelain] = await Promise.all([
       rev('HEAD'), optional(git(['symbolic-ref', '-q', 'HEAD'])),
@@ -138,6 +205,9 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
     const entries = nul(porcelain);
     const hasChanges = entries.length > 0;
     const untracked = entries.filter(record => record.startsWith('? ')).map(record => record.slice(2));
+    const changedPaths = [...parseProjectPorcelain(porcelain.toString('utf8'), true).keys()];
+    const commitFiles = changedPaths.filter(path => !oepPath.test(path)).sort();
+    const stagingDigest = createHash('sha256').update(JSON.stringify([branch, head, commitFiles])).digest('hex');
     const preferredRemote = remoteNames.includes('origin') ? 'origin' : remoteNames.length === 1 ? remoteNames[0] : '';
     const hasRemote = remoteNames.length > 0;
     const upstreamTip = upstream ? await rev(upstream) : '';
@@ -176,8 +246,17 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
       return { repository: true, branch, localBranches: local, remoteBranches: remote, head: Boolean(head), dirty: hasChanges, hasRemote,
         upstream: upstream ? upstream.replace(/^(refs\/heads\/|refs\/remotes\/)/, '') : '',
         ...(counts && { ahead: counts[0], behind: counts[1] }), working: totals(working),
+        staging: { digest: stagingDigest, files: commitFiles },
         ...(comparison && { comparison: { ref: comparisonRef!.replace(/^(refs\/heads\/|refs\/remotes\/)/, ''),
           ...totals(relativeChanges!) } }) };
+    }
+
+    async function checkCheckout(tip?: string) {
+      const incoming = head && tip ? nul(await git(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', head, tip, '--'])) :
+        tip ? nul(await git(['ls-tree', '-r', '--name-only', '-z', tip])) : [];
+      const paths = [...new Set([...changedPaths, ...incoming])];
+      await checkFilters(paths);
+      if (tip) await checkFilters(paths, tip);
     }
     if (action === 'changes' || action === 'diff') {
       const tip = base === 'head' ? head : comparison;
@@ -202,14 +281,15 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
         throw new HttpError(409, 'project-git-panel-branch-exists');
       }
       if (hasChanges && !dirty) throw new HttpError(409, 'project-git-panel-dirty');
+      await checkCheckout(target ? await rev(target.ref) : head);
       if (hasChanges && dirty === 'stash') {
         if (!head) throw new HttpError(409, 'project-git-panel-stash-unborn');
-        await git(['stash', 'push', '--include-untracked']);
+        await writeGit(['stash', 'push', '--include-untracked']);
         stashed = true;
       }
       const switchArgs = target && target.remote ? ['--track', '-c', localName, target.ref] :
         action === 'create' ? ['-c', localName] : [localName];
-      await git(['switch', '--no-guess', '--no-overwrite-ignore', ...switchArgs]);
+      await writeGit(['switch', '--no-guess', '--no-overwrite-ignore', ...switchArgs]);
       return { stashed };
     }
 
@@ -225,7 +305,8 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
     if (!remoteRef.startsWith(heads) || !destination || destination.startsWith('-')) throw new HttpError(409, 'project-git-panel-failed');
 
     if (destination === '.') {
-      await git(['merge', '--ff-only', '--no-overwrite-ignore', upstream]);
+      await checkCheckout(upstreamTip);
+      await writeGit(['merge', '--ff-only', '--no-overwrite-ignore', upstream]);
       return {};
     }
     const pushing = action !== 'pull';
@@ -240,20 +321,31 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
             !lstatSync(resolve(physical, 'HEAD')).isFile() || !lstatSync(resolve(physical, 'objects')).isDirectory()) throw new Error();
       } catch { throw new HttpError(409, 'project-git-panel-remote-unsupported'); }
     }
-    const credentialHelpers: [string, string][] = [['credential.helper', '']];
-    for (const scope of ['--system', '--global']) {
-      const values = await optional(raw(['config', scope, '--includes', '-z', '--get-all', 'credential.helper']), [1, 128]);
-      for (const helper of values.toString().slice(0, -1).split('\0')) {
-        if (values.length) credentialHelpers.push(['credential.helper', helper]);
-      }
-    }
+    const credentialHelpers: Config[] = [...new Set(['credential.helper', ...credentialConfig.map(([key]) => key)])]
+      .map(key => [key, '']);
+    credentialHelpers.push(...[...system, ...global].filter(([key]) => key.endsWith('.helper')));
+    const configuredSsh = (await optional(raw(['config', '--get', 'core.sshCommand']))).toString().trimEnd();
     const network = gitCommand(root, metadata, executable, signal, { owner: true, protocols: 'https:ssh:file',
-      overrides: [...localConfig, ...credentialHelpers] });
+      overrides: [...localConfig, ...credentialHelpers], sshCommand: sshOptions(configuredSsh) });
 
     if (pushing) {
-      if (action === 'commit-push' && hasChanges) {
-        await git(['add', '-A', '--', '.']);
-        try { await git(['commit', '--no-gpg-sign', '-m', (message as string).trim()]); }
+      if (action === 'commit-push') {
+        if (staging !== stagingDigest) throw new HttpError(409, 'project-git-panel-staging-changed');
+        const staged = () => git(['diff', '--cached', '--name-only', '-z', '--no-renames']).then(nul);
+        const before = await staged();
+        if (before.some(path => oepPath.test(path))) throw new HttpError(409, 'project-git-panel-state-staged');
+        if (!commitFiles.length) throw new HttpError(409, 'project-git-panel-nothing');
+        await checkFilters(commitFiles);
+        const unstaged = new Set([...untracked, ...nul(await git(['diff', '--name-only', '-z', '--no-renames', '--no-ext-diff', '--no-textconv']))]);
+        const workPaths = commitFiles.filter(path => unstaged.has(path));
+        if (workPaths.length) await writeGit(['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'],
+          Buffer.from([...workPaths.map(path => ':(top,literal)' + path), ':(top,exclude,icase).oep'].join('\0') + '\0'));
+        const actual = (await staged()).sort();
+        if (!actual.length) throw new HttpError(409, 'project-git-panel-nothing');
+        if (actual.length !== commitFiles.length || actual.some((path, index) => path !== commitFiles[index])) {
+          throw new HttpError(409, 'project-git-panel-staging-changed');
+        }
+        try { await writeGit(['commit', '--no-gpg-sign', '-m', (message as string).trim()]); }
         catch (error) {
           if (/tell me who you are|author identity unknown|unable to auto-detect email/i.test(errorOutput(error))) {
             throw new HttpError(409, 'project-git-panel-author');
@@ -263,23 +355,29 @@ export async function projectPanelGit(root: string, dataRoot: string, defaultBra
         committed = true;
       }
       if (!head && !committed) throw new HttpError(409, 'project-git-panel-no-commit');
+      if ([...trusted].some(([key, value]) => /^filter\.lfs\.(process|clean)$/.test(key) && /\bgit(?:-lfs|\s+lfs)\b/i.test(value))) {
+        await network(['lfs', 'push', destination, heads + branch], undefined, writableFilters);
+      }
       await network(['push', '--porcelain', '--no-follow-tags', '--no-mirror', '--receive-pack=git-receive-pack',
-        ...(!upstreamRemote ? ['--set-upstream'] : []), '--', destination, `${heads}${branch}:${remoteRef}`], undefined, filters);
+        ...(!upstreamRemote ? ['--set-upstream'] : []), '--', destination, `${heads}${branch}:${remoteRef}`], undefined, writableFilters);
     } else {
-      await network(['fetch', '--no-tags', '--no-recurse-submodules', '--upload-pack=git-upload-pack', '--', destination, remoteRef], undefined, filters);
+      await network(['fetch', '--no-tags', '--no-recurse-submodules', '--upload-pack=git-upload-pack', '--', destination, remoteRef], undefined, writableFilters);
       if (!head) throw new HttpError(409, 'project-git-panel-no-commit');
-      await git(['merge', '--ff-only', '--no-overwrite-ignore', 'FETCH_HEAD']);
+      const fetched = await rev('FETCH_HEAD');
+      await checkCheckout(fetched);
+      await writeGit(['merge', '--ff-only', '--no-overwrite-ignore', fetched]);
     }
     return { committed };
   } catch (error) {
-    signal.throwIfAborted();
     const output = errorOutput(error);
     const kind = classify(output);
-    const fault = error instanceof HttpError ? error :
+    const fault = signal.aborted ? new HttpError(409, 'project-git-panel-cancelled') : error instanceof HttpError ? error :
+      /(?:clean|smudge|external) filter|git-lfs.*not found/i.test(output) ? new HttpError(409, 'project-git-panel-filter') :
+      /nothing (?:added|to commit)|no changes added to commit/i.test(output) ? new HttpError(409, 'project-git-panel-nothing') :
       /not possible to fast-forward|diverging branches/i.test(output) ? new HttpError(409, 'project-git-panel-diverged') :
       /would be overwritten|would be removed|local changes|unmerged files|resolve your current index/i.test(output) ?
         new HttpError(409, 'project-git-panel-blocked') :
-      kind === 'auth' || /could not read (username|password)|permission denied \(publickey\)|terminal prompts disabled/i.test(output) ?
+      kind === 'auth' || /repository not found|could not read (username|password)|permission denied \(publickey\)|terminal prompts disabled/i.test(output) ?
         new HttpError(403, 'project-git-panel-auth') : kind === 'offline' ? new HttpError(502, 'project-git-offline') :
       /rejected|non-fast-forward|failed to push some refs/i.test(output) ? new HttpError(409, 'project-git-panel-rejected') :
       new HttpError(409, 'project-git-panel-failed');

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { accessSync, constants, lstatSync, realpathSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,7 +18,7 @@ const gitScans = new ModelSeat(2);
 const run = promisify(execFile);
 const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 
-export function parseProjectPorcelain(output: string) {
+export function parseProjectPorcelain(output: string, includeIndex = false) {
   const files = new Map<string, GitMark>();
   const records = output.split('\0');
   for (let i = 0; i < records.length; i++) {
@@ -37,7 +37,7 @@ export function parseProjectPorcelain(output: string) {
         if (original && xy.includes('R')) files.set(original, 'D');
         if (path !== tail) files.set(path, xy[1] === 'D' ? 'D' : 'A');
       } else if (xy[0] === 'A') {
-        if (xy[1] !== 'D') files.set(tail, 'A');
+        if (xy[1] !== 'D' || includeIndex) files.set(tail, 'A');
       } else files.set(tail, xy.includes('D') ? 'D' : 'M');
     }
   }
@@ -108,22 +108,47 @@ export function gitOnPath(program: string) {
 }
 
 export function gitCommand(root: string, metadata: string, executable: string, signal: AbortSignal,
-  options?: { owner: true; protocols: string; overrides: [string, string][] }) {
+  options?: { owner: true; protocols: string; overrides: [string, string][]; sshCommand?: string }) {
   const env = Object.fromEntries(['PATH', 'SystemRoot', 'WINDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
-    'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'SSH_AUTH_SOCK'].map(key => [key, process.env[key]]));
-  return (args: string[], maxBuffer = maxGitOutput, filters: [string, string][] = []) => {
+    'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'XDG_CONFIG_HOME', 'TEMP', 'TMP', 'SSH_AUTH_SOCK',
+    ...options ? ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_SSH_VARIANT'] : [],
+  ].map(key => [key, process.env[key]]));
+  if (options?.sshCommand) env.GIT_SSH_COMMAND = options.sshCommand;
+  return (args: string[], maxBuffer = maxGitOutput, filters: [string, string][] = [], input?: Buffer) => {
     const config = [['core.fsmonitor', 'false'], ['core.untrackedCache', 'false'], ...options?.overrides ?? [], ...filters];
     // Git splits -c at the first "=". Its indexed environment can represent that character in a subsection name.
     const overrides = Object.fromEntries(config.flatMap(([key, value], i) =>
       [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]]));
     // Owner commands use fixed pathspecs. Stash needs Git's internal pathspec matching to clear its saved files.
-    return run(executable, ['--no-pager', '--no-optional-locks', '--no-replace-objects', ...(!options ? ['--literal-pathspecs'] : []),
-      '--git-dir=' + metadata, '--work-tree=' + root, ...args], {
+    const argv = ['--no-pager', '--no-optional-locks', '--no-replace-objects', ...(!options ? ['--literal-pathspecs'] : []),
+      '--git-dir=' + metadata, '--work-tree=' + root, ...args];
+    const processOptions = {
       cwd: options ? root : undefined,
       env: { ...env, ...overrides, GIT_CONFIG_COUNT: String(config.length), LC_ALL: 'C',
         GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: options?.protocols ?? '' },
-      windowsHide: true, encoding: 'buffer', timeout: options ? undefined : 3500, maxBuffer, signal,
-    }).then(({ stdout }) => stdout);
+      windowsHide: true, encoding: 'buffer' as const, maxBuffer,
+    };
+    if (!options) return run(executable, argv, { ...processOptions, timeout: 3500, signal }).then(({ stdout }) => stdout);
+    signal.throwIfAborted();
+    return new Promise<Buffer>((resolve, reject) => {
+      const child = execFile(executable, argv, processOptions, (error, stdout, stderr) => {
+        signal.removeEventListener('abort', cancel);
+        if (signal.aborted) reject(signal.reason);
+        else if (error) reject(Object.assign(error, { stdout, stderr }));
+        else resolve(stdout);
+      });
+      const cancel = () => {
+        if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+        if (process.platform === 'win32' && process.env.SystemRoot) {
+          spawnSync(join(process.env.SystemRoot, 'System32/taskkill.exe'), ['/T', '/F', '/PID', String(child.pid)],
+            { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+          child.kill();
+        } else child.kill();
+      };
+      signal.addEventListener('abort', cancel, { once: true });
+      child.stdin?.on('error', () => { /* Git can stop reading on an error. */ });
+      child.stdin?.end(input);
+    });
   };
 }
 

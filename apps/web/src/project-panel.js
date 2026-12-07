@@ -163,6 +163,18 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
     form.addEventListener('submit', event => { event.preventDefault(); onSubmit(input.value); });
     const details = node('details');
     details.dataset.projectForm = key;
+    if (options.staging) {
+      const files = node('ul', undefined, 'project-panel-stage-files');
+      for (const path of options.staging) {
+        const item = node('li', path);
+        item.setAttribute('data-ui-content', '');
+        files.append(item);
+      }
+      form.prepend(node('strong', message('projectPanel.stage-files')), files);
+      if (options.staging.some(path => /(?:^|\/)\.env(?:\.|$)|\.(?:pem|key|pfx)$/i.test(path))) {
+        form.prepend(node('p', message('projectPanel.stage-secrets')));
+      }
+    }
     details.append(node('summary', submitLabel), form);
     return details;
   }
@@ -195,7 +207,9 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
     if (!write) git.append(node('p', message('projectPanel.read-only')));
     if (!info.repository) {
       git.append(node('p', message('projectPanel.not-repo')));
-      if (write) git.append(row(action(message('projectPanel.initialize'), () => void mutate(state, { action: 'init' }))));
+      if (info.nested) git.append(node('p', message('projectPanel.nested-warning')));
+      if (write) git.append(row(action(info.nested ? message('projectPanel.initialize-nested') : message('projectPanel.initialize'),
+        () => void mutate(state, { action: 'init', ...(info.nested && { nested: true }) }))));
       return;
     }
     const selector = node('select');
@@ -253,8 +267,9 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
     push.disabled = !info.branch || !info.hasRemote || !info.head;
     pull.disabled = !info.branch || !info.upstream;
     git.append(row(push, pull));
-    if (info.dirty && info.branch && info.hasRemote) git.append(gitForm('commit', message('projectPanel.commit-message'), message('projectPanel.commit-push'),
-      message => void mutate(state, { action: 'commit-push', message }), { multiline: true, value: state.commitMessage }));
+    if (info.staging.files.length && info.branch && info.hasRemote) git.append(gitForm('commit', message('projectPanel.commit-message'), message('projectPanel.commit-push'),
+      message => void mutate(state, { action: 'commit-push', message, staging: info.staging.digest }),
+      { multiline: true, value: state.commitMessage, staging: info.staging.files }));
   }
 
   async function loadGit(state) {
@@ -276,9 +291,19 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
     git.disabled = true;
     git.setAttribute('aria-busy', 'true');
     setStatus(message('projectPanel.working'));
+    const operationId = crypto.randomUUID();
+    const cancel = action(message('projectPanel.cancel-git'), async () => {
+      cancel.disabled = true;
+      try { await gitRequest(state.entry, { action: 'cancel', operationId }, state.abort.signal); }
+      catch (error) {
+        if (view === state && cancel.isConnected) { setStatus(errorText(error)); cancel.disabled = false; }
+      }
+    });
+    status.after(cancel);
+    cancel.focus({ preventScroll: true });
     let dirtyInput;
     try {
-      const result = await gitRequest(state.entry, input, state.abort.signal);
+      const result = await gitRequest(state.entry, { ...input, operationId }, state.abort.signal);
       if (view !== state) return;
       if (result.committed) state.commitMessage = '';
       const issue = result.issue && { error: serverText(result.issue) };
@@ -292,8 +317,11 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
       const switching = input.action === 'switch' || input.action === 'create';
       if (switching && (code === 'project-git-panel-dirty' || code === 'project-git-panel-blocked' &&
           (state.gitInfo.dirty || input.dirty === 'carry'))) dirtyInput = code;
+      if (['project-git-panel-staging-changed', 'project-git-panel-cancelled', 'project-git-panel-nothing'].includes(code)) await loadGit(state);
+      if (view !== state) return;
       setStatus(errorText(error));
     } finally {
+      cancel.remove();
       if (view === state) {
         git.disabled = false;
         git.removeAttribute('aria-busy');

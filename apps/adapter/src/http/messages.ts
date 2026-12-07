@@ -1,5 +1,12 @@
 // Stable workbench message codes and Traditional Chinese text for older clients.
 const messages = {
+  'project-git-panel-filter': "這些檔案的 Git 內容篩選器無法使用，或只在此儲存庫設定。請使用專案終端機，以保護篩選後的內容。",
+  'project-git-panel-worktree': "此資料夾是連結的 Git 工作目錄，或使用獨立的 Git 中繼資料。請在專案終端機管理。",
+  'project-git-panel-nested': "此資料夾位於另一個 Git 儲存庫內。請選擇「初始化巢狀儲存庫」以繼續。",
+  'project-git-panel-staging-changed': "要提交的檔案清單已變更。請查看更新後的清單，再重新提交。",
+  'project-git-panel-state-staged': "OEP 狀態已加入暫存區。請先在專案終端機取消暫存 .oep，再提交。",
+  'project-git-panel-nothing': "Git 找不到可提交的內容。請檢查檔案是否只有換行格式不同。",
+  'project-git-panel-cancelled': "Git 已取消。請查看更新後的狀態，確認已完成的步驟。",
   'project-git-panel-metadata': "此資料夾的 Git 中繼資料不受支援，或指向專案之外。",
   'project-git-panel-not-repo': "請先在專案資料夾初始化 Git。",
   'project-git-panel-initialized': "此資料夾已初始化 Git。",
