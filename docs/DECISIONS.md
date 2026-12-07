@@ -3658,3 +3658,25 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 
 - Remove the per-message project file list from the chat composer. New, queued and recalled messages sent from the composer use the whole bound project folder under the existing file exclusions and limits.
 - Keep the optional `projectFiles` API field so existing clients and saved pending messages retain their file selections when the server runs them.
+
+## 2026-12-07 Self-repair owner decisions
+
+Design: `docs/design/PROPOSAL_SELF_REPAIR.md`. Implementation order: Gateway-independent helpers, then the model picker, then self-repair.
+
+**Safety boundaries (approved by the owner)**
+
+- One inline consent per repair session.
+- Changes go only through OEP Settings APIs.
+- Secrets are never readable by the helper; secure entry happens in OEP's own UI.
+- No delete, uninstall, upgrade, firewall or network changes.
+- History records codes only.
+- Repair works while the Gateway is down.
+- Every change is snapshotted for one-click 復原.
+
+**Open questions answered by the owner**
+
+- Preselected provider: the current conversation's provider if eligible, then the last successful repair provider, then the first available helper.
+- 不用了: hides the current incident until it clears and recurs. A manual entry stays available in Doctor.
+- 復原: rollback state is kept for 30 days after completion, with the expiry shown in history. Active repair sessions have no time or turn limit.
+
+Rejected: always asking for the provider, dismissing an incident kind permanently, and keeping rollback state forever or for 7 days.
