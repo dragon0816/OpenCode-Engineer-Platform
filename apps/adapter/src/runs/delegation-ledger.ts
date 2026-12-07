@@ -182,13 +182,14 @@ export class DelegationLedger {
   }
 
   /**
-   * Who may orchestrate: Main while its delegation setting is on, and a project assistant the owner designated. The
-   * delegation setting of a specialist means only that it can be delegated to (Tech Lead decision 2026-12-04).
+   * Who may orchestrate: Main while its delegation setting is on, and a project assistant unless the owner turned its
+   * orchestration off (default on, owner decision 2026-12-07; the folder binding is checked by the delegation service).
+   * The delegation setting of a specialist means only that it can be delegated to (Tech Lead decision 2026-12-04).
    */
   activeOrchestrator(agent = 'main') {
     return Boolean(this.db.prepare(`SELECT 1 FROM agents WHERE id=? AND state='active' AND (
       role='orchestrator' AND COALESCE((SELECT enabled FROM agent_delegation_settings WHERE agent_id=agents.id),1)=1 OR
-      role='specialist' AND builtin_key IS NULL AND COALESCE((SELECT enabled FROM agent_orchestration_settings WHERE agent_id=agents.id),0)=1)`)
+      role='specialist' AND builtin_key IS NULL AND COALESCE((SELECT enabled FROM agent_orchestration_choices WHERE agent_id=agents.id),1)=1)`)
       .get(agent));
   }
 

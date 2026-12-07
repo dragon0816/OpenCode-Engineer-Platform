@@ -34,10 +34,12 @@ function fixture() {
   store.external.ensureTarget(provider);
   store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
   const folders = store.assistantProjects!;
-  const create = async (agent: string, path?: string, orchestrate = false) => {
+  // Orchestration is on by default for a folder-bound assistant; these fixtures save the owner's choice explicitly unless
+  // `orchestrate` is 'default'.
+  const create = async (agent: string, path?: string, orchestrate: boolean | 'default' = false) => {
     store.createAgent(store.agentCreation(agent, { name: agent }, () => {}));
     if (path) await folders.configure(agent, { ...folderSettings, path },
-      seal => store.updateAgent(agent, 1, orchestrate ? { orchestrationEnabled: true } : {}, 'available', false, seal));
+      seal => store.updateAgent(agent, 1, orchestrate === 'default' ? {} : { orchestrationEnabled: orchestrate }, 'available', false, seal));
   };
   const start = (agentId: string) => {
     const workspaceID = store.defaultWorkspace(agentId)!;
@@ -223,7 +225,7 @@ test('a helper is neither offered nor delegated to when its binding is read-only
   assert.deepEqual(lead.invoke(delegateTool, task(helperId)), { errorCode: 'DELEGATION_TARGET_UNAVAILABLE' });
 });
 
-test('only Main and a designated project assistant orchestrate; the delegation setting only accepts work', {
+test('Main orchestrates by its delegation setting, a project assistant by its orchestration setting; the delegation setting only accepts work', {
   skip: process.platform !== 'win32',
 }, async () => {
   // F7: agent_delegation_settings.enabled used to mean both "can be delegated to" and "can orchestrate", so every
@@ -251,3 +253,30 @@ test('only Main and a designated project assistant orchestrate; the delegation s
   f.store.updateAgent('main', revision('main'), { delegationEnabled: false }, 'available', false);
   assert.equal(ledger.activeOrchestrator('main'), false);
 });
+
+test('a folder-bound assistant orchestrates by default, and an explicit "off" is respected', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  // Owner decision 2026-12-07: a colleague's project assistant answered that it had no sub-agent tool, because
+  // orchestration was a hidden setting that was off by default.
+  using f = fixture();
+  const project = guardedFixtureDirectory('oep-project-default-orchestrator-');
+  await f.create('project-writer', project, 'default');
+  const ledger = f.store.delegations;
+  assert.equal(ledger.activeOrchestrator('project-writer'), true);
+  assert.equal(f.store.agentBindings('project-writer').orchestrationEnabled, true);
+  const listed = f.start('project-writer').invoke(listSpecialistsTool, {}) as { id: string }[];
+  assert.deepEqual(listed.map(({ id }) => id), [helperId]);
+  // Not bound to a folder: the setting reads on, but the delegation service offers no project tools.
+  await f.create('unbound', undefined, 'default');
+  assert.equal(f.store.agentBindings('unbound').orchestrationEnabled, true);
+  assert.deepEqual(f.start('unbound').invoke(listSpecialistsTool, {}), { errorCode: 'DELEGATION_FORBIDDEN' });
+  const revision = (id: string) => f.store.agents().find(agent => agent.id === id)!.revision;
+  f.store.updateAgent('project-writer', revision('project-writer'), { orchestrationEnabled: false }, 'available', false);
+  assert.equal(ledger.activeOrchestrator('project-writer'), false);
+  assert.equal(f.store.agentBindings('project-writer').orchestrationEnabled, false);
+  assert.deepEqual(f.start('project-writer').invoke(listSpecialistsTool, {}), { errorCode: 'DELEGATION_FORBIDDEN' });
+  f.store.updateAgent('project-writer', revision('project-writer'), { orchestrationEnabled: true }, 'available', false);
+  assert.equal(ledger.activeOrchestrator('project-writer'), true);
+});
+

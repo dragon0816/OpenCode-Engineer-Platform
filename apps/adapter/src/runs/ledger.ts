@@ -47,7 +47,8 @@ export const chatWorkflowPreviewsVersion = 40;
 export const projectAclPendingVersion = 41;
 export const antigravityCliVersion = 42;
 export const modelPickerVersion = 43;
-export const webLedgerVersion = modelPickerVersion;
+export const orchestrationChoicesVersion = 44;
+export const webLedgerVersion = orchestrationChoicesVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

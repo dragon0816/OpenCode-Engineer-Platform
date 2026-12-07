@@ -2519,7 +2519,7 @@ export default {
   'agents.allow-delegation': 'Delegate work to other assistants',
   'agents.receive-delegation': 'Accept work delegated by the main assistant or a project orchestrator',
   'agents.orchestrate-project': 'Orchestrate other assistants in its project',
-  'agents.orchestrate-project-help': 'The assistant can list and delegate to the assistants and helpers of its project folder.',
+  'agents.orchestrate-project-help': 'On by default. When the assistant is bound to a project folder, it can list and delegate to the assistants and helpers of that folder, such as Codex or Claude Code.',
   'project.folder': 'Project folder',
   'project.path': 'Local folder path (optional)',
   'project.write-mode': 'Write mode',

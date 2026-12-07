@@ -2519,7 +2519,7 @@ export default {
   'agents.allow-delegation': '交辦工作給其他智能體',
   'agents.receive-delegation': '接受主智能體或專案協調者交辦的工作',
   'agents.orchestrate-project': '在專案中協調其他智能體',
-  'agents.orchestrate-project-help': '這個智能體可以列出並交辦工作給同一專案資料夾的智能體與外部幫手。',
+  'agents.orchestrate-project-help': '預設開啟。智能體綁定專案資料夾後，可以列出並交辦工作給同一資料夾的智能體與外部幫手，例如 Codex 或 Claude Code。',
   'project.folder': '專案資料夾',
   'project.path': '本機資料夾路徑（選填）',
   'project.write-mode': '寫入方式',

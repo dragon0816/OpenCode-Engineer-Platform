@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
-import { antigravityCliVersion, projectAclPendingVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { legacyAgentRows, migrateAgentLedger } from '../../apps/adapter/src/runs/agent-ledger.ts';
 import { migrateChannelAccounts } from '../../apps/adapter/src/channels/accounts.ts';
 import { migrateDelegations } from '../../apps/adapter/src/runs/delegation-schema.ts';
@@ -62,7 +62,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   new KnowledgeStore(knowledge).close();
   const historical = [
     { file: web, prior: 26, latest: webLedgerVersion,
-      tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+      tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 44].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
     { file: knowledge, prior: 6, latest: knowledgeSchemaVersion,
       tables: [7, 8, 9, 11].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
@@ -93,8 +93,9 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   run(snapshot, ['reconcile-upgrade', data, copy]);
 });
 
-test('Web schemas 41, 42 and 43 converge to 43 and reconcile with their rollback backups', (t) => {
-  assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, webLedgerVersion], [41, 42, 43]);
+test('Web schemas 41, 42 and 43 converge to 44 and reconcile with their rollback backups', (t) => {
+  assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, webLedgerVersion],
+    [41, 42, 43, 44, 44]);
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v41-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
@@ -147,11 +148,13 @@ test('Web schemas 41, 42 and 43 converge to 43 and reconcile with their rollback
       }
       db.prepare('INSERT INTO external_helper_settings VALUES (?,1,0,0,3)').run(source);
       db.prepare("INSERT INTO agent_model_sources VALUES ('main',?)").run(source);
+      db.exec('DROP TABLE agent_orchestration_choices');
       db.exec(`PRAGMA user_version=${version}`);
     }
     backup(data, copy);
     const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
-    assert.deepEqual([before.userVersion, after.userVersion], [version, 43], label);
+    assert.deepEqual([before.userVersion, after.userVersion], [version, 44], label);
+    assert.equal(after.counts.agent_orchestration_choices, 0, label);
     for (const table of pickerTables) assert.equal(after.counts[table], Number(keepPicker), label + ' ' + table);
     assert.equal(after.counts.assistant_project_acl_pending, fromPreview ? 0 : 1, label);
     run(snapshot, ['reconcile-upgrade', data, copy]);
@@ -177,6 +180,65 @@ test('Web schemas 41, 42 and 43 converge to 43 and reconcile with their rollback
       assert.deepEqual(Object.values(grant), pending.slice(1, 3), label);
     }
     if (keepPicker) for (const table of pickerTables) assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count, 1, label);
+  }
+});
+
+test('Web schemas 40 and 43 keep their orchestration rows and turn folder-bound assistants into orchestrators at 44', (t) => {
+  // Owner decision 2026-12-07: a folder-bound assistant orchestrates unless the owner turns it off. The 039 rows mixed
+  // the wizard's default "off" with explicit choices, so they stay unchanged for rollback and are no longer read.
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v44-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const version of [40, 43]) {
+    const data = join(root, 'v' + version);
+    const copy = join(root, 'v' + version + '-backup');
+    const restored = join(root, 'v' + version + '-restored');
+    mkdirSync(data);
+    const file = join(data, 'web.sqlite');
+    {
+      const store = new WebStore(file);
+      try {
+        for (const id of ['synthetic-default-off', 'synthetic-designated']) store.createAgent(store.agentCreation(id, { name: id }, () => {}));
+      } finally { store.close(); }
+    }
+    {
+      using db = new DatabaseSync(file);
+      db.exec("INSERT INTO agent_orchestration_settings VALUES ('synthetic-default-off',0),('synthetic-designated',1)");
+      db.exec('DROP TABLE agent_orchestration_choices');
+      if (version === 40) {
+        for (const table of ['web_conversation_models', 'web_assistant_helper_models', 'web_model_favorites']) db.exec(`DROP TABLE ${table}`);
+        restoreCursorHelperSchema(db, true);
+        migrateGeminiCli(db);
+        restoreProjectGrantsSchema(db);
+      }
+      db.exec(`PRAGMA user_version=${version}`);
+    }
+    backup(data, copy);
+    const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
+    assert.deepEqual([before.userVersion, after.userVersion], [version, 44]);
+    assert.equal(after.counts.agent_orchestration_settings, 2);
+    assert.equal(after.counts.agent_orchestration_choices, 0);
+    run(snapshot, ['reconcile-upgrade', data, copy]);
+    {
+      const store = new WebStore(file);
+      try {
+        for (const id of ['synthetic-default-off', 'synthetic-designated', 'main']) {
+          assert.equal(store.agentBindings(id).orchestrationEnabled, true, `${version} ${id}`);
+        }
+        assert.equal(store.delegations.activeOrchestrator('synthetic-default-off'), true);
+        // An "off" the owner saves now is kept and respected.
+        const agent = store.agents().find(({ id }) => id === 'synthetic-default-off')!;
+        store.updateAgent(agent.id, agent.revision, { orchestrationEnabled: false }, 'available', false);
+        assert.equal(store.agentBindings(agent.id).orchestrationEnabled, false);
+        assert.equal(store.delegations.activeOrchestrator(agent.id), false);
+      } finally { store.close(); }
+    }
+    cpSync(copy, restored, { recursive: true });
+    run(snapshot, ['reconcile-restore', restored, join(copy, 'backup.manifest.json')]);
+    using db = new DatabaseSync(join(restored, 'web.sqlite'), { readOnly: true });
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, version);
+    assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='agent_orchestration_choices'").get(), undefined);
+    assert.deepEqual(db.prepare('SELECT agent_id, enabled FROM agent_orchestration_settings ORDER BY agent_id').all()
+      .map(({ agent_id, enabled }) => [agent_id, enabled]), [['synthetic-default-off', 0], ['synthetic-designated', 1]]);
   }
 });
 
@@ -849,7 +911,7 @@ test('every web store table is accepted by the upgrade reconciliation allowlist'
       ...allowedEmptyTables('webV27Empty'), ...allowedEmptyTables('webV28Empty'), ...allowedEmptyTables('webV29Empty'), ...allowedEmptyTables('webV30Empty'),
       ...allowedEmptyTables('webV31Empty'), ...allowedEmptyTables('webV33Empty'), ...allowedEmptyTables('webV34Empty'), ...allowedEmptyTables('webV35Empty'),
       ...allowedEmptyTables('webV37Empty'), ...allowedEmptyTables('webV38Empty'), ...allowedEmptyTables('webV39Empty'), ...allowedEmptyTables('webV40Empty'),
-      ...allowedEmptyTables('webV41Empty'), ...allowedEmptyTables('webV43Empty'),
+      ...allowedEmptyTables('webV41Empty'), ...allowedEmptyTables('webV43Empty'), ...allowedEmptyTables('webV44Empty'),
       'channel_accounts', 'agent_workbook_settings', ...Object.keys(legacyAgentRows(undefined, root, false)), ...Object.keys(legacyScheduledRows(root))]);
     const missing = tables.filter((name) => !original.has(name) && !allowed.has(name));
     assert.deepEqual(missing, [], 'Register new Web tables for empty-table or seeded-data reconciliation');

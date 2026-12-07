@@ -18,7 +18,7 @@ const tabLabels = { ...stepLabels, basic: message('agents.tab-basic'), project: 
 const fieldLabels = { defaultModel: message('agents.defaultModel'), replyLocale: message('agents.replyLocale') };
 export const newAgentValues = () => ({ name: '', introduction: '', instructions: '', defaultModel: null, modelSource: 'gateway',
   replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], messageTrigger: true, delegationEnabled: true,
-  orchestrationEnabled: false, webRead: false, webSearch: false, projectFolder: null });
+  orchestrationEnabled: true, webRead: false, webSearch: false, projectFolder: null });
 
 function builtinText(agent, field, label, original = '') {
   return agent?.builtin && (!agent[field] || agent[field] === original) ? label : agent?.[field] || '';
@@ -542,7 +542,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     checkbox(parent, 'delegationEnabled', 'assistant-delegation',
       entry?.builtin === 'main' ? message('agents.allow-delegation') : message('agents.receive-delegation'));
     if (entry?.builtin === 'main') parent.append(agentButton(message('agents.delegation-settings'), openDelegationBudgets));
-    // Main orchestrates by the setting above. A project assistant orchestrates only when the owner designates it.
+    // Main orchestrates by the setting above. A project assistant orchestrates its project unless the owner turns it off.
     if (!entry?.builtin) {
       checkbox(parent, 'orchestrationEnabled', 'assistant-orchestration', message('agents.orchestrate-project'));
       parent.append(node('p', message('agents.orchestrate-project-help')));

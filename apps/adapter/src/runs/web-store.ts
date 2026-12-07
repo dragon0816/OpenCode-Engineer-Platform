@@ -17,7 +17,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
@@ -61,7 +61,10 @@ export type AgentSettings = {
   helperModel?: ModelSelection;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
   skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
-  /** A project assistant the owner designated to orchestrate others (Main orchestrates by its delegation setting). */
+  /**
+   * Whether a project assistant orchestrates others. Folder-bound assistants do unless the owner turned it off (owner
+   * decision 2026-12-07); Main orchestrates by its delegation setting.
+   */
   orchestrationEnabled?: boolean;
   webRead?: boolean; webSearch?: boolean;
 };
@@ -270,6 +273,7 @@ export class WebStore extends Ledger {
         ensureProjectGrantTargets(db);
         if (version < antigravityCliVersion) migrateAntigravityCli(db);
         if (!telegram && version < modelPickerVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/043_model_picker.sql'), 'utf8'));
+        if (!telegram && version < orchestrationChoicesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/044_orchestration_choices.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -312,6 +316,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT session_id, selection FROM web_conversation_models LIMIT 0');
           db.prepare('SELECT agent_id, selection FROM web_assistant_helper_models LIMIT 0');
           db.prepare('SELECT provider, model FROM web_model_favorites LIMIT 0');
+          db.prepare('SELECT agent_id, enabled FROM agent_orchestration_choices LIMIT 0');
         }
       },
     });
@@ -638,7 +643,8 @@ export class WebStore extends Ledger {
       messageTrigger: this.messageTrigger(id),
       ...this.agentWebSettings(id),
       delegationEnabled: this.db.prepare('SELECT enabled FROM agent_delegation_settings WHERE agent_id=?').get(id)?.enabled !== 0,
-      orchestrationEnabled: this.db.prepare('SELECT enabled FROM agent_orchestration_settings WHERE agent_id=?').get(id)?.enabled === 1,
+      // On unless the owner saved "off" (owner decision 2026-12-07). The 039 table is not read: see migration 044.
+      orchestrationEnabled: this.db.prepare('SELECT enabled FROM agent_orchestration_choices WHERE agent_id=?').get(id)?.enabled !== 0,
       skills: this.capabilityLibrary().grants(id).map(({ name }) => name),
       workflows: this.workflowStore().grants(id),
       knowledgeReads: this.db.prepare('SELECT vault_id AS id FROM agent_knowledge_reads WHERE agent_id=? ORDER BY id')
@@ -661,7 +667,7 @@ export class WebStore extends Ledger {
       ON CONFLICT(agent_id) DO UPDATE SET message_enabled=excluded.message_enabled`).run(id, Number(settings.messageTrigger));
     if (settings.delegationEnabled !== undefined) this.db.prepare(`INSERT INTO agent_delegation_settings VALUES (?,?)
       ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.delegationEnabled));
-    if (settings.orchestrationEnabled !== undefined) this.db.prepare(`INSERT INTO agent_orchestration_settings VALUES (?,?)
+    if (settings.orchestrationEnabled !== undefined) this.db.prepare(`INSERT INTO agent_orchestration_choices VALUES (?,?)
       ON CONFLICT(agent_id) DO UPDATE SET enabled=excluded.enabled`).run(id, Number(settings.orchestrationEnabled));
     for (const [kind, grants] of [['skill', settings.skills], ['workflow', settings.workflows]] as const) {
       if (!grants) continue;
