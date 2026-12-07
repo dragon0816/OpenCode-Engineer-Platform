@@ -241,7 +241,11 @@ export async function startServer(config: Config) {
       if (typeof name !== 'string') throw new HttpError(400, 'Member name is required.');
       // The local CLI reports the Windows account that ran it. Only holders of the control secret reach this listener.
       const actor = typeof claimed === 'string' && /^[^\x00-\x1f\x7f]{1,256}$/.test(claimed) ? claimed : 'unknown';
-      const audit = (action: 'add' | 'enable' | 'revoke' | 'connect-code') => db.auditMember(actor, name, action);
+      const audit = (action: 'add' | 'enable' | 'revoke' | 'connect-code') => {
+        // Best effort: the member change already happened, and a connect code must still reach the operator.
+        try { db.auditMember(actor, name, action); }
+        catch { console.error('Could not record the KB member audit entry for ' + action + '.'); }
+      };
       if (request.url === '/control/member/add') {
         const issued = await repos.addMember(name);
         audit('add');

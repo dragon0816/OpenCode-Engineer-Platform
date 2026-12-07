@@ -542,6 +542,17 @@ test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }
     for (const secret of [member.token, secondMember.token, returning.token, reenabled.token, reissued.token, added.token]) {
       assert(!auditText.includes(secret));
     }
+    // An audit write that fails never leaves a revoked token without a code to replace it.
+    const writable = new DatabaseSync(restored.stateFile);
+    try {
+      writable.exec("CREATE TRIGGER synthetic_audit_failure BEFORE INSERT ON member_audit BEGIN SELECT RAISE(ABORT, 'synthetic'); END;");
+      const unaudited = await connectCode('code-editor');
+      assert.equal((await tlsGet('/v1/me', added)).status, 401);
+      assert.equal(JSON.parse((await tlsGet('/v1/me', unaudited)).body).username, 'code-editor');
+    } finally {
+      writable.exec('DROP TRIGGER IF EXISTS synthetic_audit_failure');
+      writable.close();
+    }
     const quickProxy = tunnelProxy(restored.tunnelPort!, 'sample.trycloudflare.com');
     const endpoint = 'http://' + loopback + ':' + await listen(quickProxy);
     t.after(() => close(quickProxy));
