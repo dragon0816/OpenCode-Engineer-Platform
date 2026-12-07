@@ -7,7 +7,7 @@ import { GitError, type GitCredential } from '../knowledge-git/git.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { SourceError } from './folder.ts';
 import { gitBranch, type SourceGit } from './git.ts';
-import { discover, discoverPinned, memberToken, type LeafPin, OpenLabClient, readConnectCode, repositoryId, ServiceBusy, serviceOrigin,
+import { CertificateOffer, discover, discoverPinned, memberToken, type LeafPin, OpenLabClient, readConnectCode, repositoryId, ServiceBusy, serviceOrigin,
   type Repository, type ServiceInfo } from './openlab-client.ts';
 
 export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
@@ -175,7 +175,9 @@ export class OpenLab {
       try { return await this.signIn(code.origin, code.token, discovered, signal, code.member); }
       catch (error) {
         // The leaf changed between the identity check and sign-in. The token was not sent.
-        if (error instanceof SourceError && error.issue === 'service-certificate') throw new SourceError('service-fingerprint');
+        if (error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue)) {
+          throw new SourceError('service-fingerprint');
+        }
         throw error;
       }
     }
@@ -183,10 +185,27 @@ export class OpenLab {
     const token = typeof input.token === 'string' ? input.token.trim() : undefined;
     if (!memberToken(token)) throw new SourceError('service-auth');
     const known = Object.values(this.#state.connections).find(item => item.origin === origin);
+    if (known?.pin) return this.signInPinned(known, known.pin, token, signal);
     const discovered = await discover(origin, known?.certificate, input.fingerprint, signal, input.useSystemTrust === true);
     if (known && discovered.info.serviceId !== known.serviceId) throw new SourceError('identity-changed');
     // A manually confirmed system-trusted leaf is checked for this sign-in only. Later requests use system trust.
     return this.signIn(origin, token, { ...discovered, pin: undefined }, signal, undefined, discovered.pin?.fingerprint);
+  }
+
+  /**
+   * A connection made with a connect code keeps its system-trusted leaf pin when the member signs in again by hand.
+   * Another leaf is refused before the token is sent; the member needs a new code from the administrator.
+   */
+  private async signInPinned(known: Connection, pin: LeafPin, token: string, signal: AbortSignal) {
+    const changed = (error: unknown): never => {
+      if (error instanceof CertificateOffer || error instanceof SourceError && error.issue === 'service-certificate') {
+        throw new SourceError('service-pin-changed');
+      }
+      throw error;
+    };
+    const discovered = await discover(known.origin, undefined, pin.fingerprint, signal, true).catch(changed);
+    if (discovered.info.serviceId !== known.serviceId) throw new SourceError('identity-changed');
+    return this.signIn(known.origin, token, discovered, signal).catch(changed);
   }
 
   private async signIn(origin: string, token: string, { info, cert, pin }: Discovered, signal: AbortSignal, member?: string,
@@ -433,7 +452,7 @@ export class OpenLab {
           } catch (error) {
             if (refreshSignal.aborted) continue;
             const { issue } = this.#failure(error);
-            if (needsSignIn(issue) || offline(issue) || issue === 'service-certificate') {
+            if (needsSignIn(issue) || offline(issue) || ['service-certificate', 'service-pin-changed', 'git-certificate'].includes(issue)) {
               fatal = error;
               abort.abort();
               return;

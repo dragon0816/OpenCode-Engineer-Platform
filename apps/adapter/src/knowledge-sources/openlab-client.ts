@@ -173,6 +173,8 @@ function httpIssue(code: number) {
 
 function requestFailure(error: NodeJS.ErrnoException, signal: AbortSignal): never {
   signal.throwIfAborted();
+  // A trusted leaf other than the pinned one answered. Only a new connect code or a confirmed pin can move on.
+  if (error.code === 'ERR_TLS_PIN_CHANGED') throw new SourceError('service-pin-changed');
   if (error.code?.startsWith('ERR_TLS_') || /CERT|SELF_SIGNED|UNABLE_TO_(?:VERIFY|GET_ISSUER)/.test(error.code ?? '')) {
     throw new SourceError('service-certificate');
   }

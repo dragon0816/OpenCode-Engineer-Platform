@@ -9,6 +9,7 @@ import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { ConnectCodeError, decodeConnectCode, encodeConnectCode, knowledgeServerOrigin, normalizeFingerprint,
   type ConnectCodeProblem } from '../../packages/contracts/src/kb-connect-code.ts';
+import { classify } from '../../apps/adapter/src/knowledge-git/git.ts';
 import { readConnectCode, serviceOrigin } from '../../apps/adapter/src/knowledge-sources/openlab-client.ts';
 import { OpenLab } from '../../apps/adapter/src/knowledge-sources/openlab.ts';
 import { sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
@@ -231,13 +232,40 @@ test('a system-trusted leaf named by a code is pinned on every request that carr
   assert.deepEqual(await openLab.handle({ action: 'repositories', serviceId }, signal()), { repositories: [] });
   assert.deepEqual(authorized, ['/v1/me', '/v1/kbs']);
 
+  const pinChanged = (error: unknown) => assert.deepEqual(sourceFailure(error), { issue: 'service-pin-changed' }) ?? true;
   swapAfterInfo = true;
-  await assert.rejects(openLab.handle({ action: 'repositories', serviceId }, signal()), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-certificate' }) ?? true);
+  await assert.rejects(openLab.handle({ action: 'repositories', serviceId }, signal()), pinChanged);
   assert.deepEqual(authorized, ['/v1/me', '/v1/kbs'], 'later requests keep the pin from the code');
-  await assert.rejects(openLab.handle({ action: 'repositories', serviceId }, signal()), (error: unknown) =>
-    assert.deepEqual(sourceFailure(error), { issue: 'service-certificate' }) ?? true);
+  await assert.rejects(openLab.handle({ action: 'repositories', serviceId }, signal()), pinChanged);
   assert.deepEqual(authorized, ['/v1/me', '/v1/kbs']);
+
+  // Signing in again by hand keeps the pin: the other trusted leaf is refused, even when its fingerprint is confirmed.
+  const pinned = () => JSON.parse(readFileSync(join(root, 'client', 'openlab.json'), 'utf8')).connections[serviceId].pin;
+  const pin = pinned();
+  assert.equal(pin.fingerprint, expected);
+  const other = new X509Certificate(second.cert).fingerprint256;
+  await assert.rejects(openLab.handle({ action: 'connect', url: origin, token }, signal()), pinChanged);
+  await assert.rejects(openLab.handle({ action: 'connect', url: origin, token, fingerprint: other, useSystemTrust: true }, signal()),
+    pinChanged);
+  assert.deepEqual(authorized, ['/v1/me', '/v1/kbs'], 'a manual sign-in never sends the token to another leaf');
+  assert.deepEqual(pinned(), pin);
+
+  swapAfterInfo = false;
+  server.setSecureContext(first);
+  const again = await openLab.handle({ action: 'connect', url: origin, token }, signal()) as { connection: { fingerprint: string } };
+  assert.equal(again.connection.fingerprint, expected);
+  assert.deepEqual(pinned(), pin, 'the pinned leaf stays pinned after a manual sign-in');
+  assert.deepEqual(authorized, ['/v1/me', '/v1/kbs', '/v1/me']);
+  swapAfterInfo = true;
+  await assert.rejects(openLab.handle({ action: 'repositories', serviceId }, signal()), pinChanged);
+  assert.deepEqual(authorized, ['/v1/me', '/v1/kbs', '/v1/me']);
+});
+
+test('Git names a pinned public key mismatch as a certificate problem, not an offline server', () => {
+  assert.equal(classify("fatal: unable to access 'https://kb.example.test:3180/kb/x.git/': SSL: public key does not match pinned public key"),
+    'certificate');
+  assert.equal(classify("fatal: unable to access 'https://kb.example.test:3180/kb/x.git/': Failed to connect to kb.example.test port 3180"),
+    'offline');
 });
 
 test('deploy writes a double-click launcher with the deployed configuration and a script that never prints the code', () => {
