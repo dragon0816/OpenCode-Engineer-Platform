@@ -109,8 +109,8 @@ test('both version 41 Web schemas upgrade to 42 and reconcile with their rollbac
     const source = fromPreview ? 'antigravity_cli' : 'gemini_cli';
     {
       using db = new DatabaseSync(file);
-      if (fromPreview) db.exec('DROP TABLE assistant_project_acl_pending');
-      else {
+      restoreProjectGrantsSchema(db, !fromPreview);
+      if (!fromPreview) {
         restoreCursorHelperSchema(db, true);
         migrateGeminiCli(db);
         db.prepare('INSERT INTO assistant_project_acl_pending (path_key, path, identity, old_grant, new_grant) VALUES (?, ?, ?, ?, ?)').run(...pending);

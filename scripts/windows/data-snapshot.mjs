@@ -520,8 +520,7 @@ async function reconcileUpgrade() {
     const addAgentOrchestration = file === 'web.sqlite' && prior.userVersion < agentOrchestrationVersion && next.userVersion >= agentOrchestrationVersion;
     const addChatWorkflowPreviews = file === 'web.sqlite' && prior.userVersion < chatWorkflowPreviewsVersion && next.userVersion >= chatWorkflowPreviewsVersion;
     const addProjectAclPending = file === 'web.sqlite' && next.userVersion >= projectAclPendingVersion &&
-      (prior.userVersion < projectAclPendingVersion || (prior.userVersion === projectAclPendingVersion &&
-        next.userVersion > projectAclPendingVersion && !Object.hasOwn(prior.counts, 'assistant_project_acl_pending')));
+      !Object.hasOwn(prior.counts, 'assistant_project_acl_pending');
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -588,8 +587,9 @@ async function reconcileUpgrade() {
         if (addSessionModelUpdates) verifyEmptyAdditions(name, next.counts, webV38Empty);
         if (addAgentOrchestration) verifyEmptyAdditions(name, next.counts, webV39Empty);
         if (addChatWorkflowPreviews) verifyEmptyAdditions(name, next.counts, webV40Empty);
-        if (addProjectAclPending) {
-          verifyEmptyAdditions(name, next.counts, webV41Empty);
+        if (addProjectAclPending) verifyEmptyAdditions(name, next.counts, webV41Empty);
+        if (file === 'web.sqlite' && next.userVersion >= projectAclPendingVersion &&
+            !columnsOf(oldDb, 'assistant_project_grants').includes('path')) {
           if (newDb.prepare(`SELECT 1 FROM assistant_project_grants AS grant_record
             WHERE (path, identity) IS NOT (SELECT path, identity FROM assistant_project_folders
               WHERE path_key=grant_record.path_key ORDER BY (access='write') DESC, agent_id LIMIT 1) LIMIT 1`).get()) {
