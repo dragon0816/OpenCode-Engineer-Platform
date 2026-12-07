@@ -143,7 +143,8 @@ export type RunRecord = {
      * A path outside the project that the helper asked to read, and the owner's answer. One consent card per path; an
      * allowed path holds for the rest of the conversation (DECISIONS 2026-12-07).
      */
-    pathRequest?: { path: string; decision?: 'allowed' | 'denied' };
+    // `exposesData`: the path holds OEP's own data folder, which the card says before the owner answers.
+    pathRequest?: { path: string; exposesData?: true; decision?: 'allowed' | 'denied' };
     /** The path this turn was allowed to read, granted from an earlier turn's request. */
     grantedPath?: string;
     /** What the helper was not given a full view of: the project index reached its limit or a folder was unreadable. */

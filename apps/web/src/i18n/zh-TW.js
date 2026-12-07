@@ -2976,6 +2976,7 @@ export default {
   'chat.accepted-and-queued': "已接收，等待執行",
   'chat.advanced-tool-status-status-seconds-s': "進階 · 工具{status} · {seconds} 秒",
   'chat.helper-path-request': "外部幫手要讀取 {path}，是否允許？",
+  'chat.helper-path-exposes-data': "這個位置包含 OEP 自己的資料夾。允許後，外部幫手也能讀到 OEP 的資料（設定、對話與紀錄）。",
   'chat.helper-path-allow': "允許",
   'chat.helper-path-deny': "拒絕",
   'chat.helper-path-allowed': "已允許，這段對話內有效。",

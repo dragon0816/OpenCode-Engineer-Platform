@@ -473,7 +473,7 @@ function helperChangeNotice(context, assistant, change, previous) {
  * continue; Deny keeps the path unreadable.
  */
 function helperPathCard(context, run, readOnly, previous) {
-  const { path, decision } = run.externalPathRequest;
+  const { path, decision, exposesData } = run.externalPathRequest;
   if (previous && previous.dataset.decision === (decision ?? '')) return previous;
   const card = node('section', undefined, 'helper-project-notice');
   card.dataset.helperPathRequest = run.id;
@@ -481,6 +481,8 @@ function helperPathCard(context, run, readOnly, previous) {
   const question = node('p', message('chat.helper-path-request', { path }));
   question.setAttribute('role', 'status');
   card.append(question);
+  // A folder that holds OEP's own data folder: a warning, not a refusal.
+  if (exposesData && !decision) card.append(node('p', message('chat.helper-path-exposes-data'), 'provider-warning'));
   if (decision) {
     card.append(node('p', decision === 'allowed' ? message('chat.helper-path-allowed') : message('chat.helper-path-denied')));
     return card;

@@ -2976,6 +2976,7 @@ export default {
   'chat.accepted-and-queued': "Accepted and queued",
   'chat.advanced-tool-status-status-seconds-s': "Advanced · Tool status: {status} · {seconds} s",
   'chat.helper-path-request': "The external helper wants to read {path}. Allow it?",
+  'chat.helper-path-exposes-data': "This location contains OEP's own data folder. Allowing it also lets the helper read OEP's data (settings, conversations and logs).",
   'chat.helper-path-allow': "Allow",
   'chat.helper-path-deny': "Deny",
   'chat.helper-path-allowed': "Allowed for this conversation.",

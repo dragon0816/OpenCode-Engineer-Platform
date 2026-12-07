@@ -193,7 +193,7 @@ export class Ledger {
       const request = previous.external?.pathRequest;
       // A second answer to the same card, even one racing the first, is a conflict for the page to refresh.
       if (!request || request.path !== path || request.decision) throw new HttpError(409, 'external-path-request-missing');
-      const updated: RunRecord = { ...previous, external: { ...previous.external!, pathRequest: { path, decision } } };
+      const updated: RunRecord = { ...previous, external: { ...previous.external!, pathRequest: { ...request, decision } } };
       this.db.prepare('UPDATE runs SET record = ? WHERE id = ?').run(JSON.stringify(updated), id);
       this.append(updated);
       return updated;

@@ -204,6 +204,11 @@ test('a helper request to read outside the project becomes one consent card, and
   const asked = helperPathRequest('I need the shared drawings.\nOEP-REQUEST-PATH: E:\\Drawings\\2026\n', 'C:\\OEPData', snapshot);
   assert.deepEqual(asked, { path: 'E:\\Drawings\\2026', reply: 'I need the shared drawings.' });
   assert.equal(helperPathRequest('`OEP-REQUEST-PATH: "E:\\Drawings"`', 'C:\\OEPData', snapshot)?.path, 'E:\\Drawings');
+  // A folder above OEP's data folder is still asked, and the card warns that it exposes OEP's data (review minor 1).
+  assert.equal(asked?.exposesData, undefined);
+  assert.equal(helperPathRequest('OEP-REQUEST-PATH: C:\\', 'C:\\OEPData', snapshot)?.exposesData, true);
+  assert.equal(helperPathRequest('OEP-REQUEST-PATH: c:\\users', 'C:\\Users\\owner\\OEPData', snapshot)?.exposesData, true);
+  assert.equal(helperPathRequest('OEP-REQUEST-PATH: C:\\OEP', 'C:\\OEPData', snapshot)?.exposesData, undefined);
   for (const reply of ['OEP-REQUEST-PATH: C:\\Projects\\Synthetic\\3_gamma', 'OEP-REQUEST-PATH: d:\\shared\\specs\\a.pdf',
     'OEP-REQUEST-PATH: C:\\OEPData\\web.sqlite', 'OEP-REQUEST-PATH: C:\\Users\\x\\.ssh', 'OEP-REQUEST-PATH: C:\\keys\\server.pem',
     'OEP-REQUEST-PATH: relative\\path', 'No request here']) {
