@@ -32,10 +32,10 @@ function fixture() {
   store.external.ensureTarget(provider);
   store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
   const folders = store.assistantProjects!;
-  const create = (agent: string, path?: string, orchestrate = false) => {
+  const create = async (agent: string, path?: string, orchestrate = false) => {
     store.createAgent(store.agentCreation(agent, { name: agent }, () => {}));
-    if (path) store.updateAgent(agent, 1, orchestrate ? { orchestrationEnabled: true } : {}, 'available', false,
-      () => folders.configure(agent, { ...folderSettings, path }, []));
+    if (path) await folders.configure(agent, { ...folderSettings, path },
+      seal => store.updateAgent(agent, 1, orchestrate ? { orchestrationEnabled: true } : {}, 'available', false, seal));
   };
   const start = (agentId: string) => {
     const workspaceID = store.defaultWorkspace(agentId)!;
@@ -58,12 +58,12 @@ function fixture() {
 
 test('project helper delegation records model-written tasks and verifies the existing argument and source scope', {
   skip: process.platform !== 'win32',
-}, () => {
+}, async () => {
   using f = fixture();
   const project = guardedFixtureDirectory('oep-project-contract-');
-  f.create('project-writer', project);
-  f.create('project-lead', project, true);
-  f.create('different-project', guardedFixtureDirectory('oep-other-project-contract-'));
+  await f.create('project-writer', project);
+  await f.create('project-lead', project, true);
+  await f.create('different-project', guardedFixtureDirectory('oep-other-project-contract-'));
   const projectTurn = f.start('project-lead');
   const main = f.start('main');
   const task = 'Create the Python implementation from the supplied example.';
@@ -120,9 +120,9 @@ test('delegated work never runs a folder command, and a paired owner turn still 
   assert.equal(allowsFolderCommand({ delegated: false, paired: true }), true);
 });
 
-test('result reads return project paths, full replies and failure reasons only to their conversation', () => {
+test('result reads return project paths, full replies and failure reasons only to their conversation', async () => {
   using f = fixture();
-  f.create('synthetic-programmer');
+  await f.create('synthetic-programmer');
   const first = f.start('main');
   const second = f.start('main');
   const add = (task: string) => {
@@ -153,12 +153,12 @@ test('stopping a parent turn or archiving its assistant cancels the delegations 
 }, async () => {
   using f = fixture();
   const project = guardedFixtureDirectory('oep-project-stop-contract-');
-  f.create('project-writer', project);
-  f.create('project-lead', project, true);
+  await f.create('project-writer', project);
+  await f.create('project-lead', project, true);
   const first = f.start('project-lead');
   const second = f.start('project-lead');
   const other = f.start('main');
-  f.create('synthetic-reviewer');
+  await f.create('synthetic-reviewer');
   const queue = (turn: typeof first, specialistId: string, requestKey: string) =>
     (turn.invoke(delegateTool, { specialistId, requestKey, task: 'Synthetic queued task ' + requestKey }) as { delegationId: string }).delegationId;
   const helper = queue(first, helperId, 'helper');
@@ -178,14 +178,14 @@ test('stopping a parent turn or archiving its assistant cancels the delegations 
 
 test('a helper is neither offered nor delegated to when its binding is read-only', {
   skip: process.platform !== 'win32',
-}, () => {
+}, async () => {
   // F8: a helper always proposes changes. With a read-only binding they could only become a pending change the owner
   // cannot apply, so such a helper is not a target. A read-only Gateway specialist still reviews and answers.
   using f = fixture();
   const project = guardedFixtureDirectory('oep-project-readonly-contract-');
-  f.create('project-writer', project);
-  f.create('project-lead', project, true);
-  f.create('helper-reader', project);
+  await f.create('project-writer', project);
+  await f.create('project-lead', project, true);
+  await f.create('helper-reader', project);
   const revision = (id: string) => f.store.agents().find(agent => agent.id === id)!.revision;
   f.store.updateAgent('helper-reader', revision('helper-reader'), { modelSource: provider }, 'available', false);
   assert.equal(f.folders.get('helper-reader')!.access, 'read');
@@ -203,13 +203,13 @@ test('a helper is neither offered nor delegated to when its binding is read-only
 
 test('only Main and a designated project assistant orchestrate; the delegation setting only accepts work', {
   skip: process.platform !== 'win32',
-}, () => {
+}, async () => {
   // F7: agent_delegation_settings.enabled used to mean both "can be delegated to" and "can orchestrate", so every
   // folder-bound specialist was offered the delegation tools.
   using f = fixture();
   const project = guardedFixtureDirectory('oep-project-orchestrator-contract-');
-  f.create('project-writer', project);
-  f.create('project-lead', project, true);
+  await f.create('project-writer', project);
+  await f.create('project-lead', project, true);
   const ledger = f.store.delegations;
   assert.equal(ledger.activeOrchestrator('main'), true);
   assert.equal(ledger.activeOrchestrator('project-lead'), true);

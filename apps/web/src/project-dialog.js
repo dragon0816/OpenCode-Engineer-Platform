@@ -1,6 +1,6 @@
 import { errorText, request } from './api.js';
 import { agentName, vaultChoiceName } from './agents.js';
-import { getLocale, message, optionText, setText, t } from './i18n.js';
+import { getLocale, joinText, message, optionText, setText, t } from './i18n.js';
 import { providerLogo } from './provider-logos.js';
 
 const codingHelpers = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent'];
@@ -180,7 +180,10 @@ export function bindProjectDialog(onSaved) {
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });
     else Object.assign(data, { name: name.value.trim(), instructions: instructions.value.trim(), revision: snapshot.revision });
     saving = fields.disabled = submit.disabled = cancel.disabled = true;
-    setText(status, repository ? message('project.cloning') : message('project.saving'));
+    submit.setAttribute('aria-busy', 'true');
+    setText(submit, entry ? message('project.binding') : message('project.creating'));
+    const preparation = repository ? message('project.cloning-and-preparing') : message('server.project-folder-preparing');
+    setText(status, entry ? joinText([preparation, message('project.preparing-edits')], ' ') : preparation);
     let result;
     try {
       result = await request('/api/agents' + (entry ? '/' + entry.id : ''), { data, signal: controller.signal,
@@ -191,6 +194,8 @@ export function bindProjectDialog(onSaved) {
     }
     finally {
       saving = fields.disabled = cancel.disabled = false;
+      submit.removeAttribute('aria-busy');
+      setText(submit, message('project.create-title'));
       submit.disabled = !previewPath;
       repoToken.value = '';
     }

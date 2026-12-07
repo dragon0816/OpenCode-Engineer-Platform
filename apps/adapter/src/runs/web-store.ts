@@ -16,7 +16,7 @@ import type { HistoryLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
-  hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
+  hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectAclPendingVersion, projectLocationsVersion, scheduledTasksVersion,
   terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
@@ -248,6 +248,7 @@ export class WebStore extends Ledger {
         if (version < sessionModelUpdatesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/038_session_model_updates.sql'), 'utf8'));
         if (version < agentOrchestrationVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/039_agent_orchestration.sql'), 'utf8'));
         if (!telegram && version < chatWorkflowPreviewsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/040_chat_workflow_previews.sql'), 'utf8'));
+        if (version < projectAclPendingVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/041_project_acl_pending.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -285,6 +286,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT session_id, revision, alias FROM web_session_model_updates LIMIT 0');
           db.prepare('SELECT agent_id, enabled FROM agent_orchestration_settings LIMIT 0');
           db.prepare('SELECT run_id, session_id FROM chat_workflow_previews LIMIT 0');
+          db.prepare('SELECT path_key, path, identity, old_grant, new_grant FROM assistant_project_acl_pending LIMIT 0');
         }
       },
     });
