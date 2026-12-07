@@ -57,7 +57,7 @@ export class OepHelp {
     return `OEP UI label match: ${match.path} (help topic ${match.id}). For a question about that UI, search OEP help with the owner’s wording and read this topic if relevant.`;
   }
 
-  // Gemini runs with MCP disabled. Give it the same public help lookup as reference data in its prompt.
+  // Pass the public help lookup in the prompt for helpers that run with MCP disabled.
   publicReference(query: string) {
     const lang = helpLanguage(query);
     const { searched, ...result } = searchHelp(this.publicBundle, query.slice(0, 500), lang);

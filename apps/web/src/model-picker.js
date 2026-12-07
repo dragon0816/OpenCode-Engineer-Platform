@@ -2,8 +2,15 @@ import { errorText, request } from './api.js';
 import { formatNumber, message, resolveText, setAttribute, setText } from './i18n.js';
 import { providerLogo } from './provider-logos.js';
 
-export const effortLabel = level => message('modelPicker.effort.' + level);
+const effortLabels = {
+  none: message('modelPicker.effort.none'), minimal: message('modelPicker.effort.minimal'),
+  low: message('modelPicker.effort.low'), medium: message('modelPicker.effort.medium'),
+  high: message('modelPicker.effort.high'), xhigh: message('modelPicker.effort.xhigh'), max: message('modelPicker.effort.max'),
+};
+export const effortLabel = level => effortLabels[level];
 const defaultLabel = message('modelPicker.automatic');
+const unavailableLabel = provider => provider.id === 'gateway' ? message('modelPicker.gatewayOffline') :
+  message('modelPicker.signIn', { provider: provider.name });
 
 function button(label) {
   const item = document.createElement('button');
@@ -50,7 +57,7 @@ export function bindModelPicker(trigger, choose) {
   function renderRail() {
     const entries = [{ id: 'favorites', name: message('modelPicker.favorites'), available: true }, ...providers];
     rail.replaceChildren(...entries.map(provider => {
-      const name = provider.available ? provider.name : message('modelPicker.signIn', { provider: provider.name });
+      const name = provider.available ? provider.name : unavailableLabel(provider);
       const mark = provider.id === 'favorites' ? '★' : provider.id === 'gateway' ? '◇' : resolveText(provider.name).slice(0, 1);
       const item = button(mark);
       const logo = providerLogo(provider.id);
@@ -88,6 +95,10 @@ export function bindModelPicker(trigger, choose) {
     } finally { choosing = false; }
   }
 
+  function selectModel(row) {
+    return select(row, selected?.provider === row.provider && selected.model === row.id ? selected.effort : undefined);
+  }
+
   async function star(row, control) {
     if (favoriteBusy) return;
     favoriteBusy = true;
@@ -103,7 +114,8 @@ export function bindModelPicker(trigger, choose) {
 
   function renderStar(row, control) {
     const favorite = isFavorite(row);
-    const text = message(favorite ? 'modelPicker.removeFavorite' : 'modelPicker.addFavorite', { model: row.label });
+    const text = favorite ? message('modelPicker.removeFavorite', { model: row.label }) :
+      message('modelPicker.addFavorite', { model: row.label });
     setText(control, favorite ? '★' : '☆');
     setAttribute(control, 'aria-label', text);
     setAttribute(control, 'title', text);
@@ -112,8 +124,8 @@ export function bindModelPicker(trigger, choose) {
 
   function renderHint() {
     const provider = providers.find(item => item.id === tab);
-    const text = problem ?? (!visible.length ? message(provider && !provider.available ? 'modelPicker.signIn' : 'modelPicker.noModels',
-      { provider: provider?.name }) : undefined);
+    const text = problem ?? (!visible.length ? provider && !provider.available ? unavailableLabel(provider) :
+      message('modelPicker.noModels') : undefined);
     hint.hidden = !text;
     setText(hint, text ?? '');
   }
@@ -150,7 +162,7 @@ export function bindModelPicker(trigger, choose) {
         choice.setAttribute('aria-keyshortcuts', `Control+${index + 1}`);
         choice.append(shortcut);
       }
-      choice.addEventListener('click', () => void select(row, selected?.provider === row.provider && selected.model === row.id ? selected.effort : undefined));
+      choice.addEventListener('click', () => void selectModel(row));
       item.append(choice);
       if (row.id) {
         const favorite = button('');
@@ -218,7 +230,7 @@ export function bindModelPicker(trigger, choose) {
     if (event.isComposing || event.altKey || event.metaKey || event.shiftKey) return;
     if (event.ctrlKey && /^[1-9]$/.test(event.key)) {
       const row = visible[Number(event.key) - 1];
-      if (row && !row.disabled) { event.preventDefault(); event.stopPropagation(); void select(row); }
+      if (row && !row.disabled) { event.preventDefault(); event.stopPropagation(); void selectModel(row); }
     } else if (event.target === search && event.key === 'ArrowDown') {
       event.preventDefault();
       list.querySelector('[data-model-choice]:enabled')?.focus();

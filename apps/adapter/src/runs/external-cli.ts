@@ -131,7 +131,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
     return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]), '-c', search, ...(help ?? []),
       ...(effort ? ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
       'exec', '--json', ...(!chat ? ['--ephemeral'] : []), '--ignore-user-config', '--ignore-rules',
-      '--sandbox', 'workspace-write', '--skip-git-repo-check', ...(resume ? ['resume', resume] : []), ...model, '-'];
+      '--sandbox', 'workspace-write', '--skip-git-repo-check', ...model, ...(resume ? ['resume', resume] : []), '-'];
   }
   if (operation === 'login') return ['auth', 'status'];
   if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) throw new DelegationError('external-budget-unavailable');

@@ -104,11 +104,16 @@ test('an empty Main conversation can choose a helper and reach Doctor with the G
     await page.ready(`${element('[data-model-favorite="synthetic-codex-a"]')}.getAttribute('aria-pressed') === 'true'`);
     await click('[data-model-provider="favorites"]');
     await page.ready(`${element('[data-model-choice="synthetic-codex-a"]')}?.checkVisibility()`);
-    await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: '1', code: 'Digit1', modifiers: 2, windowsVirtualKeyCode: 49 });
-    await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: '1', code: 'Digit1', modifiers: 2, windowsVirtualKeyCode: 49 });
+    const selectFirst = async () => {
+      await page!.command('Input.dispatchKeyEvent', { type: 'keyDown', key: '1', code: 'Digit1', modifiers: 2, windowsVirtualKeyCode: 49 });
+      await page!.command('Input.dispatchKeyEvent', { type: 'keyUp', key: '1', code: 'Digit1', modifiers: 2, windowsVirtualKeyCode: 49 });
+    };
+    await selectFirst();
     await page.ready(`${element('[data-effort="low"]')}?.getAttribute('aria-pressed') === 'true'`);
     await click('[data-effort="high"]');
     await page.ready(`${modelName}.textContent.includes('High') && ${element('[data-effort="high"]')}?.getAttribute('aria-pressed') === 'true'`);
+    await selectFirst();
+    await page.ready(`${modelName}.textContent.includes('High')`);
     await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await page.ready(`!${element('#model-picker')}.matches(':popover-open') && document.activeElement === ${model}`);
     await page.evaluate(`${element('#prompt')}.value = 'Synthetic offline conversation'`);

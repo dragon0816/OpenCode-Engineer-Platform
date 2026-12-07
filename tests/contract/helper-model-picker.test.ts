@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { antigravityProfile } from '../../apps/adapter/src/runs/external-antigravity.ts';
+import { cliArgs } from '../../apps/adapter/src/runs/external-cli.ts';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
 import type { Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
@@ -15,6 +16,10 @@ import { directCliFixture } from '../fixtures/external-helpers/direct-cli.ts';
 import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts';
 
 test('the helper catalog probes without prompting and conversation selections reach each CLI', { timeout: 180_000 }, async () => {
+  const codex = { provider: 'codex_cli', model: 'synthetic-codex', effort: 'high' } as const;
+  const resume = randomUUID();
+  const followUp = cliArgs(codex.provider, 'run', undefined, { resume }, undefined, undefined, undefined, codex);
+  assert.deepEqual(followUp.slice(-5), ['--model', codex.model, 'resume', resume, '-']);
   const root = dataDirectory();
   const cli = directCliFixture(root);
   cli.mode('model-picker');
@@ -22,7 +27,6 @@ test('the helper catalog probes without prompting and conversation selections re
   writeFileSync(join(native.environment.GEMINI_HOME, 'fixture-ready'), 'Synthetic sign-in');
   const executor = new ExternalExecutor(root, cli.launcher);
   const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, true, undefined, undefined, { executor });
-  const codex = { provider: 'codex_cli', model: 'synthetic-codex', effort: 'high' } as const;
   const choices = [codex, { provider: 'claude_code', model: 'opus', effort: 'high' }, { provider: 'cursor_agent', model: 'synthetic-cursor' },
     { provider: 'gemini_cli', model: 'synthetic-gemini' }, { provider: 'antigravity_cli', model: 'synthetic-agy', effort: 'high' }] as const;
   let sessions: string | undefined;

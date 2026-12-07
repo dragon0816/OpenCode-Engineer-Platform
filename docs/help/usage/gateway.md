@@ -20,7 +20,7 @@ You can open OEP and use Settings, project folders, Doctor and bundled help whil
 
 When the conversation uses an unavailable Gateway, the composer offers to switch to an enabled, signed-in helper. If none is ready, the same action opens the providers page. You can also choose a helper under **{{path:9}}**, including before sending the first message in Main. Save future defaults in Assistant settings.
 
-Open **{{path:10}}** to check Gateway, helper and settings status. Ask your helper about OEP setup or troubleshooting to use the public help it receives. Helpers with the OEP help tools can also check live status.
+Open **{{path:10}}** to check Gateway, helper and settings status. Ask your helper about OEP setup or troubleshooting to use the public help it receives. Codex, Claude Code and Cursor can query OEP status. Gemini and Antigravity receive a status snapshot with troubleshooting questions.
 
 ## zh-TW
 
@@ -33,4 +33,4 @@ Gateway 停止或尚未設定時，仍可開啟 OEP，使用設定、專案資�
 
 如果目前對話使用的 Gateway 無法連線，輸入區會提供按鈕，將對話切換為已啟用且登入的外部幫手。若目前沒有可用的幫手，按鈕會開啟模型提供者。也可以從「{{path:9}}」選擇幫手，包含尚未送出第一則訊息的 Main 對話。日後新對話的預設值可從助理設定儲存。
 
-到「{{path:10}}」查看 Gateway、外部幫手及設定的狀態。也可向幫手詢問 OEP 的設定或故障排除，使用它取得的公開說明。支援 OEP 說明工具的幫手也可以查詢即時狀態。
+到「{{path:10}}」查看 Gateway、外部幫手及設定的狀態。也可向幫手詢問 OEP 的設定或故障排除，使用它取得的公開說明。Codex、Claude Code 和 Cursor 可以查詢 OEP 即時狀態。向 Gemini 或 Antigravity 詢問故障排除時，OEP 會提供當時的狀態摘要。
