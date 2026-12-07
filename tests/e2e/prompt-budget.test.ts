@@ -14,6 +14,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
 import { delegateTool, listSpecialistsTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { orchestrationOffNote } from '../../apps/adapter/src/opencode/delegation-guidance.ts';
 import { promptParts } from '../../apps/adapter/src/opencode/prompt-size.ts';
 import { standingMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
@@ -93,15 +94,17 @@ test('a plain turn stays within the prompt budget, and earlier turns do not repe
       assert.ok(sixth.history <= 5 * 60, `history after five plain turns: ${sixth.history} estimated tokens`);
       assert.ok(within(sixth.turn, baseline.turn), `the sixth turn's own message: ${sixth.turn}`);
       assert.ok(sixth.total <= Math.ceil(baseline.total * allowance) + 5 * 60, `sixth request: ${sixth.total}`);
-      // A folder-bound specialist, here one the owner designated to orchestrate, does not carry the tools that list
-      // specialists and delegate on a plain turn (about 300 tokens); a message about delegation brings them (F7).
+      // A folder-bound assistant orchestrates by default (owner decision 2026-12-07), but does not carry the tools that
+      // list specialists and delegate on a plain turn (about 300 tokens); a message about delegation brings them (F7).
       const project = guardedFixtureDirectory('oep-budget-');
       execFileSync('git', ['init', '--quiet', project], { stdio: 'pipe' });
       const { revision } = await (await api.get('/api/agents')).json() as { revision: number };
       const lead = await api.post('/api/agents', { name: 'Synthetic project lead', revision, defaultModel: alias,
-        orchestrationEnabled: true, projectFolder: { path: project, mode: 'direct', classification: 'unclassified', confirm: true } });
+        projectFolder: { path: project, mode: 'direct', classification: 'unclassified', confirm: true } });
       assert.equal(lead.status, 201);
-      const { agent } = await lead.json() as { agent: { id: string; workspaces: { id: string; isDefault: boolean }[] } };
+      const { agent } = await lead.json() as { agent: { id: string; revision: number; orchestrationEnabled: boolean;
+        workspaces: { id: string; isDefault: boolean }[] } };
+      assert.equal(agent.orchestrationEnabled, true);
       const sessions = `/api/agents/${agent.id}/workspaces/${agent.workspaces.find(({ isDefault }) => isDefault)!.id}/sessions`;
       const opened = await api.post(sessions, { agent: 'inspector' });
       assert.equal(opened.status, 201);
@@ -115,6 +118,19 @@ test('a plain turn stays within the prompt budget, and earlier turns do not repe
       }
       const asked = await turn(route, 'Delegate the tests to a specialist.');
       for (const name of [listSpecialistsTool, delegateTool]) assert.ok(names(asked).includes(name), name);
+      // The colleague's request of 2026-12-07 brings the tools too.
+      const colleague = await turn(route, '你可以開一個codex sub agent把目前的程式轉成OEP可以用的plugin');
+      for (const name of [listSpecialistsTool, delegateTool]) assert.ok(names(colleague).includes(name), name);
+      // With orchestration turned off by the owner, a delegation request gets a plain explanation instead of the tools;
+      // a plain turn carries neither.
+      const off = await api.post('/api/agents/' + agent.id, { action: 'edit', revision: agent.revision, orchestrationEnabled: false });
+      assert.equal(off.status, 200);
+      const ownText = (request: WireRequest) => JSON.stringify(request.messages.findLast(message => message.role === 'user')?.content);
+      const refused = await turn(route, '請委派給子智能體寫測試');
+      for (const name of [listSpecialistsTool, delegateTool]) assert.ok(!names(refused).includes(name), name);
+      assert.ok(ownText(refused).includes(JSON.stringify(orchestrationOffNote).slice(1, 60)), 'the explanation of the turned-off setting');
+      const plainOff = await turn(route);
+      assert.ok(!ownText(plainOff).includes('OEP note'), 'a plain turn carries no delegation note');
       console.log(JSON.stringify({ first, sixth, specialist }));
     } finally { await app.close(); }
   } finally {

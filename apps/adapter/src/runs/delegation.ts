@@ -17,6 +17,7 @@ import type { WebSession, WebStore } from './web-store.ts';
 import type { ExternalDelegations } from './external-delegations.ts';
 import { externalProvider, type Provider } from './external-ledger.ts';
 import { helperReady } from './external-cli.ts';
+import { helperBlock, helperFix } from '../opencode/delegation-guidance.ts';
 import { blockedExternalText } from './external-sources.ts';
 import { verifiedExternalChanges, verifiedExternalOutput } from './external-copy.ts';
 import { validOutputName } from './controlled-files.ts';
@@ -359,6 +360,8 @@ export class DelegationService {
 
   invoke(name: string, args: Record<string, unknown>, turn: ParentTurn, signal: AbortSignal) {
     if (name !== listSpecialistsTool && name !== delegateTool && name !== delegationResultTool) return;
+    // Why a project helper refused the delegation and how the owner fixes it, added to the error result.
+    let explain: { reason: string; fix: string } | undefined;
     try {
       signal.throwIfAborted();
       const { store, session, input, channel } = turn;
@@ -390,7 +393,15 @@ export class DelegationService {
               this.central.external.settings(provider).enabled)) {
             return [{ ...item, project: true, readOnly: !shared.writable, ...(provider !== 'gateway' && { external: true, provider }) }];
           }
-          if (owner.agentID !== 'main') return [];
+          // A project orchestrator learns why a standing helper cannot take work and how the owner fixes it, so it can
+          // say so instead of reporting that it has no such helper (owner decision 2026-12-07).
+          if (owner.agentID !== 'main') {
+            const standing = shared && external && externalProvider(item.id);
+            if (!standing) return [];
+            const block = helperBlock(shared.writable, this.central.external.settings(standing).enabled, external.status(standing));
+            return block ? [{ ...item, status: 'unavailable', project: true, external: true, provider: standing,
+              reason: block, fix: helperFix(standing, block) }] : [];
+          }
           if (project && item.id !== 'bi') return provider === 'gateway' ? [{ ...item, project: true, readOnly: true }] : [];
           if (provider === 'gateway') return [item];
           const target = this.central.defaultWorkspace(String(item.id));
@@ -419,6 +430,9 @@ export class DelegationService {
         return external.admitTurn(session, input.id, provider, args);
       }
       if (shared?.provider) {
+        const block = helperBlock(shared.writable, Boolean(external && this.central.external.settings(shared.provider).enabled),
+          external?.status(shared.provider));
+        if (block) explain = { reason: block, fix: helperFix(shared.provider, block) };
         if (!shared.writable) throw new DelegationError('DELEGATION_TARGET_UNAVAILABLE');
         if (!external || !this.central.external.settings(shared.provider).enabled) throw new DelegationError('external-disabled');
         external.requiresReady(shared.provider);
@@ -454,7 +468,7 @@ export class DelegationService {
         this.dispatcher.kick();
       }
     } catch (error) {
-      if (error instanceof DelegationError) return { errorCode: error.code, ...(error.item && { item: error.item }) };
+      if (error instanceof DelegationError) return { errorCode: error.code, ...(error.item && { item: error.item }), ...explain };
       return { errorCode: 'DELEGATION_HANDOFF_UNAVAILABLE' };
     }
   }

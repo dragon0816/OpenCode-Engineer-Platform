@@ -7,6 +7,7 @@ import { allowsFolderCommand, grantsTerminal } from '../../apps/adapter/src/http
 import { allowedModelTool, delegateTool, delegationResultTool, listSpecialistsTool, sessionPermissions } from '../../apps/adapter/src/opencode/permissions.ts';
 import { terminalTool } from '../../apps/adapter/src/opencode/terminal-tools.ts';
 import { withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
+import { helperFix } from '../../apps/adapter/src/opencode/delegation-guidance.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
@@ -22,14 +23,16 @@ const provider = 'claude_code';
 const helperId = helpers[provider].id;
 const folderSettings = { mode: 'review', classification: 'unclassified', confirm: true } as const;
 
-function fixture() {
+type Status = { installation: 'detected' | 'missing' | 'unknown'; login: 'signedIn' | 'signedOut' | 'unknown' };
+
+function fixture(status: Status = { installation: 'detected', login: 'signedIn' }) {
   const root = dataDirectory();
   const store = new WebStore(join(root, 'web.sqlite'));
   const dispatcher = new Dispatcher(store.workItems);
   const service = new DelegationService(store, root, dispatcher);
   const attachments = new AttachmentService(store);
   const external = new ExternalDelegations(store, dispatcher, new ExternalSources(store, { attachments,
-    workspace: () => root }, root), () => {}, { synthetic() {}, intakeFixture: () => ({ installation: 'detected', login: 'signedIn' }) });
+    workspace: () => root }, root), () => {}, { synthetic() {}, intakeFixture: () => ({ ...status }) });
   service.registerExternal(external);
   store.external.ensureTarget(provider);
   store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
@@ -214,15 +217,22 @@ test('a helper is neither offered nor delegated to when its binding is read-only
   f.store.updateAgent('helper-reader', revision('helper-reader'), { modelSource: provider }, 'available', false);
   assert.equal(f.folders.get('helper-reader')!.access, 'read');
   const lead = f.start('project-lead');
-  const targets = () => (lead.invoke(listSpecialistsTool, {}) as { id: string; readOnly: boolean }[])
-    .map(({ id, readOnly }) => [id, readOnly]).sort();
+  type Listed = { id: string; readOnly: boolean; status: string; reason?: string; fix?: string };
+  const listed = () => lead.invoke(listSpecialistsTool, {}) as Listed[];
+  const targets = () => listed().filter(({ status }) => status !== 'unavailable').map(({ id, readOnly }) => [id, readOnly]).sort();
   assert.deepEqual(targets(), [[helperId, false], ['project-writer', false]]);
   const task = (specialistId: string) => ({ specialistId, requestKey: specialistId, task: 'Synthetic read-only task' });
-  assert.deepEqual(lead.invoke(delegateTool, task('helper-reader')), { errorCode: 'DELEGATION_TARGET_UNAVAILABLE' });
+  assert.deepEqual(lead.invoke(delegateTool, task('helper-reader')), { errorCode: 'DELEGATION_TARGET_UNAVAILABLE',
+    reason: 'read-only-folder', fix: helperFix(provider, 'read-only-folder') });
   // Without an active writer the standing helper would run under the lead's read-only binding.
   f.store.updateAgent('project-writer', revision('project-writer'), null, 'available', false);
   assert.deepEqual(targets(), []);
-  assert.deepEqual(lead.invoke(delegateTool, task(helperId)), { errorCode: 'DELEGATION_TARGET_UNAVAILABLE' });
+  // The orchestrator is told why the helper is missing and how the owner fixes it (owner decision 2026-12-07).
+  const [blocked] = listed();
+  assert.deepEqual([listed().length, blocked.id, blocked.status, blocked.reason], [1, helperId, 'unavailable', 'read-only-folder']);
+  assert.match(blocked.fix!, /read-only.*write access/);
+  assert.deepEqual(lead.invoke(delegateTool, task(helperId)),
+    { errorCode: 'DELEGATION_TARGET_UNAVAILABLE', reason: 'read-only-folder', fix: blocked.fix });
 });
 
 test('Main orchestrates by its delegation setting, a project assistant by its orchestration setting; the delegation setting only accepts work', {
@@ -280,3 +290,37 @@ test('a folder-bound assistant orchestrates by default, and an explicit "off" is
   assert.equal(ledger.activeOrchestrator('project-writer'), true);
 });
 
+test('a project orchestrator is told why a helper is not ready and how to fix it', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const status: Status = { installation: 'detected', login: 'signedIn' };
+  using f = fixture(status);
+  const project = guardedFixtureDirectory('oep-project-helper-ready-');
+  await f.create('project-lead', project, 'default');
+  const lead = f.start('project-lead');
+  type Listed = { id: string; status: string; provider?: string; reason?: string; fix?: string };
+  const helper = () => (lead.invoke(listSpecialistsTool, {}) as Listed[]).find(({ id }) => id === helperId)!;
+  const task = { specialistId: helperId, requestKey: randomUUID(), task: 'Turn the synthetic program into a plugin.' };
+  assert.equal(helper().status, 'available');
+  const cases: [Partial<Status>, boolean, string, RegExp][] = [
+    [{ installation: 'unknown', login: 'unknown' }, true, 'not-checked', /Recheck all/],
+    [{ installation: 'missing', login: 'unknown' }, true, 'not-installed', /not installed.*Recheck all/],
+    [{ installation: 'detected', login: 'signedOut' }, true, 'not-signed-in', /not signed in.*LLM Provider/],
+    [{ installation: 'detected', login: 'signedIn' }, false, 'turned-off', /turned off.*Enable it/],
+  ];
+  for (const [change, enabled, reason, fix] of cases) {
+    Object.assign(status, change);
+    f.store.external.saveSettings({ ...f.store.external.settings(provider), enabled });
+    const entry = helper();
+    assert.deepEqual([entry.status, entry.provider, entry.reason], ['unavailable', provider, reason], reason);
+    assert.match(entry.fix!, fix, reason);
+    assert.match(entry.fix!, /Claude Code/, reason);
+    // This fixture's helper skips the CLI readiness check when it admits work, so only the setting refuses here.
+    if (enabled) continue;
+    const refused = lead.invoke(delegateTool, task) as { errorCode: string; reason?: string; fix?: string };
+    assert.deepEqual(refused, { errorCode: 'external-disabled', reason, fix: entry.fix }, reason);
+  }
+  // Main's listing is unchanged: a helper that is not ready is left out.
+  const main = f.start('main').invoke(listSpecialistsTool, {}) as Listed[];
+  assert.equal(main.some(({ id }) => id === helperId), false);
+});

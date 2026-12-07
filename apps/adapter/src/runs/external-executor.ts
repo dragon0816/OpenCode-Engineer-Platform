@@ -49,7 +49,9 @@ export type HelperCli = {
     }): Promise<CliReceipt>;
 };
 export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void;
-  onJob?: HelperProcessStarted; writerJob?: WriterJob };
+  onJob?: HelperProcessStarted; writerJob?: WriterJob;
+  /** OEP's note for this turn, appended to the prompt after the owner's message (not part of the snapshot digest). */
+  note?: string };
 export interface ExternalLauncher {
   // Find the provider's CLI. A stopped receipt requires every process the CLI started to have ended.
   connect(provider: Provider, signal: AbortSignal): Promise<{ installation: 'unknown' | 'missing'; issue?: HelperIssue } | HelperCli>;
@@ -370,7 +372,7 @@ export class ExternalExecutor {
   }
 
   async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: (version: CliVersion, guardedJob?: boolean) => void | Promise<void>,
-    validate: () => Promise<unknown>, { timing, resume, publish, onJob, writerJob }: ExternalTurnExecution) {
+    validate: () => Promise<unknown>, { timing, resume, publish, onJob, writerJob, note }: ExternalTurnExecution) {
     const provider = snapshot.provider;
     if (this.#authenticating.has(provider)) throw new DelegationError('external-auth-busy');
     const key = provider + ':' + snapshot.sessionId;
@@ -400,7 +402,7 @@ export class ExternalExecutor {
       signal.throwIfAborted();
       const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, help?.args, undefined, snapshot.modelSelection);
       let launchedAt: number | undefined;
-      receipt = await cli.run(args, { ...copy, prompt: copy.prompt + (help?.prompt ?? ''),
+      receipt = await cli.run(args, { ...copy, prompt: copy.prompt + (note ?? '') + (help?.prompt ?? ''),
         helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy, modelSelection: snapshot.modelSelection,
         onGeminiKeyRead: this.#noteGeminiKeyRead }, signal, async guardedJob => {
         if (released || this.#authenticating.has(provider) || !helperReady(this.status(provider))) {

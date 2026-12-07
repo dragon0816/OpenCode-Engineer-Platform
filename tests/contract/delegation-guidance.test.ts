@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { asksForDelegation, externalDelegationNote, helperBlock, orchestrationOffNote } from '../../apps/adapter/src/opencode/delegation-guidance.ts';
+import { delegateTool, listSpecialistsTool } from '../../apps/adapter/src/opencode/permissions.ts';
+import { withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
+
+// The request a colleague sent to a project assistant on 2026-12-07, which answered that it had no sub-agent tool.
+const colleague = '你可以開一個codex sub agent把目前的程式轉成OEP可以用的plugin';
+const requests = [colleague, 'Open a sub agent for the tests', 'Start a subagent to port this', 'Use a sub-agent here',
+  'Spawn two subagents', '開一個子智能體處理測試', '請委派給其他智能體', 'Delegate the plugin work'];
+
+test('delegation requests offer the on-demand delegation tools, including "sub agent", 「子智能體」 and 「委派」', () => {
+  for (const text of requests) {
+    const { withheld } = withheldTools([], text);
+    for (const name of [listSpecialistsTool, delegateTool]) assert.ok(!withheld.has(name), `${name}: ${text}`);
+    assert.ok(asksForDelegation(text), text);
+  }
+  // A plain turn keeps the tools out of the prompt.
+  for (const text of ['OK', 'Explain this function', 'Subagenda for the meeting']) {
+    assert.ok(withheldTools([], text).withheld.has(delegateTool), text);
+    assert.ok(!asksForDelegation(text), text);
+  }
+});
+
+test('the delegation notes are added only for requests and say why and how to fix it in plain words', () => {
+  // A helper's name alone offers the tools but is not a request for delegation, so no note is added for it.
+  assert.ok(!withheldTools([], 'What does Codex do?').withheld.has(delegateTool));
+  assert.ok(!asksForDelegation('What does Codex do?'));
+  assert.match(orchestrationOffNote, /orchestration is turned off/);
+  assert.match(orchestrationOffNote, /「在專案中協調其他智能體」/);
+  assert.match(orchestrationOffNote, /「觸發」/);
+  assert.match(orchestrationOffNote, /Never answer that a tool does not exist/);
+  const external = externalDelegationNote('codex_cli');
+  assert.match(external, /runs on Codex/);
+  assert.match(external, /back to LLM Gateway/);
+  assert.match(externalDelegationNote('claude_code'), /runs on Claude Code/);
+  // Both stay short: they are sent only on a turn that asks for delegation, but should not crowd its prompt.
+  for (const note of [orchestrationOffNote, external]) assert.ok(note.length < 600, String(note.length));
+});
+
+test('a standing helper block names the first thing the owner has to fix', () => {
+  const ready = { installation: 'detected', login: 'signedIn' } as const;
+  assert.equal(helperBlock(true, true, ready), undefined);
+  assert.equal(helperBlock(false, true, ready), 'read-only-folder');
+  assert.equal(helperBlock(true, false, undefined), 'not-checked');
+  assert.equal(helperBlock(true, false, { installation: 'missing', login: 'unknown' }), 'not-installed');
+  assert.equal(helperBlock(true, false, { installation: 'unsupported', login: 'unknown' }), 'not-installed');
+  assert.equal(helperBlock(true, false, { installation: 'detected', login: 'signedOut' }), 'not-signed-in');
+  assert.equal(helperBlock(true, false, ready), 'turned-off');
+});
