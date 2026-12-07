@@ -1927,3 +1927,12 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Reuse the Windows read worker and start the Explorer list alongside its watcher. Keep fresh directory identity, volume and DACL checks and preserve pinned preview and write handling.
 - [x] Refresh Git status when opening a watcher subscription without waiting for the ordinary file-change cooldown.
 - [x] Cover multiple requests to one worker, DACL revocation, replaced folders and reparse-point rejection. Exercise eight warm Explorer opens of a 5,000-file project against a CI budget.
+
+## 2026-12-07 · Project ACL release review before 1.0.52
+
+[Decision record](DECISIONS.md#2026-12-07--release-project-acls-by-stored-directory-identity)
+
+- [x] Extend migration 041 to backfill the original path and directory identity. Check the saved identity before releasing a grant and verify the migrated values during upgrade.
+- [x] Exercise the real release path for Unicode folder names and verify that a replacement folder keeps its permissions.
+- [x] Track Doctor failures by folder and keep selection denials informational.
+- [x] Document recovery from an interrupted archive or delete. Check that a failed settings revision restores the original DACL.
