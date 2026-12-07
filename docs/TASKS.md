@@ -1986,3 +1986,11 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Recover legacy grants when the directory identity can be verified. Keep unresolved records informational and cover parent and child bindings, missing paths, and case-only renames.
 - [x] Preserve ACLs on directories still bound under another key. Repair old development schema 041 with the journal intact and verify the upgrade to 042.
 - [x] Require the transaction seal for edits that reuse a grant, unbinding, and handover. Bound and clear Doctor validation failures, and verify the Main assistant overlap label in both browser locales.
+
+## 2026-12-07 · Release 1.0.52
+
+- [x] Merge the async project ACL grant, the Gateway-free helper access with the model picker (migration 043), and the project header panel (host, Git, sub-agent lineage).
+- [x] Gates on main 2003317: lint, typecheck, scan, build, both plugins, desktop 73/73, contracts 1055/1055 (1 skipped), llm-gateway 84/84, kb-server 16/16, kb-live 17/17, compliance 4/4, e2e bi 15/15, kb-sources 4/4, company workflows 8/8, project panel 6/6, gateway catalog 2/2, determinism 1/1. External helpers 35/36: the known flaky "owner cap of one" test passed 3/3 when rerun alone.
+- [x] Packaged upgrade 9/9 and isolated install 1/1. Public setup published to the share with SHA256SUMS; 1.0.51 archived; company setup kept with the internal company material.
+- [ ] Follow-ups from the final reviews: same-identity orphan grant under another key should report "releasing" (ACL minor); a time-bound "folder moved" Doctor hint; catch `releaseGrants` rejections; the picker's per-model catalog nit (Antigravity last-used model); `web_conversation_models` foreign-key cleanup; stabilize the "owner cap of one" helper test.
+- [ ] Owner live checks after installing 1.0.52: Antigravity sign-in and reply, Gateway-free helper use, the model picker, the project ⋯ panel, and the colleague's project creation.
