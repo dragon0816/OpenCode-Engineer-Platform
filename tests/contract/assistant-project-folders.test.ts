@@ -385,6 +385,11 @@ test('a failed ACL compensation is recovered on the next adapter start', {
         process.env.OEP_PYTHON = join(root, 'missing-python.exe');
         throw new Error('synthetic commit failure');
       }), /synthetic commit failure/);
+    const settings = store.assistantProjects!;
+    assert.equal(settings.folderDiagnostics().values.folderIssue, 'python-missing');
+    await assert.rejects(() => settings.configure('bi', { path: folder, mode: 'review', classification: 'unclassified', confirm: true },
+      () => assert.fail('unexpected commit')), error('project-folder-python-missing'));
+    assert.equal(settings.folderDiagnostics().values.folderStage, 'validate');
   } finally {
     if (python === undefined) delete process.env.OEP_PYTHON;
     else process.env.OEP_PYTHON = python;

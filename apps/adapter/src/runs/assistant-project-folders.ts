@@ -12,7 +12,7 @@ import { HttpError } from '../http/errors.ts';
 import { DelegationError, type Classification } from './delegation-ledger.ts';
 import { previewFile, withProjectPreview, type ProjectPreview } from './project-preview.ts';
 import { batchWorkspaceChecks, checkDirectory, inspectWorkspaceDirectory, openWorkspaceFile, sameFileMetadata, scopedPath,
-  WorkspaceFileChanged } from './workspace.ts';
+  WorkspaceFileChanged, WorkspaceProbeError } from './workspace.ts';
 import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { localHostId, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
@@ -126,19 +126,23 @@ function checkProjectLocation(path: string, dataRoot: string) {
       contains(key, pathKey(homedir())) || forbidden.some((item) => overlaps(key, pathKey(resolve(item))))) throw invalid();
 }
 
-function inspectProjectDirectory(input: string, dataRoot: string) {
+function inspectProjectDirectory(input: string, dataRoot: string, report?: (issue: FolderIssue) => void,
+  stage: 'validate' | 'configure' | 'verify' | 'restore' = 'validate') {
   if (process.platform !== 'win32' || !/^[a-z]:\\/i.test(input)) throw invalid();
   checkProjectLocation(resolve(input), dataRoot);
   let directory: ReturnType<typeof inspectWorkspaceDirectory>;
   try { directory = inspectWorkspaceDirectory(input); }
-  catch { throw invalid(); }
+  catch (error) {
+    if (report && error instanceof WorkspaceProbeError) throw folderFailure(new FolderPermissionError(stage, error.kind), report);
+    throw invalid();
+  }
   const { path, info: { dev, ino, birthtimeNs } } = directory;
   checkProjectLocation(path, dataRoot);
   return { path, key: pathKey(path), identity: [dev, ino, birthtimeNs].join(':') };
 }
 
 function validateProjectDirectory(input: string, dataRoot: string, report?: (issue: FolderIssue) => void) {
-  const directory = inspectProjectDirectory(input, dataRoot);
+  const directory = inspectProjectDirectory(input, dataRoot, report);
   try { projectWorker('validate', [directory.path, directory.identity], undefined, report); }
   catch (error) { if (report) throw error; throw invalid(); }
   return directory;
@@ -194,7 +198,7 @@ function readImage(root: string, name: string): Image | null {
 
 function checkedProject(binding: Binding, dataRoot: string, grant: Grant, check: () => void, report?: (issue: FolderIssue) => void) {
   check();
-  const { path, identity } = inspectProjectDirectory(binding.path, dataRoot);
+  const { path, identity } = inspectProjectDirectory(binding.path, dataRoot, report, 'verify');
   if (path !== binding.path || identity !== binding.identity) throw conflict();
   check();
   // The ACL worker also verifies fixed NTFS and pins the directory by inode.
@@ -689,8 +693,11 @@ export class ProjectFolders {
 
   private checkTarget(target: FolderTarget) {
     let current: FolderTarget;
-    try { current = inspectProjectDirectory(target.path, this.root); }
-    catch { throw folderFailure(new FolderPermissionError('configure', 'changed'), this.reportFolderIssue); }
+    try { current = inspectProjectDirectory(target.path, this.root, this.reportFolderIssue, 'configure'); }
+    catch (error) {
+      if (error instanceof FolderPermissionError) throw error;
+      throw folderFailure(new FolderPermissionError('configure', 'changed'), this.reportFolderIssue);
+    }
     if (current.identity !== target.identity || current.key !== target.key) {
       throw folderFailure(new FolderPermissionError('configure', 'changed'), this.reportFolderIssue);
     }
@@ -872,10 +879,11 @@ export class ProjectFolders {
 
   private async restoreGrant(change: AclChange) {
     let current: FolderTarget | undefined;
-    try { current = inspectProjectDirectory(change.path, this.root); }
-    catch {
+    try { current = inspectProjectDirectory(change.path, this.root, this.reportFolderIssue, 'restore'); }
+    catch (error) {
       const entry = lstatSync(change.path, { throwIfNoEntry: false });
       if (entry?.isDirectory() && !entry.isSymbolicLink()) {
+        if (error instanceof FolderPermissionError) throw error;
         throw folderFailure(new FolderPermissionError('restore', 'changed'), this.reportFolderIssue);
       }
     }
@@ -906,10 +914,13 @@ export class ProjectFolders {
     };
     let directory: ReturnType<typeof inspectWorkspaceDirectory> | undefined;
     try { directory = inspectWorkspaceDirectory(key); }
-    catch {
+    catch (error) {
       // Only a folder that is gone or replaced by something else drops the record without a release.
       const entry = lstatSync(key, { throwIfNoEntry: false });
-      if (entry?.isDirectory() && !entry.isSymbolicLink()) return failed();
+      if (entry?.isDirectory() && !entry.isSymbolicLink()) {
+        if (error instanceof WorkspaceProbeError) folderFailure(new FolderPermissionError('release', error.kind), this.reportFolderIssue);
+        return failed();
+      }
     }
     if (directory) {
       const { path, info: { dev, ino, birthtimeNs } } = directory;

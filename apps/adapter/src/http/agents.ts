@@ -345,12 +345,18 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
             !Number.isSafeInteger(targetRevision)) throw invalid();
         const recipient = store.agents().find((agent) => agent.id === target);
         if (!recipient || recipient.builtin || recipient.role !== 'specialist' || recipient.state !== 'active') throw invalid();
-        for (const agent of [id, target]) {
-          if (store.agentStatus(agent) !== 'available' || telegram.agentStatus(agent) !== 'available') {
-            throw new HttpError(409, 'agent-busy');
+        const checkIdle = () => {
+          for (const agent of [id, target]) {
+            if (store.agentStatus(agent) !== 'available' || telegram.agentStatus(agent) !== 'available') {
+              throw new HttpError(409, 'agent-busy');
+            }
           }
-        }
-        await projects.handover(target, targetRevision, seal => store.updateAgent(id, revision, {}, 'available', false, seal));
+        };
+        checkIdle();
+        await projects.handover(target, targetRevision, seal => {
+          checkIdle();
+          store.updateAgent(id, revision, {}, 'available', false, seal);
+        });
       } else if (action === 'edit') {
         if (!keys.length || keys.some((field) => !['projectFolder', 'projectCreation', ...fields].includes(field))) throw invalid();
         const settings = parseSettings(changes, runtime.redact, id !== 'main' && 'name' in changes);

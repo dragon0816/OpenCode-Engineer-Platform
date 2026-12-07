@@ -12,6 +12,14 @@ export class WorkspacePathError extends Error {
   constructor(message = 'Workspace file is missing, unsafe, or changed') { super(message); }
 }
 
+export class WorkspaceProbeError extends WorkspacePathError {
+  readonly kind: 'python-missing' | 'timeout' | 'acl-denied';
+  constructor(kind: WorkspaceProbeError['kind']) {
+    super();
+    this.kind = kind;
+  }
+}
+
 /**
  * The file was a plain file when the read began and was not the same one when it ended: another program wrote or
  * replaced it meanwhile. Nothing is unsafe about the path, so a caller may read again.
@@ -56,6 +64,10 @@ function windowsAttributes(path: string, mode?: 'expand' | 'local') {
   let result = windowsProbe(args, windowsProbeTimeout);
   // Windows can delay a cold Python launch. Retry the same check only after a timeout.
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') result = windowsProbe(args, 5_000);
+  const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT' || result.status === 9009) throw new WorkspaceProbeError('python-missing');
+  if (code === 'ETIMEDOUT') throw new WorkspaceProbeError('timeout');
+  if (code === 'EACCES' || code === 'EPERM') throw new WorkspaceProbeError('acl-denied');
   if (result.status !== 0 || mode === 'expand' && !result.stdout) throw unsafe();
   return result.stdout && normalized(result.stdout) !== normalized(path) ? result.stdout : path;
 }
