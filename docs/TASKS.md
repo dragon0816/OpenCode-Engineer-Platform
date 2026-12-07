@@ -16,6 +16,12 @@
 - [x] 本機狀態檢查、停用個人 Google 登入的錯誤提示，以及合成 CLI 與雙語 Chromium 測試。 [使用說明](help/usage/settings-providers.md#gemini-cli) · [決策](DECISIONS.md#2026-12-07-save-gemini-cli-api-keys-in-windows-credential-manager)
 - [ ] 使用 Google AI Studio 的實際金鑰確認模型請求成功。
 
+### 專案主機、Git 與子智能體（2026-12-07）
+
+- [x] 在專案對話加入雙語面板，提供本機與檔案總管、分支與差異、推拉及 Git 初始化，以及即時的委派紀錄。
+- [x] 沿用專案資料夾的身分驗證、ACL 與寫入鎖，並覆蓋分支切換、推拉、主機及委派端點的合約測試。 [使用說明](help/usage/projects.md) · [決策](DECISIONS.md#2026-12-07--project-host-git-and-delegated-runs-in-chat)
+- [x] 使用 Chromium 驗證兩種語言在 390 和 1440 像素寬度的畫面，包含鍵盤操作、差異檢視及即時委派狀態。
+
 ### 多來源知識庫（2026-12-05）
 
 - [x] 新增可與 BI 知識庫並存的 `oep.kb-sources` 套件，沿用既有轉檔、卡片、審核、證據、基準測試與問答。

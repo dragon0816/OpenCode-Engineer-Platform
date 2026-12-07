@@ -3724,3 +3724,10 @@ Rejected: always asking for the provider, dismissing an incident kind permanentl
   | Read project memory | 231/34 → 96/34 | 37/33 → 33/32 | 35/33 → 35/34 | 38/37 → 36/32 |
   | Scan Git directly | — | — | — | 104/97 → 107/102 |
   | Open Explorer in Chromium | 672/764 → 117/119 | 779/670 → 108/124 | 663/657 → 117/110 | 764/872 → 224/219 |
+
+## 2026-12-07 · Project host, Git, and delegated runs in chat
+
+- Resolve the host from the assistant's saved host ID. The local implementation supplies the computer name and opens the verified folder in Explorer. Use the existing project ACL validation and writer lock for owner Git commands in review and direct modes. Helper working copies keep their existing lifecycle.
+- Compare the working tree to HEAD and then to the locally known upstream or default branch. Use ordinary Git switches that preserve compatible edits. A stash includes untracked files and stays available for later recovery. Push one branch and set its upstream on first push. Pull fetches the upstream and only fast-forwards. The owner's system Git credential helpers supply credentials.
+- The panel uses the Git author configured for the checkout and writes unsigned commits. It disables repository hooks and configured content filters. Use the project terminal for repositories that rely on these Git customizations.
+- Reuse the delegation ledger and its event notifications across project conversations. Show active runs and the three most recent finished runs first. Previous agents expands the remaining results. Existing delegation detail tabs display those results. No schema migration is needed.
