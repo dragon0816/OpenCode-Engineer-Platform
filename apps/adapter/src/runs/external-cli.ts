@@ -165,7 +165,8 @@ export function cursorHelpOffersAsk(help: string) {
  * - Gemini CLI: the folders as workspace directories; its policy lets it write only in its own folder and keeps it from
  *   secret-bearing names (external-gemini-policy.ts).
  * - Cursor Agent runs in its read-only `ask` mode with its local sandbox on (`--sandbox disabled` would leave nothing
- *   local to keep it out of the real folder). It answers but proposes no edits on a project turn.
+ *   local to keep it out of the real folder). It answers but proposes no edits on a project turn. On Windows, where
+ *   Cursor has no sandbox, the executor refuses such a turn before Cursor starts.
  * - Codex reads in place under its sandbox, which lets it write only in its own folder. Antigravity is told the paths in
  *   the prompt.
  */

@@ -21,7 +21,7 @@ export function helperAdapterRuntime(root: string, alias = 'synthetic') {
 export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalLauncher | undefined,
   // The edit callback may return the helper's reply.
   edit = (work: string, _prompt: string, _project?: string): string | void => writeFileSync(join(work, 'synthetic-result.txt'), 'Synthetic verified output\n'),
-  models?: HelperModel[], { cursorReadOnly = true }: { cursorReadOnly?: boolean } = {}) {
+  models?: HelperModel[], { cursorReadOnly = true, platform = process.platform }: { cursorReadOnly?: boolean; platform?: NodeJS.Platform } = {}) {
   const launched: string[] = [];
   // The CLI arguments of each run.
   const runArgs: string[][] = [];
@@ -61,6 +61,10 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
           const [task, access = ''] = prompt.split('\n\nOEP project access\n');
           launched.push(prompt);
           runArgs.push(args);
+          // Cursor 2026.11 has no sandbox helper on Windows and exits at start when the sandbox is asked for.
+          if (cursor && platform === 'win32' && args[args.indexOf('--sandbox') + 1] === 'enabled') {
+            return { exit: 1, stdout: '', stderr: 'Sandbox mode is enabled but not available on this platform.', members: 1, orphans: 0 };
+          }
           seen.push(readdirSync(work.root, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
             .map(entry => join(entry.parentPath, entry.name).slice(work.root.length + 1).replaceAll(sep, '/')).sort());
           const project = access.match(/^Project folder \(read it directly; never change files there\): (.+)$/m)?.[1];
@@ -79,5 +83,5 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
       };
     },
   };
-  return { executor: new ExternalExecutor(root, launcher), launched, seen, projects, indexed, accesses, runArgs };
+  return { executor: new ExternalExecutor(root, launcher, { platform }), launcher, launched, seen, projects, indexed, accesses, runArgs };
 }

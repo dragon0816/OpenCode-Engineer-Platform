@@ -2988,6 +2988,7 @@ export default {
   'chat.helper-index-partial': "這個專案的檔案數超過 OEP 能列給外部幫手的上限。已告訴外部幫手清單不完整，它可以自己開啟資料夾查看。",
   'server.external-project-confidential': "這個專案已設為機密專案，外部幫手不能處理。請改用 LLM Gateway 的模型。",
   'server.external-path-request-missing': "外部幫手的讀取要求已處理或不存在。請重新整理對話。",
+  'server.external-cursor-project-windows': "在 Windows 上沒辦法讓 Cursor Agent 保持唯讀，為了不讓它改到專案資料夾，專案的工作無法交給它。請改用 LLM Gateway、Codex 或 Claude Code 處理專案；沒有綁定專案的對話仍可使用 Cursor Agent。",
   'server.external-cursor-read-only-unavailable': "這個版本的 Cursor Agent 沒有唯讀模式，為了不讓它改到專案資料夾，這次無法用它處理專案。請更新 Cursor Agent，或改用 LLM Gateway 或其他外部幫手。",
   'server.external-path-comma': "Gemini CLI 無法讀取名稱含逗號的資料夾。請改用其他外部幫手或 LLM Gateway。",
   'project.confidential-project': "機密專案",

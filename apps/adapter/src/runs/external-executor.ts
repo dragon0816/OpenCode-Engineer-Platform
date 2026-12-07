@@ -112,14 +112,18 @@ export class ExternalExecutor {
   // Whether a Cursor Agent program has its read-only mode, by version and program; a check that did not finish is not kept.
   readonly #cursorReadOnly = new Map<string, Promise<boolean | undefined>>();
   readonly #argumentCheckMs: number;
+  // The platform Cursor Agent runs on: its sandbox, which keeps a project turn read-only, is not available on Windows.
+  readonly #platform: NodeJS.Platform;
   // Removes the secrets OEP knows from what a helper printed, before any of it is cut or kept.
   readonly #redact: (text: string) => string;
 
-  constructor(root: string, launcher?: ExternalLauncher, options: { argumentCheckMs?: number; redact?: (text: string) => string } = {}) {
+  constructor(root: string, launcher?: ExternalLauncher,
+    options: { argumentCheckMs?: number; redact?: (text: string) => string; platform?: NodeJS.Platform } = {}) {
     this.#root = root;
     this.#launcher = launcher;
     this.#redact = options.redact ?? (text => text);
     this.#argumentCheckMs = options.argumentCheckMs ?? 20_000;
+    this.#platform = options.platform ?? process.platform;
   }
 
   useHelp(help: OepHelp) { this.#help = help; }
@@ -430,6 +434,10 @@ export class ExternalExecutor {
       signal.throwIfAborted();
       const grants = snapshot.manifest.access?.grants ?? [];
       const access = copy.project || grants.length ? { ...copy.project && { project: copy.project.root }, grants } : undefined;
+      // Cursor Agent stays out of the real folder only with ask mode and its local sandbox. Cursor 2026.11 exits at start
+      // when the sandbox is asked for on Windows, where it has none, so a project turn there is refused before it starts
+      // (DECISIONS 2026-12-07); a Cursor turn without a project runs as before.
+      if (provider === 'cursor_agent' && access && this.#platform === 'win32') throw new DelegationError('external-cursor-project-windows');
       // Cursor Agent reads the real folder only in its read-only mode; a version without it is not given the folder.
       if (provider === 'cursor_agent' && access && !await timing.measure('preflightMs', () => this.#cursorHasReadOnly(cli, version))) {
         throw new DelegationError('external-cursor-read-only-unavailable');

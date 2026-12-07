@@ -245,6 +245,12 @@ if (provider === 'antigravity_cli') {
   } else if (cursor) {
     // A turn that reads the project or an allowed path runs Cursor read-only (review B1, 2026-12-07).
     // Its local sandbox stays on too, because Cursor enforces ask mode on its server (review M-a).
+    // Cursor 2026.11 has no sandbox helper on Windows and exits at start when the sandbox is asked for, so OEP never
+    // starts it there for a project turn (DECISIONS 2026-12-07).
+    if (process.platform === 'win32' && flags[flags.indexOf('--sandbox') + 1] === 'enabled') {
+      console.error('Sandbox mode is enabled but not available on this platform.');
+      process.exit(1);
+    }
     assert.deepEqual(flags, ['--print', '--output-format', 'json', ...(access ? ['--mode', 'ask', '--sandbox', 'enabled'] : ['--sandbox', 'disabled'])]);
     assert.equal(process.env.NO_OPEN_BROWSER, '1');
   } else if (provider === 'codex_cli') {

@@ -1226,13 +1226,20 @@ test('external helpers read the whole bound project in place, ask before reading
   }
 });
 
-// Cursor has no per-path write rule OEP can set, so a project turn runs it read-only, or not at all when the installed
-// Cursor has no read-only mode (review 2026-12-07).
-for (const readOnly of [true, false]) test(`Cursor reads a bound project ${readOnly ? 'in ask mode' : 'only when it has a read-only mode'}`, async () => {
+// Cursor has no per-path write rule OEP can set, so a project turn runs it in ask mode with its local sandbox, or not at
+// all: when the installed Cursor has no read-only mode, and on Windows, where Cursor 2026.11 has no sandbox and exits at
+// start when it is asked for (reviews 2026-12-07). A Cursor turn without a project runs as before everywhere.
+const cursorCases = [
+  { name: 'reads a bound project in ask mode with its sandbox on macOS and Linux', platform: 'linux', readOnly: true, bound: true },
+  { name: 'is refused a bound project when it has no read-only mode', platform: 'linux', readOnly: false, bound: true },
+  { name: 'is refused a bound project on Windows before it starts', platform: 'win32', readOnly: true, bound: true },
+  { name: 'still answers without a project on Windows', platform: 'win32', readOnly: true, bound: false },
+] as const;
+for (const { name, platform, readOnly, bound } of cursorCases) test(`Cursor ${name}`, async () => {
   const root = dataDirectory();
   const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-cursor-project-'));
   writeFileSync(join(project, 'notes.txt'), 'Synthetic notes\n');
-  const helper = memoryHelper(root, undefined, undefined, () => 'Synthetic Cursor reply', undefined, { cursorReadOnly: readOnly });
+  const helper = memoryHelper(root, undefined, undefined, () => 'Synthetic Cursor reply', undefined, { cursorReadOnly: readOnly, platform });
   const adapter = await startAdapter(root, helperAdapterRuntime(root, 'synthetic-cursor'), () => {}, true, undefined, undefined, {
     executor: helper.executor, intakeFixture: () => ({ installation: 'detected', login: 'signedIn', version: '1.2.3' }),
   });
@@ -1247,7 +1254,7 @@ for (const readOnly of [true, false]) test(`Cursor reads a bound project ${readO
     await json(await api.post(settingsRoute, { provider: 'cursor_agent', revision, enabled: true }));
     const { revision: choices } = await json(await api.get('/api/agents'));
     const { agent } = await json(await api.post('/api/agents', { revision: choices, name: 'Synthetic Cursor Project', modelSource: 'cursor_agent',
-      projectFolder: { path: project, confirm: true } }), 201);
+      ...(bound && { projectFolder: { path: project, confirm: true } }) }), 201);
     const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
     const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
     const route = sessions + '/' + (await json(await api.post(sessions, {}), 201)).id;
@@ -1256,9 +1263,24 @@ for (const readOnly of [true, false]) test(`Cursor reads a bound project ${readO
       const found = (await json(await api.get(route + '/state'))).runs.find((entry: { id: string }) => entry.id === id);
       if (found && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(found.state)) return found;
     }, 60_000);
-    if (readOnly) {
+    const args = helper.runArgs.at(-1) ?? [];
+    if (!bound) {
       assert.equal(run.state, 'verified', JSON.stringify(run));
-      const args = helper.runArgs.at(-1)!;
+      assert.deepEqual([args.includes('--mode'), args[args.indexOf('--sandbox') + 1]], [false, 'disabled'], args.join(' '));
+    } else if (platform === 'win32') {
+      assert.equal(run.state, 'failed', JSON.stringify(run));
+      assert.equal(run.errorDetail?.code, 'external-cursor-project-windows', JSON.stringify(run));
+      assert.match(run.error, /LLM Gateway/);
+      assert.equal(helper.launched.length, 0);
+      // The simulated Cursor fails the way the real one does if it is ever started with its sandbox on Windows.
+      const cli = await helper.launcher.connect('cursor_agent', AbortSignal.timeout(5_000));
+      assert.ok(cli && 'run' in cli);
+      const receipt = await cli.run(['--print', '--output-format', 'json', '--mode', 'ask', '--sandbox', 'enabled'],
+        { work: { root: project }, prompt: 'Synthetic', access: undefined } as never, AbortSignal.timeout(5_000), async () => {});
+      assert.equal(receipt.exit, 1);
+      assert.match(String(receipt.stderr), /Sandbox mode is enabled but not available/);
+    } else if (readOnly) {
+      assert.equal(run.state, 'verified', JSON.stringify(run));
       assert.equal(args[args.indexOf('--mode') + 1], 'ask', args.join(' '));
       // Cursor enforces ask mode on its server, so its local sandbox stays on as well (review M-a).
       assert.equal(args[args.indexOf('--sandbox') + 1], 'enabled', args.join(' '));
