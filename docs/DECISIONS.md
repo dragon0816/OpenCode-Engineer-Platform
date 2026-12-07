@@ -3666,3 +3666,12 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - When OEP detects the Gemini Code Assist retirement error, the Gemini CLI card links to both Google’s Antigravity migration guide and the existing AI Studio key setup.
 
 [Windows probe results](design/PROPOSAL_ANTIGRAVITY_HELPER.md#isolated-sign-in-follow-up-2026-12-07) · [Google migration guide](https://antigravity.google/docs/cli/gcli-migration/)
+
+## 2026-12-07 Use an OEP-owned Antigravity ACP profile
+
+- Detect the owner-installed CLI and use ACP for both status and turns. Select the same private profile for sign-in, status and turns with `GEMINI_HOME`, `--gemini-dir` and `--app-data-dir`. Redirect home, app data and temp. The CLI keeps its own sign-in and runtime state. The owner completes Google sign-in in a separate native console using `agy acp --login`. OEP never captures that console’s stdin or output.
+- Bound the version check and ACP status setup. Status uses `initialize` followed by `session/new` with an empty MCP list. A session ID means signed in. ACP error `-32000` means signed out. Other outcomes leave sign-in unknown. A turn creates its own ACP session and sends the prompt over stdin. Discard raw protocol metadata and stderr and retain only assistant text after a successful terminal reply and process receipt. OEP sets no model turn deadline.
+- Use the verified copy and omit project startup paths. Start with a dedicated profile, omit default customizations, disable telemetry and auto-update, and discard the provider log stream. Set accept-edits mode and explicit denies for commands, MCP, URL reads, browser execution and URL downloads. Deny tool reads and writes of the managed profile. Cancel permission requests and offer no client terminal or filesystem capabilities. Outside-workspace edits rely on the CLI’s permission handling. Windows Jobs supervise process lifetime. The official runtime’s enforcement, startup behavior and native persistence still require an authenticated Windows check.
+- Before closing the chat database, wait for any outstanding Windows helper process-identity updates. A late update could otherwise read the closed run ledger after Gemini completed.
+
+[ACP](https://antigravity.google/docs/cli/acp/) · [CLI permissions](https://antigravity.google/docs/permissions/?tab=cli) · [CLI execution modes](https://antigravity.google/docs/cli/modes/)
