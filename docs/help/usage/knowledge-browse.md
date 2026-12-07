@@ -17,7 +17,7 @@ In {{path:4}}, filter by name or key, type, category, domain or folder, and samp
 
 Use {{path:5}} to find an exact term in source text. Enter the term, search, and open a matching passage to see its location and highlighted text.
 
-In **Import a snapshot or subscribe**, choose **OEP Knowledge Service**, connect with your member token, and select a knowledge base and one branch. **Live knowledge subscriptions** shows the connection state, the last successful update and its commit. Search and assistants with access use the newly verified edition as soon as it is installed. OEP catches up after a disconnect and keeps the previous verified edition available while offline or if verification fails. If the token was revoked or expired, connect with a fresh token. Choose a file, folder, SharePoint or Git repository to import a snapshot on demand.
+In **Import a snapshot or subscribe**, choose **OEP Knowledge Service**, enter the server address, choose **Connect with my Marketplace account**, and select a knowledge base and one branch. If OEP is not signed in to the Marketplace, it opens the Marketplace sign-in and continues afterwards. **Live knowledge subscriptions** shows the connection state, the last successful update and its commit. Search and assistants with access use the newly verified edition as soon as it is installed. OEP catches up after a disconnect and keeps the previous verified edition available while offline or if verification fails. OEP renews its access with your Marketplace sign-in. If that sign-in has ended, choose **Sign in with your Marketplace account** on the subscription. A disabled Marketplace account cannot use the service. Choose a file, folder, SharePoint or Git repository to import a snapshot on demand.
 
 ## zh-TW
 
@@ -27,4 +27,4 @@ In **Import a snapshot or subscribe**, choose **OEP Knowledge Service**, connect
 
 使用 {{path:5}} 查找來源文字。輸入搜尋詞並搜尋，再開啟符合的段落查看位置及醒目提示。
 
-在 **匯入快照或訂閱** 選擇 **OEP 知識庫服務**，以成員權杖連線，再選擇一個知識庫與分支。**即時知識庫訂閱** 會顯示連線狀態、上次成功更新的時間及提交。新版驗證並安裝後，搜尋和已有存取權的助理即可使用。重新連線後 OEP 會補查更新。離線或驗證失敗時，仍可繼續使用上次驗證的版本。若權杖遭撤銷或過期，請使用新的成員權杖重新連線。檔案、資料夾、SharePoint 與 Git 儲存庫可按需匯入快照。
+在 **匯入快照或訂閱** 選擇 **OEP 知識庫服務**，輸入伺服器位址並按 **以我的市集帳號連線**，再選擇一個知識庫與分支。尚未登入市集時，OEP 會先開啟市集登入，完成後自動繼續。**即時知識庫訂閱** 會顯示連線狀態、上次成功更新的時間及提交。新版驗證並安裝後，搜尋和已有存取權的助理即可使用。重新連線後 OEP 會補查更新。離線或驗證失敗時，仍可繼續使用上次驗證的版本。OEP 會用你的市集登入自動續用存取權。若市集登入已結束，請在訂閱項目按 **以市集帳號重新登入**。市集帳號停用後無法使用此服務。檔案、資料夾、SharePoint 與 Git 儲存庫可按需匯入快照。

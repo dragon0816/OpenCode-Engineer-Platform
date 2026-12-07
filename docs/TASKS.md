@@ -75,8 +75,12 @@
 - [ ] 取得擁有者核准後，設定主機與服務帳號、註冊服務、配置獨立 DNS 與具名通道，並在區網及外網各驗證 Git 與 SSE。
 - [ ] 桌面端依來源設計執行 OneDrive 快照匯入、凍結既有通用 Git 訂閱及受管理知識庫的即時索引。 [來源設計](design/PROPOSAL_KNOWLEDGE_SOURCES.md)
 - [x] 2026-12-07 依擁有者回饋改為「連線碼」：建立表單先選來源類型；管理員在伺服器按兩下 `產生連線碼.cmd` 取得一組連線碼（含位址、服務識別碼、憑證指紋與成員權杖），私下傳給使用者貼上即可連線。手動輸入改放「進階」，可只填 IP（預設連接埠 3180）。 [操作手冊](design/KB_SERVER.md#connect-codes) · [決策紀錄](DECISIONS.md#2026-12-07--connect-to-the-knowledge-server-with-one-connect-code)
-- [ ] 伺服器操作員重新執行 `kb-server deploy <安裝目錄>` 取得連線碼啟動器，並在 OpenLab01 以真實成員驗證「產生連線碼 → Teams 傳送 → OEP 貼上連線」。
-- [ ] 連線碼加入 Cloudflare 通道位址，讓外網成員也能用連線碼連線。
+- [x] ~~伺服器操作員重新執行 `kb-server deploy <安裝目錄>` 取得連線碼啟動器並驗證連線碼流程。~~ 2026-12-07 由市集帳號登入取代，連線碼已移除。
+- [x] ~~連線碼加入 Cloudflare 通道位址。~~ 2026-12-07 由市集帳號登入取代；外網成員輸入通道位址即可以市集帳號連線。
+- [x] 2026-12-07 依擁有者決定改用市集帳號登入知識庫服務：任何啟用中的市集帳號都能使用，停用即失去存取；完整移除連線碼（格式、CLI、啟動器、欄位、訊息與測試）。表單只需伺服器位址；未登入市集時先開市集登入再自動繼續。伺服器以 `POST /v1/auth/marketplace` 向市集 `/v1/member/me` 核對工作階段，對應成員並發 12 小時權杖（每台裝置各一，最多 8 個），每次登入寫入稽核。用戶端到期前與 401 時自動續用；首次連線信任並記住憑證，更換時需按「信任新憑證」。舊權杖連線可用到失效為止，之後一鍵以市集帳號重新登入。 [操作手冊](design/KB_SERVER.md#members-sign-in-with-their-marketplace-account) · [決策紀錄](DECISIONS.md#2026-12-07--sign-in-to-the-knowledge-server-with-the-marketplace-account)
+- [ ] 維運：在知識庫服務設定（WinSW 的 `OepKnowledge.xml`，或公司安裝程式產生的服務設定）加入 `OEP_KB_MARKETPLACE_ORIGIN=<市集會員 API 的 HTTPS 位址>`；市集為自簽憑證時再加 `OEP_KB_MARKETPLACE_FINGERPRINT=<SHA-256 指紋>`。以新版重新執行 `kb-server deploy <安裝目錄>`（會刪除舊的連線碼啟動器檔案）並重啟服務。公司安裝程式不在本 repo，需同樣加入這兩個設定。
+- [ ] 部署後在安裝版 OEP 以真實市集帳號驗證：登入市集 → 輸入知識庫位址連線 → 顯示指紋 → 訂閱即時更新；在市集停用該帳號後確認無法再取得權杖。
+- [ ] 建議市集維護者讓 `/v1/member/me` 拒絕停用帳號或回傳帳號狀態，以補上最長一小時的工作階段空窗（見決策紀錄「Known gap」）。
 
 ### 專案文件第一階段（2026-12-04）
 
@@ -2057,4 +2061,4 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Packaged upgrade 9/9 and isolated install 1/1. Public setup and the new Knowledge-Base.oepplugin (connect code) published with SHA256SUMS; 1.0.52 archived; company setup kept with the internal company material.
 - [ ] Release note: projects already marked confidential refuse external helpers after the upgrade; Cursor is refused for project turns on Windows.
 - [ ] `test:e2e:desktop` fails the same way on 1.0.52 and 1.0.53 (`#session-gateway-status` no longer visible after the model picker change): update the test.
-- [ ] Owner steps: redeploy the KB server on OpenLab for the connect-code launcher, then verify UAC → clipboard → Teams.
+- [x] ~~Owner steps: redeploy the KB server on OpenLab for the connect-code launcher, then verify UAC → clipboard → Teams.~~ Superseded on 2026-12-07 by Marketplace sign-in; see 受管理知識庫服務.
