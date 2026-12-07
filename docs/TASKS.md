@@ -1911,7 +1911,9 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 
 ## 2026-12-07 · Project folder permissions on large NTFS trees
 
-- [x] Reproduced the 1.0.51 binding failure with synthetic nested files. An 80,000-file grant took 10.62 seconds with a longer worker deadline and exceeded the original eight-second worker limit.
+- [x] Reproduced the folder conflict reported on 1.0.42 using the matching code path in the development checkout and synthetic nested files. An 80,000-file grant took 10.62 seconds with a longer worker deadline and exceeded the original eight-second worker limit.
 - [x] Run grants and compensation asynchronously, preserve atomic settings and channel updates, and recover unfinished ACL changes on startup.
 - [x] Show permission preparation and localized folder errors. Surface bounded reason codes in the adapter log and Doctor, including PowerShell execution-policy failures.
 - [x] Add Windows contracts for inherited grants, rollback and recovery, timeout classification, and overlap.
+- [x] Identify archived and active projects that still hold the folder. Retry tracked releases, request fresh permissions for recreated folders, and show a specific error for conflicting ACL rules.
+- [x] Keep the create button visibly busy and show the localized failure when the request ends. Reproduce and fix the false discard prompt on the Model Providers page in Chromium.
