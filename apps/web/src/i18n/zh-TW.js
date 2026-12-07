@@ -136,6 +136,7 @@ export default {
   'kbSources.service-code': "連線碼無效。請從管理員的訊息重新完整複製連線碼後貼上。",
   'kbSources.service-code-version': "這個連線碼來自較新版的知識庫服務。請更新 OEP，或請管理員重新產生連線碼。",
   'kbSources.service-code-service': "這個連線碼屬於另一個知識庫服務，與該位址上的服務不符。請向管理員索取新的連線碼。",
+  'kbSources.service-code-member': "這個連線碼的成員代號與伺服器回報的不符，OEP 未儲存。請向管理員索取新的連線碼。",
   'kbSources.service-fingerprint': "伺服器憑證與連線碼不符，OEP 未連線。請管理員檢查伺服器或重新產生連線碼。",
   'kbSources.service-connect': "請先連線至知識庫服務。",
   'kbSources.service-state': "OEP 無法讀取已儲存的連線。請重新連線並選擇分支，以繼續即時更新。",

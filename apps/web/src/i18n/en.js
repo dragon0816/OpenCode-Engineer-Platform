@@ -136,6 +136,7 @@ export default {
   'kbSources.service-code': "This connect code is not valid. Copy the whole code from the administrator's message again and paste it.",
   'kbSources.service-code-version': "This connect code was made by a newer Knowledge Server. Update OEP, or ask the administrator for a new code.",
   'kbSources.service-code-service': "This connect code belongs to a different Knowledge Server than the one at its address. Ask the administrator for a new code.",
+  'kbSources.service-code-member': "This connect code was made for a different member than the server reports. OEP did not save it. Ask the administrator for a new code.",
   'kbSources.service-fingerprint': "The server's certificate does not match the connect code, so OEP did not connect. Ask the administrator to check the server or create a new code.",
   'kbSources.service-connect': "Connect to the Knowledge Service first.",
   'kbSources.service-state': "OEP could not read the saved connection. Reconnect and select the branch to resume live updates.",

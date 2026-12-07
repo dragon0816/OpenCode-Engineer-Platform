@@ -1,4 +1,4 @@
-import { X509Certificate } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
@@ -90,7 +90,12 @@ async function inspectCertificate(origin: string, signal: AbortSignal) {
   });
 }
 
-export async function discover(origin: string, known: string | undefined, fingerprint: unknown, signal: AbortSignal, useSystemTrust = false) {
+export type LeafPin = { fingerprint: string; publicKey: string };
+export const leafPin = (cert: X509Certificate): LeafPin => ({ fingerprint: cert.fingerprint256,
+  publicKey: 'sha256//' + createHash('sha256').update(cert.publicKey.export({ type: 'spki', format: 'der' })).digest('base64') });
+
+export async function discover(origin: string, known: string | undefined, fingerprint: unknown, signal: AbortSignal,
+  useSystemTrust = false): Promise<{ info: ServiceInfo; cert: string | undefined; pin?: LeafPin }> {
   const infoSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   const info = (certificate?: string, peer?: (cert: X509Certificate) => void) =>
     new OpenLabClient(origin, '', certificate).info(infoSignal, peer);
@@ -103,7 +108,8 @@ export async function discover(origin: string, known: string | undefined, finger
   if (useSystemTrust) {
     const { result, peer } = await systemInfo();
     if (fingerprint !== peer.fingerprint256) throw new CertificateOffer(peer.fingerprint256, peer.issuer);
-    return { info: result, cert: undefined };
+    // Later requests on this sign-in must reach the same leaf, not any certificate the system trusts.
+    return { info: result, cert: undefined, pin: leafPin(peer) };
   }
   try {
     if (fingerprint === undefined) return { info: await info(known), cert: known };
@@ -177,15 +183,18 @@ export class OpenLabClient {
   readonly origin: string;
   readonly #token: string;
   readonly #cert?: X509Certificate;
+  readonly #pin?: string;
   readonly #repositories = new Map<string, Cached<Repository>>();
   readonly #branches = new Map<string, Cached<Branch[]>>();
   #nextMetadata = 0;
   #retryAt = 0;
 
-  constructor(origin: string, token: string, certificate?: string) {
+  /** `pin` is a SHA-256 fingerprint that a system-trusted leaf must also match before any request is written. */
+  constructor(origin: string, token: string, certificate?: string, pin?: string) {
     this.origin = origin;
     this.#token = token;
     if (certificate) this.#cert = new X509Certificate(certificate);
+    this.#pin = pin;
   }
 
   private async open(path: string, signal: AbortSignal, options: { body?: object; key?: string; cursor?: string; stream?: boolean } = {}) {
@@ -194,13 +203,16 @@ export class OpenLabClient {
     const url = new URL(this.origin + path);
     const bytes = options.body && Buffer.from(JSON.stringify(options.body));
     const cert = this.#cert;
+    const pin = this.#pin;
     const check = (host: string, peer: PeerCertificate) => {
-      if (cert && !cert.raw.equals(peer.raw)) return Object.assign(new Error('Pinned certificate changed'), { code: 'ERR_TLS_PIN_CHANGED' });
+      if (cert && !cert.raw.equals(peer.raw) || pin && peer.fingerprint256 !== pin) {
+        return Object.assign(new Error('Pinned certificate changed'), { code: 'ERR_TLS_PIN_CHANGED' });
+      }
       return checkServerIdentity(host, peer);
     };
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = request(url, { agent: false, method: bytes ? 'POST' : 'GET', signal, minVersion: 'TLSv1.2',
-        ...(cert && { ca: cert.toString(), checkServerIdentity: check }),
+        ...(cert && { ca: cert.toString() }), ...((cert || pin) && { checkServerIdentity: check }),
         headers: { Accept: options.stream ? 'text/event-stream' : 'application/json',
           ...(this.#token && { Authorization: 'Bearer ' + this.#token }),
           ...(bytes && { 'Content-Type': 'application/json', 'Content-Length': bytes.length }),

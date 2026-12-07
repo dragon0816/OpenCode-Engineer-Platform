@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID, X509Certificate } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { ConnectCodeError, decodeConnectCode, encodeConnectCode, knowledgeServerOrigin, normalizeFingerprint,
   type ConnectCodeProblem } from '../../packages/contracts/src/kb-connect-code.ts';
@@ -145,6 +146,9 @@ test('the adapter pins the certificate named in the code and refuses a mismatch 
   await assert.rejects(connect(encodeConnectCode({ origin: unreachable, serviceId, fingerprint: actual, member: 'alex-chen', token })),
     issue('service-offline'));
   await assert.rejects(connect('oepkb1.garbage'), issue('service-code'));
+  await assert.rejects(connect(encodeConnectCode({ origin, serviceId, fingerprint: actual, member: 'other-member', token })),
+    issue('service-code-member'));
+  assert.equal(credentials.map.size, 0, 'a code for another member is not saved');
 
   const result = await connect(encodeConnectCode({ origin, serviceId, fingerprint: actual.toLowerCase(), member: 'alex-chen', token })) as
     { connection: { origin: string; serviceId: string; username: string; fingerprint: string } };
@@ -156,6 +160,82 @@ test('the adapter pins the certificate named in the code and refuses a mismatch 
   const saved = readFileSync(join(root, 'client', 'openlab.json'), 'utf8');
   assert.doesNotMatch(saved, new RegExp(token));
   assert.deepEqual(await openLab.handle({ action: 'connection' }, AbortSignal.timeout(5_000)), result);
+});
+
+function caIssuedLeaves(root: string) {
+  const git = join(process.env.ProgramFiles ?? '', 'Git/usr/bin/openssl.exe');
+  const openssl = (...args: string[]) => execFileSync(existsSync(git) ? git : 'openssl', args, { stdio: 'ignore' });
+  const caKey = join(root, 'ca.key');
+  const caCert = join(root, 'ca.pem');
+  openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', caKey, '-out', caCert, '-days', '2', '-subj', '/CN=Synthetic KB Test CA',
+    '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign');
+  const extensions = join(root, 'leaf.ext');
+  writeFileSync(extensions, ['basicConstraints=critical,CA:FALSE', 'keyUsage=critical,digitalSignature,keyEncipherment',
+    'extendedKeyUsage=serverAuth', 'subjectAltName=IP:127.0.0.1', ''].join('\n'));
+  const leaf = (name: string) => {
+    const key = join(root, name + '.key');
+    const request = join(root, name + '.csr');
+    const cert = join(root, name + '.pem');
+    openssl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', request, '-subj', '/CN=localhost');
+    openssl('x509', '-req', '-in', request, '-CA', caCert, '-CAkey', caKey, '-CAcreateserial', '-out', cert, '-days', '2', '-extfile', extensions);
+    return { key: readFileSync(key), cert: readFileSync(cert, 'utf8') };
+  };
+  return { ca: readFileSync(caCert, 'utf8'), first: leaf('first'), second: leaf('second') };
+}
+
+test('a system-trusted leaf named by a code is pinned on every request that carries the token', async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-pin-'));
+  const { ca, first, second } = caIssuedLeaves(root);
+  const roots = getCACertificates('default');
+  setDefaultCACertificates([...roots, ca]);
+  t.after(() => setDefaultCACertificates(roots));
+  const serviceId = randomUUID();
+  const authorized: string[] = [];
+  let swapAfterInfo = false;
+  const server = createServer(first, (req, res) => {
+    const json = (value: object) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    if (req.url === '/v1/info') {
+      json({ serviceId, version: '0.1.0', giteaVersion: 'synthetic', features: { git: true, branches: true, events: true, maxPushBytes: 1000 } });
+      // Another certificate the system also trusts, such as a TLS-inspecting proxy, answers the next connection.
+      if (swapAfterInfo) server.setSecureContext(second);
+      return;
+    }
+    if (req.headers.authorization) authorized.push(req.url ?? '');
+    if (req.headers.authorization !== 'Bearer ' + token) { res.writeHead(401).end(); return; }
+    if (req.url === '/v1/me') json({ username: 'alex-chen' });
+    else if (req.url === '/v1/kbs') json({ kbs: [] });
+    else res.writeHead(404).end();
+  });
+  const origin = 'https://127.0.0.1:' + await listen(server);
+  t.after(() => close(server));
+  const expected = new X509Certificate(first.cert).fingerprint256;
+  const code = encodeConnectCode({ origin, serviceId, fingerprint: expected, member: 'alex-chen', token });
+  const credentials = memoryCredentials();
+  const openLab = new OpenLab(join(root, 'client'), {} as KnowledgeStore, credentials, () => { throw new Error('unused'); }, sourceFailure);
+  t.after(() => openLab.stop());
+  const signal = () => AbortSignal.timeout(20_000);
+
+  swapAfterInfo = true;
+  await assert.rejects(openLab.handle({ action: 'connect', code }, signal()), (error: unknown) =>
+    assert.deepEqual(sourceFailure(error), { issue: 'service-fingerprint' }) ?? true);
+  assert.deepEqual(authorized, [], 'the token never reaches a different system-trusted leaf');
+  assert.equal(credentials.map.size, 0);
+
+  swapAfterInfo = false;
+  server.setSecureContext(first);
+  const { connection } = await openLab.handle({ action: 'connect', code }, signal()) as { connection: { fingerprint: string } };
+  assert.equal(connection.fingerprint, expected);
+  assert.match(readFileSync(join(root, 'client', 'openlab.json'), 'utf8'), new RegExp(expected));
+  assert.deepEqual(await openLab.handle({ action: 'repositories', serviceId }, signal()), { repositories: [] });
+  assert.deepEqual(authorized, ['/v1/me', '/v1/kbs']);
+
+  swapAfterInfo = true;
+  await assert.rejects(openLab.handle({ action: 'repositories', serviceId }, signal()), (error: unknown) =>
+    assert.deepEqual(sourceFailure(error), { issue: 'service-certificate' }) ?? true);
+  assert.deepEqual(authorized, ['/v1/me', '/v1/kbs'], 'later requests keep the pin from the code');
+  await assert.rejects(openLab.handle({ action: 'repositories', serviceId }, signal()), (error: unknown) =>
+    assert.deepEqual(sourceFailure(error), { issue: 'service-certificate' }) ?? true);
+  assert.deepEqual(authorized, ['/v1/me', '/v1/kbs']);
 });
 
 test('deploy writes a double-click launcher with the deployed configuration and a script that never prints the code', () => {

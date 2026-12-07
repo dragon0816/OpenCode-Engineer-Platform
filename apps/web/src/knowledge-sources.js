@@ -47,6 +47,7 @@ const issues = {
   'service-code': message('kbSources.service-code'),
   'service-code-version': message('kbSources.service-code-version'),
   'service-code-service': message('kbSources.service-code-service'),
+  'service-code-member': message('kbSources.service-code-member'),
   'service-fingerprint': message('kbSources.service-fingerprint'),
   'service-connect': message('kbSources.service-connect'),
   'service-state': message('kbSources.service-state'),

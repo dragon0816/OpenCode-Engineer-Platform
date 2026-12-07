@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 
-export type GitCredential = { username: string; token: string; tls?: { certificate: string; publicKey: string } };
+export type GitCredential = { username: string; token: string; tls?: { certificate?: string; publicKey: string } };
 export type GitFailure = 'git-missing' | 'offline' | 'busy' | 'auth' | 'rejected' | 'not-found' | 'failed' | 'cancelled' | 'timeout' | 'too-large';
 
 export class GitError extends Error {
@@ -132,8 +132,9 @@ export class GitRunner {
     if (credential) {
       // Passed through the child environment only: never in arguments, URLs, files or logs.
       const settings = [['http.extraHeader', 'Authorization: Basic ' + Buffer.from(`${credential.username}:${credential.token}`).toString('base64')]];
-      if (credential.tls) settings.push(['http.sslBackend', 'openssl'], ['http.sslCAInfo', credential.tls.certificate],
-        ['http.pinnedPubkey', credential.tls.publicKey]);
+      if (credential.tls?.certificate) settings.push(['http.sslBackend', 'openssl'], ['http.sslCAInfo', credential.tls.certificate]);
+      // A system-trusted leaf keeps the default trust store and must also present the pinned public key.
+      if (credential.tls) settings.push(['http.pinnedPubkey', credential.tls.publicKey]);
       env.GIT_CONFIG_COUNT = String(settings.length);
       settings.forEach(([key, value], index) => {
         env['GIT_CONFIG_KEY_' + index] = key;
