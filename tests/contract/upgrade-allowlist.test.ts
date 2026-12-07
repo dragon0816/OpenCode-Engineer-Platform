@@ -99,9 +99,15 @@ test('Web schemas 41, 42 and 43 converge to 43 and reconcile with their rollback
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
   const pickerTables = ['web_conversation_models', 'web_assistant_helper_models', 'web_model_favorites'];
-  for (const { version, fromPreview } of [{ version: 41, fromPreview: false }, { version: 41, fromPreview: true },
-    { version: 42, fromPreview: false }, { version: 42, fromPreview: true }, { version: 43, fromPreview: false }]) {
-    const label = (fromPreview ? 'preview' : 'acl') + version;
+  for (const { version, fromPreview, legacyGrants } of [
+    { version: 41, fromPreview: false, legacyGrants: true },
+    { version: 41, fromPreview: true, legacyGrants: true },
+    { version: 42, fromPreview: false, legacyGrants: true },
+    { version: 42, fromPreview: false, legacyGrants: false },
+    { version: 42, fromPreview: true, legacyGrants: true },
+    { version: 43, fromPreview: false, legacyGrants: false },
+  ]) {
+    const label = (fromPreview ? 'preview' : legacyGrants ? 'legacy-grants' : 'acl') + version;
     const data = join(root, label);
     const copy = join(root, label + '-backup');
     const restored = join(root, label + '-restored');
@@ -122,7 +128,7 @@ test('Web schemas 41, 42 and 43 converge to 43 and reconcile with their rollback
         .run(pending[1], pending[0], pending[2]);
       db.prepare("INSERT INTO assistant_project_grants VALUES (?, 'synthetic-profile','S-1-15-2-1-2-3-4-5-6-7',NULL,NULL,?,?)")
         .run(pending[0], pending[1], pending[2]);
-      if (version < webLedgerVersion) restoreProjectGrantsSchema(db, !fromPreview);
+      if (legacyGrants) restoreProjectGrantsSchema(db, !fromPreview);
       if (!keepPicker) {
         for (const table of pickerTables) db.exec(`DROP TABLE ${table}`);
       } else {
@@ -165,7 +171,11 @@ test('Web schemas 41, 42 and 43 converge to 43 and reconcile with their rollback
     const acl = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='assistant_project_acl_pending'").get();
     assert.equal(Boolean(acl), !fromPreview, label);
     const grantColumns = db.prepare("SELECT name FROM pragma_table_info('assistant_project_grants')").all().map(({ name }) => name);
-    assert.equal(grantColumns.includes('path') && grantColumns.includes('identity'), version === 43, label);
+    assert.equal(grantColumns.includes('path') && grantColumns.includes('identity'), !legacyGrants, label);
+    if (!legacyGrants) {
+      const grant = db.prepare('SELECT path, identity FROM assistant_project_grants').get()!;
+      assert.deepEqual(Object.values(grant), pending.slice(1, 3), label);
+    }
     if (keepPicker) for (const table of pickerTables) assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count, 1, label);
   }
 });
