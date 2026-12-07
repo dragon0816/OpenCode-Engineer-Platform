@@ -7,8 +7,10 @@ import { createInterface } from 'node:readline/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
+import { checkProjectPreview } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { changeProjectAcl, projectWorkerEnv, type Grant } from '../../apps/adapter/src/runs/project-folder-acl.ts';
+import { inspectWorkspaceDirectory } from '../../apps/adapter/src/runs/workspace.ts';
 import { atRepo, oepPython } from '../../apps/launcher/src/paths.ts';
 
 const agent = 'synthetic-explorer';
@@ -32,7 +34,7 @@ function fixture(t: TestContext) {
       store.createAgent(store.agentCreation(agent, { name: 'Synthetic explorer' }, () => {}, seal)));
     return projects.get(agent)!;
   };
-  return { root, folder, file, projects, bind };
+  return { root, folder, data, file, projects, bind };
 }
 
 test('the navigation worker reads multiple requests and rechecks ACLs, identity and ancestry', windows, async t => {
@@ -52,18 +54,22 @@ test('the navigation worker reads multiple requests and rechecks ACLs, identity 
   const closed = new Promise<number | null>(resolve => child.once('close', resolve));
   const reader = createInterface({ input: child.stdout });
   const lines = reader[Symbol.asyncIterator]();
+  let sequence = 0;
   const send = async (request: object | string) => {
-    await new Promise<void>((resolve, reject) => child.stdin.write((typeof request === 'string' ? request : JSON.stringify(request)) + '\n',
+    const id = typeof request === 'string' ? null : ++sequence;
+    await new Promise<void>((resolve, reject) => child.stdin.write((typeof request === 'string' ? request : JSON.stringify({ id, request })) + '\n',
       error => error ? reject(error) : resolve()));
     const { value, done } = await lines.next();
     assert.equal(done, false);
-    return JSON.parse(value);
+    const reply = JSON.parse(value);
+    assert.equal(reply.id, id);
+    return reply.result;
   };
   const verify = { operation: 'verify', path, identity, grant };
   const explore = { ...verify, operation: 'explore', relative: '' };
   const list = () => projects.explore(agent, revision, { path: '', hideNoise: true }, AbortSignal.timeout(10_000));
-  const acl = (stage: 'grant' | 'release', rules: { old?: Grant; next?: Grant }) =>
-    changeProjectAcl(stage, path, identity, rules, AbortSignal.timeout(10_000), issue => assert.fail(JSON.stringify(issue)));
+  const acl = (stage: 'grant' | 'release', rules: { old?: Grant; next?: Grant }, target = identity) =>
+    changeProjectAcl(stage, path, target, rules, AbortSignal.timeout(10_000), issue => assert.fail(JSON.stringify(issue)));
   try {
     assert.deepEqual(await send('{'), { issue: 'request' });
     assert.deepEqual(await send({ operation: 'write', path }), { issue: 'request' });
@@ -82,8 +88,14 @@ test('the navigation worker reads multiple requests and rechecks ACLs, identity 
     assert.deepEqual(await send(verify), { verified: true });
     renameSync(folder, join(root, 'previous project'));
     mkdirSync(folder);
+    const { info: { dev, ino, birthtimeNs } } = inspectWorkspaceDirectory(folder);
+    assert.notEqual(String(ino), identity.split(':')[1]);
+    const replacement = [dev, ino, birthtimeNs].join(':');
+    await acl('grant', { next: grant }, replacement);
     assert.deepEqual(await send({ operation: 'expand', path }), { path });
+    assert.deepEqual(await send({ ...verify, identity: replacement }), { verified: true });
     assert.equal((await send(verify)).issue, 'acl');
+    assert.equal((await send(explore)).issue, 'acl');
     await assert.rejects(list, conflict);
   } finally {
     child.stdin.end();
@@ -91,6 +103,24 @@ test('the navigation worker reads multiple requests and rechecks ACLs, identity 
     reader.close();
   }
   assert.equal(await closed, 0);
+});
+
+test('navigation reports unavailable Python before reading the folder', windows, async t => {
+  const { root, data, file, bind } = fixture(t);
+  const binding = await bind();
+  using db = new DatabaseSync(file);
+  const grant = db.prepare('SELECT profile,runtime_sid,helper_sid,helper_access FROM assistant_project_grants').get() as Grant;
+  const previous = process.env.OEP_PYTHON;
+  const missing = join(root, 'synthetic-missing-python.exe');
+  process.env.OEP_PYTHON = missing;
+  try {
+    if (oepPython() !== missing) { t.skip('The checkout has bundled Python'); return; }
+    await assert.rejects(() => checkProjectPreview(binding, data, grant, '', new Int32Array(new SharedArrayBuffer(4)), () => {}),
+      (error: unknown) => error instanceof HttpError && error.detail.code === 'project-folder-python-missing');
+  } finally {
+    if (previous === undefined) delete process.env.OEP_PYTHON;
+    else process.env.OEP_PYTHON = previous;
+  }
 });
 
 test('reopening the Explorer for 5,000 files stays within the warm CI budget', windows, async t => {

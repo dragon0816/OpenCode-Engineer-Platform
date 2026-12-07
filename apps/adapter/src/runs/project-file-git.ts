@@ -246,6 +246,7 @@ export class ProjectGitCache {
   private expires = 0;
   private result?: GitSnapshot;
   private pending?: Promise<GitSnapshot | undefined>;
+  private cooldown?: AbortController;
   private readonly closed = new AbortController();
   private readonly scan: (signal: AbortSignal) => Promise<GitSnapshot | undefined>;
   private readonly interval: number;
@@ -261,6 +262,7 @@ export class ProjectGitCache {
   resumeWatching() {
     this.invalidate();
     this.watchGap = true;
+    this.cooldown?.abort();
   }
 
   async get(retry = true): Promise<GitSnapshot | undefined> {
@@ -273,7 +275,7 @@ export class ProjectGitCache {
   private async update() {
     try {
       const signal = this.closed.signal;
-      if (!this.watchGap) await delay(Math.max(0, this.expires - Date.now()), undefined, { signal });
+      if (!this.watchGap) await this.waitForCooldown(signal);
       this.watchGap = false;
       this.dirty = false;
       this.result = await gitScans.run(() => this.scan(signal), signal);
@@ -283,6 +285,16 @@ export class ProjectGitCache {
       this.expires = Date.now() + this.interval;
       this.pending = undefined;
     }
+  }
+
+  private async waitForCooldown(signal: AbortSignal) {
+    const cooldown = this.cooldown = new AbortController();
+    try {
+      await delay(Math.max(0, this.expires - Date.now()), undefined, { signal: AbortSignal.any([signal, cooldown.signal]) });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!cooldown.signal.aborted) throw error;
+    } finally { this.cooldown = undefined; }
   }
 
   close() { this.closed.abort(); }

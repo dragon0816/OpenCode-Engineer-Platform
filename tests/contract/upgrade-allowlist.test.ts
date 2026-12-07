@@ -19,6 +19,7 @@ import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-c
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
 import { legacyScheduledRows } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
+import { restoreProjectGrantsSchema } from '../fixtures/upgrade/project-grants-schema.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
 import { conversionArtifactsVersion, knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 
@@ -72,7 +73,10 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
       assert.equal(db.prepare(`SELECT count(*) AS total FROM ${table}`).get()?.total, 0);
       db.exec(`DROP TABLE ${table}`);
     }
-    if (file === web) restoreCursorHelperSchema(db, true);
+    if (file === web) {
+      restoreCursorHelperSchema(db, true);
+      restoreProjectGrantsSchema(db);
+    }
     else db.exec('ALTER TABLE bi_conversion_revisions DROP COLUMN artifact');
     db.exec(`PRAGMA user_version=${prior}`);
   }
@@ -105,8 +109,8 @@ test('both version 41 Web schemas upgrade to 42 and reconcile with their rollbac
     const source = fromPreview ? 'antigravity_cli' : 'gemini_cli';
     {
       using db = new DatabaseSync(file);
-      if (fromPreview) db.exec('DROP TABLE assistant_project_acl_pending');
-      else {
+      restoreProjectGrantsSchema(db, !fromPreview);
+      if (!fromPreview) {
         restoreCursorHelperSchema(db, true);
         migrateGeminiCli(db);
         db.prepare('INSERT INTO assistant_project_acl_pending (path_key, path, identity, old_grant, new_grant) VALUES (?, ?, ?, ?, ?)').run(...pending);
@@ -195,6 +199,7 @@ test('a 1.0.20 data folder gains host grants and terminal proposals without losi
   ] as const;
   {
     using db = new DatabaseSync(file);
+    restoreProjectGrantsSchema(db);
     db.exec(`DROP TABLE host_grant_uses; DROP TABLE host_grants; DROP TABLE assistant_project_changes;
       ${oldProposals}
       ALTER TABLE assistant_project_changes ADD COLUMN regeneration TEXT;
@@ -442,6 +447,7 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
     {
       using db = new DatabaseSync(file);
       restoreCursorHelperSchema(db, prior >= 24);
+      restoreProjectGrantsSchema(db);
       db.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
         DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
         DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
@@ -451,6 +457,7 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
         ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
         ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
         INSERT INTO assistant_project_folders VALUES ('main','synthetic','synthetic','1:2:3','public','review','write',1);
+        INSERT INTO assistant_project_grants VALUES ('synthetic','synthetic-profile','S-1-15-2-1-2-3-4-5-6-7',NULL,NULL);
         INSERT INTO external_helper_settings VALUES ('claude_code',1,1,1,2);
         PRAGMA user_version=${prior};`);
       if (prior === 23) db.exec('DROP TABLE agent_workbook_settings');
@@ -467,6 +474,8 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
       using db = new DatabaseSync(file, { readOnly: true });
       const binding = db.prepare('SELECT agent_id, identity, test_command, default_branch FROM assistant_project_folders').get()!;
       assert.deepEqual(Object.values(binding), ['main', '1:2:3', null, null]);
+      const grant = db.prepare('SELECT path, identity FROM assistant_project_grants').get()!;
+      assert.deepEqual(Object.values(grant), ['synthetic', '1:2:3']);
       assert.equal(db.prepare("SELECT enabled FROM agent_workbook_settings WHERE agent_id='main'").get()?.enabled,
         prior === 25 ? 0 : undefined);
       assert.equal(db.prepare("SELECT timeout_seconds FROM external_helper_limits WHERE provider='claude_code'").get()?.timeout_seconds,
@@ -539,6 +548,7 @@ test('Web v31 helper settings, limits, snapshots and Cursor sources move to the 
     // Web v31 has the Cursor Agent tables (020) and the helper limits (024).
     db.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;`);
     restoreCursorHelperSchema(db, true);
+    restoreProjectGrantsSchema(db);
     db.exec(`INSERT INTO external_helper_settings VALUES ('cursor_agent',1,1,0,4);
       INSERT INTO external_helper_settings VALUES ('claude_code',1,0,1,3);
       INSERT INTO external_helper_limits VALUES ('cursor_agent',300,NULL);

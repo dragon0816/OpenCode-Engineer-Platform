@@ -63,7 +63,7 @@ export function folderWorkerError(stage: Stage, stderr: string, code?: string | 
 const workerArgs = (args: string[]) => ['-I', '-B', atRepo('workers/files/windows_project.py'), ...args];
 const python = () => process.env.OEP_PYTHON || 'python';
 
-export function projectWorker(operation: 'validate' | 'plan' | 'verify' | 'write' | 'explore', args: string[], input?: string, report?: Report) {
+export function projectWorker(operation: 'validate' | 'plan' | 'verify' | 'write', args: string[], input?: string, report?: Report) {
   const result = spawnSync(python(), workerArgs([operation, ...args]), {
     env: projectWorkerEnv(), windowsHide: true, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024, input,
   });
@@ -75,14 +75,13 @@ export function projectWorker(operation: 'validate' | 'plan' | 'verify' | 'write
 const aclSeconds = 30 * 60;
 
 export function changeProjectAcl(stage: 'grant' | 'restore' | 'release', path: string, identity: string,
-  payload: { old?: Grant; next?: Grant; restore?: boolean; expectedProfile?: string }, signal: AbortSignal, report: Report) {
-  return new Promise<'changed' | 'different'>((resolve, reject) => {
+  payload: { old?: Grant; next?: Grant; restore?: boolean }, signal: AbortSignal, report: Report) {
+  return new Promise<void>((resolve, reject) => {
     const child = execFile(python(), workerArgs(['change', path, identity]), {
       env: { ...projectWorkerEnv(), OEP_ACL_TIMEOUT_SECONDS: String(aclSeconds) },
       windowsHide: true, timeout: (aclSeconds + 60) * 1000, maxBuffer: 16 * 1024, signal,
     }, (error, stdout, stderr) => {
-      if (!error && stdout.trim() === '{}') resolve('changed');
-      else if (!error && stage === 'release' && stdout.trim() === '{"different": true}') resolve('different');
+      if (!error && stdout.trim() === '{}') resolve();
       else if (!error) reject(folderFailure(new FolderPermissionError(stage, 'worker-failed', true), report));
       else if (signal.aborted) reject(signal.reason);
       else reject(folderFailure(folderWorkerError(stage, stderr, error.killed ? 'ETIMEDOUT' : error.code), report));
