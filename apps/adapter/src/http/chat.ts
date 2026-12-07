@@ -1106,13 +1106,14 @@ export class ChatService {
 
   async switchModel(session: WebSession, alias: string, selection?: ModelSelection) {
     const owner = this.store.sessionOwner(session);
-    const external = owner && this.ledger.conversationSource(owner.agentID, session) !== 'gateway';
-    if (external && this.store.runStore === 'web' && this.store.routedMessages().forSession(session.id)
+    const involvesHelper = (selection && selection.provider !== 'gateway') ||
+      (owner && this.ledger.conversationSource(owner.agentID, session) !== 'gateway');
+    if (involvesHelper && this.store.runStore === 'web' && this.store.routedMessages().forSession(session.id)
       .some(({ state, decision }) => state === 'pending' && decision === 'queue')) {
       throw new HttpError(409, 'model-change-queued');
     }
     const latest = this.store.turns(session.id).at(-1);
-    if (external && latest?.state === 'accepted') throw new HttpError(409, 'model-change-queued');
+    if (involvesHelper && latest?.state === 'accepted') throw new HttpError(409, 'model-change-queued');
     if (this.switching.has(session.id) || latest && !['verified', 'failed', 'cancelled'].includes(latest.state)) {
       throw new HttpError(409, 'model-change-busy');
     }
@@ -1967,7 +1968,8 @@ export class ChatService {
       const launch = (writerJob: WriterJob | undefined, active: AbortSignal) => {
         executionSignal = active;
         const selection = initial.modelSelection;
-        const fallback = selection?.model && !supportsHelperModel(selection, worker.models(item.provider)) ? selection.model : undefined;
+        const models = selection?.model ? worker.models(item.provider) : [];
+        const fallback = models.length > 0 && selection?.model && !supportsHelperModel(selection, models) ? selection.model : undefined;
         const snapshot = fallback ? { ...initial, modelSelection: undefined } : initial;
         if (fallback) item = { ...item, modelFallback: fallback };
         return worker.executeTurn(snapshot, active, async (_version, guardedJob) => {

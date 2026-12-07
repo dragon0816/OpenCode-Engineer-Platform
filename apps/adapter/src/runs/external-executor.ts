@@ -96,7 +96,7 @@ export class ExternalExecutor {
   readonly #launcher?: ExternalLauncher;
   readonly #status = new Map<Provider, HelperStatus>();
   readonly #ready = new Map<Provider, HelperCli>();
-  readonly #models = new Map<Provider, { key: string; models: HelperModel[] }>();
+  readonly #models = new Map<Provider, { key: string; models?: HelperModel[] }>();
   readonly #workingFiles = new Map<string, WorkingCopy>();
   #authenticating = new Set<Provider>();
   #geminiGoogleSignInDiscontinued = false;
@@ -149,6 +149,7 @@ export class ExternalExecutor {
     if (this.#authenticating.has(provider)) return this.status(provider);
     // The owner's own 「重新檢查」 asks the program again; every other check uses what is known about that program.
     if (again) {
+      this.#models.delete(provider);
       for (const key of this.#arguments.keys()) if (key.startsWith(provider + '\0')) this.#arguments.delete(key);
       if (provider === 'gemini_cli') {
         this.#geminiHelp.clear();
@@ -170,6 +171,8 @@ export class ExternalExecutor {
     if (!version || signal.aborted) return;
     const key = argumentCheckKey(provider, version, candidate);
     if (!again && this.#models.get(provider)?.key === key) return;
+    const entry: { key: string; models?: HelperModel[] } = { key };
+    this.#models.set(provider, entry);
     try {
       const budget = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
       const pending = discoverHelperModels(provider, candidate, budget, provider === 'gemini_cli' ? async () => {
@@ -180,16 +183,22 @@ export class ExternalExecutor {
         if (budget.aborted) resolve(undefined);
         else budget.addEventListener('abort', () => resolve(undefined), { once: true });
       })]);
-      if (!catalog || signal.aborted) return;
+      if (!catalog || budget.aborted) return;
       const models = catalog
         .filter(model => this.#redact(model.id) === model.id && (!model.name || this.#redact(model.name) === model.name));
-      if (this.#ready.get(provider) === candidate) this.#models.set(provider, { key, models });
+      const ready = this.#ready.get(provider);
+      const readyVersion = this.status(provider).version;
+      if (this.#models.get(provider) === entry && ready && readyVersion && argumentCheckKey(provider, readyVersion, ready) === key) {
+        entry.models = models;
+      }
     } catch { /* Discovery cannot make a signed-in helper unavailable. */ }
+    finally { if (this.#models.get(provider) === entry && !entry.models) this.#models.delete(provider); }
   }
 
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {
     if (this.#authenticating.has(provider)) throw new DelegationError('external-auth-busy');
     this.#authenticating.add(provider);
+    this.#models.delete(provider);
     try {
       const candidate = await this.#probe(provider, signal, false);
       if (!this.#launcher) throw new DelegationError('external-helper-unavailable');

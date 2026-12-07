@@ -78,22 +78,24 @@ test('the helper catalog probes without prompting and conversation selections re
       }, 20_000);
     }
     await json(await api.post('/api/model-favorites', { provider: codex.provider, model: codex.model, favorite: true }));
-    cli.mode('model-picker-automatic');
-    await json(await api.post(settings + '/recheck', { provider: codex.provider }));
-    assert.deepEqual(executor.models(codex.provider), []);
-    const fallbackTurn = { id: randomUUID(), text: 'Synthetic owner task using Automatic fallback', attachments: [], workbook: false };
     const original = `${sessions}/${firstSession}`;
-    await json(await api.post(original + '/turns', fallbackTurn), 202);
-    await until(async () => {
-      const { runs, messages, session } = await json(await api.get(original + '/state'));
-      const run = runs.find((item: { id: string }) => item.id === fallbackTurn.id);
-      if (!run || ['accepted', 'running'].includes(run.state)) return;
-      assert.equal(run.state, 'verified', JSON.stringify(run));
-      assert.equal(run.externalModelFallback, codex.model);
-      assert.deepEqual(session.modelSelection, codex);
-      assert.ok(messages.some((item: { text: string }) => item.text === 'Synthetic selected Automatic'));
-      return true;
-    }, 20_000);
+    for (const [mode, known] of [['model-picker-empty', false], ['model-picker-timeout', false], ['model-picker-automatic', true]] as const) {
+      cli.mode(mode);
+      await json(await api.post(settings + '/recheck', { provider: codex.provider }));
+      assert.deepEqual(executor.models(codex.provider).map(item => item.id), known ? ['synthetic-replacement'] : []);
+      const turn = { id: randomUUID(), text: `Synthetic owner task (${mode})`, attachments: [], workbook: false };
+      await json(await api.post(original + '/turns', turn), 202);
+      await until(async () => {
+        const { runs, messages, session } = await json(await api.get(original + '/state'));
+        const run = runs.find((item: { id: string }) => item.id === turn.id);
+        if (!run || ['accepted', 'running'].includes(run.state)) return;
+        assert.equal(run.state, 'verified', JSON.stringify(run));
+        assert.equal(run.externalModelFallback, known ? codex.model : undefined);
+        assert.deepEqual(session.modelSelection, codex);
+        assert.ok(messages.some((item: { text: string }) => item.text === `Synthetic selected ${known ? 'Automatic' : codex.model}`));
+        return true;
+      }, 20_000);
+    }
   } finally { await adapter.close(); }
   const reloaded = new WebStore(join(root, 'web.sqlite'));
   try {

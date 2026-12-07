@@ -35,12 +35,16 @@ if (provider === 'antigravity_cli') {
   child.once('spawn', () => writeFileSync('child-ready.txt', JSON.stringify([process.pid, child.pid])));
   setInterval(() => {}, 1000);
 } else if (flags.includes('app-server')) {
-  if (mode === 'model-picker') {
+  if (mode?.startsWith('model-picker')) {
     for await (const line of createInterface({ input: process.stdin })) {
       const { id, method } = JSON.parse(line);
       if (method === 'initialize') console.log(JSON.stringify({ id, result: { userAgent: 'synthetic' } }));
-      else if (method === 'model/list') console.log(JSON.stringify({ id, result: { data: [{ model: 'synthetic-codex', displayName: 'Synthetic Codex',
-        supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'low' }] } }));
+      else if (method === 'model/list') {
+        if (mode === 'model-picker-timeout') continue;
+        const data = mode === 'model-picker-empty' ? [] : [{ model: mode === 'model-picker-automatic' ? 'synthetic-replacement' : 'synthetic-codex',
+          displayName: 'Synthetic Codex', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'low' }];
+        console.log(JSON.stringify({ id, result: { data } }));
+      }
       else assert.equal(method, 'initialized');
     }
   }
@@ -113,7 +117,7 @@ if (provider === 'antigravity_cli') {
   for (const event of [{ type: 'thread.started' }, { type: 'turn.started' },
     { type: 'item.completed', item: { type: 'agent_message', text: `Synthetic help read Gateway status: ${gateway.issueCode}` } },
     { type: 'turn.completed' }]) console.log(JSON.stringify(event));
-} else if (mode === 'model-picker' || mode === 'model-picker-automatic') {
+} else if (mode?.startsWith('model-picker')) {
   assert.match(readFileSync(0, 'utf8'), /^Synthetic owner task/);
   const selected = flags[flags.indexOf('--model') + 1];
   const expected = { codex_cli: 'synthetic-codex', cursor_agent: 'synthetic-cursor', gemini_cli: 'synthetic-gemini', claude_code: 'opus' };
