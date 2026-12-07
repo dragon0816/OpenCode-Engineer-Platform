@@ -52,23 +52,24 @@ export function httpsOrigin(value: unknown) {
 }
 
 /**
- * Normalizes what a person types as the Knowledge Server address. A bare host or IP becomes `https://host:3180`;
- * `host:port` and full `https://` URLs keep their port. Returns undefined for anything else, including `http:`.
+ * Normalizes what a person types as the Knowledge Server address. A bare host or IP, or an `https://` URL without a
+ * port, uses port 3180. An explicit port, including `:443`, is kept. Returns undefined for anything else, including
+ * `http:`.
  */
 export function knowledgeServerOrigin(value: unknown) {
   if (typeof value !== 'string') return undefined;
   let text = value.trim().replace(/\/+$/, '');
-  if (!text || text.length > 2048) return undefined;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
-    // A bare IPv6 address has several colons and no brackets.
-    if ((text.match(/:/g) ?? []).length > 1 && !text.startsWith('[')) text = '[' + text + ']';
-    let url: URL;
-    try { url = new URL('https://' + text); } catch { return undefined; }
-    if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) return undefined;
-    if (!url.port && !/:443$/.test(text)) url.port = String(knowledgeServerPort);
-    return httpsOrigin(url.origin);
-  }
-  return httpsOrigin(text);
+  if (!text || text.length > 2048 || /[\x00-\x1f\x7f\\]/.test(text)) return undefined;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(text);
+  if (scheme && scheme[1].toLowerCase() !== 'https') return undefined;
+  let host = scheme ? text.slice(scheme[0].length) : text;
+  // A bare IPv6 address has several colons and no brackets.
+  if ((host.match(/:/g) ?? []).length > 1 && !host.startsWith('[')) host = '[' + host + ']';
+  let url: URL;
+  try { url = new URL('https://' + host); } catch { return undefined; }
+  if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) return undefined;
+  if (!url.port && !/:443$/.test(host)) url.port = String(knowledgeServerPort);
+  return httpsOrigin(url.origin);
 }
 
 function base64url(text: string) {

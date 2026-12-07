@@ -76,7 +76,8 @@ test('a typed server address becomes an HTTPS origin on port 3180 unless a port 
     ['192.0.2.10', 'https://192.0.2.10:3180'], [' 192.0.2.10 ', 'https://192.0.2.10:3180'], ['192.0.2.10/', 'https://192.0.2.10:3180'],
     ['192.0.2.10:8443', 'https://192.0.2.10:8443'], ['kb.example.test', 'https://kb.example.test:3180'],
     ['KB.Example.Test:3180', 'https://kb.example.test:3180'], ['kb.example.test:443', 'https://kb.example.test'],
-    ['https://kb.example.test:3180', 'https://kb.example.test:3180'], ['https://kb.example.test/', 'https://kb.example.test'],
+    ['https://kb.example.test:3180', 'https://kb.example.test:3180'], ['https://kb.example.test/', 'https://kb.example.test:3180'],
+    ['https://kb.example.test:443', 'https://kb.example.test'], ['https://[2001:db8::10]', 'https://[2001:db8::10]:3180'],
     ['HTTPS://192.0.2.10:3180/', 'https://192.0.2.10:3180'], ['2001:db8::10', 'https://[2001:db8::10]:3180'], ['[2001:db8::10]:8443', 'https://[2001:db8::10]:8443'],
   ];
   for (const [typed, origin] of accepted) {
@@ -84,7 +85,8 @@ test('a typed server address becomes an HTTPS origin on port 3180 unless a port 
     assert.equal(serviceOrigin(typed), origin, typed);
   }
   for (const rejected of ['', '   ', 'http://192.0.2.10', 'ftp://192.0.2.10', '192.0.2.10/kb', 'user@192.0.2.10', 'https://192.0.2.10/kb',
-    'https://alex@192.0.2.10', '192.0.2.10?x=1', 'kb example', 'https://kb.example.test#x', 'a'.repeat(3000)]) {
+    'https://alex@192.0.2.10', '192.0.2.10?x=1', 'kb example', 'https://kb.example.test#x', 'a'.repeat(3000),
+    '192.0.2.\u000010', 'kb.example\ttest', 'https://kb.example.test\u007f', 'kb.example.test\\share', 'HTTP://192.0.2.10:3180']) {
     assert.equal(knowledgeServerOrigin(rejected), undefined, rejected);
     assert.throws(() => serviceOrigin(rejected), (error: unknown) => assert.deepEqual(sourceFailure(error), { issue: 'service-url' }) ?? true);
   }
