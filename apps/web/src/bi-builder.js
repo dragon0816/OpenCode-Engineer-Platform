@@ -219,7 +219,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     element('section', undefined, 'testing-panel')];
   const initialDomains = element('input', undefined, 'initial-domains');
   initialDomains.maxLength = 2000;
-  library.append(element('h3', steps[0]), element('p', message('biBuilder.sourceHint')), field(message('biBuilder.title'), title));
+  const titleField = field(message('biBuilder.title'), title);
+  library.append(element('h3', steps[0]), element('p', multiSource ? message('kbSources.create-hint') : message('biBuilder.sourceHint')));
+  // The multi-source form asks for the source type first; the name follows only when that type needs one.
+  if (!multiSource) library.append(titleField);
   const consent = element('input', undefined, 'consent');
   consent.type = 'checkbox';
   consent.checked = draft.allowModel === true;
@@ -290,7 +293,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   sourceActions.append(createWorkspace);
   if (sourceOperation) sourceActions.append(sourceOperation.button);
   if (!multiSource) sourceActions.append(importWorkspace);
-  library.append(...(location ? [location.container] : []), sourceActions, sourceStatus, ...(sourceAuthor ? [sourceAuthor.panel] : []));
+  library.append(...(location ? [location.container, titleField] : []), sourceActions, sourceStatus, ...(sourceAuthor ? [sourceAuthor.panel] : []));
   const domainManager = element('div', undefined, 'domain-manager');
   const domainPicker = element('select', undefined, 'domain-picker');
   const domainLabel = element('input', undefined, 'domain-label');
@@ -1366,8 +1369,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   async function createKnowledgeBase() {
     setText(sourceStatus, message('biBuilder.creatingWorkspace'));
     const domains = initialDomains.value.split(/[,，]/u).map(name => name.trim()).filter(Boolean);
-    const source = location?.read(title.value.trim());
-    const call = stop => api.call('bi.create', { title: title.value.trim() || undefined,
+    // A name the chosen source type hides is never submitted.
+    const name = !location || location.needsTitle() ? title.value.trim() : '';
+    const source = location?.read(name);
+    const call = stop => api.call('bi.create', { title: name || undefined,
       schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
     let result;
     try {
@@ -1700,6 +1705,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     useFolderPath.disabled = pickFolder.disabled || !folderPath.value.trim();
     for (const action of [createWorkspace, importWorkspace, prepareWorkspace]) action.disabled = busy || !schema.value || !settings;
     createWorkspace.disabled ||= location ? !location.usable() || location.needsTitle() && !title.value.trim() : !title.value.trim();
+    if (location) titleField.hidden = !location.needsTitle();
     const sourceVault = selectedWorkspace();
     sourceAuthor?.update(sourceVault, current?.vault === sourceVault && !localEdition() ? publication() : undefined);
     saveDomain.disabled = busy || domainManager.hidden;

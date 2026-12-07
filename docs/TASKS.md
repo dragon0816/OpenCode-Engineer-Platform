@@ -58,6 +58,9 @@
 - [x] 支援區網 HTTPS 與獨立 Cloudflare 通道入口。兩個入口共用成員權杖。使用區網代理測試具名通道的轉發行為。 [決策紀錄](DECISIONS.md#2026-12-05-run-the-managed-knowledge-server-on-lan-and-cloudflare)
 - [ ] 取得擁有者核准後，設定主機與服務帳號、註冊服務、配置獨立 DNS 與具名通道，並在區網及外網各驗證 Git 與 SSE。
 - [ ] 桌面端依來源設計執行 OneDrive 快照匯入、凍結既有通用 Git 訂閱及受管理知識庫的即時索引。 [來源設計](design/PROPOSAL_KNOWLEDGE_SOURCES.md)
+- [x] 2026-12-07 依擁有者回饋改為「連線碼」：建立表單先選來源類型；管理員在伺服器按兩下 `產生連線碼.cmd` 取得一組連線碼（含位址、服務識別碼、憑證指紋與成員權杖），私下傳給使用者貼上即可連線。手動輸入改放「進階」，可只填 IP（預設連接埠 3180）。 [操作手冊](design/KB_SERVER.md#connect-codes) · [決策紀錄](DECISIONS.md#2026-12-07--connect-to-the-knowledge-server-with-one-connect-code)
+- [ ] 伺服器操作員重新執行 `kb-server deploy <安裝目錄>` 取得連線碼啟動器，並在 OpenLab01 以真實成員驗證「產生連線碼 → Teams 傳送 → OEP 貼上連線」。
+- [ ] 連線碼加入 Cloudflare 通道位址，讓外網成員也能用連線碼連線。
 
 ### 專案文件第一階段（2026-12-04）
 

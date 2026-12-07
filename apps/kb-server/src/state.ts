@@ -48,6 +48,9 @@ export class State {
       );
       CREATE INDEX IF NOT EXISTS push_audit_binding ON push_audit(kb, branch, seq);
       CREATE INDEX IF NOT EXISTS push_audit_kb ON push_audit(kb, seq);
+      CREATE TABLE IF NOT EXISTS member_audit (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL, member TEXT NOT NULL, action TEXT NOT NULL, time TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS ref_state (
         kb TEXT NOT NULL, branch TEXT NOT NULL, oid TEXT NOT NULL, PRIMARY KEY (kb, branch)
       );
@@ -75,6 +78,16 @@ export class State {
   memberForToken(hash: string) {
     return this.db.prepare('SELECT * FROM members WHERE hash = ? AND active = 1 AND expires > ?')
       .get(hash, Date.now()) as Member | undefined;
+  }
+
+  /** Operator member changes. Never store a token or its hash here. */
+  auditMember(actor: string, member: string, action: 'add' | 'enable' | 'revoke' | 'connect-code') {
+    this.db.prepare('INSERT INTO member_audit (actor, member, action, time) VALUES (?, ?, ?, ?)')
+      .run(actor, member, action, new Date().toISOString());
+  }
+
+  memberAudit() {
+    return this.db.prepare('SELECT seq, actor, member, action, time FROM member_audit ORDER BY seq DESC LIMIT 500').all();
   }
 
   members() {

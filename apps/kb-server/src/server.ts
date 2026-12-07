@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual, X509Certificate } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, rm } from 'node:fs/promises';
 import { createServer, request as upstreamRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -15,6 +15,7 @@ import { State, tokenHash, type KB, type Member } from './state.ts';
 import { acquireRoot } from './operations.ts';
 import { certificate, certificateStatus } from './certificate.ts';
 import { dataAclStatus } from './acl.ts';
+import { encodeConnectCode } from '../../../packages/contracts/src/kb-connect-code.ts';
 
 export const apiVersion = '0.1.0';
 const heartbeatMs = 20_000;
@@ -229,18 +230,41 @@ export async function startServer(config: Config) {
       if (!same(request.headers.authorization, 'Bearer ' + secrets.control)) throw new HttpError(404, 'Not found.');
       if (stopJob) throw new HttpError(503, 'KB server is stopping.');
       if (request.method === 'GET' && request.url === '/control/member') { json(response, 200, db.members()); return; }
+      if (request.method === 'GET' && request.url === '/control/member/history') { json(response, 200, db.memberAudit()); return; }
       if (request.method === 'POST' && request.url === '/control/stop') {
         response.once('finish', () => { void stop(); });
         json(response, 200, { stopping: true });
         return;
       }
       if (request.method !== 'POST' || !backend.ready) throw new HttpError(503, 'Gitea is unavailable.');
-      const { name } = bodyObject(parseJson(await readBody(request, jsonLimit)));
+      const { name, actor: claimed } = bodyObject(parseJson(await readBody(request, jsonLimit)));
       if (typeof name !== 'string') throw new HttpError(400, 'Member name is required.');
-      if (request.url === '/control/member/add') json(response, 201, await repos.addMember(name));
-      else if (request.url === '/control/member/enable') json(response, 201, await repos.addMember(name, true));
-      else if (request.url === '/control/member/revoke') {
+      // The local CLI reports the Windows account that ran it. Only holders of the control secret reach this listener.
+      const actor = typeof claimed === 'string' && /^[^\x00-\x1f\x7f]{1,256}$/.test(claimed) ? claimed : 'unknown';
+      const audit = (action: 'add' | 'enable' | 'revoke' | 'connect-code') => {
+        // Best effort: the member change already happened, and a connect code must still reach the operator.
+        try { db.auditMember(actor, name, action); }
+        catch { console.error('Could not record the KB member audit entry for ' + action + '.'); }
+      };
+      if (request.url === '/control/member/add') {
+        const issued = await repos.addMember(name);
+        audit('add');
+        json(response, 201, issued);
+      } else if (request.url === '/control/member/enable') {
+        const issued = await repos.addMember(name, true);
+        audit('enable');
+        json(response, 201, issued);
+      }
+      else if (request.url === '/control/member/connect-code') {
+        if (!tls) throw new HttpError(409, 'Connect codes need the HTTPS LAN listener. Turn off OEP_KB_INSECURE_LOOPBACK.');
+        const issued = await repos.connectMember(name, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
+        const fingerprint = new X509Certificate(tls.cert).fingerprint256;
+        const code = encodeConnectCode({ origin: config.lanOrigin, serviceId: db.serviceId, fingerprint, member: issued.username, token: issued.token });
+        audit('connect-code');
+        json(response, 201, { member: issued.username, origin: config.lanOrigin, fingerprint, expiresAt: issued.expiresAt, code });
+      } else if (request.url === '/control/member/revoke') {
         await repos.revoke(name, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
+        audit('revoke');
         json(response, 200, { revoked: true });
       } else throw new HttpError(404, 'Not found.');
     }));

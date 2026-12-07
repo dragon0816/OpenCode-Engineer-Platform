@@ -7,11 +7,14 @@ import { GitError, type GitCredential } from '../knowledge-git/git.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { SourceError } from './folder.ts';
 import { gitBranch, type SourceGit } from './git.ts';
-import { discover, memberToken, OpenLabClient, repositoryId, ServiceBusy, serviceOrigin, type Repository, type ServiceInfo } from './openlab-client.ts';
+import { CertificateOffer, discover, discoverPinned, memberToken, type LeafPin, OpenLabClient, readConnectCode, repositoryId, ServiceBusy, serviceOrigin,
+  type Repository, type ServiceInfo } from './openlab-client.ts';
 
 export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
 export type ManagedSource = { kind: 'service'; serviceId: string; repositoryId: string; name: string; repositoryKind: Repository['kind'] };
-type Connection = ServiceInfo & { origin: string; username: string; certificate?: string };
+// `pin` holds a system-trusted leaf named by a connect code. Every request that carries the token must reach it.
+type Connection = ServiceInfo & { origin: string; username: string; certificate?: string; pin?: LeafPin };
+type Discovered = { info: ServiceInfo; cert: string | undefined; pin?: LeafPin };
 type Subscription = ManagedSource & { id: string; kbId: string; branch: string; cursor?: string; stopped?: boolean; authRequired?: boolean;
   diverged?: boolean; restart?: boolean; restartHead?: string; restore?: boolean };
 export type LiveReceipt = { sourceId: string; kbId: string; commit: string; importedAt: string; revision: string };
@@ -45,8 +48,8 @@ const serviceKey = (connection: Connection) => 'OEP_KB_SERVICE_' + createHash('s
   .update(JSON.stringify([connection.serviceId, connection.origin, connection.username])).digest('hex').toUpperCase();
 
 const details = (connection: Connection) => {
-  const { certificate, ...visible } = connection;
-  return { ...visible, fingerprint: certificate && new X509Certificate(certificate).fingerprint256 };
+  const { certificate, pin, ...visible } = connection;
+  return { ...visible, fingerprint: certificate ? new X509Certificate(certificate).fingerprint256 : pin?.fingerprint };
 };
 
 export class OpenLab {
@@ -150,30 +153,68 @@ export class OpenLab {
     }
     let client = this.#clients.get(connection);
     if (!client) {
-      client = new OpenLabClient(connection.origin, token, connection.certificate);
+      client = new OpenLabClient(connection.origin, token, connection.certificate, connection.pin?.fingerprint);
       this.#clients.set(connection, client);
     }
-    const tls = connection.certificate && this.certificateFile(connection.certificate) || undefined;
+    const tls = connection.certificate ? this.certificateFile(connection.certificate) :
+      connection.pin ? { publicKey: connection.pin.publicKey } : undefined;
     return { client, connection, credential: { username: connection.username, token, tls } };
   }
 
   private async checkService({ connection }: Access, signal: AbortSignal) {
-    const info = await new OpenLabClient(connection.origin, '', connection.certificate).info(signal);
+    const info = await new OpenLabClient(connection.origin, '', connection.certificate, connection.pin?.fingerprint).info(signal);
     if (info.serviceId !== connection.serviceId) throw new SourceError('identity-changed');
     return info;
   }
 
   private async connect(input: Record<string, unknown>, signal: AbortSignal) {
+    if (input.code !== undefined) {
+      const code = readConnectCode(input.code);
+      const discovered = await discoverPinned(code.origin, code.fingerprint, signal);
+      if (discovered.info.serviceId !== code.serviceId) throw new SourceError('service-code-service');
+      try { return await this.signIn(code.origin, code.token, discovered, signal, code.member); }
+      catch (error) {
+        // The leaf changed between the identity check and sign-in. The token was not sent.
+        if (error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue)) {
+          throw new SourceError('service-fingerprint');
+        }
+        throw error;
+      }
+    }
     const origin = serviceOrigin(input.url);
     const token = typeof input.token === 'string' ? input.token.trim() : undefined;
     if (!memberToken(token)) throw new SourceError('service-auth');
     const known = Object.values(this.#state.connections).find(item => item.origin === origin);
-    const { cert, info } = await discover(origin, known?.certificate, input.fingerprint, signal, input.useSystemTrust === true);
-    if (known && info.serviceId !== known.serviceId) throw new SourceError('identity-changed');
-    const username = await new OpenLabClient(origin, token, cert).member(signal);
+    if (known?.pin) return this.signInPinned(known, known.pin, token, signal);
+    const discovered = await discover(origin, known?.certificate, input.fingerprint, signal, input.useSystemTrust === true);
+    if (known && discovered.info.serviceId !== known.serviceId) throw new SourceError('identity-changed');
+    // A manually confirmed system-trusted leaf is checked for this sign-in only. Later requests use system trust.
+    return this.signIn(origin, token, { ...discovered, pin: undefined }, signal, undefined, discovered.pin?.fingerprint);
+  }
+
+  /**
+   * A connection made with a connect code keeps its system-trusted leaf pin when the member signs in again by hand.
+   * Another leaf is refused before the token is sent; the member needs a new code from the administrator.
+   */
+  private async signInPinned(known: Connection, pin: LeafPin, token: string, signal: AbortSignal) {
+    const changed = (error: unknown): never => {
+      if (error instanceof CertificateOffer || error instanceof SourceError && error.issue === 'service-certificate') {
+        throw new SourceError('service-pin-changed');
+      }
+      throw error;
+    };
+    const discovered = await discover(known.origin, undefined, pin.fingerprint, signal, true).catch(changed);
+    if (discovered.info.serviceId !== known.serviceId) throw new SourceError('identity-changed');
+    return this.signIn(known.origin, token, discovered, signal).catch(changed);
+  }
+
+  private async signIn(origin: string, token: string, { info, cert, pin }: Discovered, signal: AbortSignal, member?: string,
+    confirmed = pin?.fingerprint) {
+    const username = await new OpenLabClient(origin, token, cert, confirmed).member(signal);
+    if (member !== undefined && username !== member) throw new SourceError('service-code-member');
     signal.throwIfAborted();
     if (this.#closed) throw new GitError('cancelled');
-    const connection = { ...info, origin, username, certificate: cert };
+    const connection: Connection = { ...info, origin, username, certificate: cert, ...(pin && { pin }) };
     const key = serviceKey(connection);
     try { this.#credentials.write(key, token); }
     catch { throw new SourceError('service-credentials'); }
@@ -411,7 +452,7 @@ export class OpenLab {
           } catch (error) {
             if (refreshSignal.aborted) continue;
             const { issue } = this.#failure(error);
-            if (needsSignIn(issue) || offline(issue) || issue === 'service-certificate') {
+            if (needsSignIn(issue) || offline(issue) || ['service-certificate', 'service-pin-changed', 'git-certificate'].includes(issue)) {
               fatal = error;
               abort.abort();
               return;

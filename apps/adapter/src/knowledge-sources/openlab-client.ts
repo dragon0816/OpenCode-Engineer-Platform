@@ -1,9 +1,10 @@
-import { X509Certificate } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { request } from 'node:https';
 import { isIP } from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { checkServerIdentity, connect, TLSSocket, type PeerCertificate } from 'node:tls';
+import { ConnectCodeError, decodeConnectCode, knowledgeServerOrigin } from '../../../../packages/contracts/src/kb-connect-code.ts';
 import { SourceError } from './folder.ts';
 import { gitBranch } from './git.ts';
 
@@ -20,14 +21,20 @@ export function repositoryId(value: unknown) {
   return value;
 }
 
+/** Accepts a bare host or IP (default port 3180), `host:port`, or a full `https://` origin. */
 export function serviceOrigin(value: unknown) {
-  try {
-    if (typeof value === 'string' && value.length <= 2048 && /^https:\/\//i.test(value.trim()) && !/[\x00-\x20\x7f\\]/.test(value.trim())) {
-      const url = new URL(value.trim());
-      if (url.protocol === 'https:' && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash) return url.origin;
-    }
-  } catch { /* Invalid input. */ }
-  throw new SourceError('service-url');
+  const origin = knowledgeServerOrigin(value);
+  if (!origin) throw new SourceError('service-url');
+  return origin;
+}
+
+/** Reads a pasted connect code. Problems map to one issue so neither the code nor its token reaches an error. */
+export function readConnectCode(value: unknown) {
+  try { return decodeConnectCode(value); }
+  catch (error) {
+    if (error instanceof ConnectCodeError) throw new SourceError(error.problem === 'version' ? 'service-code-version' : 'service-code');
+    throw error;
+  }
 }
 
 const cloneUrl = (origin: string, id: string) => origin + '/git/' + repositoryId(id) + '.git';
@@ -83,7 +90,12 @@ async function inspectCertificate(origin: string, signal: AbortSignal) {
   });
 }
 
-export async function discover(origin: string, known: string | undefined, fingerprint: unknown, signal: AbortSignal, useSystemTrust = false) {
+export type LeafPin = { fingerprint: string; publicKey: string };
+export const leafPin = (cert: X509Certificate): LeafPin => ({ fingerprint: cert.fingerprint256,
+  publicKey: 'sha256//' + createHash('sha256').update(cert.publicKey.export({ type: 'spki', format: 'der' })).digest('base64') });
+
+export async function discover(origin: string, known: string | undefined, fingerprint: unknown, signal: AbortSignal,
+  useSystemTrust = false): Promise<{ info: ServiceInfo; cert: string | undefined; pin?: LeafPin }> {
   const infoSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   const info = (certificate?: string, peer?: (cert: X509Certificate) => void) =>
     new OpenLabClient(origin, '', certificate).info(infoSignal, peer);
@@ -96,7 +108,8 @@ export async function discover(origin: string, known: string | undefined, finger
   if (useSystemTrust) {
     const { result, peer } = await systemInfo();
     if (fingerprint !== peer.fingerprint256) throw new CertificateOffer(peer.fingerprint256, peer.issuer);
-    return { info: result, cert: undefined };
+    // Later requests on this sign-in must reach the same leaf, not any certificate the system trusts.
+    return { info: result, cert: undefined, pin: leafPin(peer) };
   }
   try {
     if (fingerprint === undefined) return { info: await info(known), cert: known };
@@ -119,7 +132,24 @@ export async function discover(origin: string, known: string | undefined, finger
   return { info: await info(cert), cert };
 }
 
-export type ServiceInfo = { serviceId: string; version: string; giteaVersion: string; events: boolean; serviceEvents: boolean; maxPushBytes: number };
+/**
+ * Connects with the certificate named by a connect code. The code arrived out of band from the operator, so a match
+ * needs no confirmation and a mismatch is refused. A generated self-signed leaf is pinned; a publicly trusted
+ * certificate is accepted only when it is that exact certificate. No credentials are sent before the check.
+ */
+export async function discoverPinned(origin: string, fingerprint: string, signal: AbortSignal) {
+  const mismatch = (error: unknown) => {
+    if (error instanceof CertificateOffer) throw new SourceError('service-fingerprint');
+    throw error;
+  };
+  try { return await discover(origin, undefined, fingerprint, signal); }
+  catch (error) {
+    if (!(error instanceof SourceError) || error.issue !== 'service-certificate') mismatch(error);
+  }
+  return discover(origin, undefined, fingerprint, signal, true).catch(mismatch);
+}
+
+export type ServiceInfo ={ serviceId: string; version: string; giteaVersion: string; events: boolean; serviceEvents: boolean; maxPushBytes: number };
 export type Repository = { id: string; kbId: string; name: string; kind: 'bi' | 'document'; defaultBranch: string; remote: string };
 type Branch = { name: string; oid: string };
 type EventTarget = { kb: string; branch: string };
@@ -143,6 +173,8 @@ function httpIssue(code: number) {
 
 function requestFailure(error: NodeJS.ErrnoException, signal: AbortSignal): never {
   signal.throwIfAborted();
+  // A trusted leaf other than the pinned one answered. Only a new connect code or a confirmed pin can move on.
+  if (error.code === 'ERR_TLS_PIN_CHANGED') throw new SourceError('service-pin-changed');
   if (error.code?.startsWith('ERR_TLS_') || /CERT|SELF_SIGNED|UNABLE_TO_(?:VERIFY|GET_ISSUER)/.test(error.code ?? '')) {
     throw new SourceError('service-certificate');
   }
@@ -153,15 +185,18 @@ export class OpenLabClient {
   readonly origin: string;
   readonly #token: string;
   readonly #cert?: X509Certificate;
+  readonly #pin?: string;
   readonly #repositories = new Map<string, Cached<Repository>>();
   readonly #branches = new Map<string, Cached<Branch[]>>();
   #nextMetadata = 0;
   #retryAt = 0;
 
-  constructor(origin: string, token: string, certificate?: string) {
+  /** `pin` is a SHA-256 fingerprint that a system-trusted leaf must also match before any request is written. */
+  constructor(origin: string, token: string, certificate?: string, pin?: string) {
     this.origin = origin;
     this.#token = token;
     if (certificate) this.#cert = new X509Certificate(certificate);
+    this.#pin = pin;
   }
 
   private async open(path: string, signal: AbortSignal, options: { body?: object; key?: string; cursor?: string; stream?: boolean } = {}) {
@@ -170,13 +205,16 @@ export class OpenLabClient {
     const url = new URL(this.origin + path);
     const bytes = options.body && Buffer.from(JSON.stringify(options.body));
     const cert = this.#cert;
+    const pin = this.#pin;
     const check = (host: string, peer: PeerCertificate) => {
-      if (cert && !cert.raw.equals(peer.raw)) return Object.assign(new Error('Pinned certificate changed'), { code: 'ERR_TLS_PIN_CHANGED' });
+      if (cert && !cert.raw.equals(peer.raw) || pin && peer.fingerprint256 !== pin) {
+        return Object.assign(new Error('Pinned certificate changed'), { code: 'ERR_TLS_PIN_CHANGED' });
+      }
       return checkServerIdentity(host, peer);
     };
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const req = request(url, { agent: false, method: bytes ? 'POST' : 'GET', signal, minVersion: 'TLSv1.2',
-        ...(cert && { ca: cert.toString(), checkServerIdentity: check }),
+        ...(cert && { ca: cert.toString() }), ...((cert || pin) && { checkServerIdentity: check }),
         headers: { Accept: options.stream ? 'text/event-stream' : 'application/json',
           ...(this.#token && { Authorization: 'Bearer ' + this.#token }),
           ...(bytes && { 'Content-Type': 'application/json', 'Content-Length': bytes.length }),

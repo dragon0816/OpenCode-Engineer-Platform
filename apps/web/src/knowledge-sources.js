@@ -33,6 +33,7 @@ const issues = {
   'git-missing': message('kbSources.git-missing'),
   'git-busy': message('kbSources.git-busy'),
   'git-offline': message('kbSources.git-offline'),
+  'git-certificate': message('kbSources.git-certificate'),
   'git-auth': message('kbSources.git-auth'),
   'git-rejected': message('kbSources.git-rejected'),
   'git-not-found': message('kbSources.git-not-found'),
@@ -44,6 +45,12 @@ const issues = {
   'knowledge-package-invalid': message('kbSources.knowledge-package-invalid'),
   'knowledge-import-changed': message('kbSources.knowledge-import-changed'),
   'service-url': message('kbSources.service-url'),
+  'service-code': message('kbSources.service-code'),
+  'service-code-version': message('kbSources.service-code-version'),
+  'service-code-service': message('kbSources.service-code-service'),
+  'service-code-member': message('kbSources.service-code-member'),
+  'service-pin-changed': message('kbSources.service-pin-changed'),
+  'service-fingerprint': message('kbSources.service-fingerprint'),
   'service-connect': message('kbSources.service-connect'),
   'service-state': message('kbSources.service-state'),
   'service-credentials': message('kbSources.service-credentials'),
@@ -133,8 +140,13 @@ export function sourceStop(id) {
 function servicePicker(id, importing, changed) {
   const panel = node('div');
   panel.hidden = true;
+  // The connect code carries the address, certificate fingerprint and member token. It is never shown or logged.
+  const code = input('service-code', 4096);
+  code.type = 'password';
+  code.autocomplete = 'new-password';
   const url = input('service-url');
-  url.type = 'url';
+  url.inputMode = 'url';
+  url.placeholder = '192.0.2.10';
   const token = input('service-token', 2560);
   token.type = 'password';
   token.autocomplete = 'new-password';
@@ -155,6 +167,8 @@ function servicePicker(id, importing, changed) {
   const catalog = node('div');
   const operation = sourceStop(id + '-service-stop');
   let connection, offer, systemTrust, busy, loaded, initialization;
+  const connectCode = button(message('kbSources.connect-code'), () => void run(signal => useCode(signal)));
+  connectCode.dataset.serviceAction = 'connect-code';
   const connect = button(message('kbSources.connect'), () => void run(signal => signIn(signal)));
   connect.dataset.serviceAction = 'connect';
   const trust = button(message('kbSources.trust'), () => void run(signal => signIn(signal, offer)));
@@ -172,8 +186,13 @@ function servicePicker(id, importing, changed) {
   catalog.append(label(message('kbSources.repositories'), repository), label(message('kbSources.remote-branches'), branch), list);
   if (!importing) catalog.append(branchActions);
   picker.append(...(importing ? [] : [modeField]), catalog);
-  panel.append(label(message('kbSources.service-url-label'), url), label(message('kbSources.token'), token),
-    connect, trust, unpin, operation.button, feedback, trustConfirmation, identity, picker);
+  const manual = node('details');
+  manual.className = 'kb-service-manual';
+  manual.append(node('summary', message('kbSources.manual-connect')), node('p', message('kbSources.manual-connect-hint')),
+    label(message('kbSources.service-url-label'), url), label(message('kbSources.token'), token),
+    connect, trust, unpin, trustConfirmation);
+  panel.append(label(message('kbSources.connect-code-label'), code), node('p', message('kbSources.connect-code-hint')), connectCode,
+    manual, operation.button, feedback, identity, picker);
 
   const needsRepository = () => importing || mode.value === 'clone';
   function draw() {
@@ -183,10 +202,11 @@ function servicePicker(id, importing, changed) {
     trust.hidden = !offer;
     unpin.hidden = !systemTrust;
     trustConfirmation.hidden = !systemTrust;
+    connectCode.disabled = busy || !code.value.trim();
     connect.disabled = busy || !url.value.trim() || !token.value.trim();
     trust.disabled = unpin.disabled = connect.disabled;
     create.disabled = busy || !branchName.value.trim() || !branch.value;
-    for (const field of [url, token, mode, repository, branch, list, branchName]) field.disabled = Boolean(busy);
+    for (const field of [code, url, token, mode, repository, branch, list, branchName]) field.disabled = Boolean(busy);
     changed();
   }
 
@@ -213,6 +233,14 @@ function servicePicker(id, importing, changed) {
     token.value = '';
     offer = undefined;
     sourceResult(result);
+    show(result.connection);
+    if (needsRepository()) await loadRepositories(signal);
+  }
+
+  async function useCode(signal) {
+    offer = systemTrust = undefined;
+    const result = sourceResult(await serviceRequest('connect', { code: code.value }, signal));
+    code.value = '';
     show(result.connection);
     if (needsRepository()) await loadRepositories(signal);
   }
@@ -259,6 +287,7 @@ function servicePicker(id, importing, changed) {
     draw();
   });
   token.addEventListener('input', draw);
+  code.addEventListener('input', draw);
   branchName.addEventListener('input', draw);
   branch.addEventListener('change', draw);
   repository.addEventListener('change', () => void run(loadBranches));
@@ -276,7 +305,7 @@ function servicePicker(id, importing, changed) {
       });
     }
   }, usable: () => Boolean(connection && !busy && (needsRepository() ? repository.value && branch.value : true)),
-  needsTitle: () => !needsRepository(), created: () => { initialization = undefined; }, clearSecret: () => { token.value = ''; offer = undefined; }, read(title) {
+  needsTitle: () => Boolean(connection) && !needsRepository(), created: () => { initialization = undefined; }, clearSecret: () => { token.value = code.value = ''; offer = undefined; }, read(title) {
     if (!importing && mode.value === 'init' && (!initialization || initialization.title !== title || initialization.serviceId !== connection?.serviceId)) {
       initialization = { title, serviceId: connection?.serviceId, id: crypto.randomUUID() };
     }
@@ -344,7 +373,8 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   const usable = () => kind.value === 'service' ? service.usable() : kind.value === 'git' ? (importing || mode.value === 'clone' ? Boolean(remote.value.trim()) : true) :
     kind.value === 'local' ? Boolean(path.value.trim()) : kind.value === 'sharepoint' && Boolean(path.value.trim() && library.value.trim());
   const read = title => kind.value === 'service' ? service.read(title) : kind.value === 'git' ? { kind: kind.value, mode: mode.value, remote: remote.value.trim(), branch: branch.value.trim(),
-    username: user.value.trim(), token: secret.value } : { kind: kind.value, path: path.value.trim(), library: library.value.trim() };
+    username: user.value.trim(), token: secret.value } : { kind: kind.value, path: path.value.trim(),
+    ...(kind.value === 'sharepoint' && { library: library.value.trim() }) };
   pathFields.hidden = false;
   libraryField.hidden = true;
   pickFile.hidden = !importing;

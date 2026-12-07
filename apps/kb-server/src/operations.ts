@@ -160,7 +160,21 @@ ingress:
 
 const escapeXml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-const runtimeFiles = ['kb-server.mjs', 'oep_job.py', 'KB-DataAcl.ps1'];
+const runtimeFiles = ['kb-server.mjs', 'oep_job.py', 'KB-DataAcl.ps1', 'KB-ConnectCode.ps1'];
+export const connectLauncher = '產生連線碼.cmd';
+
+/**
+ * Writes the double-click launcher that creates a member connect code. It runs KB-ConnectCode.ps1 with this
+ * Node and the configuration the operator deployed with, so the operator needs no environment of their own.
+ */
+export function writeConnectLauncher(config: Config, target: string, node = process.execPath) {
+  const env = { OEP_KB_ROOT: config.root, OEP_KB_LAN_HOST: config.host, OEP_KB_LAN_PORT: String(config.apiPort),
+    OEP_KB_LAN_ORIGIN: config.lanOrigin, OEP_KB_GITEA_PORT: String(config.forgePort), OEP_KB_INTERNAL_PORT: String(config.internalPort),
+    ...(config.insecure && { OEP_KB_INSECURE_LOOPBACK: '1' }) };
+  writeFileSync(join(target, 'kb-connect.json'), JSON.stringify({ node, env }, null, 2) + '\n');
+  writeFileSync(join(target, connectLauncher),
+    '@echo off\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0KB-ConnectCode.ps1"\r\n');
+}
 
 export async function deploy(config: Config, destination: string) {
   const target = resolve(destination);
@@ -178,6 +192,7 @@ export async function deploy(config: Config, destination: string) {
       } finally { rmSync(next, { force: true }); }
     }
   }
+  writeConnectLauncher(config, target);
   return target;
 }
 

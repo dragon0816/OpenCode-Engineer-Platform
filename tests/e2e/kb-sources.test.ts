@@ -16,6 +16,8 @@ import { startKnowledgeRuntime } from '../../apps/launcher/src/knowledge.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
 import { hostedKnowledge, member, memoryCredentials } from '../fixtures/knowledge/openlab.ts';
+import { operator } from '../fixtures/knowledge/kb-server.ts';
+import { decodeConnectCode, encodeConnectCode } from '../../packages/contracts/src/kb-connect-code.ts';
 import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
 import { dataDirectory } from './test-data.ts';
@@ -112,9 +114,20 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await browser.ready(`document.querySelector('${authorPicker}')?.checkVisibility()`);
   assert.match(await browser.evaluate<string>(`document.querySelector('${authorPicker}').innerText`), /知識庫來源/);
   assert.equal(await browser.evaluate(`document.querySelector('${authorPicker}').scrollWidth <= document.querySelector('${authorPicker}').clientWidth + 1`), true);
+  // The source type comes first; the name and every other field follow and adapt to it.
+  assert.equal(await browser.evaluate(`(() => {
+    const kind = document.querySelector('${authorPicker} [name=kind]');
+    const controls = [...document.querySelectorAll('#bi-builder-sources-panel input, #bi-builder-sources-panel select')];
+    return controls[0] === kind && Boolean(kind.compareDocumentPosition(document.querySelector('#bi-builder-title')) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })()`), true);
   await fill(browser, authorPicker + ' [name=kind]', 'service');
   await browser.ready('document.querySelector("#bi-builder-create-workspace").disabled');
+  assert.deepEqual(await browser.evaluate(`['[name=service-code]', '[name=service-url]', '[name=path]'].map(field =>
+    document.querySelector('${authorPicker} ' + field).checkVisibility()).concat(document.querySelector('#bi-builder-title').checkVisibility())`),
+  [true, false, false, false]);
+  assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=service-code]').type`), 'password');
   await fill(browser, authorPicker + ' [name=kind]', 'local');
+  await browser.ready('document.querySelector("#bi-builder-title")?.checkVisibility()');
   await press(browser, authorPicker + ' button:first-child');
   await fill(browser, '#bi-builder-title', 'Synthetic local knowledge');
   await press(browser, '#bi-builder-create-workspace');
@@ -138,6 +151,8 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   context.after(() => { remoteWaiting.close(); });
   const remoteURL = `https://127.0.0.1:${(remoteWaiting.address() as AddressInfo).port}/synthetic.git`;
   await fill(browser, authorPicker + ' [name=mode]', 'clone');
+  // Cloning takes the repository's name, so the name field is hidden and not submitted.
+  await browser.ready('!document.querySelector("#bi-builder-title").checkVisibility()');
   await fill(browser, authorPicker + ' [name=remote]', remoteURL);
   await press(browser, '#bi-builder-create-workspace');
   await connected.promise;
@@ -227,15 +242,47 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
   const root = dataDirectory();
   const host = await hostedKnowledge(root);
   t.after(() => host.close());
-  const editor = await member(host.config, 'browser-editor');
   const viewer = await member(host.config, 'browser-reader');
   const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepplugin');
   const artifact = Uint8Array.from(readFileSync(file));
 
-  async function connectService(browser: Browser, picker: string, url: string, token: string) {
+  async function chooseService(browser: Browser, picker: string) {
     const kind = JSON.stringify(picker + ' [name=kind]');
     await browser.ready(`document.querySelector(${kind})?.checkVisibility() && !document.querySelector(${kind}).disabled`);
     await fill(browser, `${picker} [name=kind]`, 'service');
+    await browser.ready(`document.querySelector('${picker} [name=service-code]')?.checkVisibility() && !document.querySelector('${picker} [name=service-code]').disabled`);
+  }
+
+  const feedback = (picker: string) => `document.querySelector('${picker} .kb-service-manual ~ [role=status]')?.textContent`;
+  async function pasteCode(browser: Browser, picker: string, code: string) {
+    await fill(browser, `${picker} [name=service-code]`, code);
+    await press(browser, `${picker} [data-service-action=connect-code]`);
+    await browser.ready(`!document.querySelector('${picker} [data-service-action=connect-code]').disabled || !document.querySelector('${picker} [name=service-code]').value`);
+  }
+
+  async function connectWithCode(browser: Browser, picker: string, locale: 'zh-TW' | 'en') {
+    await chooseService(browser, picker);
+    const expected = (en: string, zh: string) => JSON.stringify(locale === 'en' ? en : zh);
+    await pasteCode(browser, picker, 'oepkb1.not-a-real-code');
+    await browser.ready(`${feedback(picker)} === ${expected("This connect code is not valid. Copy the whole code from the administrator's message again and paste it.",
+      '連線碼無效。請從管理員的訊息重新完整複製連線碼後貼上。')}`);
+    const { status, body } = await operator(host.config, '/connect-code', 'browser-editor');
+    assert.equal(status, 201);
+    const issued = decodeConnectCode(body.code);
+    assert.equal(issued.fingerprint, host.fingerprint);
+    const wrong = issued.fingerprint.replace(/^../, issued.fingerprint.startsWith('00') ? '01' : '00');
+    await pasteCode(browser, picker, encodeConnectCode({ ...issued, fingerprint: wrong }));
+    await browser.ready(`${feedback(picker)} === ${expected("The server's certificate does not match the connect code, so OEP did not connect. Ask the administrator to check the server or create a new code.",
+      '伺服器憑證與連線碼不符，OEP 未連線。請管理員檢查伺服器或重新產生連線碼。')}`);
+    await pasteCode(browser, picker, body.code);
+    await browser.ready(`!document.querySelector('${picker} [name=service-code]').value && document.querySelector('${picker}').innerText.includes(${JSON.stringify(host.fingerprint)})`);
+    assert.equal(await browser.evaluate(`document.querySelector('${picker}').innerText.includes(${JSON.stringify(issued.token)})`), false);
+    await browser.ready('document.querySelector("#bi-builder-title")?.checkVisibility()');
+  }
+
+  async function connectService(browser: Browser, picker: string, url: string, token: string) {
+    await chooseService(browser, picker);
+    await click(browser, `${picker} .kb-service-manual > summary`);
     await browser.ready(`document.querySelector('${picker} [name=service-url]')?.checkVisibility() && !document.querySelector('${picker} [name=service-url]').disabled`);
     await fill(browser, `${picker} [name=service-url]`, url);
     await fill(browser, `${picker} [name=service-token]`, token);
@@ -271,7 +318,7 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       await click(browser, '#knowledge-tab-build');
       await click(browser, entry);
       await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-      await connectService(browser, authorPicker, host.config.lanOrigin, editor.token);
+      await connectWithCode(browser, authorPicker, locale);
       const title = 'Synthetic managed knowledge ' + caseIndex;
       await fill(browser, '#bi-builder-title', title);
       await press(browser, '#bi-builder-create-workspace');
@@ -288,7 +335,8 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       await click(readerBrowser, '#knowledge-tab-overview');
       await readerBrowser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await press(readerBrowser, '#knowledge-source-import summary');
-      await connectService(readerBrowser, '#kb-import-source', host.proxyOrigin, viewer.token);
+      // The manual path accepts a bare host:port and adds https://.
+      await connectService(readerBrowser, '#kb-import-source', new URL(host.proxyOrigin).host, viewer.token);
       const roots = getCACertificates('default');
       const replacement = await host.rotateProxyCertificate();
       try {

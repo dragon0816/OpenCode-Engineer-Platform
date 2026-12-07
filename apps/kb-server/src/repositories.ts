@@ -83,46 +83,62 @@ export class Repositories {
   }
 
   addMember(name: string, existingOnly = false) {
+    return this.#serialize('member:' + name, () => this.#issue(name, existingOnly));
+  }
+
+  /**
+   * Issues a token for a connect code. A new name is added, an inactive or expired member is re-enabled, and an
+   * active member's current token is revoked first, exactly as `member revoke` then `member enable` would.
+   */
+  connectMember(name: string, disconnect: (hash: string) => void) {
     return this.#serialize('member:' + name, async () => {
-      if (!memberPattern.test(name) || name === 'oep-bootstrap' || name === org) throw new HttpError(400, 'Invalid member name.');
-      const forge = this.forge;
-      let account = this.state.member(name);
-      if (!account && existingOnly) throw new HttpError(404, 'Member not found.');
-      if (account?.active && account.expires > Date.now()) throw new HttpError(409, 'Revoke the current token before issuing another.');
-      const password = randomSecret();
-      if (!account) {
-        const user = await forge.api<{ id: number }>('/users/' + name).catch(allowMissing) ??
-          await forge.api<{ id: number }>('/admin/users', 'POST', {
-            username: name, email: name + '@oep.invalid', password, restricted: true, visibility: 'private',
-            must_change_password: false, send_notify: false,
-          });
-        this.state.saveMember(name, user.id);
-        account = this.state.member(name)!;
-      }
-      await forge.api('/admin/users/' + name, 'PATCH', { login_name: name, source_id: 0, password, must_change_password: false });
-      await forge.api('/teams/' + this.#team + '/members/' + name, 'PUT');
-      if (account.tokenName) {
-        await forge.api('/users/' + name + '/tokens/' + account.tokenName, 'DELETE', undefined,
-          'Basic ' + Buffer.from(name + ':' + password).toString('base64')).catch(allowMissing);
-      }
-      const tokenName = 'oep-' + randomUUID();
-      this.state.reserveToken(name, tokenName);
-      const { sha1: token } = await forge.api<{ sha1: string }>('/users/' + name + '/tokens', 'POST',
-        { name: tokenName, scopes: ['write:repository'] }, 'Basic ' + Buffer.from(name + ':' + password).toString('base64'));
-      if (!oidPattern.test(token)) throw new HttpError(502, 'Gitea did not issue a member token.');
-      const expires = this.state.setToken(name, tokenName, token);
-      return { username: name, token, expiresAt: new Date(expires).toISOString() };
+      const account = this.state.member(name);
+      if (account?.active && account.expires > Date.now()) await this.#revoke(name, disconnect);
+      return this.#issue(name, false);
     });
   }
 
+  async #issue(name: string, existingOnly: boolean) {
+    if (!memberPattern.test(name) || name === 'oep-bootstrap' || name === org) throw new HttpError(400, 'Invalid member name.');
+    const forge = this.forge;
+    let account = this.state.member(name);
+    if (!account && existingOnly) throw new HttpError(404, 'Member not found.');
+    if (account?.active && account.expires > Date.now()) throw new HttpError(409, 'Revoke the current token before issuing another.');
+    const password = randomSecret();
+    if (!account) {
+      const user = await forge.api<{ id: number }>('/users/' + name).catch(allowMissing) ??
+        await forge.api<{ id: number }>('/admin/users', 'POST', {
+          username: name, email: name + '@oep.invalid', password, restricted: true, visibility: 'private',
+          must_change_password: false, send_notify: false,
+        });
+      this.state.saveMember(name, user.id);
+      account = this.state.member(name)!;
+    }
+    await forge.api('/admin/users/' + name, 'PATCH', { login_name: name, source_id: 0, password, must_change_password: false });
+    await forge.api('/teams/' + this.#team + '/members/' + name, 'PUT');
+    if (account.tokenName) {
+      await forge.api('/users/' + name + '/tokens/' + account.tokenName, 'DELETE', undefined,
+        'Basic ' + Buffer.from(name + ':' + password).toString('base64')).catch(allowMissing);
+    }
+    const tokenName = 'oep-' + randomUUID();
+    this.state.reserveToken(name, tokenName);
+    const { sha1: token } = await forge.api<{ sha1: string }>('/users/' + name + '/tokens', 'POST',
+      { name: tokenName, scopes: ['write:repository'] }, 'Basic ' + Buffer.from(name + ':' + password).toString('base64'));
+    if (!oidPattern.test(token)) throw new HttpError(502, 'Gitea did not issue a member token.');
+    const expires = this.state.setToken(name, tokenName, token);
+    return { username: name, token, expiresAt: new Date(expires).toISOString() };
+  }
+
   revoke(name: string, disconnect: (hash: string) => void) {
-    return this.#serialize('member:' + name, async () => {
-      const member = this.state.member(name);
-      if (!member) throw new HttpError(404, 'Member not found.');
-      this.state.revoke(name);
-      if (member.hash) disconnect(member.hash);
-      await this.#retire(member);
-    });
+    return this.#serialize('member:' + name, () => this.#revoke(name, disconnect));
+  }
+
+  async #revoke(name: string, disconnect: (hash: string) => void) {
+    const member = this.state.member(name);
+    if (!member) throw new HttpError(404, 'Member not found.');
+    this.state.revoke(name);
+    if (member.hash) disconnect(member.hash);
+    await this.#retire(member);
   }
 
   async retireTokens() {
