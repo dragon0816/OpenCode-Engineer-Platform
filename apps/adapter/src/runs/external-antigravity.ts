@@ -211,7 +211,7 @@ export function antigravityExchange(cwd: string, prompt?: string) {
     result(receipt: CliReceipt): CliReceipt {
       if (receipt.reason || receipt.orphans) return receipt;
       const code = failureCode ?? stderrCode;
-      if (code === 'external-cli-sign-in' && !completed) state = 'signed-out';
+      if (code === 'external-cli-sign-in' && !completed && (prompt !== undefined || state !== 'ready')) state = 'signed-out';
       if (prompt === undefined && state !== 'ready' && rejectedSettings) {
         return { ...receipt, exit: 1, probeIssue: 'antigravity-settings-rejected' };
       }

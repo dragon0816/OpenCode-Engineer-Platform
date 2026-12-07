@@ -63,6 +63,15 @@ test('Antigravity keeps only a classified ACP error code', () => {
   assert.deepEqual(exchange.result({ ...ok, exit: 1 }), { ...ok, exit: 1, failureCode: 'external-cli-network' });
 });
 
+test('Antigravity uses a successful ACP session as sign-in evidence', () => {
+  const exchange = antigravityExchange('synthetic');
+  exchange.start(() => {}, () => {});
+  exchange.receive(Buffer.from('Previous sign-in attempt: Authentication required\n'), 1);
+  exchange.receive(Buffer.from('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\n'));
+  exchange.receive(Buffer.from('{"jsonrpc":"2.0","id":2,"result":{"sessionId":"synthetic"}}\n'));
+  assert.deepEqual(exchange.result(ok), { ...ok, stdout: 'ready' });
+});
+
 test('Antigravity handles a megabyte of tool output without charging it to the assistant reply', async t => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'agy-transport-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

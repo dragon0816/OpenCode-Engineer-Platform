@@ -1725,7 +1725,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { provider, ...extra } = await body(request);
       if (!isProvider(provider) || Object.keys(extra).length) throw invalidExternal();
       const result = await external.refresh(provider);
-      doctor.observe('helpers', { status: helperDoctorState(result, provider), reason: helperDoctorReason(result, provider) }, helperRefs.get(provider));
+      const state = helperDoctorState(result, provider);
+      const status = provider === 'antigravity_cli' || state === 'ok' ? state : 'degraded';
+      doctor.observe('helpers', { status, reason: helperDoctorReason(result, provider) }, helperRefs.get(provider));
       send(response, 200, result);
       return;
     }
