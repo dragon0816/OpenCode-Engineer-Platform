@@ -27,7 +27,7 @@ If OEP reports that it could not clear the Gemini working copy, retry after the 
 
 ### Antigravity
 
-Install [Google’s Windows CLI](https://antigravity.google/docs/getting-started/?tab=cli). OEP checks the absolute path in `OEP_ANTIGRAVITY_CLI_PATH`, then `%LOCALAPPDATA%\agy\bin\agy.exe`, then `PATH`. In {{path:2}}, open **Antigravity → Manage sign-in → Open sign-in terminal**. On the computer running OEP, open the Google link shown in the terminal and paste the returned code into that same terminal. Wait for **Signed in**, enable Antigravity, and select it as the assistant’s model source.
+Install [Google’s Windows CLI](https://antigravity.google/docs/getting-started/?tab=cli). OEP checks the absolute path in `OEP_ANTIGRAVITY_CLI_PATH`, then `%LOCALAPPDATA%\agy\bin\agy.exe`, then `PATH`. In {{path:2}}, open **Antigravity → Manage sign-in → Open sign-in terminal**. Open the Google link shown in the black sign-in window. When Google gives you a code, return to that window, right-click to paste the code, then press Enter. The sign-in window may be behind your browser. If it closes before OEP shows **Signed in**, open it again. After signing in, enable Antigravity and select it as the assistant’s model source.
 
 Sign-in is specific to the OEP data folder. Settings and Doctor check sign-in without opening a browser or making a model request. In **Manage sign-in**, choose **Reset Antigravity profile** to delete OEP’s local Antigravity profile and start a fresh sign-in. The reset retires that profile from OEP. Google’s CLI manages any entries in the system keyring.
 
@@ -55,7 +55,7 @@ Gemini CLI 卡片偵測到這項停用錯誤時，也會提供 [Google 的 Antig
 
 ### Antigravity
 
-安裝 [Google 的 Windows CLI](https://antigravity.google/docs/getting-started/?tab=cli)。OEP 依序檢查 `OEP_ANTIGRAVITY_CLI_PATH` 指定的絕對路徑、`%LOCALAPPDATA%\agy\bin\agy.exe` 及 `PATH`。在 {{path:2}} 開啟 **Antigravity → 管理登入 → 開啟登入終端機**。在執行 OEP 的電腦上開啟終端機顯示的 Google 連結，並將取得的代碼貼回同一個終端機。顯示 **已登入** 後，啟用 Antigravity，並將助理的模型來源設為 Antigravity。
+安裝 [Google 的 Windows CLI](https://antigravity.google/docs/getting-started/?tab=cli)。OEP 依序檢查 `OEP_ANTIGRAVITY_CLI_PATH` 指定的絕對路徑、`%LOCALAPPDATA%\agy\bin\agy.exe` 及 `PATH`。在 {{path:2}} 開啟 **Antigravity → 管理登入 → 開啟登入終端機**。開啟黑色登入視窗內顯示的 Google 連結。取得 Google 代碼後，回到該視窗，按滑鼠右鍵貼上代碼，再按 Enter。登入視窗可能在瀏覽器後方。如果視窗關閉時 OEP 尚未顯示 **已登入**，請重新開啟登入視窗。登入完成後啟用 Antigravity，並將助理的模型來源設為 Antigravity。
 
 登入狀態屬於目前的 OEP 資料目錄。設定和 Doctor 檢查登入狀態時不會開啟瀏覽器或呼叫模型。在 **管理登入** 選擇 **重設 Antigravity 設定檔**，即可刪除 OEP 的本機 Antigravity 設定檔並重新登入。系統金鑰圈中的項目由 Google 的 CLI 管理。
 

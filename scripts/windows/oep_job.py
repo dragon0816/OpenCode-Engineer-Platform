@@ -23,6 +23,7 @@ could not be started and 250 when processes it left could not be ended.
 import binascii
 import ctypes
 import os
+import subprocess
 import sys
 import time
 from ctypes import wintypes
@@ -93,6 +94,18 @@ def api(library, name, result, *arguments):
     function.restype = result
     function.argtypes = arguments
     return function
+
+
+def activate_sign_in_console():
+    # Windows may leave focus in the browser or use a terminal host with no local window handle.
+    try:
+        api(kernel32, 'SetConsoleTitleW', BOOL, LPCWSTR)('OEP - Antigravity sign-in')
+        window = api(kernel32, 'GetConsoleWindow', wintypes.HWND)()
+        if window:
+            user32 = ctypes.WinDLL('user32', use_last_error=True)
+            api(user32, 'SetForegroundWindow', BOOL, wintypes.HWND)(window)
+    except (AttributeError, OSError):
+        pass
 
 
 CloseHandle = api(kernel32, 'CloseHandle', BOOL, HANDLE)
@@ -330,6 +343,11 @@ class Job:
         for handle in handles:
             if handle and handle != INVALID_HANDLE:
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+        if console:
+            # The wrapper has no window. Request foreground from inside the new console before running the CLI.
+            command_line = subprocess.list2cmdline([sys.executable, '-I', '-S', '-B', __file__, 'console-run',
+                                                    executable, command_line, directory])
+            executable = sys.executable
         attributes = self.attributes()
         try:
             window = CREATE_NEW_CONSOLE if console else CREATE_NO_WINDOW
@@ -672,6 +690,9 @@ def main(arguments):
         # A Python that a virtual environment started names its starter here; a program OEP runs must not inherit it.
         os.environ.pop('__PYVENV_LAUNCHER__', None)
         count = len(arguments)
+        if mode == 'console-run' and count == 4:
+            activate_sign_in_console()
+            return subprocess.run(arguments[2], executable=arguments[1], cwd=arguments[3]).returncode
         if mode == 'probe' and count == 1:
             sys.stdout.write(PROBE_LINE + '\n')
             return 0
@@ -735,7 +756,7 @@ def main(arguments):
             job.close()
     # The same answers as before: 251 from a helper run that could not start, 1 from the others.
     except BaseException:
-        return 251 if mode in ('helper', 'helper-console') else 1
+        return 251 if mode in ('helper', 'helper-console', 'console-run') else 1
 
 
 if __name__ == '__main__':

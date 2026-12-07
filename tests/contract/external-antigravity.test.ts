@@ -179,6 +179,31 @@ test('Antigravity accepts a sign-in confirmed after the terminal exits with a no
   assert.deepEqual(status, { installation: 'detected', version: '1.5.25', login: 'signedIn' });
 });
 
+test('Antigravity leaves the sign-in console open beyond the other helpers’ login deadline', {
+  skip: process.platform !== 'win32', timeout: 60_000,
+}, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'agy-auth-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fake = directCliFixture(root, undefined, { loginTimeoutMs: 500 });
+  fake.mode('agy-login-slow');
+  const executor = new ExternalExecutor(root, fake.launcher);
+  const status = await executor.authenticate('antigravity_cli', { action: 'cli' }, AbortSignal.timeout(40_000));
+  assert.equal(status.login, 'signedIn');
+});
+
+test('Antigravity reports when the sign-in console closes before authentication', {
+  skip: process.platform !== 'win32', timeout: 60_000,
+}, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'agy-auth-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fake = directCliFixture(root);
+  fake.mode('agy-login-closed');
+  const executor = new ExternalExecutor(root, fake.launcher);
+  await assert.rejects(executor.authenticate('antigravity_cli', { action: 'cli' }, AbortSignal.timeout(40_000)),
+    { code: 'external-antigravity-login-closed' });
+  assert.equal(executor.status('antigravity_cli').login, 'signedOut');
+});
+
 test('Doctor distinguishes ambiguous Antigravity status and preserves existing helper reasons', () => {
   const unknown = { installation: 'detected', login: 'unknown' } as const;
   assert.equal(helperDoctorState(unknown, 'antigravity_cli'), 'unknown');

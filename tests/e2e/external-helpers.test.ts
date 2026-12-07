@@ -309,7 +309,7 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
     const unknown: HelperStatus = await json(await api.post(settings + '/recheck', { provider }));
     assert.deepEqual(unknown, { installation: 'detected', version: '1.5.25', login: 'unknown' });
     assert.equal(helperDoctorState(unknown, provider), 'unknown');
-    fake.mode('agy-settings-legacy');
+    fake.mode('agy-login-closed');
     page = await chromium(join(root, 'c'));
     await page.command('Page.navigate', { url: adapter.pairURL() });
     await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
@@ -322,9 +322,9 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
     await json(await api.post('/api/doctor/v1/status', { area: 'helpers' }));
     assert.ok(events().every(event => event === 'session/new'));
     const dialog = "document.querySelector('dialog.external-dialog[open]')";
-    for (const [locale, label, action, close] of [
-      ['zh-TW', '管理登入', '開啟登入終端機', '關閉'],
-      ['en', 'Manage sign-in', 'Open sign-in terminal', 'Close'],
+    for (const [locale, label, action, close, paste, behind] of [
+      ['zh-TW', '管理登入', '開啟登入終端機', '關閉', '按滑鼠右鍵貼上代碼，再按 Enter', '可能在瀏覽器後方'],
+      ['en', 'Manage sign-in', 'Open sign-in terminal', 'Close', 'right-click to paste the code, then press Enter', 'may be behind your browser'],
     ] as const) {
       await selectLocale(page, locale);
       const actionLabel = JSON.stringify(action);
@@ -333,7 +333,13 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
       await page.evaluate(manage + '.click()');
       const submit = dialog + "?.querySelector('button[type=submit]')";
       await page.ready(submit + '?.textContent === ' + actionLabel);
+      const instructions = await page.evaluate<string>(dialog + '.textContent');
+      assert.ok(instructions.includes(paste));
+      assert.ok(instructions.includes(behind));
       if (locale === 'en') {
+        await page.evaluate(submit + '.click()');
+        await page.ready(dialog + "?.textContent.includes('sign-in window closed before sign-in finished') && !" + submit + '?.disabled', 30_000);
+        fake.mode('agy-settings-legacy');
         await page.evaluate(submit + '.click()');
         await page.ready(dialog + "?.textContent.includes('Signed in')", 30_000);
         noAuthData(await page.evaluate(dialog + '.textContent'));
@@ -341,7 +347,7 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
       await page.evaluate('Array.from(' + dialog + '.querySelectorAll("button")).find(button => button.textContent === ' +
         JSON.stringify(close) + ').click()');
     }
-    assert.equal(events().filter(event => event === 'login').length, 1);
+    assert.equal(events().filter(event => event === 'login').length, 2);
     await page.close();
     page = undefined;
 

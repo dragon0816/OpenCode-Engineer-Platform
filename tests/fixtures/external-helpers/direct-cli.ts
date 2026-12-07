@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { configuredPathVariable, directExternalHelpers } from '../../../apps/adapter/src/runs/external-direct.ts';
+import { configuredPathVariable, directExternalHelpers, type DirectHelperOptions } from '../../../apps/adapter/src/runs/external-direct.ts';
 import type { CliReceipt, ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 import { helpers, type Provider } from '../../../apps/adapter/src/runs/external-ledger.ts';
 import type { CredentialEnvironment } from '../../../apps/adapter/src/runs/custom-mcp-credentials.ts';
@@ -11,7 +11,7 @@ const fakeCli = fileURLToPath(new URL('./fake-cli.mjs', import.meta.url));
 
 // Runs the real direct launcher against fake-cli.mjs. Each provider's CLI is a .cmd launcher, like the ones npm installs,
 // on its configured path; fake.mode() rewrites the launchers. The launcher never searches the test computer.
-export function directCliFixture(root: string, geminiCredentials?: CredentialEnvironment) {
+export function directCliFixture(root: string, geminiCredentials?: CredentialEnvironment, options?: Pick<DirectHelperOptions, 'loginTimeoutMs'>) {
   const profile = join(root, 'owner-profile');
   const bin = join(profile, 'bin');
   mkdirSync(bin, { recursive: true });
@@ -47,7 +47,7 @@ export function directCliFixture(root: string, geminiCredentials?: CredentialEnv
     environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH = system;
     writeFileSync(join(profile, '.gemini', 'settings.json'), '{"security":{"auth":{"selectedType":"oauth-personal"}}}');
   };
-  const direct = directExternalHelpers({ root, environment, search: false, geminiCredentials });
+  const direct = directExternalHelpers({ root, environment, search: false, geminiCredentials, ...options });
   const receipts: CliReceipt[] = [];
   const probes: { provider: Provider; args: string[] }[] = [];
   let launches = 0;

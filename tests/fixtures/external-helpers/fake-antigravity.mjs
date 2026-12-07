@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const privateText = 'synthetic-account@example.test https://example.test/sign-in?state=synthetic-private-state';
 const naturalReply = 'Passed 4/5 tests. git@github.com:org/repo and user@example.com.';
@@ -46,6 +47,8 @@ export async function fakeAntigravity(flags, mode) {
     assert.equal(Boolean(process.stdout.isTTY), true, 'sign-in uses a native console');
     event('login');
     console.log(privateText);
+    if (mode === 'agy-login-closed') return;
+    if (mode === 'agy-login-slow') await delay(1200);
     writeFileSync(marker, 'Synthetic sign-in');
     if (mode === 'agy-settings-legacy') setInterval(() => {}, 1000);
     if (mode === 'agy-login-nonzero') process.exitCode = 1;

@@ -299,7 +299,7 @@ export class ExternalDelegations {
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {
     // Signing in works as soon as the CLI is found.
     if (!this.options.executor) throw new DelegationError('external-helper-unavailable');
-    return this.options.executor.authenticate(provider, action, signal, relay);
+    return this.options.executor.authenticate(provider, action, AbortSignal.any([signal, this.closing.signal]), relay);
   }
 
   recheckActive() {

@@ -489,21 +489,20 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             if (ready(initial)) return initial;
             const { cwd, environment, selectors } = profile();
             const consoleStop = new AbortController();
-            const signal = AbortSignal.any([stop, AbortSignal.timeout(loginTimeoutMs)]);
             const jobRunner = await prepareJob();
             const login = runHelperProcess({ file, args: [...args, ...selectors], cwd, environment,
-              signal: AbortSignal.any([signal, consoleStop.signal]), job, jobRunner, console: true });
-            let closed = false;
-            const ended = login.then(() => { closed = true; });
+              signal: AbortSignal.any([stop, consoleStop.signal]), job, jobRunner, console: true });
+            const consoleClosed = new AbortController();
+            const pollSignal = AbortSignal.any([stop, consoleClosed.signal]);
+            const ended = login.finally(() => consoleClosed.abort());
             try {
-              while (!closed) {
-                await Promise.race([ended, delay(1_000, undefined, { signal })]);
-                if (closed) break;
-                const verified = await probe(['acp'], signal);
+              while (!consoleClosed.signal.aborted) {
+                await delay(1_000, undefined, { signal: pollSignal });
+                const verified = await probe(['acp'], pollSignal);
                 if (ready(verified)) return verified;
               }
             } catch (error) {
-              if (!signal.aborted || stop.aborted) throw error;
+              if (!consoleClosed.signal.aborted || stop.aborted) throw error;
             } finally {
               consoleStop.abort();
               await ended;
@@ -511,7 +510,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             // Some versions finish the terminal with a nonzero exit after the keyring has already been updated.
             const verified = await probe(['acp'], stop);
             if (ready(verified)) return verified;
-            throw new DelegationError(signal.aborted ? 'external-auth-timeout' : 'external-auth-failed');
+            throw new DelegationError('external-antigravity-login-closed');
           },
           run: (args, copy, stop, release, timeoutMs, streaming) => useAntigravityProfile(async () => {
             const { environment, selectors } = profile();

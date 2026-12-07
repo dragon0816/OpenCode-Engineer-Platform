@@ -315,6 +315,7 @@ const messages = {
   'external-auth-busy': "登入或登出正在進行。請稍後再試。",
   'external-auth-unavailable': "這個命令列程式不支援這種登入方式。",
   'external-auth-failed': "無法完成登入或登出。請重新檢查狀態。",
+  'external-antigravity-login-closed': "登入尚未完成，Antigravity 登入視窗已關閉。請重新開啟登入視窗。",
   'external-auth-timeout': "登入逾時。請重新登入以取得新的連結或代碼。",
   'external-auth-cancelled': "已取消登入。",
   'external-auth-code-unavailable': "本次登入已無法接收代碼。請重新登入。",

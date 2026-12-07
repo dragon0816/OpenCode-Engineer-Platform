@@ -1754,16 +1754,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (exchange && loginExchanges.has(exchange)) throw new DelegationError('external-auth-busy');
       const relay = exchange ? new LoginExchange() : undefined;
       const client = relay?.client ?? new AbortController();
-      const timeout = AbortSignal.timeout(180_000);
+      const nativeSignIn = provider === 'antigravity_cli' && action.action === 'cli';
+      const timeout = nativeSignIn ? undefined : AbortSignal.timeout(180_000);
       response.once('close', () => client.abort());
       if (response.destroyed) return;
       if (exchange && relay) loginExchanges.set(exchange, { owner: csrf, relay });
       try {
-        const status = await external.authenticate(provider, action, AbortSignal.any([client.signal, timeout]), relay);
+        const status = await external.authenticate(provider, action, timeout ? AbortSignal.any([client.signal, timeout]) : client.signal, relay);
         if (!response.destroyed) send(response, 200, status);
       } catch (error) {
         if (response.destroyed) return;
-        if (timeout.aborted) throw new DelegationError('external-auth-timeout');
+        if (timeout?.aborted) throw new DelegationError('external-auth-timeout');
         if (client.signal.aborted) throw new DelegationError('external-auth-cancelled');
         throw error;
       } finally {
