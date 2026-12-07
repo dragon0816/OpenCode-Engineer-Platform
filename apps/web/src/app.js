@@ -488,8 +488,9 @@ function helperTimingDetails(timing, runId, previous, handoff) {
   }
   // Earlier conversation from other sources that this helper turn was given (shared memory, 2026-12-07).
   if (handoff?.messages > 0) {
-    breakdown.append(node('dt', message('chat.helper-handoff')), node('dd', message(handoff.omitted > 0 ? 'chat.helper-handoff-omitted' : 'chat.helper-handoff-count',
-      { count: formatNumber(handoff.messages), omitted: formatNumber(handoff.omitted) })));
+    const counts = { count: formatNumber(handoff.messages), omitted: formatNumber(handoff.omitted) };
+    breakdown.append(node('dt', message('chat.helper-handoff')), node('dd', handoff.omitted > 0
+      ? message('chat.helper-handoff-omitted', counts) : message('chat.helper-handoff-count', counts)));
   }
   details.append(breakdown);
   return details;
