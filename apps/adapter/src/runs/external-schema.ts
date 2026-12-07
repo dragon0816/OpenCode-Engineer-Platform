@@ -8,7 +8,7 @@ const modelSources = () => readFileSync(atRepo('apps/adapter/migrations/007_agen
 const cursorAgent = () => readFileSync(atRepo('apps/adapter/migrations/020_cursor_agent.sql'), 'utf8');
 const helperLimits = () => readFileSync(atRepo('apps/adapter/migrations/024_external_helper_limits.sql'), 'utf8');
 const geminiCli = () => readFileSync(atRepo('apps/adapter/migrations/032_gemini_cli.sql'), 'utf8');
-const antigravityCli = () => readFileSync(atRepo('apps/adapter/migrations/041_antigravity_cli.sql'), 'utf8');
+const antigravityCli = () => readFileSync(atRepo('apps/adapter/migrations/042_antigravity_cli.sql'), 'utf8');
 const creates = (sql: string) => sql.split(';').map((part) => part.trim()).filter((part) => part.startsWith('CREATE '));
 const cursorDefinitions = () => creates(cursorAgent());
 const geminiDefinitions = () => creates(geminiCli());

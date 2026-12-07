@@ -3,6 +3,7 @@ import { strToU8, zipSync } from 'fflate';
 import { startupStages } from '../../../../packages/contracts/src/startup.ts';
 import { gatewayBuiltinStages, gatewayHandoffStages } from '../../../../packages/contracts/src/gateway-handoff.ts';
 import { builtinGatewayStates } from '../llm-gateway/control.ts';
+import { folderKinds, folderStages } from './project-folder-acl.ts';
 import { firewallRuleStates } from '../llm-gateway/lan.ts';
 
 export const doctorAreas = ['gateway', 'search', 'web-reading', 'settings', 'helpers', 'marketplace',
@@ -31,7 +32,7 @@ const rules: Record<DoctorArea, Record<string, Rule>> = {
     gatewayTools: 'count', gatewayDefaultAvailable: 'bool', resultCount: 'count' },
   'web-reading': { edgeDetected: 'bool', running: 'bool', controlConnected: 'bool', handingOff: 'bool', profileBusy: 'bool' },
   settings: { externalHelpers: 'bool', workflows: 'bool', selfGrowth: 'bool', searxng: 'bool', knowledgeTools: 'bool',
-    webRead: 'bool', webSearch: 'bool', schema: 'count', restartRequired: 'bool' },
+    webRead: 'bool', webSearch: 'bool', schema: 'count', restartRequired: 'bool', folderStage: folderStages, folderIssue: folderKinds, folderPreparing: 'count' },
   helpers: { total: 'count', enabled: 'count', ready: 'count', provider: ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli', 'antigravity_cli'],
     preview: 'bool', active: 'bool', version: 'version', installation: ['detected', 'missing', 'unknown', 'unsupported'],
     login: ['signedIn', 'signedOut', 'unknown', 'probeFailed', 'reauthRequired'] },
@@ -57,7 +58,7 @@ const reasons: Record<DoctorArea, readonly string[]> = {
   gateway: ['unconfigured', 'auth', 'connection', 'timeout', 'model-unavailable', 'check-failed'],
   search: ['rate-limit', 'searxng-unavailable', 'no-results', 'edge-missing', 'unavailable', 'timeout', 'captcha'],
   'web-reading': ['edge-missing', 'profile-busy', 'handoff', 'timeout', 'unavailable'],
-  settings: ['restart-required'],
+  settings: ['restart-required', 'project-folder-failed'],
   helpers: ['not-found', 'signed-out', 'timeout', 'failed', 'arguments-rejected', 'options-probe-failed', 'options-probe-timeout',
     'gemini-key-read-failed', 'antigravity-settings-rejected', 'antigravity-preparing', 'antigravity-cleanup-pending'],
   marketplace: ['offline', 'sign-in-required', 'certificate-changed', 'certificate-expired', 'trust-required'],

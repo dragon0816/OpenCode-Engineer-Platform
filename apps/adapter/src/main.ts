@@ -750,8 +750,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   doctor.readFrom('settings', () => {
     const previews = enabledPreviews();
     const restartRequired = !sameModels(modelSelection().ids);
-    return { status: restartRequired ? 'degraded' : 'ok', reason: restartRequired ? 'restart-required' : undefined,
-      values: { externalHelpers: previews.includes('externalAgents'), workflows: previews.includes('workflows'),
+    const folders = store.assistantProjects!.folderDiagnostics();
+    return { status: restartRequired || folders.failed ? 'degraded' : 'ok', at: folders.at,
+      reason: restartRequired ? 'restart-required' : folders.failed ? 'project-folder-failed' : undefined,
+      values: { ...folders.values, externalHelpers: previews.includes('externalAgents'), workflows: previews.includes('workflows'),
         selfGrowth: previews.includes('selfGrowth'), knowledgeTools: store.knowledgeSettings().toolbox,
         searxng: store.searxngFallback(), ...store.agentWebSettings('main'),
         schema: webLedgerVersion, restartRequired } };

@@ -3678,3 +3678,55 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Before closing the chat database, wait for any outstanding Windows helper process-identity updates. A late update could otherwise read the closed run ledger after Gemini completed.
 
 [ACP](https://antigravity.google/docs/cli/acp/) · [CLI permissions](https://antigravity.google/docs/permissions/?tab=cli) · [CLI execution modes](https://antigravity.google/docs/cli/modes/)
+
+## 2026-12-07 Use the bound project folder for helper messages
+
+- Remove the per-message project file list from the chat composer. New, queued and recalled messages sent from the composer use the whole bound project folder under the existing file exclusions and limits.
+- Keep the optional `projectFiles` API field so existing clients and saved pending messages retain their file selections when the server runs them.
+
+## 2026-12-07 Self-repair owner decisions
+
+Design: `docs/design/PROPOSAL_SELF_REPAIR.md`. Implementation order: Gateway-independent helpers, then the model picker, then self-repair.
+
+**Safety boundaries (approved by the owner)**
+
+- One inline consent per repair session.
+- Changes go only through OEP Settings APIs.
+- Secrets are never readable by the helper; secure entry happens in OEP's own UI.
+- No delete, uninstall, upgrade, firewall or network changes.
+- History records codes only.
+- Repair works while the Gateway is down.
+- Every change is snapshotted for one-click 復原.
+
+**Open questions answered by the owner**
+
+- Preselected provider: the current conversation's provider if eligible, then the last successful repair provider, then the first available helper.
+- 不用了: hides the current incident until it clears and recurs. A manual entry stays available in Doctor.
+- 復原: rollback state is kept for 30 days after completion, with the expiry shown in history. Active repair sessions have no time or turn limit.
+
+Rejected: always asking for the provider, dismissing an incident kind permanently, and keeping rollback state forever or for 7 days.
+
+## 2026-12-07 · Prepare Windows project folder permissions outside the settings transaction
+
+- Reproduced `project-folder-conflict` through the Windows project binding code on synthetic fixed NTFS folders. The original adapter used a 10-second synchronous Python deadline and the Python worker gave PowerShell 8 seconds for the inheritable DACL change. A longer worker deadline completed the same change.
+
+  | Files | Original bind | ACL worker with longer deadline |
+  | ---: | --- | ---: |
+  | 0 | 1.58 s, success | 1.24 s |
+  | 10,000 | 2.81 s, success | 2.01 s |
+  | 40,000 | 8.53 s, conflict | 5.90 s |
+  | 80,000 | 8.43 s, conflict | 10.62 s |
+
+  The original bind includes validation and planning. The long worker attempts followed the first bind and cleanup, so the file system cache may affect the comparison. The 80,000-file grant alone exceeded the original worker deadline. A follow-up with 80,000 files and the eight-second worker returned `timeout` after propagation started (8.20 seconds). The fixed settings path kept the adapter responsive and committed the binding in 17.14 seconds while other tests were running.
+- Grant, restore and release use the same asynchronous 30-minute ACL worker. Keep the project and any bot registration in the caller's synchronous settings transaction. Reserve the source and destination during propagation, recheck the pinned directory identity before commit, and remove the pending ACL record in the same transaction that publishes the grant. Web ledger schema 41 keeps the pending record for compensation after a failed commit or restart.
+- Doctor's Settings panel and the adapter log report allowlisted stages and kinds. The project dialog shows permission preparation and localized errors for common failures. The ACL worker retains the existing PowerShell rules and recognizes execution-policy errors by their exception or error-record identifiers. A process-only probe blocked the unsigned script under Restricted and AllSigned on this machine. Neither Group Policy scope was set here.
+- The later field report identified OEP 1.0.42 and an old folder that failed while a new empty folder bound successfully. An archived project retains its binding, including overlapping parent and child folders. Name the blocking project in the response and tell the owner how to unarchive and unlink it. Log the reason code alone. A replaced directory gets a fresh ACL when its owner rebinds it. Another project sees a folder-recreated error while the earlier binding remains.
+- A tracked ACL release already in progress reports that OEP is removing the old access. A later binding to the same physical folder can replace the known rules after a failed release. When a related orphan folder still needs cleanup, retry its release before binding the overlapping path. If an OEP principal already has conflicting rules that the ledger does not track, report the conflict. The create button shows its busy state until the request returns.
+- A saved Gateway model selection with no default renders as an empty select value. The dirty check uses the same empty value. The assistant editor compares read-only bindings as saved when checking whether to leave and still retries write access when saving. The Chromium regression opens Model Providers after creating a project, switches providers, and verifies that a real edit still asks before discarding it.
+
+### Review follow-up
+
+- Doctor retains system permission failures until the next successful ACL grant, restore, or release. Folder selection refusals still produce a reason code in the adapter log.
+- A live reservation protects the binding while OEP prepares permissions or stops work for deletion or archive. Unbinding can proceed after a failed restore leaves only the persisted journal. Seal the settings transaction before publishing a prepared grant and compensate if a newer assistant revision wins or the transaction callback omits its seal.
+- ACL release checks the saved profile inside the asynchronous Python worker using the Windows invariant casing function that created it. This keeps the comparison tied to the pinned directory and avoids a separate planning process on startup.
+- The overlapping project error names the assistant as it appears in settings. The existing-assistant dialog shows binding progress and explains that a concurrent edit can cancel the operation.

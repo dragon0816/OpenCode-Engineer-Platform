@@ -2024,7 +2024,7 @@ try {
           fileId: (id) => { biAttachment = id; }, click, key, reload, brokerReady: fixtureBrokerReady, captures: process.env.OEP_CAPTURE_SLICE6 === '1' });
         if (referenceFixtures) nativeSelection = [referenceFixtures.picked];
         await verifyExternalHelpersInBrowser({ page, api: await webAPI(web.pairURL()), key, reload, selectSetting,
-          signOut: () => { helperSignedIn = false; }, referencePicker: Boolean(referenceFixtures),
+          signOut: () => { helperSignedIn = false; }, lastHelperFiles: () => helper!.seen.at(-1), referencePicker: Boolean(referenceFixtures),
           startSubscriptionTests: () => { subscriptionLogin = true; return subscription!; } });
 
       }

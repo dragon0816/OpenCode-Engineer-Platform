@@ -11,11 +11,11 @@ ui-paths: [["project.sidebar","project.new"],["ui.settings","providers.title"],[
 ## en
 
 1. Open **{{path:1}}** and create a project for a small program. In **{{path:2}}**, configure Gateway models. When external helpers are enabled in preview settings, install or detect and sign in to Claude Code, Codex or Cursor Agent there.
-2. In each assistant's **{{path:3}}**, choose a Gateway model or the ready helper as the model source. A helper uses its CLI account and its own model selection. Give the project writer the implementation, then give a differently configured assistant the test or review in its own conversation. Share only the needed files or task text. Some assistants bound to the same folder have read-only access. Review and use **{{path:7}}** on a proposal if you have write access.
+2. In each assistant's **{{path:3}}**, choose a Gateway model or the ready helper as the model source. A helper uses its CLI account and its own model selection. When you send a message to a helper from a project chat, OEP gives it a working copy of the whole bound project folder, subject to the usual file exclusions and size limits. Give the project writer the implementation, then give a differently configured assistant the test or review in its own conversation. Some assistants bound to the same folder have read-only access. Review and use **{{path:7}}** on a proposal if you have write access.
 3. For automatic delegation, enable **{{path:5}}** for Main and **{{path:6}}** for the target. Ask Main to hand off a bounded task. A specialist does not delegate again. External delegation requires owner confirmation of the outbound task and files, then operates on a copy. In **{{path:4}}**, Standard reserves up to three delegations per message, each with ten model requests and thirty tool calls. A Gateway delegation has a five-minute execution budget and the standard queue wait is ten minutes. External helpers can run until they finish or are stopped. Different model sources do not remove writer serialization.
 
 ## zh-TW
 
 1. 從「{{path:1}}」建立小程式專案。在「{{path:2}}」設定 Gateway 模型。開啟外部幫手預覽功能後，可在這裡安裝或偵測並登入 Claude Code、Codex 或 Cursor Agent。
-2. 在各智能體的「{{path:3}}」選擇 Gateway 模型，或選已就緒的外部幫手當模型來源。外部幫手使用自己 CLI 的帳號與模型設定。讓有寫入權限的專案智能體實作，再另開不同模型的智能體對話做測試或審查。只交付需要的檔案或任務文字。同一資料夾中的部分智能體只有讀取權限。有寫入權限時可審閱提案後用「{{path:7}}」套用。
+2. 在各智能體的「{{path:3}}」選擇 Gateway 模型，或選已就緒的外部幫手當模型來源。外部幫手使用自己 CLI 的帳號與模型設定。在專案對話中傳送訊息給外部幫手時，OEP 會提供整個綁定專案資料夾的工作副本，並依既有規則排除部分檔案及限制大小。讓有寫入權限的專案智能體實作，再另開不同模型的智能體對話做測試或審查。同一資料夾中的部分智能體只有讀取權限。有寫入權限時可審閱提案後用「{{path:7}}」套用。
 3. 欲自動交辦，為主智能體開啟「{{path:5}}」，並為目標開啟「{{path:6}}」。請主智能體交辦範圍明確的小任務。專職智能體不能再交辦。外部交辦須先由擁有者確認送出的任務與檔案，幫手處理的是副本。「{{path:4}}」的標準方案每則訊息最多三次交辦，每次預留十次模型請求和三十次工具呼叫。Gateway 交辦執行額度為五分鐘，標準排隊期限十分鐘。外部幫手執行到自行結束或被停止。不同模型仍受同一專案寫入鎖約束。

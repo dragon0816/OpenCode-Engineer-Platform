@@ -1917,3 +1917,20 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Fixed a stale packaged test: `upgrade-quarantined-helper` expected OEP's own helpers, removed in 1.0.46; it now checks the changed-binary guard on a shipped third-party executable.
 - [ ] Flaky, pre-existing: e2e external-helpers "under an owner cap of one, a helper turn runs in its place ahead of Gateway turns" fails about 2 in 5 runs on main before this release too (`c288567`). The `finishedAt <= gateway-2 start` assertion races at millisecond scale. Fix the ordering assertion or the seat hand-off.
 - [ ] Live Gemini turn with a signed-in account (the development PC's Gemini is not signed in).
+
+## 2026-12-07 Simplify project chat with external helpers
+
+- [x] Remove the per-message file list from the composer and its drafts. Use the whole bound project folder for composer sends and retain `projectFiles` support for the API and saved pending messages.
+- [x] Update bilingual help and cover whole-folder staging in the browser regression and the external-helper suite.
+
+## 2026-12-07 · Project folder permissions on large NTFS trees
+
+- [x] Reproduced the folder conflict reported on 1.0.42 using the matching code path in the development checkout and synthetic nested files. An 80,000-file grant took 10.62 seconds with a longer worker deadline and exceeded the original eight-second worker limit.
+- [x] Run grants and compensation asynchronously, preserve atomic settings and channel updates, and recover unfinished ACL changes on startup.
+- [x] Show permission preparation and localized folder errors. Surface bounded reason codes in the adapter log and Doctor, including PowerShell execution-policy failures.
+- [x] Add Windows contracts for inherited grants, rollback and recovery, timeout classification, and overlap.
+- [x] Identify archived and active projects that still hold the folder. Retry tracked releases, request fresh permissions for recreated folders, and show a specific error for conflicting ACL rules.
+- [x] Keep the create button visibly busy and show the localized failure when the request ends. Reproduce and fix the false discard prompt on the Model Providers page in Chromium.
+- [x] Verify the ACL review findings with regressions for Doctor recovery, settings revisions, live reservations, legacy ACL compensation, Unicode release profiles, and the existing-assistant binding dialog.
+- [ ] Before release (migration 041 has not shipped yet): store the original path and directory identity in `assistant_project_grants`. Release must open the folder by that stored path and compare identities, not recompute the profile from the NFC-lowercased key. Without this, releasing folders such as `Ü-ΑΣ`, `İ`, `ẞ`, Kelvin/Ohm/Å and NFD names leaves OEP's rules on disk and drops the record, and the folder can then never be rebound. Make `project-folder-review.test.ts` exercise the real `releaseGrants()` path.
+- [ ] Doctor: clear an ACL failure only for the same folder, or derive the state from outstanding records or failed releases. Do not count validation-stage `acl-denied` as a system failure.

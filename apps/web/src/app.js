@@ -205,12 +205,6 @@ function setControls() {
   prompt.disabled = (!current && !canStartMainSession()) || stopped || inactive;
   find('session-alias').disabled = !current || !modelSettings || Boolean(current.aliasUpdating) || stopped || inactive;
   voice.update();
-  const projectInputs = find('composer-project-input');
-  const previous = projectInputs.dataset.session;
-  if (previous !== (current?.id ?? '')) find('composer-project-files').value = drafts.get(current?.id)?.projectFiles ?? '';
-  projectInputs.dataset.session = current?.id ?? '';
-  projectInputs.hidden = !current || !assistant?.projectFolder ||
-    assistant.modelSource === 'gateway' || stopped || inactive;
   find('project-read').hidden = !current || !find('project-read-folder').options.length || stopped || inactive;
   find('project-read-button').disabled = uploadBusy;
   find('project-reference-button').disabled = pick.disabled;
@@ -1882,8 +1876,7 @@ function select(id) {
   find('project-read').open = false;
   setAttachMenu(false);
   if (current) saveRecallComposer(current);
-  if (current) drafts.set(current.id, { text: prompt.value, projectFiles: find('composer-project-files').value,
-    route: sendMode.value, workbook: current.draftWorkbook });
+  if (current) drafts.set(current.id, { text: prompt.value, route: sendMode.value, workbook: current.draftWorkbook });
   current?.events.close();
   current?.abort.abort();
   find('chat-browser-handoff').replaceChildren();
@@ -2570,7 +2563,6 @@ async function regenerateHelper(agentId, change) {
   const source = change.regeneration;
   const prior = source?.sessionId;
   const text = source?.task || t('project.regenerate-prompt');
-  const files = source?.projectFiles ?? change.files.filter(file => file.before !== null).map(file => file.path);
   find('open-chat').click();
   if (find('chat-view').hidden) return;
   if (prior && knownSessions.has(prior) && sessionScopes.get(prior)?.agentId === agentId &&
@@ -2584,7 +2576,6 @@ async function regenerateHelper(agentId, change) {
   if (sessionScopes.get(current?.id)?.agentId !== agentId) return;
   closePanel(false);
   prompt.value = text;
-  find('composer-project-files').value = files.join('\n');
   setControls();
   prompt.focus();
 }
@@ -3559,7 +3550,7 @@ find('session-external-model-settings').addEventListener('click', () => {
   if (openAgentSettings('model')) selectProvider(sessionAgent(current?.id)?.modelSource ?? 'gateway');
 });
 function modelSelectionDirty() {
-  return modelSettings && (defaultAlias.value !== modelSettings.configuredDefaultAlias ||
+  return modelSettings && (defaultAlias.value !== (modelSettings.configuredDefaultAlias ?? '') ||
     selectedModels.size !== modelSettings.selected.length || [...selectedModels].some((id, index) => id !== modelSettings.selected[index]));
 }
 function modelDirty() {
@@ -4497,7 +4488,8 @@ async function takeBackWaiting(context, item) {
     refresh(context);
     return;
   }
-  const pending = { id: item.id, revision: item.revision, token: crypto.randomUUID(), draft: item.draft, reply: item.reply,
+  const { text, attachments, workbook } = item.draft;
+  const pending = { id: item.id, revision: item.revision, token: crypto.randomUUID(), draft: { text, attachments, workbook }, reply: item.reply,
     route: item.reason.endsWith('-interrupt') ? 'interrupt' : item.decision };
   context.recall = { pending, composer: composerSnapshot(context) };
   try { persistRecall(context); }
@@ -4527,7 +4519,7 @@ function persistRecall(context) {
 }
 
 function composerSnapshot(context) {
-  return { text: prompt.value, projectFiles: find('composer-project-files').value, route: sendMode.value,
+  return { text: prompt.value, route: sendMode.value,
     workbook: context.draftWorkbook, reply: replies.get(context.id), attachments: [...context.selected.keys()] };
 }
 
@@ -4539,10 +4531,8 @@ function saveRecallComposer(context) {
 
 function insertRoutedDraft(context, { draft, reply, route }) {
   const files = new Map(context.state.attachments.map(file => [file.id, file]));
-  const projectInput = find('composer-project-files');
   // The recalled text and edits made while its request ran meet only after the server commits the recall.
   prompt.value = [draft.text, prompt.value].filter(Boolean).join('\n\n');
-  projectInput.value = [...new Set([...projectInput.value.split(/\r?\n/), ...draft.projectFiles ?? []].filter(Boolean))].join('\n');
   context.draftWorkbook ||= draft.workbook;
   if (route) sendMode.value = route;
   for (const id of draft.attachments) if (files.has(id)) context.selected.set(id, files.get(id));
@@ -4657,11 +4647,9 @@ find('composer').addEventListener('submit', async (event) => {
   clearKeptNote();
   const context = current;
   const reference = replies.get(context.id);
-  const projectInput = find('composer-project-files');
-  const projectFiles = !projectInput.closest('[hidden]') ? projectInput.value.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) : [];
   const previous = context.recall?.submission ?? submitted.get(context.id);
   const data = { text: prompt.value, attachments: [...context.selected.keys()], replyTo: reference?.id,
-    ...(projectFiles.length && { projectFiles }), ...(context.draftWorkbook && { workbook: true }) };
+    ...(context.draftWorkbook && { workbook: true }) };
   if (sendMode.value) data.route = sendMode.value;
   const signature = JSON.stringify(data);
   const submission = previous?.signature === signature ? previous : { id: crypto.randomUUID(), signature };
@@ -4710,7 +4698,6 @@ find('composer').addEventListener('submit', async (event) => {
       updateAttachmentCount();
       // A turn may still run, so the owner can already be typing the next message: keep anything new.
       if (prompt.value === data.text) prompt.value = '';
-      projectInput.value = '';
       updateProgress();
     }
   } catch (error) {
