@@ -7,7 +7,8 @@ import { GitError, type GitCredential } from '../knowledge-git/git.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { SourceError } from './folder.ts';
 import { gitBranch, type SourceGit } from './git.ts';
-import { discover, memberToken, OpenLabClient, repositoryId, ServiceBusy, serviceOrigin, type Repository, type ServiceInfo } from './openlab-client.ts';
+import { discover, discoverPinned, memberToken, OpenLabClient, readConnectCode, repositoryId, ServiceBusy, serviceOrigin,
+  type Repository, type ServiceInfo } from './openlab-client.ts';
 
 export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
 export type ManagedSource = { kind: 'service'; serviceId: string; repositoryId: string; name: string; repositoryKind: Repository['kind'] };
@@ -164,12 +165,22 @@ export class OpenLab {
   }
 
   private async connect(input: Record<string, unknown>, signal: AbortSignal) {
+    if (input.code !== undefined) {
+      const code = readConnectCode(input.code);
+      const { cert, info } = await discoverPinned(code.origin, code.fingerprint, signal);
+      if (info.serviceId !== code.serviceId) throw new SourceError('service-code-service');
+      return this.signIn(code.origin, code.token, cert, info, signal);
+    }
     const origin = serviceOrigin(input.url);
     const token = typeof input.token === 'string' ? input.token.trim() : undefined;
     if (!memberToken(token)) throw new SourceError('service-auth');
     const known = Object.values(this.#state.connections).find(item => item.origin === origin);
     const { cert, info } = await discover(origin, known?.certificate, input.fingerprint, signal, input.useSystemTrust === true);
     if (known && info.serviceId !== known.serviceId) throw new SourceError('identity-changed');
+    return this.signIn(origin, token, cert, info, signal);
+  }
+
+  private async signIn(origin: string, token: string, cert: string | undefined, info: ServiceInfo, signal: AbortSignal) {
     const username = await new OpenLabClient(origin, token, cert).member(signal);
     signal.throwIfAborted();
     if (this.#closed) throw new GitError('cancelled');

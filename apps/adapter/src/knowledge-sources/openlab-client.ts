@@ -4,6 +4,7 @@ import { request } from 'node:https';
 import { isIP } from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { checkServerIdentity, connect, TLSSocket, type PeerCertificate } from 'node:tls';
+import { ConnectCodeError, decodeConnectCode, knowledgeServerOrigin } from '../../../../packages/contracts/src/kb-connect-code.ts';
 import { SourceError } from './folder.ts';
 import { gitBranch } from './git.ts';
 
@@ -20,14 +21,20 @@ export function repositoryId(value: unknown) {
   return value;
 }
 
+/** Accepts a bare host or IP (default port 3180), `host:port`, or a full `https://` origin. */
 export function serviceOrigin(value: unknown) {
-  try {
-    if (typeof value === 'string' && value.length <= 2048 && /^https:\/\//i.test(value.trim()) && !/[\x00-\x20\x7f\\]/.test(value.trim())) {
-      const url = new URL(value.trim());
-      if (url.protocol === 'https:' && url.pathname === '/' && !url.username && !url.password && !url.search && !url.hash) return url.origin;
-    }
-  } catch { /* Invalid input. */ }
-  throw new SourceError('service-url');
+  const origin = knowledgeServerOrigin(value);
+  if (!origin) throw new SourceError('service-url');
+  return origin;
+}
+
+/** Reads a pasted connect code. Problems map to one issue so neither the code nor its token reaches an error. */
+export function readConnectCode(value: unknown) {
+  try { return decodeConnectCode(value); }
+  catch (error) {
+    if (error instanceof ConnectCodeError) throw new SourceError(error.problem === 'version' ? 'service-code-version' : 'service-code');
+    throw error;
+  }
 }
 
 const cloneUrl = (origin: string, id: string) => origin + '/git/' + repositoryId(id) + '.git';
@@ -119,7 +126,24 @@ export async function discover(origin: string, known: string | undefined, finger
   return { info: await info(cert), cert };
 }
 
-export type ServiceInfo = { serviceId: string; version: string; giteaVersion: string; events: boolean; serviceEvents: boolean; maxPushBytes: number };
+/**
+ * Connects with the certificate named by a connect code. The code arrived out of band from the operator, so a match
+ * needs no confirmation and a mismatch is refused. A generated self-signed leaf is pinned; a publicly trusted
+ * certificate is accepted only when it is that exact certificate. No credentials are sent before the check.
+ */
+export async function discoverPinned(origin: string, fingerprint: string, signal: AbortSignal) {
+  const mismatch = (error: unknown) => {
+    if (error instanceof CertificateOffer) throw new SourceError('service-fingerprint');
+    throw error;
+  };
+  try { return await discover(origin, undefined, fingerprint, signal); }
+  catch (error) {
+    if (!(error instanceof SourceError) || error.issue !== 'service-certificate') mismatch(error);
+  }
+  return discover(origin, undefined, fingerprint, signal, true).catch(mismatch);
+}
+
+export type ServiceInfo ={ serviceId: string; version: string; giteaVersion: string; events: boolean; serviceEvents: boolean; maxPushBytes: number };
 export type Repository = { id: string; kbId: string; name: string; kind: 'bi' | 'document'; defaultBranch: string; remote: string };
 type Branch = { name: string; oid: string };
 type EventTarget = { kb: string; branch: string };
