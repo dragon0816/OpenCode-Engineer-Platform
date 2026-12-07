@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { strFromU8, unzipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
@@ -14,7 +15,7 @@ import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
-import { helperDoctorReason, helperDoctorState, helperReady } from '../../apps/adapter/src/runs/external-cli.ts';
+import { helperDoctorReason, helperDoctorState, helperReady, type HelperStatus } from '../../apps/adapter/src/runs/external-cli.ts';
 import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
@@ -284,6 +285,212 @@ async function assertDirectPolicy(provider: Provider) {
   }
 }
 
+test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat and Doctor', {
+  skip: process.platform !== 'win32', timeout: 120_000,
+}, async () => {
+  const root = dataDirectory();
+  const provider = 'antigravity_cli';
+  const fake = directCliFixture(root);
+  const executor = new ExternalExecutor(root, fake.launcher);
+  const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, true, undefined, undefined, { executor });
+  const settings = '/api/settings/external-helpers';
+  const fixtureEvents = join(root, 'antigravity-profile', 'home', '.gemini', 'fixture-events.jsonl');
+  const events = () => readFileSync(fixtureEvents, 'utf8').trim().split('\n').map(line => JSON.parse(line).type as string);
+  const noAuthData = (text: string) => assert.doesNotMatch(text, /synthetic-private-state|synthetic-account@example\.test|synthetic-provider-session/);
+  let page: Awaited<ReturnType<typeof chromium>> | undefined;
+  try {
+    const api = await webAPI(adapter.pairURL());
+    const json = async (response: Response, code = 200) => {
+      const text = await response.text();
+      noAuthData(text);
+      assert.equal(response.status, code, text);
+      return JSON.parse(text);
+    };
+    fake.mode('agy-unknown');
+    const unknown: HelperStatus = await json(await api.post(settings + '/recheck', { provider }));
+    assert.deepEqual(unknown, { installation: 'detected', version: '1.5.25', login: 'unknown' });
+    assert.equal(helperDoctorState(unknown, provider), 'unknown');
+    fake.mode('agy-login-closed');
+    page = await chromium(join(root, 'c'));
+    await page.command('Page.navigate', { url: adapter.pairURL() });
+    await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
+    await selectLocale(page, 'en');
+    await page.evaluate("document.querySelector('#open-settings').click()");
+    await page.evaluate("document.querySelector('#settings-nav [data-section=model]').click()");
+    const row = "document.querySelector('#provider-antigravity_cli')";
+    const manage = "document.querySelector('#provider-antigravity_cli-login')";
+    await page.ready(row + "?.textContent.includes('Signed out')", 30_000);
+    await json(await api.post('/api/doctor/v1/status', { area: 'helpers' }));
+    assert.ok(events().every(event => event === 'session/new'));
+    const dialog = "document.querySelector('dialog.external-dialog[open]')";
+    for (const [locale, label, action, close, paste, behind] of [
+      ['zh-TW', '管理登入', '開啟登入終端機', '關閉', '按滑鼠右鍵貼上代碼，再按 Enter', '可能在瀏覽器後方'],
+      ['en', 'Manage sign-in', 'Open sign-in terminal', 'Close', 'right-click to paste the code, then press Enter', 'may be behind your browser'],
+    ] as const) {
+      await selectLocale(page, locale);
+      const actionLabel = JSON.stringify(action);
+      if (!await page.evaluate(manage + '?.checkVisibility()')) await page.evaluate(row + '.click()');
+      await page.ready(manage + '?.checkVisibility() && ' + manage + '?.textContent === ' + JSON.stringify(label));
+      await page.evaluate(manage + '.click()');
+      const submit = dialog + "?.querySelector('button[type=submit]')";
+      await page.ready(submit + '?.textContent === ' + actionLabel);
+      const instructions = await page.evaluate<string>(dialog + '.textContent');
+      assert.ok(instructions.includes(paste));
+      assert.ok(instructions.includes(behind));
+      if (locale === 'en') {
+        await page.evaluate(submit + '.click()');
+        await page.ready(dialog + "?.textContent.includes('sign-in window closed before sign-in finished') && !" + submit + '?.disabled', 30_000);
+        fake.mode('agy-settings-legacy');
+        await page.evaluate(submit + '.click()');
+        await page.ready(dialog + "?.textContent.includes('Signed in')", 30_000);
+        noAuthData(await page.evaluate(dialog + '.textContent'));
+      }
+      await page.evaluate('Array.from(' + dialog + '.querySelectorAll("button")).find(button => button.textContent === ' +
+        JSON.stringify(close) + ').click()');
+    }
+    assert.equal(events().filter(event => event === 'login').length, 2);
+    await page.close();
+    page = undefined;
+
+    const configured = (await json(await api.get(settings))).find((setting: { provider: Provider }) => setting.provider === provider);
+    assert.deepEqual(configured.status, { installation: 'detected', version: '1.5.25', login: 'signedIn',
+      issue: 'antigravity-settings-rejected' });
+    const compatibility = JSON.parse(readFileSync(join(root, 'antigravity-profile', 'home', '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'));
+    assert.deepEqual(Object.keys(compatibility).sort(), ['allowNonWorkspaceAccess', 'permissions']);
+    assert.equal(compatibility.allowNonWorkspaceAccess, false);
+    await json(await api.post(settings, { provider, revision: configured.revision, enabled: true }));
+    const { revision } = await json(await api.get('/api/agents'));
+    const { agent } = await json(await api.post('/api/agents', { revision, name: 'Synthetic Antigravity assistant', modelSource: provider }), 201);
+    const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+    const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
+    const { id } = await json(await api.post(sessions, {}), 201);
+    const route = sessions + '/' + id;
+    using ledger = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    const read = ledger.prepare('SELECT record FROM runs WHERE id=?');
+    for (const task of ['edit copy', 'reply', 'reports sign-in']) {
+      const turnId = randomUUID();
+      await json(await api.post(route + '/turns', { id: turnId, text: 'Synthetic owner task ' + task, attachments: [], workbook: false }), 202);
+      const run = await until(async () => {
+        const record = read.get(turnId)?.record;
+        if (typeof record !== 'string') return;
+        noAuthData(record);
+        const run = JSON.parse(record) as RunRecord;
+        if (['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
+      }, 30_000);
+      if (task === 'reports sign-in') {
+        assert.equal(run.state, 'failed');
+        assert.equal(run.external?.issue?.code, 'external-cli-sign-in');
+      } else {
+        assert.equal(run.state, 'verified', JSON.stringify(run.external?.issue));
+        assert.equal(run.external?.reply, task === 'reply'
+          ? 'Passed 4/5 tests. git@github.com:org/repo and user@example.com.\n\nOK' : 'OK');
+        assert.equal(run.external?.helperSession, undefined);
+        if (task === 'edit copy') {
+          const { copyDirectory, manifestSha256 } = run.external!;
+          assert.ok(copyDirectory && manifestSha256);
+          assert.equal(verifiedExternalOutput(copyDirectory, manifestSha256, 0)?.data.toString(), 'Synthetic added file');
+        }
+      }
+    }
+    const sequence = events();
+    const prompts = sequence.flatMap((event, index) => event === 'session/prompt' ? [index] : []);
+    assert.equal(prompts.length, 3);
+    assert.ok(prompts.every(index => sequence[index - 1] === 'session/new'));
+    await json(await api.get(route + '/state'));
+    const { reportId } = await json(await api.post('/api/doctor/v1/report', { areas: ['helpers'] }));
+    const download = await api.post('/api/doctor/v1/report', { reportId });
+    assert.equal(download.status, 200);
+    for (const bytes of Object.values(unzipSync(new Uint8Array(await download.arrayBuffer())))) noAuthData(strFromU8(bytes));
+    noAuthData(readFileSync(join(root, 'web-turns.jsonl'), 'utf8'));
+    const reset = await json(await api.post(settings + '/auth', { provider, action: 'logout' }));
+    assert.equal(reset.login, 'signedOut');
+    assert.equal(existsSync(fixtureEvents), false, 'the retired profile was removed');
+  } finally {
+    await page?.close();
+    await adapter.close();
+  }
+});
+
+test('Antigravity sign-in and reset leave other providers available while the profile is in use', {
+  skip: process.platform !== 'win32', timeout: 120_000,
+}, async () => {
+  const root = dataDirectory();
+  const fake = directCliFixture(root);
+  fake.mode('agy-login-held');
+  const claude = 'claude_code';
+  const chatFixture = fileURLToPath(new URL('../fixtures/external-helpers/benchmark-cli.mjs', import.meta.url));
+  // This fixture accepts the resumable chat arguments through the same Windows launcher as the Antigravity fake.
+  writeFileSync(fake.environment.OEP_CLAUDE_CODE_PATH!, `@"${process.execPath}" "${chatFixture}" ${claude} %*\r\n`);
+  const executor = new ExternalExecutor(root, fake.launcher);
+  const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, true, undefined, undefined, { executor });
+  const stop = new AbortController();
+  const settings = '/api/settings/external-helpers';
+  const antigravity = 'antigravity_cli';
+  const home = join(root, 'antigravity-profile', 'home', '.gemini');
+  const eventLog = join(home, 'fixture-events.jsonl');
+  const events = () => existsSync(eventLog) ? readFileSync(eventLog, 'utf8') : '';
+  const json = async (response: Response, code = 200) => {
+    const text = await response.text();
+    assert.equal(response.status, code, text);
+    return JSON.parse(text);
+  };
+  try {
+    const api = await webAPI(adapter.pairURL());
+    const configure = async (provider: Provider) => {
+      const settingsRow = (await json(await api.get(settings))).find((entry: { provider: Provider }) => entry.provider === provider);
+      await json(await api.post(settings, { provider, revision: settingsRow.revision, enabled: true }));
+      const { revision } = await json(await api.get('/api/agents'));
+      const { agent } = await json(await api.post('/api/agents', { revision, name: 'Synthetic ' + provider, modelSource: provider }), 201);
+      const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+      const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
+      const { id } = await json(await api.post(sessions, {}), 201);
+      return sessions + '/' + id;
+    };
+    using ledger = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    const record = ledger.prepare('SELECT record FROM runs WHERE id=?');
+    const submit = async (route: string, text: string) => {
+      const id = randomUUID();
+      await json(await api.post(route + '/turns', { id, text, attachments: [], workbook: false }), 202);
+      return id;
+    };
+    const verified = async (id: string) => {
+      const run = await until(async () => {
+        const row = record.get(id);
+        const run = typeof row?.record === 'string' ? JSON.parse(row.record) as RunRecord : undefined;
+        if (run && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
+      }, 30_000);
+      assert.equal(run.state, 'verified', JSON.stringify(run.external?.issue));
+    };
+    await json(await api.post(settings + '/recheck', { provider: claude }));
+    const claudeSession = await configure(claude);
+    const login = api.post(settings + '/auth', { provider: antigravity, action: 'cli', exchange: randomUUID() }, stop.signal);
+    void login.catch(() => {});
+    await until(async () => events().includes('"login"') || undefined, 30_000);
+    const checks = fake.probes.filter(probe => probe.provider === claude).length;
+    await json(await api.post(settings + '/recheck', { provider: claude }));
+    await verified(await submit(claudeSession, 'Synthetic owner task during sign-in reply'));
+    assert.ok(fake.probes.filter(probe => probe.provider === claude).length > checks);
+    writeFileSync(join(home, 'release-sign-in'), 'Synthetic sign-in release');
+    assert.equal((await json(await login)).login, 'signedIn');
+
+    const agySession = await configure(antigravity);
+    const held = await submit(agySession, 'Synthetic hold for reset');
+    await until(async () => events().includes('"session/prompt"') || undefined, 30_000);
+    const resetting = api.post(settings + '/auth', { provider: antigravity, action: 'logout' }, stop.signal);
+    void resetting.catch(() => {});
+    await until(async () => executor.status(antigravity).login === 'unknown' || undefined, 30_000);
+    await verified(await submit(claudeSession, 'Synthetic owner task during reset reply'));
+    assert.ok(existsSync(join(home, 'fixture-ready')));
+    writeFileSync(join(home, 'release-turn'), 'Synthetic turn release');
+    await verified(held);
+    assert.equal((await json(await resetting)).login, 'signedOut');
+    assert.equal(existsSync(home), false);
+  } finally {
+    stop.abort();
+    await adapter.close();
+  }
+});
+
 test('Codex direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('codex_cli'));
 test('Cursor direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('cursor_agent'));
 test('Gemini direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('gemini_cli'));
@@ -477,7 +684,7 @@ test('a helper outside a project folder records its process with the creation ti
     helper.store.updateAgent(agent, helper.store.agents().find(({ id }) => id === agent)!.revision,
       { modelSource: 'codex_cli' }, 'available');
     const session = await helper.create(agent);
-    const turn = await helper.submit('3000', session);
+    const turn = await helper.submit('Verify process identity', session);
     const job = await until(async () => {
       const recorded = helper.store.get(turn.id).external?.helperJob;
       return recorded?.pid !== undefined && recorded.created !== undefined ? recorded : undefined;
@@ -488,6 +695,7 @@ test('a helper outside a project folder records its process with the creation ti
     // It identifies the running helper, and does not match another process that received its PID, however close in time.
     assert.equal(await recordedProcess({ pid: job.pid!, created: job.created }), 'running');
     assert.equal(await recordedProcess({ pid: job.pid!, created: job.created + '0' }), 'gone');
+    writeFileSync(join(helper.ownerProfile, 'process-identity-checked'), '');
     assert.equal((await turn.complete).state, 'verified');
   } finally { await helper.close(); }
 });
@@ -736,7 +944,7 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       const { workId } = store.delegations.get(id)!;
       const { runId } = store.workItems.get(workId)!;
       const copy = join(root, 'agents', helpers[provider].id, 'external', runId!);
-      return { id, workId, copy };
+      return { id, workId, copy, snapshot };
     };
     const settle = async ({ id, workId }: ReturnType<typeof intake>) => {
       await dispatcher.wait(workId);
@@ -1004,11 +1212,40 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       }
     });
 
-    await t.test('Gemini Code Assist retirement is reported on both the failure and the card', async () => {
-      const { result } = await settle(intake('gemini_cli', 'reports code assist retirement'));
+    await t.test('Gemini Code Assist retirement links to Antigravity and AI Studio in both locales', async () => {
+      const retired = intake('gemini_cli', 'reports code assist retirement');
+      const { result } = await settle(retired);
       assert.equal(result && result.reasonCode, 'external-cli-gemini-google-discontinued');
       assert.equal(external.status('gemini_cli').geminiGoogleSignInDiscontinued, true);
       assert.equal((await external.refresh('gemini_cli')).geminiGoogleSignInDiscontinued, true);
+
+      const uiRoot = dataDirectory();
+      const uiExecutor = new ExternalExecutor(uiRoot, directCliFixture(uiRoot).launcher);
+      await assert.rejects(uiExecutor.executeTurn(retired.snapshot, AbortSignal.timeout(30_000), () => {}, async () => {},
+        { timing: new ExternalTiming(), publish: () => {} }), { code: 'external-cli-gemini-google-discontinued' });
+      const adapter = await startAdapter(uiRoot, helperAdapterRuntime(uiRoot), () => {}, true, undefined, undefined, { executor: uiExecutor });
+      let page: Awaited<ReturnType<typeof chromium>> | undefined;
+      try {
+        page = await chromium(join(uiRoot, 'c'));
+        await page.command('Page.navigate', { url: adapter.pairURL() });
+        await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
+        await page.evaluate("document.querySelector('#open-settings').click()");
+        await page.evaluate("document.querySelector('#settings-nav [data-section=model]').click()");
+        const card = "document.querySelector('#provider-gemini_cli')";
+        const details = "document.querySelector('#provider-gemini_cli-detail')";
+        const migration = `${details}?.querySelector('a[href="https://antigravity.google/docs/cli/gcli-migration/"]')`;
+        await page.ready(migration);
+        for (const [locale, label] of [['en', 'Migrate to Antigravity'], ['zh-TW', '移轉至 Antigravity']] as const) {
+          await selectLocale(page, locale);
+          await page.ready(`${migration}?.textContent === ${JSON.stringify(label)}`);
+          if (!await page.evaluate(`${details}.checkVisibility()`)) await page.evaluate(`${card}.click()`);
+          assert.equal(await page.evaluate(`${migration}.checkVisibility() && ${migration}.target === '_blank'`), true);
+          assert.equal(await page.evaluate(`${details}.querySelector('a[href="https://aistudio.google.com/apikey"]').checkVisibility()`), true);
+        }
+      } finally {
+        await page?.close();
+        await adapter.close();
+      }
     });
 
     await t.test('helper changes use the main stream and exclude alternate stream content', async () => {

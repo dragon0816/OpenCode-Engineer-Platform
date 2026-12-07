@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { dirname, isAbsolute, join, relative, win32 } from 'node:path';
 import { windowsArgument } from '../../../../packages/contracts/src/windows-command-line.ts';
 import { DelegationError } from './delegation-ledger.ts';
@@ -17,6 +18,7 @@ import type { WriterJob } from './project-writer-jobs.ts';
 import { jobHelper, jobHelperFailed, jobHelperNow, type JobHelper } from './windows-job-helper.ts';
 import { stageClaudeHelpProfile } from '../help/claude-profile.ts';
 import { cursorHelpCommands } from '../help/cursor-profile.ts';
+import { antigravityExchange, antigravityProfile, cleanRetiredAntigravityProfiles, resetAntigravityProfile } from './external-antigravity.ts';
 
 // The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
 const helperRunMaxMs = 1_800_000;
@@ -28,9 +30,11 @@ const helperRunMaxMs = 1_800_000;
 // The owner can name the executable when it is not in a usual place.
 export const configuredPathVariable: Record<Provider, string> = {
   claude_code: 'OEP_CLAUDE_CODE_PATH', codex_cli: 'OEP_CODEX_CLI_PATH', cursor_agent: 'OEP_CURSOR_AGENT_PATH', gemini_cli: 'OEP_GEMINI_CLI_PATH',
+  antigravity_cli: 'OEP_ANTIGRAVITY_CLI_PATH',
 };
 const commandNames: Record<Provider, string[]> = {
   claude_code: ['claude'], codex_cli: ['codex'], cursor_agent: ['cursor-agent', 'agent'], gemini_cli: ['gemini'],
+  antigravity_cli: ['agy'],
 };
 const runnable = /\.(?:exe|cmd|bat|com|ps1)$/i;
 const extensions = ['.com', '.exe', '.bat', '.cmd', '.ps1'];
@@ -113,6 +117,7 @@ function knownLocations(provider: Provider, environment: NodeJS.ProcessEnv) {
     return [...launchers(at(local, 'cursor-agent'), commandNames.cursor_agent),
       ...at(home, '.local', 'bin', 'cursor-agent.exe')];
   }
+  if (provider === 'antigravity_cli') return at(local, 'agy', 'bin', 'agy.exe');
   return launchers([...npm, ...nodeManagerFolders(environment), ...at(local, 'pnpm')], ['gemini']);
 }
 
@@ -183,13 +188,15 @@ type Launch = {
   onJob?: HelperProcessStarted;
   writerJob?: WriterJob;
   onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
+  dialogue?: ReturnType<typeof antigravityExchange>;
+  console?: boolean;
 };
 
 // The Job wrapper exits 250 when processes the CLI started could not be ended, and 251 when it could not start the CLI.
 const jobLeftovers = 250;
 const jobFailure = 251;
 
-function startProcess({ file, args, cwd, environment, job, jobRunner, onJob, writerJob }: Launch): ChildProcessWithoutNullStreams {
+function startProcess({ file, args, cwd, environment, job, jobRunner, onJob, writerJob, console }: Launch): ChildProcessWithoutNullStreams {
   const command = helperCommand(file, args, environment);
   if ((job || writerJob) && process.platform === 'win32') {
     if (onJob) environment = { ...environment, OEP_HELPER_RELEASE_BYTE: '1' };
@@ -197,7 +204,7 @@ function startProcess({ file, args, cwd, environment, job, jobRunner, onJob, wri
     const options = { cwd, env: environment, stdio: 'pipe', windowsHide: true } as const;
     // Never without the Job: it is what ends the CLI's whole tree, and in a writer Job what consumes the launch permit.
     const runner = jobRunner ?? jobHelperNow()!;
-    const child = spawn(runner.file, [...runner.args, 'helper', command.file, encoded, cwd,
+    const child = spawn(runner.file, [...runner.args, console ? 'helper-console' : 'helper', command.file, encoded, cwd,
       ...(writerJob ? [String(process.pid), writerJob.id, writerJob.permit] : [])], options);
     // The Job helper could not be started (its Python is blocked or missing). Nothing ran; the caller reports the
     // failed start, and the log says why.
@@ -219,7 +226,7 @@ function endTree(child: ChildProcessWithoutNullStreams, job: boolean) {
 }
 
 export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
-  const { signal, timeoutMs, input, relay, onOutput, stdout: protocol, onTiming } = launch;
+  const { signal, timeoutMs, input, relay, onOutput, stdout: protocol, onTiming, dialogue } = launch;
   signal.throwIfAborted();
   const job = Boolean((launch.job || launch.writerJob) && process.platform === 'win32');
   const started = performance.now();
@@ -248,18 +255,29 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
     };
     const deadline = timeoutMs === undefined ? undefined : setTimeout(stop, timeoutMs);
     signal.addEventListener('abort', stop, { once: true });
-    const keep = (stream: 0 | 1, chunk: Buffer) => {
-      size += chunk.length;
+    const outputLimit = () => {
+      reason ??= 'external-cli-output-limit';
+      stop();
+    };
+    const countOutput = (bytes: number) => {
+      size += bytes;
       if (size > helperOutputLimit) {
-        reason ??= 'external-cli-output-limit';
-        stop();
+        outputLimit();
         return false;
       }
+      return true;
+    };
+    const keep = (stream: 0 | 1, chunk: Buffer) => {
+      if (!countOutput(chunk.length)) return false;
       if (chunk.length) streams[stream].push(chunk);
       return true;
     };
     const collect = (stream: 0 | 1) => (chunk: Buffer) => {
       firstOutput ??= performance.now() - started;
+      if (dialogue) {
+        if (!stopped && !dialogue.receive(chunk, stream)) outputLimit();
+        return;
+      }
       output?.(stream, chunk);
       if (!stopped && keep(stream, stream === 0 && protocol ? protocol.write(chunk) : chunk)) onOutput?.();
     };
@@ -310,7 +328,8 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
       }
     }
     if (relay?.answer) child.stdin.write(relay.answer);
-    if (input !== undefined) child.stdin.end(input);
+    if (dialogue) dialogue.start(line => child.stdin.write(line), () => child.stdin.end());
+    else if (input !== undefined) child.stdin.end(input);
     else if (!relay) child.stdin.end();
   });
 }
@@ -379,6 +398,7 @@ function geminiStatus(environment: NodeJS.ProcessEnv, { key, google, keyReadFail
 }
 
 export type DirectHelperOptions = {
+  root?: string;
   // The owner's environment. The CLI is found in it and runs with it, minus OEP's own variables.
   environment?: NodeJS.ProcessEnv;
   // Look in the known install locations and on PATH as well as the configured path.
@@ -387,6 +407,8 @@ export type DirectHelperOptions = {
   job?: boolean;
   // How long a sign-in may wait for the owner, in milliseconds.
   loginTimeoutMs?: number;
+  // One status budget shared by the initial ACP check and its compatibility retry.
+  antigravityProbeMs?: number;
   geminiCredentials?: CredentialEnvironment;
 };
 
@@ -397,6 +419,14 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
   let runner: Promise<JobHelper | undefined> | undefined;
   const prepareJob = () => job && process.platform === 'win32' ? runner ??= jobHelper() : undefined;
   const loginTimeoutMs = options.loginTimeoutMs ?? loginDeadline;
+  const antigravityActivity = new Set<Promise<unknown>>();
+  const minimalAntigravitySettings = new Set<string>();
+  let antigravityCleanupPending = options.root ? cleanRetiredAntigravityProfiles(options.root) : false;
+  const useAntigravityProfile = <T>(run: () => Promise<T>) => {
+    const active = run().finally(() => { antigravityActivity.delete(active); });
+    antigravityActivity.add(active);
+    return active;
+  };
   const credentials = options.geminiCredentials;
   const geminiAuth = (): GeminiAuth => {
     let keyReadFailed = false;
@@ -417,6 +447,103 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
       signal.throwIfAborted();
       const file = await findHelperCli(provider, owner, search, signal);
       if (!file) return { installation: 'missing' };
+      if (provider === 'antigravity_cli') {
+        const root = options.root;
+        if (!root) return { installation: 'unknown' };
+        const profile = (minimal = minimalAntigravitySettings.has(file)) => antigravityProfile(root, owner, minimal);
+        const ready = (receipt: CliReceipt) => receipt.exit === 0 && receipt.stdout === 'ready' && !receipt.orphans && !receipt.reason;
+        const probe = (args: string[], stop: AbortSignal, loginFallback = false) => useAntigravityProfile<CliReceipt>(async () => {
+          if (args[0] === '--version') {
+            const { cwd, environment } = profile();
+            return runHelperProcess({ file, args, cwd, environment, signal: stop, timeoutMs: 10_000 });
+          }
+          // Share one budget across ACP startup and any compatibility retry, leaving time for the version check.
+          const budget = AbortSignal.timeout(options.antigravityProbeMs ?? 60_000);
+          const signal = AbortSignal.any([stop, budget]);
+          const run = async (minimal: boolean) => {
+            const { cwd, environment, selectors } = profile(minimal);
+            const dialogue = antigravityExchange(cwd);
+            const jobRunner = await prepareJob();
+            if (budget.aborted && !stop.aborted) return { exit: null, stdout: '', members: 0, orphans: 0 };
+            return dialogue.result(await runHelperProcess({ file, args: [...args, ...selectors], cwd, environment, signal,
+              job, jobRunner, dialogue }));
+          };
+          let minimal = loginFallback || minimalAntigravitySettings.has(file);
+          let receipt = await run(minimal);
+          if (!minimal && receipt.probeIssue === 'antigravity-settings-rejected' && !signal.aborted) {
+            const fallback = await run(true);
+            if (ready(fallback) || fallback.stdout === 'signed-out' || budget.aborted) receipt = fallback;
+            minimal = true;
+          }
+          if (minimal && ready(receipt)) {
+            minimalAntigravitySettings.add(file);
+            receipt = { ...receipt, fallbackSettings: true, probeIssue: 'antigravity-settings-rejected' };
+          } else if (minimal && receipt.stdout === 'signed-out') {
+            // The native sign-in can use this policy for its own console and polls. Ordinary checks still try the
+            // standard policy until a compatibility probe verifies a ready session.
+            receipt = { ...receipt, fallbackSettings: true };
+          }
+          if (antigravityCleanupPending) return { ...receipt, probeIssue: 'antigravity-cleanup-pending' };
+          if (budget.aborted && !stop.aborted && !receipt.reason && !receipt.orphans && receipt.stdout !== 'signed-out' && !ready(receipt)) {
+            return { ...receipt, probeIssue: 'antigravity-preparing' };
+          }
+          return receipt;
+        });
+        return {
+          identity: file,
+          prepare: async () => { await prepareJob(); },
+          probe,
+          async authenticate(args, action, stop) {
+            if (action.action === 'logout') {
+              // Keep the current profile available until the helpers already using it have finished.
+              while (antigravityActivity.size) await delay(100, undefined, { signal: stop });
+              stop.throwIfAborted();
+              antigravityCleanupPending = resetAntigravityProfile(root);
+              minimalAntigravitySettings.clear();
+              return;
+            }
+            if (action.action !== 'cli' || !job || process.platform !== 'win32') throw new DelegationError('external-auth-unavailable');
+            // Discover any settings fallback before the interactive process reads the file.
+            const initial = await probe(['acp'], stop);
+            if (ready(initial)) return initial;
+            const { cwd, environment, selectors } = profile(initial.fallbackSettings);
+            const consoleStop = new AbortController();
+            const jobRunner = await prepareJob();
+            const login = runHelperProcess({ file, args: [...args, ...selectors], cwd, environment,
+              signal: AbortSignal.any([stop, consoleStop.signal]), job, jobRunner, console: true });
+            const consoleClosed = new AbortController();
+            const pollSignal = AbortSignal.any([stop, consoleClosed.signal]);
+            const ended = login.finally(() => consoleClosed.abort());
+            try {
+              while (!consoleClosed.signal.aborted) {
+                await delay(5_000, undefined, { signal: pollSignal });
+                const verified = await probe(['acp'], pollSignal, initial.fallbackSettings);
+                if (ready(verified)) return verified;
+              }
+            } catch (error) {
+              if (!consoleClosed.signal.aborted || stop.aborted) throw error;
+            } finally {
+              consoleStop.abort();
+              await ended;
+            }
+            // Some versions finish the terminal with a nonzero exit after the keyring has already been updated.
+            const verified = await probe(['acp'], stop, initial.fallbackSettings);
+            if (ready(verified)) return verified;
+            throw new DelegationError('external-antigravity-login-closed');
+          },
+          run: (args, copy, stop, release, timeoutMs, streaming) => useAntigravityProfile(async () => {
+            const { environment, selectors } = profile();
+            const jobRunner = await prepareJob();
+            const cwd = copy.work.root;
+            const dialogue = antigravityExchange(cwd, copy.prompt);
+            stop.throwIfAborted();
+            await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
+            const receipt = await runHelperProcess({ file, args: [...args, ...selectors], cwd, environment, signal: stop,
+              timeoutMs, job, jobRunner, ...streaming, stdout: undefined, dialogue });
+            return dialogue.result(receipt);
+          }),
+        };
+      }
       // OEP may still have an old PATH when the owner installs Node, or OEP installs an npm CLI, while the workbench is
       // open. npm launchers need node.exe on PATH.
       const node = search && provider !== 'cursor_agent' && userNodeFolders(owner)[0];

@@ -768,7 +768,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const helperRefs = new Map(helperProviders.map(provider => [provider, doctor.setItem('helpers', provider, () => {
     const status = external.status(provider);
     const active = store.external.settings(provider).enabled;
-    return { reason: helperDoctorReason(status), status: helperDoctorState(status),
+    return { reason: helperDoctorReason(status, provider), status: helperDoctorState(status, provider),
       values: { provider, preview: enabledPreviews().includes('externalAgents'), active, ...status } };
   })]));
   doctor.readFrom('helpers', () => {
@@ -1782,7 +1782,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const { provider, ...extra } = await body(request);
       if (!isProvider(provider) || Object.keys(extra).length) throw invalidExternal();
       const result = await external.refresh(provider);
-      doctor.observe('helpers', { status: helperDoctorState(result) === 'ok' ? 'ok' : 'degraded', reason: helperDoctorReason(result) }, helperRefs.get(provider));
+      const state = helperDoctorState(result, provider);
+      const status = provider === 'antigravity_cli' || state === 'ok' ? state : 'degraded';
+      doctor.observe('helpers', { status, reason: helperDoctorReason(result, provider) }, helperRefs.get(provider));
       send(response, 200, result);
       return;
     }
@@ -1799,7 +1801,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       });
       if (response.destroyed) return;
       if ('status' in result) {
-        doctor.observe('helpers', { status: helperDoctorState(result.status), reason: helperDoctorReason(result.status) }, helperRefs.get(provider));
+        doctor.observe('helpers', { status: helperDoctorState(result.status, provider), reason: helperDoctorReason(result.status, provider) }, helperRefs.get(provider));
       }
       response.end(JSON.stringify(result) + '\n');
       return;
@@ -1809,16 +1811,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (exchange && loginExchanges.has(exchange)) throw new DelegationError('external-auth-busy');
       const relay = exchange ? new LoginExchange() : undefined;
       const client = relay?.client ?? new AbortController();
-      const timeout = AbortSignal.timeout(180_000);
+      const timeout = provider === 'antigravity_cli' ? undefined : AbortSignal.timeout(180_000);
       response.once('close', () => client.abort());
       if (response.destroyed) return;
       if (exchange && relay) loginExchanges.set(exchange, { owner: csrf, relay });
       try {
-        const status = await external.authenticate(provider, action, AbortSignal.any([client.signal, timeout]), relay);
+        const status = await external.authenticate(provider, action, timeout ? AbortSignal.any([client.signal, timeout]) : client.signal, relay);
         if (!response.destroyed) send(response, 200, status);
       } catch (error) {
         if (response.destroyed) return;
-        if (timeout.aborted) throw new DelegationError('external-auth-timeout');
+        if (timeout?.aborted) throw new DelegationError('external-auth-timeout');
         if (client.signal.aborted) throw new DelegationError('external-auth-cancelled');
         throw error;
       } finally {

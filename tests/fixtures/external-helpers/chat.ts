@@ -70,7 +70,8 @@ export async function helperChat(provider: 'codex_cli' | 'claude_code') {
     };
     const native = (delay: number) => runHelperProcess({ file: launcher, args: cliArgs(provider, 'run', undefined, {}), cwd: project,
       environment, signal: new AbortController().signal, input: String(delay) });
-    return { project, audit, chat, agent, folders, store, modelSeat: runtime.modelSeat, session, create, submit, close, native, legacy: !executeTurn,
+    return { project, audit, chat, agent, folders, store, modelSeat: runtime.modelSeat, session, create, submit, close, native,
+      ownerProfile: owner, legacy: !executeTurn,
       gatewayCalls: () => gatewayCalls };
   } catch (error) {
     await close();

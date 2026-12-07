@@ -7,6 +7,7 @@ export const helpers = {
   claude_code: { id: 'external-claude-code', name: 'Claude Code' },
   cursor_agent: { id: 'external-cursor-agent', name: 'Cursor Agent' },
   gemini_cli: { id: 'external-gemini-cli', name: 'Gemini CLI' },
+  antigravity_cli: { id: 'external-antigravity-cli', name: 'Antigravity' },
 } as const;
 export type Provider = keyof typeof helpers;
 export const isProvider = (value: unknown): value is Provider => typeof value === 'string' && Object.hasOwn(helpers, value);

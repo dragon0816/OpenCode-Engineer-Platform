@@ -237,16 +237,20 @@ test('baseline lookups are granted to new assistants', () => {
   }
 });
 
-test('Gemini receives public OEP help through its existing prompt with MCP disabled', async () => {
+test('Gemini and Antigravity receive public OEP help through the prompt with MCP disabled', async () => {
   const bundle = mergeHelp(build(), readHelpTopics(resolve('tests/fixtures/company-help'), 'company'));
   const help = new OepHelp(bundle, async () => ({}));
   const signal = new AbortController().signal;
   const root = resolve(process.env.OEP_DATA_DIR!);
-  const session = await startHelperHelp(help, 'gemini_cli', root, signal, undefined, 'Integrations and Atlas');
-  assert.deepEqual(session?.args, []);
-  assert.match(session?.prompt ?? '', /Settings → Integrations/);
-  assert.doesNotMatch(session?.prompt ?? '', /synthetic-company-help|OEP-HELP-EDITION-FIXTURE|"edition":"company"/);
-  assert.equal(await startHelperHelp(help, 'gemini_cli', root, signal, undefined, 'Hello there.'), undefined);
+  for (const provider of ['gemini_cli', 'antigravity_cli'] as const) {
+    const session = await startHelperHelp(help, provider, root, signal, undefined, 'Where is Settings Integrations?');
+    assert.deepEqual(session?.args, []);
+    assert.deepEqual(session?.environment, {});
+    assert.equal(session?.prepare, undefined);
+    assert.match(session?.prompt ?? '', /Settings → Integrations/);
+    assert.doesNotMatch(session?.prompt ?? '', /synthetic-company-help|OEP-HELP-EDITION-FIXTURE|"edition":"company"/);
+    assert.equal(await startHelperHelp(help, provider, root, signal, undefined, 'Hello there.'), undefined);
+  }
 });
 
 for (const provider of ['claude_code', 'codex_cli', 'cursor_agent'] as const) {

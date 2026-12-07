@@ -311,7 +311,7 @@ test('local API restricts routing, pairing, mutations, file intake and session o
     assert.equal((await fetch(origin + helpersPath)).status, 401);
     assert.equal((await post(helpersPath + '/recheck', { provider: 'codex_cli' }, { 'x-oep-csrf': 'bad' })).status, 403);
     const helpers = await (await fetch(origin + helpersPath, { headers: { cookie } })).json();
-    assert.deepEqual(helpers.map(({ provider }: { provider: string }) => provider), ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli']);
+    assert.deepEqual(helpers.map(({ provider }: { provider: string }) => provider), ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli', 'antigravity_cli']);
     for (const { provider, enabled, revision, status, ...rest } of helpers) {
       assert.equal(enabled, false);
       // The per-run confirmation and the Claude terms checkbox are gone (DECISIONS 2026-11-30, 1.0.23 gates).
