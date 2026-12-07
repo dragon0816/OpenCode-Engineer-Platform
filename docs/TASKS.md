@@ -2004,3 +2004,12 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Packaged upgrade 9/9 and isolated install 1/1. Public setup published to the share with SHA256SUMS; 1.0.51 archived; company setup kept with the internal company material.
 - [ ] Follow-ups from the final reviews: same-identity orphan grant under another key should report "releasing" (ACL minor); a time-bound "folder moved" Doctor hint; catch `releaseGrants` rejections; the picker's per-model catalog nit (Antigravity last-used model); `web_conversation_models` foreign-key cleanup; stabilize the "owner cap of one" helper test.
 - [ ] Owner live checks after installing 1.0.52: Antigravity sign-in and reply, Gateway-free helper use, the model picker, the project ⋯ panel, and the colleague's project creation.
+
+## 2026-12-07 · Project orchestration on by default (review follow-ups)
+
+- [x] Merge `t3/project-orchestrator-default-on` (migration 044 `agent_orchestration_choices`, no row means on). Review: OK to merge, no blocker or major.
+- [x] Review M1: a delegation request now names every missing step. A Gateway assistant without a project folder is told to choose one; a helper conversation also names a missing folder or orchestration that is turned off.
+- [x] Review M3: 「子代理商」 (sub-distributor) no longer offers the delegation tools.
+- [ ] Prompt budget: the e2e has failed since 1.0.47. Root cause: the Workflow/Skill availability guidance (6967108, merged with f30bee1 on 12-04, plus the test-run line from 2e7689f) adds about 691 tokens to every Web turn, including a plain "OK". Send it only on turns that mention workflows or skills, or record a decision and raise the baseline. The orchestration assertions the review added (M2) do not run until this is fixed.
+- [ ] Delegation e2e "Telegram Main and BI route durable notices" fails on main as well ("Specialist must reach the Gateway"). Investigate.
+- [ ] Review nits: N1 (a read-only binding can delegate to a writable assistant of the same folder; record in DECISIONS); N2 (`explain` in synthetic test mode).

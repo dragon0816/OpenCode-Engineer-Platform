@@ -6,7 +6,7 @@ import type { HelperStatus } from '../runs/external-cli.ts';
  * group's triggers, which also react to a helper's name, so the notes below are added only when the owner asks for
  * delegation (owner decision 2026-12-07: a refusal says why and how to fix it instead of "no such tool").
  */
-export const delegationRequest = /delegat|orchestrat|multi-?agent|sub[- ]?agents?|other (?:assistants?|agents?)|交辦|委派|分派|分工|子智能體|子代理|多智能體|多個智能體|其他智能體/i;
+export const delegationRequest = /delegat|orchestrat|multi-?agent|sub[- ]?agents?|other (?:assistants?|agents?)|交辦|委派|分派|分工|子智能體|子代理(?!商)|多智能體|多個智能體|其他智能體/i;
 
 /** Owner's words ask for delegation. */
 export const asksForDelegation = (text: string) => delegationRequest.test(text);
@@ -21,14 +21,32 @@ export const orchestrationOffNote = 'OEP note: the owner asks for delegation, bu
   '(「觸發」), and send the request again. You may also do the work yourself.';
 
 /**
- * Note appended to an external helper's prompt when the owner asks it for delegation: OEP hands work to other agents
- * only from Gateway conversations.
+ * Turn-only note for a Gateway assistant without a project folder: OEP delegates only within a project folder, so the fix
+ * is to bind one. Sent only when the owner's message asks for delegation.
  */
-export function externalDelegationNote(provider: Provider) {
+export const noProjectFolderNote = 'OEP note: the owner asks for delegation, but this assistant has no project folder, and ' +
+  'OEP hands work to other assistants or helpers only within a project folder. Never answer that a tool does not exist. ' +
+  'Say in plain words that the owner can choose a folder in this assistant\'s settings, Project folder tab (「專案資料夾」), ' +
+  'and send the request again. You may also do the work yourself.';
+
+/** Why an external helper's conversation cannot lead to delegation even after switching back to LLM Gateway. */
+export type ExternalDelegationBlock = 'orchestration-off' | 'no-project-folder';
+
+/**
+ * Note appended to an external helper's prompt when the owner asks it for delegation: OEP hands work to other agents
+ * only from Gateway conversations of a folder-bound assistant whose orchestration is on, so the note names every step.
+ */
+export function externalDelegationNote(provider: Provider, block?: ExternalDelegationBlock) {
+  const extra = block === 'orchestration-off'
+    ? ' Orchestration is also turned off for this assistant: turn on "Orchestrate other assistants in its project" ' +
+      '(「在專案中協調其他智能體」) in its settings, Triggers tab (「觸發」), as well.'
+    : block === 'no-project-folder'
+      ? ' This assistant also has no project folder: choose one in its settings, Project folder tab (「專案資料夾」), as well.'
+      : '';
   return `\n\nOEP note: this conversation runs on ${helpers[provider].name}. From here OEP cannot hand work to another ` +
     'assistant or helper. If the owner asks for another agent or a sub agent, say so plainly, and that the fix is to switch ' +
     'this conversation\'s model back to LLM Gateway in the model picker under the message box and ask again: the project ' +
-    'assistant then delegates to a ready helper such as Codex or Claude Code. You may also do the work yourself here.';
+    'assistant then delegates to a ready helper such as Codex or Claude Code.' + extra + ' You may also do the work yourself here.';
 }
 
 export type HelperBlock = 'read-only-folder' | 'not-checked' | 'not-installed' | 'not-signed-in' | 'turned-off';

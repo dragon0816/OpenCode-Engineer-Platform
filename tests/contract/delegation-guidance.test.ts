@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { asksForDelegation, externalDelegationNote, helperBlock, orchestrationOffNote } from '../../apps/adapter/src/opencode/delegation-guidance.ts';
+import { asksForDelegation, externalDelegationNote, helperBlock, noProjectFolderNote, orchestrationOffNote } from '../../apps/adapter/src/opencode/delegation-guidance.ts';
 import { delegateTool, listSpecialistsTool } from '../../apps/adapter/src/opencode/permissions.ts';
 import { withheldTools } from '../../apps/adapter/src/opencode/tool-groups.ts';
 
@@ -16,7 +16,7 @@ test('delegation requests offer the on-demand delegation tools, including "sub a
     assert.ok(asksForDelegation(text), text);
   }
   // A plain turn keeps the tools out of the prompt.
-  for (const text of ['OK', 'Explain this function', 'Subagenda for the meeting']) {
+  for (const text of ['OK', 'Explain this function', 'Subagenda for the meeting', '列出子代理商的出貨量']) {
     assert.ok(withheldTools([], text).withheld.has(delegateTool), text);
     assert.ok(!asksForDelegation(text), text);
   }
@@ -47,4 +47,16 @@ test('a standing helper block names the first thing the owner has to fix', () =>
   assert.equal(helperBlock(true, false, { installation: 'unsupported', login: 'unknown' }), 'not-installed');
   assert.equal(helperBlock(true, false, { installation: 'detected', login: 'signedOut' }), 'not-signed-in');
   assert.equal(helperBlock(true, false, ready), 'turned-off');
+});
+
+test('the notes name every step: a missing project folder, and orchestration turned off behind a helper (review M1)', () => {
+  assert.match(noProjectFolderNote, /no project folder/);
+  assert.match(noProjectFolderNote, /「專案資料夾」/);
+  assert.match(noProjectFolderNote, /Never answer that a tool does not exist/);
+  const off = externalDelegationNote('codex_cli', 'orchestration-off');
+  assert.match(off, /back to LLM Gateway/);
+  assert.match(off, /「在專案中協調其他智能體」/);
+  assert.match(externalDelegationNote('codex_cli', 'no-project-folder'), /「專案資料夾」/);
+  assert.doesNotMatch(externalDelegationNote('codex_cli'), /「觸發」|「專案資料夾」/);
+  for (const note of [noProjectFolderNote, off]) assert.ok(note.length < 800, String(note.length));
 });

@@ -96,7 +96,7 @@ import { deliveryProven } from '../opencode/merged-messages.ts';
 import { ProjectMemory, projectCommandFingerprint } from '../runs/project-memory.ts';
 import { isProjectTestCommand, progressSummary, projectDocumentsTool } from '../runs/project-memory-format.ts';
 import { reservedDocumentPath } from '../runs/project-document-paths.ts';
-import { asksForDelegation, externalDelegationNote, orchestrationOffNote } from '../opencode/delegation-guidance.ts';
+import { asksForDelegation, externalDelegationNote, noProjectFolderNote, orchestrationOffNote } from '../opencode/delegation-guidance.ts';
 
 // Assistants get the builder tools with one of these Skills, and sandbox Python with the last two.
 const builderSkills = ['oep-workflow-builder', 'oep-skill-creator'];
@@ -1984,7 +1984,9 @@ export class ChatService {
           this.notify(session.id);
         }, capture, { timing, writerJob,
           // A helper cannot delegate further: when the owner asks it to, it says so and how to switch back (2026-12-07).
-          note: !delegation && asksForDelegation(input.text) ? externalDelegationNote(item.provider) : undefined,
+          // It also names the other step when the assistant has no folder or its orchestration is off (review M1).
+          note: !delegation && asksForDelegation(input.text) ? externalDelegationNote(item.provider, !project ? 'no-project-folder'
+            : this.delegations?.ledger.activeOrchestrator(project.assistant) === false ? 'orchestration-off' : undefined) : undefined,
           onJob: writerJob ? undefined : (pid, created) => {
             this.store.change(run.id, 'running', { external: { ...item, helperJob: { pid, projectIdentity } } });
             // The system's own creation time joins the record once it is known. Until then the PID is never signalled.
@@ -2821,9 +2823,12 @@ export class ChatService {
       }
       // A folder-bound assistant whose orchestration the owner turned off says why it cannot delegate and how to turn it
       // on, instead of "no such tool". Only a turn whose message asks for delegation carries it (owner decision 2026-12-07).
+      // An assistant without a project folder says it needs one (review M1).
       const orchestrationOff = !delegation && !task && scope.agentID !== 'main' && scope.origin === 'web' &&
-        Boolean(this.ledger.assistantProjects?.get(scope.agentID)) && asksForDelegation(input.text) &&
-        this.delegations?.ledger.activeOrchestrator(scope.agentID) === false ? orchestrationOffNote : '';
+        asksForDelegation(input.text)
+        ? !this.ledger.assistantProjects?.get(scope.agentID) ? noProjectFolderNote
+          : this.delegations?.ledger.activeOrchestrator(scope.agentID) === false ? orchestrationOffNote : ''
+        : '';
       // What belongs to this turn, then what is sent again with every turn (left out of earlier turns' messages when a
       // later request carries them as history: see withoutStandingContext).
       const additional = (projection: string | undefined) => turnContext(
