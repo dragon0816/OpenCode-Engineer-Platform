@@ -3921,7 +3921,7 @@ Branch `t3/cross-ai-handoff-context`. Owner decision of the same day: when the o
 - **Why.** Since the conversation is shared across AI switches, the helper receives the same Gateway reply automatically on its next turn; refusing the owner's explicit quote protected nothing and blocked a deliberate action.
 - **Unchanged.** A delegated task must still appear in the owner's message (`delegation.ts`), which is a different check with the same error code.
 - **Rejected.** Keeping both rules (incoherent); removing the quote check without masking (would let a quote skip the handoff sanitizer).
-- **Open.** Whether the company edition adds an internal-host mask to both paths, outside this repository.
+- **Company edition (owner, 2026-12-07: 「不要遮蔽」).** No internal-host mask is added to the handoff or quote paths; secrets are still masked as above.
 
 ## 2026-12-07 · Claude Code reads the bound project through `--add-dir`
 
