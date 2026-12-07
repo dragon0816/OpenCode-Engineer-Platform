@@ -180,7 +180,7 @@ export function bindProjectDialog(onSaved) {
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });
     else Object.assign(data, { name: name.value.trim(), instructions: instructions.value.trim(), revision: snapshot.revision });
     saving = fields.disabled = submit.disabled = cancel.disabled = true;
-    setText(status, repository ? message('project.cloning') : message('project.saving'));
+    setText(status, repository ? message('project.cloning-and-preparing') : message('server.project-folder-preparing'));
     let result;
     try {
       result = await request('/api/agents' + (entry ? '/' + entry.id : ''), { data, signal: controller.signal,

@@ -691,13 +691,13 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
         document.getElementById('agent-step-title').focus();
         return;
       }
-      setText(status, message('chat.saving'));
       const settings = Object.fromEntries(detailFields.filter((key) => draft[key] !== undefined &&
         (wizard || JSON.stringify(draft[key]) !== JSON.stringify(original[key]))).map((key) => [key, draft[key]]));
       const connection = tokenSetup ? { setupId: tokenSetup.setupId, ownerConfirmed: tokenSetup.ownerConfirmed === true } :
         channel && { accountId: channel.accountId, bindingRevision: channel.bindingRevision };
       const update = wizard ? { ...settings, revision: snapshot.revision, ...(connection && { channel: connection }) } :
         { ...settings, action: 'edit', revision: entry.revision };
+      setText(status, message(settings.projectFolder ? 'server.project-folder-preparing' : 'chat.saving'));
       const detail = Object.keys(settings).length || wizard ? await request(wizard ? '/api/agents' : '/api/agents/' + entry.id,
         { data: update }) : snapshot;
       const wasWizard = wizard;

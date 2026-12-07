@@ -10,7 +10,7 @@ import { helperReady } from '../runs/external-cli.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import type { AgentSettings, WebStore } from '../runs/web-store.ts';
 import { checkDirectory } from '../runs/workspace.ts';
-import { parseProjectFolder, projectDirectory, projectRootDirectory, type ProjectSelection } from '../runs/assistant-project-folders.ts';
+import { parseProjectFolder, projectRootDirectory, type ProjectSelection } from '../runs/assistant-project-folders.ts';
 import { automaticProjectPath, defaultProjectAssistant, defaultProjectsRoot, type ProjectLocale } from '../runs/project-creation.ts';
 import { projectHost, projectHostChoices } from '../runs/project-host.ts';
 import { ProjectGit, ProjectRepositories, projectRepoUrl, type Secrets } from '../runs/project-repository.ts';
@@ -175,7 +175,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
   async function cloneProject(agent: string, project: ProjectSelection | null | undefined, undo: (() => void)[]) {
     if (!project?.clone) return;
     if (!await projectHost(project.hostId ?? 'local')?.reachable()) throw new HttpError(409, 'project-host-unavailable');
-    const folder = projectDirectory(project.path, root);
+    const folder = projects.validateDirectory(project.path).path;
     const { record, rollback } = await repositories.clone(agent, folder, project.clone, project.defaultBranch ?? null);
     undo.push(rollback);
     return record;
@@ -302,22 +302,26 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     try {
       reserveProjectFolder(automatic, undo);
       const cloned = await cloneProject(id, project, undo);
-      const prepare = store.agentCreation(id, settings, () => {
-        const available = choices();
-        if (input.revision !== available.revision) throw stale();
-        validate(settings, available);
-        checkDirectory(parent);
-        for (const path of [folder, ...['sessions', 'model-work', 'artifacts'].map((name) => join(folder, name))]) {
-          mkdirSync(path);
-          created.push(path);
-          checkDirectory(path);
-        }
-      }, project ? () => projects.configure(id, project, undo, cloned) : undefined);
-      if (channel) {
-        if (channel.accountId && !telegram.channels().some(({ accountId, verified, state }) =>
-          accountId === channel.accountId && verified && state === 'disabled')) throw new HttpError(409, 'channel-binding-stale');
-        await telegram.configureChannel({ ...channel, agentId: id, confirmed: true }, browser, prepare);
-      } else store.createAgent(prepare);
+      const commit = async (seal?: () => void) => {
+        const prepare = store.agentCreation(id, settings, () => {
+          const available = choices();
+          if (input.revision !== available.revision) throw stale();
+          validate(settings, available);
+          checkDirectory(parent);
+          for (const path of [folder, ...['sessions', 'model-work', 'artifacts'].map((name) => join(folder, name))]) {
+            mkdirSync(path);
+            created.push(path);
+            checkDirectory(path);
+          }
+        }, seal);
+        if (channel) {
+          if (channel.accountId && !telegram.channels().some(({ accountId, verified, state }) =>
+            accountId === channel.accountId && verified && state === 'disabled')) throw new HttpError(409, 'channel-binding-stale');
+          await telegram.configureChannel({ ...channel, agentId: id, confirmed: true }, browser, prepare);
+        } else store.createAgent(prepare);
+      };
+      if (project) await projects.configure(id, project, commit, cloned);
+      else await commit();
     } catch (error) {
       if (!store.defaultWorkspace(id)) for (const path of created.reverse()) {
         try { rmdirSync(path); } catch { /* Only remove empty directories created by this request. */ }
@@ -346,7 +350,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
             throw new HttpError(409, 'agent-busy');
           }
         }
-        store.updateAgent(id, revision, {}, 'available', false, () => projects.handover(target, targetRevision, undo));
+        await projects.handover(target, targetRevision, seal => store.updateAgent(id, revision, {}, 'available', false, seal));
       } else if (action === 'edit') {
         if (!keys.length || keys.some((field) => !['projectFolder', 'projectCreation', ...fields].includes(field))) throw invalid();
         const settings = parseSettings(changes, runtime.redact, id !== 'main' && 'name' in changes);
@@ -361,8 +365,9 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         const cloned = await cloneProject(id, project, undo);
         const latest = store.agents().find((agent) => agent.id === id);
         if (latest?.revision !== revision) throw stale();
-        store.updateAgent(id, revision, settings, telegram.agentStatus(id), false,
-          project === undefined ? undefined : () => projects.configure(id, project, undo, cloned));
+        const commit = (seal?: () => void) => store.updateAgent(id, revision, settings, telegram.agentStatus(id), false, seal);
+        if (project === undefined) commit();
+        else await projects.configure(id, project, commit, cloned);
       } else if (action === 'delete' || action === 'archive') {
         if (keys.length) throw invalid();
         const current = store.agents().find((agent) => agent.id === id);
