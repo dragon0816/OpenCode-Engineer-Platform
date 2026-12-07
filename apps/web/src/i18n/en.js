@@ -2228,6 +2228,8 @@ export default {
   'terminal.session-name': '{name} {number}',
   'project.sidebar': 'Projects',
   'project.new': '＋ Add',
+  'project.binding': 'Binding project folder…',
+  'project.preparing-edits': 'Saving other changes to this assistant during preparation cancels the binding.',
   'project.creating': 'Creating project…',
   'project.create-title': 'Create project',
   'project.projects-root': 'Projects root',

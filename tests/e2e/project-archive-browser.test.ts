@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
@@ -181,9 +181,16 @@ test('creating a project and switching model providers leaves untouched settings
       await browser.command('Page.navigate', { url: adapter.pairURL() });
       await browser.ready("!document.querySelector('#new-project')?.disabled && document.querySelector('#limit-turnConcurrency')");
       await browser.evaluate(`window.prompts = []; window.confirm = text => { window.prompts.push(text); return false; }`);
-      const prepare = async (name: string, path: string) => {
+      const prepare = async (name: string, path: string, assistant?: string) => {
         await click('#new-project');
         await browser.ready("document.querySelector('#project-dialog').open && !document.querySelector('#project-create-fields').disabled");
+        if (assistant) {
+          await browser.evaluate(`(() => {
+            const select = ${get('#project-create-assistant')};
+            select.value = ${JSON.stringify(assistant)};
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+          })()`);
+        }
         await browser.evaluate(`(() => {
           for (const [selector, value] of Object.entries({
             '#project-create-project-name': ${JSON.stringify(name)},
@@ -196,24 +203,28 @@ test('creating a project and switching model providers leaves untouched settings
         })()`);
         await browser.ready("!document.querySelector('#project-create-submit').disabled");
       };
-      await prepare('Synthetic navigation', fixture);
-      const handle = adapter.listener.handle!;
-      const resume = Promise.withResolvers<void>();
-      adapter.listener.handle = (request, response) => {
-        if (request.method === 'POST' && request.url === '/api/agents') {
-          void resume.promise.then(() => handle(request, response));
-        } else handle(request, response);
+      const checkPreparation = async (route: string, label: RegExp, notice?: RegExp) => {
+        const handle = adapter.listener.handle!;
+        const resume = Promise.withResolvers<void>();
+        adapter.listener.handle = (request, response) => {
+          if (request.method === 'POST' && request.url === route) {
+            void resume.promise.then(() => handle(request, response));
+          } else handle(request, response);
+        };
+        try {
+          await click('#project-create-submit');
+          const submit = get('#project-create-submit');
+          assert.equal(await browser.evaluate(submit + '.disabled'), true);
+          assert.equal(await browser.evaluate(submit + '.getAttribute("aria-busy")'), 'true');
+          assert.match(await browser.evaluate<string>(submit + '.textContent'), label);
+          if (notice) assert.match(await browser.evaluate<string>(get('#project-create-status') + '.textContent'), notice);
+        } finally {
+          adapter.listener.handle = handle;
+          resume.resolve();
+        }
       };
-      try {
-        await click('#project-create-submit');
-        const submit = get('#project-create-submit');
-        assert.equal(await browser.evaluate(submit + '.disabled'), true);
-        assert.equal(await browser.evaluate(submit + '.getAttribute("aria-busy")'), 'true');
-        assert.match(await browser.evaluate<string>(submit + '.textContent'), /正在建立專案/);
-      } finally {
-        adapter.listener.handle = handle;
-        resume.resolve();
-      }
+      await prepare('Synthetic navigation', fixture);
+      await checkPreparation('/api/agents', /正在建立專案/);
       await browser.ready("!document.querySelector('#project-dialog').open && document.querySelector('#top-agent').textContent.includes('Synthetic navigation')");
       await click('#open-settings');
       await click('#settings-nav [data-section="model"]');
@@ -233,15 +244,19 @@ test('creating a project and switching model providers leaves untouched settings
       mkdirSync(nested);
       await prepare('Synthetic overlap', nested);
       await click('#project-create-submit');
-      await browser.ready(get('#project-create-status') + '.textContent.includes(' + JSON.stringify(basename(fixture)) + ')');
+      await browser.ready(get('#project-create-status') + '.textContent.includes(' + JSON.stringify('Synthetic navigation Coding 智能體') + ')');
       assert.equal(await browser.evaluate(get('#project-dialog') + '.open'), true);
       assert.equal(await browser.evaluate(get('#project-create-submit') + '.disabled'), false);
       assert.equal(await browser.evaluate(get('#project-create-submit') + '.hasAttribute("aria-busy")'), false);
       await click('#project-create-cancel');
 
       // Sharing an active project's folder still gives the second assistant read access.
-      await prepare('Synthetic read-only', fixture);
-      await click('#project-create-submit');
+      const readerId = 'synthetic-reader';
+      const store = new WebStore(file);
+      try { store.createAgent(store.agentCreation(readerId, { name: 'Synthetic read-only' }, () => {})); }
+      finally { store.close(); }
+      await prepare('Synthetic read-only', fixture, readerId);
+      await checkPreparation('/api/agents/' + readerId, /正在綁定專案資料夾/, /儲存此智能體的其他變更/);
       await browser.ready("!document.querySelector('#project-dialog').open && document.querySelector('#top-agent').textContent.includes('Synthetic read-only')");
       using db = new DatabaseSync(file);
       const reader = db.prepare("SELECT agent_id FROM assistant_project_folders WHERE access='read'").get();

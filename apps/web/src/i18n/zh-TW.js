@@ -2223,6 +2223,8 @@ export default {
   'terminal.session-name': '{name} {number}',
   'project.sidebar': '專案',
   'project.new': '＋ 新增',
+  'project.binding': '正在綁定專案資料夾…',
+  'project.preparing-edits': '準備期間若儲存此智能體的其他變更，將取消這次綁定。',
   'project.creating': '正在建立專案…',
   'project.create-title': '建立專案',
   'project.projects-root': '專案根目錄',

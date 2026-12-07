@@ -1,4 +1,4 @@
-import { bindFilePicker, message, optionText, resolveText, setAttribute, setText, t } from './i18n.js';
+import { bindFilePicker, joinText, message, optionText, resolveText, setAttribute, setText, t } from './i18n.js';
 import { errorText, request } from './api.js';
 import { classificationControl, gatewayModelOption, groupModelOptions, modelChoice, openExternalLogin } from './external-helpers.js';
 import { cancelTelegramSetup, setupReady, telegramSetup } from './telegram-setup.js';
@@ -697,7 +697,9 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
         channel && { accountId: channel.accountId, bindingRevision: channel.bindingRevision };
       const update = wizard ? { ...settings, revision: snapshot.revision, ...(connection && { channel: connection }) } :
         { ...settings, action: 'edit', revision: entry.revision };
-      setText(status, message(settings.projectFolder ? 'server.project-folder-preparing' : 'chat.saving'));
+      setText(status, settings.projectFolder && !wizard ?
+        joinText([message('server.project-folder-preparing'), message('project.preparing-edits')], ' ') :
+        message(settings.projectFolder ? 'server.project-folder-preparing' : 'chat.saving'));
       const detail = Object.keys(settings).length || wizard ? await request(wizard ? '/api/agents' : '/api/agents/' + entry.id,
         { data: update }) : snapshot;
       const wasWizard = wizard;
