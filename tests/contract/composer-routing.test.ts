@@ -216,6 +216,7 @@ function composerPage(createSession: () => Promise<{ id: string }>) {
     current: conversation('previous', true) as ReturnType<typeof conversation> | undefined, arriving: undefined as { held: boolean | string } | undefined,
     prompt, send, sendWhileRunning: { hidden: false, disabled: false }, sendMode: { value: '' }, cancelTurn: { hidden: true, disabled: true },
     crypto, stopped: false, projectBusy: false, sending: false, submitted: new Map(), replies: new Map(), drafts,
+    newSessionSelection: undefined,
     knownSessions: new Map<string, object>([['previous', {}], ['other', {}]]),
     assistantEntries: [{ id: 'main', workspaces: [{ id: 'workspace', isDefault: true }] }], agentEditor: { leave: () => true },
     narrowNavigation: { matches: false }, sessionsPath: () => '/sessions', renderAgents: noOp, renderSessions: noOp,

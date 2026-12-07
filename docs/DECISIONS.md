@@ -3688,3 +3688,11 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Before closing the chat database, wait for any outstanding Windows helper process-identity updates. A late update could otherwise read the closed run ledger after Gemini completed.
 
 [ACP](https://antigravity.google/docs/cli/acp/) · [CLI permissions](https://antigravity.google/docs/permissions/?tab=cli) · [CLI execution modes](https://antigravity.google/docs/cli/modes/)
+
+## 2026-12-07 Store picker choices with the conversation
+
+- Snapshot the assistant default when the workbench creates a conversation. Save picker and Gateway recovery changes on that conversation. Legacy sessions without an explicit choice can continue to inherit the assistant's provider. Existing Gateway aliases and pending updates remain readable. Forked messages carry the source conversation’s explicit model choice.
+- Persist favorites in the owner’s OEP ledger. Provider catalogs are cached in the service by provider, CLI version and executable. Rechecking a provider refreshes the cache through bounded CLI help, model listing, Codex app-server metadata or Antigravity ACP session configuration. The catalog probe sends no prompt. Account-specific model availability can still change between a catalog read and a turn.
+- Send the selected model and advertised effort through the helper’s supported flags or ACP options. Store the choice in the helper input snapshot so a queued run can detect a change. Preserve implicit defaults for historical run digests and existing helper sessions.
+
+[Codex model metadata](https://developers.openai.com/codex/app-server/) · [Claude Code model configuration](https://code.claude.com/docs/en/model-config) · [Cursor CLI model listing](https://cursor.com/changelog/page/13) · [Gemini CLI model selection](https://geminicli.com/docs/cli/cli-reference/) · [ACP session configuration](https://agentclientprotocol.com/protocol/v1/session-config-options)

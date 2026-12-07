@@ -18,7 +18,7 @@ For a separately provided Gateway, use **{{path:7}}** and enter the address and 
 
 You can open OEP and use Settings, project folders, Doctor and bundled help while the Gateway is stopped or before you configure it. On **{{path:8}}**, enable an external helper and sign in with its provider account. The Gateway connection form is available from **{{path:1}}**.
 
-When the assistant uses an unavailable Gateway, the composer offers to switch that assistant to an enabled, signed-in helper. If none is ready, the same action opens the providers page. You can also choose a helper under **{{path:9}}**, including before you send the first message on the empty Chat page. The change applies to the selected assistant, including Main.
+When the conversation uses an unavailable Gateway, the composer offers to switch to an enabled, signed-in helper. If none is ready, the same action opens the providers page. You can also choose a helper under **{{path:9}}**, including before sending the first message in Main. Save future defaults in Assistant settings.
 
 Open **{{path:10}}** to check Gateway, helper and settings status. Ask your helper about OEP setup or troubleshooting to use the public help it receives. Helpers with the OEP help tools can also check live status.
 
@@ -31,6 +31,6 @@ Open **{{path:10}}** to check Gateway, helper and settings status. Ask your help
 
 Gateway 停止或尚未設定時，仍可開啟 OEP，使用設定、專案資料夾、Doctor 和內建說明。到「{{path:8}}」啟用外部幫手，再用該提供者的帳號登入。需要設定 Gateway 時，可從「{{path:1}}」開啟連線表單。
 
-如果目前的助理使用的 Gateway 無法連線，輸入區會提供按鈕，將助理切換為已啟用且登入的外部幫手。若目前沒有可用的幫手，按鈕會開啟模型提供者。也可以從「{{path:9}}」選擇幫手，即使空白對話尚未送出第一則訊息也可以。變更會套用至目前的助理，包含 Main。
+如果目前對話使用的 Gateway 無法連線，輸入區會提供按鈕，將對話切換為已啟用且登入的外部幫手。若目前沒有可用的幫手，按鈕會開啟模型提供者。也可以從「{{path:9}}」選擇幫手，包含尚未送出第一則訊息的 Main 對話。日後新對話的預設值可從助理設定儲存。
 
 到「{{path:10}}」查看 Gateway、外部幫手及設定的狀態。也可向幫手詢問 OEP 的設定或故障排除，使用它取得的公開說明。支援 OEP 說明工具的幫手也可以查詢即時狀態。

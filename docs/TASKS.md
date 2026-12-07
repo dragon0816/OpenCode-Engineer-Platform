@@ -10,6 +10,11 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 對話模型選單（2026-12-07）
+
+- [x] 在輸入區以提供者、搜尋、收藏、快捷鍵及可用的推理強度選擇對話模型。支援繁中、英文及窄版畫面。助理設定可指定日後對話的預設值。
+- [x] 重新檢查提供者時刷新模型資料，並用合成 CLI 驗證模型選擇傳給各提供者。 [模型使用說明](help/usage/settings-providers.md) · [決策紀錄](DECISIONS.md#2026-12-07-store-picker-choices-with-the-conversation)
+
 ### Gateway 離線時使用 OEP（2026-12-07）
 
 - [x] 首次啟動直接進入工作台，Gateway 設定從模型提供者開啟。Gateway 未設定或連線中斷時仍可開啟設定、專案、Doctor 和說明。

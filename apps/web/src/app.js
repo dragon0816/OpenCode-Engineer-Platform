@@ -27,8 +27,7 @@ import { bindSecretEntry } from './secret-entry.js';
 import { bindLlmGateway } from './llm-gateway.js';
 import { bindGatewayDetect, bindGatewaySetup, bindGatewaySettings, bindGatewaySearch, bindBrowserSearch, bindWebLookupAudit, confirmGatewayApply,
   checkSavedGateway, reloadAfterRestart, searchFallbackText, searchIssueText } from './gateway-setup.js';
-import { bindExternalSettings, classificationControl, externalModelBlock, gatewayModelOption, groupModelOptions, modelChoice,
-  openExternalLogin } from './external-helpers.js';
+import { bindExternalSettings, classificationControl, externalModelBlock, gatewayModelOption } from './external-helpers.js';
 import { pastedLocalPaths } from './local-paths.js';
 import { bindReaderLinks, htmlFile, renderHTML, standaloneHTML } from './document-preview.js';
 import { officeFile, renderOffice } from './office-preview.js';
@@ -40,6 +39,7 @@ import { bindProjectTerminal, projectWriterStatus, stopProjectWriter, stopWriter
 import { bindCommandBlocks } from './command-block.js';
 import { enteredMarker, routedEntry, steerFollowUp, steerFollowUpLabel, visibleRouted, waitingRouted } from './routed-messages.js';
 import { submitWithResend } from './turn-submit.js';
+import { bindModelPicker, effortLabel } from './model-picker.js';
 
 document.getElementById('capability-mcp-panel').append(document.getElementById('capability-mcp-content').content);
 document.getElementById('settings-mcp').append(document.getElementById('mcp-knowledge-group'));
@@ -54,7 +54,7 @@ let projectBusy = false;
 let assistantEntries = [];
 let externalModels = [];
 let gatewayUnavailable = false;
-let newSessionAlias;
+let newSessionSelection;
 let newSessionModelUpdating = false;
 let attachmentPolicy;
 const sessionScopes = new Map();
@@ -68,6 +68,15 @@ const mainAssistant = () => assistantEntries.find(({ id }) => id === 'main');
 const composerAssistant = () => current ? sessionAgent(current.id) : mainAssistant();
 const composerModelUpdating = () => Boolean(current ? current.aliasUpdating : newSessionModelUpdating);
 const readyHelper = () => externalModels.find(({ available }) => available);
+function composerSelection() {
+  const session = current && knownSessions.get(current.id);
+  const assistant = composerAssistant();
+  const source = assistant?.modelSource ?? 'gateway';
+  const explicit = session?.modelSelection ?? (!current ? newSessionSelection : undefined);
+  if (explicit) return explicit;
+  if (source !== 'gateway') return assistant?.helperModel ?? { provider: source, model: null };
+  return { provider: source, model: session?.alias ?? assistant?.defaultModel ?? modelSettings?.defaultAlias ?? null };
+}
 const pick = find('pick');
 const composerAgentSettings = find('composer-agent-settings');
 const attachMenu = find('attach-menu');
@@ -193,9 +202,9 @@ function runningID(context) {
 function setControls() {
   const assistant = composerAssistant();
   syncProjectControls(assistant);
-  const unavailableExternal = Boolean(assistant && assistant.modelSource !== 'gateway' &&
-    !externalModels.some(({ provider, available }) => provider === assistant.modelSource && available));
-  const needsHelper = Boolean(assistant?.modelSource === 'gateway' && gatewayUnavailable);
+  const source = composerSelection().provider;
+  const unavailableExternal = source !== 'gateway' && !externalModels.some(({ provider, available }) => provider === source && available);
+  const needsHelper = Boolean(assistant && source === 'gateway' && gatewayUnavailable);
   const inactive = assistant?.state === 'archived';
   // While a conversation is being opened, the composer is no longer the previous conversation's: no Stop for its turn.
   const cancellable = !arriving && !stopped && Boolean(runningID(current));
@@ -211,7 +220,7 @@ function setControls() {
   // Without a session the owner can still type: sending starts a Main session first.
   prompt.disabled = (!current && !canStartMainSession()) || stopped || inactive;
   const choosingModel = composerModelUpdating();
-  find('session-alias').disabled = !assistant || !modelSettings && !externalModels.length || choosingModel || stopped || inactive || Boolean(arriving);
+  find('open-model-picker').disabled = !assistant || !modelSettings && !externalModels.length || choosingModel || stopped || inactive || Boolean(arriving);
   find('session-gateway-status').hidden = !needsHelper;
   const gatewayAction = find('session-gateway-action');
   gatewayAction.disabled = choosingModel || stopped || inactive || Boolean(arriving);
@@ -1881,6 +1890,7 @@ document.addEventListener('keydown', (event) => {
 });
 
 function select(id) {
+  sessionPicker.close();
   if (!closePanel(false)) return;
   clearKeptNote();
   // Opening another conversation gives up one that is still being created or loaded; nothing typed is lost.
@@ -3091,8 +3101,10 @@ function updateAgents(entries, choices) {
   // Notes like 「可以選用的助理：…」 follow every grant change, also one made in 管理存取 or the assistant settings.
   refreshAssistantsNotes(entries);
   const currentAgent = composerAssistant();
+  const nextAgent = entries.find(({ id }) => id === currentAgent?.id);
   const modelsChanged = JSON.stringify(choices) !== JSON.stringify(externalModels) ||
-    currentAgent?.modelSource !== entries.find(({ id }) => id === currentAgent?.id)?.modelSource;
+    currentAgent?.modelSource !== nextAgent?.modelSource || currentAgent?.defaultModel !== nextAgent?.defaultModel ||
+    JSON.stringify(currentAgent?.helperModel) !== JSON.stringify(nextAgent?.helperModel);
   externalModels = choices;
   if (JSON.stringify(entries) === JSON.stringify(assistantEntries)) {
     if (modelsChanged && !composerModelUpdating()) {
@@ -3164,7 +3176,8 @@ function appearanceDirty() {
   return savedAppearance && (theme.value !== savedAppearance.theme || density.value !== savedAppearance.density);
 }
 const defaultAlias = find('default-alias');
-const sessionAlias = find('session-alias');
+const modelTrigger = find('open-model-picker');
+const sessionPicker = bindModelPicker(modelTrigger, chooseComposerModel);
 const modelStatus = find('model-settings-status');
 const modelUnsaved = find('model-unsaved');
 const modelList = find('model-health');
@@ -3184,20 +3197,27 @@ function updateDefaultAliasOptions(preferred) {
 }
 function updateSessionAlias() {
   const session = current && knownSessions.get(current.id);
-  const assistant = composerAssistant();
-  const source = assistant?.modelSource ?? 'gateway';
+  const selection = composerSelection();
+  const source = selection.provider;
   const external = externalModels.find(({ provider }) => provider === source);
   const available = new Set(modelSettings?.aliases.map(({ alias }) => alias));
   const aliases = modelSettings ? [...new Set([...modelSettings.selected, ...available])].filter((alias) => available.has(alias)) : [];
   const fallback = !external && session && modelSettings && !aliases.includes(session.alias) ? modelSettings.defaultAlias : undefined;
-  const draftAlias = [newSessionAlias, assistant?.defaultModel, modelSettings?.defaultAlias].find(alias => available.has(alias));
-  groupModelOptions(sessionAlias, aliases.map((alias) => gatewayModelOption(alias, modelSettings.modelNotes,
-    alias === modelSettings.defaultAlias ? message('chat.default-in-settings-model', { model: alias }) : alias)), externalModels,
-    modelChoice(source, fallback ?? session?.alias ?? draftAlias));
+  const selected = source === 'gateway' ? { ...selection, model: fallback ??
+    (available.has(selection.model) ? selection.model : modelSettings?.defaultAlias) } : selection;
+  const gateway = { id: 'gateway', name: message('providers.gateway'), available: Boolean(aliases.length), models: aliases.map(id => {
+    const { note, mappedModel } = modelSettings.modelNotes?.[id] ?? {};
+    return { id, note: note ? '· ' + note : mappedModel && mappedModel !== id ? message('model.mapped-to', { model: mappedModel }) : undefined };
+  }) };
+  const providers = externalModels.filter(({ enabled }) => enabled).map(option => ({ id: option.provider, name: option.name,
+    available: option.available, models: [{ id: null }, ...(option.models ?? [])] }));
+  sessionPicker.update([gateway, ...providers], selected);
   find('session-model-hint').hidden = Boolean(external) || aliases.length !== 1 || modelSettings.selected.length !== 1;
-  if (modelSettings) setText(model, external?.name ?? session?.alias ?? draftAlias ?? modelSettings.defaultAlias);
+  const display = external?.models?.find(({ id }) => id === selected.model)?.name ?? selected.model ?? external?.name;
+  setText(find('composer-model-name'), joinText([display, selected.effort && effortLabel(selected.effort)]));
+  if (display) setText(model, display);
   setText(find('model-source'), external ? message('externalHelpers.settings.title') : message('ui.external-model-service'));
-  setText(find('session-model-help'), external ? message('externalHelpers.models.appliesToAssistant') : message('ui.changes-apply-to-the-next-message'));
+  setText(find('session-model-help'), message('ui.changes-apply-to-the-next-message'));
   const externalStatus = find('session-external-model-status');
   externalStatus.hidden = !external || external.available;
   setText(find('session-external-model-reason'), external ? externalModelBlock(external) : '');
@@ -3533,52 +3553,42 @@ async function restartModels(value) {
 }
 modelRestart.addEventListener('click', () => void restartModels(modelSettings));
 window.addEventListener('pagehide', cancelModelRetry);
-async function chooseComposerModel(alias) {
+async function chooseComposerModel(selection) {
   const context = current;
   const status = find('session-model-status');
   const assistant = composerAssistant();
-  if (!assistant || !alias || sessionAlias.disabled) return;
-  const external = externalModels.find(({ provider }) => modelChoice(provider) === alias);
-  const source = external?.provider ?? 'gateway';
-  let openLogin = false;
+  if (!assistant || modelTrigger.disabled) return false;
   if (context) context.aliasUpdating = true;
   else newSessionModelUpdating = true;
   setControls();
   try {
-    if (assistant.modelSource !== source) {
-      await request('/api/agents/' + assistant.id, { data: { action: 'edit', revision: assistant.revision, modelSource: source,
-        ...(external ? {} : { defaultModel: alias }) } });
-      await refreshAgents();
-    }
-    if (external) openLogin = external.status.login !== 'signedIn';
-    else if (context) {
-      const session = await request(`${context.path}/model`, { data: { alias } });
+    if (context) {
+      const session = await request(`${context.path}/model`, { data: { selection } });
       knownSessions.set(session.id, session);
+      context.modelFallback = undefined;
+    } else {
+      newSessionSelection = selection;
     }
-    if (context) context.modelFallback = undefined;
-    else newSessionAlias = external ? undefined : alias;
     if (current === context) setText(status, message('chat.model-switched'));
+    return true;
   } catch (error) {
     if (current === context) setText(status, error.detail?.code === 'model-change-busy' ? message('chat.wait-for-this-turn-to-finish') :
       errorText(error, message('chat.could-not-switch-models-try-again')));
+    return false;
   } finally {
     if (context) context.aliasUpdating = false;
     else newSessionModelUpdating = false;
     setControls();
-    if (current === context) {
-      updateSessionAlias();
-      if (openLogin) openExternalLogin(external, sessionAlias, () => void refreshAgents().catch(() => {}));
-    }
+    if (current === context) updateSessionAlias();
   }
 }
-sessionAlias.addEventListener('change', () => void chooseComposerModel(sessionAlias.value));
 find('session-gateway-action').addEventListener('click', () => {
   const helper = readyHelper();
-  if (helper) void chooseComposerModel(modelChoice(helper.provider));
+  if (helper) void chooseComposerModel({ provider: helper.provider, model: null });
   else if (openAgentSettings('model')) selectProvider(externalModels[0]?.provider ?? 'gateway');
 });
 find('session-external-model-settings').addEventListener('click', () => {
-  if (openAgentSettings('model')) selectProvider(composerAssistant()?.modelSource ?? 'gateway');
+  if (openAgentSettings('model')) selectProvider(composerSelection().provider);
 });
 function modelSelectionDirty() {
   return modelSettings && (defaultAlias.value !== modelSettings.configuredDefaultAlias ||
@@ -4180,8 +4190,7 @@ async function createAgentSession(agentId) {
   const assistant = assistantEntries.find(({ id }) => id === agentId);
   const workspaceId = assistant?.workspaces.find(({ isDefault }) => isDefault)?.id;
   const startingMain = !current && agentId === 'main';
-  const alias = startingMain && assistant?.modelSource === 'gateway' &&
-    modelSettings?.aliases.some(model => model.alias === newSessionAlias) ? newSessionAlias : undefined;
+  const selection = startingMain ? newSessionSelection : undefined;
   if (projectBusy || stopped || !workspaceId || !agentEditor.leave()) return;
   find('open-chat').click();
   if (find('chat-view').hidden) return;
@@ -4190,8 +4199,8 @@ async function createAgentSession(agentId) {
   let opened;
   try {
     opened = await arriveIn(async () => {
-      const session = await request(sessionsPath(agentId, workspaceId), { data: alias ? { alias } : {} });
-      if (startingMain) newSessionAlias = undefined;
+      const session = await request(sessionsPath(agentId, workspaceId), { data: selection ? { modelSelection: selection } : { freezeModel: true } });
+      if (startingMain) newSessionSelection = undefined;
       addSession(session, agentId, workspaceId);
       find('session-search').value = '';
       return session.id;

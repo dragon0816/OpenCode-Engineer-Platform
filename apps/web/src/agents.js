@@ -11,7 +11,7 @@ export function vaultChoiceName({ title, gitRemote, localEdition }) {
 
 const steps = ['basic', 'model', 'knowledge', 'ability', 'channel', 'trigger', 'confirm'];
 const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability', 'project'];
-const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch', 'projectFolder'];
+const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch', 'projectFolder'];
 const stepLabels = { basic: message('agents.step-basic'), model: message('agents.tab-model'), knowledge: message('agents.tab-knowledge'),
   ability: message('agents.tab-ability'), channel: message('agents.tab-channel'), trigger: message('agents.tab-trigger'), confirm: message('agents.step-confirm') };
 const tabLabels = { ...stepLabels, basic: message('agents.tab-basic'), project: message('project.folder') };
@@ -365,8 +365,53 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       choices.push(optionText(message('agents.model-unavailable', { model: draft.defaultModel }), draft.defaultModel));
     }
     groupModelOptions(select, choices, snapshot.externalModels, modelChoice(draft.modelSource, draft.defaultModel));
+    const helper = node('div', undefined, 'settings-form');
+    const helperSelect = node('select');
+    helperSelect.id = 'agent-helper-model';
+    const helperLabel = node('label', message('ui.model'));
+    helperLabel.append(helperSelect);
+    const effortSelect = node('select');
+    effortSelect.id = 'agent-helper-effort';
+    const effortLabel = node('label', message('modelPicker.effort'));
+    effortLabel.append(effortSelect);
+    helper.append(helperLabel, effortLabel);
+    parent.append(helper);
+    const currentHelper = () => snapshot.externalModels.find(({ provider }) => modelChoice(provider) === select.value);
+    function updateEffort(preferred) {
+      const setting = currentHelper();
+      const model = setting?.models?.find(({ id }) => id === helperSelect.value);
+      const levels = model?.efforts ?? [];
+      effortLabel.hidden = !levels.length;
+      effortSelect.replaceChildren(optionText(message('modelPicker.automatic'), ''),
+        ...levels.map(level => optionText(message('modelPicker.effort.' + level), level)));
+      effortSelect.value = levels.includes(preferred) ? preferred : '';
+    }
+    function updateHelper(preferred) {
+      const setting = currentHelper();
+      helper.hidden = !setting;
+      const models = setting?.models ?? [];
+      helperSelect.replaceChildren(optionText(message('modelPicker.automatic'), ''),
+        ...models.map(({ id, name }) => optionText(name ?? id, id)));
+      if (preferred?.model && !models.some(({ id }) => id === preferred.model)) {
+        helperSelect.append(optionText(message('agents.model-unavailable', { model: preferred.model }), preferred.model));
+      }
+      helperSelect.value = preferred?.model ?? '';
+      updateEffort(preferred?.effort);
+    }
+    updateHelper(draft.helperModel?.provider === currentHelper()?.provider ? draft.helperModel : undefined);
+    helperSelect.addEventListener('change', () => updateEffort());
+    controls.set('helperModel', { read() {
+      const setting = currentHelper();
+      if (!setting) return;
+      const model = helperSelect.value || null;
+      const effort = effortSelect.value || (model && !setting.models?.some(({ id }) => id === model) && draft.helperModel?.model === model
+        ? draft.helperModel.effort : undefined);
+      if (!model && draft.modelSource === setting.provider && !draft.helperModel) return;
+      return { provider: setting.provider, model, ...(effort && { effort }) };
+    } });
     select.addEventListener('change', () => {
-      const setting = snapshot.externalModels.find(({ provider }) => modelChoice(provider) === select.value);
+      const setting = currentHelper();
+      updateHelper(setting?.provider === draft.helperModel?.provider ? draft.helperModel : undefined);
       if (setting?.enabled && setting.status.login !== 'signedIn') {
         openExternalLogin(setting, select, (next) => { setting.status = next; void onChange().catch(() => {}); });
       }
@@ -510,7 +555,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     for (const [label, value] of [
       [message('ui.assistant-name'), draft.name], [message('agents.folders'), message('agents.new-folder')],
       [message('project.folder'), draft.projectFolder?.path],
-      [fieldLabels.defaultModel, snapshot.externalModels.find(({ provider }) => provider === draft.modelSource)?.name ||
+      [fieldLabels.defaultModel, draft.helperModel?.model || snapshot.externalModels.find(({ provider }) => provider === draft.modelSource)?.name ||
         draft.defaultModel || message('agents.follow-global')],
       [message('agents.read-vaults'), lists(draft.knowledgeReads, snapshot.vaults, 'title')],
       [message('ui.external-tools'), lists(draft.mcpGrants, snapshot.tools, 'name')],
@@ -532,7 +577,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     for (const key of detailFields) {
       const control = controls.get(key);
       if (!control || key === 'avatar') continue;
-      if (key === 'projectFolder') next[key] = control.read();
+      if (key === 'projectFolder' || key === 'helperModel') next[key] = control.read();
       else if (control.type === 'checkbox') next[key] = control.checked;
       else if (Array.isArray(control)) next[key] = control.filter(({ checked }) => checked).map(({ value }) => value).sort();
       else if (key === 'defaultModel') {
@@ -778,6 +823,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
           introduction: resolveText(agentIntroduction(source)), instructions: source.instructions,
           defaultModel: detail.models.includes(source.defaultModel) ? source.defaultModel : null,
           modelSource: source.modelSource,
+          helperModel: source.helperModel,
           knowledgeReads: source.knowledgeReads.filter((read) => detail.vaults.some(({ id }) => id === read)) });
         draft.name = draft.name.slice(0, 80);
         if (source.hasAvatar) {

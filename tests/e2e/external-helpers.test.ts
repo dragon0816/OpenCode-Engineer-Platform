@@ -36,9 +36,12 @@ import { webAPI } from './web-api.ts';
 import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
 
-test('an empty Main conversation can choose a helper and reach Doctor with the Gateway down', { timeout: 90_000 }, async () => {
+test('an empty Main conversation can choose a helper and reach Doctor with the Gateway down', { timeout: 120_000 }, async () => {
   const root = dataDirectory();
-  const { executor, launched } = memoryHelper(root);
+  const { executor, launched } = memoryHelper(root, undefined, undefined, undefined, [
+    { id: 'synthetic-codex-a', name: 'Synthetic Atlas', efforts: ['low', 'high'], defaultEffort: 'low' },
+    { id: 'synthetic-codex-b', name: 'Synthetic Birch' },
+  ]);
   const initial = 'synthetic-default';
   const alternate = 'synthetic-alternate';
   const runtime = Object.assign(helperAdapterRuntime(root, initial), {
@@ -55,15 +58,17 @@ test('an empty Main conversation can choose a helper and reach Doctor with the G
       await page!.ready(`${element(selector)}?.checkVisibility() && !${element(selector)}.disabled`, 25_000);
       await page!.evaluate(`${element(selector)}.click()`);
     };
-    const model = element('#session-alias');
+    const model = element('#open-model-picker');
+    const modelName = element('#composer-model-name');
     const recovery = element('#session-gateway-reason');
     await page.command('Page.navigate', { url: adapter.pairURL() });
     await page.ready(`${recovery}?.checkVisibility() && !${model}.disabled`, 25_000);
     assert.equal(await page.evaluate('Boolean(document.querySelector("#gateway-setup[open]"))'), false);
     assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
-    assert.equal(await page.evaluate(`${model}.value`), initial);
-    await page.evaluate(`${model}.value = ${JSON.stringify(alternate)}; ${model}.dispatchEvent(new Event('change'))`);
-    await page.ready(`${model}.value === ${JSON.stringify(alternate)} && !${model}.disabled`);
+    assert.equal(await page.evaluate(`${modelName}.textContent`), initial);
+    await click('#open-model-picker');
+    await click(`[data-model-choice="${alternate}"]`);
+    await page.ready(`${modelName}.textContent === ${JSON.stringify(alternate)} && !${model}.disabled`);
     assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
     await selectLocale(page, 'zh-TW');
     await page.ready(`${recovery}.textContent.includes('目前無法使用 Gateway')`);
@@ -82,14 +87,54 @@ test('an empty Main conversation can choose a helper and reach Doctor with the G
     await page.ready(`${recovery}.textContent.includes('The Gateway is unavailable') && ` +
       `${element('#session-gateway-action')}.textContent.includes('Codex')`, 25_000);
     await click('#session-gateway-action');
-    await page.ready(`${model}.value === 'external:codex_cli' && !${model}.disabled && !${recovery}.checkVisibility()`);
+    await page.ready(`${modelName}.textContent === 'Codex' && !${model}.disabled && !${recovery}.checkVisibility()`);
     assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
+    await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await click('#open-model-picker');
+    const search = element('#model-picker-search');
+    await page.evaluate(`${search}.value = 'atlas'; ${search}.dispatchEvent(new Event('input'))`);
+    await page.ready(`${element('[data-model-choice="synthetic-codex-a"]')}?.checkVisibility() &&
+      !${element('[data-model-choice="synthetic-codex-b"]')}`);
+    assert.equal(await page.evaluate(`(() => {
+      const panel = ${element('#model-picker')};
+      const area = panel.getBoundingClientRect();
+      return area.left >= 0 && area.right <= innerWidth && panel.scrollWidth <= panel.clientWidth;
+    })()`), true);
+    await click('[data-model-favorite="synthetic-codex-a"]');
+    await page.ready(`${element('[data-model-favorite="synthetic-codex-a"]')}.getAttribute('aria-pressed') === 'true'`);
+    await click('[data-model-provider="favorites"]');
+    await page.ready(`${element('[data-model-choice="synthetic-codex-a"]')}?.checkVisibility()`);
+    await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: '1', code: 'Digit1', modifiers: 2, windowsVirtualKeyCode: 49 });
+    await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: '1', code: 'Digit1', modifiers: 2, windowsVirtualKeyCode: 49 });
+    await page.ready(`${element('[data-effort="low"]')}?.getAttribute('aria-pressed') === 'true'`);
+    await click('[data-effort="high"]');
+    await page.ready(`${modelName}.textContent.includes('High') && ${element('[data-effort="high"]')}?.getAttribute('aria-pressed') === 'true'`);
+    await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await page.ready(`!${element('#model-picker')}.matches(':popover-open') && document.activeElement === ${model}`);
     await page.evaluate(`${element('#prompt')}.value = 'Synthetic offline conversation'`);
     await click('#send');
     await page.ready("document.querySelector('#messages').textContent.includes('Synthetic external reply')", 25_000);
     assert.equal(launched.length, 1);
     const { agents } = await (await api.get('/api/agents')).json();
-    assert.equal(agents.find((item: { id: string }) => item.id === 'main').modelSource, provider);
+    const main = agents.find((item: { id: string }) => item.id === 'main');
+    assert.equal(main.modelSource, 'gateway');
+    const sessions = await (await api.get(`/api/agents/main/workspaces/${main.workspaces[0].id}/sessions`)).json();
+    assert.deepEqual(sessions[0].modelSelection, { provider, model: 'synthetic-codex-a', effort: 'high' });
+    assert.deepEqual(await (await api.get('/api/model-favorites')).json(), [{ provider, model: 'synthetic-codex-a' }]);
+    await click('#composer-agent-settings');
+    await click('#agent-tab-model');
+    const change = (selector: string, value: string) => page!.evaluate(
+      `${element(selector)}.value = ${JSON.stringify(value)}; ${element(selector)}.dispatchEvent(new Event('change', { bubbles: true }))`);
+    await change('#agent-model', 'external:codex_cli');
+    await change('#agent-helper-model', 'synthetic-codex-a');
+    await change('#agent-helper-effort', 'low');
+    await click('#save-assistant');
+    await until(async () => {
+      const { agent } = await (await api.get('/api/agents/main')).json();
+      return agent.helperModel?.effort === 'low' ? true : undefined;
+    }, 20_000);
+    const retained = await (await api.get(`/api/agents/main/workspaces/${main.workspaces[0].id}/sessions`)).json();
+    assert.equal(retained[0].modelSelection.effort, 'high');
   } finally {
     await page?.close();
     await adapter.close();

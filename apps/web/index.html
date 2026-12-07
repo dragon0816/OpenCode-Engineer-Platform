@@ -780,7 +780,10 @@
               <span id="attachment-help" hidden data-i18n="chat.attachment-help"></span>
               <button id="manage-attachments" type="button" aria-controls="chat-files" hidden data-i18n="ui.selected-attachments"></button>
             </div>
-            <label class="composer-model"><span data-i18n="ui.model"></span> <select id="session-alias" aria-describedby="session-model-help session-model-status session-model-fallback session-gateway-reason session-external-model-reason" disabled></select></label>
+            <button id="open-model-picker" class="composer-model" type="button" aria-haspopup="dialog" aria-controls="model-picker"
+              aria-expanded="false" aria-describedby="session-model-help session-model-status session-model-fallback session-gateway-reason session-external-model-reason" disabled>
+              <span data-i18n="ui.model"></span><strong id="composer-model-name"></strong>
+            </button>
             <div class="composer-input-options">
               <button id="microphone" type="button" aria-pressed="false" hidden data-i18n="ui.start-dictation"></button>
               <button id="composer-agent-settings" type="button" class="composer-icon-button" disabled data-i18n-aria-label="ui.assistant-settings" data-i18n-title="ui.assistant-settings">
@@ -823,6 +826,18 @@
           </details>
         </div>
       </form>
+        <section id="model-picker" class="model-picker" popover="auto" role="dialog" data-i18n-aria-label="ui.model">
+          <nav id="model-picker-providers" class="model-picker-providers" data-i18n-aria-label="providers.title"></nav>
+          <div class="model-picker-middle">
+            <input id="model-picker-search" type="search" data-i18n-aria-label="modelPicker.search" data-i18n-placeholder="modelPicker.search" autocomplete="off">
+            <p id="model-picker-hint" role="status" hidden></p>
+            <ul id="model-picker-list"></ul>
+          </div>
+          <section id="model-picker-efforts" class="model-picker-efforts" data-i18n-aria-label="modelPicker.effort" hidden>
+            <h3 data-i18n="modelPicker.effort"></h3>
+            <div id="model-picker-effort-list"></div>
+          </section>
+        </section>
       <div id="project-terminal" role="tabpanel" aria-labelledby="composer-terminal-tab" hidden>
         <div class="terminal-toolbar">
           <label><span data-i18n="terminal.shell-choice"></span><select id="terminal-shell"></select></label>
