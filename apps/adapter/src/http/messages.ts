@@ -375,6 +375,7 @@ const messages = {
   'gateway-setup-refused': "本機 Gateway 拒絕連線。請確認 Gateway 已啟動，且連接埠正確。",
   'gateway-settings-address': "請輸入有效的 Gateway 主機名稱或 HTTP(S) 網址。",
   'local-gateway-restarting': "本機 Gateway 正在重新啟動，請稍候一分鐘再試。",
+  'gateway-unavailable': "目前無法使用 Gateway，請選擇已登入的外部幫手繼續對話。",
   'gateway-setup-tls': "無法建立安全連線。請核對網址是否使用正確的 HTTPS 連接埠，並向 IT 確認憑證。",
   'gateway-setup-redirect': "Gateway 回傳轉址。請向公司索取可直接連線的 HTTPS 網址。",
   'gateway-setup-models': "已連到伺服器，但讀不到模型清單。請確認使用的是 Gateway 網址且帳號有權限。",

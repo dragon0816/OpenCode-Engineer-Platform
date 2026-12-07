@@ -1,7 +1,7 @@
 import { appendFileSync, mkdtempSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { dirname, join } from 'node:path';
-import { discoverGatewayModels, gatewayAliases, gatewayPing, gatewaySearch, gatewaySettings, maxSelectedModels, startGateway,
+import { discoverGatewayModels, gatewayAliases, gatewayDiscoveryJson, gatewayEndpoint, gatewayPing, gatewaySearch, gatewaySettings, maxSelectedModels, startGateway,
   type GatewayModelCatalog } from '../../adapter/src/opencode/gateway.ts';
 import { gatewayVoice } from '../../adapter/src/opencode/gateway-voice.ts';
 import type { GatewayConnection, GatewayTrace } from '../../adapter/src/opencode/gateway.ts';
@@ -75,6 +75,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   let alias = synthetic?.alias ?? process.env.OEP_MODEL_ALIAS ?? gatewayAliases[0];
   let aliases: string[] = [...builtInAliases];
   let modelCatalog: GatewayModelCatalog | undefined;
+  let gatewayReachable: boolean | undefined;
   const health = new GatewayHealth();
   // True after the gateway said it does not serve a model this run uses: the model list is read again.
   let catalogStale = false;
@@ -83,6 +84,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
   async function refreshModels(store: WebStore, initialCatalog?: GatewayModelCatalog) {
     if (!credentialsConfigured) return false;
     const catalog = initialCatalog ?? await discoverGatewayModels(settings);
+    gatewayReachable = Boolean(catalog);
     if (!catalog) return false;
     modelCatalog = catalog;
     catalogStale = false;
@@ -99,6 +101,14 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       }
     }
     return true;
+  }
+  async function observeGateway() {
+    if (!credentialsConfigured) return;
+    try {
+      const { target } = gatewayEndpoint(settings, 'models');
+      const result = await gatewayDiscoveryJson(target, settings, AbortSignal.timeout(8_000)) as { object?: unknown; data?: unknown } | undefined;
+      gatewayReachable = result?.object === 'list' && Array.isArray(result.data) && result.data.length > 0;
+    } catch { gatewayReachable = false; }
   }
   if (profile) {
     const store = new WebStore(join(dirname(profile), 'web.sqlite'));
@@ -120,6 +130,10 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
     ...settings, upstream: settings, alias, aliases, web: Boolean(profile), managed: true, scoped: Boolean(profile), trace: (value) => {
       requests.push(value);
       audit('gateway.jsonl', value);
+      if (value.status === 200) gatewayReachable = true;
+      else if (value.error === 'transport' || value.error === 'local-gateway-restarting' || value.error === 'timeout' && value.upstreamStatus === null) {
+        gatewayReachable = false;
+      }
       if (value.status === 200 && value.output === 'text') for (const notify of gatewayReplies) notify();
     },
     // A model the gateway does not serve means the list is out of date: read /v1/models again instead of retrying it.
@@ -283,6 +297,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       try {
         const startedAt = Date.now();
         await Promise.all(due.map(name => health.probe(name, relay.ping)));
+        if (due.some(name => health.healthy(name))) gatewayReachable = true;
         gatewayCheckedAt = Date.now();
         gatewayDuration = gatewayCheckedAt - startedAt;
         audit('health.jsonl', { checkedAt: Date.now(), aliases: aliasHealth() });
@@ -290,8 +305,9 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       } finally { checking = false; }
     }
     if (credentialsConfigured && profile && (!synthetic || synthetic.aliases)) {
-      await checkAliases();
-      nextCheck = 0;
+      const initialCheck = checkAliases().finally(() => { nextCheck = 0; });
+      if (web) void initialCheck.catch(() => {});
+      else await initialCheck;
     }
     let configuredModels = [...aliases];
     async function connectBuiltin(store: WebStore, connection: GatewayConnection, catalog: GatewayModelCatalog,
@@ -320,6 +336,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       alias = nextAlias;
       knowledge?.updateModels();
       credentialsConfigured = true;
+      gatewayReachable = true;
       modelCatalog = catalog;
       catalogStale = false;
       if (changedConnection) health.reset();
@@ -341,6 +358,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
         windowsCredentials({ [exaCredentialName]: 'OEP/Search/Exa' }, false), relay.redact,
         { onAttempt: logWebSearch, onKey: relay.addMarker }) : undefined);
     return { ...initial, root, get credentialsConfigured() { return credentialsConfigured; }, get alias() { return alias; },
+      get gatewayReachable() { return gatewayReachable; }, observeGateway,
       aliases, builtInAliases, aliasHealth, checkAliases, checkModel, refreshModels, connectBuiltin,
       /** Whether this run uses the gateway's own model list (read and not reported out of date), not the built-in stand-in. */
       get modelsCurrent() { return Boolean(modelCatalog) && !catalogStale; },

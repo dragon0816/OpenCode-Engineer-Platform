@@ -780,7 +780,7 @@
               <span id="attachment-help" hidden data-i18n="chat.attachment-help"></span>
               <button id="manage-attachments" type="button" aria-controls="chat-files" hidden data-i18n="ui.selected-attachments"></button>
             </div>
-            <label class="composer-model"><span data-i18n="ui.model"></span> <select id="session-alias" aria-describedby="session-model-help session-model-status session-model-fallback session-external-model-reason" disabled></select></label>
+            <label class="composer-model"><span data-i18n="ui.model"></span> <select id="session-alias" aria-describedby="session-model-help session-model-status session-model-fallback session-gateway-reason session-external-model-reason" disabled></select></label>
             <div class="composer-input-options">
               <button id="microphone" type="button" aria-pressed="false" hidden data-i18n="ui.start-dictation"></button>
               <button id="composer-agent-settings" type="button" class="composer-icon-button" disabled data-i18n-aria-label="ui.assistant-settings" data-i18n-title="ui.assistant-settings">
@@ -808,6 +808,8 @@
           <small id="session-model-hint" hidden><a id="choose-more-models" href="#settings-model" data-i18n="model.choose-more"></a></small>
           <small id="session-model-status" role="status"></small>
           <small id="session-model-fallback" role="status"></small>
+          <small id="session-gateway-status" hidden><span id="session-gateway-reason" role="status" data-i18n="chat.gateway-offline"></span>
+            <button id="session-gateway-action" type="button"></button></small>
           <small id="session-external-model-status" hidden><span id="session-external-model-reason" role="status"></span>
             <button id="session-external-model-settings" type="button" data-i18n="externalHelpers.settings.title"></button></small>
           <small id="upload-status" role="status"></small>

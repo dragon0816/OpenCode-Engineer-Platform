@@ -50,6 +50,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
   let saved = state === 'saved';
   let restarting = false;
   let keyEdited = false;
+  let offered = !builtinSetup && (state === 'required' || saved);
   if (remoteSetup) {
     setText(find('gateway-setup-title'), message('gateway.remote-title'));
     setText(find('gateway-setup-intro'), message('gateway.remote-intro'));
@@ -100,6 +101,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
   }
 
   function open() {
+    if (!offered) return false;
     resetModels();
     address.value = saved ? '' : storedAddress ?? '';
     key.value = '';
@@ -107,6 +109,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
     language.value = getLocale();
     setText(status, saved ? message('gateway.saved') : handoffMessages.get(handoffStage));
     dialog.showModal();
+    return true;
   }
 
   async function perform(action, progress) {
@@ -134,7 +137,7 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
   }
 
   const connection = () => ({ url: address.value.trim(), ...(keyEdited && { key: key.value }) });
-  dialog.addEventListener('cancel', (event) => event.preventDefault());
+  dialog.addEventListener('close', () => { key.value = ''; });
   language.addEventListener('change', () => {
     setLocale(language.value);
     find('menu-locale').value = getLocale();
@@ -173,10 +176,11 @@ export function bindGatewaySetup(state, handoffStage, storedAddress, remoteSetup
   restart.addEventListener('click', () => void perform(restartOep, message('gateway.saved')));
   skip.addEventListener('click', () => void perform(async () => {
     await request('/api/settings/gateway/skip', { data: {} });
+    offered = false;
     address.value = key.value = '';
     dialog.close();
   }, message('chat.saving')));
-  if (!builtinSetup && (state === 'required' || saved)) open();
+  return open;
 }
 
 const gatewaySettingsPath = '/api/settings/model/gateway';
@@ -218,13 +222,14 @@ export async function checkSavedGateway(status) {
   }
 }
 
-export function bindGatewaySettings(openPanel, closePanel, recheckBuiltin, signInGateway) {
+export function bindGatewaySettings(openPanel, closePanel, recheckBuiltin, signInGateway, openSetup) {
   const find = (id) => document.getElementById(id);
   const opener = find('open-gateway-settings');
   const editor = find('gateway-editor');
   let pendingDraft;
   let detecting;
   opener.addEventListener('click', async () => {
+    if (openSetup()) return;
     const { body, signal } = openPanel('gateway-settings', message('gateway.settings-title'), opener);
     if (body.contains(editor)) return;
     const address = find('gateway-editor-url');

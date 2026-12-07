@@ -679,11 +679,19 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   };
   const modelSelection = () => store.modelSelection(runtime.builtInAliases, runtime.alias);
   const sameModels = (ids: readonly string[]) => ids.length === runtime.aliases.length && ids.every((id) => runtime.aliases.includes(id));
+  const gatewayAvailability = (aliases = runtime.aliasHealth()) => {
+    const builtin = store.gatewayUsesBuiltin() && !remoteSetup ? builtinGateway?.snapshot() : undefined;
+    if (!runtime.credentialsConfigured || builtin && (builtin.state !== 'serving' || builtin.issue || builtin.configStale)) return false;
+    return runtime.gatewayReachable ?? (runtime.gatewayObservation?.()?.at === undefined ? undefined : aliases.some(model => model.healthy));
+  };
   const modelSettings = () => {
     const selection = modelSelection();
     const choices = store.modelChoices(runtime.builtInAliases);
     const modelNotes = store.modelNotes([...new Set([...choices, ...runtime.aliases])]);
-    return { defaultAlias: runtime.alias, aliases: runtime.aliasHealth(), credentialsConfigured: runtime.credentialsConfigured,
+    const aliases = runtime.aliasHealth();
+    const reachable = gatewayAvailability(aliases);
+    return { defaultAlias: runtime.alias, aliases, credentialsConfigured: runtime.credentialsConfigured,
+      ...(reachable !== undefined && { gatewayAvailable: reachable }),
       ...(!runtime.credentialsConfigured && returningBuiltin() && { gatewayConnecting: true }),
       selected: selection.ids, configuredDefaultAlias: selection.defaultAlias, choices,
       ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
@@ -725,9 +733,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   doctor.readFrom('gateway', () => {
     const { at, duration } = runtime.gatewayObservation();
     const aliases = runtime.aliasHealth();
-    const available = at === undefined ? undefined : aliases.filter(entry => entry.healthy).length;
-    const defaultAvailable = at === undefined ? undefined : aliases.find(entry => entry.alias === runtime.alias)?.healthy;
-    return { at: at ?? null, status: !runtime.credentialsConfigured ? 'unavailable' : at === undefined ? 'unknown' : defaultAvailable ? 'ok' : 'degraded',
+    const reachable = gatewayAvailability(aliases);
+    const available = reachable === false ? 0 : at === undefined ? undefined : aliases.filter(entry => entry.healthy).length;
+    const defaultAvailable = reachable === false ? false : at === undefined ? undefined : aliases.find(entry => entry.alias === runtime.alias)?.healthy;
+    return { at: at ?? null, status: !runtime.credentialsConfigured ? 'unavailable' : defaultAvailable === undefined ? 'unknown' : defaultAvailable ? 'ok' : 'degraded',
       reason: !runtime.credentialsConfigured ? 'unconfigured' : defaultAvailable === false ? 'check-failed' : undefined,
       values: { ...builtinValues(), configured: runtime.credentialsConfigured, approved: modelSelection().ids.length, available, defaultAvailable, handoffStage,
         latency: duration === undefined ? undefined : duration < 1000 ? 'under-1s' : duration < 5000 ? '1-5s' : 'over-5s' } };
@@ -853,7 +862,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const help = new OepHelp(helpBundle, recent => helpStatus({
     doctor, probe: helpProbe, selected: Boolean(builtinGateway && store.gatewayUsesBuiltin() && !remoteSetup),
     configured: runtime.credentialsConfigured, version: helpVersion, jobHelper: jobHelperStatus(),
-    modelHealthy: runtime.gatewayObservation().at === undefined ? undefined : runtime.aliasHealth().find(row => row.alias === runtime.alias)?.healthy,
+    modelHealthy: gatewayAvailability() === false ? false : runtime.gatewayObservation().at === undefined
+      ? undefined : runtime.aliasHealth().find(row => row.alias === runtime.alias)?.healthy,
     projects: new Set(store.agents().filter(agent => agent.state === 'active')
       .flatMap(({ id }) => store.assistantProjects?.get(id)?.path ?? [])).size,
     recent: [...recent, ...store.recentRunErrors(Date.now() - 24 * 60 * 60_000)],
@@ -2827,7 +2837,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (!store.executionProfile(agentID, workspaceID)) throw new HttpError(409, 'agent-inactive');
       const client = new AbortController();
       response.once('close', () => client.abort());
-      const session = await chat.create('inspector', project, undefined, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
+      const alias = input.alias === undefined ? undefined : approvedAlias(input.alias);
+      const session = await chat.create('inspector', project, alias, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
         AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]));
       sessions.set(session.id, session);
       upstreamIDs.set(session.upstreamID, session.id);
@@ -3310,9 +3321,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   // It has its own guard, so the owner's 「重新整理」 is never answered "busy" because of it.
   let catalogRefreshing = false;
   const catalogTimer = setInterval(() => {
-    if (!runtime.credentialsConfigured || runtime.modelsCurrent !== false || refreshingModels || catalogRefreshing || store.gatewayUsesBuiltin()) return;
+    if (!runtime.credentialsConfigured || refreshingModels || catalogRefreshing || store.gatewayUsesBuiltin()) return;
+    const check = runtime.modelsCurrent === false ? () => runtime.refreshModels(store) : runtime.observeGateway;
+    if (!check) return;
     catalogRefreshing = true;
-    void runtime.refreshModels(store).catch(() => false).finally(() => { catalogRefreshing = false; });
+    void check().catch(() => false).finally(() => { catalogRefreshing = false; });
   }, pluginOptions?.catalogRefreshMs ?? 15_000);
   catalogTimer.unref();
   const gatewayWatch = new AbortController();

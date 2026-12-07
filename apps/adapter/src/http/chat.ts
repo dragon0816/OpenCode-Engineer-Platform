@@ -314,7 +314,7 @@ export function publicSession({ id, agent, alias, createdAt, title, project, kno
 }
 
 type RuntimeConnection = Pick<Runtime, 'client' | 'alias' | 'aliases' | 'setTurnBoundary' | 'gatewayCursor' | 'gatewaySince' | 'redact'> &
-  Partial<Pick<Runtime, 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'exaSearch' | 'webSearch' | 'browserSearch' | 'logWebSearch' |
+  Partial<Pick<Runtime, 'credentialsConfigured' | 'endpoint' | 'remoteMcp' | 'knowledge' | 'modelSeat' | 'toolTickets' | 'exaSearch' | 'webSearch' | 'browserSearch' | 'logWebSearch' |
     'readWebPage' | 'agentBrowser' | 'webEdge' | 'searxng' | 'startupReadiness'>>;
 type Pairing = { owner: string; current: () => boolean };
 type SubmitResult = (ReturnType<typeof publicRun> & { modelFallback?: string }) | ReturnType<ChatService['routedResult']>;
@@ -637,7 +637,7 @@ export class ChatService {
     search?: SearchProvider, confidential = false, task?: AgentTaskPolicy) {
     const delegated = Boolean(delegation);
     const { owner, profile, origin } = this.executionOwner(session, channel, delegated);
-    this.requireGateway(owner.agentID);
+    this.requireGatewaySource(owner.agentID);
     if (!this.runtime.aliases.includes(session.alias)) throw new HttpError(400, 'unapproved-model');
     if (delegation?.projectRevision !== undefined) {
       const project = this.ledger.assistantProjects?.get(owner.agentID);
@@ -717,7 +717,7 @@ export class ChatService {
       try {
         if (session) return this.executionScope(session, channel);
         if (!channel) return;
-        this.requireGateway(channel.agentId);
+        this.requireGatewaySource(channel.agentId);
         const workspaceID = this.ledger.defaultWorkspace(channel.agentId);
         if (!workspaceID) return;
         const profile = this.profile(channel.agentId, workspaceID, 'default');
@@ -726,7 +726,8 @@ export class ChatService {
     }));
   }
 
-  private requireGateway(agentID: string) {
+  // OpenCode inference (including generated knowledge answers) is only used for Gateway-sourced turns.
+  private requireGatewaySource(agentID: string) {
     const source = this.ledger.agentModelSource(agentID);
     if (source === 'gateway') return;
     const status = this.delegations?.externalStatus(source);
@@ -1153,8 +1154,8 @@ export class ChatService {
         const started = performance.now();
         const timing = new ExternalTiming();
         const worker = this.delegations?.externalWorker();
-        if (!worker) this.requireGateway(owner.agentID);
-        worker!.requiresReady(source);
+        if (!worker) throw new DelegationError('external-helper-unavailable');
+        worker.requiresReady(source);
         const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, source, input, reply, this.attachments,
           this.workspace(session), signal, this.references, timing, true, projectDelegation?.current);
         signal.throwIfAborted();
@@ -1178,6 +1179,7 @@ export class ChatService {
         return publicRun(lease ? this.store.get(run.id) : run);
       } catch (error) { throw error instanceof DelegationError ? externalError(error) : error; }
     }
+    if (this.runtime.credentialsConfigured === false) throw new HttpError(503, 'gateway-unavailable');
     if (input.externalConfirmation || input.projectFiles?.length) throw new HttpError(409, 'external-settings-changed');
     const pendingModel = this.store.pendingSessionModel(session.id);
     // Telegram has no conversation model override. Resolve the assistant's saved default when its queued work is admitted.
