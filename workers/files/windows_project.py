@@ -539,6 +539,8 @@ def acl_script_failure(stderr):
             or b"SecurityError:" in stderr and b"ParentContainsErrorRecordException" in stderr
             and b"UnauthorizedAccess" in stderr):
         return "execution-policy"
+    if b"OEP-ACL-CONFLICT" in stderr:
+        return "acl-conflict"
     if b"OEP-ACL-BUSY" in stderr:
         return "busy"
     if b"OEP-ACL-DENIED" in stderr:

@@ -166,7 +166,7 @@ test('project permissions, writer reservation, explicit apply, remote staging an
       'python -m unittest discover');
     await configure('bi', { ...consent, path: folder.toUpperCase() });
     assert.equal(settings.view('bi')?.access, 'read');
-    await assert.rejects(() => configure('bi', { ...consent, classification: 'confidential' }), error('project-folder-overlap'));
+    await assert.rejects(() => configure('bi', { ...consent, classification: 'confidential' }), error('project-folder-owned-overlap'));
 
     const stage = (id: string, origin: 'local' | 'remote', before: string, next: string, who = writer,
       source: 'workflow' | 'helper' = 'workflow') => settings.stage(who, id, source, origin,
@@ -331,7 +331,7 @@ test('large project permission grants yield to the adapter and publish only afte
   const doctor = new Doctor();
   doctor.readFrom('settings', () => ({ status: 'degraded', ...settings.folderDiagnostics() }));
   const overlap = settings.configure('bi', { ...selection, path: join(folder, 'group-0') }, () => assert.fail('unexpected commit'));
-  await assert.rejects(overlap, (issue: unknown) => error('project-folder-overlap')(issue) &&
+  await assert.rejects(overlap, (issue: unknown) => error('project-folder-owned-overlap')(issue) &&
     /重疊/.test((issue as HttpError).detail.text));
   const report = doctor.status('settings');
   assert.ok('values' in report);
@@ -417,6 +417,95 @@ test('ACL timeout and script policy failures use bounded diagnostic codes', () =
   assert.equal(folderWorkerError('grant', 'oep-acl:execution-policy:0', 1).detail.code, 'project-folder-execution-policy');
   assert.equal(folderWorkerError('validate', 'synthetic raw stderr', 'ENOENT').detail.code, 'project-folder-python-missing');
   assert.equal(folderWorkerError('grant', 'oep-acl:synthetic raw stderr:1', 1).detail.code, 'project-folder-worker-failed');
+});
+
+test('archived projects retain exclusive folder ownership and identify how to free it', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { root, file } = scaffold();
+  const store = new WebStore(file);
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const projects = store.assistantProjects!;
+  const parent = join(root, 'parent');
+  const folder = join(parent, 'Archived fixture');
+  const child = join(folder, 'child');
+  mkdirSync(child, { recursive: true });
+  const selection = { path: folder, mode: 'review', classification: 'unclassified', confirm: true } as const;
+  const id = 'synthetic-archive';
+  await projects.configure(id, selection, seal => store.createAgent(store.agentCreation(id, { name: 'Synthetic' }, () => {}, seal)));
+  store.updateAgent(id, 1, null, 'available');
+  for (const path of [parent, folder, child]) {
+    await assert.rejects(() => projects.configure('bi', { ...selection, path }, () => assert.fail('unexpected commit')),
+      (error: unknown) => {
+        assert.ok(error instanceof HttpError);
+        assert.equal(error.detail.code, 'project-folder-archived-overlap');
+        assert.deepEqual(error.detail.params, { project: 'Archived fixture' });
+        assert.match(error.detail.text, /取消封存.*解除綁定/);
+        assert.ok(!error.detail.text.includes(folder));
+        return true;
+      });
+  }
+  store.restoreAgent(id, 2);
+  await projects.configure(id, null, seal => store.updateAgent(id, 3, {}, 'available', false, seal));
+  await projects.releaseGrants();
+  const biRevision = store.agents().find(({ id }) => id === 'bi')!.revision;
+  await projects.configure('bi', selection, seal => store.updateAgent('bi', biRevision, {}, 'available', false, seal));
+  assert.equal(projects.view('bi')?.access, 'write');
+});
+
+test('a recreated project folder needs a fresh grant and cannot be assigned over another binding', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { root, file, folder } = scaffold();
+  const store = new WebStore(file);
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const projects = store.assistantProjects!;
+  const selection = { path: folder, mode: 'review', classification: 'unclassified', confirm: true } as const;
+  const id = 'synthetic-recreated';
+  mkdirSync(folder);
+  await projects.configure(id, selection, seal => store.createAgent(store.agentCreation(id, { name: 'Synthetic' }, () => {}, seal)));
+  const original = projects.get(id)!;
+  rmSync(folder, { recursive: true });
+  mkdirSync(folder);
+  await assert.rejects(() => projects.configure('bi', selection, () => assert.fail('unexpected commit')),
+    error('project-folder-recreated-overlap'));
+  assert.equal(projects.get(id)?.identity, original.identity);
+  await projects.configure(id, selection, seal => store.updateAgent(id, 1, {}, 'available', false, seal));
+  const rebuilt = projects.get(id)!;
+  assert.notEqual(rebuilt.identity, original.identity);
+  assert.equal(projects.terminalDirectory(id, rebuilt.revision), folder);
+});
+
+test('rebinding waits for an active release and can replace recorded rules after a failed release', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const { root, file, folder } = scaffold();
+  const store = new WebStore(file);
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const projects = store.assistantProjects!;
+  const id = 'synthetic-release';
+  const selection = { path: folder, mode: 'review', classification: 'unclassified', confirm: true } as const;
+  mkdirSync(folder);
+  await projects.configure(id, selection, seal => store.createAgent(store.agentCreation(id, { name: 'Synthetic' }, () => {}, seal)));
+  const update = (revision: number) => (seal: () => void) => store.updateAgent(id, revision, {}, 'available', false, seal);
+  await projects.configure(id, null, update(1));
+  const release = projects.releaseGrants();
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(() => projects.configure(id, selection, update(2)), error('project-folder-releasing'));
+  await release;
+  await projects.configure(id, selection, update(2));
+  await projects.configure(id, null, update(3));
+  const python = process.env.OEP_PYTHON;
+  process.env.OEP_PYTHON = join(root, 'missing-python.exe');
+  try { await projects.releaseGrants(); }
+  finally {
+    if (python === undefined) delete process.env.OEP_PYTHON;
+    else process.env.OEP_PYTHON = python;
+  }
+  using db = new DatabaseSync(file);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count, 1);
+  await projects.configure(id, selection, update(4));
+  assert.equal(projects.terminalDirectory(id, projects.get(id)!.revision), folder);
 });
 
 test('removing a project never waits on its folder: missing, moved and failed releases', {

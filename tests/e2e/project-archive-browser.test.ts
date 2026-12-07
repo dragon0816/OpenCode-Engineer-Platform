@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { chromium } from './chromium.ts';
 import { dataDirectory } from './test-data.ts';
@@ -152,4 +154,105 @@ test('the project menu and project settings archive and unarchive a project with
     db.close();
     await adapter.close();
   }
+});
+
+test('creating a project and switching model providers leaves untouched settings clean', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  const root = mkdtempSync(join(dataDirectory(), 'project-settings-'));
+  const fixture = guardedFixtureDirectory('oep-project-settings-browser-');
+  t.after(async () => {
+    for (const path of [fixture, root]) await rm(path, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+  });
+  const file = join(root, 'web.sqlite');
+  new WebStore(file).close();
+  // Model preferences from a profile with no selected Gateway model.
+  {
+    using db = new DatabaseSync(file);
+    db.prepare("INSERT INTO web_model_selection (id,ids) VALUES (1,'[]')").run();
+  }
+  const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, false);
+  try {
+    const browser = await chromium(join(root, 'chromium'));
+    try {
+      const get = (selector: string) => 'document.querySelector(' + JSON.stringify(selector) + ')';
+      const click = (selector: string) => browser.evaluate(get(selector) + '.click()');
+      await browser.command('Page.navigate', { url: adapter.pairURL() });
+      await browser.ready("!document.querySelector('#new-project')?.disabled && document.querySelector('#limit-turnConcurrency')");
+      await browser.evaluate(`window.prompts = []; window.confirm = text => { window.prompts.push(text); return false; }`);
+      const prepare = async (name: string, path: string) => {
+        await click('#new-project');
+        await browser.ready("document.querySelector('#project-dialog').open && !document.querySelector('#project-create-fields').disabled");
+        await browser.evaluate(`(() => {
+          for (const [selector, value] of Object.entries({
+            '#project-create-project-name': ${JSON.stringify(name)},
+            '#project-create-path': ${JSON.stringify(path)},
+          })) {
+            const input = ${get('#project-dialog')}.querySelector(selector);
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        })()`);
+        await browser.ready("!document.querySelector('#project-create-submit').disabled");
+      };
+      await prepare('Synthetic navigation', fixture);
+      const handle = adapter.listener.handle!;
+      const resume = Promise.withResolvers<void>();
+      adapter.listener.handle = (request, response) => {
+        if (request.method === 'POST' && request.url === '/api/agents') {
+          void resume.promise.then(() => handle(request, response));
+        } else handle(request, response);
+      };
+      try {
+        await click('#project-create-submit');
+        const submit = get('#project-create-submit');
+        assert.equal(await browser.evaluate(submit + '.disabled'), true);
+        assert.equal(await browser.evaluate(submit + '.getAttribute("aria-busy")'), 'true');
+        assert.match(await browser.evaluate<string>(submit + '.textContent'), /正在建立專案/);
+      } finally {
+        adapter.listener.handle = handle;
+        resume.resolve();
+      }
+      await browser.ready("!document.querySelector('#project-dialog').open");
+      await click('#open-settings');
+      await click('#settings-nav [data-section="model"]');
+      assert.deepEqual(await browser.evaluate('window.prompts'), [], 'opening model settings should not ask to discard');
+      await browser.ready(get('#provider-list [data-provider="claude_code"]') + '?.checkVisibility()');
+      await click('#provider-list [data-provider="claude_code"]');
+      assert.deepEqual(await browser.evaluate('window.prompts'), []);
+      assert.equal(await browser.evaluate(get('#provider-list [data-provider="claude_code"]') + '.getAttribute("aria-current")'), 'page');
+      await click('#provider-list [data-provider="gateway"]');
+      await click('#model-health input.provider-toggle');
+      await click('#settings-nav [data-section="appearance"]');
+      assert.deepEqual(await browser.evaluate('window.prompts'), ['設定尚未儲存。要捨棄變更嗎？']);
+      await browser.evaluate('window.confirm = () => true');
+      await click('#close-settings');
+
+      const nested = join(fixture, 'already-owned');
+      mkdirSync(nested);
+      await prepare('Synthetic overlap', nested);
+      await click('#project-create-submit');
+      await browser.ready(get('#project-create-status') + '.textContent.includes(' + JSON.stringify(basename(fixture)) + ')');
+      assert.equal(await browser.evaluate(get('#project-dialog') + '.open'), true);
+      assert.equal(await browser.evaluate(get('#project-create-submit') + '.disabled'), false);
+      assert.equal(await browser.evaluate(get('#project-create-submit') + '.hasAttribute("aria-busy")'), false);
+      await click('#project-create-cancel');
+
+      // Sharing an active project's folder still gives the second assistant read access.
+      await prepare('Synthetic read-only', fixture);
+      await click('#project-create-submit');
+      await browser.ready("!document.querySelector('#project-dialog').open");
+      using db = new DatabaseSync(file);
+      const reader = db.prepare("SELECT agent_id FROM assistant_project_folders WHERE access='read'").get();
+      assert.ok(reader);
+      const settings = `[data-agent="${String(reader.agent_id)}"] .agent-row-settings`;
+      await browser.ready(get(settings) + '?.checkVisibility()');
+      await click(settings);
+      await browser.ready(get('#save-assistant') + '?.checkVisibility()');
+      await browser.evaluate(`window.prompts = []; window.confirm = text => { window.prompts.push(text); return false; }`);
+      await click('#open-settings');
+      assert.deepEqual(await browser.evaluate('window.prompts'), []);
+      assert.equal(await browser.evaluate(get('#settings-view') + '.hidden'), false);
+    } finally { await browser.close(); }
+  } finally { await adapter.close(); }
 });

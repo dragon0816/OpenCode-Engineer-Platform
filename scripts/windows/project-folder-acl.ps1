@@ -68,7 +68,7 @@ try {
                 $_.FileSystemRights -eq $rule.FileSystemRights -and $_.InheritanceFlags -eq $rule.InheritanceFlags -and
                 $_.PropagationFlags -eq $rule.PropagationFlags
             })) { continue }
-            [Console]::Error.WriteLine('OEP-ACL-BUSY')
+            [Console]::Error.WriteLine('OEP-ACL-CONFLICT')
             throw 'The project already has a rule for this principal'
         }
         $dacl.AddAccessRule($rule)

@@ -180,6 +180,8 @@ export function bindProjectDialog(onSaved) {
     if (entry) Object.assign(data, { action: 'edit', revision: entry.revision });
     else Object.assign(data, { name: name.value.trim(), instructions: instructions.value.trim(), revision: snapshot.revision });
     saving = fields.disabled = submit.disabled = cancel.disabled = true;
+    submit.setAttribute('aria-busy', 'true');
+    setText(submit, message('project.creating'));
     setText(status, repository ? message('project.cloning-and-preparing') : message('server.project-folder-preparing'));
     let result;
     try {
@@ -191,6 +193,8 @@ export function bindProjectDialog(onSaved) {
     }
     finally {
       saving = fields.disabled = cancel.disabled = false;
+      submit.removeAttribute('aria-busy');
+      setText(submit, message('project.create-title'));
       submit.disabled = !previewPath;
       repoToken.value = '';
     }

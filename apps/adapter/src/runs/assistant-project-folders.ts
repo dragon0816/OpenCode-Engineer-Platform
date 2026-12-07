@@ -696,11 +696,16 @@ export class ProjectFolders {
     try { current = inspectProjectDirectory(target.path, this.root, this.reportFolderIssue, 'configure'); }
     catch (error) {
       if (error instanceof FolderPermissionError) throw error;
-      throw folderFailure(new FolderPermissionError('configure', 'changed'), this.reportFolderIssue);
+      return this.replacedTarget();
     }
     if (current.identity !== target.identity || current.key !== target.key) {
-      throw folderFailure(new FolderPermissionError('configure', 'changed'), this.reportFolderIssue);
+      return this.replacedTarget();
     }
+  }
+
+  private replacedTarget(): never {
+    folderFailure(new FolderPermissionError('configure', 'changed'), this.reportFolderIssue);
+    throw new HttpError(409, 'project-folder-replaced');
   }
 
   private saveGrant(key: string, grant: Grant) {
@@ -709,7 +714,26 @@ export class ProjectFolders {
       .run(key, grant.profile, grant.runtime_sid, grant.helper_sid, grant.helper_access);
   }
 
-  async configure(agent: string, selection: ProjectSelection | null, commit: ProjectCommit, cloned?: RepositoryRecord) {
+  private otherProjects(agent: string, { key, identity }: FolderTarget, classification: Classification,
+    displayName: (name: string) => string) {
+    const others = this.db.prepare(`SELECT f.*, a.state FROM assistant_project_folders f
+      JOIN agents a ON a.id=f.agent_id WHERE f.agent_id<>? ORDER BY (f.path_key=?) DESC, (a.state='archived') DESC, f.agent_id`)
+      .all(agent, key) as (Binding & { state: 'active' | 'archived' })[];
+    const blocked = others.find(folder => (folder.identity === identity || overlaps(folder.path_key, key)) &&
+      (folder.state === 'archived' || folder.path_key !== key || folder.identity !== identity ||
+        folder.classification !== classification));
+    if (blocked) {
+      const replaced = blocked.path_key === key && blocked.identity !== identity;
+      folderFailure(new FolderPermissionError('configure', replaced ? 'changed' : 'overlap'), this.reportFolderIssue);
+      const code = blocked.state === 'archived' ? 'project-folder-archived-overlap' :
+        replaced ? 'project-folder-recreated-overlap' : 'project-folder-owned-overlap';
+      throw new HttpError(409, code, { project: displayName(basename(blocked.path)) });
+    }
+    return others;
+  }
+
+  async configure(agent: string, selection: ProjectSelection | null, commit: ProjectCommit, cloned?: RepositoryRecord,
+    displayName: (name: string) => string = name => name) {
     const current = this.get(agent);
     const from = current && { key: current.path_key, identity: current.identity };
     const targets = from ? [from] : [];
@@ -737,31 +761,32 @@ export class ProjectFolders {
     const { path, key, identity } = target;
     targets.push(target);
     if (this.busy(identity)) throw this.permissionProblem('busy');
-    const others = this.db.prepare('SELECT * FROM assistant_project_folders WHERE agent_id<>?').all(agent) as Binding[];
-    if (others.some((folder) => (folder.identity === identity || overlaps(folder.path_key, key)) &&
-        (folder.path_key !== key || folder.identity !== identity || folder.classification !== selection.classification))) {
-      throw this.permissionProblem('overlap');
+    const others = this.otherProjects(agent, target, selection.classification, displayName);
+    if ([...this.releasing.keys()].some(released => overlaps(key, released)) ||
+        this.orphanGrants().some(grant => grant.path_key !== key && overlaps(key, grant.path_key))) {
+      this.releaseLater();
+      folderFailure(new FolderPermissionError('configure', 'busy'), this.reportFolderIssue);
+      throw new HttpError(409, 'project-folder-releasing');
     }
-    const access = others.some((folder) => folder.path_key === key && folder.access === 'write') ? 'read' : 'write';
+    const sharing = others.filter(folder => folder.path_key === key);
+    const access = sharing.some(folder => folder.access === 'write') ? 'read' : 'write';
     const mode = access === 'read' ? 'review' : selection.mode;
     const sameFolder = current?.path_key === key && current.identity === identity;
     const testCommand = sameFolder ? current.test_command : null;
     const defaultBranch = selection.defaultBranch === undefined ? sameFolder ? current.default_branch : null : selection.defaultBranch;
     if (selection.mode === 'direct' && !gitRoot(path)) throw new HttpError(400, 'project-folder-git-required');
     const existing = this.grant(key);
-    const referenced = this.referenced(key);
     let change: AclChange | undefined;
-    if (existing?.helper_access === 'read' && referenced) {
+    if (existing?.helper_access === 'read' && (sameFolder || sharing.length)) {
       change = { ...target, old: existing, next: { ...existing, helper_access: 'deny' } };
-    } else if (!existing || !sameFolder && !referenced) {
-      if ([...this.releasing.keys()].some(released => overlaps(key, released))) {
-        folderFailure(new FolderPermissionError('configure', 'busy'), this.reportFolderIssue);
-        throw new HttpError(409, 'project-folder-releasing');
-      }
-      change = { ...target, old: existing, next: this.planGrant(path, identity) };
+    } else if (!existing || !sameFolder && !sharing.length) {
+      const next = this.planGrant(path, identity);
+      // A replacement at the same path has its own ACL. The prior grant belongs to the earlier physical folder.
+      change = { ...target, old: existing?.profile === next.profile ? existing : undefined, next };
     }
     const repository = this.repository(agent, path, sameFolder, cloned);
     await this.withFolderPermissions({ agents: [agent], targets }, change, commit, () => {
+      this.otherProjects(agent, target, selection.classification, displayName);
       if (!change) this.checkTarget(target);
       if (sameFolder && current.mode === mode && current.classification === selection.classification && current.access === access) {
         this.db.prepare('UPDATE assistant_project_folders SET default_branch=? WHERE agent_id=?').run(defaultBranch, agent);
@@ -854,6 +879,11 @@ export class ProjectFolders {
     });
   }
 
+  private orphanGrants() {
+    return this.db.prepare(`SELECT path_key,profile,runtime_sid,helper_sid,helper_access FROM assistant_project_grants g
+      WHERE NOT EXISTS (SELECT 1 FROM assistant_project_folders f WHERE f.path_key=g.path_key)`).all() as (Grant & { path_key: string })[];
+  }
+
   /**
    * Revokes OEP's rules on folders that no project uses. A folder that was deleted, moved or replaced no longer holds
    * this grant at its path, so only the record is removed. A failed release keeps the record and retries on the next
@@ -864,9 +894,7 @@ export class ProjectFolders {
     await this.recoverGrants();
     if (this.closed.signal.aborted) return;
     const pending = this.pendingGrants();
-    const orphans = this.db.prepare(`SELECT path_key,profile,runtime_sid,helper_sid,helper_access FROM assistant_project_grants g
-      WHERE NOT EXISTS (SELECT 1 FROM assistant_project_folders f WHERE f.path_key=g.path_key)`).all() as (Grant & { path_key: string })[];
-    await Promise.all(orphans.map(({ path_key: key, ...grant }) => {
+    await Promise.all(this.orphanGrants().map(({ path_key: key, ...grant }) => {
       if (pending.some(folder => overlaps(folder.key, key)) ||
           [...this.preparing].some(entry => entry.targets.some(folder => overlaps(folder.key, key)))) return;
       const running = this.releasing.get(key);
@@ -924,8 +952,11 @@ export class ProjectFolders {
     }
     if (directory) {
       const { path, info: { dev, ino, birthtimeNs } } = directory;
-      try { await changeProjectAcl('release', path, [dev, ino, birthtimeNs].join(':'), { old: grant }, this.closed.signal, this.reportFolderIssue); }
-      catch { return failed(); }
+      const identity = [dev, ino, birthtimeNs].join(':');
+      try {
+        if (this.planGrant(path, identity).profile !== grant.profile) directory = undefined;
+        else await changeProjectAcl('release', path, identity, { old: grant }, this.closed.signal, this.reportFolderIssue);
+      } catch { return failed(); }
     }
     if (this.closed.signal.aborted) return;
     this.transaction(() => {

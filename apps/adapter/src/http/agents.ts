@@ -320,7 +320,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
           await telegram.configureChannel({ ...channel, agentId: id, confirmed: true }, browser, prepare);
         } else store.createAgent(prepare);
       };
-      if (project) await projects.configure(id, project, commit, cloned);
+      if (project) await projects.configure(id, project, commit, cloned, runtime.redact);
       else await commit();
     } catch (error) {
       if (!store.defaultWorkspace(id)) for (const path of created.reverse()) {
@@ -373,7 +373,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         if (latest?.revision !== revision) throw stale();
         const commit = (seal?: () => void) => store.updateAgent(id, revision, settings, telegram.agentStatus(id), false, seal);
         if (project === undefined) commit();
-        else await projects.configure(id, project, commit, cloned);
+        else await projects.configure(id, project, commit, cloned, runtime.redact);
       } else if (action === 'delete' || action === 'archive') {
         if (keys.length) throw invalid();
         const current = store.agents().find((agent) => agent.id === id);

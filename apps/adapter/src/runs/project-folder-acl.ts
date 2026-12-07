@@ -6,7 +6,7 @@ export type Grant = { profile: string; runtime_sid: string; helper_sid: string |
 export type AclChange = { path: string; key: string; identity: string; old?: Grant; next: Grant };
 export const folderStages = ['validate', 'plan', 'grant', 'restore', 'release', 'verify', 'configure', 'write', 'explore'] as const;
 export const folderKinds = ['timeout', 'execution-policy', 'not-ntfs', 'overlap', 'busy', 'acl-denied', 'python-missing',
-  'changed', 'worker-failed'] as const;
+  'changed', 'acl-conflict', 'worker-failed'] as const;
 type Stage = typeof folderStages[number];
 type Kind = typeof folderKinds[number];
 export type FolderIssue = { folderStage: Stage; folderIssue: Kind };
@@ -21,6 +21,7 @@ const codes = {
   'acl-denied': 'project-folder-acl-denied',
   'python-missing': 'project-folder-python-missing',
   changed: 'project-folder-conflict',
+  'acl-conflict': 'project-folder-acl-conflict',
   'worker-failed': 'project-folder-worker-failed',
 } as const;
 

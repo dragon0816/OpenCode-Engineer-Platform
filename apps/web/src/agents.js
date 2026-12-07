@@ -329,11 +329,11 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     };
     for (const input of [path, mode, classification]) input.addEventListener(input === path ? 'input' : 'change', () => show());
     show();
-    controls.set('projectFolder', { read() {
+    controls.set('projectFolder', { read(retryWrite) {
       if (!path.value.trim()) return null;
       const branch = defaultBranch.value.trim() || null;
-      // A read-only binding asks for write access again on every save, as ticking the old checkbox did.
-      if (!changed() && liveAccess !== 'read' && branch === current.defaultBranch && host.value === (current.hostId ?? 'local')) {
+      // A read-only binding retries write access on save. The dirty check compares the existing selection.
+      if (!changed() && (!retryWrite || liveAccess !== 'read') && branch === current.defaultBranch && host.value === (current.hostId ?? 'local')) {
         return current;
       }
       return { path: path.value.trim(), mode: mode.value, classification: classification.value,
@@ -527,12 +527,12 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
 
   const draw = { basic, model, knowledge, ability, channel: channelFields, trigger, confirm: confirmation, project: projectFolder };
 
-  function values() {
+  function values(retryWrite = false) {
     const next = { ...draft };
     for (const key of detailFields) {
       const control = controls.get(key);
       if (!control || key === 'avatar') continue;
-      if (key === 'projectFolder') next[key] = control.read();
+      if (key === 'projectFolder') next[key] = control.read(retryWrite);
       else if (control.type === 'checkbox') next[key] = control.checked;
       else if (Array.isArray(control)) next[key] = control.filter(({ checked }) => checked).map(({ value }) => value).sort();
       else if (key === 'defaultModel') {
@@ -552,7 +552,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   }
 
   async function capture() {
-    draft = values();
+    draft = values(true);
     const file = controls.get('avatar')?.files[0];
     if (file) {
       try { draft.avatar = await encodeAvatar(file); }
