@@ -63,7 +63,7 @@ export function folderWorkerError(stage: Stage, stderr: string, code?: string | 
 const workerArgs = (args: string[]) => ['-I', '-B', atRepo('workers/files/windows_project.py'), ...args];
 const python = () => process.env.OEP_PYTHON || 'python';
 
-export function projectWorker(operation: 'validate' | 'plan' | 'verify' | 'write' | 'explore', args: string[], input?: string, report?: Report) {
+export function projectWorker(operation: 'validate' | 'plan' | 'verify' | 'write', args: string[], input?: string, report?: Report) {
   const result = spawnSync(python(), workerArgs([operation, ...args]), {
     env: projectWorkerEnv(), windowsHide: true, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024, input,
   });

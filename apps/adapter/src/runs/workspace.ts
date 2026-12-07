@@ -5,6 +5,8 @@ import type { BigIntStats } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
+import { folderWorkerError } from './project-folder-acl.ts';
+import { projectNavigationFile } from './project-file-worker.ts';
 
 export type OpenFile = { identity: FileIdentity; data: Buffer };
 
@@ -137,8 +139,18 @@ export function inspectWorkspaceDirectory(path: string) {
   return inspectProbedDirectory(full, windowsAttributes(full, 'expand'));
 }
 
-// The caller already checked Windows reparse points and supplied the independently expanded path.
-export function inspectProbedDirectory(path: string, expanded: string) {
+export async function inspectWorkerDirectory(path: string, operation: 'attributes' | 'expand', cancellation: Int32Array) {
+  const full = resolve(path);
+  const result = await projectNavigationFile({ operation, path: full }, cancellation).catch((error: NodeJS.ErrnoException) => {
+    const { kind } = folderWorkerError('verify', '', error.code);
+    if (kind === 'python-missing' || kind === 'timeout' || kind === 'acl-denied') throw new WorkspaceProbeError(kind);
+    throw error;
+  });
+  if (!('path' in result)) throw unsafe();
+  return inspectProbedDirectory(full, result.path);
+}
+
+function inspectProbedDirectory(path: string, expanded: string) {
   const expected = normalized(expanded) === normalized(path) ? path : expanded;
   return { path: expected, info: inspectPath(path, true, expected) };
 }

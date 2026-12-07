@@ -11,13 +11,13 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { DelegationError, type Classification } from './delegation-ledger.ts';
 import { previewFile, withProjectPreview, type ProjectPreview } from './project-preview.ts';
-import { batchWorkspaceChecks, checkDirectory, inspectProbedDirectory, inspectWorkspaceDirectory, openWorkspaceFile, sameFileMetadata, scopedPath,
+import { batchWorkspaceChecks, checkDirectory, inspectWorkerDirectory, inspectWorkspaceDirectory, openWorkspaceFile, sameFileMetadata, scopedPath,
   WorkspaceFileChanged, WorkspaceProbeError } from './workspace.ts';
 import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { localHostId, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
 import { workspaceTask } from './workspace-task.ts';
-import { projectNavigationFile } from './project-memory-worker.ts';
+import { projectNavigationFile } from './project-file-worker.ts';
 import { terminalGitSnapshot } from './terminal-git.ts';
 import { diffSide, explorerNoise, projectDiffBytes, projectGitBase, projectGitStatus, ProjectGitCache, projectNoise,
   type DiffSide, type GitMark } from './project-file-git.ts';
@@ -434,12 +434,13 @@ async function navigationRoot(binding: Binding, dataRoot: string, relative: stri
   if (process.platform !== 'win32' || !/^[a-z]:\\/i.test(binding.path)) throw invalid();
   const full = resolve(binding.path);
   checkProjectLocation(full, dataRoot);
-  let directory: ReturnType<typeof inspectProbedDirectory>;
-  try {
-    const result = await projectNavigationFile({ operation: 'expand', path: full }, cancellation);
-    if (!('path' in result)) throw invalid();
-    directory = inspectProbedDirectory(full, result.path);
-  } catch { check(); throw invalid(); }
+  let directory: Awaited<ReturnType<typeof inspectWorkerDirectory>>;
+  try { directory = await inspectWorkerDirectory(full, 'expand', cancellation); }
+  catch (error) {
+    check();
+    if (error instanceof WorkspaceProbeError) throw folderFailure(new FolderPermissionError('verify', error.kind));
+    throw invalid();
+  }
   const { path, info: { dev, ino, birthtimeNs } } = directory;
   checkProjectLocation(path, dataRoot);
   if (path !== binding.path || [dev, ino, birthtimeNs].join(':') !== binding.identity) throw conflict();
@@ -469,7 +470,8 @@ async function checkedNavigation(request: Extract<Parameters<typeof projectNavig
   cancellation: Int32Array, check: () => void) {
   const result = await projectNavigationFile(request, cancellation).catch((error: NodeJS.ErrnoException) => {
     check();
-    folderFailure(folderWorkerError('verify', '', error.code));
+    const failure = folderFailure(folderWorkerError('verify', '', error.code));
+    if (failure.kind === 'python-missing' || failure.kind === 'timeout') throw failure;
     throw conflict();
   });
   check();

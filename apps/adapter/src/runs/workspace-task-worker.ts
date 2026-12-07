@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { mkdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { HttpError } from '../http/errors.ts';
 import { checkProjectPreview, exploreProjectFolder, readHelperProject, readProjectGit, readProjectInputs,
   verifyProjectProposal, prepareProjectEdit, writeProjectEdit } from './assistant-project-folders.ts';
@@ -11,8 +11,8 @@ import type { Snapshot } from './external-ledger.ts';
 import type { OutputDirectory } from './workspace-write.ts';
 import { UnverifiedWorkspaceCleanup } from './workspace-task.ts';
 import { projectSkills } from './capability-library.ts';
-import { checkDirectory, inspectProbedDirectory, scopedPath } from './workspace.ts';
-import { projectMemoryFile, projectMemoryGit, projectNavigationFile } from './project-memory-worker.ts';
+import { checkDirectory, inspectWorkerDirectory, scopedPath } from './workspace.ts';
+import { projectMemoryFile, projectMemoryGit } from './project-memory-worker.ts';
 
 type Staged = ReturnType<ExternalCopy['stage']>;
 type WithoutCheck<T extends unknown[]> = T extends [...infer Args, unknown] ? Args : never;
@@ -25,11 +25,8 @@ const check = () => {
 async function checkSessionDirectory(directory: string) {
   check();
   if (process.platform !== 'win32') { checkDirectory(directory); return; }
-  const path = resolve(directory);
-  const result = await projectNavigationFile({ operation: 'attributes', path }, cancellation);
+  await inspectWorkerDirectory(directory, 'attributes', cancellation);
   check();
-  if (!('path' in result)) throw new Error('Unsafe session directory');
-  inspectProbedDirectory(path, result.path);
 }
 
 const tasks = {

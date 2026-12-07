@@ -653,25 +653,29 @@ def navigate(request):
         return {"issue": "entry", "reason": folder_error_kind(error)}
 
 
+def serve_file_requests(mode):
+    for line in sys.stdin.buffer:
+        sequence = None
+        try:
+            frame = json.loads(line)
+            if type(frame["id"]) is not int or frame["id"] <= 0:
+                raise ValueError("Invalid request sequence")
+            sequence = frame["id"]
+            if mode == "navigation":
+                result = navigate(frame["request"])
+            else:
+                path, identity, relative, request = frame["request"]
+                fixed_ntfs(path)
+                result = project_memory(path, project_inode(identity), relative, request)
+        except (KeyError, OSError, TypeError, ValueError):
+            result = {"issue": "request" if mode == "navigation" else "unavailable"}
+        print(json.dumps({"id": sequence, "result": result}), flush=True)
+
+
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] == ["navigation"]:
-            for line in sys.stdin.buffer:
-                try:
-                    result = navigate(json.loads(line))
-                except (KeyError, TypeError, ValueError):
-                    result = {"issue": "request"}
-                print(json.dumps(result), flush=True)
-            sys.exit(0)
-        if sys.argv[1:] == ['memory']:
-            for line in sys.stdin.buffer:
-                path, identity, relative, request = json.loads(line)
-                try:
-                    fixed_ntfs(path)
-                    result = project_memory(path, project_inode(identity), relative, request)
-                except (OSError, ValueError):
-                    result = {'issue': 'unavailable'}
-                print(json.dumps(result), flush=True)
+        if len(sys.argv) == 2 and sys.argv[1] in ("navigation", "memory"):
+            serve_file_requests(sys.argv[1])
             sys.exit(0)
         action, path, identity, *rest = sys.argv[1:]
         fixed_ntfs(path)
@@ -685,8 +689,6 @@ if __name__ == "__main__":
         elif action == "write" and len(rest) == 1:
             replace(path, project_inode(identity), rest[0], json.load(sys.stdin))
             print("{}")
-        elif action == "explore" and not rest:
-            print(json.dumps(explore(path, project_inode(identity), json.load(sys.stdin))))
         elif action == "preview" and len(rest) == 1:
             preview(path, project_inode(identity), rest[0])
         else:
