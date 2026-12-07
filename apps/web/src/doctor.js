@@ -34,6 +34,9 @@ const advice = {
   'signed-out': ['Sign in from Settings → Model providers → the helper → Manage sign-in.', '到「設定 → 模型提供者 → 該幫手 → 登入管理」登入。'],
   'options-probe-failed': ['The Gemini --help probe failed. OEP will use the legacy tool exclusion flag.', '無法讀取 Gemini 的 --help 選項清單。OEP 將使用舊版工具排除參數。'],
   'options-probe-timeout': ['The Gemini --help probe timed out. OEP will use the legacy tool exclusion flag.', '讀取 Gemini 的 --help 選項清單逾時。OEP 將使用舊版工具排除參數。'],
+  'antigravity-settings-rejected': ['Antigravity rejected the full profile settings. OEP retries with the workspace restriction and tool denies.', 'Antigravity 拒絕完整設定。OEP 保留工作區存取限制與工具封鎖規則後重試。'],
+  'antigravity-preparing': ['Antigravity is still preparing. Recheck in Settings.', 'Antigravity 仍在準備中，請在設定中重新檢查。'],
+  'antigravity-cleanup-pending': ['OEP retired the old Antigravity profile and will retry deleting its files at startup.', 'OEP 已停用舊的 Antigravity 設定檔，將在啟動時重試刪除檔案。'],
   'gemini-key-read-failed': ['OEP could not read the saved Gemini API key and will use an available fallback.', 'OEP 無法讀取已儲存的 Gemini API 金鑰，將使用可用的備援方式。'],
   'arguments-rejected': ['This version of the CLI does not accept the arguments OEP passes, so its turns would fail. Update the CLI, then recheck the helper in Settings; the helper row shows what the CLI said.', '這個版本的命令列程式不接受 OEP 傳給它的參數，它的回合會失敗。請更新這個命令列程式，再到設定重新檢查該幫手；幫手那一列會顯示它回報的內容。'],
   failed: ['Make sure the CLI runs in a terminal under your Windows account, then recheck.', '確認命令列程式能以你的 Windows 帳號在終端機執行，再重新檢查。'],
@@ -117,7 +120,8 @@ export function bindDoctor(navigate, openDocs, installHelper) {
     item.append(list);
     const provider = result.values?.provider;
     if (area === 'helpers' && result.reasonCodes?.includes('not-found') && canInstallExternalHelper(provider)) {
-      const name = { codex_cli: 'Codex', claude_code: 'Claude Code', cursor_agent: 'Cursor Agent', gemini_cli: 'Gemini CLI' }[provider];
+      const name = { codex_cli: 'Codex', claude_code: 'Claude Code', cursor_agent: 'Cursor Agent', gemini_cli: 'Gemini CLI',
+        antigravity_cli: 'Antigravity' }[provider];
       const install = button(message('externalHelpers.install.named-action', { name }), () => void installHelper(provider, install));
       install.dataset.doctorInstall = provider;
       item.append(install);

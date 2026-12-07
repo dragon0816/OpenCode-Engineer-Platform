@@ -12,7 +12,8 @@ export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 
 export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' | 'remove-key' } | { action: 'key'; key: string };
 // Why the last check could not finish: it ran out of time, or the CLI could not be started or read. It carries no
 // paths or provider output.
-export type HelperIssue = 'timeout' | 'failed' | 'options-probe-failed' | 'options-probe-timeout';
+export type HelperIssue = 'timeout' | 'failed' | 'options-probe-failed' | 'options-probe-timeout' |
+  'antigravity-settings-rejected' | 'antigravity-preparing' | 'antigravity-cleanup-pending';
 export type HelperStatus = {
   installation: 'unknown' | 'missing' | 'detected' | 'unsupported';
   issue?: HelperIssue;
@@ -36,12 +37,14 @@ export const helperReady = (status: HelperStatus) => status.installation === 'de
 // Doctor reports whether the CLI was found, whether it is signed in, whether it accepts OEP's arguments, and its version.
 // A CLI that rejects the arguments is still offered (it is a warning, not a gate): the check reads the CLI's help, and a
 // CLI may accept more than its help lists.
-export const helperDoctorReason = (status: HelperStatus) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
+export const helperDoctorReason = (status: HelperStatus, provider?: Provider) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
   status.installation === 'unsupported' ? 'failed' : status.geminiKeyReadFailed ? 'gemini-key-read-failed' :
-    status.installation === 'detected' && status.login !== 'signedIn' ? 'signed-out' :
+    status.installation === 'detected' && status.login !== 'signedIn' &&
+      !(provider === 'antigravity_cli' && status.login === 'unknown') ? 'signed-out' :
     status.arguments ? 'arguments-rejected' : undefined);
-export const helperDoctorState = (status: HelperStatus) => helperReady(status) && !helperDoctorReason(status) ? 'ok' :
-  helperDoctorReason(status) ? 'degraded' : 'unknown';
+export const helperDoctorState = (status: HelperStatus, provider?: Provider) => status.issue === 'antigravity-preparing' ? 'unknown' :
+  helperReady(status) && !helperDoctorReason(status, provider) ? 'ok' :
+  helperDoctorReason(status, provider) ? 'degraded' : 'unknown';
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];
 // Restricted mode requires Claude Code 2.1.248 or later, where the tool is named Agent.
@@ -111,6 +114,7 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;
   const converting = purpose === 'bi-conversion';
   if (operation === 'version') return ['--version'];
+  if (provider === 'antigravity_cli') return ['acp'];
   // Gemini 0.60 added a resolver and connector that validate direct fetch destinations, including redirects.
   if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun, '--exclude-tools',
     cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools];
@@ -155,6 +159,8 @@ export type ArgumentCheck = { kind: 'help' | 'options' | 'config'; args: string[
 
 export function cliArgumentChecks(provider: Provider, version?: CliVersion, help?: readonly string[],
   geminiPolicy?: readonly GeminiPolicyFlag[]): ArgumentCheck[] {
+  // The no-prompt ACP status check exercises the same startup arguments as a turn.
+  if (provider === 'antigravity_cli') return [];
   // The arguments of a chat turn and of a delegation differ in a few options; both sets are checked.
   const resumable = provider === 'codex_cli' || provider === 'claude_code';
   const sets = [cliArgs(provider, 'run', undefined, resumable ? {} : undefined, version), cliArgs(provider, 'run', undefined, undefined, version)];
@@ -194,6 +200,7 @@ export function cliArgumentIssue(check: ArgumentCheck, receipt: { exit: number |
 }
 
 export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action']) {
+  if (provider === 'antigravity_cli') return action === 'cli' ? ['acp', '--login'] : [];
   if (provider === 'claude_code') return action === 'key' ? [] : ['auth', action === 'logout' ? 'logout' : 'login'];
   if (provider === 'cursor_agent') return action === 'key' ? [] : [action === 'logout' ? 'logout' : 'login'];
   if (provider === 'gemini_cli') return action === 'cli' ? [...geminiLogin] : [];
@@ -204,7 +211,7 @@ export function cliAuthArgs(provider: Provider, action: HelperAuthAction['action
 }
 
 export function cliVersion(provider: Provider, output: string): CliVersion | undefined {
-  if (provider === 'cursor_agent' || provider === 'gemini_cli') {
+  if (provider === 'cursor_agent' || provider === 'gemini_cli' || provider === 'antigravity_cli') {
     const value = output.trim();
     return validCliVersion(provider, value) ? value : undefined;
   }
@@ -223,6 +230,9 @@ const accountEmail = (email: unknown) => typeof email === 'string' && email.leng
 
 export function cliLoginDetails(provider: Provider, exit: number, output: string): Pick<HelperStatus, 'login' | 'account' | 'geminiKeySource' | 'geminiKeyReadFailed'> {
   const value = output.trim();
+  if (provider === 'antigravity_cli') {
+    return { login: exit === 0 && value === 'ready' ? 'signedIn' : exit === 0 && value === 'signed-out' ? 'signedOut' : 'unknown' };
+  }
   if (provider === 'gemini_cli') {
     // The helper launcher's own answer: the Gemini auth type it would use, and the Google account Gemini recorded.
     try {
@@ -293,7 +303,7 @@ function codexMessage(item: unknown) {
 
 export function parsedCliResult(provider: Provider, output: string, streamingClaude = false): { reply: string; session?: string } {
   try {
-    if (provider === 'gemini_cli') {
+    if (provider === 'gemini_cli' || provider === 'antigravity_cli') {
       const { response, error } = object(output);
       if (error === undefined && typeof response === 'string') return { reply: response };
     } else if (provider !== 'codex_cli') {

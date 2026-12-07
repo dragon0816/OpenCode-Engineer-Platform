@@ -76,8 +76,8 @@ const tasks = {
       throw error;
     }
   },
-  collectCopy(run: OutputDirectory, staged: Staged) {
-    const copy = new ExternalCopy(run);
+  collectCopy(run: OutputDirectory, staged: Staged, provider: Snapshot['provider']) {
+    const copy = new ExternalCopy(run, provider);
     copy.clearScratch(staged.scratch, check);
     return copy.collect(staged, check);
   },

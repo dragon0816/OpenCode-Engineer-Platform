@@ -10,10 +10,19 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### Antigravity 外部幫手（2026-12-07）
+
+- [x] 確認 Google 支援並允許第三方使用官方 CLI 的無介面模式與 ACP。完成 Windows 唯讀檢查及 OEP 權限對照。 [提案](design/PROPOSAL_ANTIGRAVITY_HELPER.md) · [決策紀錄](DECISIONS.md#2026-12-07-evaluate-the-official-antigravity-cli-for-external-helpers)
+- [x] 安裝官方 Windows CLI `1.5.25` 並重查隔離設定檔的登入狀態。ACP 回報需要驗證，無介面模式未取得模型結果。已記錄啟動寫入的位置與檔案。 [實測紀錄](design/PROPOSAL_ANTIGRAVITY_HELPER.md#isolated-sign-in-follow-up-2026-12-07)
+- [x] Gemini CLI 卡片偵測到 Code Assist 停用錯誤時，提供 Google 的 Antigravity 移轉說明與 AI Studio 連結。
+- [x] 接入官方 ACP，使用 OEP 專用設定檔、登入終端機、無提示狀態檢查與每則訊息的新工作階段。新增雙語設定與合成 CLI 驗證。 [使用說明](help/usage/settings-providers.md#antigravity) · [決策紀錄](DECISIONS.md#2026-12-07-use-an-oep-owned-antigravity-acp-profile)
+- [ ] 擁有者在隔離的 OEP 開發資料目錄完成登入，再用合成提示驗證官方 CLI 的回覆、命令封鎖、工作副本外寫入限制與網頁存取限制。
+
 ### Gemini CLI API 金鑰（2026-12-07）
 
 - [x] 雙語設定支援儲存、輪替和移除 Gemini API 金鑰。使用 Windows 認證管理員，並以存放的金鑰、環境變數和 Google 登入為優先順序。
 - [x] 本機狀態檢查、停用個人 Google 登入的錯誤提示，以及合成 CLI 與雙語 Chromium 測試。 [使用說明](help/usage/settings-providers.md#gemini-cli) · [決策](DECISIONS.md#2026-12-07-save-gemini-cli-api-keys-in-windows-credential-manager)
+- [x] 關閉對話服務前等待 Windows 幫手程序識別查詢完成，避免查詢回呼讀取已關閉的資料庫。金鑰與工作副本復原的端對端測試連續通過五次。
 - [ ] 使用 Google AI Studio 的實際金鑰確認模型請求成功。
 
 ### 多來源知識庫（2026-12-05）
@@ -1909,6 +1918,11 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] Flaky, pre-existing: e2e external-helpers "under an owner cap of one, a helper turn runs in its place ahead of Gateway turns" fails about 2 in 5 runs on main before this release too (`c288567`). The `finishedAt <= gateway-2 start` assertion races at millisecond scale. Fix the ordering assertion or the seat hand-off.
 - [ ] Live Gemini turn with a signed-in account (the development PC's Gemini is not signed in).
 
+## 2026-12-07 Simplify project chat with external helpers
+
+- [x] Remove the per-message file list from the composer and its drafts. Use the whole bound project folder for composer sends and retain `projectFiles` support for the API and saved pending messages.
+- [x] Update bilingual help and cover whole-folder staging in the browser regression and the external-helper suite.
+
 ## 2026-12-07 · Project folder permissions on large NTFS trees
 
 - [x] Reproduced the folder conflict reported on 1.0.42 using the matching code path in the development checkout and synthetic nested files. An 80,000-file grant took 10.62 seconds with a longer worker deadline and exceeded the original eight-second worker limit.
@@ -1918,6 +1932,8 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Identify archived and active projects that still hold the folder. Retry tracked releases, request fresh permissions for recreated folders, and show a specific error for conflicting ACL rules.
 - [x] Keep the create button visibly busy and show the localized failure when the request ends. Reproduce and fix the false discard prompt on the Model Providers page in Chromium.
 - [x] Verify the ACL review findings with regressions for Doctor recovery, settings revisions, live reservations, legacy ACL compensation, Unicode release profiles, and the existing-assistant binding dialog.
+- [x] Store the original path and directory identity on grants in migration 041. Exercise the actual release path with Unicode folder names.
+- [x] Track Doctor failures per folder and treat validation-stage access denials as selection refusals.
 
 ## 2026-12-07 · Project opening latency
 

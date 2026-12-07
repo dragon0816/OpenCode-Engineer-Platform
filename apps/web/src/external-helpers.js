@@ -13,6 +13,9 @@ const checkIssues = {
   failed: message('externalHelpers.issue.failed'),
   'options-probe-failed': message('externalHelpers.issue.options-probe-failed'),
   'options-probe-timeout': message('externalHelpers.issue.options-probe-timeout'),
+  'antigravity-settings-rejected': message('externalHelpers.issue.antigravity-settings-rejected'),
+  'antigravity-preparing': message('externalHelpers.issue.antigravity-preparing'),
+  'antigravity-cleanup-pending': message('externalHelpers.issue.antigravity-cleanup-pending'),
 };
 const node = (tag, text) => {
   const element = document.createElement(tag);
@@ -49,13 +52,15 @@ const loginLabel = ({ login, account, geminiKeySource, geminiGoogleSignInDiscont
   geminiGoogleSignInDiscontinued ? message('externalHelpers.status.geminiGoogleDiscontinued') :
     login === 'signedIn' && account ? message('externalHelpers.status.signedInAccount', { account }) : loginLabels[login];
 
-function geminiAiStudio() {
-  const link = node('a', message('externalHelpers.login.aiStudio'));
-  link.href = 'https://aistudio.google.com/apikey';
+function externalLink(label, href) {
+  const link = node('a', label);
+  link.href = href;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   return link;
 }
+
+const geminiAiStudio = () => externalLink(message('externalHelpers.login.aiStudio'), 'https://aistudio.google.com/apikey');
 
 export const modelChoice = (source, alias) => source === 'gateway' ? alias ?? '' : `external:${source}`;
 
@@ -153,6 +158,7 @@ const installGuides = {
   codex_cli: () => ({ link: message('externalHelpers.settings.codexInstall'), href: 'https://github.com/openai/codex#readme' }),
   cursor_agent: () => ({ link: message('externalHelpers.settings.cursorInstall'), href: 'https://cursor.com/docs/cli/installation' }),
   gemini_cli: () => ({ link: message('externalHelpers.settings.geminiInstall'), href: 'https://github.com/google-gemini/gemini-cli#readme' }),
+  antigravity_cli: () => ({ link: message('externalHelpers.settings.antigravityInstall'), href: 'https://antigravity.google/docs/getting-started/?tab=cli' }),
 };
 const keyVariables = { claude_code: 'ANTHROPIC_API_KEY', cursor_agent: 'CURSOR_API_KEY' };
 
@@ -281,7 +287,9 @@ export function openExternalLogin(setting, opener, onChange) {
   const isClaude = setting.provider === 'claude_code';
   const isCursor = setting.provider === 'cursor_agent';
   const isGemini = setting.provider === 'gemini_cli';
-  const account = isCursor ? message('externalHelpers.login.cursor') : isGemini ? message('externalHelpers.login.google') :
+  const isAntigravity = setting.provider === 'antigravity_cli';
+  const account = isCursor ? message('externalHelpers.login.cursor') : isAntigravity ? message('externalHelpers.login.antigravityTerminal') :
+    isGemini ? message('externalHelpers.login.google') :
     isClaude ? message('externalHelpers.login.claudeCli') : message('externalHelpers.login.chatgpt');
   const live = node('p');
   live.setAttribute('role', 'status');
@@ -291,7 +299,9 @@ export function openExternalLogin(setting, opener, onChange) {
   const signIn = node('button', account);
   signIn.type = 'submit';
   const device = button(message('externalHelpers.login.device'), () => change({ action: 'device' }));
-  const signOut = button(message('externalHelpers.login.signOut'), () => change({ action: 'logout' }));
+  const signOut = button(isAntigravity ? message('externalHelpers.login.antigravityReset') : message('externalHelpers.login.signOut'), () => {
+    if (!isAntigravity || window.confirm(t('externalHelpers.login.antigravityConfirmReset'))) void change({ action: 'logout' });
+  });
   const cancel = button(message('externalHelpers.login.cancel'), () => promptAction('cancel'));
   cancel.dataset.loginCancel = '';
   const advanced = node('details');
@@ -385,8 +395,8 @@ export function openExternalLogin(setting, opener, onChange) {
     }
     device.hidden = setting.provider !== 'codex_cli';
     cancel.hidden = !exchange;
-    signOut.disabled = busy || !installed || status.geminiKeySource === 'google-environment' ||
-      !['signedIn', 'reauthRequired', 'probeFailed'].includes(status.login);
+    signOut.disabled = busy || !installed || !isAntigravity && (status.geminiKeySource === 'google-environment' ||
+      !['signedIn', 'reauthRequired', 'probeFailed'].includes(status.login));
   }
   async function readPrompt(id) {
     if (exchange !== id || stop.signal.aborted) return;
@@ -424,18 +434,23 @@ export function openExternalLogin(setting, opener, onChange) {
     const login = data.action === 'cli' || data.action === 'device';
     if (login) exchange = crypto.randomUUID();
     render();
-    setText(view.status, login ? message('externalHelpers.login.waiting') : message('chat.checking'));
+    const waiting = isAntigravity ? message('externalHelpers.login.antigravityWaiting') : message('externalHelpers.login.waiting');
+    setText(view.status, login ? waiting : isAntigravity && data.action === 'logout'
+      ? message('externalHelpers.login.antigravityResetWaiting') : message('chat.checking'));
     if (exchange) {
       cancel.focus();
-      const id = exchange;
-      promptTimer = setTimeout(() => void readPrompt(id), 150);
+      if (!isAntigravity) {
+        const id = exchange;
+        promptTimer = setTimeout(() => void readPrompt(id), 150);
+      }
     }
     try {
       status = await request(settingsRoute + '/auth', {
         data: { provider: setting.provider, ...data, ...(exchange && { exchange }) }, signal: stop.signal,
       });
       if (!view.dialog.open) return;
-      setText(view.status, '');
+      setText(view.status, isAntigravity && data.action === 'logout' && status.issue === 'antigravity-cleanup-pending'
+        ? checkIssues[status.issue] : '');
       onChange?.(status);
     } catch (error) {
       if (view.dialog.open) {
@@ -474,10 +489,11 @@ export function openExternalLogin(setting, opener, onChange) {
     event.preventDefault();
     if (!signIn.disabled) void change({ action: 'cli' });
   });
-  view.body.append(node('p', message('externalHelpers.login.sentTo', { provider: setting.name })), live, setup, prompt);
+  view.body.append(node('p', isAntigravity ? message('externalHelpers.login.antigravityHelp') :
+    message('externalHelpers.login.sentTo', { provider: setting.name })), live, setup, prompt);
   if (isGemini) view.body.append(keyWarning, geminiKeyControls);
   view.actions.prepend(signIn, device, signOut, cancel);
-  if (!isGemini) view.form.append(advanced);
+  if (!isGemini && !isAntigravity) view.form.append(advanced);
   showPrompt();
   render();
   if (!signIn.disabled) {
@@ -693,12 +709,14 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     }
     if (!installed) group.append(node('p', message('externalHelpers.settings.installHelp', { name: setting.name })));
     const guide = installGuides[provider]();
-    const install = node('a', guide.link);
-    install.href = guide.href;
-    install.target = '_blank';
-    install.rel = 'noopener noreferrer';
-    group.append(install);
-    if (check.geminiGoogleSignInDiscontinued && !check.geminiKeySource) group.append(geminiAiStudio());
+    const install = externalLink(guide.link, guide.href);
+    if (check.geminiGoogleSignInDiscontinued && !check.geminiKeySource) {
+      const migrationLinks = node('div');
+      migrationLinks.className = 'settings-actions';
+      migrationLinks.append(install, geminiAiStudio(), externalLink(message('externalHelpers.settings.antigravityMigration'),
+        'https://antigravity.google/docs/cli/gcli-migration/'));
+      group.append(migrationLinks);
+    } else group.append(install);
     group.append(node('p', message('providers.cli-model', { name: setting.name })));
 
     // Enabling is one click: no warning dialog, terms checkbox or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).

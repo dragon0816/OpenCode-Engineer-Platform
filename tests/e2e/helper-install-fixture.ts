@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import type { runHelperProcess } from '../../apps/adapter/src/runs/external-direct.ts';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
-import { externalHelperInstaller } from '../../apps/adapter/src/runs/external-install.ts';
+import { externalHelperInstaller, type InstallableHelper } from '../../apps/adapter/src/runs/external-install.ts';
 import type { Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts';
 import { dataDirectory } from './test-data.ts';
@@ -14,12 +14,12 @@ export const installerSecret = 'synthetic-installer-credential';
 export const success = { exit: 0, stdout: 'Synthetic installer completed', members: 1, orphans: 0 };
 
 type Runner = typeof runHelperProcess;
-const versionOutput: Record<Provider, string> = {
+const versionOutput: Record<InstallableHelper, string> = {
   cursor_agent: cursorVersion, gemini_cli: '1.2.3', codex_cli: 'codex-cli 1.2.3', claude_code: '1.2.3 (Claude Code)',
 };
 
 // Which helper a fake installer call installs, from its arguments.
-export function installedBy(args: string[]): Provider {
+export function installedBy(args: string[]): InstallableHelper {
   const text = args.join(' ');
   if (text.includes('@openai/codex') || text.includes('install-codex.ps1')) return 'codex_cli';
   if (text.includes('@anthropic-ai/claude-code') || text.includes('claude.ai/install.ps1')) return 'claude_code';
@@ -38,13 +38,13 @@ export async function withHelperInstaller(options: { node?: boolean; appears?: b
   }
   const owner = { USERPROFILE: root, PATH: bin, APPDATA: join(root, 'roaming'), LOCALAPPDATA: join(root, 'local'),
     CURSOR_API_KEY: installerSecret };
-  const installed = new Set<Provider>();
+  const installed = new Set<InstallableHelper>();
   const calls: Parameters<Runner>[0][] = [];
   const checks: Provider[] = [];
   const executor = new ExternalExecutor(root, {
     async connect(provider) {
       checks.push(provider);
-      if (!installed.has(provider)) return { installation: 'missing' };
+      if (provider === 'antigravity_cli' || !installed.has(provider)) return { installation: 'missing' };
       return {
         async probe(args) {
           if (args[0] === '--version') return { ...success, stdout: versionOutput[provider] };

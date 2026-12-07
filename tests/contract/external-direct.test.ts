@@ -36,6 +36,22 @@ function syntheticCli(directory: string, name: string, source: string) {
   return launcher;
 }
 
+test('Antigravity resolves the configured absolute launcher, Windows install and then PATH', { skip: !windows }, async t => {
+  const root = folder(t);
+  const local = join(root, 'local');
+  const installedFolder = join(local, 'agy', 'bin');
+  mkdirSync(installedFolder, { recursive: true });
+  const installed = join(installedFolder, 'agy.exe');
+  writeFileSync(installed, 'Synthetic executable marker');
+  const onPath = syntheticCli(join(root, 'bin'), 'agy', '');
+  const configured = syntheticCli(join(root, 'selected'), 'selected-agy', '');
+  const owner = { LOCALAPPDATA: local, PATH: join(root, 'bin'), OEP_ANTIGRAVITY_CLI_PATH: configured };
+  assert.equal(await findHelperCli('antigravity_cli', owner), configured);
+  assert.equal(await findHelperCli('antigravity_cli', { ...owner, OEP_ANTIGRAVITY_CLI_PATH: 'selected-agy.cmd' }), installed);
+  assert.equal(await findHelperCli('antigravity_cli', { PATH: owner.PATH }), onPath);
+  assert.equal(await findHelperCli('antigravity_cli', { PATH: owner.PATH }, false), undefined);
+});
+
 const echoCli = `
 import { readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';

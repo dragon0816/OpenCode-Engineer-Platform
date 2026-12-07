@@ -150,7 +150,7 @@ export async function launch(test?: { dataRoot: string; credentials: CredentialE
         // Helpers run directly as the owner. Tests never look for CLIs installed on the test computer: only the
         // packaged desktop test runs helpers, and only the fake CLIs it names by their configured paths.
         const external = test || synthetic && !desktopTest ? undefined : {
-          executor: new ExternalExecutor(root, directExternalHelpers({ search: !synthetic && !desktopTest,
+          executor: new ExternalExecutor(root, directExternalHelpers({ root, search: !synthetic && !desktopTest,
             geminiCredentials: !synthetic && !desktopTest && process.platform === 'win32' ? windowsGeminiCredentials() : undefined }),
             { redact: text => runtime.redact(text) }), checkOnStart: true,
           ...(!synthetic && !desktopTest && process.platform === 'win32' && { installHelper: externalHelperInstaller() }),

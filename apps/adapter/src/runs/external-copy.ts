@@ -15,6 +15,7 @@ const maxTreeBytes = 40 * MiB;
 // Keep project startup files, credential material and executable policy out of the copy. Gemini CLI also loads
 // environment variables from a .env file in the folder it runs in.
 const blocked = /^(?:agents(?:\.override)?\.md|claude(?:\.local)?\.md|\.claude(?:\.|$)|\.cursor$|\.cursorrules$|\.gemini$|gemini\.md$|\.env$|mcp\.json|auth\.json|config\.toml|hooks\.json|credentials(?:[._-]|$)|secrets(?:[._-]|$))|\.(?:pem|pfx|key)$/i;
+const antigravityCustomization = /(?:^|\/)(?:\.agent[s]?|\.antigravity|\.gemini|agents(?:\.override)?\.md|gemini\.md)(?:\/|$)/i;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 export const externalInputsFolder = 'oep-inputs';
 
@@ -36,6 +37,11 @@ export function externalCopyInputs(snapshot: Snapshot, check: () => void) {
   const files = [];
   for (const entry of snapshot.manifest.inputs) {
     const workspace = entry.kind === 'workspace';
+    if (workspace && snapshot.provider === 'antigravity_cli' && antigravityCustomization.test(entry.name)) {
+      read(entry);
+      if (entry.projection) read(entry.projection);
+      continue;
+    }
     if (reservedProjectMemoryPath.test(entry.name) || reservedProjectMemoryPath.test(entry.displayName ?? '') ||
         workspace && /^oep-inputs(?:\/|$)/i.test(entry.name)) throw new DelegationError(externalCopyUnsafe);
     files.push({ name: entry.name, workspace, ...read(entry) });
@@ -74,9 +80,10 @@ function readChangedFile(directory: string, selection: Change) {
   return { name: selection.path.split('/').at(-1)!, ...file, sha256: selection.after };
 }
 
-export function checkedCopyPath(root: string, path: string) {
+export function checkedCopyPath(root: string, path: string, provider?: Snapshot['provider']) {
   const parts = path.split('/');
-  if (reservedProjectMemoryPath.test(path) || parts.length > 16 || parts.some((part) => part.length > 120 || blocked.test(part) || /^staging-/i.test(part))) {
+  if (reservedProjectMemoryPath.test(path) || provider === 'antigravity_cli' && antigravityCustomization.test(path) ||
+      parts.length > 16 || parts.some((part) => part.length > 120 || blocked.test(part) || /^staging-/i.test(part))) {
     throw new DelegationError(externalCopyUnsafe);
   }
   return scopedPath(root, path);
@@ -97,11 +104,11 @@ function verifyDirectory({ root, inode }: OutputDirectory) {
 
 export function createExternalCopy(root: string, runId: string, provider: Snapshot['provider'], dedicatedRoot = false) {
   if (!uuid.test(runId)) throw new DelegationError(externalCopyUnsafe);
-  if (dedicatedRoot) return new ExternalCopy(createWorkspaceOutput(root, runId));
+  if (dedicatedRoot) return new ExternalCopy(createWorkspaceOutput(root, runId), provider);
   const agents = ensureCopyDirectory(root, 'agents');
   const target = ensureCopyDirectory(agents, helpers[provider].id);
   const external = ensureCopyDirectory(target, 'external');
-  return new ExternalCopy(createWorkspaceOutput(external, runId));
+  return new ExternalCopy(createWorkspaceOutput(external, runId), provider);
 }
 
 function removeTree(folder: OutputDirectory, check: () => void) {
@@ -126,7 +133,11 @@ function removeTree(folder: OutputDirectory, check: () => void) {
 
 export class ExternalCopy {
   readonly run: OutputDirectory;
-  constructor(run: OutputDirectory) { this.run = run; }
+  private readonly provider?: Snapshot['provider'];
+  constructor(run: OutputDirectory, provider?: Snapshot['provider']) {
+    this.run = run;
+    this.provider = provider;
+  }
 
   stage(snapshot: Snapshot, check: () => void) {
     verifyDirectory(this.run);
@@ -138,7 +149,7 @@ export class ExternalCopy {
     const baseline: Entry[] = [];
     const fixedInputs = new Map<string, ReturnType<typeof writeWorkspaceFile>>();
     const put = (folder: OutputDirectory, path: string, data: Buffer) => {
-      const target = checkedCopyPath(folder.root, path);
+      const target = checkedCopyPath(folder.root, path, this.provider);
       if (paths.has(target.toLowerCase())) throw new DelegationError(externalCopyUnsafe);
       paths.add(target.toLowerCase());
       const parts = path.split('/');
@@ -184,7 +195,7 @@ export class ExternalCopy {
         check();
         if (!path && name === externalInputsFolder) continue;
         const relative = path ? `${path}/${name}` : name;
-        const full = checkedCopyPath(copy.work.root, relative);
+        const full = checkedCopyPath(copy.work.root, relative, this.provider);
         const key = relative.toLowerCase();
         if (seen.has(key) || seen.size >= maxFiles) throw new DelegationError('external-output-limit');
         seen.add(key);

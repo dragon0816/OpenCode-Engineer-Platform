@@ -168,12 +168,15 @@ export class ExternalDelegations {
 
   biConversion() {
     const list = () => this.store.agents().flatMap(({ id, name, modelSource, state }) =>
-      state === 'active' && isProvider(modelSource) && modelSource !== 'gemini_cli' ? [{ id, label: name, provider: modelSource }] : []);
+      state === 'active' && isProvider(modelSource) && modelSource !== 'gemini_cli' && modelSource !== 'antigravity_cli'
+        ? [{ id, label: name, provider: modelSource }] : []);
     return { list, run: async (assistant: string, prompt: string,
       input: { ref: string; bytes: Buffer; segments: { locator: string; text: string }[] }, signal: AbortSignal) => {
       const agent = this.store.agents().find(({ id }) => id === assistant);
       const provider = agent?.modelSource;
-      if (!agent || !isProvider(provider) || provider === 'gemini_cli' || agent.state !== 'active') throw new DelegationError('external-disabled');
+      if (!agent || !isProvider(provider) || provider === 'gemini_cli' || provider === 'antigravity_cli' || agent.state !== 'active') {
+        throw new DelegationError('external-disabled');
+      }
       const settings = this.store.external.settings(provider);
       const validate = () => {
         signal.throwIfAborted();
@@ -258,7 +261,7 @@ export class ExternalDelegations {
   private check(provider: Provider, signal = this.closing.signal, again = false) {
     if (this.options.executor) this.pendingChecks.set(provider, (this.pendingChecks.get(provider) ?? 0) + 1);
     const turn = this.checks.then(() => signal.aborted ? undefined :
-      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(30_000), signal]), again));
+      this.options.executor?.refresh(provider, AbortSignal.any([AbortSignal.timeout(provider === 'antigravity_cli' ? 90_000 : 30_000), signal]), again));
     this.checks = turn.catch(() => {});
     return turn.finally(() => {
       if (!this.options.executor) return;
@@ -296,7 +299,7 @@ export class ExternalDelegations {
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {
     // Signing in works as soon as the CLI is found.
     if (!this.options.executor) throw new DelegationError('external-helper-unavailable');
-    return this.options.executor.authenticate(provider, action, signal, relay);
+    return this.options.executor.authenticate(provider, action, AbortSignal.any([signal, this.closing.signal]), relay);
   }
 
   recheckActive() {

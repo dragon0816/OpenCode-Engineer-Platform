@@ -114,7 +114,7 @@ projectGit.run = async (args, credential) => {
   const result = spawnSync('git', [...args.slice(0, -2), bare, folder], { env: gitEnv, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 };
-const helperOrder = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent'] as const;
+const helperOrder = ['claude_code', 'codex_cli', 'gemini_cli', 'cursor_agent', 'antigravity_cli'] as const;
 const readyHelpers = new Set<string>();
 let server = await startAdapter(root, runtime, () => {}, false, undefined, undefined, {
   intakeFixture: provider => ({ installation: 'detected',

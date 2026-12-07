@@ -124,7 +124,7 @@ export type RunRecord = {
   /** Builder drafts this turn wrote before the owner stopped it or it failed; they stay available to continue. */
   partialBuilds?: { build: string; kind: string; name: string; state: string; files: number }[];
   external?: {
-    provider: 'codex_cli' | 'claude_code' | 'cursor_agent' | 'gemini_cli'; text: string; digest: string; includesSources: boolean;
+    provider: 'codex_cli' | 'claude_code' | 'cursor_agent' | 'gemini_cli' | 'antigravity_cli'; text: string; digest: string; includesSources: boolean;
     reply?: string; copyDirectory?: string; manifestSha256?: string; files?: { index: number; name: string; deleted: boolean }[];
     timings?: HelperTurnTiming;
     /**

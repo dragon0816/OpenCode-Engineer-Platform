@@ -519,7 +519,9 @@ async function reconcileUpgrade() {
     const addSessionModelUpdates = file === 'web.sqlite' && prior.userVersion < sessionModelUpdatesVersion && next.userVersion >= sessionModelUpdatesVersion;
     const addAgentOrchestration = file === 'web.sqlite' && prior.userVersion < agentOrchestrationVersion && next.userVersion >= agentOrchestrationVersion;
     const addChatWorkflowPreviews = file === 'web.sqlite' && prior.userVersion < chatWorkflowPreviewsVersion && next.userVersion >= chatWorkflowPreviewsVersion;
-    const addProjectAclPending = file === 'web.sqlite' && prior.userVersion < projectAclPendingVersion && next.userVersion >= projectAclPendingVersion;
+    const addProjectAclPending = file === 'web.sqlite' && next.userVersion >= projectAclPendingVersion &&
+      (prior.userVersion < projectAclPendingVersion || (prior.userVersion === projectAclPendingVersion &&
+        next.userVersion > projectAclPendingVersion && !Object.hasOwn(prior.counts, 'assistant_project_acl_pending')));
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;

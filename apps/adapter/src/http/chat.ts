@@ -417,6 +417,7 @@ export class ChatService {
   private readonly routedPairs = new Map<string, Pairing>();
   private readonly draining = new Map<string, Promise<void>>();
   private readonly helperRechecks = new Map<string, NodeJS.Timeout>();
+  private readonly helperIdentities = new Set<Promise<void>>();
   private readonly forks = new Map<string, AbortController>();
   private readonly forkTasks = new Set<Promise<void>>();
   private readonly rerouting = new Set<string>();
@@ -1959,13 +1960,16 @@ export class ChatService {
           onJob: writerJob ? undefined : (pid, created) => {
             this.store.change(run.id, 'running', { external: { ...item, helperJob: { pid, projectIdentity } } });
             // The system's own creation time joins the record once it is known. Until then the PID is never signalled.
-            void created.then(value => {
+            const identity = created.then(value => {
+              if (!value) return;
               const latest = this.store.get(run.id);
               const job = latest.external?.helperJob;
-              if (value && latest.state === 'running' && job?.pid === pid && !job.id) {
+              if (latest.state === 'running' && job?.pid === pid && !job.id) {
                 this.store.change(run.id, 'running', { external: { ...latest.external!, helperJob: { ...job, created: value } } });
               }
-            });
+            }).catch(() => { /* A PID without a durable identity cannot be signalled. */ })
+              .finally(() => { this.helperIdentities.delete(identity); });
+            this.helperIdentities.add(identity);
           },
           resume: native?.scope === scope ? native.id : undefined,
           publish: text => {
@@ -3605,6 +3609,6 @@ export class ChatService {
     }
     await Promise.allSettled([...this.executing.values()].map(({ done }) => done));
     await Promise.allSettled([...this.reconciling.values()].map(({ done }) => done));
-    await Promise.allSettled([...this.draining.values(), ...this.forkTasks, ...this.lateStops, ...this.memoryWrites.values()]);
+    await Promise.allSettled([...this.draining.values(), ...this.forkTasks, ...this.lateStops, ...this.memoryWrites.values(), ...this.helperIdentities]);
   }
 }

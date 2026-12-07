@@ -413,7 +413,7 @@ test('helper checks run one at a time and a start checks every helper', async ()
       },
     };
     const executor = new ExternalExecutor(root, launcher);
-    const providers = ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'] as const;
+    const providers = ['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli', 'antigravity_cli'] as const;
     const manual = new ExternalDelegations(store, dispatchers[0], sources, () => {}, { executor });
     const statuses = await Promise.all(providers.map((name) => manual.refresh(name)));
     assert.equal(most, 1);
