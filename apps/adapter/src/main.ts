@@ -258,8 +258,10 @@ async function body(request: IncomingMessage, limit = 128 * 1024) {
 }
 
 function parseTurn(input: Record<string, unknown>): Turn {
-  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route } = input;
-  if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation', 'projectFiles', 'route'].includes(key)) ||
+  const { id, text, attachments, workbook, replyTo, externalConfirmation, projectFiles, route, grantPath } = input;
+  if (Object.keys(input).some((key) => !['id', 'text', 'attachments', 'workbook', 'replyTo', 'externalConfirmation', 'projectFiles', 'route',
+    'grantPath'].includes(key)) ||
+      (grantPath !== undefined && (typeof grantPath !== 'string' || !grantPath || grantPath.length > 1024)) ||
       // Older clients may still send auto, which uses the saved busy-input mode.
       (route !== undefined && route !== 'auto' && !isBusyInputMode(route)) ||
       (projectFiles !== undefined && (!Array.isArray(projectFiles) || projectFiles.length > 30 ||
@@ -274,7 +276,7 @@ function parseTurn(input: Record<string, unknown>): Turn {
   }
   return { id, text, attachments, workbook: workbook ?? false, ...(replyTo === undefined ? {} : { replyTo }),
     ...(typeof externalConfirmation === 'string' && { externalConfirmation }), ...(Array.isArray(projectFiles) && projectFiles.length && { projectFiles }),
-    ...(isBusyInputMode(route) && { route }) };
+    ...(isBusyInputMode(route) && { route }), ...(typeof grantPath === 'string' && { grantPath }) };
 }
 
 function secureHeaders(response: ServerResponse, styleNonce?: string) {
@@ -3191,6 +3193,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         send(response, 200, { removed: true });
         return;
       }
+    }
+    if (method === 'POST' && resource === 'path-requests' && item && uuid.test(item) && extra === undefined) {
+      // The owner's Deny on an external helper's request to read outside the project. Allow is a turn with grantPath.
+      const { decision, ...fields } = await body(request, 256);
+      if (decision !== 'deny' || Object.keys(fields).length) throw new HttpError(400, 'invalid-message');
+      send(response, 200, chat.denyPathRequest(session, item));
+      return;
     }
     if (item !== undefined || extra !== undefined) throw new HttpError(404, 'route-not-found');
     if (method === 'POST' && resource === 'knowledge-ask' && runtime.knowledge) {

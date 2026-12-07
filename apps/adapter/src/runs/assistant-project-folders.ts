@@ -11,9 +11,8 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { DelegationError, type Classification } from './delegation-ledger.ts';
 import { previewFile, withProjectPreview, type ProjectPreview } from './project-preview.ts';
-import { batchWorkspaceChecks, checkDirectory, inspectWorkerDirectory, inspectWorkspaceDirectory, openWorkspaceFile, sameFileMetadata, scopedPath,
+import { checkDirectory, inspectWorkerDirectory, inspectWorkspaceDirectory, openWorkspaceFile, scopedPath,
   WorkspaceFileChanged, WorkspaceProbeError } from './workspace.ts';
-import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { localHostId, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
 import { workspaceTask } from './workspace-task.ts';
@@ -286,104 +285,72 @@ export function projectReadFailure(error: unknown, log: (line: string) => void =
   return { isError: true as const, error: code };
 }
 
-// The project folder an external helper works on by default: at most this many files, depth-first in name order.
-export const helperFolderFiles = 400;
-type ProjectFileScan = { name: string; identity: FileIdentity; data?: Buffer };
+/**
+ * The most file names written to a helper's project index. A helper reads the real project folder itself (DECISIONS
+ * 2026-12-07 "Let external helpers read the bound project folder in place"), so the index only saves it a listing; past
+ * this many names the index says it is incomplete, and the helper and the owner are told so.
+ */
+export const helperIndexLimit = 100_000;
+export type ProjectIndex = {
+  files: string[];
+  /** The folder's top level: each entry and, for a folder, how many files it holds (counted past the index limit). */
+  top: { name: string; directory: boolean; files: number }[];
+  /** Entries left out on purpose: build and tool folders, secret-bearing names, OEP's own folders. */
+  hidden: number;
+  /** False when names were not listed: the limit was reached, a folder could not be read or was nested too deep. */
+  complete: boolean;
+};
+
+const byName = (a: { name: string }, b: { name: string }) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 
 /**
- * Reads the project folder for an external helper run. Build and tool folders (node_modules, .git, caches), OEP's
- * output folder, secret-bearing names and contents, links, and files over the per-file limit are left out and
- * counted; reading stops at the file count or byte budget.
+ * Lists the names in a bound project folder for an external helper: every file, with no count or byte limit on what is
+ * listed below `limit` names. Build and tool folders (node_modules, .git, caches), OEP's output and memory folders,
+ * secret-bearing names and links are left out and counted. Nothing is read or copied.
  */
-function projectFolderCandidates(root: string, check: () => void, documentRoots?: readonly string[]) {
-  const candidates: string[] = [];
-  let skipped = 0;
-  let visited = 0;
-  const visit = (prefix: string, depth: number) => {
+export function projectFileIndex(root: string, check: () => void, documentRoots?: readonly string[], limit = helperIndexLimit): ProjectIndex {
+  const files: string[] = [];
+  const top = new Map<string, { name: string; directory: boolean; files: number }>();
+  let hidden = 0;
+  let complete = true;
+  const visit = (prefix: string, depth: number, head?: { files: number }) => {
     let entries;
-    try {
-      const here = prefix ? scopedPath(root, prefix, 'project-preview') : root;
-      entries = readdirSync(here, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-    } catch { skipped++; return; }
+    try { entries = readdirSync(prefix ? join(root, ...prefix.split('/')) : root, { withFileTypes: true }).sort(byName); }
+    catch { complete = false; return; }
     for (const entry of entries) {
       check();
-      if (++visited > 20_000) { skipped++; return; }
       const name = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (noise.has(entry.name.toLowerCase()) || /^output$/i.test(name) || blockedExternalName.test(name) ||
-          reservedDocumentPath(name, documentRoots)) continue;
-      if (entry.isDirectory() && !entry.isSymbolicLink()) {
-        if (depth < 16) visit(name, depth + 1);
-        else skipped++;
+          reservedDocumentPath(name, documentRoots) || entry.isSymbolicLink() || !entry.isDirectory() && !entry.isFile()) {
+        hidden++;
         continue;
       }
-      if (entry.isFile()) {
-        try { scopedPath(root, name); candidates.push(name); }
-        catch { skipped++; }
-      } else skipped++;
+      if (entry.isDirectory()) {
+        const counter = head ?? { name: entry.name, directory: true, files: 0 };
+        if (!head) top.set(entry.name, counter as { name: string; directory: boolean; files: number });
+        if (depth < 64) visit(name, depth + 1, counter);
+        else complete = false;
+        continue;
+      }
+      if (head) head.files++;
+      else top.set(entry.name, { name: entry.name, directory: false, files: 1 });
+      if (files.length < limit) files.push(name);
+      else complete = false;
     }
   };
   visit('', 0);
-  return { candidates, skipped };
+  return { files, top: [...top.values()], hidden, complete };
 }
 
-function scanHelperFiles(root: string, names: readonly string[], budget: number, selected: boolean,
-  cached: ReadonlyMap<string, FileIdentity>, check: () => void, project?: { identity: string; grant: Grant }) {
-  let total = 0;
-  let skipped = 0;
-  const files: ProjectFileScan[] = [];
-  // Keep each Windows ancestry probe below its input limit even in folders with many ignored files.
-  for (let index = 0; (index === 0 || index < names.length) && files.length < helperFolderFiles; index += helperFolderFiles) {
-    const group = names.slice(index, index + helperFolderFiles);
-    const paths = group.map(name => {
-      if (selected) projectPath(root, name);
-      return scopedPath(root, name);
-    });
-    let verified;
-    try { verified = batchWorkspaceChecks(paths, index === 0 && project ? { ...project, root } : undefined); }
-    catch (error) { if (project) throw conflict(); throw error; }
-    for (const [offset, name] of group.entries()) {
-      check();
-      if (files.length >= helperFolderFiles) break;
-      const prior = cached.get(name);
-      let file: ProjectFileScan;
-      try {
-        const info = verified.metadata(paths[offset]);
-        if (!selected && (info.bytes > fileLimit || total + info.bytes > budget)) { skipped++; continue; }
-        if (prior && sameFileMetadata(info, prior)) file = { name, identity: prior };
-        else file = { name, ...verified.file(root, name, fileLimit) };
-      } catch (error) {
-        if (selected) throw error;
-        skipped++;
-        continue;
-      }
-      if (file.data && blockedExternalText.test(file.data.toString('utf8'))) {
-        if (selected) throw new DelegationError('external-secret', name);
-        skipped++;
-        continue;
-      }
-      if (!selected && total + file.identity.bytes > budget) { skipped++; continue; }
-      total += file.identity.bytes;
-      files.push(file);
-    }
-  }
-  return { files, skipped };
-}
-
-export function walkProjectFolder(root: string, budget: number, check: () => void, documentRoots?: readonly string[]) {
-  const { candidates, skipped } = projectFolderCandidates(root, check, documentRoots);
-  const result = scanHelperFiles(root, candidates, budget, false, new Map(), check);
-  return { files: result.files.map(({ name, data }) => [name, data!] as [string, Buffer]),
-    skipped: skipped + Math.max(candidates.length - result.files.length, result.skipped) };
-}
-
-export function readHelperProject(binding: BindingWithDocuments, dataRoot: string, grant: Grant, selected: readonly string[], budget: number,
-  pending: PendingHelperDraft[], cached: ReadonlyMap<string, FileIdentity>, check: () => void) {
-  check();
+/**
+ * Prepares an external helper turn on a bound project folder. The helper reads the folder itself, so no project file is
+ * read here; this checks that the folder is still the bound one and returns the owner's pending helper edits of this
+ * conversation, which the helper continues from its edit folder. Conflicting or oversized drafts stay for separate
+ * review, as before.
+ */
+export function readHelperDrafts(binding: BindingWithDocuments, dataRoot: string, grant: Grant, pending: PendingHelperDraft[], check: () => void) {
+  checkedProject(binding, dataRoot, grant, check);
   const root = binding.path;
-  checkProjectLocation(root, dataRoot);
-  const info = lstatSync(root, { bigint: true, throwIfNoEntry: false });
-  if (!info?.isDirectory() || [info.dev, info.ino, info.birthtimeNs].join(':') !== binding.identity) throw conflict();
-  if (pending.length) projectWorker('verify', [root, binding.identity], JSON.stringify({ old: grant }));
   const pendingStarted = performance.now();
   type OverlayFile = { path: string; data: Buffer | null };
   const overlay = new Map<string, OverlayFile>();
@@ -412,13 +379,13 @@ export function readHelperProject(binding: BindingWithDocuments, dataRoot: strin
     bytes += size;
     drafts.push(draft);
   }
-  const pendingMs = performance.now() - pendingStarted;
-  if (selected.some(path => reservedDocumentPath(path, binding.documentRoots))) throw new DelegationError('external-secret', 'project file');
-  const names = selected.length ? selected : projectFolderCandidates(root, check, binding.documentRoots).candidates;
-  const { files } = scanHelperFiles(root, names.filter(path => !overlay.has(pathKey(path))), budget, Boolean(selected.length), cached, check,
-    pending.length ? undefined : { identity: binding.identity, grant });
-  return { files, drafts, pendingMs, overlay: [...overlay.values()].flatMap(({ path, data }) => data ? [[path, data] as const] : []) };
+  return { drafts, pendingMs: performance.now() - pendingStarted,
+    overlay: [...overlay.values()].flatMap(({ path, data }) => data ? [[path, data] as const] : []),
+    deleted: [...overlay.values()].flatMap(({ path, data }) => data ? [] : [path]) };
 }
+
+// The helper lists project files it removes here, one relative path per line; pending deletions start in it.
+export const helperDeletionsFile = 'oep-deletions.txt';
 
 export function readProjectGit(binding: Binding, dataRoot: string, grant: Grant, workingTree: boolean, check: () => void) {
   return terminalGitSnapshot(checkedProject(binding, dataRoot, grant, check), workingTree, check);
@@ -618,7 +585,6 @@ export class ProjectFolders {
   setDocumentRoot(identity: string, root: string) {
     if (!validDocumentRoot(root)) throw invalid();
     if (this.documentRoots(identity)[0] !== root) this.audit(`project-documents-root:${identity}:${root}`);
-    this.helperScan = undefined;
   }
 
   reservedDocumentReference(path: string) {
@@ -1236,14 +1202,14 @@ export class ProjectFolders {
     return new Map(files.map(([name, data]) => [name, Buffer.from(data)]));
   }
 
-  private helperScan?: { key: string; files: Map<string, { identity: FileIdentity; data: Buffer }> };
-
-  async helperInput(agent: string, sessionId: string, selected: readonly string[], budget: number, signal: AbortSignal,
-    sameHelper: (id: string) => boolean) {
+  /**
+   * What an external helper turn on this project starts from: the folder is checked to be the bound one, and the
+   * owner's pending helper edits of this conversation are returned for the helper's edit folder. The helper reads the
+   * project folder itself; nothing else is read or copied here.
+   */
+  async helperInput(agent: string, sessionId: string, signal: AbortSignal, sameHelper: (id: string) => boolean) {
     const binding = this.get(agent);
     if (!binding) throw invalid();
-    const key = JSON.stringify([binding.identity, binding.revision, binding.documentRoots, Boolean(selected.length)]);
-    const cached = this.helperScan?.key === key ? this.helperScan.files : undefined;
     const pendingStarted = performance.now();
     const candidates = this.db.prepare(`SELECT id FROM assistant_project_changes WHERE agent_id=? AND binding_revision=?
       AND binding_identity=? AND source='helper' AND origin='local' AND state='pending' AND json_extract(regeneration,'$.sessionId')=?
@@ -1253,20 +1219,19 @@ export class ProjectFolders {
       return { draft: { id, sha256: digest(Buffer.from(row.files)) }, files: JSON.parse(row.files) as ProjectFile[] };
     });
     const pendingReadMs = performance.now() - pendingStarted;
-    const identities = new Map(cached && [...cached].map(([name, { identity }]) => [name, identity]));
-    const { files, drafts, overlay, pendingMs } = await workspaceTask('helperProject',
-      [binding, this.root, this.requireGrant(binding), selected, budget, pending, identities], signal);
+    const { drafts, overlay, deleted, pendingMs } = await workspaceTask('helperDrafts', [binding, this.root, this.requireGrant(binding), pending], signal);
     signal.throwIfAborted();
     this.requireBinding(agent, binding);
-    const next = new Map(files.map(({ name, data, identity }) => [name,
-      { identity, data: data ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : cached!.get(name)!.data }]));
-    this.helperScan = { key, files: next };
-    const staged = new Map([...next].map(([name, { identity, data }]) => [name, { data, sha256: identity.sha256 }]));
+    const staged = new Map<string, { data: Buffer; sha256: string }>();
     for (const [name, bytes] of overlay) {
       const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       staged.set(name, { data, sha256: digest(data) });
     }
-    return { files: staged, drafts, pendingMs: pendingReadMs + pendingMs };
+    if (deleted.length) {
+      const data = Buffer.from(deleted.join('\n') + '\n');
+      staged.set(helperDeletionsFile, { data, sha256: digest(data) });
+    }
+    return { files: staged, drafts, pendingMs: pendingReadMs + pendingMs, root: binding.path, identity: binding.identity };
   }
 
   async terminalGit(agent: string, revision: number, workingTree: boolean, signal: AbortSignal) {

@@ -35,8 +35,14 @@ export type ExternalSource = { id: string; sessionId: string; workspaceId: strin
 export type SnapshotFile = { sourceId: string; kind: SourceDescriptor['kind'] | 'local_reference'; name: string;
   displayName?: string; sha256: string; bytes: number;
   provenance: unknown; parents: SnapshotFile[]; projection?: { sha256: string; bytes: number } };
+/**
+ * `project.root` is the bound folder the helper reads in place, `selected` the files the owner pointed at (an older
+ * API field). `access.grants` are the folders and files outside the project the owner allowed for this conversation.
+ */
 export type SnapshotManifest = { task: SnapshotFile; inputs: SnapshotFile[]; referenceIds?: string[];
-  project?: { assistant: string; revision: number; drafts?: { id: string; sha256: string }[]; documentRoots?: string[] } };
+  project?: { assistant: string; revision: number; drafts?: { id: string; sha256: string }[]; documentRoots?: string[];
+    root?: string; identity?: string; selected?: string[] };
+  access?: { grants: string[] } };
 export type Snapshot = { id: string; sessionId: string; parentRunId: string; provider: Provider; settingsRevision: number; modelSelection?: ModelSelection;
   digest: string; manifest: SnapshotManifest; content: Uint8Array };
 type Confirmation = { snapshotId: string; expiresAt: number; challenge: string;

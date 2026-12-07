@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { sha256 } from '../../../../packages/knowledge/src/snapshot.ts';
@@ -7,15 +7,30 @@ import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
 import { checkedCopyPath, createExternalCopy, ensureCopyDirectory, externalCopyInputs, externalInputsFolder } from './external-copy.ts';
 import { recoverGeminiKeyAuth } from './external-gemini-auth.ts';
 import { helpers, type Snapshot } from './external-ledger.ts';
-import { batchWorkspaceChecks, checkDirectory, sameFileMetadata } from './workspace.ts';
+import { batchWorkspaceChecks, checkDirectory, openWorkspaceFile, sameFileMetadata, scopedPath } from './workspace.ts';
 import { syncWorkspaceCopy, type CopyOperation, type OutputDirectory } from './workspace-write.ts';
-import { reservedDocumentPath } from './project-document-paths.ts';
+import { defaultDocumentRoot, reservedDocumentPath } from './project-document-paths.ts';
+import { helperDeletionsFile, projectFileIndex, type ProjectIndex } from './assistant-project-folders.ts';
 
 const decoder = new TextDecoder('utf8', { fatal: true });
 const maxTreeBytes = 40 * MiB;
 const maxExtraPaths = 256;
 type FileIndex = Map<string, FileIdentity>;
-type Staged = { work: OutputDirectory; inputs: OutputDirectory; prompt: string; baseline: FileIndex; pathCount: number; documentRoots?: string[] };
+/** The bound project folder a helper turn reads in place, and when the turn began (edits are compared against it). */
+type ProjectAccess = { root: string; identity: string; startedAt: number };
+type Staged = { work: OutputDirectory; inputs: OutputDirectory; prompt: string; baseline: FileIndex; pathCount: number; documentRoots?: string[];
+  project?: ProjectAccess; notice?: 'project-index-partial'; pendingDeletions?: string[] };
+/** A helper edit OEP left out instead of failing the turn: the project path is a folder, or a file over 20 MiB. */
+export type SkippedEdit = { path: string; reason: 'folder' | 'large' };
+// The file-name index stays readable for a helper; a larger project is listed in part and says so.
+export const maxIndexBytes = 8 * MiB;
+// The helper lists project files it removes here, one relative path per line. It starts with the pending deletions of
+// earlier turns; it is never proposed as a project file.
+export const deletionsFile = helperDeletionsFile;
+export const projectIndexFile = externalInputsFolder + '/project-files.txt';
+// The line a helper answers with when it needs to read outside the project and the allowed paths.
+export const pathRequestLine = 'OEP-REQUEST-PATH:';
+const shownTopLevel = 200;
 export type WorkingCopy = { work: OutputDirectory; index: FileIndex };
 
 function inputPath(path: string) {
@@ -91,15 +106,85 @@ function scan(work: OutputDirectory, previous: FileIndex, allowedPaths: number, 
   return { folders, index, changed, inputs };
 }
 
+// Each conversation's edit folder. Up to 1.0.5x it held a copy of up to 400 project files ('external-sessions'); the
+// folder holds only the helper's own edits now, so it has a new name and an old copy is never mistaken for edits.
 function workingDirectory(root: string, provider: Snapshot['provider'], session: string) {
   if (!uuid.test(session)) throw new DelegationError(externalCopyUnsafe);
   const agents = ensureCopyDirectory(root, 'agents');
   const target = ensureCopyDirectory(agents, helpers[provider].id);
-  return ensureCopyDirectory(ensureCopyDirectory(target, 'external-sessions'), session);
+  return ensureCopyDirectory(ensureCopyDirectory(target, 'external-overlays'), session);
+}
+
+const documentRootsOf = (snapshot: Pick<Snapshot, 'manifest'>) => [defaultDocumentRoot, ...snapshot.manifest.project?.documentRoots ?? []];
+
+function directoryIdentity(path: string) {
+  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return info?.isDirectory() ? [info.dev, info.ino, info.birthtimeNs].join(':') : undefined;
+}
+
+/** The index as far as it fits in `maxIndexBytes`; a cut index is marked incomplete like one that reached its limit. */
+export function boundedIndex(index: ProjectIndex, limit = maxIndexBytes - 4096): ProjectIndex {
+  let bytes = 0;
+  const kept = index.files.findIndex(name => (bytes += Buffer.byteLength(name) + 1) > limit);
+  return kept === -1 ? index : { ...index, files: index.files.slice(0, kept), complete: false };
+}
+
+function indexText(root: string, index: ProjectIndex) {
+  const header = [
+    `# Files in the project folder ${root}`,
+    '# Build and tool folders (node_modules, .git, caches), secret-bearing names and OEP folders are not listed' +
+      (index.hidden ? ` (${index.hidden} entries).` : '.'),
+    ...(index.complete ? [] : [`# INCOMPLETE: ${index.files.length} names are listed. List the folders yourself for the rest.`]),
+  ];
+  return Buffer.from([...header, ...index.files].join('\n') + '\n');
+}
+
+/**
+ * What a helper turn is told about the project and the paths it may read. The helper reads the bound folder in place
+ * and writes its edits in its current folder, which OEP turns into the project's reviewed or applied changes.
+ */
+export function projectAccessPrompt(snapshot: Pick<Snapshot, 'manifest'>, index?: ProjectIndex) {
+  const project = snapshot.manifest.project;
+  const grants = snapshot.manifest.access?.grants ?? [];
+  if (!project?.root && !grants.length) return '';
+  const lines = ['', '', 'OEP project access'];
+  if (project?.root && index) {
+    const top = index.top.slice(0, shownTopLevel).map(entry => entry.directory
+      ? `${entry.name}/ (${entry.files} ${entry.files === 1 ? 'file' : 'files'})` : entry.name);
+    if (index.top.length > shownTopLevel) top.push(`and ${index.top.length - shownTopLevel} more entries listed in ${projectIndexFile}`);
+    lines.push(`Project folder (read it directly; never change files there): ${project.root}`,
+      `Top level: ${top.join(', ') || '(empty)'}`,
+      `Every file name: ${projectIndexFile}` + (index.complete ? '' : ` (INCOMPLETE: ${index.files.length} names listed; list the folders yourself for the rest)`),
+      'Your current folder is OEP\'s edit area for this project. To change or add a project file, write its complete new content at the ' +
+        'same relative path in the current folder. Files already here are your pending edits and take precedence over the project folder. ' +
+        `To delete a project file, write its relative path on its own line in ${deletionsFile}; paths already listed there are pending ` +
+        'deletions. OEP stages or applies these edits for the owner.');
+    if (project.selected?.length) lines.push('The owner pointed at these project files: ' + project.selected.join(', '));
+  }
+  if (grants.length) lines.push('The owner allowed reading these paths outside the project in this conversation: ' + grants.join('; '));
+  lines.push('Never open secret-bearing files, even inside the project or the allowed paths: .env files, *.pem, *.pfx and *.key files, ' +
+    'credentials or secrets files and folders, .mcp.json, AGENTS.md, CLAUDE.md, and the .git, .ssh, .claude, .codex and .oep folders.');
+  lines.push(`If you need any other file or folder outside ${project?.root ? 'the project folder, ' : ''}the current folder${grants.length ? ' and the allowed paths' : ''}, ` +
+    `do not read it. Reply with one line "${pathRequestLine} <absolute path>" and stop; OEP asks the owner.`);
+  return lines.join('\n');
 }
 
 export async function stageHelperTurn(root: string, snapshot: Snapshot, previous: WorkingCopy | undefined, check: () => void): Promise<Staged> {
-  const { files, prompt } = desiredFiles(snapshot, check);
+  const startedAt = Date.now();
+  const { files, prompt: task } = desiredFiles(snapshot, check);
+  const bound = snapshot.manifest.project;
+  let project: ProjectAccess | undefined;
+  let projectIndex: ProjectIndex | undefined;
+  if (bound?.root && bound.identity) {
+    if (directoryIdentity(bound.root) !== bound.identity) throw new DelegationError('external-changed');
+    projectIndex = boundedIndex(projectFileIndex(bound.root, check, documentRootsOf(snapshot)));
+    if (directoryIdentity(bound.root) !== bound.identity) throw new DelegationError('external-changed');
+    const data = indexText(bound.root, projectIndex);
+    if (files.has(projectIndexFile)) throw new DelegationError(externalCopyUnsafe);
+    files.set(projectIndexFile, { data, sha256: sha256(data) });
+    project = { root: bound.root, identity: bound.identity, startedAt };
+  }
+  const prompt = task + projectAccessPrompt(snapshot, projectIndex);
   const folders = directories(files.keys(), true);
   const pathCount = files.size + folders.size;
   const work = previous?.work ?? workingDirectory(root, snapshot.provider, snapshot.sessionId);
@@ -134,7 +219,38 @@ export async function stageHelperTurn(root: string, snapshot: Snapshot, previous
   }
   const inputsRoot = join(work.root, externalInputsFolder);
   return { work, inputs: { root: inputsRoot, inode: existing.inputs ?? String(checkDirectory(inputsRoot).ino) },
-    baseline: new Map([...files.keys()].map(path => [path, baseline.get(path)!])), pathCount, prompt, documentRoots: snapshot.manifest.project?.documentRoots };
+    baseline: new Map([...files.keys()].map(path => [path, baseline.get(path)!])), pathCount, prompt, documentRoots: documentRootsOf(snapshot),
+    ...(project && { project }), ...(projectIndex && !projectIndex.complete && { notice: 'project-index-partial' as const }),
+    ...(files.has(deletionsFile) && { pendingDeletions: deletions(files.get(deletionsFile)!.data) }) };
+}
+
+/**
+ * The project file a helper edit replaces, read from the bound folder when the helper is done. A file that changed
+ * after the turn began is reported instead of being overwritten with an edit made from its older content.
+ */
+function projectBefore(project: ProjectAccess, path: string): string | null | SkippedEdit['reason'] {
+  if (directoryIdentity(project.root) !== project.identity) throw new DelegationError('external-changed');
+  let full: string;
+  try { full = scopedPath(project.root, path); }
+  catch { throw new DelegationError(externalCopyUnsafe); }
+  const info = lstatSync(full, { throwIfNoEntry: false });
+  if (!info) return null;
+  // A folder or a file too large to review is left as it is and named in the turn, not a reason to lose the others.
+  if (info.isDirectory() && !info.isSymbolicLink()) return 'folder';
+  if (!info.isFile()) throw new DelegationError(externalCopyUnsafe);
+  if (info.mtimeMs > project.startedAt + 1) throw new DelegationError('external-changed', path);
+  if (info.size > maxUpload) return 'large';
+  return openWorkspaceFile(project.root, path, maxUpload).identity.sha256;
+}
+const skippedReason = (value: string | null | SkippedEdit['reason']): value is SkippedEdit['reason'] => value === 'folder' || value === 'large';
+
+function deletions(data: Buffer) {
+  const paths = new Set<string>();
+  for (const line of decoder.decode(data).split(/\r?\n/)) {
+    const path = line.trim().replaceAll('\\', '/').replace(/^\.\//, '');
+    if (path) paths.add(path);
+  }
+  return [...paths];
 }
 
 export async function collectHelperTurn(root: string, snapshot: Pick<Snapshot, 'provider' | 'id'>, staged: Staged, check: () => void) {
@@ -146,6 +262,9 @@ export async function collectHelperTurn(root: string, snapshot: Pick<Snapshot, '
   const outputs: CopyOperation[] = [];
   const changes: { path: string; before: string | null; after: string | null }[] = [];
   const removed = [...staged.baseline.keys()].filter(path => !project.index.has(path));
+  const seen = new Set<string>();
+  const pendingDeleted = new Set((staged.pendingDeletions ?? []).map(path => path.toLowerCase()));
+  const skipped: SkippedEdit[] = [];
   for (const path of [...[...project.index.keys()].sort(), ...removed]) {
     check();
     const before = staged.baseline.get(path);
@@ -155,17 +274,48 @@ export async function collectHelperTurn(root: string, snapshot: Pick<Snapshot, '
           before.sha256 !== after.sha256)) throw new DelegationError(externalCopyUnsafe);
       continue;
     }
+    if (path.toLowerCase() === deletionsFile) continue;
     if (before?.sha256 === after?.sha256) continue;
     const data = after ? project.changed.get(path)! : null;
     if (data) {
       if (data.includes(0)) throw new DelegationError(externalCopyUnsafe);
       decoder.decode(data);
-      outputs.push({ kind: 'write', path: 'work/' + path, data });
     }
-    changes.push({ path, before: before?.sha256 ?? null, after: after?.sha256 ?? null });
-    proposed.push({ path, before: before?.sha256 ?? null, after: data });
+    // A file the helper wrote that was not one of its pending edits replaces the project's own file. One it deleted in
+    // an earlier turn and writes again continues that pending deletion, so it starts from no file.
+    const original = before ? before.sha256 : pendingDeleted.has(path.toLowerCase()) ? null :
+      staged.project ? projectBefore(staged.project, path) : null;
+    if (skippedReason(original)) {
+      skipped.push({ path, reason: original });
+      continue;
+    }
+    if (!before && original === (after?.sha256 ?? null)) continue;
+    if (data) outputs.push({ kind: 'write', path: 'work/' + path, data });
+    seen.add(path.toLowerCase());
+    changes.push({ path, before: original, after: after?.sha256 ?? null });
+    proposed.push({ path, before: original, after: data });
   }
-  if (!changes.length) return { index: project.index, changes, proposed };
+  const listed = [...project.index.keys()].find(path => path.toLowerCase() === deletionsFile);
+  if (listed && staged.project) {
+    const data = project.changed.get(listed) ?? openWorkspaceFile(staged.work.root, listed, maxUpload).data;
+    for (const path of deletions(data)) {
+      check();
+      // A pending deletion of an earlier turn is already part of the draft this turn continues.
+      if (seen.has(path.toLowerCase()) || pendingDeleted.has(path.toLowerCase()) || inputPath(path) ||
+        reservedDocumentPath(path, staged.documentRoots ?? [])) continue;
+      checkedCopyPath(staged.work.root, path, snapshot.provider);
+      const original = projectBefore(staged.project, path);
+      if (original === null) continue;
+      if (skippedReason(original)) {
+        skipped.push({ path, reason: original });
+        continue;
+      }
+      seen.add(path.toLowerCase());
+      changes.push({ path, before: original, after: null });
+      proposed.push({ path, before: original, after: null });
+    }
+  }
+  if (!changes.length) return { index: project.index, changes, proposed, skipped };
   const copy = createExternalCopy(root, snapshot.id, snapshot.provider);
   const outputFolders = new Set(['work', ...directories(outputs.map(({ path }) => path))]);
   const manifest = Buffer.from(JSON.stringify(changes));
@@ -174,6 +324,6 @@ export async function collectHelperTurn(root: string, snapshot: Pick<Snapshot, '
     ...outputs,
     { kind: 'write', path: 'changed-files.json', data: manifest },
   ]);
-  return { index: project.index, changes, proposed, copyDirectory: copy.run.root,
+  return { index: project.index, changes, proposed, skipped, copyDirectory: copy.run.root,
     manifestSha256: sha256(manifest) };
 }

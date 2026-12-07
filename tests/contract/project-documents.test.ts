@@ -13,7 +13,7 @@ import { ProjectMemory } from '../../apps/adapter/src/runs/project-memory.ts';
 import { projectMemoryGit } from '../../apps/adapter/src/runs/project-memory-worker.ts';
 import { memoryTransaction } from '../../apps/adapter/src/runs/project-memory-transaction.ts';
 import { atRepo, oepPython } from '../../apps/launcher/src/paths.ts';
-import { walkProjectFolder } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
+import { projectFileIndex } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { fileReadArgs } from '../../apps/adapter/src/runs/controlled-files.ts';
 import { checkedCopyPath } from '../../apps/adapter/src/runs/external-copy.ts';
 import { defaultDocumentRoot, docsHistoryRoot, reservedDocumentPath } from '../../apps/adapter/src/runs/project-document-paths.ts';
@@ -364,7 +364,7 @@ test('docs mode preserves tracked owner files and repository guidance and record
     assert.match(readFileSync(join(docs, 'history/2026-01.md'), 'utf8'), /Codex cancelled/);
     assert.equal(readFileSync(join(path, 'AGENTS.md'), 'utf8'), guidance);
     assert.equal(existsSync(join(path, '.oep/TASKS.md')), false);
-    assert.equal(walkProjectFolder(path, 64 * 1024, () => {}).files.some(([name]) => name.startsWith('.oep/')), false);
+    assert.equal(projectFileIndex(path, () => {}).files.some(name => name.startsWith('.oep/')), false);
   });
 
 test('size pressure archives older decisions and completed tasks while retaining open work',
@@ -586,7 +586,7 @@ test('large docs prioritize open tasks and newest decisions and append updates w
     await memory.configure('one', (await memory.read('one')).revision, '.oep', blankSignal);
     assert.equal(reservedDocumentPath('docs/history/2026-01.md', roots), true);
     assert.match(git(path, 'check-ignore', 'docs/history/2026-01.md'), /docs\/history/);
-    assert.equal(walkProjectFolder(path, projectMemoryLimits.docsScan, () => {}, roots).files.some(([name]) => name.startsWith('docs/history/')), false);
+    assert.equal(projectFileIndex(path, () => {}, roots).files.some(name => name.startsWith('docs/history/')), false);
     assert.deepEqual(await memory.readReference('one', 'docs/history'), { files: ['docs/history/2026-01.md'] });
   });
 

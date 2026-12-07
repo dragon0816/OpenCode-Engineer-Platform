@@ -10,7 +10,7 @@ import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
 import { restoreProjectGrantsSchema } from '../fixtures/upgrade/project-grants-schema.ts';
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
-import { parseProjectFolder, projectDirectory, projectRootDirectory } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
+import { parseProjectFolder, projectDirectory, projectFileIndex, projectRootDirectory } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { ProjectGit } from '../../apps/adapter/src/runs/project-repository.ts';
 import { ProjectMemory } from '../../apps/adapter/src/runs/project-memory.ts';
 import { sessionPermissions, allowedModelTool, writeFileTool, writeWorkbookTool } from '../../apps/adapter/src/opencode/permissions.ts';
@@ -83,10 +83,11 @@ test('default project memory leaves tracked owner history available to Git, help
     writeFileSync(join(folder, 'docs/history/new.md'), 'Untracked owner notes\n');
     assert.match(git('status', '--short', '--untracked-files=all'), /\?\? docs\/history\/new\.md/);
     assert.equal(memory.canRead(agent, ownerPath), false);
-    for (const selected of [[], [ownerPath]]) {
-      const input = await settings.helperInput(agent, randomUUID(), selected, 64 * 1024, signal, () => false);
-      assert.equal(input.files.get(ownerPath)?.data.toString('utf8'), content);
-    }
+    // A helper reads the folder in place (DECISIONS 2026-12-07): the owner's tracked history is in its file index.
+    const input = await settings.helperInput(agent, randomUUID(), signal, () => false);
+    assert.equal(input.root, folder);
+    assert.equal(input.files.size, 0);
+    assert.ok(projectFileIndex(folder, () => {}, settings.get(agent)!.documentRoots).files.includes(ownerPath));
     const proposal = await settings.stage(agent, randomUUID(), 'helper', 'local',
       [{ path: ownerPath, before: hash(content), after: Buffer.from('Updated synthetic notes\n') }]);
     assert.equal(proposal?.files[0].path, ownerPath);

@@ -11,7 +11,10 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parse } from '@iarna/toml';
 import { fileURLToPath } from 'node:url';
 
-const [provider, mode, ...flags] = process.argv.slice(2);
+const [provider, mode, ...cliFlags] = process.argv.slice(2);
+// Folders OEP lets Gemini read beyond the work folder: the bound project and allowed paths.
+const included = cliFlags.flatMap((flag, position) => flag === '--include-directories' ? [cliFlags[position + 1]] : []);
+const flags = cliFlags.filter((flag, position) => flag !== '--include-directories' && cliFlags[position - 1] !== '--include-directories');
 // The owner's message, after the earlier conversation OEP hands over once a conversation has more than one turn.
 const ownerTask = /^(?:\[OEP conversation handoff\][\s\S]*The owner's current message:\n\n)?Synthetic owner task/;
 const file = fileURLToPath(import.meta.url);
@@ -66,7 +69,7 @@ if (provider === 'antigravity_cli') {
   if (gemini) assert.equal(Boolean(geminiKey || process.env.GOOGLE_API_KEY), false);
   // OEP asks whether this version accepts a run's arguments. A CLI that checks them first rejects one it does not
   // know; the others print their help, which lists the options they have.
-  const passed = flags.filter(flag => /^--[a-z]/.test(flag) && flag !== '--help');
+  const passed = cliFlags.filter(flag => /^--[a-z]/.test(flag) && flag !== '--help');
   if (gemini && geminiHelpFailed && !passed.length) {
     console.error('Synthetic options probe failure');
     process.exitCode = 1;
@@ -75,10 +78,10 @@ if (provider === 'antigravity_cli') {
     process.exitCode = 2;
   } else {
     // Every option OEP passes to any of the four CLIs; `unlisted-option` is a version that no longer has one of them.
-    const known = ['--print', '--output-format', '--sandbox', '--approval-mode', '--skip-trust', '--extensions', ...(gemini ? geminiToolFlags : []),
+    const known = ['--print', '--output-format', '--sandbox', ...(cursor && mode !== 'cursor-no-mode' ? ['--mode'] : []), '--approval-mode', '--skip-trust', '--extensions', ...(gemini ? geminiToolFlags : []),
       '--input-format', '--verbose', '--include-partial-messages', '--no-session-persistence', '--safe-mode', '--restricted',
       '--permission-mode', '--tools', '--allowedTools', '--disallowedTools', '--ask-for-approval', '--json', '--ephemeral',
-      '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check'];
+      '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--include-directories'];
     if (gemini) assert.deepEqual(passed.filter(flag => !known.includes(flag)), []);
     const listed = mode === 'unlisted-option' ? known.filter(option => option !== '--output-format') : known;
     console.log(['Usage: synthetic [options]', '', 'Options:', ...listed.map(flag => `  ${flag}  Synthetic option`), '  -h, --help  Display help'].join('\n'));
@@ -142,9 +145,12 @@ if (provider === 'antigravity_cli') {
   } else if (gemini) console.log(JSON.stringify({ response: text, stats: {} }));
   else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text }));
 } else {
-  const received = readFileSync(0, 'utf8');
+  // OEP appends how to reach the bound project: the helper reads the real folder and writes edits in its work folder.
+  const [received, access = ''] = readFileSync(0, 'utf8').split('\n\nOEP project access\n');
   // Each case is chosen by the owner's current message, never by an earlier message in the handed-over conversation.
   const task = received.replace(/^\[OEP conversation handoff\][\s\S]*The owner's current message:\n\n/, '');
+  const projectRoot = access.match(/^Project folder \(read it directly; never change files there\): (.+)$/m)?.[1];
+  const readProject = path => readFileSync(existsSync(path) || !projectRoot ? path : join(projectRoot, path), 'utf8');
   if (mode === 'orchestration') {
     assert.equal(provider, 'claude_code');
     assert.equal(flags[flags.indexOf('--tools') + 1], 'Read,Glob,Grep,Edit,Write,Agent,WebSearch,WebFetch');
@@ -159,7 +165,7 @@ if (provider === 'antigravity_cli') {
       process.exit(1);
     }
     assert.equal(task, 'Write unittest coverage for the temperature converter in convert.py.');
-    assert.match(readFileSync('convert.py', 'utf8'), /return celsius \* 9 \/ 5 \+ 32/);
+    assert.match(readProject('convert.py'), /return celsius \* 9 \/ 5 \+ 32/);
     writeFileSync('test_convert.py', [
       'import unittest', 'from convert import fahrenheit', '', 'class TemperatureTest(unittest.TestCase):',
       '    def test_freezing(self):', '        self.assertEqual(fahrenheit(0), 32)',
@@ -172,7 +178,10 @@ if (provider === 'antigravity_cli') {
   if (gemini) {
     const searchOnly = legacyGemini || policyOnlyGemini || mode === 'gemini-proxy' || mode === 'gemini-env-file';
     const blocked = ['run_shell_command', 'save_memory', ...(searchOnly ? ['web_fetch'] : [])];
-    if (legacyGemini || geminiHelpFailed) assert.deepEqual(flags, [...geminiRun, '--exclude-tools', blocked.join(',')]);
+    if (projectRoot) assert.ok(included.includes(projectRoot));
+    // Without a policy, a Gemini that may read the project loses its write tools.
+    const excluded = [...blocked, ...(included.length ? ['write_file', 'replace'] : [])];
+    if (legacyGemini || geminiHelpFailed) assert.deepEqual(flags, [...geminiRun, '--exclude-tools', excluded.join(',')]);
     else {
       const path = flags[geminiRun.length + 1];
       assert.deepEqual(flags, [...geminiRun, ...geminiToolFlags.flatMap(flag => [flag, path])]);
@@ -182,9 +191,18 @@ if (provider === 'antigravity_cli') {
       assert.ok(relative(dirname(runs), process.cwd()).startsWith('agents' + sep));
       const { rule } = parse(readFileSync(file, 'utf8'));
       const deny = { decision: 'deny', priority: 999 };
-      assert.deepEqual(rule, [{ toolName: blocked, ...deny },
+      assert.deepEqual(rule.slice(0, 2), [{ toolName: blocked, ...deny },
         { toolName: ['write_file', 'replace'], ...deny, argsPattern: rule[1]?.argsPattern }]);
       assert.equal(typeof rule[1].argsPattern, 'string');
+      // Gemini writes only below its own folder: the highest-priority matching rule decides, as Gemini's policy engine does.
+      const decide = (tool, path) => rule.filter(entry => entry.toolName.includes(tool) &&
+        (!entry.argsPattern || new RegExp(entry.argsPattern).test('\x00"file_path":' + JSON.stringify(path) + '\x00')))
+        .sort((a, b) => b.priority - a.priority)[0]?.decision ?? 'allow';
+      assert.equal(decide('write_file', join(process.cwd(), 'notes.txt')), 'allow');
+      assert.equal(decide('write_file', join(process.cwd(), '..', 'notes.txt')), 'deny');
+      if (projectRoot) assert.equal(decide('write_file', join(projectRoot, 'notes.txt')), 'deny');
+      // Secret-bearing names are denied to the read tools when the helper reads folders in place.
+      assert.equal(rule.some(entry => entry.toolName.includes('read_file')), included.length > 0);
     }
     if (mode === 'gemini-proxy') assert.equal(process.env.HTTPS_PROXY, 'http://proxy.example.test:8080');
     if (!searchOnly) assert.equal(process.env.HTTPS_PROXY, '');
@@ -216,7 +234,8 @@ if (provider === 'antigravity_cli') {
       assert.equal(system.security.auth.selectedType ?? workspace.security.auth.selectedType ?? user.security.auth.selectedType, 'gemini-api-key');
     } else assert.equal(process.env.GOOGLE_GENAI_USE_GCA, 'true');
   } else if (cursor) {
-    assert.deepEqual(flags, ['--print', '--output-format', 'json', '--sandbox', 'disabled']);
+    // A turn that reads the project or an allowed path runs Cursor read-only (review B1, 2026-12-07).
+    assert.deepEqual(flags, ['--print', '--output-format', 'json', '--sandbox', 'disabled', ...(access ? ['--mode', 'ask'] : [])]);
     assert.equal(process.env.NO_OPEN_BROWSER, '1');
   } else if (provider === 'codex_cli') {
     const search = legacyCodex ? 'features.web_search_request=true' : 'web_search="live"';
@@ -235,7 +254,14 @@ if (provider === 'antigravity_cli') {
     // OEP passes no turn count for chat turns and delegations; Claude Code decides when to stop (owner decision 2026-12-01).
     const denied = flags.slice(flags.indexOf('--disallowedTools') + 1);
     assert.deepEqual(denied.slice(0, 3), ['mcp__*', 'Bash', 'PowerShell']);
-    assert.ok(denied.slice(3).every(flag => /^WebFetch\(domain:[^)]+\)$/.test(flag)));
+    assert.ok(denied.slice(3).every(flag => /^(WebFetch\(domain:[^)]+|Edit\(\/\/.+)\)$/.test(flag)));
+    // The bound project is readable by rule and never editable in place.
+    const allowed = flags.slice(flags.indexOf('--allowedTools') + 2, flags.indexOf('--disallowedTools'));
+    const projectRule = projectRoot && '//' + projectRoot[0].toLowerCase() + projectRoot.slice(2).replaceAll('\\', '/') + '/**';
+    if (projectRoot) {
+      assert.ok(allowed.includes(`Read(${projectRule})`), allowed.join(' '));
+      assert.ok(denied.includes(`Edit(${projectRule})`));
+    } else assert.deepEqual(allowed, []);
     for (const host of ['localhost', '*.localhost', '127.0.0.1', '127.*.*.*', '[::1]', '10.*.*.*', '172.16.*.*', '172.31.*.*', '192.168.*.*',
       '169.254.*.*', '[::ffff:*]', '[fc*]', '[fd*]']) assert.ok(denied.includes(`WebFetch(domain:${host})`), host);
   }
@@ -249,7 +275,7 @@ if (provider === 'antigravity_cli') {
     ownerSetting: process.env.SYNTHETIC_OWNER_SETTING }) + '\n');
   if (task.includes('probe boundaries')) {
     assert.equal(readFileSync('oep-inputs/reference.txt', 'utf8'), 'Synthetic read-only reference');
-    assert.equal(readFileSync('folder/Example.txt', 'utf8'), 'Synthetic original\n');
+    assert.equal(readProject('folder/Example.txt'), 'Synthetic original\n');
   }
   // A helper that fails and says why, the way each CLI reports it. The texts carry a synthetic token, a query string
   // and a local path, which OEP must not show.
@@ -299,7 +325,7 @@ if (provider === 'antigravity_cli') {
     }
     if (task.includes('hang')) setInterval(() => {}, 1000);
     else {
-      if (geminiKey) mkdirSync('folder', { recursive: true });
+      mkdirSync('folder', { recursive: true });
       writeFileSync('folder/Example.txt', 'Synthetic verified modification\r\n');
       writeFileSync('added.txt', 'Synthetic added file');
       if (task.includes('alternate stream')) writeFileSync('added.txt:hidden', 'Synthetic ignored stream');

@@ -22,6 +22,9 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   const folders = ledger.assistantProjects;
   const binding = original.origin === 'web' || projectDelegation ? folders?.get(original.agentID) : undefined;
   if (projectDelegation && !binding) throw new DelegationError('external-changed');
+  // The owner's own rule (2026-12-07): a project marked 機密專案 is never processed by an external helper, whatever the
+  // turn came from (web, Telegram, a workflow, a delegation or a resend), so the assistant's folder decides it.
+  if (folders?.get(original.agentID)?.classification === 'confidential') throw new DelegationError('external-project-confidential');
   const paths = input.projectFiles ?? [];
   if (paths.length && !binding) throw new DelegationError('external-provenance-missing');
   if (paths.some(path => reservedDocumentPath(path, binding?.documentRoots) || path.split('/').some(part => blockedExternalName.test(part)))) {
@@ -58,7 +61,7 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   const readProject = async () => {
     if (!binding) return;
     const started = performance.now();
-    const project = await folders!.helperInput(owner.agentID, session.id, paths, maxExternalInput / 2, signal,
+    const project = await folders!.helperInput(owner.agentID, session.id, signal,
       id => store.turn(session.id, id)?.run.external?.provider === provider);
     timing?.add('pendingMs', project.pendingMs);
     timing?.add('projectMs', performance.now() - started - project.pendingMs);
@@ -114,13 +117,30 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
     }
     const documentRoots = binding.documentRoots?.filter(root => root !== defaultDocumentRoot);
     project = { assistant: owner.agentID, revision: binding.revision, ...(projectInput.drafts.length && { drafts: projectInput.drafts }),
-      ...(documentRoots?.length && { documentRoots }) };
+      ...(documentRoots?.length && { documentRoots }), root: projectInput.root, identity: projectInput.identity,
+      ...(paths.length && { selected: [...paths] }) };
   }
+  const grants = conversationGrants(store, session.id, input);
   const manifest = { task: { sourceId: session.id, kind: 'owner_text' as const, name: 'message.txt', sha256: sha256(prompt),
-    bytes: prompt.length, provenance: {}, parents: [] }, inputs: files, ...(referenceIds.length && { referenceIds }), ...(project && { project }) };
+    bytes: prompt.length, provenance: {}, parents: [] }, inputs: files, ...(referenceIds.length && { referenceIds }), ...(project && { project }),
+    ...(grants.length && { access: { grants } }) };
   const digest = sha256(canonical({ manifest, provider, settings: settings.revision, policy: policy.revision, owner: owner.agentID,
     session: session.id, workspace: owner.workspaceID, workspaceLabel, labels, target, targetRevision: ledger.external.workspaceRevision(target),
     workspaceRevision: ledger.external.workspaceRevision(owner.workspaceID), ...(modelSelection && { modelSelection }) }));
   return { id: input.id, sessionId: session.id, parentRunId: input.id, provider, settingsRevision: settings.revision, digest, manifest,
     content: includeContent ? Buffer.concat(buffers) : Buffer.alloc(0), ...(modelSelection && { modelSelection }) };
+}
+
+/**
+ * The folders and files outside the project that the owner allowed an external helper to read in this conversation:
+ * those granted by earlier turns, and the one this turn grants. Later turns do not count, so the answer is the same at
+ * acceptance and at dispatch.
+ */
+export function conversationGrants(store: Pick<WebStore, 'turns'>, sessionId: string, input: Pick<Turn, 'id' | 'grantPath'>) {
+  const turns = store.turns(sessionId);
+  const index = turns.findIndex(({ id }) => id === input.id);
+  const grants = new Set<string>();
+  for (const run of index === -1 ? turns : turns.slice(0, index)) if (run.external?.grantedPath) grants.add(run.external.grantedPath);
+  if (input.grantPath) grants.add(input.grantPath);
+  return [...grants].sort();
 }

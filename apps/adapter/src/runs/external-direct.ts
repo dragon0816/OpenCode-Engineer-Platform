@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { dirname, isAbsolute, join, relative, win32 } from 'node:path';
 import { windowsArgument } from '../../../../packages/contracts/src/windows-command-line.ts';
 import { DelegationError } from './delegation-ledger.ts';
-import { cliVersion, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
+import { cliVersion, geminiReadFolders, helperEnvironment, helperOutputLimit, type HelperAuthAction } from './external-cli.ts';
 import { stageGeminiPolicy } from './external-gemini-policy.ts';
 import { geminiCopyReset, geminiKeyFormat, geminiKeyName, redactGeminiReceipt, stageGeminiKeyAuth } from './external-gemini-auth.ts';
 import type { CredentialEnvironment } from './custom-mcp-credentials.ts';
@@ -668,7 +668,14 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
               if (approval.exit !== 0 || approval.reason || approval.orphans !== 0) throw new DelegationError('external-cli-start-failed');
             }
           }
-          const runArgs = provider === 'gemini_cli' ? geminiDirectRunArgs(args, env, copy.work.root) : args;
+          let runArgs = provider === 'gemini_cli' ? geminiDirectRunArgs(args, env, copy.work.root) : args;
+          // The folders Gemini is given to read, including the folder an allowed file brings along.
+          const readOnly = geminiReadFolders(copy.access);
+          // Without a policy flag, Gemini cannot be kept from writing in the folders it reads, so it gets no write tools.
+          if (provider === 'gemini_cli' && readOnly.length && !copy.geminiPolicy) {
+            const index = runArgs.indexOf('--exclude-tools');
+            runArgs = runArgs.with(index + 1, runArgs[index + 1] + ',write_file,replace');
+          }
           const auth = provider === 'gemini_cli' ? geminiAuth() : undefined;
           if (auth) copy.onGeminiKeyRead?.(Boolean(auth.keyReadFailed));
           const key = auth?.key?.value;
@@ -695,7 +702,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
               env[geminiKeyName] = key;
             }
             if (provider === 'gemini_cli' && copy.geminiPolicy) {
-              try { policy = stageGeminiPolicy(runArgs, copy.geminiPolicy, copy.work.root); }
+              try { policy = stageGeminiPolicy(runArgs, copy.geminiPolicy, copy.work.root, readOnly); }
               catch { throw new DelegationError('external-cli-start-failed', undefined, 'Could not create or validate the Gemini tool deny policy.'); }
             }
             await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));

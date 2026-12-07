@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { ExternalExecutor, type ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 import type { Runtime } from '../../../apps/launcher/src/runtime.ts';
 import type { HelperModel } from '../../../apps/adapter/src/runs/helper-models.ts';
+import type { HelperAccess } from '../../../apps/adapter/src/runs/external-cli.ts';
 
 export function helperAdapterRuntime(root: string, alias = 'synthetic') {
   return {
@@ -18,11 +19,19 @@ export function helperAdapterRuntime(root: string, alias = 'synthetic') {
 }
 
 export function memoryHelper(root: string, beforeRelease?: () => void, authFixture?: () => ExternalLauncher | undefined,
-  edit = (work: string, _prompt: string) => writeFileSync(join(work, 'synthetic-result.txt'), 'Synthetic verified output\n'),
-  models?: HelperModel[]) {
+  // The edit callback may return the helper's reply.
+  edit = (work: string, _prompt: string, _project?: string): string | void => writeFileSync(join(work, 'synthetic-result.txt'), 'Synthetic verified output\n'),
+  models?: HelperModel[], { cursorReadOnly = true }: { cursorReadOnly?: boolean } = {}) {
   const launched: string[] = [];
+  // The CLI arguments of each run.
+  const runArgs: string[][] = [];
   // The files each run found in its work folder, as relative paths with forward slashes.
   const seen: string[][] = [];
+  // The project folder each run was told to read in place, and the file names its index listed.
+  const projects: (string | undefined)[] = [];
+  const indexed: string[][] = [];
+  // The paths OEP let each run read beyond its work folder.
+  const accesses: (HelperAccess | undefined)[] = [];
   const launcher: ExternalLauncher = {
     async connect(provider, signal) {
       const cursor = provider === 'cursor_agent';
@@ -33,6 +42,9 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
         async probe(args) {
           if (provider === 'gemini_cli') return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? '1.2.3' :
             '{"authType":"oauth-personal"}' };
+          // Cursor's help lists its read-only mode unless the test asks for a version without it.
+          if (cursor && args[0] === '--help') return { exit: 0, members: 1, orphans: 0,
+            stdout: ['Usage: cursor-agent [options]', '  --print', ...(cursorReadOnly ? ['  --mode <mode>  plan or ask'] : []), '  -h, --help'].join('\n') };
           if (cursor) return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? '2026.11.22-e9042b2' :
             '{"status":"authenticated","isAuthenticated":true}' };
           const stdout = args[0] === '--version'
@@ -41,15 +53,21 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
           return { exit: 0, stdout, members: 1, orphans: 0 };
         },
         ...auth,
-        async run(_args, { work, prompt }, signal, release) {
+        async run(args, { work, prompt, access: allowed }, signal, release) {
           signal.throwIfAborted();
           beforeRelease?.();
           await release();
+          const [task, access = ''] = prompt.split('\n\nOEP project access\n');
           launched.push(prompt);
+          runArgs.push(args);
           seen.push(readdirSync(work.root, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
             .map(entry => join(entry.parentPath, entry.name).slice(work.root.length + 1).replaceAll(sep, '/')).sort());
-          edit(work.root, prompt);
-          const reply = 'Synthetic external reply';
+          const project = access.match(/^Project folder \(read it directly; never change files there\): (.+)$/m)?.[1];
+          projects.push(project);
+          accesses.push(allowed);
+          const index = join(work.root, 'oep-inputs', 'project-files.txt');
+          indexed.push(project && existsSync(index) ? readFileSync(index, 'utf8').split('\n').filter(line => line && !line.startsWith('#')) : []);
+          const reply = edit(work.root, task, project) || 'Synthetic external reply';
           const stdout = provider === 'codex_cli' ? [
             { type: 'thread.started' }, { type: 'turn.started' }, { type: 'item.completed', item: { type: 'agent_message', text: reply } },
             { type: 'turn.completed' },
@@ -60,5 +78,5 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
       };
     },
   };
-  return { executor: new ExternalExecutor(root, launcher), launched, seen };
+  return { executor: new ExternalExecutor(root, launcher), launched, seen, projects, indexed, accesses, runArgs };
 }

@@ -252,11 +252,12 @@ test('Gemini argument checks use the policy options advertised by the CLI', () =
     ['0.60.0', ['--policy'], ['--policy']],
     ['0.59.0', ['--policy-extra', '--exclude-tools  See --policy for newer builds'], []],
   ] as const) {
-    const help = [...base, ...listed, '-h, --help'].map(option => `  ${option}  Option`).join('\n');
+    const help = [...base, ...listed, '--include-directories', '-h, --help'].map(option => `  ${option}  Option`).join('\n');
     const policy = geminiPolicyFlags(help);
     assert.deepEqual(policy, flags);
     const [options, run] = cliArgumentChecks('gemini_cli', version, undefined, policy);
-    assert.deepEqual(options.listed, [...base, ...(flags.length ? flags : ['--exclude-tools'])]);
+    // A project turn passes its read-only folders with --include-directories.
+    assert.deepEqual(options.listed, [...base, ...(flags.length ? flags : ['--exclude-tools']), '--include-directories']);
     assert.equal(cliArgumentIssue(options, { exit: 0, stdout: help }), undefined);
     assert.deepEqual(run.args.slice(7), [...(flags.length ? flags.flatMap(flag => [flag, 'oep-gemini-policy.toml']) :
       ['--exclude-tools', 'run_shell_command,save_memory,web_fetch']), '--help']);

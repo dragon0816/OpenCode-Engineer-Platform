@@ -139,6 +139,17 @@ export type RunRecord = {
      * how many earlier ones were left out for size, and whether the helper continued its own session (missed turns only).
      */
     handoff?: { messages: number; omitted: number; resumed: boolean };
+    /**
+     * A path outside the project that the helper asked to read, and the owner's answer. One consent card per path; an
+     * allowed path holds for the rest of the conversation (DECISIONS 2026-12-07).
+     */
+    pathRequest?: { path: string; decision?: 'allowed' | 'denied' };
+    /** The path this turn was allowed to read, granted from an earlier turn's request. */
+    grantedPath?: string;
+    /** What the helper was not given a full view of: the project index reached its limit or a folder was unreadable. */
+    notice?: 'project-index-partial';
+    /** Helper edits OEP left out instead of failing the turn: the project path is a folder, or a file over 20 MiB. */
+    skipped?: { path: string; reason: 'folder' | 'large' }[];
     /** `detail` is the helper CLI's own sanitized error text, when the failure carries one. */
     issue?: { code: string; item?: string; detail?: string;
       /** Kept of a failed helper run: its exit code and sanitized output tails (never the assistant's text). */

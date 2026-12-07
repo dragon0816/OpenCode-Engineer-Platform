@@ -1,3 +1,5 @@
+import { statSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { uuid } from './attachments.ts';
 import { DelegationError } from './delegation-ledger.ts';
@@ -109,12 +111,87 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
   return environment;
 }
 
+/**
+ * What a helper run may read besides its own folder: the bound project folder, read in place and never written, and the
+ * paths the owner allowed in this conversation (DECISIONS 2026-12-07). Each is an absolute Windows path.
+ */
+export type HelperAccess = { project?: string; grants: readonly string[] };
+
+/**
+ * Claude Code matches file rules against POSIX-style paths: C:\Users\x becomes //c/Users/x (and \\server\share
+ * becomes ///server/share). Gitignore pattern characters in a name are escaped so that they match only themselves.
+ */
+export function claudePathRule(path: string) {
+  const unc = /^\\\\[^\\/]/.test(path);
+  const drive = /^([a-z]):[\\/]?(.*)$/i.exec(path);
+  const rest = unc ? path.slice(2) : drive?.[2];
+  if (rest === undefined || !drive && !unc) throw new DelegationError('external-invalid-input');
+  const escaped = rest.split(/[\\/]+/).filter(Boolean).map(part => part.replace(/[\\*?[\]!#]/g, '\\$&')).join('/');
+  return (unc ? '///' : '//' + drive![1].toLowerCase() + '/') + escaped;
+}
+
+const isFolder = (path: string) => { try { return statSync(path).isDirectory(); } catch { return false; } };
+
+/**
+ * The names the project copy used to leave out (`blockedExternalName`), as gitignore globs below a readable folder.
+ * Helpers that read in place are kept from them by rule where the CLI has one, and by the prompt everywhere.
+ */
+export const blockedReadGlobs = [
+  ...['.git', '.env', '.ssh', '.claude', '.codex', 'credentials', 'secrets'].flatMap(name => [name, name + '.*', name + '/**']),
+  '.oep', '.oep/**', 'AGENTS.md', 'CLAUDE.md', '.mcp.json', '*.pem', '*.pfx', '*.key'];
+
+/** The `--mode` value that keeps Cursor Agent from editing files: it answers questions and reads only. */
+export const cursorReadOnly = ['--mode', 'ask'];
+/** Whether this Cursor Agent has the read-only mode a project turn needs (its help lists `--mode`). */
+export const cursorReadOnlyCheck: ArgumentCheck = { kind: 'options', args: ['--help'], listed: ['--mode'] };
+
+/**
+ * The run arguments that let a helper read the project folder and the allowed paths.
+ * - Claude Code: read rules (not `--add-dir`, which would also load the project's own Claude skills), a deny rule for
+ *   every edit inside them (deny rules win over the plain Edit and Write tools it is allowed), and read deny rules for
+ *   secret-bearing names inside readable folders.
+ * - Gemini CLI: the folders as workspace directories; its policy lets it write only in its own folder and keeps it from
+ *   secret-bearing names (external-gemini-policy.ts).
+ * - Cursor Agent runs in its read-only mode: with `--sandbox disabled` nothing else would keep it out of the real
+ *   folder. It answers but proposes no edits on a project turn.
+ * - Codex reads in place under its sandbox, which lets it write only in its own folder. Antigravity is told the paths in
+ *   the prompt.
+ */
+export function accessArgs(provider: Provider, access?: HelperAccess) {
+  const none = { read: [] as string[], deny: [] as string[], include: [] as string[], mode: [] as string[] };
+  if (!access) return none;
+  const paths = [...access.project ? [access.project] : [], ...access.grants];
+  if (provider === 'claude_code') {
+    const folders = paths.filter(isFolder);
+    const rule = (path: string) => claudePathRule(path) + (folders.includes(path) ? '/**' : '');
+    const secrets = folders.flatMap(folder => blockedReadGlobs.map(glob => `Read(${claudePathRule(folder)}/**/${glob})`));
+    return { ...none, read: paths.map(path => `Read(${rule(path)})`), deny: [...paths.map(path => `Edit(${rule(path)})`), ...secrets] };
+  }
+  if (provider === 'gemini_cli') {
+    // Gemini splits these values on commas and takes folders only, so an allowed file brings its folder; the policy
+    // still lets Gemini write only in its own folder.
+    const folders = geminiReadFolders(access);
+    if (folders.some(folder => folder.includes(','))) throw new DelegationError('external-path-comma');
+    return { ...none, include: folders.flatMap(folder => ['--include-directories', folder]) };
+  }
+  if (provider === 'cursor_agent') return { ...none, mode: cursorReadOnly };
+  return none;
+}
+
+/** The folders Gemini is given to read for this access: the project, allowed folders and an allowed file's folder. */
+export function geminiReadFolders(access?: HelperAccess) {
+  if (!access) return [];
+  const paths = [...access.project ? [access.project] : [], ...access.grants];
+  return [...new Set(paths.map(path => isFolder(path) ? path : dirname(path)))];
+}
+
 // Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
 /** Helpers whose CLI continues a native session by ID: `cliArgs` passes a resume ID only for these. */
 export const resumesNativeSession = (provider: Provider) => provider === 'codex_cli' || provider === 'claude_code';
 
 export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion,
-  help?: readonly string[], purpose?: 'bi-conversion', selection?: ModelSelection) {
+  help?: readonly string[], purpose?: 'bi-conversion', selection?: ModelSelection, access?: HelperAccess) {
+  const extra = operation === 'run' ? accessArgs(provider, access) : accessArgs(provider);
   const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;
   const converting = purpose === 'bi-conversion';
   const model = selection?.model ? ['--model', selection.model] : [];
@@ -123,10 +200,10 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   if (provider === 'antigravity_cli') return ['acp'];
   // Gemini 0.60 added a resolver and connector that validate direct fetch destinations, including redirects.
   if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun, '--exclude-tools',
-    cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools, ...model];
+    cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools, ...model, ...extra.include];
   if (provider === 'cursor_agent') {
     if (operation === 'login') return ['status', '--format', 'json'];
-    return ['--print', '--output-format', 'json', ...(help ?? ['--sandbox', converting ? 'enabled' : 'disabled']), ...model];
+    return ['--print', '--output-format', 'json', ...(help ?? ['--sandbox', converting ? 'enabled' : 'disabled']), ...extra.mode, ...model];
   }
   if (provider === 'codex_cli') {
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];
@@ -147,7 +224,8 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
     ...(help ? ['--disable-slash-commands', '--no-chrome'] : ['--safe-mode']),
     '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools,
     '--allowedTools', help ? claudeTools + ',mcp__oep_help__oep_help_search,mcp__oep_help__oep_help_read,mcp__oep_help__oep_status' : claudeTools,
-    '--disallowedTools', ...(help ? [] : ['mcp__*']), 'Bash', 'PowerShell', ...claudeWebDeny, ...(help ?? []),
+    ...extra.read,
+    '--disallowedTools', ...(help ? [] : ['mcp__*']), 'Bash', 'PowerShell', ...claudeWebDeny, ...extra.deny, ...(help ?? []),
     ...(turns === undefined ? [] : ['--max-turns', String(turns)])];
 }
 
@@ -185,7 +263,9 @@ export function cliArgumentChecks(provider: Provider, version?: CliVersion, help
       ...unique.map(set => ({ kind: 'help' as const, args: [...set.filter(arg => arg !== '-'), '--help'], listed: [] }))];
   }
   // Match help-only flags against the option listing without opening any MCP or settings files.
-  return [{ kind: 'options', args: ['--help'], listed: options([...unique.flat(), ...(helpRun ?? [])]) },
+  return [{ kind: 'options', args: ['--help'], listed: options([...unique.flat(), ...(helpRun ?? []),
+    // A project turn also passes its folder; the folder is not passed here, so only the option name is checked.
+    ...(provider === 'gemini_cli' ? ['--include-directories'] : [])]) },
     ...unique.map(set => ({ kind: 'help' as const, args: [...set, '--help'], listed: [] }))];
 }
 

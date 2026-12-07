@@ -119,8 +119,12 @@ test('project helper delegation records model-written tasks and verifies the exi
     { id: randomUUID(), text: task, attachments: [], workbook: false, projectFiles: ['example.txt'] },
     undefined, new AttachmentService(f.store), project, AbortSignal.timeout(15_000), undefined, undefined, true, () => true);
   assert.deepEqual(snapshot.modelSelection, model);
-  assert.ok(snapshot.manifest.inputs.some(file => file.name === 'example.txt' && file.kind === 'workspace'));
-  assert.match(snapshot.content.toString(), /Synthetic delegation input/);
+  // The delegated helper reads the bound folder in place: the snapshot names the folder and the selected file, and
+  // carries no copy of it (owner decision 2026-12-07).
+  assert.equal(snapshot.manifest.project?.root?.toLowerCase(), f.folders.get('project-writer')!.path.toLowerCase());
+  assert.deepEqual(snapshot.manifest.project?.selected, ['example.txt']);
+  assert.equal(snapshot.manifest.inputs.some(file => file.kind === 'workspace'), false);
+  assert.doesNotMatch(snapshot.content.toString(), /Synthetic delegation input/);
 });
 
 test('delegated terminal capability follows the admitted writable project scope', () => {
@@ -323,4 +327,29 @@ test('a project orchestrator is told why a helper is not ready and how to fix it
   // Main's listing is unchanged: a helper that is not ready is left out.
   const main = f.start('main').invoke(listSpecialistsTool, {}) as Listed[];
   assert.equal(main.some(({ id }) => id === helperId), false);
+});
+
+// Owner rule 2026-12-07 (review M2): a project marked 機密專案 never reaches an external helper, whichever way the turn
+// arrives. A Telegram conversation has no project binding of its own, so the assistant's folder decides.
+test('a confidential project refuses external helpers for Telegram and Web turns alike', { skip: process.platform !== 'win32' }, async () => {
+  using f = fixture();
+  const project = guardedFixtureDirectory('oep-confidential-contract-');
+  f.store.createAgent(f.store.agentCreation('secret-project', { name: 'secret-project' }, () => {}));
+  await f.folders.configure('secret-project', { ...folderSettings, classification: 'confidential', path: project },
+    seal => f.store.updateAgent('secret-project', 1, { orchestrationEnabled: false }, 'available', false, seal));
+  const agent = f.store.agents().find(({ id }) => id === 'secret-project')!;
+  f.store.updateAgent(agent.id, agent.revision, { modelSource: provider }, 'available');
+  const workspaceID = f.store.defaultWorkspace(agent.id)!;
+  const telegram: WebSession = { id: randomUUID(), upstreamID: randomUUID(), agent: 'inspector', alias: 'synthetic',
+    project: 'default', createdAt: Date.now() };
+  f.store.createSession(telegram, { agentId: agent.id, workspaceID, accountId: 'synthetic-bot', conversationKey: 'synthetic-chat',
+    bindingRevision: 1 } as never);
+  const web = f.start(agent.id).session;
+  for (const session of [telegram, web]) {
+    assert.equal(f.store.sessionOwner(session)?.origin, session === telegram ? 'channel' : 'web');
+    await assert.rejects(externalTurnSnapshot(f.store, f.store, session, provider,
+      { id: randomUUID(), text: 'Synthetic confidential question', attachments: [], workbook: false },
+      undefined, new AttachmentService(f.store), project, AbortSignal.timeout(15_000)),
+    (error: Error & { code?: string }) => error.code === 'external-project-confidential');
+  }
 });

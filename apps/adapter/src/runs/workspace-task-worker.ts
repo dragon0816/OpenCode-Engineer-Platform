@@ -2,7 +2,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { HttpError } from '../http/errors.ts';
-import { checkProjectPreview, exploreProjectFolder, readHelperProject, readProjectGit, readProjectInputs,
+import { checkProjectPreview, exploreProjectFolder, readHelperDrafts, readProjectGit, readProjectInputs,
   verifyProjectProposal, prepareProjectEdit, writeProjectEdit } from './assistant-project-folders.ts';
 import { DelegationError } from './delegation-ledger.ts';
 import { createExternalCopy, ExternalCopy } from './external-copy.ts';
@@ -57,7 +57,7 @@ const tasks = {
   prepareTurn: (workspace: string, skills: Parameters<typeof projectSkills>[1]) => projectSkills(workspace, skills, check, [workspace]),
   projectInputs: (...args: WithoutCheck<Parameters<typeof readProjectInputs>>) => readProjectInputs(...args, check),
   projectGit: (...args: WithoutCheck<Parameters<typeof readProjectGit>>) => readProjectGit(...args, check),
-  helperProject: (...args: WithoutCheck<Parameters<typeof readHelperProject>>) => readHelperProject(...args, check),
+  helperDrafts: (...args: WithoutCheck<Parameters<typeof readHelperDrafts>>) => readHelperDrafts(...args, check),
   stageHelperTurn: (...args: WithoutCheck<Parameters<typeof stageHelperTurn>>) => stageHelperTurn(...args, check),
   collectHelperTurn: (...args: WithoutCheck<Parameters<typeof collectHelperTurn>>) => collectHelperTurn(...args, check),
   exploreProjectFolder: (...args: WithoutContext<Parameters<typeof exploreProjectFolder>>) => exploreProjectFolder(...args, cancellation, check),

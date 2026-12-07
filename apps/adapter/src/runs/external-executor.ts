@@ -1,6 +1,6 @@
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
-import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, geminiPolicyFlags, helperReady, parsedCliResult, resumesNativeSession, unavailableHelper, type CliVersion, type HelperAuthAction,
-  type GeminiRunPolicy, type HelperIssue, type HelperStatus } from './external-cli.ts';
+import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, cursorReadOnlyCheck, geminiPolicyFlags, helperReady, parsedCliResult, resumesNativeSession, unavailableHelper, type CliVersion, type HelperAuthAction,
+  type GeminiRunPolicy, type HelperAccess, type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import { discoverHelperModels, type HelperModel, type ModelSelection } from './helper-models.ts';
 import { helperFailure, helperFailureDetail, sanitizeHelperMessage, type HelperFailureCode } from './external-failure.ts';
@@ -40,7 +40,7 @@ export type HelperCli = {
   authenticate?(args: string[], action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay): Promise<void | CliReceipt>;
   run(args: string[], copy: Pick<Copy, 'work' | 'inputs' | 'prompt'> & Partial<Pick<Copy, 'scratch'>> &
     { helpEnvironment?: Record<string, string>; helpPrepare?: string[]; geminiPolicy?: GeminiRunPolicy; modelSelection?: ModelSelection;
-      onGeminiKeyRead?: (failed: boolean) => void }, signal: AbortSignal,
+      onGeminiKeyRead?: (failed: boolean) => void; access?: HelperAccess }, signal: AbortSignal,
     release: (guardedJob?: boolean) => void | Promise<void>, timeoutMs?: number, streaming?: {
       stdout?: ReturnType<typeof cliTextStream>;
       onJob?: HelperProcessStarted;
@@ -109,6 +109,8 @@ export class ExternalExecutor {
   readonly #arguments = new Map<string, ArgumentStatus>();
   readonly #argumentChecks = new Map<string, Promise<void>>();
   readonly #geminiHelp = new Map<string, Promise<GeminiHelp>>();
+  // Whether a Cursor Agent program has its read-only mode, by version and program; a check that did not finish is not kept.
+  readonly #cursorReadOnly = new Map<string, Promise<boolean | undefined>>();
   readonly #argumentCheckMs: number;
   // Removes the secrets OEP knows from what a helper printed, before any of it is cut or kept.
   readonly #redact: (text: string) => string;
@@ -155,6 +157,7 @@ export class ExternalExecutor {
     if (again) {
       this.#models.delete(provider);
       for (const key of this.#arguments.keys()) if (key.startsWith(provider + '\0')) this.#arguments.delete(key);
+      if (provider === 'cursor_agent') this.#cursorReadOnly.clear();
       if (provider === 'gemini_cli') {
         this.#geminiHelp.clear();
         for (const key of this.#argumentChecks.keys()) if (key.startsWith(provider + '\0')) this.#argumentChecks.delete(key);
@@ -349,6 +352,28 @@ export class ExternalExecutor {
     return pending;
   }
 
+  /**
+   * A project turn runs Cursor Agent read-only (B1 review, 2026-12-07), so its help must list `--mode`. The answer is
+   * kept for that program and version; one that could not be had is asked again at the next project turn.
+   */
+  #cursorHasReadOnly(candidate: HelperCli, version: CliVersion) {
+    const key = argumentCheckKey('cursor_agent', version, candidate);
+    const known = this.#cursorReadOnly.get(key);
+    if (known) return known;
+    const budget = AbortSignal.timeout(this.#argumentCheckMs);
+    const pending = Promise.race([Promise.resolve().then(() => candidate.probe(cursorReadOnlyCheck.args, budget)),
+      new Promise<undefined>(resolve => budget.addEventListener('abort', () => resolve(undefined), { once: true }))])
+      .catch(() => undefined).then(receipt => {
+        if (!receipt || budget.aborted || receipt.reason || receipt.exit !== 0 || !/(?:^|[\s,])--help(?![\w-])/.test(receipt.stdout)) {
+          this.#cursorReadOnly.delete(key);
+          return undefined;
+        }
+        return cliArgumentIssue(cursorReadOnlyCheck, receipt) === undefined;
+      });
+    this.#cursorReadOnly.set(key, pending);
+    return pending;
+  }
+
   async #geminiPolicy(candidate: HelperCli, version: CliVersion) {
     const help = await this.#readGeminiHelp(candidate, version);
     const flags = 'receipt' in help ? geminiPolicyFlags(help.receipt.stdout) : [];
@@ -402,11 +427,18 @@ export class ExternalExecutor {
       const version = this.status(provider).version!;
       const geminiPolicy = provider === 'gemini_cli' ? await timing.measure('preflightMs', () => this.#geminiPolicy(cli, version)) : undefined;
       signal.throwIfAborted();
-      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, help?.args, undefined, snapshot.modelSelection);
+      const grants = snapshot.manifest.access?.grants ?? [];
+      const access = copy.project || grants.length ? { ...copy.project && { project: copy.project.root }, grants } : undefined;
+      // Cursor Agent reads the real folder only in its read-only mode; a version without it is not given the folder.
+      if (provider === 'cursor_agent' && access && !await timing.measure('preflightMs', () => this.#cursorHasReadOnly(cli, version))) {
+        throw new DelegationError('external-cursor-read-only-unavailable');
+      }
+      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, help?.args, undefined, snapshot.modelSelection,
+        access);
       let launchedAt: number | undefined;
       receipt = await cli.run(args, { ...copy, prompt: (handoff ?? '') + copy.prompt + (note ?? '') + (help?.prompt ?? ''),
         helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy, modelSelection: snapshot.modelSelection,
-        onGeminiKeyRead: this.#noteGeminiKeyRead }, signal, async guardedJob => {
+        onGeminiKeyRead: this.#noteGeminiKeyRead, access }, signal, async guardedJob => {
         if (released || this.#authenticating.has(provider) || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
@@ -450,7 +482,7 @@ export class ExternalExecutor {
       this.#workingFiles.delete(key);
       this.#workingFiles.set(key, { work: copy.work, index });
       if (this.#workingFiles.size > 8) this.#workingFiles.delete(this.#workingFiles.keys().next().value!);
-      return { ...result, ...changes };
+      return { ...result, ...changes, ...(copy.notice && { notice: copy.notice }) };
     } catch (error) {
       this.#noteHelperFailure(provider, error);
       this.#workingFiles.delete(key);

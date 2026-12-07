@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
@@ -301,7 +302,7 @@ test('stored Gemini key stays out of chat replies, diagnostics, HTTP, Doctor and
       const sessions = `/api/agents/${agent.id}/workspaces/${workspace}/sessions`;
       const { id } = await json(await api.post(sessions, {}), 201);
       const route = sessions + '/' + id;
-      const config = join(root, 'agents', helpers[provider].id, 'external-sessions', id, '.gemini');
+      const config = join(root, 'agents', helpers[provider].id, 'external-overlays', id, '.gemini');
       mkdirSync(config, { recursive: true });
       writeFileSync(join(config, 'settings.json'), '{"security":{"auth":{"selectedType":"gemini-api-key"}}}');
       using ledger = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
@@ -920,17 +921,22 @@ test('the adapter answers health requests during external project work', { timeo
   writeFileSync(join(project, 'example.txt'), 'Synthetic project input');
   const runtime = helperAdapterRuntime(root, 'synthetic-project');
   let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
-  const helper = memoryHelper(root, undefined, undefined, (work, prompt) => {
+  // The helper reads the bound folder in place and leaves its edits in its own folder: a file at the same relative path,
+  // and deletions listed in oep-deletions.txt.
+  const helper = memoryHelper(root, undefined, undefined, (work, prompt, folder) => {
+    assert.equal(folder, project);
+    assert.equal(readFileSync(join(folder!, 'example.txt'), 'utf8'), 'Synthetic project input');
     const result = join(work, 'synthetic-result.txt');
     // The second message carries the first exchange before it: this synthetic helper has no native session to resume.
     if (prompt.endsWith("The owner's current message:\n\nSynthetic whole project review")) {
       assert.match(prompt, /^\[OEP conversation handoff\][\s\S]*\]\nSynthetic project review\n/);
       assert.equal(readFileSync(result, 'utf8'), 'Synthetic first edit\n');
-      assert.equal(existsSync(join(work, 'removed.txt')), false);
+      // The earlier turn's deletion is still pending, so the helper sees it listed.
+      assert.equal(readFileSync(join(work, 'oep-deletions.txt'), 'utf8'), 'removed.txt\n');
       writeFileSync(result, 'Synthetic second edit\n');
     } else {
       writeFileSync(result, 'Synthetic first edit\n');
-      if (existsSync(join(work, 'removed.txt'))) rmSync(join(work, 'removed.txt'));
+      writeFileSync(join(work, 'oep-deletions.txt'), 'removed.txt\n');
     }
   });
   try {
@@ -1016,11 +1022,14 @@ test('the adapter answers health requests during external project work', { timeo
     assert.ok(timings.length > 1, 'health requests must overlap the turn');
     assert.ok(slowest < 500, `health request took ${slowest.toFixed(1)} ms`);
     assert.equal((await json(await api.get('/api/agents/' + agent.id + '/project-changes/' + input.id))).state, 'pending');
-    assert.ok(helper.seen[0].some(path => path.endsWith('example.txt')));
-    assert.ok(!helper.seen[0].some(path => path.endsWith('src/extra.txt')), 'API file selection still limits the project input');
+    // Nothing of the project is copied; the helper gets every file name and the files the owner pointed at.
+    assert.deepEqual(helper.seen[0].filter(path => !path.startsWith('oep-inputs/')), []);
+    assert.ok(helper.indexed[0].includes('example.txt') && helper.indexed[0].includes('src/extra.txt'), JSON.stringify(helper.indexed[0]));
+    assert.match(helper.launched[0], /The owner pointed at these project files: example\.txt, removed\.txt/);
+    assert.equal(existsSync(join(project, 'synthetic-result.txt')), false, 'review mode leaves the real folder alone');
 
-    // Without listed files the helper gets the project folder, minus tool folders and secret files, and its edits
-    // still come back as a project change.
+    // Without listed files the index still covers the project folder, minus tool folders and secret files, and the
+    // helper's edits still come back as a project change.
     mkdirSync(join(project, 'node_modules'));
     writeFileSync(join(project, 'node_modules', 'dep.js'), 'module.exports = 1');
     writeFileSync(join(project, '.env'), 'TOKEN=synthetic');
@@ -1032,10 +1041,10 @@ test('the adapter answers health requests during external project work', { timeo
       if (run && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
     }, 40_000);
     assert.equal(wholeRun.state, 'verified', JSON.stringify(wholeRun.external?.issue));
-    const files = helper.seen.at(-1)!;
-    assert.ok(files.some(path => path.endsWith('example.txt')), JSON.stringify(files));
-    assert.ok(files.some(path => path.endsWith('src/extra.txt')), JSON.stringify(files));
+    const files = helper.indexed.at(-1)!;
+    assert.ok(files.includes('example.txt') && files.includes('src/extra.txt'), JSON.stringify(files));
     assert.equal(files.some(path => path.includes('node_modules') || path.endsWith('.env')), false, JSON.stringify(files));
+    assert.deepEqual(helper.seen.at(-1), ['oep-deletions.txt', 'oep-inputs/project-files.txt', 'synthetic-result.txt']);
     const changeRoute = '/api/agents/' + agent.id + '/project-changes/' + input.id;
     const change = await json(await api.get(changeRoute));
     assert.equal(change.state, 'pending');
@@ -1054,6 +1063,211 @@ test('the adapter answers health requests during external project work', { timeo
     assert.deepEqual((await json(await api.get(route + '/state'))).projectChanges, []);
   } finally {
     await adapter?.close();
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+// Field report: a project with a small first folder, a large second folder and a third folder. The helper got a 400-file copy chosen
+// depth-first in name order, answered "alpha, beta" and nobody was told 3_gamma was missing (owner decision 2026-12-07).
+test('external helpers read the whole bound project in place, ask before reading outside it, and refuse confidential projects', { timeout: 180_000 }, async () => {
+  const root = dataDirectory();
+  const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-large-project-'));
+  const direct = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-direct-project-'));
+  const secret = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-confidential-project-'));
+  const outside = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-outside-drawings-'));
+  const put = (folder: string, name: string, content = 'Synthetic data\n') => {
+    mkdirSync(join(folder, name, '..'), { recursive: true });
+    writeFileSync(join(folder, name), content);
+  };
+  for (let index = 0; index < 5; index++) put(project, `1_alpha/alpha-${index}.txt`);
+  for (let index = 0; index < 450; index++) put(project, `2_beta/batch-${index % 9}/log-${index}.csv`);
+  put(project, '3_gamma/report.txt', 'Synthetic gamma report\n');
+  put(project, '3_gamma/sub/result.txt');
+  put(project, '3_gamma/readme.md');
+  // Direct writing needs the root of a local Git project.
+  execFileSync('git', ['init', '--quiet', direct], { stdio: 'pipe' });
+  put(direct, 'notes.txt', 'Synthetic direct original\n');
+  put(secret, 'plan.txt', 'Synthetic confidential plan\n');
+  put(outside, 'drawing.txt', 'Synthetic drawing\n');
+  const helper = memoryHelper(root, undefined, undefined, (work, prompt, folder) => {
+    if (prompt.endsWith('Synthetic list the vendor folders')) {
+      // The helper looks the data up itself in the real folder: every top-level folder is there.
+      const folders = readdirSync(folder!, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);
+      assert.equal(readFileSync(join(folder!, '3_gamma', 'report.txt'), 'utf8'), 'Synthetic gamma report\n');
+      put(work, '3_gamma/report.txt', 'Synthetic gamma report, reviewed\n');
+      return 'Folders: ' + folders.join(', ');
+    }
+    if (prompt.endsWith('Synthetic direct edit')) {
+      assert.equal(readFileSync(join(folder!, 'notes.txt'), 'utf8'), 'Synthetic direct original\n');
+      put(work, 'notes.txt', 'Synthetic direct edit\n');
+      return;
+    }
+    if (/Synthetic need drawings( again)?$/.test(prompt)) return `I need the drawings.\nOEP-REQUEST-PATH: ${outside}`;
+    if (prompt.endsWith('Synthetic continue with drawings')) {
+      assert.equal(readFileSync(join(outside, 'drawing.txt'), 'utf8'), 'Synthetic drawing\n');
+      return 'Read the drawing.';
+    }
+    if (prompt.endsWith('Synthetic odd edits')) {
+      // A file where the project has a folder, a folder in the delete list and a file too large to review.
+      put(work, '3_gamma/sub', 'Synthetic file over a folder\n');
+      put(work, 'oep-deletions.txt', '2_beta\nbig.bin\n');
+      return 'Tried the odd edits.';
+    }
+    return 'Synthetic external reply';
+  });
+  const adapter = await startAdapter(root, helperAdapterRuntime(root, 'synthetic-large'), () => {}, true, undefined, undefined, {
+    executor: helper.executor, intakeFixture: () => ({ installation: 'detected', login: 'signedIn', version: '1.2.3' }),
+  });
+  try {
+    const api = await webAPI(adapter.pairURL());
+    const json = async (response: Response, status = 200) => {
+      assert.equal(response.status, status, await response.clone().text());
+      return response.json();
+    };
+    const settingsRoute = '/api/settings/external-helpers';
+    const [{ provider, revision }] = await json(await api.get(settingsRoute));
+    await json(await api.post(settingsRoute, { provider, revision, enabled: true }));
+    const assistant = async (name: string, path: string, extra: object = {}) => {
+      const { revision: choices } = await json(await api.get('/api/agents'));
+      const { agent } = await json(await api.post('/api/agents', { revision: choices, name, modelSource: provider,
+        projectFolder: { path, confirm: true, ...extra } }), 201);
+      const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+      const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
+      const { id } = await json(await api.post(sessions, {}), 201);
+      return { agent, route: sessions + '/' + id };
+    };
+    const send = async (route: string, text: string, extra: object = {}, status = 202) =>
+      json(await api.post(route + '/turns', { id: randomUUID(), text, attachments: [], workbook: false, ...extra }), status);
+    const settle = (route: string, id: string) => until(async () => {
+      const run = (await json(await api.get(route + '/state'))).runs.find((entry: { id: string }) => entry.id === id);
+      if (run && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
+    }, 60_000);
+    const replyOf = async (route: string, id: string) =>
+      (await json(await api.get(route + '/state'))).messages.filter((message: { runId: string }) => message.runId === id).at(-1)?.text;
+
+    // Review mode: the helper sees 3_gamma, and its edit waits for the owner without touching the real folder.
+    const large = await assistant('Synthetic large Project', project);
+    const listed = await settle(large.route, (await send(large.route, 'Synthetic list the vendor folders')).id);
+    assert.equal(listed.state, 'verified', JSON.stringify(listed));
+    assert.equal(await replyOf(large.route, listed.id), 'Folders: 1_alpha, 2_beta, 3_gamma');
+    assert.equal(listed.externalNotice, undefined, 'the index listed every file');
+    assert.equal(helper.indexed[0].length, 5 + 450 + 3);
+    assert.ok(helper.indexed[0].includes('3_gamma/sub/result.txt'));
+    assert.match(helper.launched[0], /Top level: 1_alpha\/ \(5 files\), 2_beta\/ \(450 files\), 3_gamma\/ \(3 files\)/);
+    assert.equal(helper.accesses[0]?.project, project);
+    const change = await json(await api.get('/api/agents/' + large.agent.id + '/project-changes/' + listed.id));
+    assert.equal(change.state, 'pending');
+    assert.deepEqual(change.files.map(({ path, before, after }: Record<string, string>) => [path, before, after]),
+      [['3_gamma/report.txt', 'Synthetic gamma report\n', 'Synthetic gamma report, reviewed\n']]);
+    assert.equal(readFileSync(join(project, '3_gamma', 'report.txt'), 'utf8'), 'Synthetic gamma report\n');
+
+    // Direct mode applies the verified edit under the project's writer lock.
+    const directProject = await assistant('Synthetic direct Project', direct, { mode: 'direct', classification: 'unclassified' });
+    const applied = await settle(directProject.route, (await send(directProject.route, 'Synthetic direct edit')).id);
+    assert.equal(applied.state, 'verified', JSON.stringify(applied));
+    assert.equal((await json(await api.get('/api/agents/' + directProject.agent.id + '/project-changes/' + applied.id))).state, 'applied');
+    assert.equal(readFileSync(join(direct, 'notes.txt'), 'utf8'), 'Synthetic direct edit\n');
+
+    // Edits OEP cannot stage are named in the turn instead of failing it; the pending edit and the real folder stay as they were.
+    writeFileSync(join(project, 'big.bin'), Buffer.alloc(21 * 1024 * 1024));
+    const odd = await settle(large.route, (await send(large.route, 'Synthetic odd edits')).id);
+    rmSync(join(project, 'big.bin'));
+    assert.equal(odd.state, 'verified', JSON.stringify(odd));
+    assert.deepEqual(odd.externalSkipped, [
+      { path: '3_gamma/sub', reason: 'folder' }, { path: '2_beta', reason: 'folder' }, { path: 'big.bin', reason: 'large' },
+    ]);
+    assert.equal((await json(await api.get('/api/agents/' + large.agent.id + '/project-changes/' + listed.id))).state, 'pending');
+    assert.ok(existsSync(join(project, '3_gamma', 'sub', 'result.txt')) && existsSync(join(project, '2_beta')));
+
+    // A path outside the project becomes one consent card. Deny keeps it unreadable; Allow holds for the conversation.
+    const denied = await settle(large.route, (await send(large.route, 'Synthetic need drawings')).id);
+    assert.equal(denied.state, 'verified');
+    assert.deepEqual(denied.externalPathRequest, { path: outside });
+    assert.equal(await replyOf(large.route, denied.id), 'I need the drawings.');
+    assert.equal((await json(await api.post(large.route + '/path-requests/' + denied.id, { decision: 'deny' }))).externalPathRequest.decision, 'denied');
+    await send(large.route, 'Synthetic continue with drawings', { grantPath: outside }, 409);
+    assert.equal(helper.accesses.some(access => access?.grants.includes(outside)), false);
+
+    const asked = await settle(large.route, (await send(large.route, 'Synthetic need drawings again')).id);
+    assert.deepEqual(asked.externalPathRequest, { path: outside });
+    // Two answers at once: one Allow starts the turn, the other is told the card is already answered.
+    const answers = await Promise.all([0, 1].map(() => api.post(large.route + '/turns',
+      { id: randomUUID(), text: 'Synthetic continue with drawings', attachments: [], workbook: false, grantPath: outside })));
+    assert.deepEqual(answers.map(({ status }) => status).sort(), [202, 409], JSON.stringify(await Promise.all(answers.map(answer => answer.clone().text()))));
+    const started = await answers.find(({ status }) => status === 202)!.json();
+    await answers.find(({ status }) => status === 409)!.text();
+    const allowed = await settle(large.route, started.id);
+    assert.equal(allowed.state, 'verified', JSON.stringify(allowed));
+    assert.deepEqual(helper.accesses.at(-1)?.grants, [outside]);
+    assert.match(helper.launched.at(-1)!, /The owner allowed reading these paths outside the project in this conversation: /);
+    const shown = (await json(await api.get(large.route + '/state'))).runs.find((run: { id: string }) => run.id === asked.id);
+    assert.equal(shown.externalPathRequest.decision, 'allowed');
+    // The card is answered once, and a later turn keeps the grant.
+    await send(large.route, 'Synthetic continue with drawings', { grantPath: outside }, 409);
+    await settle(large.route, (await send(large.route, 'Synthetic follow-up')).id);
+    assert.deepEqual(helper.accesses.at(-1)?.grants, [outside]);
+
+    // A project marked 機密專案 is never handed to an external helper; the owner is told to use the Gateway.
+    const runs = helper.launched.length;
+    const confidential = await assistant('Synthetic confidential Project', secret, { classification: 'confidential' });
+    const refused = await send(confidential.route, 'Synthetic confidential question', {}, 409);
+    assert.equal(refused.errorDetail.code, 'external-project-confidential');
+    assert.match(refused.error, /LLM Gateway/);
+    assert.equal(helper.launched.length, runs);
+    // The same project still takes a Gateway turn.
+    const { agent: current } = await json(await api.get('/api/agents/' + confidential.agent.id));
+    await json(await api.post('/api/agents/' + confidential.agent.id, { action: 'edit', revision: current.revision, modelSource: 'gateway' }));
+    const gateway = await send(confidential.route, 'Synthetic confidential question for the Gateway');
+    assert.equal(gateway.external, undefined);
+    assert.equal(helper.launched.length, runs);
+  } finally {
+    await adapter.close();
+    for (const folder of [project, direct, secret, outside]) rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+// Cursor has no per-path write rule OEP can set, so a project turn runs it read-only, or not at all when the installed
+// Cursor has no read-only mode (review 2026-12-07).
+for (const readOnly of [true, false]) test(`Cursor reads a bound project ${readOnly ? 'in ask mode' : 'only when it has a read-only mode'}`, async () => {
+  const root = dataDirectory();
+  const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-cursor-project-'));
+  writeFileSync(join(project, 'notes.txt'), 'Synthetic notes\n');
+  const helper = memoryHelper(root, undefined, undefined, () => 'Synthetic Cursor reply', undefined, { cursorReadOnly: readOnly });
+  const adapter = await startAdapter(root, helperAdapterRuntime(root, 'synthetic-cursor'), () => {}, true, undefined, undefined, {
+    executor: helper.executor, intakeFixture: () => ({ installation: 'detected', login: 'signedIn', version: '1.2.3' }),
+  });
+  try {
+    const api = await webAPI(adapter.pairURL());
+    const json = async (response: Response, status = 200) => {
+      assert.equal(response.status, status, await response.clone().text());
+      return response.json();
+    };
+    const settingsRoute = '/api/settings/external-helpers';
+    const { revision } = (await json(await api.get(settingsRoute))).find(({ provider }: { provider: string }) => provider === 'cursor_agent');
+    await json(await api.post(settingsRoute, { provider: 'cursor_agent', revision, enabled: true }));
+    const { revision: choices } = await json(await api.get('/api/agents'));
+    const { agent } = await json(await api.post('/api/agents', { revision: choices, name: 'Synthetic Cursor Project', modelSource: 'cursor_agent',
+      projectFolder: { path: project, confirm: true } }), 201);
+    const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+    const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
+    const route = sessions + '/' + (await json(await api.post(sessions, {}), 201)).id;
+    const { id } = await json(await api.post(route + '/turns', { id: randomUUID(), text: 'Synthetic read the notes', attachments: [], workbook: false }), 202);
+    const run = await until(async () => {
+      const found = (await json(await api.get(route + '/state'))).runs.find((entry: { id: string }) => entry.id === id);
+      if (found && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(found.state)) return found;
+    }, 60_000);
+    if (readOnly) {
+      assert.equal(run.state, 'verified', JSON.stringify(run));
+      const args = helper.runArgs.at(-1)!;
+      assert.equal(args[args.indexOf('--mode') + 1], 'ask', args.join(' '));
+    } else {
+      assert.equal(run.state, 'failed', JSON.stringify(run));
+      assert.equal(run.errorDetail?.code, 'external-cursor-read-only-unavailable', JSON.stringify(run));
+      assert.match(run.error, /LLM Gateway/);
+      assert.equal(helper.launched.length, 0);
+    }
+  } finally {
+    await adapter.close();
     rmSync(project, { recursive: true, force: true });
   }
 });

@@ -11,15 +11,54 @@ const stalePolicyMs = 5 * 60_000;
 // Keep the directory prefix optional via an empty alternative. Gemini rejects nested quantifiers in policy regexes.
 const geminiPath = String.raw`\x00"file_path":"(?:[^\x00]*(?:/|\\\\)|[a-zA-Z]:|)\.[gG][eE][mM][iI][nN][iI](?:/|\\\\|"\x00)`;
 
-export function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: string) {
+const separator = String.raw`(?:/|\\\\)`;
+const anyCase = (text: string) => [...text].map(char => /[a-z]/i.test(char) ? `[${char.toLowerCase()}${char.toUpperCase()}]` :
+  char.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')).join('');
+// One folder as Gemini serializes it: any letter case and either separator.
+const geminiFolder = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]+/).map(anyCase).join(separator);
+const writeTools = ['write_file', 'replace'];
+// Path spellings that name another place than they seem to under Windows rules: `.` and `..` segments, doubled
+// separators (which also covers \\?\ and \\.\ prefixes), 8.3 short names (`~`), a trailing dot or space in a name, and
+// a colon after the drive (alternate data streams).
+export const geminiWriteBypass = [
+  separator + String.raw`\.\.?(?:/|\\\\|"\x00)`,
+  separator + separator,
+  '~',
+  String.raw`[. ](?:/|\\\\|"\x00)`,
+  String.raw`\x00"file_path":"[^\x00"]{2,}:`,
+];
+// The names the project copy used to leave out (blockedExternalName), wherever they appear in a read tool's arguments.
+const secretName = String.raw`(?:/|\\\\|")(?:` + [
+  String.raw`\.(?:` + ['git', 'env', 'ssh', 'claude', 'codex'].map(anyCase).join('|') + String.raw`)(?:[./"]|\\\\)`,
+  anyCase('.oep') + String.raw`(?:[/"]|\\\\)`,
+  '(?:' + ['AGENTS', 'CLAUDE'].map(anyCase).join('|') + String.raw`)\.[mM][dD]"`,
+  anyCase('.mcp.json') + '"',
+  '(?:' + ['credentials', 'secrets'].map(anyCase).join('|') + String.raw`)(?:[./"]|\\\\)`,
+  String.raw`[^\x00"]*\.(?:` + ['pem', 'pfx', 'key'].map(anyCase).join('|') + ')"',
+].join('|') + ')';
+
+/**
+ * Writes the run's tool policy. Besides the shell, memory and Gemini settings rules, Gemini may write only below its own
+ * folder: an allow rule for plain paths there, above a deny rule for every other write, and below deny rules for path
+ * spellings that could leave the folder. The project folder and allowed paths it reads in place (and the folder an
+ * allowed file brings along) are therefore never written. Reading secret-bearing names is denied as the copy step used to
+ * leave them out (DECISIONS 2026-12-07).
+ */
+export function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: string, readOnly: readonly string[] = []) {
   const index = args.indexOf('--exclude-tools');
   const tools = index === -1 ? [] : args[index + 1]?.split(',') ?? [];
   if (!tools.includes('run_shell_command') || !policy.flags.length) throw new Error('Missing Gemini shell deny rule or policy flag');
   const deny = { decision: 'deny', priority: 999 } as const;
-  const rules = [
+  const rules: { toolName: string[]; decision: 'deny' | 'allow'; priority: number; argsPattern?: string }[] = [
     { toolName: tools, ...deny },
-    { toolName: ['write_file', 'replace'], ...deny, argsPattern: geminiPath },
+    { toolName: writeTools, ...deny, argsPattern: geminiPath },
+    ...geminiWriteBypass.map(argsPattern => ({ toolName: writeTools, ...deny, argsPattern })),
+    { toolName: writeTools, decision: 'allow', priority: 990, argsPattern: String.raw`\x00"file_path":"` + geminiFolder(cwd) + separator +
+      String.raw`[^\x00"]+"\x00` },
+    { toolName: writeTools, decision: 'deny', priority: 980 },
+    ...readOnly.length ? [{ toolName: ['read_file', 'read_many_files'], ...deny, argsPattern: secretName }] : [],
   ];
+  const include = args.flatMap((arg, position) => arg === '--include-directories' ? [arg, args[position + 1]] : []);
   const content = rules.map(rule =>
     '[[rule]]\n' + Object.entries(rule).map(([key, value]) => key + ' = ' + JSON.stringify(value) + '\n').join('')).join('\n');
 
@@ -41,7 +80,7 @@ export function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: 
     }
     const modelIndex = args.indexOf('--model', index + 2);
     const model = modelIndex === -1 ? [] : args.slice(modelIndex, modelIndex + 2);
-    return { args: [...model, ...geminiRunWithPolicy(policy.flags, path)], dispose };
+    return { args: [...model, ...geminiRunWithPolicy(policy.flags, path), ...include], dispose };
   } catch (error) {
     dispose();
     throw error;

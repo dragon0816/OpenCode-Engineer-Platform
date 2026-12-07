@@ -3,7 +3,7 @@ import { officeCall, officeSkill } from '../runs/office-input.ts';
 import { officeToolNames, officeToolTarget } from '../opencode/office-tools.ts';
 import type { OfficeCapabilities } from '../runs/office-capabilities.ts';
 import { appendFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { setImmediate as background, setTimeout as delay } from 'node:timers/promises';
 import type { ModelCall, RunRecord, RunState, WorkflowRound } from '../../../../packages/contracts/src/run.ts';
 import { supportsHelperModel, type ModelSelection } from '../runs/helper-models.ts';
@@ -57,7 +57,7 @@ import { DelegationError } from '../runs/delegation-ledger.ts';
 import { verifiedExternalOutput } from '../runs/external-copy.ts';
 import { workspaceTask } from '../runs/workspace-task.ts';
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
-import type { Provider } from '../runs/external-ledger.ts';
+import type { Provider, Snapshot } from '../runs/external-ledger.ts';
 import { conversationTurns, gatewayHelperTurns, helperHandoff, resumableTurn, type TranscriptMessage } from '../runs/helper-handoff.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { ExternalTiming } from '../runs/external-timing.ts';
@@ -131,6 +131,8 @@ const pythonSkills = ['oep-log-analyzer', 'oep-workflow-builder'];
 
 export type Turn = { id: string; text: string; attachments: string[]; workbook: boolean; replyTo?: string; externalConfirmation?: string;
   projectFiles?: string[];
+  /** The path an external helper asked to read outside the project, which the owner allowed with this turn. */
+  grantPath?: string;
   /** The owner's own choice for a message sent while a turn runs; absent means OEP decides (owner decision 2026-12-02). */
   route?: BusyInputMode };
 type DelegatedTurn = {
@@ -293,6 +295,41 @@ export function lastTurnGivenResults<T extends Pick<RunRecord, 'id' | 'state' | 
     .findLast(({ state, external }) => state === 'verified' && !external);
 }
 
+/**
+ * A helper that needs to read outside the project and the allowed paths answers with one line (projectAccessPrompt):
+ * "OEP-REQUEST-PATH: <absolute path>". A valid request becomes one consent card and the line leaves the reply. A path
+ * that is already readable, that names secret material or that lies in OEP's own data folder is not offered.
+ */
+/**
+ * One spelling for a requested Windows path, so that the checks against OEP's data folder and the readable paths hold:
+ * `\\?\C:\x` and `\\.\C:\x` become `C:\x`, `\\?\UNC\server\share` becomes `\\server\share`, and this computer's
+ * administrative share (`\\localhost\c$\x`) becomes `c:\x`. Anything else that is not a drive or UNC path is refused.
+ */
+export function plainWindowsPath(raw: string) {
+  let path = raw.replaceAll('/', '\\');
+  const device = /^\\\\[?.]\\(.*)$/.exec(path);
+  if (device) path = /^unc\\/i.test(device[1]) ? '\\\\' + device[1].slice(4) : device[1];
+  const local = /^\\\\(?:localhost|127\.0\.0\.1|\[::1\]|::1)\\([a-z])\$(?:\\(.*))?$/i.exec(path);
+  if (local) path = local[1] + ':\\' + (local[2] ?? '');
+  if (!/^(?:[a-z]:\\|\\\\[^\\?.])/i.test(path)) return;
+  return win32.resolve(path);
+}
+
+export function helperPathRequest(reply: string, dataRoot: string, snapshot: Pick<Snapshot, 'manifest'>) {
+  const match = /^[ \t>*`-]*OEP-REQUEST-PATH:[ \t]*(.+?)[ \t`*]*$/m.exec(reply);
+  if (!match) return;
+  const raw = match[1].trim().replace(/^["'<]|["'>]$/g, '');
+  // Control and bidirectional formatting characters could make the card show another path than the one granted.
+  if (raw.length > 1024 || /[\x00-\x1f‪-‮⁦-⁩]/.test(raw)) return;
+  const path = plainWindowsPath(raw);
+  if (!path) return;
+  const key = (value: string) => value.normalize('NFC').toLowerCase().replace(/[\\/]+$/, '');
+  const inside = (parent: string) => key(path) === key(parent) || key(path).startsWith(key(parent) + '\\');
+  const readable = [snapshot.manifest.project?.root, ...snapshot.manifest.access?.grants ?? []].filter((item): item is string => Boolean(item));
+  if (readable.some(inside) || inside(dataRoot) || path.split('\\').some(part => blockedExternalName.test(part))) return;
+  return { path, reply: (reply.slice(0, match.index) + reply.slice(match.index + match[0].length)).trim() };
+}
+
 export function publicRun(run: RunRecord) {
   const recorded = run.errors.at(-1);
   const issue = run.external?.issue;
@@ -300,6 +337,9 @@ export function publicRun(run: RunRecord) {
   return { id: run.id, state: run.state, createdAt: run.createdAt, error: errorDetail?.text, errorDetail, finishedAt: run.finishedAt,
     ...(run.external && { external: true }), externalFiles: run.external?.files,
     externalModelFallback: run.external?.modelFallback,
+    ...(run.external?.pathRequest && { externalPathRequest: run.external.pathRequest }),
+    ...(run.external?.notice && { externalNotice: run.external.notice }),
+    ...(run.external?.skipped && { externalSkipped: run.external.skipped }),
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
     ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
     helperTiming: run.external?.timings, ...(run.external?.handoff && { helperHandoff: run.external.handoff }), ...(run.timing && { timing: run.timing }),
@@ -1170,6 +1210,9 @@ export class ChatService {
     const projectDelegation = lease?.delegation?.project;
     const source = projectDelegation?.provider ?? this.ledger.conversationModel(session, owner.agentID).provider;
     this.pendingFiles(session, input.attachments, !channel && !lease?.delegation, source === 'gateway');
+    if (input.grantPath !== undefined && (source === 'gateway' || !this.pendingPathRequest(session, input.grantPath))) {
+      throw new HttpError(409, 'external-path-request-missing');
+    }
     if (source !== 'gateway') {
       try {
         const started = performance.now();
@@ -1190,8 +1233,15 @@ export class ChatService {
         this.executionOwner(session, channel, Boolean(lease?.delegation));
         this.requireTurnSlot(session, lease);
         timing.add('totalMs', performance.now() - started);
+        const asking = input.grantPath === undefined ? undefined : this.pendingPathRequest(session, input.grantPath);
+        if (input.grantPath !== undefined && !asking) throw new HttpError(409, 'external-path-request-missing');
         const run = this.acceptTurn(session, input, hash, reply, channel, lease, { provider: source, digest: snapshot.digest,
-          text: input.text, timings: timing.report(), includesSources: Boolean(reply || input.attachments.length || input.projectFiles?.length) }, onAccept);
+          text: input.text, timings: timing.report(), includesSources: Boolean(reply || input.attachments.length || input.projectFiles?.length),
+          ...(input.grantPath && { grantedPath: input.grantPath }) }, run => {
+          // The grant and the turn that uses it are saved together, so the card cannot be answered twice.
+          if (asking) this.store.decidePathRequest(asking.id, input.grantPath!, 'allowed', true);
+          onAccept?.(run);
+        });
         this.externalSnapshots.set(run.id, snapshot);
         // The accepted digest stays on disk. Evicted snapshots can be reconstructed and verified at dispatch.
         if (this.externalSnapshots.size > 2) this.externalSnapshots.delete(this.externalSnapshots.keys().next().value!);
@@ -1284,6 +1334,11 @@ export class ChatService {
       decision = 'queue';
       reason = 'helper-needs-follow-up';
     } else if (decision === 'merge' && !this.canMergeInput(session, input, reply)) {
+      decision = 'queue';
+      reason = 'input-needs-follow-up';
+    }
+    // An Allow answer belongs to this conversation's pending card: it waits its turn here and is never forked.
+    if (input.grantPath && decision !== 'queue') {
       decision = 'queue';
       reason = 'input-needs-follow-up';
     }
@@ -1577,6 +1632,7 @@ export class ChatService {
     if (record.decision === to && record.state !== 'failed' || record.state === 'removed') throw new HttpError(409, 'routed-message-unchanged');
     if (record.error === 'routed-delivery-unconfirmed') throw new HttpError(409, 'routed-delivery-unconfirmed');
     if (record.consumedAt) throw new HttpError(409, 'routed-message-used');
+    if (record.input.grantPath && to !== 'queue') throw new HttpError(409, 'routed-message-unchanged');
     this.rerouting.add(id);
     const started = performance.now();
     try {
@@ -1913,6 +1969,26 @@ export class ChatService {
     this.reconciling.set(workId, watcher);
   }
 
+  /** The finished helper turn of this conversation that asked to read `path` and is still waiting for the owner. */
+  private pendingPathRequest(session: WebSession, path: string) {
+    return this.store.turns(session.id).findLast(run => run.external?.pathRequest?.path === path && !run.external.pathRequest.decision);
+  }
+
+  /**
+   * The owner's Deny on a helper's request to read a path outside the project. The path stays unreadable: no turn is
+   * started and the card shows the answer. Allow is a new turn that carries `grantPath`.
+   */
+  denyPathRequest(session: WebSession, runId: string) {
+    const run = this.store.turn(session.id, runId)?.run;
+    const request = run?.external?.pathRequest;
+    if (!run || !request) throw new HttpError(404, 'external-path-request-missing');
+    if (request.decision === 'denied') return publicRun(run);
+    if (request.decision) throw new HttpError(409, 'external-path-request-missing');
+    const updated = this.store.decidePathRequest(run.id, request.path, 'denied');
+    this.notify(session.id);
+    return publicRun(updated);
+  }
+
   workRunState(item: WorkItem) {
     return item.runId && this.store.hasTurn(item.runId) ? this.store.get(item.runId).state : undefined;
   }
@@ -1963,7 +2039,10 @@ export class ChatService {
       const binding = project && folders?.get(project.assistant);
       if (project && binding?.revision !== project.revision) throw new HttpError(409, 'project-folder-conflict');
       const projectIdentity = binding?.identity;
-      const scope = createHash('sha256').update(JSON.stringify([initial.settingsRevision, project?.assistant, project?.revision])).digest('hex');
+      // 'overlays': a native session recorded while helpers worked in the old project copy ('external-sessions') ran in
+      // another folder, so it starts fresh instead of failing to resume (review M3, 2026-12-07).
+      const scope = createHash('sha256').update(JSON.stringify(['overlays', initial.settingsRevision, project?.assistant, project?.revision]))
+        .digest('hex');
       const native = prior?.state === 'verified' && prior.external?.provider === item.provider ? prior.external.helperSession : undefined;
       // A chat turn continues its own native session past other sources' turns and is handed what it did not see.
       const continuity = delegation ? { resume: native?.scope === scope ? native.id : undefined, handoff: undefined }
@@ -2021,7 +2100,8 @@ export class ChatService {
         { pool: poolStatus, project: waiting => this.markProjectWait(session, run.id, projectIdentity, waiting) })
         : this.modelSeat.run(execute, signal, poolStatus));
       const { copyDirectory, changes, manifestSha256, proposed } = result;
-      const reply = this.safeReply(result.reply.slice(0, 24_000));
+      const asked = helperPathRequest(result.reply, this.root, initial);
+      const reply = this.safeReply((asked ? asked.reply : result.reply).slice(0, 24_000));
       let applied: string[] | undefined;
       let pendingReview: RunRecord['delegationProjectReviews'];
       // runInSeat returned the model seat. runTurn still owns the project writer until the changes and receipt settle.
@@ -2049,6 +2129,8 @@ export class ChatService {
         ...(documentEvidence && { projectMemory: { ...documentEvidence, helperOutcome: 'completed' } }),
         ...(delegation && { ...this.delegatedReply(result.reply, applied), delegationProjectReviews: pendingReview }),
         external: { ...item, reply, copyDirectory, manifestSha256, timings: report(),
+          ...(asked && { pathRequest: { path: asked.path } }), ...(result.notice && { notice: result.notice }),
+          ...(result.skipped?.length && { skipped: result.skipped.slice(0, 20) }),
           ...(result.session && { helperSession: { id: result.session, scope } }),
           files: changes.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });
     } catch (error) {

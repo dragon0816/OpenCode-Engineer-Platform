@@ -11,7 +11,10 @@ if (flags.includes('--version')) console.log(claude ? '1.2.3 (Claude Code)' : 'c
 else if (flags.includes('--help')) console.log('Usage: synthetic [options]');
 else if (flags.includes('status')) console.log(claude ? '{"loggedIn":true,"authMethod":"api_key"}' : 'Logged in using ChatGPT');
 else {
-  const task = readFileSync(0, 'utf8');
+  // OEP appends how to reach the bound project: the helper reads the real folder and keeps its drafts in the work folder.
+  const [task, access = ''] = readFileSync(0, 'utf8').split('\n\nOEP project access\n');
+  const projectRoot = access.match(/^Project folder \(read it directly; never change files there\): (.+)$/m)?.[1];
+  const project = name => join(projectRoot, name);
   const resume = flags.indexOf(claude ? '--resume' : 'resume');
   const id = resume === -1 ? randomUUID() : flags[resume + 1];
   // What the helper received, so tests can check the conversation handed over to it.
@@ -22,19 +25,22 @@ else {
   }
   if (task === 'Create draft') {
     assert.equal(resume, -1);
+    // The project is read in place: nothing of it is copied into the work folder.
+    assert.equal(existsSync('unchanged.txt'), false);
     writeFileSync(join(process.env.USERPROFILE, 'working.json'), JSON.stringify({
-      cwd: process.cwd(), inode: String(statSync('unchanged.txt', { bigint: true }).ino),
+      cwd: process.cwd(), inode: String(statSync(project('unchanged.txt'), { bigint: true }).ino),
     }));
     writeFileSync('draft.txt', 'Pending draft');
   } else if (task === 'Review draft') {
     assert.notEqual(resume, -1);
     const original = JSON.parse(readFileSync(join(process.env.USERPROFILE, 'working.json'), 'utf8'));
     assert.equal(process.cwd(), original.cwd);
-    assert.equal(String(statSync('unchanged.txt', { bigint: true }).ino), original.inode);
+    assert.equal(String(statSync(project('unchanged.txt'), { bigint: true }).ino), original.inode);
     assert.equal(readFileSync('draft.txt', 'utf8'), 'Pending draft');
-    assert.equal(readFileSync('changed.txt', 'utf8'), 'New original');
-    assert.equal(readFileSync('added.txt', 'utf8'), 'Added original');
-    assert.equal(existsSync('deleted.txt'), false);
+    assert.equal(readFileSync(project('changed.txt'), 'utf8'), 'New original');
+    assert.equal(readFileSync(project('added.txt'), 'utf8'), 'Added original');
+    assert.equal(existsSync(project('deleted.txt')), false);
+    for (const name of ['changed.txt', 'added.txt', 'unchanged.txt']) assert.equal(existsSync(name), false, name);
     writeFileSync('draft.txt', 'Updated draft');
   }
   if (task === 'Report quota') {

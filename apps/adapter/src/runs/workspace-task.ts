@@ -6,7 +6,7 @@ import type { WorkspaceRequest, WorkspaceTask, WorkspaceTaskReply } from './work
 
 const workspaceWorkers = new ModelSeat(8);
 const idle: Worker[] = [];
-const reuse = new Set<keyof WorkspaceTask>(['helperProject', 'stageHelperTurn', 'collectHelperTurn', 'projectMemoryFile', 'projectMemoryGit',
+const reuse = new Set<keyof WorkspaceTask>(['helperDrafts', 'stageHelperTurn', 'collectHelperTurn', 'projectMemoryFile', 'projectMemoryGit',
   'prepareSession', 'checkProjectPreview', 'exploreProjectFolder']);
 export class UnverifiedWorkspaceCleanup extends Error {}
 
