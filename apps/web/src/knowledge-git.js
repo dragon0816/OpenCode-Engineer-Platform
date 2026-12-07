@@ -24,6 +24,7 @@ const subscriptionStates = {
 const problems = {
   busy: message('kbSources.service-busy'),
   offline: message('knowledge.git-problem-offline'),
+  certificate: message('knowledge.git-problem-certificate'),
   auth: message('knowledge.git-problem-auth'),
   'not-found': message('knowledge.git-problem-not-found'),
   failed: message('knowledge.git-problem-failed'),
