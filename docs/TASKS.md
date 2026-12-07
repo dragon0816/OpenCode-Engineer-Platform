@@ -1908,3 +1908,8 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Fixed a stale packaged test: `upgrade-quarantined-helper` expected OEP's own helpers, removed in 1.0.46; it now checks the changed-binary guard on a shipped third-party executable.
 - [ ] Flaky, pre-existing: e2e external-helpers "under an owner cap of one, a helper turn runs in its place ahead of Gateway turns" fails about 2 in 5 runs on main before this release too (`c288567`). The `finishedAt <= gateway-2 start` assertion races at millisecond scale. Fix the ordering assertion or the seat hand-off.
 - [ ] Live Gemini turn with a signed-in account (the development PC's Gemini is not signed in).
+
+## 2026-12-07 Simplify project chat with external helpers
+
+- [x] Remove the per-message file list from the composer and its drafts. Use the whole bound project folder for composer sends and retain `projectFiles` support for the API and saved pending messages.
+- [x] Update bilingual help and cover whole-folder staging in the browser regression and the external-helper suite.

@@ -3653,3 +3653,8 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Gemini’s Code Assist for individuals retirement error points the owner to the API key in Settings and Google AI Studio in both locales. Tests use a synthetic CLI and a unique Windows credential target.
 
 [Gemini CLI settings and dotenv precedence](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/config/settings.ts) · [Gemini API endpoint selection](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/core/src/core/contentGenerator.ts) · [Headless auth validation](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/validateNonInterActiveAuth.ts) · [Workspace trust](https://geminicli.com/docs/cli/trusted-folders/) · [Gemini API key authentication](https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/authentication.mdx)
+
+## 2026-12-07 Use the bound project folder for helper messages
+
+- Remove the per-message project file list from the chat composer. New, queued and recalled messages sent from the composer use the whole bound project folder under the existing file exclusions and limits.
+- Keep the optional `projectFiles` API field so existing clients and saved pending messages retain their file selections when the server runs them.
