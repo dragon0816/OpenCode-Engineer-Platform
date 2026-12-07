@@ -21,6 +21,8 @@ Open **{{path:4}}** in the composer. Choose an enabled provider, then search by 
 
 The picker applies to this conversation. You can choose before sending the first message. For future conversations, open **{{path:5}}** and save the assistant’s default model, provider and reasoning effort. Older conversations that have never had an explicit choice can still follow their assistant’s settings.
 
+When you switch between the Gateway and a helper inside a conversation, the next model receives the earlier messages of that conversation, from every model that answered, so it knows what was said. A helper that answered earlier continues its own session and receives only the messages it missed. Only text is passed on, without tool details, attachments or saved secrets. Very long conversations pass on their most recent part and say how many earlier messages were left out. A helper's reply shows how many messages it received under **Advanced**.
+
 ### Gemini CLI
 
 Personal Google sign-in for Gemini CLI has been discontinued. Sign in to [Google AI Studio](https://aistudio.google.com/apikey), open **API keys**, choose **Create API key**, and select or create a project when prompted. Copy the key. In {{path:2}}, open **Gemini CLI → Manage sign-in**, paste the key into **Gemini API key**, and select **Save key**. The card shows **Using Gemini API key**. To rotate it, paste the new key and select **Replace key**.
@@ -54,6 +56,8 @@ In the provider’s search settings, choose the Gateway search option and local 
 在輸入區開啟「{{path:4}}」，選擇已啟用的提供者，再依模型名稱搜尋。需要登入時，提供者圖示會顯示登入提示。按模型旁的星號即可收藏，之後從「收藏」快速找到。按 **Ctrl+1** 到 **Ctrl+9** 可以選取篩選後的模型。模型有支援的推理強度時，可在同一個選單調整。
 
 模型選單的變更套用至目前對話。也可以在送出第一則訊息前選擇。若要指定日後新對話的提供者、模型和推理強度，請到「{{path:5}}」儲存助理的預設值。先前未個別設定模型的對話仍可沿用助理設定。
+
+在同一個對話中切換 Gateway 和幫手時，接手的模型會收到這個對話先前的訊息，包含其他模型的回覆，因此知道之前談過什麼。先前回答過的幫手會接續自己的工作階段，只收到它沒看過的訊息。只傳文字，不含工具細節、附件或已儲存的密鑰。對話很長時只傳最近的部分，並註明有幾則較早的訊息未帶入。幫手回覆的「進階」會顯示帶入了幾則訊息。
 
 ### Gemini CLI
 
