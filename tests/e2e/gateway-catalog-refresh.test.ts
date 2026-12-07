@@ -12,6 +12,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { startRuntime } from '../../apps/launcher/src/runtime.ts';
+import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts';
+import { chromium } from './chromium.ts';
+import { selectLocale } from './gui-locales.ts';
 import { dataDirectory } from './test-data.ts';
 import { webAPI } from './web-api.ts';
 
@@ -86,19 +89,22 @@ test('the built-in model list only stands in until the gateway answers /v1/model
         await new Promise(resolve => setTimeout(resolve, 350));
         assert.equal(listings, lastListing);
 
-        const testModel = async () => {
-          assert.equal((await api.post('/api/settings/model/test', { alias: 'gpt-5.4-mini' })).status, 200);
-          return (await settings()).gatewayAvailable;
+        const testModel = async (healthy: boolean) => {
+          const tested = await api.post('/api/settings/model/test', { alias: 'gpt-5.4-mini' });
+          assert.equal(tested.status, 200);
+          assert.deepEqual(await tested.json(), { healthy });
+          assert.equal((await settings()).gatewayAvailable, true, 'testing one alias keeps the Gateway available');
         };
         healthFailure = 'rate-limit';
-        assert.equal(await testModel(), true, 'a single rate limit keeps the composer available');
+        await testModel(false);
         healthFailure = undefined;
-        assert.equal(await testModel(), true);
+        await testModel(true);
         healthFailure = 'transport';
-        assert.equal(await testModel(), true, 'a single transport error keeps the composer available');
-        assert.equal(await testModel(), false, 'consecutive failures mark the Gateway unavailable');
+        await testModel(false);
+        await testModel(false);
+        assert.equal(listings, lastListing);
         healthFailure = undefined;
-        assert.equal(await testModel(), true, 'a successful check restores availability');
+        await testModel(true);
 
         const mark = asked.length;
         assert.equal((await api.post('/api/settings/model/recheck', {})).status, 200);
@@ -113,3 +119,47 @@ test('the built-in model list only stands in until the gateway answers /v1/model
       } finally { await app.close(); }
     } finally { await runtime.stop(); }
   });
+
+test('an empty Main conversation uses the Gateway default when its selected alias disappears', { timeout: 90_000 }, async () => {
+  const root = mkdtempSync(join(dataDirectory(), 'draft-model-'));
+  const initial = 'synthetic-default';
+  const alternate = 'synthetic-alternate';
+  const aliases = [initial, alternate];
+  const runtime = Object.assign(helperAdapterRuntime(root, initial), {
+    aliases, builtInAliases: [...aliases], gatewayReachable: true,
+    aliasHealth: () => aliases.map(alias => ({ alias, healthy: true })),
+  });
+  const app = await startAdapter(root, runtime, () => {}, true);
+  let page: Awaited<ReturnType<typeof chromium>> | undefined;
+  try {
+    const api = await webAPI(app.pairURL());
+    page = await chromium(join(root, 'c'));
+    const element = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
+    const click = async (selector: string) => {
+      await page!.ready(`${element(selector)}?.checkVisibility() && !${element(selector)}.disabled`, 25_000);
+      await page!.evaluate(`${element(selector)}.click()`);
+    };
+    const modelName = element('#composer-model-name');
+    const notice = element('#session-model-fallback');
+    await page.command('Page.navigate', { url: app.pairURL() });
+    await page.ready(`${modelName}?.textContent === ${JSON.stringify(initial)}`, 25_000);
+    await selectLocale(page, 'en');
+    await click('#open-model-picker');
+    await click(`[data-model-choice="${alternate}"]`);
+    await page.ready(`${modelName}.textContent === ${JSON.stringify(alternate)}`);
+    assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
+    aliases.pop();
+    await page.ready(`${modelName}.textContent === ${JSON.stringify(initial)} && ${notice}.textContent.includes('The previous model was removed.')`, 25_000);
+    await click('#new-session');
+    await page.ready('Boolean(localStorage.getItem("oep.activeSession"))', 25_000);
+    assert.match(await page.evaluate(`${notice}.textContent`) as string, /This session now uses the default model synthetic-default/);
+    const { agents } = await (await api.get('/api/agents')).json();
+    const workspace = agents.find((agent: { id: string }) => agent.id === 'main').workspaces[0].id;
+    const created = await (await api.get(`/api/agents/main/workspaces/${workspace}/sessions`)).json();
+    assert.equal(created.length, 1);
+    assert.deepEqual(created[0].modelSelection, { provider: 'gateway', model: initial });
+  } finally {
+    await page?.close();
+    await app.close();
+  }
+});

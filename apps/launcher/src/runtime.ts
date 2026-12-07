@@ -282,7 +282,8 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       try {
         const startedAt = Date.now();
         const healthy = await health.probe(name, testModel);
-        observeGateway(healthy);
+        // A failed check of one alias only says that the selected model did not answer.
+        if (healthy) observeGateway(true);
         gatewayCheckedAt = Date.now();
         gatewayDuration = gatewayCheckedAt - startedAt;
         return { healthy };

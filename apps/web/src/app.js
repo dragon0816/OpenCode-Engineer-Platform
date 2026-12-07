@@ -55,6 +55,7 @@ let assistantEntries = [];
 let externalModels = [];
 let gatewayUnavailable = false;
 let newSessionSelection;
+let newSessionModelFallback;
 let newSessionModelUpdating = false;
 let attachmentPolicy;
 const sessionScopes = new Map();
@@ -3202,7 +3203,8 @@ function updateSessionAlias() {
   const external = externalModels.find(({ provider }) => provider === source);
   const available = new Set(modelSettings?.aliases.map(({ alias }) => alias));
   const aliases = modelSettings ? [...new Set([...modelSettings.selected, ...available])].filter((alias) => available.has(alias)) : [];
-  const fallback = !external && session && modelSettings && !aliases.includes(session.alias) ? modelSettings.defaultAlias : undefined;
+  const fallback = !current ? newSessionModelFallback :
+    !external && session && modelSettings && !aliases.includes(session.alias) ? modelSettings.defaultAlias : undefined;
   const selected = source === 'gateway' ? { ...selection, model: fallback ??
     (available.has(selection.model) ? selection.model : modelSettings?.defaultAlias) } : selection;
   const gateway = { id: 'gateway', name: message('providers.gateway'), available: Boolean(aliases.length), offline: gatewayUnavailable, models: aliases.map(id => {
@@ -3226,7 +3228,8 @@ function updateSessionAlias() {
   const supported = external?.models?.find(({ id }) => id === selected.model);
   if (helperFallback && helperFallback === selected.model) {
     notice = message('modelPicker.fallbackUsed', { model: helperFallback });
-  } else if (external?.available && selected.model && (!supported || selected.effort && !supported.efforts?.includes(selected.effort))) {
+  } else if (external?.available && external.models?.length && selected.model &&
+      (!supported || selected.effort && !supported.efforts?.includes(selected.effort))) {
     notice = message('modelPicker.unavailable', { model: selected.model });
   } else if (fallback) notice = message('model.fallback-next', { model: fallback });
   else if (current?.modelFallback) notice = message('model.fallback-used', { model: current.modelFallback });
@@ -3271,8 +3274,16 @@ function renderProviderGatewayStatus() {
       available ? message('providers.verified') : message('chat.check-failed'));
   status.className = companySignInPending || !configured || !available ? 'provider-warning' : 'provider-ready';
 }
+function updateDraftGatewayModel(value) {
+  if (newSessionSelection?.provider !== 'gateway' || value.aliases.some(({ alias }) => alias === newSessionSelection.model)) return false;
+  const fallback = value.aliases.find(({ alias }) => alias === value.defaultAlias) ?? value.aliases[0];
+  newSessionSelection = fallback && { provider: 'gateway', model: fallback.alias };
+  newSessionModelFallback = fallback?.alias;
+  return true;
+}
 function applyModel(value, draft) {
   modelSettings = value;
+  updateDraftGatewayModel(value);
   gatewayUnavailable = !value.credentialsConfigured || value.gatewayAvailable === false;
   setControls();
   selectedModels = new Set(draft?.selected.filter((id) => value.choices.includes(id)) ?? value.selected);
@@ -3574,6 +3585,7 @@ async function chooseComposerModel(selection) {
       context.modelFallback = undefined;
     } else {
       newSessionSelection = selection;
+      newSessionModelFallback = undefined;
     }
     if (current === context) setText(status, message('chat.model-switched'));
     return true;
@@ -4197,21 +4209,42 @@ async function createAgentSession(agentId) {
   const assistant = assistantEntries.find(({ id }) => id === agentId);
   const workspaceId = assistant?.workspaces.find(({ isDefault }) => isDefault)?.id;
   const startingMain = !current && agentId === 'main';
-  const selection = startingMain ? newSessionSelection : undefined;
   if (projectBusy || stopped || !workspaceId || !agentEditor.leave()) return;
   find('open-chat').click();
   if (find('chat-view').hidden) return;
   projectBusy = true;
   showError();
   let opened;
+  let fallback;
   try {
     opened = await arriveIn(async () => {
-      const session = await request(sessionsPath(agentId, workspaceId), { data: selection ? { modelSelection: selection } : { freezeModel: true } });
-      if (startingMain) newSessionSelection = undefined;
+      const selection = startingMain ? newSessionSelection : undefined;
+      const create = modelSelection => request(sessionsPath(agentId, workspaceId), {
+        data: modelSelection ? { modelSelection } : { freezeModel: true },
+      });
+      let session;
+      try { session = await create(selection); }
+      catch (error) {
+        if (selection?.provider !== 'gateway' || error.detail?.code !== 'unapproved-model') throw error;
+        const latest = await request('/api/settings/model');
+        updateDraftGatewayModel(latest);
+        receiveModelUpdate(latest);
+        if (newSessionSelection?.model === selection.model) throw error;
+        session = await create(newSessionSelection);
+      }
+      if (startingMain) {
+        fallback = newSessionModelFallback;
+        newSessionSelection = undefined;
+        newSessionModelFallback = undefined;
+      }
       addSession(session, agentId, workspaceId);
       find('session-search').value = '';
       return session.id;
     }, true);
+    if (current && current.id === opened && fallback) {
+      current.modelFallback = fallback;
+      updateSessionAlias();
+    }
     if (narrowNavigation.matches) setSidebar(false);
   } catch (error) { showError(error); }
   finally {

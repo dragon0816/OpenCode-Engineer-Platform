@@ -3662,6 +3662,7 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 ## 2026-12-07 Keep the workbench usable without the Gateway
 
 - Open the workbench before Gateway setup. Keep the connection form in Settings → LLM Provider and observe configured Gateway availability in the background.
+- A failed check of one Gateway alias updates that alias's status. Connection and catalog checks determine overall Gateway availability.
 - When a conversation uses an unavailable Gateway, the composer can switch that conversation to the first enabled, signed-in helper, including in Main. When no helper is ready, the action opens LLM Provider. A model selected on the empty Chat page applies to the next conversation.
 - Keep local session creation, the helper executor and its loopback help broker independent of Gateway inference. Doctor and the public help tools report the current setup and availability through the existing local service.
 
@@ -3689,7 +3690,8 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 
 - Snapshot the assistant default when the workbench creates a conversation. Save picker and Gateway recovery changes on that conversation. Legacy sessions without an explicit choice can continue to inherit the assistant's provider. Existing Gateway aliases and pending updates remain readable. Forked messages carry the source conversation’s explicit model choice.
 - Persist favorites in the owner’s OEP ledger. Provider catalogs are cached in the service by provider, CLI version and executable. Rechecking a provider refreshes the cache through bounded CLI help, model listing, Codex app-server metadata or Antigravity ACP session configuration. Startup publishes helper readiness while discovery runs. Antigravity can switch models inside a disposable ACP session to read each model’s effort choices. The catalog probe sends no prompt. Account-specific model availability can still change between a catalog read and a turn.
-- Send the selected model and advertised effort through the helper’s supported flags or ACP options. Keep the choice in the input snapshot and ask the owner to finish or remove queued messages before switching. If a saved helper model or effort disappears from the current catalog, use that provider’s automatic settings for the turn and show the fallback in the composer. Preserve the saved choice and historical run digests.
+- Send the selected model and advertised effort through the helper’s supported flags or ACP options. Keep the choice in the input snapshot. Ask the owner to finish or remove queued messages before switching to or from a helper. If a nonempty catalog confirms that a saved helper model or effort is unavailable, use that provider’s automatic settings for the turn and show the fallback in the composer. An empty, loading or timed-out catalog leaves the saved selection in effect. Preserve the saved choice and historical run digests.
+- If an approved Gateway alias disappears while selected on the empty Chat page, use the current default and show the fallback in the composer. Refresh and retry once if the list changes during session creation.
 
 [Codex model metadata](https://developers.openai.com/codex/app-server/) · [Claude Code model configuration](https://code.claude.com/docs/en/model-config) · [Cursor CLI model listing](https://cursor.com/changelog/page/13) · [Gemini CLI model selection](https://geminicli.com/docs/cli/cli-reference/) · [ACP session configuration](https://agentclientprotocol.com/protocol/v1/session-config-options)
 
