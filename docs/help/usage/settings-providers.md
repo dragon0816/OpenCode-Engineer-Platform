@@ -29,9 +29,11 @@ If OEP reports that it could not clear the Gemini working copy, retry after the 
 
 Install [Google’s Windows CLI](https://antigravity.google/docs/getting-started/?tab=cli). OEP checks the absolute path in `OEP_ANTIGRAVITY_CLI_PATH`, then `%LOCALAPPDATA%\agy\bin\agy.exe`, then `PATH`. In {{path:2}}, open **Antigravity → Manage sign-in → Open sign-in terminal**. On the computer running OEP, open the Google link shown in the terminal and paste the returned code into that same terminal. Wait for **Signed in**, enable Antigravity, and select it as the assistant’s model source.
 
-Sign-in is specific to the OEP data folder. Antigravity CLI manages the credentials for that profile. Settings and Doctor check sign-in without opening a browser or making a model request. Each message starts a fresh ACP session. The Antigravity CLI keeps its own runtime state under `web/antigravity-profile` in the OEP data folder.
+Sign-in is specific to the OEP data folder. Settings and Doctor check sign-in without opening a browser or making a model request. In **Manage sign-in**, choose **Reset Antigravity profile** to delete OEP’s local Antigravity profile and start a fresh sign-in. The reset retires that profile from OEP. Google’s CLI manages any entries in the system keyring.
 
-OEP asks Antigravity to allow edits inside the working copy and deny shell commands, MCP, URL reads, browser execution, and URL downloads. OEP supplies an empty MCP list and declines ACP permission requests. Antigravity’s tool policy determines what the runtime permits. The Windows Job cleans up processes and provides no filesystem sandbox. OEP still verifies changes to the copy before offering them back.
+Each message starts a fresh ACP session. Assistants and projects in the same OEP data folder share an Antigravity profile, so the CLI may retain state or memory across projects. OEP disables CLI prompt history where supported. Google’s published CLI settings provide no switch for all native memory or knowledge features. [CLI settings](https://antigravity.google/docs/cli-settings/)
+
+OEP asks Antigravity to allow edits inside the working copy and deny shell commands, MCP, URL reads, browser execution, URL downloads and tool access to the profile subtree. OEP supplies an empty MCP list and selects the rejection option for permission requests. When the runtime rejects its settings, OEP retries with the tool deny rules and reports the fallback. The runtime enforces those rules. Windows Jobs handle process cleanup, and OEP verifies changes to the copy.
 
 In the provider’s search settings, choose the Gateway search option and local search fallback as needed. Test search there and open **{{path:3}}** to inspect recorded lookups.
 
@@ -55,8 +57,10 @@ Gemini CLI 卡片偵測到這項停用錯誤時，也會提供 [Google 的 Antig
 
 安裝 [Google 的 Windows CLI](https://antigravity.google/docs/getting-started/?tab=cli)。OEP 依序檢查 `OEP_ANTIGRAVITY_CLI_PATH` 指定的絕對路徑、`%LOCALAPPDATA%\agy\bin\agy.exe` 及 `PATH`。在 {{path:2}} 開啟 **Antigravity → 管理登入 → 開啟登入終端機**。在執行 OEP 的電腦上開啟終端機顯示的 Google 連結，並將取得的代碼貼回同一個終端機。顯示 **已登入** 後，啟用 Antigravity，並將助理的模型來源設為 Antigravity。
 
-登入狀態屬於目前的 OEP 資料目錄。Antigravity CLI 管理此設定檔的憑證。設定和 Doctor 檢查登入狀態時不會開啟瀏覽器或呼叫模型。每則訊息會建立新的 ACP 工作階段。Antigravity CLI 的執行狀態儲存在 OEP 資料目錄下的 `web/antigravity-profile`。
+登入狀態屬於目前的 OEP 資料目錄。設定和 Doctor 檢查登入狀態時不會開啟瀏覽器或呼叫模型。在 **管理登入** 選擇 **重設 Antigravity 設定檔**，即可刪除 OEP 的本機 Antigravity 設定檔並重新登入。系統金鑰圈中的項目由 Google 的 CLI 管理。
 
-OEP 要求 Antigravity 允許編輯工作副本，並封鎖 shell 命令、MCP、讀取網址、操作瀏覽器與下載。OEP 傳入空白的 MCP 清單並拒絕 ACP 權限要求。實際限制由 Antigravity 的工具規則執行。Windows Job 負責清理程序，並不提供檔案系統沙箱。OEP 會先驗證副本中的變更，再提供給使用者。
+每則訊息會建立新的 ACP 工作階段。同一個 OEP 資料目錄中的助理和專案共用 Antigravity 設定檔，因此 CLI 可能在專案之間保留狀態或記憶。支援時，OEP 會停用 CLI 提示歷史記錄。Google 公布的 CLI 設定未提供停用所有原生記憶或知識功能的開關。 [CLI 設定](https://antigravity.google/docs/cli-settings/)
+
+OEP 要求 Antigravity 允許編輯工作副本，封鎖 shell 命令、MCP、讀取網址、操作瀏覽器、下載和工具存取設定檔目錄。OEP 傳入空白的 MCP 清單，並在 ACP 權限要求中選取拒絕。如果 CLI 拒絕設定，OEP 會僅使用工具封鎖規則重試並顯示提示。實際限制由 Antigravity CLI 執行。Windows Job 負責清理程序，OEP 會驗證副本中的變更。
 
 在供應商的搜尋設定依需求選擇 Gateway 搜尋與本機搜尋備援。可在此測試搜尋，也可開啟 **{{path:3}}** 查看查詢紀錄。
