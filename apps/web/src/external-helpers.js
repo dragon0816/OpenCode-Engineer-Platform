@@ -430,7 +430,8 @@ export function openExternalLogin(setting, opener, onChange) {
     const login = data.action === 'cli' || data.action === 'device';
     if (login) exchange = crypto.randomUUID();
     render();
-    setText(view.status, login ? message(isAntigravity ? 'externalHelpers.login.antigravityWaiting' : 'externalHelpers.login.waiting') : message('chat.checking'));
+    const waiting = isAntigravity ? message('externalHelpers.login.antigravityWaiting') : message('externalHelpers.login.waiting');
+    setText(view.status, login ? waiting : message('chat.checking'));
     if (exchange) {
       cancel.focus();
       if (!isAntigravity) {

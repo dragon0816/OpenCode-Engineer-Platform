@@ -70,6 +70,10 @@ else {
   }
   const ms = task === 'Review draft' ? 900 : Number(task);
   if (ms) await delay(ms);
+  if (task === 'Verify process identity') {
+    const checked = join(process.env.USERPROFILE, 'process-identity-checked');
+    while (!existsSync(checked)) await delay(50);
+  }
   const reply = task === 'Review draft' ? 'Synthetic reply with a finding. [Source](https://example.test/source)' : 'Synthetic reply';
   if (claude) emit({ type: 'result', subtype: 'success', is_error: false, session_id: id, result: reply });
   else {

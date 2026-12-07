@@ -589,7 +589,7 @@ test('a helper outside a project folder records its process with the creation ti
     helper.store.updateAgent(agent, helper.store.agents().find(({ id }) => id === agent)!.revision,
       { modelSource: 'codex_cli' }, 'available');
     const session = await helper.create(agent);
-    const turn = await helper.submit('3000', session);
+    const turn = await helper.submit('Verify process identity', session);
     const job = await until(async () => {
       const recorded = helper.store.get(turn.id).external?.helperJob;
       return recorded?.pid !== undefined && recorded.created !== undefined ? recorded : undefined;
@@ -600,6 +600,7 @@ test('a helper outside a project folder records its process with the creation ti
     // It identifies the running helper, and does not match another process that received its PID, however close in time.
     assert.equal(await recordedProcess({ pid: job.pid!, created: job.created }), 'running');
     assert.equal(await recordedProcess({ pid: job.pid!, created: job.created + '0' }), 'gone');
+    writeFileSync(join(helper.ownerProfile, 'process-identity-checked'), '');
     assert.equal((await turn.complete).state, 'verified');
   } finally { await helper.close(); }
 });
