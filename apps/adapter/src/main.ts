@@ -769,8 +769,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   doctor.readFrom('settings', () => {
     const previews = enabledPreviews();
     const restartRequired = !sameModels(modelSelection().ids);
-    return { status: restartRequired ? 'degraded' : 'ok', reason: restartRequired ? 'restart-required' : undefined,
-      values: { externalHelpers: previews.includes('externalAgents'), workflows: previews.includes('workflows'),
+    const folders = store.assistantProjects!.folderDiagnostics();
+    return { status: restartRequired || folders.failed ? 'degraded' : 'ok', at: folders.at,
+      reason: restartRequired ? 'restart-required' : folders.failed ? 'project-folder-failed' : undefined,
+      values: { ...folders.values, externalHelpers: previews.includes('externalAgents'), workflows: previews.includes('workflows'),
         selfGrowth: previews.includes('selfGrowth'), knowledgeTools: store.knowledgeSettings().toolbox,
         searxng: store.searxngFallback(), ...store.agentWebSettings('main'),
         schema: webLedgerVersion, restartRequired } };
@@ -1785,8 +1787,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       if (exchange && loginExchanges.has(exchange)) throw new DelegationError('external-auth-busy');
       const relay = exchange ? new LoginExchange() : undefined;
       const client = relay?.client ?? new AbortController();
-      const nativeSignIn = provider === 'antigravity_cli' && action.action === 'cli';
-      const timeout = nativeSignIn ? undefined : AbortSignal.timeout(180_000);
+      const timeout = provider === 'antigravity_cli' ? undefined : AbortSignal.timeout(180_000);
       response.once('close', () => client.abort());
       if (response.destroyed) return;
       if (exchange && relay) loginExchanges.set(exchange, { owner: csrf, relay });

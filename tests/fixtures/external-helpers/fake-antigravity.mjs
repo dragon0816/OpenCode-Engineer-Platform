@@ -27,17 +27,18 @@ export async function fakeAntigravity(flags, mode) {
   assert.ok(flags.includes('--disable-telemetry'));
   assert.equal(flags.includes('--continue'), false);
   const settings = JSON.parse(readFileSync(join(home, arg('--app-data-dir'), 'settings.json'), 'utf8'));
-  if (mode === 'agy-settings-legacy') {
+  if (mode === 'agy-settings-legacy' || mode === 'agy-settings-unusable' || mode === 'agy-settings-slow') {
+    if (mode === 'agy-settings-slow') await delay(3000);
     if (settings.agentMode !== undefined) {
       console.error('Unknown setting agentMode ' + privateText);
       process.exitCode = 1;
       return;
     }
-    assert.deepEqual(Object.keys(settings), ['permissions']);
+    assert.deepEqual(Object.keys(settings).sort(), ['allowNonWorkspaceAccess', 'permissions']);
   } else {
     assert.equal(settings.agentMode, 'accept-edits');
-    assert.equal(settings.allowNonWorkspaceAccess, false);
   }
+  assert.equal(settings.allowNonWorkspaceAccess, false);
   for (const tool of ['command', 'mcp', 'read_url', 'execute_url', 'download_url']) {
     assert.ok(settings.permissions.deny.includes(tool + '(*)'));
   }
@@ -49,6 +50,7 @@ export async function fakeAntigravity(flags, mode) {
     console.log(privateText);
     if (mode === 'agy-login-closed') return;
     if (mode === 'agy-login-slow') await delay(1200);
+    if (mode === 'agy-login-held') while (!existsSync(join(home, 'release-sign-in'))) await delay(50);
     writeFileSync(marker, 'Synthetic sign-in');
     if (mode === 'agy-settings-legacy') setInterval(() => {}, 1000);
     if (mode === 'agy-login-nonzero') process.exitCode = 1;
@@ -85,7 +87,7 @@ export async function fakeAntigravity(flags, mode) {
       assert.equal(message.method, 'session/new');
       assert.deepEqual(message.params, { cwd: process.cwd(), mcpServers: [] });
       event('session/new');
-      if (mode === 'agy-unknown') send({ id: message.id, error: { code: -32603, message: privateText } });
+      if (mode === 'agy-unknown' || mode === 'agy-settings-unusable') send({ id: message.id, error: { code: -32603, message: privateText } });
       else if (!existsSync(marker)) send({ id: message.id, error: { code: -32000, message: 'Authentication required ' + privateText } });
       else send({ id: message.id, result: { sessionId, account: privateText, ...(mode === 'model-picker' && { configOptions: configOptions() }) } });
       phase = 'session/prompt';
@@ -109,6 +111,9 @@ export async function fakeAntigravity(flags, mode) {
         send({ id: message.id, result: { stopReason: 'end_turn' } });
         phase = 'done';
         continue;
+      }
+      if (message.params.prompt[0].text.includes('hold for reset')) {
+        while (!existsSync(join(home, 'release-turn'))) await delay(50);
       }
       promptId = message.id;
       if (message.params.prompt[0].text.includes('reports sign-in')) {

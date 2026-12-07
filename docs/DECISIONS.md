@@ -3659,15 +3659,10 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 
 [Gemini CLI settings and dotenv precedence](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/config/settings.ts) · [Gemini API endpoint selection](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/core/src/core/contentGenerator.ts) · [Headless auth validation](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/validateNonInterActiveAuth.ts) · [Workspace trust](https://geminicli.com/docs/cli/trusted-folders/) · [Gemini API key authentication](https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/authentication.mdx)
 
-## 2026-12-07 Use the bound project folder for helper messages
-
-- Remove the per-message project file list from the chat composer. New, queued and recalled messages sent from the composer use the whole bound project folder under the existing file exclusions and limits.
-- Keep the optional `projectFiles` API field so existing clients and saved pending messages retain their file selections when the server runs them.
-
 ## 2026-12-07 Keep the workbench usable without the Gateway
 
 - Open the workbench before Gateway setup. Keep the connection form in Settings → LLM Provider and observe configured Gateway availability in the background.
-- For a Gateway-sourced assistant, show a composer action that selects the first enabled, signed-in helper in provider order. When no helper is ready, open LLM Provider. Selecting a helper changes the current assistant's model source, including Main. Selecting a Gateway model on an empty Chat page applies to the next conversation.
+- When a conversation uses an unavailable Gateway, the composer can switch that conversation to the first enabled, signed-in helper, including in Main. When no helper is ready, the action opens LLM Provider. A model selected on the empty Chat page applies to the next conversation.
 - Keep local session creation, the helper executor and its loopback help broker independent of Gateway inference. Doctor and the public help tools report the current setup and availability through the existing local service.
 
 ## 2026-12-07 Keep Antigravity helper execution unavailable pending isolated validation
@@ -3683,8 +3678,9 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Detect the owner-installed CLI and use ACP for both status and turns. Select the same private profile for sign-in, status and turns with `GEMINI_HOME`, `--gemini-dir` and `--app-data-dir`. Redirect home, app data and temp. The CLI keeps its own sign-in and runtime state. The owner completes Google sign-in in a separate native console using `agy acp --login`. OEP never captures that console’s stdin or output.
 - Bound the version check and ACP status setup. Status uses `initialize` followed by `session/new` with an empty MCP list. A session ID means signed in. ACP error `-32000` means signed out. Other outcomes leave sign-in unknown. A turn creates its own ACP session and sends the prompt over stdin. Discard raw protocol metadata and stderr and retain only assistant text after a successful terminal reply and process receipt. OEP sets no model turn deadline.
 - Use the verified copy and omit project startup paths. Start with a dedicated profile, omit default customizations, and disable telemetry and auto-update. Set accept-edits mode and deny commands, MCP, URL reads, browser execution, URL downloads and tool access to the profile subtree. Select a rejection option if the runtime asks for permission and exposes one. The ACP client offers no terminal or filesystem capabilities. Outside-workspace edits rely on the CLI’s permission handling. Windows Jobs supervise process lifetime. Runtime enforcement, startup behavior and native persistence still require an authenticated Windows check.
-- Keep the 200 KB reply limit on assistant text. Apply separate transport and frame limits to ACP traffic. Drop thought and tool payloads, add a paragraph break after tool calls, and retain only a classified code for runtime errors. Assemble the reply before masking Google OAuth forms so a credential split across frames stays private.
-- Ask Windows to foreground the sign-in console where supported. The console stays open until the owner finishes or closes it. While it is open, poll no-prompt ACP status and finish once a separate process verifies sign-in. Recheck after the console closes and tell the owner to reopen it if sign-in is incomplete. Retry a settings rejection with the deny rules alone and surface the compatibility warning. Reset waits for active profile users, retires the local profile and gives the next sign-in a new native profile name. Assistants and projects sharing an OEP data folder may share native Antigravity state. OEP disables prompt history where supported. Google documents no CLI setting that disables all native memory or knowledge features.
+- Keep the 200 KB reply limit on assistant text. Discard oversized non-reply ACP frames through the next newline and continue the turn. Drop thought and tool payloads, add a paragraph break after tool calls, and retain only a classified code for runtime errors. Assemble the reply before masking Google OAuth forms so a credential split across frames stays private.
+- Ask Windows to foreground the sign-in console where supported. The console stays open until the owner finishes or closes it. Poll no-prompt ACP status and recheck when the console closes. Scope sign-in and reset to their provider. A settings rejection may be retried within the same status budget with the workspace access restriction and tool denies intact. Prefer authentication evidence and remember the fallback only after ACP verifies a ready session.
+- Reset waits for active profile users, gives the next sign-in a new native profile name and retries deleting retired profiles at startup. Google Account settings control revocation. Assistants and projects sharing an OEP data folder may share native Antigravity state. OEP disables prompt history where supported. Google documents no CLI setting that disables all native memory or knowledge features.
 - Before closing the chat database, wait for any outstanding Windows helper process-identity updates. A late update could otherwise read the closed run ledger after Gemini completed.
 
 [ACP](https://antigravity.google/docs/cli/acp/) · [CLI permissions](https://antigravity.google/docs/permissions/?tab=cli) · [CLI execution modes](https://antigravity.google/docs/cli/modes/)
@@ -3696,3 +3692,74 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Send the selected model and advertised effort through the helper’s supported flags or ACP options. Store the choice in the helper input snapshot so a queued run can detect a change. Preserve implicit defaults for historical run digests and existing helper sessions.
 
 [Codex model metadata](https://developers.openai.com/codex/app-server/) · [Claude Code model configuration](https://code.claude.com/docs/en/model-config) · [Cursor CLI model listing](https://cursor.com/changelog/page/13) · [Gemini CLI model selection](https://geminicli.com/docs/cli/cli-reference/) · [ACP session configuration](https://agentclientprotocol.com/protocol/v1/session-config-options)
+
+## 2026-12-07 Use the bound project folder for helper messages
+
+- Remove the per-message project file list from the chat composer. New, queued and recalled messages sent from the composer use the whole bound project folder under the existing file exclusions and limits.
+- Keep the optional `projectFiles` API field so existing clients and saved pending messages retain their file selections when the server runs them.
+
+## 2026-12-07 Self-repair owner decisions
+
+Design: `docs/design/PROPOSAL_SELF_REPAIR.md`. Implementation order: Gateway-independent helpers, then the model picker, then self-repair.
+
+**Safety boundaries (approved by the owner)**
+
+- One inline consent per repair session.
+- Changes go only through OEP Settings APIs.
+- Secrets are never readable by the helper; secure entry happens in OEP's own UI.
+- No delete, uninstall, upgrade, firewall or network changes.
+- History records codes only.
+- Repair works while the Gateway is down.
+- Every change is snapshotted for one-click 復原.
+
+**Open questions answered by the owner**
+
+- Preselected provider: the current conversation's provider if eligible, then the last successful repair provider, then the first available helper.
+- 不用了: hides the current incident until it clears and recurs. A manual entry stays available in Doctor.
+- 復原: rollback state is kept for 30 days after completion, with the expiry shown in history. Active repair sessions have no time or turn limit.
+
+Rejected: always asking for the provider, dismissing an incident kind permanently, and keeping rollback state forever or for 7 days.
+
+## 2026-12-07 · Prepare Windows project folder permissions outside the settings transaction
+
+- Reproduced `project-folder-conflict` through the Windows project binding code on synthetic fixed NTFS folders. The original adapter used a 10-second synchronous Python deadline and the Python worker gave PowerShell 8 seconds for the inheritable DACL change. A longer worker deadline completed the same change.
+
+  | Files | Original bind | ACL worker with longer deadline |
+  | ---: | --- | ---: |
+  | 0 | 1.58 s, success | 1.24 s |
+  | 10,000 | 2.81 s, success | 2.01 s |
+  | 40,000 | 8.53 s, conflict | 5.90 s |
+  | 80,000 | 8.43 s, conflict | 10.62 s |
+
+  The original bind includes validation and planning. The long worker attempts followed the first bind and cleanup, so the file system cache may affect the comparison. The 80,000-file grant alone exceeded the original worker deadline. A follow-up with 80,000 files and the eight-second worker returned `timeout` after propagation started (8.20 seconds). The fixed settings path kept the adapter responsive and committed the binding in 17.14 seconds while other tests were running.
+- Grant, restore and release use the same asynchronous 30-minute ACL worker. Keep the project and any bot registration in the caller's synchronous settings transaction. Reserve the source and destination during propagation, recheck the pinned directory identity before commit, and remove the pending ACL record in the same transaction that publishes the grant. Web ledger schema 41 keeps the pending record for compensation after a failed commit or restart.
+- Doctor's Settings panel and the adapter log report allowlisted stages and kinds. The project dialog shows permission preparation and localized errors for common failures. The ACL worker retains the existing PowerShell rules and recognizes execution-policy errors by their exception or error-record identifiers. A process-only probe blocked the unsigned script under Restricted and AllSigned on this machine. Neither Group Policy scope was set here.
+- The later field report identified OEP 1.0.42 and an old folder that failed while a new empty folder bound successfully. An archived project retains its binding, including overlapping parent and child folders. Name the blocking project in the response and tell the owner how to unarchive and unlink it. Log the reason code alone. A replaced directory gets a fresh ACL when its owner rebinds it. Another project sees a folder-recreated error while the earlier binding remains.
+- A tracked ACL release already in progress reports that OEP is removing the old access. A later binding to the same physical folder can replace the known rules after a failed release. When a related orphan folder still needs cleanup, retry its release before binding the overlapping path. If an OEP principal already has conflicting rules that the ledger does not track, report the conflict. The create button shows its busy state until the request returns.
+- A saved Gateway model selection with no default renders as an empty select value. The dirty check uses the same empty value. The assistant editor compares read-only bindings as saved when checking whether to leave and still retries write access when saving. The Chromium regression opens Model Providers after creating a project, switches providers, and verifies that a real edit still asks before discarding it.
+
+### Review follow-up
+
+- Doctor retains system permission failures until the next successful ACL grant, restore, or release. Folder selection refusals still produce a reason code in the adapter log.
+- A live reservation protects the binding while OEP prepares permissions or stops work for deletion or archive. Unbinding can proceed after a failed restore leaves only the persisted journal. Seal the settings transaction before publishing a prepared grant and compensate if a newer assistant revision wins or the transaction callback omits its seal.
+- ACL release checks the saved profile inside the asynchronous Python worker using the Windows invariant casing function that created it. This keeps the comparison tied to the pinned directory and avoids a separate planning process on startup.
+- The overlapping project error names the assistant as it appears in settings. The existing-assistant dialog shows binding progress and explains that a concurrent edit can cancel the operation.
+
+## 2026-12-07 · Reuse Windows folder probes when opening projects
+
+- The Windows benchmark used synthetic nested NTFS trees with 50, 5,000, and 80,000 files and a separate 5,000-file Git worktree. Explorer listed the immediate directory. The 80,000-file fixture opened as quickly as the smaller fixtures before the change. Standalone Windows path, ACL and listing workers cost roughly 45, 67 and 67 ms per start, respectively. The browser also waited for the watcher to acknowledge its subscription before asking for the first list.
+- Use the existing workspace worker pool and a dedicated read-only Python line protocol for navigation. Repeat the Windows reparse and NTFS checks, the adapter's canonical path and identity checks, and the pinned DACL verification for each request. Keep the pinned preview streaming process and retain the existing checks on writes. Reuse the same navigation worker for session directory checks so the adapter still checks each parent before creating a child.
+- Start the first directory listing alongside the watcher. Refresh when the watcher acknowledges the subscription to cover changes between the snapshot and the start of watching. Scan Git immediately on a new subscription and keep the cooldown for ordinary file changes. Reconnecting within the existing 750 ms cooldown previously stalled the initial list even for folders without Git.
+
+  Times in milliseconds. Each cell gives first pass / repeat, before → after. The first pass is the first run for that fixture in the benchmark, and later fixtures can reuse the process pool. API repeats are the median of three runs. Browser measurements are one open and close per pass with the first tree item present before close.
+
+  | Step | 50 files | 5,000 files | 80,000 files | Git, 5,000 files |
+  | --- | ---: | ---: | ---: | ---: |
+  | Path and DACL approval | 283/247 → 184/2 | 275/254 → 3/1 | 232/233 → 3/2 | 227/232 → 2/2 |
+  | Start session | 596/517 → 68/55 | 532/495 → 62/56 | 493/483 → 55/54 | 489/475 → 54/57 |
+  | List project root | 336/321 → 21/4 | 323/306 → 16/4 | 308/315 → 10/4 | 418/303 → 116/4 |
+  | Expand a subfolder | 336/348 → 5/4 | 314/306 → 5/5 | 297/311 → 4/4 | 299/303 → 4/4 |
+  | Read a file preview | 330/297 → 83/77 | 318/314 → 76/70 | 325/301 → 82/78 | 295/296 → 80/79 |
+  | Read project memory | 231/34 → 96/34 | 37/33 → 33/32 | 35/33 → 35/34 | 38/37 → 36/32 |
+  | Scan Git directly | — | — | — | 104/97 → 107/102 |
+  | Open Explorer in Chromium | 672/764 → 117/119 | 779/670 → 108/124 | 663/657 → 117/110 | 764/872 → 224/219 |

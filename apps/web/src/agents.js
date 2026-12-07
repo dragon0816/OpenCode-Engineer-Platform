@@ -1,4 +1,4 @@
-import { bindFilePicker, message, optionText, resolveText, setAttribute, setText, t } from './i18n.js';
+import { bindFilePicker, joinText, message, optionText, resolveText, setAttribute, setText, t } from './i18n.js';
 import { errorText, request } from './api.js';
 import { classificationControl, gatewayModelOption, groupModelOptions, modelChoice, openExternalLogin } from './external-helpers.js';
 import { cancelTelegramSetup, setupReady, telegramSetup } from './telegram-setup.js';
@@ -329,11 +329,11 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
     };
     for (const input of [path, mode, classification]) input.addEventListener(input === path ? 'input' : 'change', () => show());
     show();
-    controls.set('projectFolder', { read() {
+    controls.set('projectFolder', { read(retryWrite) {
       if (!path.value.trim()) return null;
       const branch = defaultBranch.value.trim() || null;
-      // A read-only binding asks for write access again on every save, as ticking the old checkbox did.
-      if (!changed() && liveAccess !== 'read' && branch === current.defaultBranch && host.value === (current.hostId ?? 'local')) {
+      // A read-only binding retries write access on save. The dirty check compares the existing selection.
+      if (!changed() && (!retryWrite || liveAccess !== 'read') && branch === current.defaultBranch && host.value === (current.hostId ?? 'local')) {
         return current;
       }
       return { path: path.value.trim(), mode: mode.value, classification: classification.value,
@@ -572,12 +572,13 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
 
   const draw = { basic, model, knowledge, ability, channel: channelFields, trigger, confirm: confirmation, project: projectFolder };
 
-  function values() {
+  function values(retryWrite = false) {
     const next = { ...draft };
     for (const key of detailFields) {
       const control = controls.get(key);
       if (!control || key === 'avatar') continue;
-      if (key === 'projectFolder' || key === 'helperModel') next[key] = control.read();
+      if (key === 'projectFolder') next[key] = control.read(retryWrite);
+      else if (key === 'helperModel') next[key] = control.read();
       else if (control.type === 'checkbox') next[key] = control.checked;
       else if (Array.isArray(control)) next[key] = control.filter(({ checked }) => checked).map(({ value }) => value).sort();
       else if (key === 'defaultModel') {
@@ -597,7 +598,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
   }
 
   async function capture() {
-    draft = values();
+    draft = values(true);
     const file = controls.get('avatar')?.files[0];
     if (file) {
       try { draft.avatar = await encodeAvatar(file); }
@@ -736,13 +737,15 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
         document.getElementById('agent-step-title').focus();
         return;
       }
-      setText(status, message('chat.saving'));
       const settings = Object.fromEntries(detailFields.filter((key) => draft[key] !== undefined &&
         (wizard || JSON.stringify(draft[key]) !== JSON.stringify(original[key]))).map((key) => [key, draft[key]]));
       const connection = tokenSetup ? { setupId: tokenSetup.setupId, ownerConfirmed: tokenSetup.ownerConfirmed === true } :
         channel && { accountId: channel.accountId, bindingRevision: channel.bindingRevision };
       const update = wizard ? { ...settings, revision: snapshot.revision, ...(connection && { channel: connection }) } :
         { ...settings, action: 'edit', revision: entry.revision };
+      setText(status, settings.projectFolder && !wizard ?
+        joinText([message('server.project-folder-preparing'), message('project.preparing-edits')], ' ') :
+        message(settings.projectFolder ? 'server.project-folder-preparing' : 'chat.saving'));
       const detail = Object.keys(settings).length || wizard ? await request(wizard ? '/api/agents' : '/api/agents/' + entry.id,
         { data: update }) : snapshot;
       const wasWizard = wizard;

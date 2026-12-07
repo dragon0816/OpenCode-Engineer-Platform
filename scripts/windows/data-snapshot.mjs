@@ -21,7 +21,7 @@ import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwner
 import { dataMigrations } from './data-migrations.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion, hostGrantsVersion,
   kbGitVersion, modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectLocationsVersion, projectsRootVersion, projectSettingsVersion,
-  agentOrchestrationVersion, chatWorkflowPreviewsVersion, modelPickerVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
+  agentOrchestrationVersion, chatWorkflowPreviewsVersion, modelPickerVersion, projectAclPendingVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
   shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
@@ -322,7 +322,8 @@ const webV37Empty = new Set(['web_routed_messages']);
 const webV38Empty = new Set(['web_session_model_updates']);
 const webV39Empty = new Set(['agent_orchestration_settings']);
 const webV40Empty = new Set(['chat_workflow_previews']);
-const webV42Empty = new Set(['web_conversation_models', 'web_assistant_helper_models', 'web_model_favorites']);
+const webV41Empty = new Set(['assistant_project_acl_pending']);
+const webV43Empty = new Set(['web_conversation_models', 'web_assistant_helper_models', 'web_model_favorites']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
@@ -410,7 +411,7 @@ async function verifyNewCentralStore(name, next, before) {
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
       ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty,
-      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty, ...webV35Empty, ...webV37Empty, ...webV38Empty, ...webV39Empty, ...webV40Empty, ...webV42Empty]);
+      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty, ...webV35Empty, ...webV37Empty, ...webV38Empty, ...webV39Empty, ...webV40Empty, ...webV41Empty, ...webV43Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
         !empty.has(table) && !Object.hasOwn(seeds, table) && !Object.hasOwn(schedules, table))) {
@@ -519,6 +520,9 @@ async function reconcileUpgrade() {
     const addSessionModelUpdates = file === 'web.sqlite' && prior.userVersion < sessionModelUpdatesVersion && next.userVersion >= sessionModelUpdatesVersion;
     const addAgentOrchestration = file === 'web.sqlite' && prior.userVersion < agentOrchestrationVersion && next.userVersion >= agentOrchestrationVersion;
     const addChatWorkflowPreviews = file === 'web.sqlite' && prior.userVersion < chatWorkflowPreviewsVersion && next.userVersion >= chatWorkflowPreviewsVersion;
+    const addProjectAclPending = file === 'web.sqlite' && next.userVersion >= projectAclPendingVersion &&
+      (prior.userVersion < projectAclPendingVersion || (prior.userVersion >= projectAclPendingVersion &&
+        next.userVersion > projectAclPendingVersion && !Object.hasOwn(prior.counts, 'assistant_project_acl_pending')));
     const addModelPicker = file === 'web.sqlite' && prior.userVersion < modelPickerVersion && next.userVersion >= modelPickerVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
@@ -586,7 +590,8 @@ async function reconcileUpgrade() {
         if (addSessionModelUpdates) verifyEmptyAdditions(name, next.counts, webV38Empty);
         if (addAgentOrchestration) verifyEmptyAdditions(name, next.counts, webV39Empty);
         if (addChatWorkflowPreviews) verifyEmptyAdditions(name, next.counts, webV40Empty);
-        if (addModelPicker) verifyEmptyAdditions(name, next.counts, webV42Empty);
+        if (addProjectAclPending) verifyEmptyAdditions(name, next.counts, webV41Empty);
+        if (addModelPicker) verifyEmptyAdditions(name, next.counts, webV43Empty);
         if (addGitEditions) verifyEmptyAdditions(name, next.counts, knowledgeV9Empty);
         if (addLiveSourceIndex) verifyEmptyAdditions(name, next.counts, knowledgeV11Empty);
         if (addLiveBlobIndex) verifySeedRows(name, newDb, next.counts, 'workflow_source_blobs',
@@ -619,7 +624,8 @@ async function reconcileUpgrade() {
               !(addRoutedMessages && webV37Empty.has(table)) && !(addSessionModelUpdates && webV38Empty.has(table)) &&
               !(addAgentOrchestration && webV39Empty.has(table)) &&
               !(addChatWorkflowPreviews && webV40Empty.has(table)) &&
-              !(addModelPicker && webV42Empty.has(table)) &&
+              !(addProjectAclPending && webV41Empty.has(table)) &&
+              !(addModelPicker && webV43Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
               !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addIntroductions && knowledgeV7Empty.has(table)) &&
               !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addGitEditions && knowledgeV9Empty.has(table)) &&
@@ -663,6 +669,7 @@ async function reconcileUpgrade() {
           if (next.userVersion >= sessionModelUpdatesVersion) newDb.prepare('SELECT session_id, revision, alias FROM web_session_model_updates LIMIT 0');
           if (next.userVersion >= agentOrchestrationVersion) newDb.prepare('SELECT agent_id, enabled FROM agent_orchestration_settings LIMIT 0');
           if (next.userVersion >= chatWorkflowPreviewsVersion) newDb.prepare('SELECT run_id, session_id FROM chat_workflow_previews LIMIT 0');
+          if (next.userVersion >= projectAclPendingVersion) newDb.prepare('SELECT path_key, path, identity, old_grant, new_grant FROM assistant_project_acl_pending LIMIT 0');
           if (next.userVersion >= modelPickerVersion) {
             newDb.prepare('SELECT session_id, selection FROM web_conversation_models LIMIT 0');
             newDb.prepare('SELECT agent_id, selection FROM web_assistant_helper_models LIMIT 0');

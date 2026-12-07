@@ -3591,7 +3591,7 @@ find('session-external-model-settings').addEventListener('click', () => {
   if (openAgentSettings('model')) selectProvider(composerSelection().provider);
 });
 function modelSelectionDirty() {
-  return modelSettings && (defaultAlias.value !== modelSettings.configuredDefaultAlias ||
+  return modelSettings && (defaultAlias.value !== (modelSettings.configuredDefaultAlias ?? '') ||
     selectedModels.size !== modelSettings.selected.length || [...selectedModels].some((id, index) => id !== modelSettings.selected[index]));
 }
 function modelDirty() {

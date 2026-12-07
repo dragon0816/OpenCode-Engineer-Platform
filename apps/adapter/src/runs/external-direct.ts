@@ -18,7 +18,7 @@ import type { WriterJob } from './project-writer-jobs.ts';
 import { jobHelper, jobHelperFailed, jobHelperNow, type JobHelper } from './windows-job-helper.ts';
 import { stageClaudeHelpProfile } from '../help/claude-profile.ts';
 import { cursorHelpCommands } from '../help/cursor-profile.ts';
-import { antigravityExchange, antigravityProfile, antigravityTransportLimit, resetAntigravityProfile } from './external-antigravity.ts';
+import { antigravityExchange, antigravityProfile, cleanRetiredAntigravityProfiles, resetAntigravityProfile } from './external-antigravity.ts';
 import { codexModelDialogue } from './helper-models.ts';
 
 // The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
@@ -262,7 +262,7 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
     };
     const countOutput = (bytes: number) => {
       size += bytes;
-      if (size > (dialogue ? antigravityTransportLimit : helperOutputLimit)) {
+      if (size > helperOutputLimit) {
         outputLimit();
         return false;
       }
@@ -276,7 +276,7 @@ export function runHelperProcess(launch: Launch): Promise<CliReceipt> {
     const collect = (stream: 0 | 1) => (chunk: Buffer) => {
       firstOutput ??= performance.now() - started;
       if (dialogue) {
-        if (!stopped && countOutput(chunk.length) && !dialogue.receive(chunk, stream)) outputLimit();
+        if (!stopped && !dialogue.receive(chunk, stream)) outputLimit();
         return;
       }
       output?.(stream, chunk);
@@ -408,6 +408,8 @@ export type DirectHelperOptions = {
   job?: boolean;
   // How long a sign-in may wait for the owner, in milliseconds.
   loginTimeoutMs?: number;
+  // One status budget shared by the initial ACP check and its compatibility retry.
+  antigravityProbeMs?: number;
   geminiCredentials?: CredentialEnvironment;
 };
 
@@ -420,6 +422,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
   const loginTimeoutMs = options.loginTimeoutMs ?? loginDeadline;
   const antigravityActivity = new Set<Promise<unknown>>();
   const minimalAntigravitySettings = new Set<string>();
+  let antigravityCleanupPending = options.root ? cleanRetiredAntigravityProfiles(options.root) : false;
   const useAntigravityProfile = <T>(run: () => Promise<T>) => {
     const active = run().finally(() => { antigravityActivity.delete(active); });
     antigravityActivity.add(active);
@@ -448,31 +451,49 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
       if (provider === 'antigravity_cli') {
         const root = options.root;
         if (!root) return { installation: 'unknown' };
-        const profile = () => antigravityProfile(root, owner, minimalAntigravitySettings.has(file));
+        const profile = (minimal = minimalAntigravitySettings.has(file)) => antigravityProfile(root, owner, minimal);
+        const ready = (receipt: CliReceipt) => receipt.exit === 0 && receipt.stdout === 'ready' && !receipt.orphans && !receipt.reason;
         let models: ReturnType<ReturnType<typeof antigravityExchange>['models']> = [];
         let canInspectModels = false;
-        const probe = (args: string[], stop: AbortSignal) => useAntigravityProfile<CliReceipt>(async () => {
-          const run = async () => {
-            const { cwd, environment, selectors } = profile();
-            if (args[0] === '--version') {
-              return runHelperProcess({ file, args, cwd, environment, signal: stop, timeoutMs: probeDeadline });
-            }
-            const dialogue = antigravityExchange(cwd);
-            const receipt = await runHelperProcess({ file, args: [...args, ...selectors], cwd, environment, signal: stop,
-              timeoutMs: 60_000, job, jobRunner: await prepareJob(), dialogue });
-            const result = dialogue.result(receipt);
-            models = result.exit === 0 && result.stdout === 'ready' && !result.orphans ? dialogue.models() : [];
-            canInspectModels = Boolean(models.length && dialogue.canInspectModels());
-            return result.exit === null && !result.reason && !result.orphans && !stop.aborted
-              ? { ...result, probeIssue: 'timeout' as const } : result;
-          };
-          let receipt = await run();
-          if (receipt.probeIssue === 'antigravity-settings-rejected' && !minimalAntigravitySettings.has(file)) {
-            minimalAntigravitySettings.add(file);
-            receipt = await run();
+        const probe = (args: string[], stop: AbortSignal, loginFallback = false) => useAntigravityProfile<CliReceipt>(async () => {
+          if (args[0] === '--version') {
+            const { cwd, environment } = profile();
+            return runHelperProcess({ file, args, cwd, environment, signal: stop, timeoutMs: 10_000 });
           }
-          return args[0] === 'acp' && minimalAntigravitySettings.has(file) && !receipt.probeIssue
-            ? { ...receipt, probeIssue: 'antigravity-settings-rejected' } : receipt;
+          // Share one budget across ACP startup and any compatibility retry, leaving time for the version check.
+          const budget = AbortSignal.timeout(options.antigravityProbeMs ?? 60_000);
+          const signal = AbortSignal.any([stop, budget]);
+          const run = async (minimal: boolean) => {
+            const { cwd, environment, selectors } = profile(minimal);
+            const dialogue = antigravityExchange(cwd);
+            const jobRunner = await prepareJob();
+            if (budget.aborted && !stop.aborted) return { exit: null, stdout: '', members: 0, orphans: 0 };
+            const receipt = dialogue.result(await runHelperProcess({ file, args: [...args, ...selectors], cwd, environment, signal,
+              job, jobRunner, dialogue }));
+            models = ready(receipt) ? dialogue.models() : [];
+            canInspectModels = Boolean(models.length && dialogue.canInspectModels());
+            return receipt;
+          };
+          let minimal = loginFallback || minimalAntigravitySettings.has(file);
+          let receipt = await run(minimal);
+          if (!minimal && receipt.probeIssue === 'antigravity-settings-rejected' && !signal.aborted) {
+            const fallback = await run(true);
+            if (ready(fallback) || fallback.stdout === 'signed-out' || budget.aborted) receipt = fallback;
+            minimal = true;
+          }
+          if (minimal && ready(receipt)) {
+            minimalAntigravitySettings.add(file);
+            receipt = { ...receipt, fallbackSettings: true, probeIssue: 'antigravity-settings-rejected' };
+          } else if (minimal && receipt.stdout === 'signed-out') {
+            // The native sign-in can use this policy for its own console and polls. Ordinary checks still try the
+            // standard policy until a compatibility probe verifies a ready session.
+            receipt = { ...receipt, fallbackSettings: true };
+          }
+          if (antigravityCleanupPending) return { ...receipt, probeIssue: 'antigravity-cleanup-pending' };
+          if (budget.aborted && !stop.aborted && !receipt.reason && !receipt.orphans && receipt.stdout !== 'signed-out' && !ready(receipt)) {
+            return { ...receipt, probeIssue: 'antigravity-preparing' };
+          }
+          return receipt;
         });
         return {
           identity: file,
@@ -486,7 +507,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
               const receipt = await runHelperProcess({ file, args: ['acp', ...selectors], cwd, environment, signal: stop,
                 timeoutMs: probeDeadline, job, jobRunner: await prepareJob(), dialogue });
               const found = dialogue.models();
-              return !receipt.orphans && found.length ? found : models;
+              return !receipt.reason && !receipt.orphans && found.length ? found : models;
             });
           },
           async authenticate(args, action, stop) {
@@ -494,16 +515,15 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
               // Keep the current profile available until the helpers already using it have finished.
               while (antigravityActivity.size) await delay(100, undefined, { signal: stop });
               stop.throwIfAborted();
-              resetAntigravityProfile(root);
+              antigravityCleanupPending = resetAntigravityProfile(root);
               minimalAntigravitySettings.clear();
               return;
             }
             if (action.action !== 'cli' || !job || process.platform !== 'win32') throw new DelegationError('external-auth-unavailable');
-            const ready = (receipt: CliReceipt) => receipt.exit === 0 && receipt.stdout === 'ready' && !receipt.orphans && !receipt.reason;
             // Discover any settings fallback before the interactive process reads the file.
             const initial = await probe(['acp'], stop);
             if (ready(initial)) return initial;
-            const { cwd, environment, selectors } = profile();
+            const { cwd, environment, selectors } = profile(initial.fallbackSettings);
             const consoleStop = new AbortController();
             const jobRunner = await prepareJob();
             const login = runHelperProcess({ file, args: [...args, ...selectors], cwd, environment,
@@ -513,8 +533,8 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             const ended = login.finally(() => consoleClosed.abort());
             try {
               while (!consoleClosed.signal.aborted) {
-                await delay(1_000, undefined, { signal: pollSignal });
-                const verified = await probe(['acp'], pollSignal);
+                await delay(5_000, undefined, { signal: pollSignal });
+                const verified = await probe(['acp'], pollSignal, initial.fallbackSettings);
                 if (ready(verified)) return verified;
               }
             } catch (error) {
@@ -524,7 +544,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
               await ended;
             }
             // Some versions finish the terminal with a nonzero exit after the keyring has already been updated.
-            const verified = await probe(['acp'], stop);
+            const verified = await probe(['acp'], stop, initial.fallbackSettings);
             if (ready(verified)) return verified;
             throw new DelegationError('external-antigravity-login-closed');
           },

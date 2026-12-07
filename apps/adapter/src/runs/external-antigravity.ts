@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { ensureCopyDirectory } from './external-copy.ts';
@@ -13,8 +13,10 @@ const appDataName = 'antigravity-cli';
 const profileName = 'antigravity-profile';
 const generationFile = 'antigravity-profile-id';
 const osEnvironment = /^(?:SystemRoot|WINDIR|ComSpec|PATH|PATHEXT|ProgramFiles(?:\(x86\))?|ProgramW6432|SystemDrive|HTTPS?_PROXY|NO_PROXY|SSL_CERT_(?:FILE|DIR)|NODE_EXTRA_CA_CERTS|USERNAME|USERDOMAIN|COMPUTERNAME|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS)$/i;
-export const antigravityTransportLimit = 64 * 1024 * 1024;
 const lineLimit = 8 * 1024 * 1024;
+const profileId = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+const profileIdPattern = new RegExp('^' + profileId + '$');
+const profileNamePattern = new RegExp('^' + profileName + '(?:-' + profileId + ')?$');
 
 function plainFile(path: string) {
   const info = lstatSync(path, { throwIfNoEntry: false });
@@ -39,18 +41,41 @@ function profileGeneration(root: string) {
   if (!info) return '';
   if (info.size !== 37) throw new Error('Invalid Antigravity profile ID');
   const id = readFileSync(path, 'utf8').trim();
-  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) throw new Error('Invalid Antigravity profile ID');
+  if (!profileIdPattern.test(id)) throw new Error('Invalid Antigravity profile ID');
   return '-' + id;
+}
+
+export function cleanRetiredAntigravityProfiles(root: string) {
+  let retired: string[];
+  try {
+    const directory = lstatSync(root, { throwIfNoEntry: false });
+    if (!directory) return false;
+    if (!directory.isDirectory() || directory.isSymbolicLink()) return true;
+    const active = profileName + profileGeneration(root);
+    retired = readdirSync(root).filter(name => name !== active && profileNamePattern.test(name));
+    if (!retired.length) return false;
+    checkDirectory(root);
+  } catch { return true; }
+  let pending = false;
+  for (const name of retired) {
+    const path = scopedPath(root, name);
+    try {
+      checkDirectory(path);
+      rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      pending = true;
+    }
+  }
+  return pending;
 }
 
 export function resetAntigravityProfile(root: string) {
   checkDirectory(root);
   const previous = scopedPath(root, profileName + profileGeneration(root));
-  const exists = lstatSync(previous, { throwIfNoEntry: false });
-  if (exists) checkDirectory(previous);
+  if (lstatSync(previous, { throwIfNoEntry: false })) checkDirectory(previous);
   // Use a new native profile name as well as a new home, so stale native state is never selected again.
   replaceText(scopedPath(root, generationFile), randomUUID() + '\n');
-  if (exists) rmSync(previous, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  return cleanRetiredAntigravityProfiles(root);
 }
 
 export function antigravityProfile(root: string, owner: NodeJS.ProcessEnv, minimal = false) {
@@ -73,11 +98,11 @@ export function antigravityProfile(root: string, owner: NodeJS.ProcessEnv, minim
     TEMP: temp, TMP: temp, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' });
   // Replace only the managed policy. Sign-in state belongs to agy and is never read by OEP.
   const scope = profile.root.replaceAll('\\', '/');
-  const permissions = { deny: ['command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)',
-    ...['read_file', 'write_file'].flatMap(verb => [verb + '(' + scope + ')', verb + '(' + scope + '/**)'])] };
+  const policy = { allowNonWorkspaceAccess: false, permissions: { deny: ['command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)',
+    ...['read_file', 'write_file'].flatMap(verb => [verb + '(' + scope + ')', verb + '(' + scope + '/**)'])] } };
   const preferences = { auth: { type: 'oauth-personal' }, agentMode: 'accept-edits',
-    allowNonWorkspaceAccess: false, disableSlashCommands: true, historySize: 0 };
-  replaceText(join(data.root, 'settings.json'), JSON.stringify({ ...(!minimal && preferences), permissions }) + '\n', true);
+    disableSlashCommands: true, historySize: 0 };
+  replaceText(join(data.root, 'settings.json'), JSON.stringify({ ...(!minimal && preferences), ...policy }) + '\n', true);
   const selectors = ['--gemini-dir', gemini.root, '--app-data-dir', appData, '--include-default-customizations=false', '--disable-telemetry'];
   return { cwd, environment, selectors };
 }
@@ -89,9 +114,16 @@ const record = (value: unknown): ObjectRecord | undefined =>
 // ACP metadata and error text may contain account or authentication information. Only the assistant's text ever
 // becomes a transcript. Filter provider OAuth forms after assembling the chunks so split credentials stay private.
 function replyText(text: string) {
-  return text.replace(/https?:\/\/(?:accounts\.google\.com(?=[:/?#\s]|$)|oauth2\.googleapis\.com(?=[:/?#\s]|$)|(?:www\.)?googleapis\.com\/oauth2(?=[/?#\s]|$)|antigravity\.google\/oauth-callback(?=[/?#\s]|$))[^\s<>"']*/gi, '[redacted]')
-    .replace(/\bya29\.[\w.-]+/g, '[redacted]');
+  const mask = (value: string) => {
+    let end = value.length;
+    while (value[end - 1] === '.' || value[end - 1] === ')') end--;
+    return '[redacted]' + value.slice(end);
+  };
+  return text.replace(/https?:\/\/(?:accounts\.google\.com(?=[:/?#\s]|$)|oauth2\.googleapis\.com(?=[:/?#\s]|$)|(?:www\.)?googleapis\.com\/oauth2(?=[/?#\s]|$)|antigravity\.google\/oauth-callback(?=[/?#\s]|$))[^\s<>"']*/gi, mask)
+    .replace(/\bya29\.[\w.-]+/g, mask);
 }
+
+const replyFrame = /(?<!\\)"sessionUpdate"\s*:\s*"agent_message_chunk"/;
 
 const settingsError = /\b(?:settings(?:\.json)?(?:\s+\w+){0,3}\s+(?:invalid|rejected|malformed)|(?:unknown|unrecognized|unsupported|invalid)\s+(?:setting|settings key)\b|(?:load|parse|read)(?:ing)?\s+(?:the\s+)?settings\b.*(?:error|fail)|(?:error|fail)[^\r\n]{0,100}(?:loading|parsing|reading)\s+settings)\b/i;
 
@@ -109,9 +141,10 @@ function deniedPermission(params: unknown) {
 export function antigravityExchange(cwd: string, prompt?: string, selection?: ModelSelection, inspectCatalog = false) {
   const decoder = new StringDecoder('utf8');
   let buffered = '';
+  let discardedTail: string | undefined;
   let send: (message: ObjectRecord) => void;
   let end: () => void;
-  let state: 'unknown' | 'signed-out' | 'ready' = 'unknown';
+  let state: 'unknown' | 'ready' = 'unknown';
   let expected = 1;
   let sessionId: string | undefined;
   let reply = '';
@@ -124,6 +157,7 @@ export function antigravityExchange(cwd: string, prompt?: string, selection?: Mo
   const errorDecoder = new StringDecoder('utf8');
   let stderrTail = '';
   let stderrCode: HelperFailureCode | undefined;
+  let stderrAuth = false;
   let models: HelperModel[] = [];
   let effortOption: string | undefined;
   let modelOption: string | undefined;
@@ -246,15 +280,26 @@ export function antigravityExchange(cwd: string, prompt?: string, selection?: Mo
       if (stream === 1) {
         stderrTail = (stderrTail + errorDecoder.write(chunk)).slice(-8192);
         stderrCode = inspectError(stderrTail) ?? stderrCode;
+        stderrAuth ||= stderrCode === 'external-cli-sign-in';
         return true;
       }
       if (!expected) return true;
-      const lines = (buffered + decoder.write(chunk)).split('\n');
-      buffered = lines.pop()!;
-      if (buffered.length > lineLimit) return false;
-      for (const line of lines) {
-        if (line.length > lineLimit) return false;
-        frame(line);
+      const lines = decoder.write(chunk).split('\n');
+      for (let index = 0; index < lines.length; index++) {
+        const complete = index < lines.length - 1;
+        const line = lines[index];
+        if (discardedTail !== undefined || buffered.length + line.length > lineLimit) {
+          // Keep only enough to recognize a split reply marker. Oversized tool frames never accumulate in memory.
+          const fragment = (discardedTail ?? buffered) + line;
+          if (replyFrame.test(fragment)) return false;
+          buffered = '';
+          discardedTail = complete ? undefined : fragment.slice(-128);
+          continue;
+        }
+        buffered += line;
+        if (!complete) break;
+        frame(buffered);
+        buffered = '';
         if (overflow) return false;
       }
       return true;
@@ -262,12 +307,13 @@ export function antigravityExchange(cwd: string, prompt?: string, selection?: Mo
     result(receipt: CliReceipt): CliReceipt {
       if (receipt.reason || receipt.orphans) return receipt;
       const code = failureCode ?? stderrCode;
-      if (code === 'external-cli-sign-in' && !completed && (prompt !== undefined || state !== 'ready')) state = 'signed-out';
+      if (prompt === undefined && state !== 'ready' && (code === 'external-cli-sign-in' || stderrAuth) && receipt.exit !== null) {
+        return { ...receipt, exit: 0, stdout: 'signed-out' };
+      }
       if (prompt === undefined && state !== 'ready' && rejectedSettings) {
         return { ...receipt, exit: 1, probeIssue: 'antigravity-settings-rejected' };
       }
       if (receipt.exit === null) return receipt;
-      if (prompt === undefined && state === 'signed-out') return { ...receipt, exit: 0, stdout: state };
       if (prompt !== undefined && rejectedSettings && !completed) {
         return { ...receipt, exit: receipt.exit || 1, failureCode: 'external-cli-arguments' };
       }

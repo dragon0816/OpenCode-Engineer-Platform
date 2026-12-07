@@ -7,6 +7,7 @@ import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { strFromU8, unzipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
@@ -465,6 +466,9 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
     const configured = (await json(await api.get(settings))).find((setting: { provider: Provider }) => setting.provider === provider);
     assert.deepEqual(configured.status, { installation: 'detected', version: '1.5.25', login: 'signedIn',
       issue: 'antigravity-settings-rejected' });
+    const compatibility = JSON.parse(readFileSync(join(root, 'antigravity-profile', 'home', '.gemini', 'antigravity-cli', 'settings.json'), 'utf8'));
+    assert.deepEqual(Object.keys(compatibility).sort(), ['allowNonWorkspaceAccess', 'permissions']);
+    assert.equal(compatibility.allowNonWorkspaceAccess, false);
     await json(await api.post(settings, { provider, revision: configured.revision, enabled: true }));
     const { revision } = await json(await api.get('/api/agents'));
     const { agent } = await json(await api.post('/api/agents', { revision, name: 'Synthetic Antigravity assistant', modelSource: provider }), 201);
@@ -514,6 +518,86 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
     assert.equal(existsSync(fixtureEvents), false, 'the retired profile was removed');
   } finally {
     await page?.close();
+    await adapter.close();
+  }
+});
+
+test('Antigravity sign-in and reset leave other providers available while the profile is in use', {
+  skip: process.platform !== 'win32', timeout: 120_000,
+}, async () => {
+  const root = dataDirectory();
+  const fake = directCliFixture(root);
+  fake.mode('agy-login-held');
+  const claude = 'claude_code';
+  const chatFixture = fileURLToPath(new URL('../fixtures/external-helpers/benchmark-cli.mjs', import.meta.url));
+  // This fixture accepts the resumable chat arguments through the same Windows launcher as the Antigravity fake.
+  writeFileSync(fake.environment.OEP_CLAUDE_CODE_PATH!, `@"${process.execPath}" "${chatFixture}" ${claude} %*\r\n`);
+  const executor = new ExternalExecutor(root, fake.launcher);
+  const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, true, undefined, undefined, { executor });
+  const stop = new AbortController();
+  const settings = '/api/settings/external-helpers';
+  const antigravity = 'antigravity_cli';
+  const home = join(root, 'antigravity-profile', 'home', '.gemini');
+  const eventLog = join(home, 'fixture-events.jsonl');
+  const events = () => existsSync(eventLog) ? readFileSync(eventLog, 'utf8') : '';
+  const json = async (response: Response, code = 200) => {
+    const text = await response.text();
+    assert.equal(response.status, code, text);
+    return JSON.parse(text);
+  };
+  try {
+    const api = await webAPI(adapter.pairURL());
+    const configure = async (provider: Provider) => {
+      const settingsRow = (await json(await api.get(settings))).find((entry: { provider: Provider }) => entry.provider === provider);
+      await json(await api.post(settings, { provider, revision: settingsRow.revision, enabled: true }));
+      const { revision } = await json(await api.get('/api/agents'));
+      const { agent } = await json(await api.post('/api/agents', { revision, name: 'Synthetic ' + provider, modelSource: provider }), 201);
+      const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+      const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
+      const { id } = await json(await api.post(sessions, {}), 201);
+      return sessions + '/' + id;
+    };
+    using ledger = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    const record = ledger.prepare('SELECT record FROM runs WHERE id=?');
+    const submit = async (route: string, text: string) => {
+      const id = randomUUID();
+      await json(await api.post(route + '/turns', { id, text, attachments: [], workbook: false }), 202);
+      return id;
+    };
+    const verified = async (id: string) => {
+      const run = await until(async () => {
+        const row = record.get(id);
+        const run = typeof row?.record === 'string' ? JSON.parse(row.record) as RunRecord : undefined;
+        if (run && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
+      }, 30_000);
+      assert.equal(run.state, 'verified', JSON.stringify(run.external?.issue));
+    };
+    await json(await api.post(settings + '/recheck', { provider: claude }));
+    const claudeSession = await configure(claude);
+    const login = api.post(settings + '/auth', { provider: antigravity, action: 'cli', exchange: randomUUID() }, stop.signal);
+    void login.catch(() => {});
+    await until(async () => events().includes('"login"') || undefined, 30_000);
+    const checks = fake.probes.filter(probe => probe.provider === claude).length;
+    await json(await api.post(settings + '/recheck', { provider: claude }));
+    await verified(await submit(claudeSession, 'Synthetic owner task during sign-in reply'));
+    assert.ok(fake.probes.filter(probe => probe.provider === claude).length > checks);
+    writeFileSync(join(home, 'release-sign-in'), 'Synthetic sign-in release');
+    assert.equal((await json(await login)).login, 'signedIn');
+
+    const agySession = await configure(antigravity);
+    const held = await submit(agySession, 'Synthetic hold for reset');
+    await until(async () => events().includes('"session/prompt"') || undefined, 30_000);
+    const resetting = api.post(settings + '/auth', { provider: antigravity, action: 'logout' }, stop.signal);
+    void resetting.catch(() => {});
+    await until(async () => executor.status(antigravity).login === 'unknown' || undefined, 30_000);
+    await verified(await submit(claudeSession, 'Synthetic owner task during reset reply'));
+    assert.ok(existsSync(join(home, 'fixture-ready')));
+    writeFileSync(join(home, 'release-turn'), 'Synthetic turn release');
+    await verified(held);
+    assert.equal((await json(await resetting)).login, 'signedOut');
+    assert.equal(existsSync(home), false);
+  } finally {
+    stop.abort();
     await adapter.close();
   }
 });

@@ -508,6 +508,7 @@ export function openProjectExplorer(preview, entry, openPreview, openFiles, proj
     restartWatch();
   });
   setText(status, message('ui.loading'));
+  void reload();
   restartWatch();
   return reload;
 }

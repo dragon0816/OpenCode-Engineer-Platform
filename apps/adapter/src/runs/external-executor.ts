@@ -21,6 +21,7 @@ export type CliReceipt = {
   stderr?: string;
   failureCode?: HelperFailureCode;
   probeIssue?: HelperIssue;
+  fallbackSettings?: true;
   reason?: 'external-cli-output-limit' | 'external-cli-start-failed' | typeof geminiCopyReset;
 };
 // A helper CLI found on this computer. It runs directly under the owner's Windows account.
@@ -97,7 +98,7 @@ export class ExternalExecutor {
   readonly #ready = new Map<Provider, HelperCli>();
   readonly #models = new Map<Provider, { key: string; models: HelperModel[] }>();
   readonly #workingFiles = new Map<string, WorkingCopy>();
-  #authenticating = false;
+  #authenticating = new Set<Provider>();
   #geminiGoogleSignInDiscontinued = false;
   #help?: OepHelp;
   // Finished argument checks by helper, version and program, and the ones that are running.
@@ -145,7 +146,7 @@ export class ExternalExecutor {
    * its own time, and when the caller's time runs out first the status is returned as it stands.
    */
   async refresh(provider: Provider, signal: AbortSignal, again = false) {
-    if (this.#authenticating) return this.status(provider);
+    if (this.#authenticating.has(provider)) return this.status(provider);
     // The owner's own 「重新檢查」 asks the program again; every other check uses what is known about that program.
     if (again) {
       for (const key of this.#arguments.keys()) if (key.startsWith(provider + '\0')) this.#arguments.delete(key);
@@ -187,8 +188,8 @@ export class ExternalExecutor {
   }
 
   async authenticate(provider: Provider, action: HelperAuthAction, signal: AbortSignal, relay?: LoginRelay) {
-    if (this.#authenticating) throw new DelegationError('external-auth-busy');
-    this.#authenticating = true;
+    if (this.#authenticating.has(provider)) throw new DelegationError('external-auth-busy');
+    this.#authenticating.add(provider);
     try {
       const candidate = await this.#probe(provider, signal, false);
       if (!this.#launcher) throw new DelegationError('external-helper-unavailable');
@@ -222,7 +223,7 @@ export class ExternalExecutor {
       if (error instanceof DelegationError) throw error;
       this.#status.set(provider, { ...this.status(provider), login: 'probeFailed' });
       throw new DelegationError('external-auth-failed');
-    } finally { this.#authenticating = false; }
+    } finally { this.#authenticating.delete(provider); }
   }
 
   async #probe(provider: Provider, signal: AbortSignal, checkLogin = true) {
@@ -362,7 +363,7 @@ export class ExternalExecutor {
   async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: (version: CliVersion, guardedJob?: boolean) => void | Promise<void>,
     validate: () => Promise<unknown>, { timing, resume, publish, onJob, writerJob }: ExternalTurnExecution) {
     const provider = snapshot.provider;
-    if (this.#authenticating) throw new DelegationError('external-auth-busy');
+    if (this.#authenticating.has(provider)) throw new DelegationError('external-auth-busy');
     const key = provider + ':' + snapshot.sessionId;
     const previous = this.#workingFiles.get(key);
     const prepare = () => workspaceTask('stageHelperTurn', [this.#root, snapshot, previous], signal);
@@ -393,7 +394,7 @@ export class ExternalExecutor {
       receipt = await cli.run(args, { ...copy, prompt: copy.prompt + (help?.prompt ?? ''),
         helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy, modelSelection: snapshot.modelSelection,
         onGeminiKeyRead: this.#noteGeminiKeyRead }, signal, async guardedJob => {
-        if (released || this.#authenticating || !helperReady(this.status(provider))) {
+        if (released || this.#authenticating.has(provider) || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
         signal.throwIfAborted();
@@ -454,7 +455,7 @@ export class ExternalExecutor {
     validate: () => void | Promise<unknown>, discardResult = false,
     consume?: (directory: string, digest: string) => void) {
     const provider = snapshot.provider;
-    if (this.#authenticating) throw new DelegationError('external-auth-busy');
+    if (this.#authenticating.has(provider)) throw new DelegationError('external-auth-busy');
     const candidate = await this.#probe(provider, signal);
     check();
     if (!candidate) {
@@ -480,7 +481,7 @@ export class ExternalExecutor {
       const receipt = await candidate.run(args, { work, inputs, scratch, prompt: prompt + (help?.prompt ?? ''),
         helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy,
         onGeminiKeyRead: this.#noteGeminiKeyRead }, signal, async () => {
-        if (released || this.#authenticating || !helperReady(this.status(provider))) {
+        if (released || this.#authenticating.has(provider) || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
         }
         check();

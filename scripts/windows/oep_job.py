@@ -98,6 +98,9 @@ def api(library, name, result, *arguments):
 def activate_sign_in_console(process_id):
     # Borrow the console of the CLI just started in this Job. Detach so closing the window only affects its CLI.
     try:
+        free_console = api(kernel32, 'FreeConsole', BOOL)
+        # A hidden launcher may still have a console attachment even though it has no visible window.
+        free_console()
         if not api(kernel32, 'AttachConsole', BOOL, DWORD)(process_id):
             return
         try:
@@ -108,7 +111,7 @@ def activate_sign_in_console(process_id):
                 user32 = ctypes.WinDLL('user32', use_last_error=True)
                 api(user32, 'SetForegroundWindow', BOOL, wintypes.HWND)(window)
         finally:
-            api(kernel32, 'FreeConsole', BOOL)()
+            free_console()
     except (AttributeError, OSError):
         pass
 

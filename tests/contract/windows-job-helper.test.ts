@@ -58,6 +58,7 @@ test('the Job helper answers on the Python OEP carries and compiles nothing', wi
   // It calls Windows directly. User32 is used only to request foreground for the native sign-in console.
   assert.doesNotMatch(source, /^(?:import|from) subprocess|Popen|CDLL\(/m);
   assert.deepEqual([...new Set(source.match(/WinDLL\('\w+'/g))].sort(), ["WinDLL('advapi32'", "WinDLL('kernel32'", "WinDLL('user32'"]);
+  assert.match(source, /def activate_sign_in_console[\s\S]*?free_console\(\)[\s\S]*?'AttachConsole'[\s\S]*?'SetForegroundWindow'[\s\S]*?finally:\s*free_console\(\)/);
   // Unknown modes and malformed calls are "cannot tell" (1), or "could not start" (251) for a helper run.
   for (const [args, code] of [[['members'], 1], [['members', 'not-a-uuid'], 1], [['end', randomUUID()], 1], [['nothing'], 1], [['helper'], 251],
     [['command', process.execPath, '!!', String(process.pid), '-', '-', '-'], 1]] as const) {

@@ -14,6 +14,8 @@ const checkIssues = {
   'options-probe-failed': message('externalHelpers.issue.options-probe-failed'),
   'options-probe-timeout': message('externalHelpers.issue.options-probe-timeout'),
   'antigravity-settings-rejected': message('externalHelpers.issue.antigravity-settings-rejected'),
+  'antigravity-preparing': message('externalHelpers.issue.antigravity-preparing'),
+  'antigravity-cleanup-pending': message('externalHelpers.issue.antigravity-cleanup-pending'),
 };
 const node = (tag, text) => {
   const element = document.createElement(tag);
@@ -433,7 +435,8 @@ export function openExternalLogin(setting, opener, onChange) {
     if (login) exchange = crypto.randomUUID();
     render();
     const waiting = isAntigravity ? message('externalHelpers.login.antigravityWaiting') : message('externalHelpers.login.waiting');
-    setText(view.status, login ? waiting : message('chat.checking'));
+    setText(view.status, login ? waiting : isAntigravity && data.action === 'logout'
+      ? message('externalHelpers.login.antigravityResetWaiting') : message('chat.checking'));
     if (exchange) {
       cancel.focus();
       if (!isAntigravity) {
@@ -446,7 +449,8 @@ export function openExternalLogin(setting, opener, onChange) {
         data: { provider: setting.provider, ...data, ...(exchange && { exchange }) }, signal: stop.signal,
       });
       if (!view.dialog.open) return;
-      setText(view.status, '');
+      setText(view.status, isAntigravity && data.action === 'logout' && status.issue === 'antigravity-cleanup-pending'
+        ? checkIssues[status.issue] : '');
       onChange?.(status);
     } catch (error) {
       if (view.dialog.open) {

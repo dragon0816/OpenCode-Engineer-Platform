@@ -56,8 +56,8 @@ export async function helperChat(provider: 'codex_cli' | 'claude_code') {
     store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
     store.createAgent(store.agentCreation(agent, { name: 'Synthetic project' }, () => {}));
     const folders = store.assistantProjects!;
-    store.updateAgent(agent, store.agents().find(({ id }) => id === agent)!.revision, { modelSource: provider }, 'available', false,
-      () => folders.configure(agent, { path: project, mode: 'review', classification: 'unclassified', confirm: true }, []));
+    await folders.configure(agent, { path: project, mode: 'review', classification: 'unclassified', confirm: true },
+      seal => store.updateAgent(agent, store.agents().find(({ id }) => id === agent)!.revision, { modelSource: provider }, 'available', false, seal));
     await executor.refresh(provider, new AbortController().signal);
     const create = (agentId = agent) => chat.create('inspector', 'default', alias, undefined, { agentId, workspaceID: store.defaultWorkspace(agentId)! });
     const session = await create();

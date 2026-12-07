@@ -42,6 +42,13 @@ sid_string = api(advapi, "ConvertSidToStringSidW", w.BOOL, c.c_void_p, c.POINTER
 local_free = api(win, "LocalFree", c.c_void_p, c.c_void_p)
 
 
+class AclFailure(ValueError):
+    def __init__(self, kind, started=False):
+        super().__init__(kind)
+        self.kind = kind
+        self.started = started
+
+
 def fixed_ntfs(path):
     drive, _ = ntpath.splitdrive(path)
     target = c.create_unicode_buffer(4096)
@@ -49,7 +56,7 @@ def fixed_ntfs(path):
     if (not re.fullmatch(r"[A-Za-z]:", drive) or drive_type(drive + "\\") != 3
             or not dos_target(drive, target, len(target)) or not target.value.lower().startswith("\\device\\harddiskvolume")
             or not volume(drive + "\\", None, 0, None, None, None, fs_name, len(fs_name)) or fs_name.value != "NTFS"):
-        raise ValueError("Expected a fixed local NTFS volume")
+        raise AclFailure("not-ntfs")
 
 
 def project_inode(identity):
@@ -469,6 +476,10 @@ def lower_invariant(text):
     return result.value
 
 
+def project_profile(path, identity):
+    return hashlib.sha256((lower_invariant(path) + ":" + identity).encode("utf-8")).hexdigest()[:32]
+
+
 def plan_permissions(path, identity):
     """
     Names the AppContainer profile of a project folder and the accounts its rules are for. Windows PowerShell used to
@@ -484,7 +495,7 @@ def plan_permissions(path, identity):
             helper = candidate
     except OSError:
         pass  # No external-helper account is configured on this computer.
-    profile = hashlib.sha256((lower_invariant(path) + ":" + identity).encode("utf-8")).hexdigest()[:32]
+    profile = project_profile(path, identity)
     userenv = c.WinDLL("userenv", use_last_error=True)
     derive = api(userenv, "DeriveAppContainerSidFromAppContainerName", c.c_long, w.LPCWSTR, c.POINTER(c.c_void_p))
     sid = c.c_void_p()
@@ -503,6 +514,44 @@ def plan_permissions(path, identity):
     return {"profile": profile, "runtime_sid": runtime, "helper_sid": helper, "helper_access": None}
 
 
+def contain_acl_child():
+    # If the adapter stops this worker, stop its PowerShell child before startup recovery can change the same ACL.
+    # The job handle is non-inheritable and Windows closes it when the worker exits.
+    class BasicLimits(c.Structure):
+        _fields_ = [("process_time", c.c_longlong), ("job_time", c.c_longlong), ("flags", w.DWORD),
+                    ("min_ws", c.c_size_t), ("max_ws", c.c_size_t), ("active", w.DWORD),
+                    ("affinity", c.c_size_t), ("priority", w.DWORD), ("scheduling", w.DWORD)]
+
+    class ExtendedLimits(c.Structure):
+        _fields_ = [("basic", BasicLimits), ("io", c.c_ulonglong * 6), ("memory", c.c_size_t * 4)]
+
+    create = api(win, "CreateJobObjectW", w.HANDLE, c.c_void_p, w.LPCWSTR)
+    set_limits = api(win, "SetInformationJobObject", w.BOOL, w.HANDLE, c.c_int, c.c_void_p, w.DWORD)
+    assign = api(win, "AssignProcessToJobObject", w.BOOL, w.HANDLE, w.HANDLE)
+    job = create(None, None)
+    if job:
+        limits = ExtendedLimits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not set_limits(job, 9, c.byref(limits), c.sizeof(limits)) or not assign(job, api(win, "GetCurrentProcess", w.HANDLE)()):
+            # A host job can disallow nesting. In that case the script's mutex still serializes ACL writes.
+            api(win, "CloseHandle", w.BOOL, w.HANDLE)(job)
+
+
+def acl_script_failure(stderr):
+    # The error record for a blocked -File uses the same category and ID on localized Windows.
+    if (b"PSSecurityException" in stderr or b"ConstrainedLanguage" in stderr
+            or b"SecurityError:" in stderr and b"ParentContainsErrorRecordException" in stderr
+            and b"UnauthorizedAccess" in stderr):
+        return "execution-policy"
+    if b"OEP-ACL-CONFLICT" in stderr:
+        return "acl-conflict"
+    if b"OEP-ACL-BUSY" in stderr:
+        return "busy"
+    if b"OEP-ACL-DENIED" in stderr:
+        return "acl-denied"
+    return "worker-failed"
+
+
 def permissions(operation, path, identity, request):
     if operation == "plan":
         with pinned(path, project_inode(identity)):
@@ -512,9 +561,18 @@ def permissions(operation, path, identity, request):
     command = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
                "-File", str(helper), "-Operation", operation, "-ProjectPath", path, "-Identity", identity]
     with pinned(path, project_inode(identity)):
-        response = subprocess.run(command, input=json.dumps(request).encode("ascii"), stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, check=True, timeout=acl_timeout())
-    return json.loads(response.stdout)
+        expected_profile = request.get("expectedProfile")
+        if expected_profile is not None and expected_profile != project_profile(path, identity):
+            return {"different": True}
+        contain_acl_child()
+        try:
+            response = subprocess.run(command, input=json.dumps(request).encode("ascii"), stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, timeout=acl_timeout())
+        except subprocess.TimeoutExpired as error:
+            raise AclFailure("timeout", b"changing" in (error.stdout or b"")) from None
+    if response.returncode:
+        raise AclFailure(acl_script_failure(response.stderr), b"changing" in response.stdout)
+    return {}
 
 
 def verify_permissions(path, identity, grant):
@@ -563,8 +621,51 @@ def verify_permissions(path, identity, grant):
     return {}
 
 
+def folder_error_kind(error):
+    if isinstance(error, AclFailure):
+        return error.kind
+    if isinstance(error, OSError):
+        return {5: "acl-denied", 32: "busy", 33: "busy"}.get(getattr(error, "winerror", None), "worker-failed")
+    return "changed"
+
+
+def navigate(request):
+    operation = request["operation"]
+    path = request["path"]
+    if operation in ("attributes", "expand"):
+        from windows_probe import check_ancestry, expand
+        try:
+            if check_ancestry(path):
+                return {"path": expand(path) if operation == "expand" else path}
+        except (OSError, ValueError):
+            pass
+        return {"issue": "path"}
+    if operation not in ("verify", "explore"):
+        return {"issue": "request"}
+    identity = request["identity"]
+    try:
+        fixed_ntfs(path)
+        verify_permissions(path, identity, request["grant"])
+    except (OSError, ValueError) as error:
+        return {"issue": "acl", "reason": folder_error_kind(error)}
+    if operation == "verify":
+        return {"verified": True}
+    try:
+        return explore(path, project_inode(identity), {"path": request["relative"]})
+    except (OSError, ValueError) as error:
+        return {"issue": "entry", "reason": folder_error_kind(error)}
+
+
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["navigation"]:
+            for line in sys.stdin.buffer:
+                try:
+                    result = navigate(json.loads(line))
+                except (KeyError, TypeError, ValueError):
+                    result = {"issue": "request"}
+                print(json.dumps(result), flush=True)
+            sys.exit(0)
         if sys.argv[1:] == ['memory']:
             for line in sys.stdin.buffer:
                 path, identity, relative, request = json.loads(line)
@@ -593,5 +694,12 @@ if __name__ == "__main__":
             preview(path, project_inode(identity), rest[0])
         else:
             sys.exit(1)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except AclFailure as error:
+        print(f"oep-acl:{error.kind}:{int(error.started)}", file=sys.stderr)
+        sys.exit(1)
+    except OSError as error:
+        print(f"oep-acl:{folder_error_kind(error)}:0", file=sys.stderr)
+        sys.exit(1)
+    except (ValueError, subprocess.SubprocessError):
+        print("oep-acl:changed:0", file=sys.stderr)
         sys.exit(1)
