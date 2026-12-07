@@ -420,6 +420,7 @@ test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat 
     assert.deepEqual(unknown, { installation: 'detected', version: '1.5.25', login: 'unknown' });
     assert.equal(helperDoctorState(unknown, provider), 'unknown');
     fake.mode('agy-login-closed');
+    assert.equal((await json(await api.post(settings + '/recheck', { provider }))).login, 'signedOut');
     page = await chromium(join(root, 'c'));
     await page.command('Page.navigate', { url: adapter.pairURL() });
     await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
