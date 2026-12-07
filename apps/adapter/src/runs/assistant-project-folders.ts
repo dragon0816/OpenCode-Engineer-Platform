@@ -11,18 +11,19 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { HttpError } from '../http/errors.ts';
 import { DelegationError, type Classification } from './delegation-ledger.ts';
 import { previewFile, withProjectPreview, type ProjectPreview } from './project-preview.ts';
-import { batchWorkspaceChecks, checkDirectory, inspectWorkspaceDirectory, openWorkspaceFile, sameFileMetadata, scopedPath,
+import { batchWorkspaceChecks, checkDirectory, inspectProbedDirectory, inspectWorkspaceDirectory, openWorkspaceFile, sameFileMetadata, scopedPath,
   WorkspaceFileChanged, WorkspaceProbeError } from './workspace.ts';
 import type { FileIdentity } from '../../../../packages/contracts/src/run.ts';
 import { localHostId, projectHost } from './project-host.ts';
 import { isHttpsRepo, projectCredential, projectRepoUrl, type CloneRequest, type ProjectGit, type RepositoryRecord } from './project-repository.ts';
 import { workspaceTask } from './workspace-task.ts';
+import { projectNavigationFile } from './project-memory-worker.ts';
 import { terminalGitSnapshot } from './terminal-git.ts';
 import { diffSide, explorerNoise, projectDiffBytes, projectGitBase, projectGitStatus, ProjectGitCache, projectNoise,
   type DiffSide, type GitMark } from './project-file-git.ts';
 import { ProjectFileWatch, type ProjectFileListener } from './project-file-watch.ts';
 import { blockedExternalName, blockedExternalText } from './external-sources.ts';
-import { changeProjectAcl, folderFailure, FolderPermissionError, projectWorker, projectWorkerEnv,
+import { changeProjectAcl, folderFailure, folderWorkerError, FolderPermissionError, projectWorker, projectWorkerEnv,
   type AclChange, type FolderIssue, type Grant } from './project-folder-acl.ts';
 import { defaultDocumentRoot, docsHistoryRoot, reservedDocumentPath, validDocumentRoot } from './project-document-paths.ts';
 
@@ -423,20 +424,57 @@ type ExplorerList = { path: string; hideNoise: boolean };
 type ExplorerEntry = { name: string; path: string; kind: 'directory' | 'file'; marker?: 'new' | 'modified'; pending?: boolean;
   gitMark?: GitMark | 'folder'; removed?: true; version?: string };
 
-export function checkProjectPreview(binding: Binding, dataRoot: string, grant: Grant, path: string, check: () => void) {
-  if (path) {
-    try { scopedPath(binding.path, path, 'project-preview'); }
+async function navigationRoot(binding: Binding, dataRoot: string, relative: string, cancellation: Int32Array, check: () => void) {
+  if (relative) {
+    try { scopedPath(binding.path, relative, 'project-preview'); }
     catch { throw new HttpError(400, 'project-view-path'); }
   }
-  return checkedProject(binding, dataRoot, grant, check);
+  check();
+  if (process.platform !== 'win32' || !/^[a-z]:\\/i.test(binding.path)) throw invalid();
+  const full = resolve(binding.path);
+  checkProjectLocation(full, dataRoot);
+  let directory: ReturnType<typeof inspectProbedDirectory>;
+  try {
+    const result = await projectNavigationFile({ operation: 'expand', path: full }, cancellation);
+    if (!('path' in result)) throw invalid();
+    directory = inspectProbedDirectory(full, result.path);
+  } catch { check(); throw invalid(); }
+  const { path, info: { dev, ino, birthtimeNs } } = directory;
+  checkProjectLocation(path, dataRoot);
+  if (path !== binding.path || [dev, ino, birthtimeNs].join(':') !== binding.identity) throw conflict();
+  check();
+  return path;
 }
 
-export function exploreProjectFolder(binding: Binding, dataRoot: string, grant: Grant, input: ExplorerList, check: () => void) {
-  const root = checkProjectPreview(binding, dataRoot, grant, input.path, check);
-  let result: { kind: 'directory'; truncated: boolean; entries: Pick<ExplorerEntry, 'name' | 'kind' | 'version'>[] };
-  try { result = JSON.parse(projectWorker('explore', [root, binding.identity], JSON.stringify(input))); }
-  catch { throw new HttpError(404, 'file-unreadable'); }
+export async function checkProjectPreview(binding: Binding, dataRoot: string, grant: Grant, relative: string,
+  cancellation: Int32Array, check: () => void) {
+  const path = await navigationRoot(binding, dataRoot, relative, cancellation, check);
+  const result = await checkedNavigation({ operation: 'verify', path, identity: binding.identity, grant }, cancellation, check);
+  if (!('verified' in result)) throw conflict();
+  return path;
+}
+
+export async function exploreProjectFolder(binding: Binding, dataRoot: string, grant: Grant, input: ExplorerList,
+  cancellation: Int32Array, check: () => void) {
+  const path = await navigationRoot(binding, dataRoot, input.path, cancellation, check);
+  const result = await checkedNavigation({ operation: 'explore', path, identity: binding.identity, grant,
+    relative: input.path }, cancellation, check);
+  if ('issue' in result && result.issue === 'entry') throw new HttpError(404, 'file-unreadable');
+  if (!('kind' in result)) throw conflict();
+  return result;
+}
+
+async function checkedNavigation(request: Extract<Parameters<typeof projectNavigationFile>[0], { identity: string }>,
+  cancellation: Int32Array, check: () => void) {
+  const result = await projectNavigationFile(request, cancellation).catch((error: NodeJS.ErrnoException) => {
+    check();
+    folderFailure(folderWorkerError('verify', '', error.code));
+    throw conflict();
+  });
   check();
+  if ('issue' in result) {
+    folderFailure(folderWorkerError(result.issue === 'entry' ? 'explore' : 'verify', `oep-acl:${result.reason}:0`));
+  }
   return result;
 }
 
@@ -1183,7 +1221,7 @@ export class ProjectFolders {
       catch { throw new HttpError(503, 'unavailable'); }
       this.fileWatches.set(scope, watch);
     }
-    invalidate();
+    this.fileCaches.get(scope)?.resumeWatching();
     return watch.add(listener);
   }
 

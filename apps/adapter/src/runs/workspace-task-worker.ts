@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { HttpError } from '../http/errors.ts';
 import { checkProjectPreview, exploreProjectFolder, readHelperProject, readProjectGit, readProjectInputs,
   verifyProjectProposal, prepareProjectEdit, writeProjectEdit } from './assistant-project-folders.ts';
@@ -11,31 +11,41 @@ import type { Snapshot } from './external-ledger.ts';
 import type { OutputDirectory } from './workspace-write.ts';
 import { UnverifiedWorkspaceCleanup } from './workspace-task.ts';
 import { projectSkills } from './capability-library.ts';
-import { checkDirectory, scopedPath } from './workspace.ts';
-import { projectMemoryFile, projectMemoryGit } from './project-memory-worker.ts';
+import { checkDirectory, inspectProbedDirectory, scopedPath } from './workspace.ts';
+import { projectMemoryFile, projectMemoryGit, projectNavigationFile } from './project-memory-worker.ts';
 
 type Staged = ReturnType<ExternalCopy['stage']>;
 type WithoutCheck<T extends unknown[]> = T extends [...infer Args, unknown] ? Args : never;
+type WithoutContext<T extends unknown[]> = WithoutCheck<WithoutCheck<T>>;
 let cancellation: Int32Array;
 const check = () => {
   if (Atomics.load(cancellation, 0)) throw new Error('Workspace operation cancelled');
 };
 
+async function checkSessionDirectory(directory: string) {
+  check();
+  if (process.platform !== 'win32') { checkDirectory(directory); return; }
+  const path = resolve(directory);
+  const result = await projectNavigationFile({ operation: 'attributes', path }, cancellation);
+  check();
+  if (!('path' in result)) throw new Error('Unsafe session directory');
+  inspectProbedDirectory(path, result.path);
+}
+
 const tasks = {
-  prepareSession(root: string, directory: string, id: string, legacy: boolean, skills: Parameters<typeof projectSkills>[1]) {
+  async prepareSession(root: string, directory: string, id: string, legacy: boolean, skills: Parameters<typeof projectSkills>[1]) {
     if (!legacy) {
       for (const path of [scopedPath(root, 'agents'), directory,
         ...['sessions', 'model-work', 'artifacts'].map(name => scopedPath(directory, name))]) {
         check();
         mkdirSync(path, { recursive: true });
-        checkDirectory(path);
+        await checkSessionDirectory(path);
       }
     }
     const workspace = scopedPath(join(directory, 'sessions'), id);
     const modelWorkspace = scopedPath(join(directory, 'model-work'), id);
-    checkDirectory(join(directory, 'sessions'));
-    check();
-    checkDirectory(join(directory, 'model-work'));
+    await checkSessionDirectory(join(directory, 'sessions'));
+    await checkSessionDirectory(join(directory, 'model-work'));
     check();
     mkdirSync(workspace);
     mkdirSync(join(workspace, 'attachments'));
@@ -53,8 +63,8 @@ const tasks = {
   helperProject: (...args: WithoutCheck<Parameters<typeof readHelperProject>>) => readHelperProject(...args, check),
   stageHelperTurn: (...args: WithoutCheck<Parameters<typeof stageHelperTurn>>) => stageHelperTurn(...args, check),
   collectHelperTurn: (...args: WithoutCheck<Parameters<typeof collectHelperTurn>>) => collectHelperTurn(...args, check),
-  exploreProjectFolder: (...args: WithoutCheck<Parameters<typeof exploreProjectFolder>>) => exploreProjectFolder(...args, check),
-  checkProjectPreview: (...args: WithoutCheck<Parameters<typeof checkProjectPreview>>) => checkProjectPreview(...args, check),
+  exploreProjectFolder: (...args: WithoutContext<Parameters<typeof exploreProjectFolder>>) => exploreProjectFolder(...args, cancellation, check),
+  checkProjectPreview: (...args: WithoutContext<Parameters<typeof checkProjectPreview>>) => checkProjectPreview(...args, cancellation, check),
   projectProposal: (...args: WithoutCheck<Parameters<typeof verifyProjectProposal>>) => verifyProjectProposal(...args, check),
   projectMemoryFile: (...args: WithoutCheck<Parameters<typeof projectMemoryFile>>) => projectMemoryFile(...args, cancellation),
   projectMemoryGit: (...args: WithoutCheck<Parameters<typeof projectMemoryGit>>) => projectMemoryGit(...args, cancellation),

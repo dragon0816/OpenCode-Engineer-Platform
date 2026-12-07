@@ -76,7 +76,7 @@ def expand(path):
     long_name.restype = ctypes.c_uint32
     buffer = ctypes.create_unicode_buffer(32768)
     if not 0 < long_name(namespaced(path), buffer, len(buffer)) < len(buffer):
-        sys.exit(1)
+        raise ValueError("Could not expand path")
     name = buffer.value
     return SLASH * 2 + name[len(UNC_PREFIX):] if name.startswith(UNC_PREFIX) else name.removeprefix(PREFIX)
 
@@ -117,4 +117,7 @@ if __name__ == "__main__":
         if drive_type(os.path.splitdrive(path)[0] + SLASH) not in (2, 3, 5, 6):
             sys.exit(1)
     elif mode == "expand":
-        sys.stdout.buffer.write(expand(path).encode("utf-8"))
+        try:
+            sys.stdout.buffer.write(expand(path).encode("utf-8"))
+        except (OSError, ValueError):
+            sys.exit(1)

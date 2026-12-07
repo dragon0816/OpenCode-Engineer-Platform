@@ -2,15 +2,22 @@ import { execFile, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { atRepo, oepPython } from '../../../launcher/src/paths.ts';
 import { projectMemoryLimits } from './project-memory-format.ts';
+import { projectWorkerEnv, type Grant } from './project-folder-acl.ts';
 
 export type MemoryFileResult = { data?: string | null; names?: string[]; found?: boolean; issue?: 'size' | 'conflict' | 'unavailable';
   size?: number; version?: string; partial?: boolean; editable?: boolean };
 
-function startFileWorker() {
-  const env = Object.fromEntries(['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'ProgramData', 'APPDATA']
-    .flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
-  const child = spawn(oepPython(), ['-I', '-B', atRepo('workers/files/windows_project.py'), 'memory'], {
-    env, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+type FileWorkerMode = 'memory' | 'navigation';
+
+type NavigationRequest = { operation: 'attributes' | 'expand'; path: string } |
+  { operation: 'verify'; path: string; identity: string; grant: Grant } |
+  { operation: 'explore'; path: string; identity: string; grant: Grant; relative: string };
+type NavigationResult = { path: string } | { verified: true } | { issue: 'path' | 'acl' | 'entry' | 'request'; reason?: string } |
+  { kind: 'directory'; truncated: boolean; entries: { name: string; kind: 'directory' | 'file'; version?: string }[] };
+
+function startFileWorker(mode: FileWorkerMode) {
+  const child = spawn(oepPython(), ['-I', '-B', atRepo('workers/files/windows_project.py'), mode], {
+    env: projectWorkerEnv(), windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   });
   const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
   child.on('error', () => {});
@@ -19,7 +26,7 @@ function startFileWorker() {
   return { child, lines: reader[Symbol.asyncIterator]() };
 }
 
-let fileWorker: ReturnType<typeof startFileWorker> | undefined;
+const fileWorkers = new Map<FileWorkerMode, ReturnType<typeof startFileWorker>>();
 
 async function cancellable<T>(cancellation: Int32Array, action: (signal: AbortSignal) => Promise<T>) {
   const controller = new AbortController();
@@ -30,28 +37,38 @@ async function cancellable<T>(cancellation: Int32Array, action: (signal: AbortSi
   finally { Atomics.notify(cancellation, 0); }
 }
 
-export function projectMemoryFile(root: string, identity: string, path: string, request: object, cancellation: Int32Array) {
+// Each workspace thread processes one request at a time. A partial reply after cancellation
+// can never be used for a later request, since cancelling retires the child.
+function fileRequest<T>(mode: FileWorkerMode, request: object, cancellation: Int32Array) {
   return cancellable(cancellation, async signal => {
-    if (fileWorker && (fileWorker.child.exitCode !== null || fileWorker.child.killed)) {
-      fileWorker.child.kill();
-      fileWorker = undefined;
-    }
-    const worker = fileWorker ??= startFileWorker();
+    const previous = fileWorkers.get(mode);
+    const worker = previous && previous.child.exitCode === null && previous.child.signalCode === null && !previous.child.killed
+      ? previous : startFileWorker(mode);
+    fileWorkers.set(mode, worker);
     const abort = () => worker.child.kill();
     signal.addEventListener('abort', abort, { once: true });
     try {
       await new Promise<void>((resolve, reject) => {
-        worker.child.stdin.write(JSON.stringify([root, identity, path, request]) + '\n', error => error ? reject(error) : resolve());
+        worker.child.stdin.write(JSON.stringify(request) + '\n', error => error ? reject(error) : resolve());
       });
       const { value, done } = await worker.lines.next();
-      if (done) throw new Error('Project document worker exited');
-      return JSON.parse(value) as MemoryFileResult;
+      signal.throwIfAborted();
+      if (done) throw new Error('Workspace file worker exited');
+      return JSON.parse(value) as T;
     } catch (error) {
       worker.child.kill();
-      fileWorker = undefined;
+      fileWorkers.delete(mode);
       throw error;
     } finally { signal.removeEventListener('abort', abort); }
   });
+}
+
+export function projectMemoryFile(root: string, identity: string, path: string, request: object, cancellation: Int32Array) {
+  return fileRequest<MemoryFileResult>('memory', [root, identity, path, request], cancellation);
+}
+
+export function projectNavigationFile(request: NavigationRequest, cancellation: Int32Array) {
+  return fileRequest<NavigationResult>('navigation', request, cancellation);
 }
 
 export function projectMemoryGit(git: string, root: string, args: string[], input: string | undefined, cancellation: Int32Array) {

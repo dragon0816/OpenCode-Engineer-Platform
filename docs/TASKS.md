@@ -1925,3 +1925,13 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Verify the ACL review findings with regressions for Doctor recovery, settings revisions, live reservations, legacy ACL compensation, Unicode release profiles, and the existing-assistant binding dialog.
 - [ ] Before release (migration 041 has not shipped yet): store the original path and directory identity in `assistant_project_grants`. Release must open the folder by that stored path and compare identities, not recompute the profile from the NFC-lowercased key. Without this, releasing folders such as `Ü-ΑΣ`, `İ`, `ẞ`, Kelvin/Ohm/Å and NFD names leaves OEP's rules on disk and drops the record, and the folder can then never be rebound. Make `project-folder-review.test.ts` exercise the real `releaseGrants()` path.
 - [ ] Doctor: clear an ACL failure only for the same folder, or derive the state from outstanding records or failed releases. Do not count validation-stage `acl-denied` as a system failure.
+
+## 2026-12-07 · Project opening latency
+
+[Decision record](DECISIONS.md#2026-12-07--reuse-windows-folder-probes-when-opening-projects)
+
+- [x] Measure first and repeat opening, explorer requests, Git and project memory with synthetic small, medium, large and Git projects on Windows.
+- [x] Reuse the Windows read worker and start the Explorer list alongside its watcher. Keep fresh directory identity, volume and DACL checks and preserve pinned preview and write handling.
+- [x] Refresh Git status when opening a watcher subscription without waiting for the ordinary file-change cooldown.
+- [x] Cover multiple requests to one worker, DACL revocation, replaced folders and reparse-point rejection. Exercise eight warm Explorer opens of a 5,000-file project against a CI budget.
+- [ ] Project-open follow-ups from review: give each pooled Windows worker request its own ~10 s timeout that kills the child; echo a request sequence number in the line protocol and check it; retry once on a fresh worker after a silent crash. Add Node-side tests for cancel, crash/respawn and pairing, a replaced-folder test with identical ACL rules, and a web test for list-before-watcher. Map a missing Python to `python-missing`. Remove the dead `explore` callers and keep `inspectProbedDirectory` module-local.

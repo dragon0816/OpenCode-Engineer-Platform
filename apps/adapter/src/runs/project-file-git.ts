@@ -209,6 +209,7 @@ export async function projectGitBase(root: string, head: string | undefined, pat
 
 export class ProjectGitCache {
   private dirty = true;
+  private watchGap = false;
   private expires = 0;
   private result?: GitSnapshot;
   private pending?: Promise<GitSnapshot | undefined>;
@@ -223,6 +224,12 @@ export class ProjectGitCache {
 
   invalidate() { this.dirty = true; }
 
+  // A new subscription may have missed changes. Refresh without the scan cooldown.
+  resumeWatching() {
+    this.invalidate();
+    this.watchGap = true;
+  }
+
   async get(retry = true): Promise<GitSnapshot | undefined> {
     if (!this.pending && !this.dirty && Date.now() < this.expires) return this.result;
     this.pending ??= this.update();
@@ -233,7 +240,8 @@ export class ProjectGitCache {
   private async update() {
     try {
       const signal = this.closed.signal;
-      await delay(Math.max(0, this.expires - Date.now()), undefined, { signal });
+      if (!this.watchGap) await delay(Math.max(0, this.expires - Date.now()), undefined, { signal });
+      this.watchGap = false;
       this.dirty = false;
       this.result = await gitScans.run(() => this.scan(signal), signal);
       return this.result;
