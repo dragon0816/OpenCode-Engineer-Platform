@@ -56,7 +56,8 @@ export function seedCurrentBrowserFixture(data: string, projectFolder: string) {
     now - 3_590_000, now - 3_500_000, 'visible', null);
   db.prepare('INSERT INTO assistant_project_folders VALUES (?,?,?,?,?,?,?,?,?,?)').run('main', projectFolder,
     projectFolder.toLowerCase(), 'synthetic-identity', 'public', 'review', 'write', 1, 'npm test', 'main');
-  db.prepare('INSERT INTO assistant_project_grants VALUES (?,?,?,?,?)').run(projectFolder.toLowerCase(), 'synthetic-profile',
+  db.prepare('INSERT INTO assistant_project_grants (path_key,profile,runtime_sid,helper_sid,helper_access) VALUES (?,?,?,?,?)')
+    .run(projectFolder.toLowerCase(), 'synthetic-profile',
     'S-1-15-2-1-2-3-4-5-6-7', null, null);
   db.prepare('INSERT INTO assistant_project_locations VALUES (?,?,?,?,?,?)').run('main', 'local',
     'https://example.invalid/synthetic/project.git', 'existing', null, now);

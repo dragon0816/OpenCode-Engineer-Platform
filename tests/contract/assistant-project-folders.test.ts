@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
+import { restoreProjectGrantsSchema } from '../fixtures/upgrade/project-grants-schema.ts';
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { parseProjectFolder, projectDirectory, projectRootDirectory } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
 import { ProjectGit } from '../../apps/adapter/src/runs/project-repository.ts';
@@ -271,7 +272,7 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     record.prepare('UPDATE assistant_project_folders SET agent_id=\'main\' WHERE agent_id=?').run(writer);
     record.prepare('UPDATE assistant_project_changes SET agent_id=\'main\' WHERE agent_id=?').run(writer);
     await assert.rejects(() => configure('bi', { ...consent, path: join(folder, 'docs') }), (issue: unknown) =>
-      isNamedOverlap(issue, 'Main'));
+      issue instanceof HttpError && isNamedOverlap(issue, '主智能體') && issue.detail.params?.mainProject === 1);
     const mainRevision = store.agents().find(({ id }) => id === 'main')!.revision;
     const oldDacl = dacl();
     const targetRevision = store.agents().find(({ id }) => id === recipient)!.revision;
@@ -558,7 +559,7 @@ test('removing a project never waits on its folder: missing, moved and failed re
   };
   const remove = (id: string) => {
     const revision = store.agents().find((agent) => agent.id === id)!.revision;
-    store.updateAgent(id, revision, null, 'available', false, () => { settings.remove(id); });
+    return settings.withAgentRemoval(id, async detach => { store.updateAgent(id, revision, null, 'available', false, detach); });
   };
   try {
     const missing = join(root, 'Missing project');
@@ -574,7 +575,7 @@ test('removing a project never waits on its folder: missing, moved and failed re
     const python = process.env.OEP_PYTHON;
     process.env.OEP_PYTHON = join(root, 'missing-python.exe');
     try {
-      for (const id of ['synthetic-missing', 'synthetic-moved', 'synthetic-failing']) remove(id);
+      for (const id of ['synthetic-missing', 'synthetic-moved', 'synthetic-failing']) await remove(id);
       assert.deepEqual(store.agents().filter(({ id }) => id.startsWith('synthetic-')).map(({ state }) => state), ['archived', 'archived', 'archived']);
       assert.equal(grants(), 3);
       await settings.releaseGrants();
@@ -642,6 +643,7 @@ test('v23 project settings migrate existing bindings with empty metadata and han
   {
     using db = new DatabaseSync(file);
     restoreCursorHelperSchema(db, false);
+    restoreProjectGrantsSchema(db);
     db.exec(`
       DROP TABLE web_project_settings; DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
       DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;

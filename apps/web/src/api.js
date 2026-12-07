@@ -20,7 +20,9 @@ export class RequestError extends LocalizedError {
 
 export function serverText(detail, fallback) {
   const key = 'server.' + detail?.code;
-  return hasMessage(key) ? message(key, detail.params) : errorText(detail?.text, fallback);
+  const params = detail?.params;
+  const localized = params?.mainProject === 1 ? { ...params, project: message('agents.main') } : params;
+  return hasMessage(key) ? message(key, localized) : errorText(detail?.text, fallback);
 }
 
 export function errorText(error, fallback = message('api.could-not-complete-the-operation-try-again')) {

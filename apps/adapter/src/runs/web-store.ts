@@ -273,7 +273,7 @@ export class WebStore extends Ledger {
           verifyCapabilityRevisions(db);
           db.prepare('SELECT agent_id, enabled FROM agent_delegation_settings LIMIT 0');
           db.prepare('SELECT path_key, identity, access, revision, test_command, default_branch FROM assistant_project_folders LIMIT 0');
-          db.prepare('SELECT profile, runtime_sid, helper_sid, helper_access FROM assistant_project_grants LIMIT 0');
+          db.prepare('SELECT profile, runtime_sid, helper_sid, helper_access, path, identity FROM assistant_project_grants LIMIT 0');
           db.prepare('SELECT binding_revision, binding_identity, state, files, regeneration FROM assistant_project_changes LIMIT 0');
           db.prepare('SELECT source_agent_id, target_agent_id, binding_identity FROM assistant_project_handovers LIMIT 0');
           db.prepare('SELECT agent_id, host_id, repo_url, repo_origin, credential_ref FROM assistant_project_locations LIMIT 0');

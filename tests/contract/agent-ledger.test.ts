@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
+import { restoreProjectGrantsSchema } from '../fixtures/upgrade/project-grants-schema.ts';
 import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { fixtureMcpId, seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
@@ -81,6 +82,7 @@ test('v25 migrates workbook history from both stores and keeps explicit revocati
   } finally { channel.close(); old.close(); }
   using fixture = new DatabaseSync(file);
   restoreCursorHelperSchema(fixture, false);
+  restoreProjectGrantsSchema(fixture);
   fixture.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences;
     DROP TABLE web_project_settings; DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
     DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
@@ -118,6 +120,7 @@ test('v25 preserves configured helper limits when upgrading a v24 store', (t) =>
   new WebStore(file).close();
   using fixture = new DatabaseSync(file);
   restoreCursorHelperSchema(fixture, true);
+  restoreProjectGrantsSchema(fixture);
   fixture.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences;
     DROP TABLE web_project_settings; DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
     DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;

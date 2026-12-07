@@ -561,9 +561,6 @@ def permissions(operation, path, identity, request):
     command = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
                "-File", str(helper), "-Operation", operation, "-ProjectPath", path, "-Identity", identity]
     with pinned(path, project_inode(identity)):
-        expected_profile = request.get("expectedProfile")
-        if expected_profile is not None and expected_profile != project_profile(path, identity):
-            return {"different": True}
         contain_acl_child()
         try:
             response = subprocess.run(command, input=json.dumps(request).encode("ascii"), stdout=subprocess.PIPE,
