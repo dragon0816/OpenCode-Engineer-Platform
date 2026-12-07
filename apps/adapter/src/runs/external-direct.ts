@@ -19,6 +19,7 @@ import { jobHelper, jobHelperFailed, jobHelperNow, type JobHelper } from './wind
 import { stageClaudeHelpProfile } from '../help/claude-profile.ts';
 import { cursorHelpCommands } from '../help/cursor-profile.ts';
 import { antigravityExchange, antigravityProfile, antigravityTransportLimit, resetAntigravityProfile } from './external-antigravity.ts';
+import { codexModelDialogue } from './helper-models.ts';
 
 // The longest bounded helper run a caller may ask for. Chat turns and delegations ask for none.
 const helperRunMaxMs = 1_800_000;
@@ -188,7 +189,7 @@ type Launch = {
   onJob?: HelperProcessStarted;
   writerJob?: WriterJob;
   onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
-  dialogue?: ReturnType<typeof antigravityExchange>;
+  dialogue?: Pick<ReturnType<typeof antigravityExchange>, 'start' | 'receive'>;
   console?: boolean;
 };
 
@@ -448,6 +449,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
         const root = options.root;
         if (!root) return { installation: 'unknown' };
         const profile = () => antigravityProfile(root, owner, minimalAntigravitySettings.has(file));
+        let models: ReturnType<ReturnType<typeof antigravityExchange>['models']> = [];
         const probe = (args: string[], stop: AbortSignal) => useAntigravityProfile<CliReceipt>(async () => {
           const run = async () => {
             const { cwd, environment, selectors } = profile();
@@ -458,6 +460,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             const receipt = await runHelperProcess({ file, args: [...args, ...selectors], cwd, environment, signal: stop,
               timeoutMs: 60_000, job, jobRunner: await prepareJob(), dialogue });
             const result = dialogue.result(receipt);
+            models = result.exit === 0 && result.stdout === 'ready' && !result.orphans ? dialogue.models() : [];
             return result.exit === null && !result.reason && !result.orphans && !stop.aborted
               ? { ...result, probeIssue: 'timeout' as const } : result;
           };
@@ -473,6 +476,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           identity: file,
           prepare: async () => { await prepareJob(); },
           probe,
+          modelCatalog: async () => models,
           async authenticate(args, action, stop) {
             if (action.action === 'logout') {
               // Keep the current profile available until the helpers already using it have finished.
@@ -516,7 +520,7 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
             const { environment, selectors } = profile();
             const jobRunner = await prepareJob();
             const cwd = copy.work.root;
-            const dialogue = antigravityExchange(cwd, copy.prompt);
+            const dialogue = antigravityExchange(cwd, copy.prompt, copy.modelSelection);
             stop.throwIfAborted();
             await release(Boolean(job && (streaming?.writerJob || streaming?.onJob)));
             const receipt = await runHelperProcess({ file, args: [...args, ...selectors], cwd, environment, signal: stop,
@@ -538,11 +542,25 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           timeoutMs: operation === 'login' ? loginTimeoutMs : probeDeadline, ...extra });
       const cli: HelperCli = {
         identity: file,
+        ...(provider === 'codex_cli' && { modelCatalog: async (stop: AbortSignal) => {
+          const dialogue = codexModelDialogue();
+          const receipt = await launch(['-c', 'cli_auth_credentials_store="keyring"', '-c', 'check_for_update_on_startup=false',
+            'app-server', '--listen', 'stdio://'], stop, 'probe', { dialogue });
+          return receipt.exit === 0 && !receipt.reason && !receipt.orphans ? dialogue.models() : [];
+        } }),
         ...(provider === 'gemini_cli' && credentials && { geminiKeyStorage: true }),
         prepare: async () => { await prepareJob(); },
         probe: async (args, stop) => {
           if (provider === 'gemini_cli' && !args.length) {
             return geminiStatus(owner, geminiAuth());
+          }
+          if (provider === 'gemini_cli' && args[0] === '--list-models') {
+            const env = environment('probe');
+            const key = geminiAuth().key?.value;
+            if (key) env[geminiKeyName] = key;
+            const receipt = await launch(args, stop, 'probe', { environment: env });
+            return key ? { ...receipt, stdout: receipt.stdout.replaceAll(key, '[redacted]'),
+              stderr: receipt.stderr?.replaceAll(key, '[redacted]') } : receipt;
           }
           return launch(args, stop, 'probe');
         },
@@ -588,6 +606,9 @@ export function directExternalHelpers(options: DirectHelperOptions = {}): Extern
           const jobRunner = await prepareJob();
           stop.throwIfAborted();
           const env = environment('run');
+          if (provider === 'claude_code' && copy.modelSelection?.effort) {
+            for (const name of Object.keys(env)) if (name.toUpperCase() === 'CLAUDE_CODE_EFFORT_LEVEL') delete env[name];
+          }
           const helpProfile = copy.helpEnvironment?.CLAUDE_CONFIG_DIR;
           if (provider === 'claude_code' && helpProfile) {
             const configured = environmentValue(env, 'CLAUDE_CONFIG_DIR');

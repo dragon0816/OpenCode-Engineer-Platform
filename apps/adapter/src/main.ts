@@ -35,6 +35,7 @@ import { helperDoctorReason, helperDoctorState, helperReady } from './runs/exter
 import { LoginExchange } from './runs/external-login.ts';
 import { ExternalSources } from './runs/external-sources.ts';
 import { externalProvider, helpers, isProvider, type Provider } from './runs/external-ledger.ts';
+import { helperModelId, modelSelectionInput, supportsHelperModel } from './runs/helper-models.ts';
 import { loadHelp } from './help/index.ts';
 import { cleanHelperHelpDirectories } from './help/helper-directories.ts';
 import { cleanGeminiRunPolicies } from './runs/external-gemini-policy.ts';
@@ -198,6 +199,7 @@ const assets = new Map([
   ['/packages/mcp/header-policy.js', ['../../packages/mcp/header-policy.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['src/api.js', 'text/javascript; charset=utf-8']],
   ['/gateway-setup.js', ['src/gateway-setup.js', 'text/javascript; charset=utf-8']],
+  ['/model-picker.js', ['src/model-picker.js', 'text/javascript; charset=utf-8']],
   ['/llm-gateway.js', ['src/llm-gateway.js', 'text/javascript; charset=utf-8']],
   ['/review.js', ['src/review.js', 'text/javascript; charset=utf-8']],
   ['/card-review.js', ['src/card-review.js', 'text/javascript; charset=utf-8']],
@@ -676,6 +678,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const approvedAlias = (alias: unknown) => {
     if (typeof alias !== 'string' || !runtime.aliases.includes(alias)) throw new HttpError(400, 'unapproved-model');
     return alias;
+  };
+  const approvedSelection = (input: unknown) => {
+    const selection = modelSelectionInput(input);
+    if (!selection) throw new HttpError(400, 'select-model');
+    if (selection.provider === 'gateway') return { provider: 'gateway' as const, model: approvedAlias(selection.model) };
+    if (!store.external.settings(selection.provider).enabled) throw new HttpError(409, 'external-disabled');
+    if (!supportsHelperModel(selection, external.models(selection.provider))) throw new HttpError(400, 'unapproved-model');
+    return selection;
   };
   const modelSelection = () => store.modelSelection(runtime.builtInAliases, runtime.alias);
   const sameModels = (ids: readonly string[]) => ids.length === runtime.aliases.length && ids.every((id) => runtime.aliases.includes(id));
@@ -1730,6 +1740,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           name: helpers[provider].name, targetId: helpers[provider].id };
       }));
       return;
+    }
+    if (path === '/api/model-favorites') {
+      if (method === 'GET') return send(response, 200, store.modelFavorites());
+      if (method === 'POST') {
+        const { provider, model, favorite } = await body(request, 1024);
+        if ((provider !== 'gateway' && !isProvider(provider)) || !helperModelId(model) || typeof favorite !== 'boolean') {
+          throw new HttpError(400, 'select-model');
+        }
+        if (favorite) approvedSelection({ provider, model });
+        return send(response, 200, store.setModelFavorite(provider, model, favorite));
+      }
     }
     if (path === '/api/settings/external-helpers/recheck' && method === 'POST') {
       const { provider, ...extra } = await body(request);
@@ -2837,12 +2858,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (path === '/api/sessions' && method === 'POST') {
       const input = await body(request);
       if (input.agent !== undefined && input.agent !== 'inspector' && input.agent !== 'workbook') throw new HttpError(400, 'invalid-assistant');
-      if (!store.executionProfile(agentID, workspaceID)) throw new HttpError(409, 'agent-inactive');
+      const profile = store.executionProfile(agentID, workspaceID);
+      if (!profile) throw new HttpError(409, 'agent-inactive');
       const client = new AbortController();
       response.once('close', () => client.abort());
-      const alias = input.alias === undefined ? undefined : approvedAlias(input.alias);
+      const provider = store.agentModelSource(agentID);
+      const suggested = profile.defaultModel && runtime.aliases.includes(profile.defaultModel) ? profile.defaultModel : runtime.alias;
+      const fallback = provider === 'gateway' ? { provider, model: suggested } : store.assistantHelperModel(agentID, provider) ?? { provider, model: null };
+      const selection = input.modelSelection !== undefined ? approvedSelection(input.modelSelection) : input.freezeModel === true ? fallback : undefined;
+      const alias = selection?.provider === 'gateway' ? approvedAlias(selection.model) : input.alias === undefined ? undefined : approvedAlias(input.alias);
       const session = await chat.create('inspector', project, alias, undefined, agentScoped ? { agentId: agentID, workspaceID } : undefined,
-        AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]));
+        AbortSignal.any([client.signal, AbortSignal.timeout(30_000)]), undefined, undefined, selection);
       sessions.set(session.id, session);
       upstreamIDs.set(session.upstreamID, session.id);
       send(response, 201, publicSession(session));
@@ -3122,9 +3148,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     if (method === 'POST' && resource === 'model') {
       const input = await body(request);
       if (Object.keys(input).length !== 1) throw new HttpError(400, 'select-model');
-      const alias = approvedAlias(input.alias);
+      const selection = input.selection === undefined ? undefined : approvedSelection(input.selection);
+      const alias = selection ? selection.provider === 'gateway' ? approvedAlias(selection.model) : session.alias : approvedAlias(input.alias);
       if (!sessions.has(id)) throw new HttpError(404, 'session-not-found');
-      send(response, 200, await chat.switchModel(session, alias));
+      send(response, 200, await chat.switchModel(session, alias, selection));
       return;
     }
     if (method === 'POST' && resource === 'read-project-file') {

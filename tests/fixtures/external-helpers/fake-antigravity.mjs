@@ -59,6 +59,12 @@ export async function fakeAntigravity(flags, mode) {
   let phase = 'initialize';
   let promptId;
   let large = false;
+  let selectedModel;
+  let selectedEffort;
+  const configOptions = [
+    { id: 'model', category: 'model', currentValue: 'synthetic-agy', options: [{ value: 'synthetic-agy', name: 'Synthetic Antigravity' }] },
+    { id: 'effort', category: 'thought_level', currentValue: 'low', options: [{ value: 'low' }, { value: 'high' }] },
+  ];
   const update = (sessionUpdate, text, fields = {}) =>
     send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, content: { type: 'text', text }, ...fields } } });
   for await (const line of createInterface({ input: process.stdin })) {
@@ -75,14 +81,29 @@ export async function fakeAntigravity(flags, mode) {
       event('session/new');
       if (mode === 'agy-unknown') send({ id: message.id, error: { code: -32603, message: privateText } });
       else if (!existsSync(marker)) send({ id: message.id, error: { code: -32000, message: 'Authentication required ' + privateText } });
-      else send({ id: message.id, result: { sessionId, account: privateText } });
+      else send({ id: message.id, result: { sessionId, account: privateText, ...(mode === 'model-picker' && { configOptions }) } });
       phase = 'session/prompt';
     } else if (phase === 'session/prompt') {
+      if (message.method === 'session/set_config_option' && mode === 'model-picker') {
+        if (message.params.configId === 'model') selectedModel = message.params.value;
+        else if (message.params.configId === 'effort') selectedEffort = message.params.value;
+        else assert.fail('Unexpected ACP config option');
+        send({ id: message.id, result: { configOptions } });
+        continue;
+      }
       assert.equal(message.method, 'session/prompt');
       assert.equal(message.params.sessionId, sessionId);
       assert.equal(message.params.prompt[0].type, 'text');
       assert.equal(existsSync('.agents'), false);
       event('session/prompt');
+      if (mode === 'model-picker') {
+        assert.equal(selectedModel, 'synthetic-agy');
+        assert.equal(selectedEffort, 'high');
+        update('agent_message_chunk', 'Synthetic selected ' + selectedModel);
+        send({ id: message.id, result: { stopReason: 'end_turn' } });
+        phase = 'done';
+        continue;
+      }
       promptId = message.id;
       if (message.params.prompt[0].text.includes('reports sign-in')) {
         console.error(privateText);

@@ -45,7 +45,8 @@ export const sessionModelUpdatesVersion = 38;
 export const agentOrchestrationVersion = 39;
 export const chatWorkflowPreviewsVersion = 40;
 export const antigravityCliVersion = 41;
-export const webLedgerVersion = antigravityCliVersion;
+export const modelPickerVersion = 42;
+export const webLedgerVersion = modelPickerVersion;
 type WebMigration = { version: number; migrate: (db: DatabaseSync, version: number) => void; verify: (db: DatabaseSync) => void };
 
 export class Ledger {

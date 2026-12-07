@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { parseEnv } from 'node:util';
+import { createInterface } from 'node:readline';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parse } from '@iarna/toml';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +34,20 @@ if (provider === 'antigravity_cli') {
   const child = spawn(process.execPath, [file, 'grandchild', mode ?? 'idle'], { stdio: 'ignore', windowsHide: true });
   child.once('spawn', () => writeFileSync('child-ready.txt', JSON.stringify([process.pid, child.pid])));
   setInterval(() => {}, 1000);
+} else if (flags.includes('app-server')) {
+  if (mode === 'model-picker') {
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method } = JSON.parse(line);
+      if (method === 'initialize') console.log(JSON.stringify({ id, result: { userAgent: 'synthetic' } }));
+      else if (method === 'model/list') console.log(JSON.stringify({ id, result: { data: [{ model: 'synthetic-codex', displayName: 'Synthetic Codex',
+        supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'low' }] } }));
+      else assert.equal(method, 'initialized');
+    }
+  }
+} else if (cursor && flags[0] === 'models') {
+  if (mode === 'model-picker') console.log('synthetic-cursor - Synthetic Cursor');
+} else if (gemini && flags[0] === '--list-models' && mode === 'model-picker') {
+  console.log(JSON.stringify({ models: [{ id: 'synthetic-gemini', name: 'Synthetic Gemini' }] }));
 } else if (flags.includes('--version')) {
   if (gemini) assert.equal(Boolean(geminiKey || process.env.GOOGLE_API_KEY), false);
   if (mode === 'no-version') console.log('synthetic unrecognized version');
@@ -58,6 +73,10 @@ if (provider === 'antigravity_cli') {
     if (gemini) assert.deepEqual(passed.filter(flag => !known.includes(flag)), []);
     const listed = mode === 'unlisted-option' ? known.filter(option => option !== '--output-format') : known;
     console.log(['Usage: synthetic [options]', '', 'Options:', ...listed.map(flag => `  ${flag}  Synthetic option`), '  -h, --help  Display help'].join('\n'));
+    if (mode === 'model-picker' && !gemini && !cursor && provider === 'claude_code') {
+      console.log('  --model <model>  Claude model, such as opus or sonnet.');
+      console.log('  --effort <level>  Effort level (choices: low, medium, high, xhigh, max).');
+    }
   }
 } else if (flags.includes('status')) {
   if (mode === 'rejects-settings' && flags.length > 6) {
@@ -94,6 +113,20 @@ if (provider === 'antigravity_cli') {
   for (const event of [{ type: 'thread.started' }, { type: 'turn.started' },
     { type: 'item.completed', item: { type: 'agent_message', text: `Synthetic help read Gateway status: ${gateway.issueCode}` } },
     { type: 'turn.completed' }]) console.log(JSON.stringify(event));
+} else if (mode === 'model-picker') {
+  assert.match(readFileSync(0, 'utf8'), /^Synthetic owner task/);
+  const selected = flags[flags.indexOf('--model') + 1];
+  const expected = { codex_cli: 'synthetic-codex', cursor_agent: 'synthetic-cursor', gemini_cli: 'synthetic-gemini', claude_code: 'opus' };
+  assert.equal(selected, expected[provider]);
+  if (provider === 'codex_cli') assert.ok(flags.includes('model_reasoning_effort="high"'));
+  if (provider === 'claude_code') assert.equal(flags[flags.indexOf('--effort') + 1], 'high');
+  if (gemini) assert.ok(flags.includes('--policy'));
+  const text = 'Synthetic selected ' + selected;
+  if (provider === 'codex_cli') {
+    for (const event of [{ type: 'thread.started' }, { type: 'turn.started' },
+      { type: 'item.completed', item: { type: 'agent_message', text } }, { type: 'turn.completed' }]) console.log(JSON.stringify(event));
+  } else if (gemini) console.log(JSON.stringify({ response: text, stats: {} }));
+  else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text }));
 } else {
   const task = readFileSync(0, 'utf8');
   if (mode === 'orchestration') {

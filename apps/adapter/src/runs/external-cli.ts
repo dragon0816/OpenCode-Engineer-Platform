@@ -2,6 +2,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { uuid } from './attachments.ts';
 import { DelegationError } from './delegation-ledger.ts';
 import type { Provider } from './external-ledger.ts';
+import type { ModelSelection } from './helper-models.ts';
 
 export type CliVersion = `${number}.${number}.${number}` | `${number}.${number}.${number}-${string}`;
 const cursorVersion = /^\d{4}\.\d{1,2}\.\d{1,2}(?:-\d{2}-\d{2}-\d{2})?-[a-f0-9]{7,40}$/;
@@ -108,17 +109,19 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
 
 // Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
 export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion,
-  help?: readonly string[], purpose?: 'bi-conversion') {
+  help?: readonly string[], purpose?: 'bi-conversion', selection?: ModelSelection) {
   const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;
   const converting = purpose === 'bi-conversion';
+  const model = selection?.model ? ['--model', selection.model] : [];
+  const effort = selection?.effort;
   if (operation === 'version') return ['--version'];
   if (provider === 'antigravity_cli') return ['acp'];
   // Gemini 0.60 added a resolver and connector that validate direct fetch destinations, including redirects.
   if (provider === 'gemini_cli') return operation === 'login' ? [] : [...geminiRun, '--exclude-tools',
-    cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools];
+    cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools, ...model];
   if (provider === 'cursor_agent') {
     if (operation === 'login') return ['status', '--format', 'json'];
-    return ['--print', '--output-format', 'json', ...(help ?? ['--sandbox', converting ? 'enabled' : 'disabled'])];
+    return ['--print', '--output-format', 'json', ...(help ?? ['--sandbox', converting ? 'enabled' : 'disabled']), ...model];
   }
   if (provider === 'codex_cli') {
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];
@@ -126,12 +129,14 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
     const search = cliBefore(version, 82) ? `features.web_search_request=${!converting}` :
       `web_search="${converting ? 'disabled' : 'live'}"`;
     return ['--ask-for-approval', 'never', ...codexAuth, ...codexConfig.flatMap((value) => ['-c', value]), '-c', search, ...(help ?? []),
+      ...(effort ? ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
       'exec', '--json', ...(!chat ? ['--ephemeral'] : []), '--ignore-user-config', '--ignore-rules',
-      '--sandbox', 'workspace-write', '--skip-git-repo-check', ...(resume ? ['resume', resume] : []), '-'];
+      '--sandbox', 'workspace-write', '--skip-git-repo-check', ...(resume ? ['resume', resume] : []), ...model, '-'];
   }
   if (operation === 'login') return ['auth', 'status'];
   if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) throw new DelegationError('external-budget-unavailable');
   return ['--print', '--input-format', 'text', '--output-format', chat ? 'stream-json' : 'json',
+    ...model, ...(effort ? ['--effort', effort] : []),
     ...(chat ? ['--verbose', '--include-partial-messages'] : ['--no-session-persistence']),
     ...(resume ? ['--resume', resume] : []),
     ...(help ? ['--disable-slash-commands', '--no-chrome'] : ['--safe-mode']),

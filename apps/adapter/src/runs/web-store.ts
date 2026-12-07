@@ -17,7 +17,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { migrateWorkItems, verifyWorkItems, WorkItems } from './work-items.ts';
@@ -28,6 +28,7 @@ import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
 import { migrateAgentModelSources, migrateAntigravityCli, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
+import type { ModelSelection } from './helper-models.ts';
 import { migrateReferences, ReferenceLedger, verifyReferences } from './reference-ledger.ts';
 import type { WorkRequest } from './work-items.ts';
 import { legacyAllowlistRef, migrateChannelAccounts, migrateTelegramSettings, verifyTelegramSettings } from '../channels/accounts.ts';
@@ -48,7 +49,8 @@ import { insertLegacySessionOwner, legacyProjects, legacyWorkspace, migrateAgent
 export const projects = legacyProjects;
 export type ProjectID = typeof projects[number]['id'];
 
-export type WebSession = { project: ProjectID; id: string; upstreamID: string; agent: Agent; alias: string; createdAt: number; title?: string | null; knowledgeDisabled?: number };
+export type WebSession = { project: ProjectID; id: string; upstreamID: string; agent: Agent; alias: string; createdAt: number; title?: string | null;
+  knowledgeDisabled?: number; modelSelection?: ModelSelection };
 export type Attachment = { id: string; name: string; mime: string; original: FileIdentity; projection?: FileIdentity };
 export type ModelSource = 'gateway' | Provider;
 export type VoiceSettings = { source?: 'gateway' | 'browser'; model?: string; language?: 'locale' | 'auto'; enabled?: boolean };
@@ -56,6 +58,7 @@ export type VoiceSettings = { source?: 'gateway' | 'browser'; model?: string; la
 export type AgentSettings = {
   name?: string; introduction?: string; instructions?: string; defaultModel?: string | null; replyLocale?: 'zh-TW' | 'en';
   modelSource?: ModelSource;
+  helperModel?: ModelSelection;
   avatar?: { bytes: Buffer; mime: string } | null; knowledgeReads?: string[]; mcpGrants?: string[];
   skills?: string[]; workflows?: string[]; messageTrigger?: boolean; delegationEnabled?: boolean;
   /** A project assistant the owner designated to orchestrate others (Main orchestrates by its delegation setting). */
@@ -249,6 +252,7 @@ export class WebStore extends Ledger {
         if (version < agentOrchestrationVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/039_agent_orchestration.sql'), 'utf8'));
         if (!telegram && version < chatWorkflowPreviewsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/040_chat_workflow_previews.sql'), 'utf8'));
         if (version < antigravityCliVersion) migrateAntigravityCli(db);
+        if (!telegram && version < modelPickerVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/042_model_picker.sql'), 'utf8'));
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -286,6 +290,9 @@ export class WebStore extends Ledger {
           db.prepare('SELECT session_id, revision, alias FROM web_session_model_updates LIMIT 0');
           db.prepare('SELECT agent_id, enabled FROM agent_orchestration_settings LIMIT 0');
           db.prepare('SELECT run_id, session_id FROM chat_workflow_previews LIMIT 0');
+          db.prepare('SELECT session_id, selection FROM web_conversation_models LIMIT 0');
+          db.prepare('SELECT agent_id, selection FROM web_assistant_helper_models LIMIT 0');
+          db.prepare('SELECT provider, model FROM web_model_favorites LIMIT 0');
         }
       },
     });
@@ -496,15 +503,19 @@ export class WebStore extends Ledger {
   }
 
   agents() {
-    return this.db.prepare(`SELECT id, role, builtin_key AS builtin, state, name, introduction, instructions,
+    const rows = this.db.prepare(`SELECT id, role, builtin_key AS builtin, state, name, introduction, instructions,
       avatar IS NOT NULL AS hasAvatar, default_model_id AS defaultModel, reply_locale AS replyLocale,
       COALESCE((SELECT source FROM agent_model_sources WHERE agent_id=agents.id), 'gateway') AS modelSource,
-      config_revision AS revision FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli')
+      config_revision AS revision FROM agents WHERE id NOT IN ('external-codex-cli','external-claude-code','external-cursor-agent','external-gemini-cli','external-antigravity-cli')
       ORDER BY builtin_key IS NULL, id<>'main', created_at, id`).all() as {
         id: string; role: 'orchestrator' | 'specialist'; builtin: 'main' | 'bi' | null; state: 'active' | 'archived';
         name: string; introduction: string; instructions: string; hasAvatar: number; defaultModel: string | null;
         modelSource: ModelSource; replyLocale: 'zh-TW' | 'en'; revision: number;
       }[];
+    return rows.map(agent => {
+      const helperModel = this.assistantHelperModel(agent.id, agent.modelSource);
+      return { ...agent, ...(helperModel && { helperModel }) };
+    });
   }
 
   agentWorkspaces(agentID: string) {
@@ -642,6 +653,10 @@ export class WebStore extends Ledger {
     if (settings.modelSource === 'gateway') this.db.prepare('DELETE FROM agent_model_sources WHERE agent_id=?').run(id);
     else if (settings.modelSource) this.db.prepare(`INSERT INTO agent_model_sources (agent_id,source) VALUES (?,?)
       ON CONFLICT(agent_id) DO UPDATE SET source=excluded.source`).run(id, settings.modelSource);
+    if (!this.telegram && settings.helperModel) {
+      this.db.prepare(`INSERT INTO web_assistant_helper_models VALUES (?,?) ON CONFLICT(agent_id) DO UPDATE SET selection=excluded.selection`)
+        .run(id, JSON.stringify(settings.helperModel));
+    }
     if (settings.knowledgeReads) {
       this.db.prepare('DELETE FROM agent_knowledge_reads WHERE agent_id=?').run(id);
       const add = this.db.prepare('INSERT INTO agent_knowledge_reads VALUES (?,?)');
@@ -913,6 +928,34 @@ export class WebStore extends Ledger {
 
   agentModelSource(agentID: string): ModelSource {
     return this.db.prepare('SELECT source FROM agent_model_sources WHERE agent_id=?').get(agentID)?.source as Provider ?? 'gateway';
+  }
+
+  assistantHelperModel(agentID: string, provider = this.agentModelSource(agentID)) {
+    if (this.telegram || provider === 'gateway') return;
+    const row = this.db.prepare('SELECT selection FROM web_assistant_helper_models WHERE agent_id=?').get(agentID);
+    const model = row && JSON.parse(String(row.selection)) as ModelSelection;
+    if (model?.provider === provider) return model;
+  }
+
+  conversationModel(session: WebSession, agentID: string): ModelSelection {
+    if (session.modelSelection) return session.modelSelection;
+    const provider = this.agentModelSource(agentID);
+    return this.assistantHelperModel(agentID, provider) ?? { provider, model: provider === 'gateway' ? session.alias : null };
+  }
+
+  saveConversationModel(id: string, selection: ModelSelection) {
+    this.db.prepare(`INSERT INTO web_conversation_models VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET selection=excluded.selection`)
+      .run(id, JSON.stringify(selection));
+  }
+
+  modelFavorites() {
+    return this.db.prepare('SELECT provider, model FROM web_model_favorites ORDER BY rowid').all();
+  }
+
+  setModelFavorite(provider: ModelSelection['provider'], model: string, favorite: boolean) {
+    this.db.prepare(favorite ? 'INSERT OR IGNORE INTO web_model_favorites VALUES (?,?)' :
+      'DELETE FROM web_model_favorites WHERE provider=? AND model=?').run(provider, model);
+    return this.modelFavorites();
   }
 
   executionMcpGrants(agentID: string, workspaceID: string) {
@@ -1371,9 +1414,10 @@ export class WebStore extends Ledger {
       { revision: number; alias: string | null } | undefined;
   }
 
-  saveSessionAlias(id: string, alias: string, clearUpdate: boolean | number = false) {
+  saveSessionAlias(id: string, alias: string, clearUpdate: boolean | number = false, selection?: ModelSelection) {
     this.transaction(() => {
       this.db.prepare('UPDATE web_sessions SET alias = ? WHERE id = ?').run(alias, id);
+      if (selection) this.saveConversationModel(id, selection);
       if (!this.telegram && clearUpdate !== false) {
         this.db.prepare('DELETE FROM web_session_model_updates WHERE session_id=? AND (? IS NULL OR revision=?)')
           .run(id, clearUpdate === true ? null : clearUpdate, clearUpdate === true ? null : clearUpdate);
@@ -1398,6 +1442,7 @@ export class WebStore extends Ledger {
       const project = session.project ?? 'default';
       this.db.prepare('INSERT INTO web_sessions VALUES (?, ?, ?, ?, ?)')
         .run(session.id, session.upstreamID, session.agent, session.alias, session.createdAt);
+      if (session.modelSelection) this.saveConversationModel(session.id, session.modelSelection);
       if (session.knowledgeDisabled) this.db.prepare('INSERT INTO web_session_knowledge_disabled VALUES (?)').run(session.id);
       this.db.prepare('INSERT INTO web_session_project VALUES (?, ?)').run(session.id, project);
       if (typeof channel === 'object') {
@@ -1412,13 +1457,18 @@ export class WebStore extends Ledger {
   }
 
   sessions(includeHidden = false, id?: string) {
-    return this.db.prepare(`SELECT s.id, upstream_id AS upstreamID, agent, alias, created_at AS createdAt, d.title,
+    const rows = this.db.prepare(`SELECT s.id, upstream_id AS upstreamID, agent, alias, created_at AS createdAt, d.title,
       COALESCE(p.project, 'default') AS project, k.id IS NOT NULL AS knowledgeDisabled
+      ${this.telegram ? '' : ', model.selection AS selection'}
       FROM web_sessions s LEFT JOIN web_session_display d ON d.id = s.id
       LEFT JOIN web_session_project p ON p.id = s.id
       LEFT JOIN web_session_knowledge_disabled k ON k.id = s.id
+      ${this.telegram ? '' : 'LEFT JOIN web_conversation_models model ON model.session_id = s.id'}
       WHERE (? OR COALESCE(d.removed, 0) = 0) AND (? IS NULL OR s.id=?) ORDER BY created_at, s.id`)
-      .all(Number(includeHidden), id ?? null, id ?? null) as WebSession[];
+      .all(Number(includeHidden), id ?? null, id ?? null) as unknown as (WebSession & { selection?: string | null })[];
+    return rows.map(({ selection, ...row }) => {
+      return selection ? { ...row, modelSelection: JSON.parse(selection) as ModelSelection } : row;
+    });
   }
 
   attachment(sessionID: string, id: string) {

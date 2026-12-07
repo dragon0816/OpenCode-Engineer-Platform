@@ -7,6 +7,7 @@ import { telegramCredentialRef } from '../channels/accounts.ts';
 import { assistantMcpPaused } from '../runs/custom-mcp.ts';
 import { helpers, isProvider, type Provider } from '../runs/external-ledger.ts';
 import { helperReady } from '../runs/external-cli.ts';
+import { modelSelectionInput, supportsHelperModel } from '../runs/helper-models.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import type { AgentSettings, WebStore } from '../runs/web-store.ts';
 import { checkDirectory } from '../runs/workspace.ts';
@@ -21,7 +22,7 @@ import { HttpError } from './errors.ts';
 
 const invalid = () => new HttpError(400, 'agent-settings-invalid');
 const stale = () => new HttpError(409, 'agent-revision-conflict');
-const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'];
+const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'];
 type Input = Record<string, unknown>;
 
 function parseSettings(input: Input, redact: Runtime['redact'], requireName: boolean): AgentSettings {
@@ -43,6 +44,11 @@ function parseSettings(input: Input, redact: Runtime['redact'], requireName: boo
   if (defaultModel !== undefined) {
     if (defaultModel !== null && typeof defaultModel !== 'string') throw invalid();
     result.defaultModel = defaultModel;
+  }
+  if (input.helperModel !== undefined) {
+    const selection = modelSelectionInput(input.helperModel);
+    if (!selection || selection.provider === 'gateway') throw invalid();
+    result.helperModel = selection;
   }
   if (replyLocale !== undefined) {
     if (replyLocale !== 'en' && replyLocale !== 'zh-TW') throw invalid();
@@ -210,7 +216,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     const externalModels = (Object.keys(helpers) as Provider[]).map((provider) => {
       const { enabled, revision } = store.external.settings(provider);
       const status = external.status(provider);
-      return { provider, name: helpers[provider].name, enabled, revision, status,
+      return { provider, name: helpers[provider].name, enabled, revision, status, models: external.models(provider),
         available: enabled && helperReady(status) };
     });
     const library = store.capabilityLibrary();
@@ -235,6 +241,14 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     }
     if (settings.defaultModel != null && !available.models.includes(settings.defaultModel)) {
       throw new HttpError(400, 'unapproved-model');
+    }
+    if (settings.helperModel) {
+      const provider = settings.modelSource ?? (id && store.agentModelSource(id));
+      const configured = id && isProvider(provider) && store.assistantHelperModel(id, provider);
+      if (!isProvider(provider) || provider !== settings.helperModel.provider ||
+          JSON.stringify(settings.helperModel) !== JSON.stringify(configured) && !supportsHelperModel(settings.helperModel, external.models(provider))) {
+        throw new HttpError(400, 'unapproved-model');
+      }
     }
     if (settings.knowledgeReads?.some((read) => !available.vaults.some(({ id }) => id === read))) {
       throw new HttpError(400, 'agent-knowledge-invalid');

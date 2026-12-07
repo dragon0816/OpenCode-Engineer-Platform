@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { ensureCopyDirectory } from './external-copy.ts';
 import { helperOutputLimit } from './external-cli.ts';
 import type { CliReceipt } from './external-executor.ts';
+import { antigravityModelOptions, type HelperModel, type ModelSelection } from './helper-models.ts';
 import { classifyHelperFailure, type HelperFailureCode } from './external-failure.ts';
 import { checkDirectory, scopedPath } from './workspace.ts';
 
@@ -105,7 +106,7 @@ function deniedPermission(params: unknown) {
 }
 
 /** One ACP connection, with a fresh session and at most one session/prompt request. */
-export function antigravityExchange(cwd: string, prompt?: string) {
+export function antigravityExchange(cwd: string, prompt?: string, selection?: ModelSelection) {
   const decoder = new StringDecoder('utf8');
   let buffered = '';
   let send: (message: ObjectRecord) => void;
@@ -123,6 +124,8 @@ export function antigravityExchange(cwd: string, prompt?: string) {
   const errorDecoder = new StringDecoder('utf8');
   let stderrTail = '';
   let stderrCode: HelperFailureCode | undefined;
+  let models: HelperModel[] = [];
+  let effortOption: string | undefined;
   const inspectError = (evidence: string) => {
     rejectedSettings ||= settingsError.test(evidence);
     return classifyHelperFailure(evidence);
@@ -177,15 +180,34 @@ export function antigravityExchange(cwd: string, prompt?: string) {
     if (expected === 2 && typeof result?.sessionId === 'string' && result.sessionId) {
       state = 'ready';
       sessionId = result.sessionId;
+      const options = antigravityModelOptions(result);
+      models = options.models;
+      effortOption = options.effortOption;
       if (prompt !== undefined) {
+        if (selection?.model) {
+          if (options.modelOption) request(4, 'session/set_config_option', { sessionId, configId: options.modelOption, value: selection.model });
+          else request(4, 'session/set_model', { sessionId, modelId: selection.model });
+          return;
+        }
         request(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] });
         return;
       }
+    }
+    if (expected === 4 && selection?.effort) {
+      effortOption = antigravityModelOptions(result).effortOption ?? effortOption;
+      if (!effortOption) { failureCode = 'external-cli-arguments'; finish(); return; }
+      request(5, 'session/set_config_option', { sessionId, configId: effortOption, value: selection.effort });
+      return;
+    }
+    if (expected === 4 || expected === 5) {
+      request(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] });
+      return;
     }
     completed = expected === 3 && (result?.stopReason === 'end_turn' || result?.stopReason === 'refusal');
     finish();
   };
   return {
+    models: () => models,
     start(write: (line: string) => void, closeInput: () => void) {
       send = message => write(JSON.stringify(message) + '\n');
       end = closeInput;

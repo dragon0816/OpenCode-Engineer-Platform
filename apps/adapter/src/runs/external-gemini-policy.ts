@@ -39,7 +39,7 @@ export function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: 
     if (readFileSync(resolve(cwd, path), 'utf8') !== content) {
       throw new Error('Gemini policy does not contain the expected deny rules');
     }
-    return { args: geminiRunWithPolicy(policy.flags, path), dispose };
+    return { args: [...geminiRunWithPolicy(policy.flags, path), ...args.slice(index + 2)], dispose };
   } catch (error) {
     dispose();
     throw error;
