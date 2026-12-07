@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve, win32 } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { cliArgs } from '../../apps/adapter/src/runs/external-cli.ts';
@@ -88,6 +88,17 @@ function installedGeminiBundle() {
   }
 }
 
+// Where Gemini 0.71 writes a file_path (from the review probe): resolveDefensiveToolPath strips NULs and may strip a
+// leading `@`, the path is resolved against the folder, then resolveToRealPath percent-decodes and resolves it again.
+function geminiTarget(cwd: string, filePath: string) {
+  let path = filePath.replace(/\0/g, '');
+  if (!existsSync(win32.resolve(cwd, path)) && path.startsWith('@') && path.length > 1) path = path.substring(1).replace(/^[\\/]+/, '');
+  let target = win32.resolve(cwd, path);
+  try { if (target.startsWith('file://')) target = new URL(target).pathname; target = decodeURIComponent(target); } catch { /* As Gemini. */ }
+  return win32.resolve(target);
+}
+const insideFolder = (folder: string, path: string) => path.toLowerCase().startsWith(folder.toLowerCase() + '\\');
+
 test('installed Gemini policy engine enforces OEP denies against its own allows and YOLO', async t => {
   const bundle = installedGeminiBundle();
   if (!bundle) { t.skip('No local Gemini CLI bundle with policy engine exports'); return; }
@@ -119,35 +130,62 @@ test('installed Gemini policy engine enforces OEP denies against its own allows 
                 assert.equal(await decision(tool, { file_path }), 'deny', file_path);
               }
               // Writes stay in the run's own folder (here `root`), by absolute or relative path (DECISIONS 2026-12-07).
-              assert.equal(await decision(tool, { file_path: join(root, 'readme.md'), content: '.gemini/GEMINI.md' }), 'allow');
-              assert.equal(await decision(tool, { file_path: join(root, 'my.gemini', 'GEMINI.md') }), 'allow');
-              assert.equal(await decision(tool, { file_path: 'docs/readme.md' }), 'allow');
-              assert.equal(await decision(tool, { file_path: './docs/readme.md' }), 'allow');
-              assert.equal(await decision(tool, { file_path: 'a' }), 'allow');
-              // Gemini drops a rule it cannot load without a word, so every spelling that leaves the folder is checked here.
-              for (const file_path of ['/workspace/readme.md', root + '\\..\\readme.md', root + '\\.\\..\\x.txt', root + '\\\\x.txt',
+              const allowed = [join(root, 'readme.md'), join(root, 'my.gemini', 'GEMINI.md'), 'docs/readme.md', './docs/readme.md', 'a',
+                'README.md', 'sub/x.txt'];
+              for (const file_path of allowed) assert.equal(await decision(tool, { file_path }), 'allow', file_path);
+              // Path rules read the path only: the content or replaced text may hold URLs, `~`, `%`, `..` or a final dot.
+              for (const text of ['See https://example.test/a//b.', 'home ~ folder', '50%2E done', '..\\up', 'C:\\x:y']) {
+                const args: Record<string, string> = tool === 'write_file' ? { file_path: join(root, 'readme.md'), content: text }
+                  : { file_path: join(root, 'readme.md'), old_string: text, new_string: text };
+                assert.equal(await decision(tool, args), 'allow', text);
+              }
+              // Gemini drops a rule it cannot load without a word, so every spelling that leaves the folder is checked here,
+              // including the review probe's percent-encoded, Unicode and device spellings (N1).
+              const leaving = ['/workspace/readme.md', root + '\\..\\readme.md', root + '\\.\\..\\x.txt', root + '\\\\x.txt',
                 root + '\\x.txt.', root + '\\x.txt ', root + '\\sub.\\x.txt', root + '\\PROGRA~1\\x.txt', root + '\\x.txt:hidden',
-                '\\\\?\\' + root + '\\x.txt', '..\\readme.md', '../readme.md', 'a/../../x.txt', 'C:readme.md', '@C:\\readme.md',
-                '@/x.txt', '\\x.txt', 'a.\\x.txt']) {
-                assert.equal(await decision(tool, { file_path }), 'deny', file_path);
+                '\\\\?\\' + root + '\\x.txt', '..\\readme.md', '../readme.md', 'a/../../x.txt', 'a\\..\\..\\x', 'a/..', '...\\x',
+                'C:readme.md', '@C:\\readme.md', '@/x.txt', '\\x.txt', 'a.\\x.txt', '~\\x', 'a~1\\x',
+                'a%2F..%2F..%2Fproject%2Fx.txt', 'a%5C..%5C..%5Cproject%5Cx.txt', '%2E%2E%2Fproject%2Fx.txt',
+                'x%2F%2E%2E%2F%2E%2E%2Fproject%2Fx', '%43%3A%5CWindows%5Cx', 'ab%3Ax', root + '\\a%2F..%2F..%2Fx.txt',
+                '\\\\server\\share\\x', 'file:///C:/x'];
+              for (const file_path of leaving) assert.equal(await decision(tool, { file_path }), 'deny', file_path);
+              // Whatever else the policy allows, Gemini writes it inside the run's folder.
+              for (const file_path of [...allowed, ...leaving, '\uFF0E\uFF0E\\x', '\u2025\\x', '\u00A0\\x.txt', 'a\u0000\\..\\..\\x',
+                'a\u0000/../x', '@sub/x', '.gemini/x', ' \\x.txt', ' /x.txt']) {
+                if (await decision(tool, { file_path }) === 'allow') assert.ok(insideFolder(root, geminiTarget(root, file_path)), file_path);
               }
             }
           }
         }
       } finally { staged.dispose(); }
     }
-    // With folders read in place, the secret-name read rule loads and denies only those names.
-    const staged = stageGeminiPolicy(cliArgs('gemini_cli', 'run', undefined, undefined, '0.71.1'), { root, flags }, root, [root]);
+    // With folders read in place: replace takes absolute paths in the run's folder only, because it looks a relative path
+    // up in every workspace folder, the project's too (N2); and the secret-name read rule loads and denies only those names.
+    const work = join(root, 'work');
+    const project = join(root, 'project');
+    mkdirSync(work);
+    const staged = stageGeminiPolicy(cliArgs('gemini_cli', 'run', undefined, undefined, '0.71.1'), { root, flags }, work, [project]);
     try {
-      const paths = flags.map(flag => [resolve(root, staged.args[staged.args.indexOf(flag) + 1])]);
+      const paths = flags.map(flag => [resolve(work, staged.args[staged.args.indexOf(flag) + 1])]);
       const engine = new PolicyEngine(await createPolicyEngineConfig({ tools, policyPaths: paths[0], adminPolicyPaths: paths[1] },
         ApprovalMode.YOLO, defaultPolicies, false));
-      const read = async (args: Record<string, unknown>) => (await engine.check({ name: args.paths ? 'read_many_files' : 'read_file', args })).decision;
-      assert.equal(await read({ absolute_path: join(root, 'project', 'notes.txt') }), 'allow');
-      for (const name of ['.env', '.git\\config', 'server.pem', 'AGENTS.md', '.mcp.json', 'secrets\\token.txt']) {
-        assert.equal(await read({ absolute_path: join(root, 'project', name) }), 'deny', name);
+      const decision = async (name: string, args: Record<string, unknown>) => (await engine.check({ name, args })).decision;
+      const edit = { old_string: 'synthetic', new_string: 'edited' };
+      assert.equal(await decision('replace', { file_path: join(work, 'src', 'app.ts'), ...edit }), 'allow');
+      for (const file_path of ['src/app.ts', './src/app.ts', 'app.ts', join(project, 'src', 'app.ts')]) {
+        assert.equal(await decision('replace', { file_path, ...edit }), 'deny', file_path);
       }
-      assert.equal(await read({ paths: [join(root, 'a.txt'), join(root, '.env')] }), 'deny');
+      assert.equal(await decision('write_file', { file_path: 'src/app.ts', content: 'synthetic' }), 'allow');
+      assert.equal(await decision('write_file', { file_path: join(project, 'src', 'app.ts'), content: 'synthetic' }), 'deny');
+      const read = (args: Record<string, unknown>) => decision(args.paths ? 'read_many_files' : 'read_file', args);
+      assert.equal(await read({ file_path: join(project, 'notes.txt') }), 'allow');
+      assert.equal(await read({ file_path: join(project, '50% plan.txt') }), 'allow');
+      for (const name of ['.env', '.git\\config', 'server.pem', 'AGENTS.md', '.mcp.json', 'secrets\\token.txt', '%2Eenv', '%2egit\\config',
+        'sub%5C.env']) {
+        assert.equal(await read({ file_path: join(project, name) }), 'deny', name);
+      }
+      assert.equal(await read({ paths: [join(project, 'a.txt'), join(project, '.env')] }), 'deny');
+      assert.equal(await read({ paths: [join(project, '%2Eenv')] }), 'deny');
     } finally { staged.dispose(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

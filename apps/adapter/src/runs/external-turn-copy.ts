@@ -184,10 +184,14 @@ export async function stageHelperTurn(root: string, snapshot: Snapshot, previous
     files.set(projectIndexFile, { data, sha256: sha256(data) });
     project = { root: bound.root, identity: bound.identity, startedAt };
   }
-  const prompt = task + projectAccessPrompt(snapshot, projectIndex);
   const folders = directories(files.keys(), true);
   const pathCount = files.size + folders.size;
   const work = previous?.work ?? workingDirectory(root, snapshot.provider, snapshot.sessionId);
+  const access = projectAccessPrompt(snapshot, projectIndex);
+  // Gemini's replace looks a relative path up in every folder it reads, the project's too, so its policy takes absolute
+  // edit paths only (external-gemini-policy.ts).
+  const prompt = task + access + (access && snapshot.provider === 'gemini_cli'
+    ? `\nWrite and edit files by their absolute path in your current folder (${work.root}), never by a relative path.` : '');
   const index = previous?.index ?? new Map();
   if (snapshot.provider === 'gemini_cli') await recoverGeminiKeyAuth(work.root, work.inode);
   check();

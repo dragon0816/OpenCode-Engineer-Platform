@@ -156,7 +156,10 @@ test('Gemini writes only below its own folder, whatever the spelling, and never 
       assert.equal(write(join(work, 'notes.txt').toUpperCase()), 'allow');
       assert.equal(write(work.replaceAll('\\', '/') + '/notes.txt'), 'allow');
       assert.equal(decide('replace', 'file_path', join(work, 'notes.txt')), 'allow');
-      // Headless Gemini resolves a relative path against its current folder, the edit area.
+      // write_file resolves a relative path against Gemini's current folder, the edit area. replace looks a relative path
+      // up in every folder Gemini reads, the project's too, so it takes absolute edit-area paths only (N2).
+      assert.equal(decide('replace', 'file_path', 'notes.txt'), 'deny');
+      assert.equal(decide('replace', 'file_path', '3_gamma/readme.md'), 'deny');
       assert.equal(write('notes.txt'), 'allow');
       assert.equal(write('3_gamma\\readme.md'), 'allow');
       assert.equal(write('./3_gamma/readme.md'), 'allow');
@@ -170,14 +173,14 @@ test('Gemini writes only below its own folder, whatever the spelling, and never 
         work + '\\x.txt.', work + '\\x.txt ', work + '\\sub.\\x.txt', work + '\\PROGRA~1\\x.txt', work + '\\x.txt:hidden',
         '\\\\?\\' + work + '\\x.txt', '\\\\.\\' + work + '\\x.txt', work + '\\.gemini\\settings.json',
         '..\\project\\x.txt', '../x.txt', 'a\\..\\..\\x.txt', '.gemini\\settings.json', 'C:x.txt', '@C:\\x.txt', '@/x.txt', '\\x.txt',
-        '/x.txt', 'a.\\x.txt', 'PROGRA~1\\x.txt']) {
+        '/x.txt', 'a.\\x.txt', 'PROGRA~1\\x.txt', 'a%2F..%2F..%2Fproject%2Fx.txt', '%2E%2E%5Cx.txt', work + '\\a%5C..%5C..%5Cx.txt']) {
         assert.equal(write(path), 'deny', path);
       }
       // Reading secret-bearing names is denied as the copy step used to leave them out (M4).
-      const read = (path: string) => decide('read_file', 'absolute_path', path);
+      const read = (path: string) => decide('read_file', 'file_path', path);
       assert.equal(read(join(project, '3_gamma', 'readme.md')), 'allow');
       for (const name of ['.env', '.env.local', '.ENV', 'server.pem', 'id.KEY', 'credentials.json', 'secrets\\token.txt',
-        '.git\\config', '.ssh\\id_rsa', '.oep\\TASKS.md', 'AGENTS.md', '.mcp.json']) {
+        '.git\\config', '.ssh\\id_rsa', '.oep\\TASKS.md', 'AGENTS.md', '.mcp.json', '%2Eenv', '%2egit\\config']) {
         assert.equal(read(join(project, name)), 'deny', name);
       }
       assert.equal(decide('read_many_files', 'paths', [join(project, 'a.txt'), join(project, '.env')]), 'deny');

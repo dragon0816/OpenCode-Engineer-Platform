@@ -17,18 +17,25 @@ const anyCase = (text: string) => [...text].map(char => /[a-z]/i.test(char) ? `[
 // One folder as Gemini serializes it: any letter case and either separator.
 const geminiFolder = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]+/).map(anyCase).join(separator);
 const writeTools = ['write_file', 'replace'];
+// A pattern inside the file_path argument only. Each top-level argument sits between NULs, so the file content or the
+// replaced text (`content`, `old_string`, `new_string`) never matches a path rule.
+const inPath = (pattern: string) => String.raw`\x00"file_path":"[^\x00]*` + pattern;
 // Path spellings that name another place than they seem to under Windows rules: `.` and `..` segments, doubled
-// separators (which also covers \\?\ and \\.\ prefixes), 8.3 short names (`~`), a trailing dot or space in a name, and
-// a colon after the drive (alternate data streams), and a relative path that starts by going up.
+// separators (which also covers \\?\ and \\.\ prefixes), 8.3 short names (`~`), a trailing dot or space in a name,
+// a colon after the drive (alternate data streams), a relative path that starts by going up, and any `%`: Gemini
+// percent-decodes a path before it writes (`a%2F..%2F..%2Fx`).
 export const geminiWriteBypass = [
-  separator + String.raw`\.\.?(?:/|\\\\|"\x00)`,
+  inPath(separator + String.raw`\.\.?(?:/|\\\\|"\x00)`),
   String.raw`\x00"file_path":"\.\.(?:/|\\\\|"\x00)`,
-  separator + separator,
-  '~',
+  inPath(separator + separator),
+  inPath('~'),
   // A name ending in a dot or space; a `.` segment after a separator is the first rule, and a leading `./` stays relative.
-  String.raw`[^/\\\x00"][. ](?:/|\\\\|"\x00)`,
+  inPath(String.raw`[^/\\\x00"][. ](?:/|\\\\|"\x00)`),
   String.raw`\x00"file_path":"[^\x00"]{2,}:`,
+  inPath('%'),
 ];
+// A percent escape in a read tool's arguments: Gemini decodes it, so `%2Eenv` would name `.env`.
+const percentEscape = '%[0-9a-fA-F]{2}';
 // The names the project copy used to leave out (blockedExternalName), wherever they appear in a read tool's arguments.
 const secretName = String.raw`(?:/|\\\\|")(?:` + [
   String.raw`\.(?:` + ['git', 'env', 'ssh', 'claude', 'codex'].map(anyCase).join('|') + String.raw`)(?:[./"]|\\\\)`,
@@ -57,12 +64,14 @@ export function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: 
     ...geminiWriteBypass.map(argsPattern => ({ toolName: writeTools, ...deny, argsPattern })),
     { toolName: writeTools, decision: 'allow', priority: 990, argsPattern: String.raw`\x00"file_path":"` + geminiFolder(cwd) + separator +
       String.raw`[^\x00"]+"\x00` },
-    // Headless Gemini resolves a relative path against its current folder. A drive (also `C:x`, a colon as second
+    // write_file resolves a relative path against Gemini's current folder. A drive (also `C:x`, a colon as second
     // character), a leading separator or a leading `@` (Gemini strips it, so `@C:\x` would be absolute) is not relative.
-    // Gemini silently drops a rule with a lookahead, so the pattern spells this out.
-    { toolName: writeTools, decision: 'allow', priority: 990, argsPattern: String.raw`\x00"file_path":"[^\x00"/\\@](?:"|[^\x00":][^\x00"]*")\x00` },
+    // `replace` looks a relative path up in every workspace folder, the project's too, so with folders read in place it
+    // takes absolute paths here only. Gemini silently drops a rule with a lookahead, so the pattern spells this out.
+    { toolName: readOnly.length ? ['write_file'] : writeTools, decision: 'allow', priority: 990,
+      argsPattern: String.raw`\x00"file_path":"[^\x00"/\\@](?:"|[^\x00":][^\x00"]*")\x00` },
     { toolName: writeTools, decision: 'deny', priority: 980 },
-    ...readOnly.length ? [{ toolName: ['read_file', 'read_many_files'], ...deny, argsPattern: secretName }] : [],
+    ...readOnly.length ? [secretName, percentEscape].map(argsPattern => ({ toolName: ['read_file', 'read_many_files'], ...deny, argsPattern })) : [],
   ];
   const include = args.flatMap((arg, position) => arg === '--include-directories' ? [arg, args[position + 1]] : []);
   const content = rules.map(rule =>

@@ -178,7 +178,11 @@ if (provider === 'antigravity_cli') {
   if (gemini) {
     const searchOnly = legacyGemini || policyOnlyGemini || mode === 'gemini-proxy' || mode === 'gemini-env-file';
     const blocked = ['run_shell_command', 'save_memory', ...(searchOnly ? ['web_fetch'] : [])];
-    if (projectRoot) assert.ok(included.includes(projectRoot));
+    if (projectRoot) {
+      assert.ok(included.includes(projectRoot));
+      // Gemini's replace looks a relative path up in the project too, so it is told to edit by absolute path (review N2).
+      assert.ok(access.includes(`Write and edit files by their absolute path in your current folder (${process.cwd()}), never by a relative path.`));
+    }
     // Without a policy, a Gemini that may read the project loses its write tools.
     const excluded = [...blocked, ...(included.length ? ['write_file', 'replace'] : [])];
     if (legacyGemini || geminiHelpFailed) assert.deepEqual(flags, [...geminiRun, '--exclude-tools', excluded.join(',')]);
@@ -201,6 +205,10 @@ if (provider === 'antigravity_cli') {
       assert.equal(decide('write_file', join(process.cwd(), 'notes.txt')), 'allow');
       assert.equal(decide('write_file', join(process.cwd(), '..', 'notes.txt')), 'deny');
       if (projectRoot) assert.equal(decide('write_file', join(projectRoot, 'notes.txt')), 'deny');
+      if (included.length) {
+        assert.equal(decide('replace', 'notes.txt'), 'deny');
+        assert.equal(decide('replace', join(process.cwd(), 'notes.txt')), 'allow');
+      }
       // Secret-bearing names are denied to the read tools when the helper reads folders in place.
       assert.equal(rule.some(entry => entry.toolName.includes('read_file')), included.length > 0);
     }
