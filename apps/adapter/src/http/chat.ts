@@ -58,7 +58,7 @@ import { verifiedExternalOutput } from '../runs/external-copy.ts';
 import { workspaceTask } from '../runs/workspace-task.ts';
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import type { Provider, Snapshot } from '../runs/external-ledger.ts';
-import { conversationTurns, gatewayHelperTurns, helperHandoff, resumableTurn, type TranscriptMessage } from '../runs/helper-handoff.ts';
+import { conversationTurns, gatewayHelperTurns, handoffText, helperHandoff, resumableTurn, type TranscriptMessage } from '../runs/helper-handoff.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { ExternalTiming } from '../runs/external-timing.ts';
 import type { WriterJob } from '../runs/project-writer-jobs.ts';
@@ -1224,7 +1224,7 @@ export class ChatService {
         const worker = this.delegations?.externalWorker();
         if (!worker) throw new DelegationError('external-helper-unavailable');
         worker.requiresReady(source);
-        const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, source, input, reply, this.attachments,
+        const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, source, input, this.helperQuote(reply), this.attachments,
           this.workspace(session), signal, this.references, timing, true, projectDelegation?.current);
         signal.throwIfAborted();
         if (this.switching.has(session.id)) throw new HttpError(409, 'model-changing');
@@ -2018,7 +2018,7 @@ export class ChatService {
     const capture = async (includeContent = false) => {
       check();
       this.executionOwner(session, channel, Boolean(delegation));
-      const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, item.provider, input, this.store.reply(run.id),
+      const snapshot = await externalTurnSnapshot(this.ledger, this.store, session, item.provider, input, this.helperQuote(this.store.reply(run.id)),
         this.attachments, this.workspace(session), signal, this.references, timing, includeContent, delegation?.project?.current);
       if (snapshot.digest !== item.digest) throw new DelegationError('external-changed');
       return snapshot;
@@ -2176,6 +2176,14 @@ export class ChatService {
    * The native session a helper chat turn continues and the earlier conversation it is handed (owner decision 2026-12-07,
    * see helper-handoff.ts). Called after the turn's input was checked, so whatever stops a helper from running stops this.
    */
+  /**
+   * A quoted earlier reply as a helper receives it: masked like the conversation handoff instead of refused, so quoting
+   * a Gateway reply and the automatic handoff share one sanitizer (owner decision 2026-12-07).
+   */
+  private helperQuote(reply: { id: string; text: string } | undefined) {
+    return reply && { ...reply, text: handoffText(reply.text, this.runtime.redact) };
+  }
+
   private async helperContinuity(session: WebSession, runId: string, provider: Provider, scope: string) {
     const runs = this.store.turns(session.id);
     const own = resumableTurn(runs, runId, provider, scope);

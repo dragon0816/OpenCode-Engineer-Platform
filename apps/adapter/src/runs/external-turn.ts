@@ -45,12 +45,9 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   const text = Buffer.from(input.text);
   qualify('message', text);
   const quote = reply ? Buffer.from(reply.text) : undefined;
-  // A prior answer may incorporate knowledge or file reads that are outside this turn's evidence.
-  if (quote) {
-    const prior = store.turns(session.id).find((run) => run.submissionID === reply!.id || run.id + '-external-reply' === reply!.id);
-    if (prior?.external?.includesSources !== false) throw new DelegationError('external-reference-unverified');
-    qualify('quoted message', quote);
-  }
+  // A quoted earlier reply arrives already masked like the conversation handoff (chat.ts helperQuote): since the owner
+  // shares the conversation across AI switches, a Gateway reply is no longer refused for its sources (2026-12-07).
+  if (quote) qualify('quoted message', quote);
   const prompt = quote ? Buffer.concat([text, Buffer.from('\n\nQuoted message:\n'), quote]) : text;
   if (prompt.byteLength > maxExternalInput) throw new DelegationError('external-input-limit');
   const buffers: Buffer[] = [prompt];

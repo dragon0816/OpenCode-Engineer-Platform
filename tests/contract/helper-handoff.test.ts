@@ -237,3 +237,17 @@ test('helper exchanges in a Gateway request are bounded, whole and counted', () 
   // No helper turns: the request is unchanged.
   assert.deepEqual(withHelperTurns(messages, [], () => 0), { messages, added: 0 });
 });
+
+test('a quoted Gateway reply reaches a helper masked like the handoff instead of being refused (owner decision 2026-12-07)', async () => {
+  const { readFileSync } = await import('node:fs');
+  const turn = readFileSync(new URL('../../apps/adapter/src/runs/external-turn.ts', import.meta.url), 'utf8');
+  const chat = readFileSync(new URL('../../apps/adapter/src/http/chat.ts', import.meta.url), 'utf8');
+  // The old refusal of a quote whose reply may carry sources is gone; delegation keeps its own task check (delegation.ts).
+  assert.doesNotMatch(turn, /external-reference-unverified/);
+  // Both snapshot paths (acceptance and execution) pass the same masked quote, so their digests still agree.
+  assert.equal(chat.match(/externalTurnSnapshot\([^;]*this\.helperQuote\(/g)?.length, 2);
+  const quoted = handoffText(`Answer.\n${plantedSecret}\n${keyLine('BEGIN', 'RSA ')}\nMIIEsynthetic\n${keyLine('END', 'RSA ')}`, identity);
+  assert.match(quoted, /^Answer\./);
+  assert.doesNotMatch(quoted, new RegExp(plantedSecret));
+  assert.doesNotMatch(quoted, /MIIEsynthetic/);
+});
