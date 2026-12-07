@@ -11,7 +11,8 @@ const fakeCli = fileURLToPath(new URL('./fake-cli.mjs', import.meta.url));
 
 // Runs the real direct launcher against fake-cli.mjs. Each provider's CLI is a .cmd launcher, like the ones npm installs,
 // on its configured path; fake.mode() rewrites the launchers. The launcher never searches the test computer.
-export function directCliFixture(root: string, geminiCredentials?: CredentialEnvironment, options?: Pick<DirectHelperOptions, 'loginTimeoutMs'>) {
+export function directCliFixture(root: string, geminiCredentials?: CredentialEnvironment,
+  options?: Pick<DirectHelperOptions, 'loginTimeoutMs' | 'antigravityProbeMs'>) {
   const profile = join(root, 'owner-profile');
   const bin = join(profile, 'bin');
   mkdirSync(bin, { recursive: true });

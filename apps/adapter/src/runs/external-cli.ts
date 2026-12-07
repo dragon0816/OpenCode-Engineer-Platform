@@ -12,7 +12,8 @@ export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 
 export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' | 'remove-key' } | { action: 'key'; key: string };
 // Why the last check could not finish: it ran out of time, or the CLI could not be started or read. It carries no
 // paths or provider output.
-export type HelperIssue = 'timeout' | 'failed' | 'options-probe-failed' | 'options-probe-timeout' | 'antigravity-settings-rejected';
+export type HelperIssue = 'timeout' | 'failed' | 'options-probe-failed' | 'options-probe-timeout' |
+  'antigravity-settings-rejected' | 'antigravity-preparing' | 'antigravity-cleanup-pending';
 export type HelperStatus = {
   installation: 'unknown' | 'missing' | 'detected' | 'unsupported';
   issue?: HelperIssue;
@@ -41,7 +42,8 @@ export const helperDoctorReason = (status: HelperStatus, provider?: Provider) =>
     status.installation === 'detected' && status.login !== 'signedIn' &&
       !(provider === 'antigravity_cli' && status.login === 'unknown') ? 'signed-out' :
     status.arguments ? 'arguments-rejected' : undefined);
-export const helperDoctorState = (status: HelperStatus, provider?: Provider) => helperReady(status) && !helperDoctorReason(status, provider) ? 'ok' :
+export const helperDoctorState = (status: HelperStatus, provider?: Provider) => status.issue === 'antigravity-preparing' ? 'unknown' :
+  helperReady(status) && !helperDoctorReason(status, provider) ? 'ok' :
   helperDoctorReason(status, provider) ? 'degraded' : 'unknown';
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];

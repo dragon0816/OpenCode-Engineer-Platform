@@ -59,7 +59,7 @@ const reasons: Record<DoctorArea, readonly string[]> = {
   'web-reading': ['edge-missing', 'profile-busy', 'handoff', 'timeout', 'unavailable'],
   settings: ['restart-required'],
   helpers: ['not-found', 'signed-out', 'timeout', 'failed', 'arguments-rejected', 'options-probe-failed', 'options-probe-timeout',
-    'gemini-key-read-failed', 'antigravity-settings-rejected'],
+    'gemini-key-read-failed', 'antigravity-settings-rejected', 'antigravity-preparing', 'antigravity-cleanup-pending'],
   marketplace: ['offline', 'sign-in-required', 'certificate-changed', 'certificate-expired', 'trust-required'],
   plugins: ['integrity', 'compatibility', 'mailbox-capacity', 'events-failed'],
   mcp: ['restart-required', 'test-failed', 'startup-not-ready', 'first-turn-unclassified'],

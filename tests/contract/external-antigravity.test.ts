@@ -72,7 +72,17 @@ test('Antigravity uses a successful ACP session as sign-in evidence', () => {
   assert.deepEqual(exchange.result(ok), { ...ok, stdout: 'ready' });
 });
 
-test('Antigravity handles a megabyte of tool output without charging it to the assistant reply', async t => {
+test('Antigravity authentication takes precedence over settings warnings', () => {
+  for (const message of [{ code: -32000, message: 'Synthetic sign-in' }, { code: -32603, message: 'Authentication required' }]) {
+    const exchange = antigravityExchange('synthetic');
+    exchange.start(() => {}, () => {});
+    exchange.receive(Buffer.from('Unknown setting agentMode\n'), 1);
+    exchange.receive(Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, error: message }) + '\n'));
+    assert.deepEqual(exchange.result(ok), { ...ok, stdout: 'signed-out' });
+  }
+});
+
+test('Antigravity discards oversized tool frames and continues beyond the old transport cap', async t => {
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'agy-transport-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const fake = join(root, 'transport.mjs');
@@ -85,7 +95,7 @@ test('Antigravity handles a megabyte of tool output without charging it to the a
     '  if (id === 1) send({id, result:{protocolVersion:1}});',
     '  else if (id === 2) send({id, result:{sessionId:"fixture"}});',
     '  else {',
-    '    update({sessionUpdate:"tool_call_update", content:[{type:"diff",oldText:"a".repeat(550000), newText:"b".repeat(550000)}]});',
+    '    for (let index = 0; index < 7; index++) update({sessionUpdate:"tool_call_update", content:[{type:"diff",oldText:"a".repeat(5000000), newText:"b".repeat(5000000)}]});',
     '    for (let index = 0; index < 1000; index++) update({sessionUpdate:"agent_thought_chunk", content:{type:"text",text:"Synthetic thought"}});',
     '    update({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"OK"}});',
     '    send({id, result:{stopReason:"end_turn"}});',
@@ -106,16 +116,47 @@ test('Antigravity bounds assistant bytes and unterminated frames separately', ()
   assert.equal(exchange.receive(Buffer.from(update('界'))), false);
   frame({ id: 3, result: { stopReason: 'end_turn' } });
   const next = turn();
-  assert.equal(next.exchange.receive(Buffer.alloc(8 * 1024 * 1024 + 1, 32)), false);
+  assert.equal(next.exchange.receive(Buffer.alloc(8 * 1024 * 1024 + 1, 32)), true);
+  assert.equal(next.exchange.receive(Buffer.from('\n')), true);
+  const oversized = turn();
+  assert.equal(oversized.exchange.receive(Buffer.from(update('a'.repeat(8 * 1024 * 1024)))), false);
 });
 
 test('Antigravity strips only provider OAuth shapes even when they span chunks', () => {
   const { exchange, frame, update } = turn();
   update('agent_message_chunk', 'Google: https://' + ['accounts', 'google', 'com'].join('.'));
-  update('agent_message_chunk', '/o/oauth2/auth?state=fixture. Token: ' + 'ya');
-  update('agent_message_chunk', '29.' + 'synthetic-fixture');
+  update('agent_message_chunk', '/o/oauth2/auth?state=fixture). Token: ' + 'ya');
+  update('agent_message_chunk', '29.' + 'synthetic-fixture.');
   frame({ id: 3, result: { stopReason: 'end_turn' } });
-  assert.deepEqual(JSON.parse(exchange.result(ok).stdout), { response: 'Google: [redacted] Token: [redacted]' });
+  assert.deepEqual(JSON.parse(exchange.result(ok).stdout), { response: 'Google: [redacted]). Token: [redacted].' });
+});
+
+test('Antigravity tries standard settings again when fallback does not make the CLI ready', {
+  skip: process.platform !== 'win32', timeout: 60_000,
+}, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'agy-compat-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fake = directCliFixture(root);
+  const executor = new ExternalExecutor(root, fake.launcher);
+  const signal = AbortSignal.timeout(40_000);
+  fake.mode('agy-settings-unusable');
+  assert.equal((await executor.refresh('antigravity_cli', signal)).login, 'unknown');
+  fake.mode('normal');
+  writeFileSync(join(root, 'antigravity-profile', 'home', '.gemini', 'fixture-ready'), 'Synthetic sign-in');
+  assert.deepEqual(await executor.refresh('antigravity_cli', signal), { installation: 'detected', version: '1.5.25', login: 'signedIn' });
+});
+
+test('Antigravity shares the status deadline with its compatibility retry and reports preparing', {
+  skip: process.platform !== 'win32', timeout: 60_000,
+}, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'agy-prep-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fake = directCliFixture(root, undefined, { antigravityProbeMs: 5000 });
+  fake.mode('agy-settings-slow');
+  const executor = new ExternalExecutor(root, fake.launcher);
+  const status = await executor.refresh('antigravity_cli', AbortSignal.timeout(40_000));
+  assert.deepEqual(status, { installation: 'detected', version: '1.5.25', login: 'unknown', issue: 'antigravity-preparing' });
+  assert.equal(helperDoctorState(status, 'antigravity_cli'), 'unknown');
 });
 
 test('Antigravity keeps proxy, trust and machine variables, and leaves unchanged settings in place', t => {
@@ -165,6 +206,37 @@ test('Antigravity keeps its settings if a file lock prevents replacement and res
   assert.notEqual(reset.environment.GEMINI_HOME, environment.GEMINI_HOME);
   assert.equal(existsSync(auth), false);
   assert.equal(readFileSync(other, 'utf8'), 'Keep this file');
+});
+
+test('Antigravity reset signs out with cleanup pending and retries the retired directory at startup', {
+  skip: process.platform !== 'win32', timeout: 60_000,
+}, async t => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR!, 'agy-retired-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const retired = join(root, 'antigravity-profile');
+  const { launcher } = directCliFixture(root);
+  const executor = new ExternalExecutor(root, launcher);
+  const signal = AbortSignal.timeout(40_000);
+  const { environment } = antigravityProfile(root, {});
+  writeFileSync(join(environment.GEMINI_HOME, 'fixture-ready'), 'Synthetic sign-in');
+  const remove = fs.rmSync;
+  const lock = t.mock.method(fs, 'rmSync', (path: Parameters<typeof remove>[0], options: Parameters<typeof remove>[1]) => {
+    if (path === retired) throw Object.assign(new Error('Synthetic locked profile'), { code: 'EPERM' });
+    remove(path, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await executor.authenticate('antigravity_cli', { action: 'logout' }, signal), {
+      installation: 'detected', version: '1.5.25', login: 'signedOut', issue: 'antigravity-cleanup-pending',
+    });
+    assert.equal(existsSync(retired), true);
+  } finally {
+    lock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  directCliFixture(root);
+  assert.equal(existsSync(retired), false);
+  assert.equal(existsSync(antigravityProfile(root, {}).environment.GEMINI_HOME), true);
 });
 
 test('Antigravity accepts a sign-in confirmed after the terminal exits with a nonzero code', {
