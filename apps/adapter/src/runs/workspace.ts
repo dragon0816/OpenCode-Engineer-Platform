@@ -134,8 +134,13 @@ export function batchWorkspaceChecks(paths: readonly string[], project?: { root:
 // Data roots can arrive in DOS 8.3 form. Expand the name independently of realpath's link resolution.
 export function inspectWorkspaceDirectory(path: string) {
   const full = resolve(path);
-  const expected = windowsAttributes(full, 'expand');
-  return { path: expected, info: inspectPath(full, true, expected) };
+  return inspectProbedDirectory(full, windowsAttributes(full, 'expand'));
+}
+
+// The caller already checked Windows reparse points and supplied the independently expanded path.
+export function inspectProbedDirectory(path: string, expanded: string) {
+  const expected = normalized(expanded) === normalized(path) ? path : expanded;
+  return { path: expected, info: inspectPath(path, true, expected) };
 }
 
 export const canonicalWorkspaceDirectory = (path: string) => inspectWorkspaceDirectory(path).path;

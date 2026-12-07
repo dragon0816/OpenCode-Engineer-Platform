@@ -621,8 +621,51 @@ def verify_permissions(path, identity, grant):
     return {}
 
 
+def folder_error_kind(error):
+    if isinstance(error, AclFailure):
+        return error.kind
+    if isinstance(error, OSError):
+        return {5: "acl-denied", 32: "busy", 33: "busy"}.get(getattr(error, "winerror", None), "worker-failed")
+    return "changed"
+
+
+def navigate(request):
+    operation = request["operation"]
+    path = request["path"]
+    if operation in ("attributes", "expand"):
+        from windows_probe import check_ancestry, expand
+        try:
+            if check_ancestry(path):
+                return {"path": expand(path) if operation == "expand" else path}
+        except (OSError, ValueError):
+            pass
+        return {"issue": "path"}
+    if operation not in ("verify", "explore"):
+        return {"issue": "request"}
+    identity = request["identity"]
+    try:
+        fixed_ntfs(path)
+        verify_permissions(path, identity, request["grant"])
+    except (OSError, ValueError) as error:
+        return {"issue": "acl", "reason": folder_error_kind(error)}
+    if operation == "verify":
+        return {"verified": True}
+    try:
+        return explore(path, project_inode(identity), {"path": request["relative"]})
+    except (OSError, ValueError) as error:
+        return {"issue": "entry", "reason": folder_error_kind(error)}
+
+
 if __name__ == "__main__":
     try:
+        if sys.argv[1:] == ["navigation"]:
+            for line in sys.stdin.buffer:
+                try:
+                    result = navigate(json.loads(line))
+                except (KeyError, TypeError, ValueError):
+                    result = {"issue": "request"}
+                print(json.dumps(result), flush=True)
+            sys.exit(0)
         if sys.argv[1:] == ['memory']:
             for line in sys.stdin.buffer:
                 path, identity, relative, request = json.loads(line)
@@ -655,8 +698,7 @@ if __name__ == "__main__":
         print(f"oep-acl:{error.kind}:{int(error.started)}", file=sys.stderr)
         sys.exit(1)
     except OSError as error:
-        kind = {5: "acl-denied", 32: "busy", 33: "busy"}.get(error.winerror, "worker-failed")
-        print(f"oep-acl:{kind}:0", file=sys.stderr)
+        print(f"oep-acl:{folder_error_kind(error)}:0", file=sys.stderr)
         sys.exit(1)
     except (ValueError, subprocess.SubprocessError):
         print("oep-acl:changed:0", file=sys.stderr)
