@@ -49,13 +49,15 @@ const loginLabel = ({ login, account, geminiKeySource, geminiGoogleSignInDiscont
   geminiGoogleSignInDiscontinued ? message('externalHelpers.status.geminiGoogleDiscontinued') :
     login === 'signedIn' && account ? message('externalHelpers.status.signedInAccount', { account }) : loginLabels[login];
 
-function geminiAiStudio() {
-  const link = node('a', message('externalHelpers.login.aiStudio'));
-  link.href = 'https://aistudio.google.com/apikey';
+function externalLink(label, href) {
+  const link = node('a', label);
+  link.href = href;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   return link;
 }
+
+const geminiAiStudio = () => externalLink(message('externalHelpers.login.aiStudio'), 'https://aistudio.google.com/apikey');
 
 export const modelChoice = (source, alias) => source === 'gateway' ? alias ?? '' : `external:${source}`;
 
@@ -693,12 +695,11 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     }
     if (!installed) group.append(node('p', message('externalHelpers.settings.installHelp', { name: setting.name })));
     const guide = installGuides[provider]();
-    const install = node('a', guide.link);
-    install.href = guide.href;
-    install.target = '_blank';
-    install.rel = 'noopener noreferrer';
-    group.append(install);
-    if (check.geminiGoogleSignInDiscontinued && !check.geminiKeySource) group.append(geminiAiStudio());
+    group.append(externalLink(guide.link, guide.href));
+    if (check.geminiGoogleSignInDiscontinued && !check.geminiKeySource) {
+      group.append(geminiAiStudio(), externalLink(message('externalHelpers.settings.antigravityMigration'),
+        'https://antigravity.google/docs/cli/gcli-migration/'));
+    }
     group.append(node('p', message('providers.cli-model', { name: setting.name })));
 
     // Enabling is one click: no warning dialog, terms checkbox or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).

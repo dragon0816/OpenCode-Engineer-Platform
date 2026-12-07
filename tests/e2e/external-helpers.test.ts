@@ -1003,11 +1003,36 @@ test('external CLIs run directly as the owner in the work folder and settle the 
       }
     });
 
-    await t.test('Gemini Code Assist retirement is reported on both the failure and the card', async () => {
+    await t.test('Gemini Code Assist retirement links to Antigravity and AI Studio in both locales', async () => {
       const { result } = await settle(intake('gemini_cli', 'reports code assist retirement'));
       assert.equal(result && result.reasonCode, 'external-cli-gemini-google-discontinued');
       assert.equal(external.status('gemini_cli').geminiGoogleSignInDiscontinued, true);
       assert.equal((await external.refresh('gemini_cli')).geminiGoogleSignInDiscontinued, true);
+
+      const uiRoot = dataDirectory();
+      const adapter = await startAdapter(uiRoot, helperAdapterRuntime(uiRoot), () => {}, true, undefined, undefined, { executor });
+      let page: Awaited<ReturnType<typeof chromium>> | undefined;
+      try {
+        page = await chromium(join(uiRoot, 'c'));
+        await page.command('Page.navigate', { url: adapter.pairURL() });
+        await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
+        await page.evaluate("document.querySelector('#open-settings').click()");
+        await page.evaluate("document.querySelector('#settings-nav [data-section=model]').click()");
+        const card = "document.querySelector('#provider-gemini_cli')";
+        const details = "document.querySelector('#provider-gemini_cli-detail')";
+        const migration = `${details}?.querySelector('a[href="https://antigravity.google/docs/cli/gcli-migration/"]')`;
+        await page.ready(migration);
+        for (const [locale, label] of [['en', 'Migrate to Antigravity'], ['zh-TW', '移轉至 Antigravity']] as const) {
+          await selectLocale(page, locale);
+          await page.ready(`${migration}?.textContent === ${JSON.stringify(label)}`);
+          if (!await page.evaluate(`${details}.checkVisibility()`)) await page.evaluate(`${card}.click()`);
+          assert.equal(await page.evaluate(`${migration}.checkVisibility() && ${migration}.target === '_blank'`), true);
+          assert.equal(await page.evaluate(`${details}.querySelector('a[href="https://aistudio.google.com/apikey"]').checkVisibility()`), true);
+        }
+      } finally {
+        await page?.close();
+        await adapter.close();
+      }
     });
 
     await t.test('helper changes use the main stream and exclude alternate stream content', async () => {

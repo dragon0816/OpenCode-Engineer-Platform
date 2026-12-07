@@ -1950,6 +1950,7 @@ export default {
   'externalHelpers.models.appliesToAssistant': "外部模型來源會套用到此智能體的所有對話。",
   'externalHelpers.settings.cursorInstall': "Cursor CLI 安裝說明",
   'externalHelpers.settings.geminiInstall': "Gemini CLI 安裝說明",
+  'externalHelpers.settings.antigravityMigration': "移轉至 Antigravity",
   'externalHelpers.settings.claudeInstall': "Claude Code 安裝說明",
   'externalHelpers.settings.codexInstall': "Codex CLI 安裝說明",
   'externalHelpers.settings.installHelp': "開啟「啟用」後，OEP 會為這台電腦目前的使用者自動安裝 {name}，不需要系統管理員權限。也可以依照下方說明自行安裝。",

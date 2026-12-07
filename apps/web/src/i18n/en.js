@@ -1950,6 +1950,7 @@ export default {
   'externalHelpers.models.appliesToAssistant': "The external model source applies to this assistant across its conversations.",
   'externalHelpers.settings.cursorInstall': "Cursor CLI installation guide",
   'externalHelpers.settings.geminiInstall': "Gemini CLI installation guide",
+  'externalHelpers.settings.antigravityMigration': "Migrate to Antigravity",
   'externalHelpers.settings.claudeInstall': "Claude Code installation guide",
   'externalHelpers.settings.codexInstall': "Codex CLI installation guide",
   'externalHelpers.settings.installHelp': "Turn on Enable and OEP installs {name} for the current user of this computer. No administrator rights are needed. You can also install it yourself with the guide below.",
