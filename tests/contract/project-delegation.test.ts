@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { allowsFolderCommand, grantsTerminal } from '../../apps/adapter/src/http/chat.ts';
@@ -12,6 +13,7 @@ import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
 import { helpers } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
+import { externalTurnSnapshot } from '../../apps/adapter/src/runs/external-turn.ts';
 import { WebStore, type WebSession } from '../../apps/adapter/src/runs/web-store.ts';
 import { guardedFixtureDirectory } from '../project-test-directory.ts';
 import { dataDirectory } from '../e2e/test-data.ts';
@@ -64,7 +66,14 @@ test('project helper delegation records model-written tasks and verifies the exi
   await f.create('project-writer', project);
   await f.create('project-lead', project, true);
   await f.create('different-project', guardedFixtureDirectory('oep-other-project-contract-'));
+  const lead = f.store.agents().find(agent => agent.id === 'project-lead')!;
+  f.store.updateAgent(lead.id, lead.revision, { modelSource: provider }, 'available');
   const projectTurn = f.start('project-lead');
+  const blocked = f.start('project-lead');
+  blocked.session.modelSelection = { provider, model: null };
+  assert.deepEqual(blocked.invoke(listSpecialistsTool, {}), { errorCode: 'DELEGATION_FORBIDDEN' });
+  projectTurn.session.modelSelection = { provider: 'gateway', model: projectTurn.session.alias };
+  f.store.saveConversationModel(projectTurn.session.id, projectTurn.session.modelSelection);
   const main = f.start('main');
   const task = 'Create the Python implementation from the supplied example.';
   const args = { specialistId: helperId, requestKey: 'synthetic-implementation', task };
@@ -82,6 +91,9 @@ test('project helper delegation records model-written tasks and verifies the exi
   const targets = projectTurn.invoke(listSpecialistsTool, {}) as { id: string; project: boolean; readOnly: boolean }[];
   assert.deepEqual(targets.map(({ id, project, readOnly }) => [id, project, readOnly]).sort(),
     [[helperId, true, false], ['project-writer', true, false]]);
+  const writer = f.store.agents().find(agent => agent.id === 'project-writer')!;
+  const model = { provider, model: 'sonnet', effort: 'high' } as const;
+  f.store.updateAgent(writer.id, writer.revision, { modelSource: provider, helperModel: model }, 'available');
   const receipt = projectTurn.invoke(delegateTool, args) as { delegationId: string };
   assert.equal(projectTurn.input.text.includes(task), false);
   assert.deepEqual(projectTurn.invoke(delegateTool, args), receipt);
@@ -94,6 +106,16 @@ test('project helper delegation records model-written tasks and verifies the exi
   assert.equal(work.effectClass, 'write');
   assert.deepEqual(work.payload.project, { agentId: 'project-writer', parentAgentId: 'project-lead',
     parentRevision: f.folders.get('project-lead')!.revision, revision: f.folders.get('project-writer')!.revision, writable: true, provider });
+  writeFileSync(join(project, 'example.txt'), 'Synthetic delegation input');
+  const session: WebSession = { id: randomUUID(), upstreamID: randomUUID(), agent: 'inspector', alias: 'synthetic',
+    project: 'default', createdAt: Date.now() };
+  f.store.createSession(session, undefined, { agentId: writer.id, workspaceID: f.store.defaultWorkspace(writer.id)!, origin: 'delegation' });
+  const snapshot = await externalTurnSnapshot(f.store, f.store, session, provider,
+    { id: randomUUID(), text: task, attachments: [], workbook: false, projectFiles: ['example.txt'] },
+    undefined, new AttachmentService(f.store), project, AbortSignal.timeout(15_000), undefined, undefined, true, () => true);
+  assert.deepEqual(snapshot.modelSelection, model);
+  assert.ok(snapshot.manifest.inputs.some(file => file.name === 'example.txt' && file.kind === 'workspace'));
+  assert.match(snapshot.content.toString(), /Synthetic delegation input/);
 });
 
 test('delegated terminal capability follows the admitted writable project scope', () => {

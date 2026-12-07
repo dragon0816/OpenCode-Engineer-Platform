@@ -591,7 +591,8 @@ async function reconcileUpgrade() {
         if (addAgentOrchestration) verifyEmptyAdditions(name, next.counts, webV39Empty);
         if (addChatWorkflowPreviews) verifyEmptyAdditions(name, next.counts, webV40Empty);
         if (addProjectAclPending) verifyEmptyAdditions(name, next.counts, webV41Empty);
-        if (addModelPicker) verifyEmptyAdditions(name, next.counts, webV43Empty);
+        if (addModelPicker) verifyEmptyAdditions(name, next.counts,
+          new Set([...webV43Empty].filter(table => !Object.hasOwn(prior.counts, table))));
         if (addGitEditions) verifyEmptyAdditions(name, next.counts, knowledgeV9Empty);
         if (addLiveSourceIndex) verifyEmptyAdditions(name, next.counts, knowledgeV11Empty);
         if (addLiveBlobIndex) verifySeedRows(name, newDb, next.counts, 'workflow_source_blobs',

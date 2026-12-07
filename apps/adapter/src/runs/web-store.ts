@@ -950,6 +950,10 @@ export class WebStore extends Ledger {
     return this.assistantHelperModel(agentID, provider) ?? { provider, model: provider === 'gateway' ? session.alias : null };
   }
 
+  conversationSource(agentID: string, session?: WebSession) {
+    return session?.modelSelection?.provider ?? this.agentModelSource(agentID);
+  }
+
   saveConversationModel(id: string, selection: ModelSelection) {
     this.db.prepare(`INSERT INTO web_conversation_models VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET selection=excluded.selection`)
       .run(id, JSON.stringify(selection));
