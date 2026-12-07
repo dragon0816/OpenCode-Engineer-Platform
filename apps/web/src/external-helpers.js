@@ -695,11 +695,14 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
     }
     if (!installed) group.append(node('p', message('externalHelpers.settings.installHelp', { name: setting.name })));
     const guide = installGuides[provider]();
-    group.append(externalLink(guide.link, guide.href));
+    const install = externalLink(guide.link, guide.href);
     if (check.geminiGoogleSignInDiscontinued && !check.geminiKeySource) {
-      group.append(geminiAiStudio(), externalLink(message('externalHelpers.settings.antigravityMigration'),
+      const migrationLinks = node('div');
+      migrationLinks.className = 'settings-actions';
+      migrationLinks.append(install, geminiAiStudio(), externalLink(message('externalHelpers.settings.antigravityMigration'),
         'https://antigravity.google/docs/cli/gcli-migration/'));
-    }
+      group.append(migrationLinks);
+    } else group.append(install);
     group.append(node('p', message('providers.cli-model', { name: setting.name })));
 
     // Enabling is one click: no warning dialog, terms checkbox or per-run confirmation (DECISIONS 2026-11-30, 1.0.23 gates).
