@@ -918,7 +918,9 @@ test('the adapter answers health requests during external project work', { timeo
   let adapter: Awaited<ReturnType<typeof startAdapter>> | undefined;
   const helper = memoryHelper(root, undefined, undefined, (work, prompt) => {
     const result = join(work, 'synthetic-result.txt');
-    if (prompt === 'Synthetic whole project review') {
+    // The second message carries the first exchange before it: this synthetic helper has no native session to resume.
+    if (prompt.endsWith("The owner's current message:\n\nSynthetic whole project review")) {
+      assert.match(prompt, /^\[OEP conversation handoff\][\s\S]*\]\nSynthetic project review\n/);
       assert.equal(readFileSync(result, 'utf8'), 'Synthetic first edit\n');
       assert.equal(existsSync(join(work, 'removed.txt')), false);
       writeFileSync(result, 'Synthetic second edit\n');

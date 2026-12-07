@@ -12,6 +12,8 @@ import { parse } from '@iarna/toml';
 import { fileURLToPath } from 'node:url';
 
 const [provider, mode, ...flags] = process.argv.slice(2);
+// The owner's message, after the earlier conversation OEP hands over once a conversation has more than one turn.
+const ownerTask = /^(?:\[OEP conversation handoff\][\s\S]*The owner's current message:\n\n)?Synthetic owner task/;
 const file = fileURLToPath(import.meta.url);
 const cursor = provider === 'cursor_agent';
 const gemini = provider === 'gemini_cli';
@@ -101,7 +103,7 @@ if (provider === 'antigravity_cli') {
     JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? 'claude.ai' : 'none', email: 'synthetic@example.test' }));
   process.exitCode = signedIn || cursor ? 0 : 1;
 } else if (mode === 'oep-help') {
-  assert.match(readFileSync(0, 'utf8'), /^Synthetic owner task/);
+  assert.match(readFileSync(0, 'utf8'), ownerTask);
   assert.equal(provider, 'codex_cli');
   const config = flags.find(flag => flag.startsWith('mcp_servers={ oep_help='));
   const { url, bearer_token_env_var: token } = parse(config).mcp_servers.oep_help;
@@ -121,7 +123,7 @@ if (provider === 'antigravity_cli') {
     { type: 'item.completed', item: { type: 'agent_message', text: `Synthetic help read Gateway status: ${gateway.issueCode}` } },
     { type: 'turn.completed' }]) console.log(JSON.stringify(event));
 } else if (mode?.startsWith('model-picker')) {
-  assert.match(readFileSync(0, 'utf8'), /^Synthetic owner task/);
+  assert.match(readFileSync(0, 'utf8'), ownerTask);
   const selected = flags[flags.indexOf('--model') + 1];
   const expected = { codex_cli: 'synthetic-codex', cursor_agent: 'synthetic-cursor', gemini_cli: 'synthetic-gemini', claude_code: 'opus' };
   if (mode === 'model-picker-automatic') {
@@ -140,7 +142,9 @@ if (provider === 'antigravity_cli') {
   } else if (gemini) console.log(JSON.stringify({ response: text, stats: {} }));
   else console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text }));
 } else {
-  const task = readFileSync(0, 'utf8');
+  const received = readFileSync(0, 'utf8');
+  // Each case is chosen by the owner's current message, never by an earlier message in the handed-over conversation.
+  const task = received.replace(/^\[OEP conversation handoff\][\s\S]*The owner's current message:\n\n/, '');
   if (mode === 'orchestration') {
     assert.equal(provider, 'claude_code');
     assert.equal(flags[flags.indexOf('--tools') + 1], 'Read,Glob,Grep,Edit,Write,Agent,WebSearch,WebFetch');
@@ -164,7 +168,7 @@ if (provider === 'antigravity_cli') {
     emit('Added two unittest cases. ' + 'Synthetic detail. '.repeat(170) + 'END OF HELPER REPLY');
     process.exit(0);
   }
-  assert.match(task, /^Synthetic owner task/);
+  assert.match(task, ownerTask);
   if (gemini) {
     const searchOnly = legacyGemini || policyOnlyGemini || mode === 'gemini-proxy' || mode === 'gemini-env-file';
     const blocked = ['run_shell_command', 'save_memory', ...(searchOnly ? ['web_fetch'] : [])];
@@ -189,7 +193,7 @@ if (provider === 'antigravity_cli') {
       const sha = createHash('sha256').update(geminiKey).digest('hex');
       assert.equal(sha, process.env.SYNTHETIC_GEMINI_KEY_DIGEST);
       assert.equal(process.argv.some(arg => arg.includes(geminiKey)), false);
-      assert.equal(task.includes(geminiKey), false);
+      assert.equal(received.includes(geminiKey), false);
       assert.equal(process.env.GOOGLE_API_KEY, undefined);
       assert.equal(process.env.GOOGLE_GENAI_USE_GCA, undefined);
       assert.equal(process.env.GOOGLE_GENAI_USE_VERTEXAI, undefined);
