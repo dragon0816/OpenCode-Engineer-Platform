@@ -50,7 +50,7 @@ test('the built-in model list only stands in until the gateway answers /v1/model
       try {
         const api = await webAPI(app.pairURL());
         type Settings = { discoveredAt: number | null; choices: string[]; selected: string[]; configuredDefaultAlias: string;
-          restartRequired: boolean };
+          restartRequired: boolean; gatewayAvailable?: boolean };
         const settings = async () => await (await api.get('/api/settings/model')).json() as Settings;
         const until = async (check: (value: Settings) => boolean) => {
           const deadline = Date.now() + 20_000;
@@ -74,6 +74,16 @@ test('the built-in model list only stands in until the gateway answers /v1/model
         assert.deepEqual(runtime.aliases, ['gpt-5.4-mini']);
         assert.equal(runtime.alias, 'gpt-5.4-mini');
         assert.equal(runtime.modelsCurrent, true);
+
+        // A stopped Gateway is visible even when the last model health check succeeded.
+        assert.equal(after.gatewayAvailable, true);
+        const beforeStop = asked.length;
+        listing = false;
+        await until(value => value.gatewayAvailable === false);
+        listing = true;
+        await until(value => value.gatewayAvailable === true);
+        assert.equal(asked.length, beforeStop, 'connection observations do not send prompts');
+
         const mark = asked.length;
         assert.equal((await api.post('/api/settings/model/recheck', {})).status, 200);
         assert.deepEqual(asked.slice(mark), ['gpt-5.4-mini'], 'health checks no longer send the unserved built-in');

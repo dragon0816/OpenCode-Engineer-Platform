@@ -36,6 +36,66 @@ import { webAPI } from './web-api.ts';
 import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
 
+test('an empty Main conversation can choose a helper and reach Doctor with the Gateway down', { timeout: 90_000 }, async () => {
+  const root = dataDirectory();
+  const { executor, launched } = memoryHelper(root);
+  const initial = 'synthetic-default';
+  const alternate = 'synthetic-alternate';
+  const runtime = Object.assign(helperAdapterRuntime(root, initial), {
+    aliases: [initial, alternate], builtInAliases: [initial, alternate], gatewayReachable: false,
+    aliasHealth: () => [initial, alternate].map(alias => ({ alias, healthy: false })),
+  });
+  const adapter = await startAdapter(root, runtime, () => {}, true, undefined, undefined, { executor });
+  let page: Awaited<ReturnType<typeof chromium>> | undefined;
+  try {
+    const api = await webAPI(adapter.pairURL());
+    page = await chromium(join(root, 'c'));
+    const element = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
+    const click = async (selector: string) => {
+      await page!.ready(`${element(selector)}?.checkVisibility() && !${element(selector)}.disabled`, 25_000);
+      await page!.evaluate(`${element(selector)}.click()`);
+    };
+    const model = element('#session-alias');
+    const recovery = element('#session-gateway-reason');
+    await page.command('Page.navigate', { url: adapter.pairURL() });
+    await page.ready(`${recovery}?.checkVisibility() && !${model}.disabled`, 25_000);
+    assert.equal(await page.evaluate('Boolean(document.querySelector("#gateway-setup[open]"))'), false);
+    assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
+    assert.equal(await page.evaluate(`${model}.value`), initial);
+    await page.evaluate(`${model}.value = ${JSON.stringify(alternate)}; ${model}.dispatchEvent(new Event('change'))`);
+    await page.ready(`${model}.value === ${JSON.stringify(alternate)} && !${model}.disabled`);
+    assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
+    await selectLocale(page, 'zh-TW');
+    await page.ready(`${recovery}.textContent.includes('目前無法使用 Gateway')`);
+    await click('#session-gateway-action');
+    await page.ready(`${element('#provider-codex_cli-detail')}?.checkVisibility()`);
+    await click('#settings-nav [data-section="about"]');
+    await click('#open-doctor');
+    await page.ready(`${element('#doctor-panel')}?.open && ${element('[data-doctor-area="gateway"]')}?.checkVisibility()`);
+    await page.evaluate(`${element('#doctor-panel')}.close()`);
+    await click('#close-settings');
+
+    const helpers = await (await api.get('/api/settings/external-helpers')).json();
+    const { provider, revision } = helpers.find((item: { provider: Provider }) => item.provider === 'codex_cli');
+    assert.equal((await api.post('/api/settings/external-helpers', { provider, revision, enabled: true })).status, 200);
+    await selectLocale(page, 'en');
+    await page.ready(`${recovery}.textContent.includes('The Gateway is unavailable') && ` +
+      `${element('#session-gateway-action')}.textContent.includes('Codex')`, 25_000);
+    await click('#session-gateway-action');
+    await page.ready(`${model}.value === 'external:codex_cli' && !${model}.disabled && !${recovery}.checkVisibility()`);
+    assert.equal(await page.evaluate('localStorage.getItem("oep.activeSession")'), null);
+    await page.evaluate(`${element('#prompt')}.value = 'Synthetic offline conversation'`);
+    await click('#send');
+    await page.ready("document.querySelector('#messages').textContent.includes('Synthetic external reply')", 25_000);
+    assert.equal(launched.length, 1);
+    const { agents } = await (await api.get('/api/agents')).json();
+    assert.equal(agents.find((item: { id: string }) => item.id === 'main').modelSource, provider);
+  } finally {
+    await page?.close();
+    await adapter.close();
+  }
+});
+
 test('Gemini API keys can be saved, replaced and removed in Settings in both locales', { timeout: 120_000 }, async () => {
   const root = dataDirectory();
   let credential: string | undefined;

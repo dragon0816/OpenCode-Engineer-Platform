@@ -10,6 +10,12 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### Gateway 離線時使用 OEP（2026-12-07）
+
+- [x] 首次啟動直接進入工作台，Gateway 設定從模型提供者開啟。Gateway 未設定或連線中斷時仍可開啟設定、專案、Doctor 和說明。
+- [x] 對話輸入區可一鍵切換至已啟用且登入的幫手，或開啟模型提供者。空白對話第一則訊息前可選擇模型。
+- [x] 合約涵蓋 Main 和其他助理送出幫手回合並讀取 OEP 說明與即時狀態。 [使用說明](help/usage/gateway.md) · [決策紀錄](DECISIONS.md#2026-12-07-keep-the-workbench-usable-without-the-gateway)
+
 ### Gemini CLI API 金鑰（2026-12-07）
 
 - [x] 雙語設定支援儲存、輪替和移除 Gemini API 金鑰。使用 Windows 認證管理員，並以存放的金鑰、環境變數和 Google 登入為優先順序。

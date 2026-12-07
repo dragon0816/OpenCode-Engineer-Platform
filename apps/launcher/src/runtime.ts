@@ -280,6 +280,7 @@ async function createRuntime(startup: { stage: StartupStage }, root: string, syn
       try {
         const startedAt = Date.now();
         const healthy = await health.probe(name, testModel);
+        if (healthy) gatewayReachable = true;
         gatewayCheckedAt = Date.now();
         gatewayDuration = gatewayCheckedAt - startedAt;
         return { healthy };

@@ -3658,3 +3658,9 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 
 - Remove the per-message project file list from the chat composer. New, queued and recalled messages sent from the composer use the whole bound project folder under the existing file exclusions and limits.
 - Keep the optional `projectFiles` API field so existing clients and saved pending messages retain their file selections when the server runs them.
+
+## 2026-12-07 Keep the workbench usable without the Gateway
+
+- Open the workbench before Gateway setup. Keep the connection form in Settings → LLM Provider and observe configured Gateway availability in the background.
+- For a Gateway-sourced assistant, show a composer action that selects the first enabled, signed-in helper in provider order. When no helper is ready, open LLM Provider. Selecting a helper changes the current assistant's model source, including Main. Selecting a Gateway model on an empty Chat page applies to the next conversation.
+- Keep local session creation, the helper executor and its loopback help broker independent of Gateway inference. Doctor and the public help tools report the current setup and availability through the existing local service.

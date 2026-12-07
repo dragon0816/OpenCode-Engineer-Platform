@@ -280,14 +280,13 @@ test('option 1 verifies sign-in and shows actionable gateway diagnoses in Settin
   try {
     await page.command('Page.navigate', { url: await Promise.race([handoff.promise, opened.then(() => { throw new Error('The test launcher closed'); })]) });
     const bootstrapInstance = "fetch('/api/bootstrap').then(res => res.json()).then(value => value.instance)";
-    await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
-    const initialInstance = await page.evaluate(bootstrapInstance);
-    await click('#open-chat');
     await page.ready(shown(chat) + ' && ' + textIs(chat + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
+    const initialInstance = await page.evaluate(bootstrapInstance);
     assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
     assert.equal(values.size, 0);
     await click('#open-settings');
     await click('#settings-nav [data-section=model]');
+    await page.ready(shown(settings) + ' && ' + textIs(settings + ' p', '設定上游服務網址與模型名稱，以啟動內建 LLM Gateway。'));
     await click('#open-gateway-settings');
     await page.ready(shown('#gateway-editor-test') + ' && document.querySelector("#gateway-editor-test").disabled === false');
     await click('#gateway-editor-test');

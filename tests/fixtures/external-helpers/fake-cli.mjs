@@ -71,6 +71,26 @@ if (provider === 'grandchild') {
     provider === 'codex_cli' ? (signedIn ? 'Logged in using ChatGPT' : 'Not logged in') :
     JSON.stringify({ loggedIn: signedIn, authMethod: signedIn ? 'claude.ai' : 'none', email: 'synthetic@example.test' }));
   process.exitCode = signedIn || cursor ? 0 : 1;
+} else if (mode === 'oep-help') {
+  assert.match(readFileSync(0, 'utf8'), /^Synthetic owner task/);
+  assert.equal(provider, 'codex_cli');
+  const config = flags.find(flag => flag.startsWith('mcp_servers={ oep_help='));
+  const { url, bearer_token_env_var: token } = parse(config).mcp_servers.oep_help;
+  assert.equal(new URL(url).hostname, '127.0.0.1');
+  const call = async (name, args) => {
+    const response = await fetch(url, { method: 'POST', headers: {
+      Authorization: 'Bearer ' + process.env[token], 'Content-Type': 'application/json',
+    }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    assert.equal(response.status, 200);
+    return JSON.parse((await response.json()).result.content[0].text);
+  };
+  const { gateway } = await call('oep_status', {});
+  const topic = await call('oep_help_read', { id: 'gateway' });
+  assert.match(topic.body.en, /Using OEP without the Gateway/);
+  assert.match(topic.body['zh-TW'], /沒有 Gateway 時使用 OEP/);
+  for (const event of [{ type: 'thread.started' }, { type: 'turn.started' },
+    { type: 'item.completed', item: { type: 'agent_message', text: `Synthetic help read Gateway status: ${gateway.issueCode}` } },
+    { type: 'turn.completed' }]) console.log(JSON.stringify(event));
 } else {
   const task = readFileSync(0, 'utf8');
   if (mode === 'orchestration') {

@@ -296,7 +296,12 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
   try {
     page = await attach(first.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
     const origin = new URL(page.url).origin;
-    await t.test('remote choice opens Gateway settings on first launch', async () => {
+    await t.test('remote choice leaves the workbench open and setup is available in Providers', async () => {
+      await page!.ready("document.querySelector('#session-gateway-status')?.checkVisibility()");
+      assert.equal(await page!.evaluate("document.querySelector('#gateway-setup').open"), false);
+      await page!.evaluate(`document.querySelector('#open-settings').click();
+        document.querySelector('#settings-nav [data-section=model]').click();
+        document.querySelector('#open-gateway-settings').click(); true`);
       await page!.ready(`(() => {
         const title = document.querySelector('#gateway-setup-title')?.textContent;
         return document.querySelector('#gateway-setup')?.open && document.querySelector('#gateway-detect')?.hidden &&

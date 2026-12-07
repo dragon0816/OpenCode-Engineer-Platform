@@ -3238,7 +3238,7 @@ let companySignInPending = false;
 function renderProviderGatewayStatus() {
   if (!modelSettings) return;
   const configured = modelSettings.credentialsConfigured;
-  const available = modelSettings.aliases.some(({ healthy }) => healthy);
+  const available = modelSettings.gatewayAvailable !== false && modelSettings.aliases.some(({ healthy }) => healthy);
   const status = find('provider-gateway-status');
   setText(status, companySignInPending ? message('providers.gateway-sign-in-pending') :
     modelSettings.gatewayConnecting ? message('providers.gateway-connecting') : !configured ? message('chat.credentials-missing') :
