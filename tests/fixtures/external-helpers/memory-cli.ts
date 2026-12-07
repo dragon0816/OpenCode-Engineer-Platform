@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { ExternalExecutor, type ExternalLauncher } from '../../../apps/adapter/src/runs/external-executor.ts';
 import type { Runtime } from '../../../apps/launcher/src/runtime.ts';
 import type { HelperModel } from '../../../apps/adapter/src/runs/helper-models.ts';
@@ -64,6 +64,17 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
           // Cursor 2026.11 has no sandbox helper on Windows and exits at start when the sandbox is asked for.
           if (cursor && platform === 'win32' && args[args.indexOf('--sandbox') + 1] === 'enabled') {
             return { exit: 1, stdout: '', stderr: 'Sandbox mode is enabled but not available on this platform.', members: 1, orphans: 0 };
+          }
+          // Claude Code's `--restricted` keeps its file tools inside its working directories: the work folder and each
+          // `--add-dir` folder. A project or allowed path outside them cannot be read, whatever the read rules say.
+          if (provider === 'claude_code' && args.includes('--restricted')) {
+            const folders = [work.root, ...args.flatMap((arg, index) => args[index - 1] === '--add-dir' ? [arg] : [])];
+            const inside = (path: string) => folders.some(folder => {
+              const away = relative(folder, path);
+              return away === '' || !away.startsWith('..') && !isAbsolute(away);
+            });
+            const unreachable = [...allowed?.project ? [allowed.project] : [], ...allowed?.grants ?? []].find(path => !inside(path));
+            if (unreachable) return { exit: 1, stdout: '', stderr: `Read refused: ${unreachable} is outside the working directories.`, members: 1, orphans: 0 };
           }
           seen.push(readdirSync(work.root, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
             .map(entry => join(entry.parentPath, entry.name).slice(work.root.length + 1).replaceAll(sep, '/')).sort());

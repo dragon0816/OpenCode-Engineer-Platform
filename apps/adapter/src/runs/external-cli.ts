@@ -1,5 +1,5 @@
-import { statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readdirSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { uuid } from './attachments.ts';
 import { DelegationError } from './delegation-ledger.ts';
@@ -131,6 +131,7 @@ export function claudePathRule(path: string) {
 }
 
 const isFolder = (path: string) => { try { return statSync(path).isDirectory(); } catch { return false; } };
+const isFile = (path: string) => { try { return statSync(path).isFile(); } catch { return false; } };
 
 /**
  * The names the project copy used to leave out (`blockedExternalName`), as gitignore globs below a readable folder.
@@ -159,9 +160,13 @@ export function cursorHelpOffersAsk(help: string) {
 
 /**
  * The run arguments that let a helper read the project folder and the allowed paths.
- * - Claude Code: read rules (not `--add-dir`, which would also load the project's own Claude skills), a deny rule for
- *   every edit inside them (deny rules win over the plain Edit and Write tools it is allowed), and read deny rules for
- *   secret-bearing names inside readable folders.
+ * - Claude Code: `--add-dir` for each readable folder, because `--restricted` keeps its file tools inside its working
+ *   directories and a read rule alone does not reach past them. Under `--safe-mode` (project turns) or OEP's help
+ *   settings (help turns), `--add-dir` loads none of the folder's own CLAUDE.md, skills, hooks or settings (checked with
+ *   Claude Code 2.1.337, DECISIONS 2026-12-07). An allowed file brings its folder, since `--add-dir` takes folders, and
+ *   every other entry there gets a read deny rule (claudeFileGrants). A deny rule for every edit inside them (deny rules
+ *   win over the plain Edit and Write tools it is allowed), and read deny rules for secret-bearing names inside readable
+ *   folders.
  * - Gemini CLI: the folders as workspace directories; its policy lets it write only in its own folder and keeps it from
  *   secret-bearing names (external-gemini-policy.ts).
  * - Cursor Agent runs in its read-only `ask` mode with its local sandbox on (`--sandbox disabled` would leave nothing
@@ -171,14 +176,17 @@ export function cursorHelpOffersAsk(help: string) {
  *   the prompt.
  */
 export function accessArgs(provider: Provider, access?: HelperAccess) {
-  const none = { read: [] as string[], deny: [] as string[], include: [] as string[], mode: [] as string[] };
+  const none = { read: [] as string[], deny: [] as string[], include: [] as string[], mode: [] as string[], add: [] as string[] };
   if (!access) return none;
   const paths = [...access.project ? [access.project] : [], ...access.grants];
   if (provider === 'claude_code') {
     const folders = paths.filter(isFolder);
     const rule = (path: string) => claudePathRule(path) + (folders.includes(path) ? '/**' : '');
     const secrets = folders.flatMap(folder => blockedReadGlobs.map(glob => `Read(${claudePathRule(folder)}/**/${glob})`));
-    return { ...none, read: paths.map(path => `Read(${rule(path)})`), deny: [...paths.map(path => `Edit(${rule(path)})`), ...secrets] };
+    const files = claudeFileGrants(paths, folders);
+    const edits = [...paths.map(path => `Edit(${rule(path)})`), ...files.parents.map(parent => `Edit(${claudePathRule(parent)}/**)`)];
+    return { ...none, add: [...folders, ...files.parents], read: paths.map(path => `Read(${rule(path)})`),
+      deny: [...new Set([...edits, ...secrets, ...files.deny])] };
   }
   if (provider === 'gemini_cli') {
     // Gemini splits these values on commas and takes folders only, so an allowed file brings its folder; the policy
@@ -189,6 +197,50 @@ export function accessArgs(provider: Provider, access?: HelperAccess) {
   }
   if (provider === 'cursor_agent') return { ...none, mode: cursorReadOnly };
   return none;
+}
+
+/** How long the read deny rules around allowed files may get together, so the command line stays well under Windows' limit. */
+export const claudeFileGrantBudget = 16_000;
+
+const comparable = (path: string) => path.replace(/[\\/]+/g, '\\').replace(/\\$/, '').toLowerCase();
+const samePath = (a: string, b: string) => comparable(a) === comparable(b);
+const insidePath = (path: string, folder: string) => samePath(path, folder) || comparable(path).startsWith(comparable(folder) + '\\');
+
+/**
+ * What Claude Code needs to read an allowed file that no readable folder holds: the file's folder as a working directory,
+ * and a read deny rule for every other entry there. Claude Code's rules have no "all but this name" pattern (a negated
+ * character class such as `[!x]` or `[^x]` matches literally), so each entry is named; deny rules also keep Grep and
+ * Glob off them. A sibling folder that holds another readable path is entered instead of denied. Entries made after the
+ * turn starts are not covered. Too many entries, or a folder that cannot be listed, refuses the turn.
+ */
+export function claudeFileGrants(paths: readonly string[], folders: readonly string[]) {
+  const parents: string[] = [];
+  for (const path of paths) {
+    // A path that is gone (or not a plain file) brings no folder: there is nothing to read in it.
+    if (!isFile(path) || folders.some(folder => insidePath(path, folder))) continue;
+    const parent = dirname(path);
+    if (!parents.some(other => samePath(other, parent))) parents.push(parent);
+  }
+  const deny = new Set<string>();
+  let length = 0;
+  const around = (folder: string) => {
+    let entries;
+    try { entries = readdirSync(folder, { withFileTypes: true }); } catch { throw new DelegationError('external-claude-file-folder'); }
+    for (const entry of entries) {
+      const path = join(folder, entry.name);
+      if (paths.some(other => samePath(other, path))) continue;
+      if (paths.some(other => insidePath(other, path))) { around(path); continue; }
+      const rule = claudePathRule(path);
+      for (const value of entry.isFile() ? [`Read(${rule})`] : [`Read(${rule})`, `Read(${rule}/**)`]) {
+        if (deny.has(value)) continue;
+        deny.add(value);
+        length += value.length + 1;
+      }
+      if (length > claudeFileGrantBudget) throw new DelegationError('external-claude-file-folder');
+    }
+  };
+  for (const parent of parents) around(parent);
+  return { parents, deny: [...deny] };
 }
 
 /** The folders Gemini is given to read for this access: the project, allowed folders and an allowed file's folder. */
@@ -237,7 +289,8 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
     ...(chat ? ['--verbose', '--include-partial-messages'] : ['--no-session-persistence']),
     ...(resume ? ['--resume', resume] : []),
     ...(help ? ['--disable-slash-commands', '--no-chrome'] : ['--safe-mode']),
-    '--restricted', '--permission-mode', 'dontAsk', '--tools', claudeTools,
+    // `--add-dir` takes any number of folders, so the option after them ends the list.
+    '--restricted', ...extra.add.flatMap(folder => ['--add-dir', folder]), '--permission-mode', 'dontAsk', '--tools', claudeTools,
     '--allowedTools', help ? claudeTools + ',mcp__oep_help__oep_help_search,mcp__oep_help__oep_help_read,mcp__oep_help__oep_status' : claudeTools,
     ...extra.read,
     '--disallowedTools', ...(help ? [] : ['mcp__*']), 'Bash', 'PowerShell', ...claudeWebDeny, ...extra.deny, ...(help ?? []),
@@ -280,7 +333,7 @@ export function cliArgumentChecks(provider: Provider, version?: CliVersion, help
   // Match help-only flags against the option listing without opening any MCP or settings files.
   return [{ kind: 'options', args: ['--help'], listed: options([...unique.flat(), ...(helpRun ?? []),
     // A project turn also passes its folder; the folder is not passed here, so only the option name is checked.
-    ...(provider === 'gemini_cli' ? ['--include-directories'] : [])]) },
+    ...(provider === 'gemini_cli' ? ['--include-directories'] : []), ...(provider === 'claude_code' ? ['--add-dir'] : [])]) },
     ...unique.map(set => ({ kind: 'help' as const, args: [...set, '--help'], listed: [] }))];
 }
 

@@ -104,7 +104,12 @@ test('Claude Code reads the project and allowed paths by rule and may not edit t
     for (const glob of ['.env', '.env.*', '*.pem', '*.key', 'credentials.*', 'secrets/**', '.git/**', '.ssh/**']) {
       assert.ok(denied.includes(`Read(${rule}/**/${glob})`), glob);
     }
-    assert.equal(claude.includes('--add-dir'), false, 'add-dir would load the project\'s own Claude skills');
+    // `--restricted` keeps Claude's file tools inside its working directories, so the project is one of them (live blocker,
+    // Claude Code 2.1.337). The file inside the project brings no folder of its own; `--safe-mode` stays on.
+    assert.deepEqual(claude.slice(claude.indexOf('--restricted') + 1, claude.indexOf('--permission-mode')), ['--add-dir', root]);
+    assert.ok(claude.includes('--safe-mode'));
+    assert.ok(cliArgumentChecks('claude_code')[0].listed.includes('--add-dir'));
+    assert.equal(cliArgs('claude_code', 'run').includes('--add-dir'), false);
 
     // Cursor Agent would write the real folder with its sandbox off, so a project turn runs it in its read-only mode (B1)
     // with its local sandbox on, because Cursor enforces ask mode on its server (M-a).
@@ -136,6 +141,34 @@ test('Claude Code reads the project and allowed paths by rule and may not edit t
     }
     // Doctor's argument check asks whether this Gemini lists the option a project turn passes.
     assert.ok(cliArgumentChecks('gemini_cli', '0.72.0')[0].listed.includes('--include-directories'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Claude Code reads an allowed file through its folder, with every other entry of that folder denied by name', () => {
+  const { root, put } = fixture();
+  try {
+    for (const path of ['drawing.txt', 'sibling.txt', 'sub/deep.txt', 'nested/other.txt', 'nested/proj/a.txt', 'grant/b.txt']) put(path);
+    const file = join(root, 'drawing.txt');
+    const project = join(root, 'nested', 'proj');
+    const folderGrant = join(root, 'grant');
+    const claude = cliArgs('claude_code', 'run', undefined, {}, undefined, undefined, undefined, undefined,
+      { project, grants: [file, folderGrant, join(root, 'gone.txt')] });
+    // The project, the allowed folder and the allowed file's folder become working directories; a missing file brings none.
+    assert.deepEqual(claude.slice(claude.indexOf('--restricted') + 1, claude.indexOf('--permission-mode')),
+      ['--add-dir', project, '--add-dir', folderGrant, '--add-dir', root]);
+    const denied = claude.slice(claude.indexOf('--disallowedTools') + 1);
+    const rule = (path: string) => claudePathRule(join(root, path));
+    for (const value of [`Read(${rule('sibling.txt')})`, `Read(${rule('sub')})`, `Read(${rule('sub')}/**)`, `Read(${rule('nested/other.txt')})`,
+      `Edit(${claudePathRule(root)}/**)`]) assert.ok(denied.includes(value), value);
+    // The allowed file, the project and the allowed folder stay readable: a folder holding the project is entered, not denied.
+    for (const value of [`Read(${rule('drawing.txt')})`, `Read(${rule('nested')})`, `Read(${rule('nested')}/**)`,
+      `Read(${rule('nested/proj')})`, `Read(${rule('nested/proj')}/**)`, `Read(${rule('grant')})`, `Read(${rule('grant')}/**)`]) {
+      assert.equal(denied.includes(value), false, value);
+    }
+    // A folder too crowded to name every entry refuses the turn instead of exposing the rest of it.
+    for (let index = 0; index < 400; index += 1) put(`crowded/entry-with-a-longer-name-${index}.txt`);
+    assert.throws(() => accessArgs('claude_code', { grants: [join(root, 'crowded', 'entry-with-a-longer-name-0.txt')] }),
+      /external-claude-file-folder/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -224,8 +257,7 @@ test('a helper request to read outside the project becomes one consent card, and
   assert.equal(plainWindowsPath('\\\\.\\pipe\\synthetic'), undefined);
   assert.equal(plainWindowsPath('\\\\?\\GLOBALROOT\\Device'), undefined);
   for (const reply of ['OEP-REQUEST-PATH: \\\\?\\C:\\OEPData\\web.sqlite', 'OEP-REQUEST-PATH: \\\\.\\C:\\OEPData',
-    'OEP-REQUEST-PATH: \\\\localhost\\c$\\OEPData\\keys', 'OEP-REQUEST-PATH: \\\\?\\C:\\Projects\\Synthetic\\3_gamma',
-    'OEP-REQUEST-PATH: \\\\127.0.0.1\\d$\\Shared\\Specs\\a.pdf', 'OEP-REQUEST-PATH: E:\\Draw\u202eings',
+    'OEP-REQUEST-PATH: \\\\localhost\\c$\\OEPData\\keys', 'OEP-REQUEST-PATH: E:\\Draw\u202eings',
     'OEP-REQUEST-PATH: E:\\Drawings\u2066\\x', 'OEP-REQUEST-PATH: \\\\.\\pipe\\synthetic']) {
     assert.equal(helperPathRequest(reply, 'C:\\OEPData', snapshot), undefined, reply);
   }

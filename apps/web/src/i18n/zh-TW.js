@@ -2991,6 +2991,7 @@ export default {
   'server.external-cursor-project-windows': "在 Windows 上沒辦法讓 Cursor Agent 保持唯讀，為了不讓它改到專案資料夾，專案的工作無法交給它。請改用 LLM Gateway、Codex 或 Claude Code 處理專案；沒有綁定專案的對話仍可使用 Cursor Agent。",
   'server.external-cursor-read-only-unavailable': "這個版本的 Cursor Agent 沒有唯讀模式，為了不讓它改到專案資料夾，這次無法用它處理專案。請更新 Cursor Agent，或改用 LLM Gateway 或其他外部幫手。",
   'server.external-path-comma': "Gemini CLI 無法讀取名稱含逗號的資料夾。請改用其他外部幫手或 LLM Gateway。",
+  'server.external-claude-file-folder': "允許讀取的檔案所在資料夾項目太多或無法列出，Claude Code 沒辦法只讀那個檔案。請改為允許整個資料夾，或改用其他外部幫手或 LLM Gateway。",
   'project.confidential-project': "機密專案",
   'project.confidential-project-hint': "外部幫手（Claude Code、Codex、Cursor、Gemini、Antigravity）不能處理機密專案；LLM Gateway 的模型仍可使用。",
   'chat.helper-timing-total': "總時間",

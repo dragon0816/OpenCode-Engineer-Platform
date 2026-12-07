@@ -81,7 +81,7 @@ if (provider === 'antigravity_cli') {
     const known = ['--print', '--output-format', '--sandbox', ...(cursor && mode !== 'cursor-no-mode' ? ['--mode'] : []), '--approval-mode', '--skip-trust', '--extensions', ...(gemini ? geminiToolFlags : []),
       '--input-format', '--verbose', '--include-partial-messages', '--no-session-persistence', '--safe-mode', '--restricted',
       '--permission-mode', '--tools', '--allowedTools', '--disallowedTools', '--ask-for-approval', '--json', '--ephemeral',
-      '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--include-directories'];
+      '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--include-directories', '--add-dir'];
     if (gemini) assert.deepEqual(passed.filter(flag => !known.includes(flag)), []);
     const listed = mode === 'unlisted-option' ? known.filter(option => option !== '--output-format') : known;
     console.log(['Usage: synthetic [options]', '', 'Options:', ...listed.map(flag => flag === '--mode'
@@ -151,7 +151,22 @@ if (provider === 'antigravity_cli') {
   // Each case is chosen by the owner's current message, never by an earlier message in the handed-over conversation.
   const task = received.replace(/^\[OEP conversation handoff\][\s\S]*The owner's current message:\n\n/, '');
   const projectRoot = access.match(/^Project folder \(read it directly; never change files there\): (.+)$/m)?.[1];
-  const readProject = path => readFileSync(existsSync(path) || !projectRoot ? path : join(projectRoot, path), 'utf8');
+  // Claude Code's `--restricted` keeps its file tools inside its working directories: the work folder and each `--add-dir`
+  // folder (the option takes every following value up to the next option). A read rule alone does not reach past them.
+  const workingFolders = [process.cwd(), ...cliFlags.flatMap((flag, position) => {
+    if (flag !== '--add-dir') return [];
+    const end = cliFlags.findIndex((next, index) => index > position && next.startsWith('--'));
+    return cliFlags.slice(position + 1, end === -1 ? undefined : end);
+  })];
+  const restricted = provider === 'claude_code' && flags.includes('--restricted');
+  const readProject = path => {
+    const target = resolve(existsSync(path) || !projectRoot ? path : join(projectRoot, path));
+    if (restricted && !workingFolders.some(folder => {
+      const inside = relative(resolve(folder), target);
+      return inside === '' || !inside.startsWith('..') && !/^[a-z]:/i.test(inside);
+    })) throw new Error(`Claude Code (--restricted) refused to read outside its working directories: ${target}`);
+    return readFileSync(target, 'utf8');
+  };
   if (mode === 'orchestration') {
     assert.equal(provider, 'claude_code');
     assert.equal(flags[flags.indexOf('--tools') + 1], 'Read,Glob,Grep,Edit,Write,Agent,WebSearch,WebFetch');
@@ -277,7 +292,11 @@ if (provider === 'antigravity_cli') {
     if (projectRoot) {
       assert.ok(allowed.includes(`Read(${projectRule})`), allowed.join(' '));
       assert.ok(denied.includes(`Edit(${projectRule})`));
-    } else assert.deepEqual(allowed, []);
+      assert.ok(workingFolders.includes(projectRoot), 'the project is one of the working directories');
+    } else {
+      assert.deepEqual(allowed, []);
+      assert.deepEqual(workingFolders, [process.cwd()]);
+    }
     for (const host of ['localhost', '*.localhost', '127.0.0.1', '127.*.*.*', '[::1]', '10.*.*.*', '172.16.*.*', '172.31.*.*', '192.168.*.*',
       '169.254.*.*', '[::ffff:*]', '[fc*]', '[fd*]']) assert.ok(denied.includes(`WebFetch(domain:${host})`), host);
   }

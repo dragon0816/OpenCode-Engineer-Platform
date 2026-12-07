@@ -2991,6 +2991,7 @@ export default {
   'server.external-cursor-project-windows': "Cursor Agent cannot be kept read-only on Windows, so project work is not handed to it, to keep the project folder unchanged. Use the LLM Gateway, Codex or Claude Code for project work. Conversations without a project can still use Cursor Agent.",
   'server.external-cursor-read-only-unavailable': "This Cursor Agent version has no read-only mode, so it cannot work on the project without risking changes to the project folder. Update Cursor Agent, or use the LLM Gateway or another external helper.",
   'server.external-path-comma': "Gemini CLI cannot read a folder whose name contains a comma. Use another external helper or the LLM Gateway.",
+  'server.external-claude-file-folder': "The folder that holds an allowed file has too many entries or cannot be listed, so Claude Code cannot be limited to that one file. Allow the whole folder instead, or use another external helper or the LLM Gateway.",
   'project.confidential-project': "Confidential project",
   'project.confidential-project-hint': "External helpers (Claude Code, Codex, Cursor, Gemini, Antigravity) cannot process a confidential project. LLM Gateway models still can.",
   'chat.helper-timing-total': "Total time",

@@ -18,7 +18,7 @@ import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
-import { helperDoctorReason, helperDoctorState, helperReady, type HelperStatus } from '../../apps/adapter/src/runs/external-cli.ts';
+import { claudePathRule, helperDoctorReason, helperDoctorState, helperReady, type HelperStatus } from '../../apps/adapter/src/runs/external-cli.ts';
 import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
@@ -1294,6 +1294,78 @@ for (const { name, platform, readOnly, bound } of cursorCases) test(`Cursor ${na
   } finally {
     await adapter.close();
     rmSync(project, { recursive: true, force: true });
+  }
+});
+
+// Live test 2026-12-07: Claude Code's `--restricted` keeps its file tools inside its working directories, so a read rule alone
+// left the bound project unreadable. The simulated Claude refuses a project or allowed path outside the work folder and its
+// `--add-dir` folders.
+test('Claude Code reads the bound project and an allowed file through its working directories', async () => {
+  const root = dataDirectory();
+  const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-claude-project-'));
+  const outside = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-claude-drawings-'));
+  writeFileSync(join(project, 'notes.txt'), 'Synthetic notes\n');
+  writeFileSync(join(outside, 'drawing.txt'), 'Synthetic drawing\n');
+  writeFileSync(join(outside, 'sibling.txt'), 'Synthetic sibling\n');
+  const drawing = join(outside, 'drawing.txt');
+  const helper = memoryHelper(root, undefined, undefined, (_work, prompt, folder) => {
+    if (prompt.endsWith('Synthetic need the drawing')) return `I need the drawing.\nOEP-REQUEST-PATH: ${drawing}`;
+    if (prompt.endsWith('Synthetic continue with the drawing')) return 'Read ' + readFileSync(drawing, 'utf8').trim();
+    return 'Read ' + readFileSync(join(folder!, 'notes.txt'), 'utf8').trim();
+  });
+  const adapter = await startAdapter(root, helperAdapterRuntime(root, 'synthetic-claude'), () => {}, true, undefined, undefined, {
+    executor: helper.executor, intakeFixture: () => ({ installation: 'detected', login: 'signedIn', version: '1.2.3' }),
+  });
+  try {
+    const api = await webAPI(adapter.pairURL());
+    const json = async (response: Response, status = 200) => {
+      assert.equal(response.status, status, await response.clone().text());
+      return response.json();
+    };
+    const settingsRoute = '/api/settings/external-helpers';
+    const { revision } = (await json(await api.get(settingsRoute))).find(({ provider }: { provider: string }) => provider === 'claude_code');
+    await json(await api.post(settingsRoute, { provider: 'claude_code', revision, enabled: true }));
+    const { revision: choices } = await json(await api.get('/api/agents'));
+    const { agent } = await json(await api.post('/api/agents', { revision: choices, name: 'Synthetic Claude Project', modelSource: 'claude_code',
+      projectFolder: { path: project, confirm: true } }), 201);
+    const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+    const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
+    const route = sessions + '/' + (await json(await api.post(sessions, {}), 201)).id;
+    const turn = async (text: string, extra: object = {}) => {
+      const { id } = await json(await api.post(route + '/turns', { id: randomUUID(), text, attachments: [], workbook: false, ...extra }), 202);
+      return until(async () => {
+        const found = (await json(await api.get(route + '/state'))).runs.find((entry: { id: string }) => entry.id === id);
+        if (found && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(found.state)) return found;
+      }, 60_000);
+    };
+    const read = await turn('Synthetic read the notes');
+    assert.equal(read.state, 'verified', JSON.stringify(read));
+    let args = helper.runArgs.at(-1)!;
+    assert.deepEqual(args.slice(args.indexOf('--restricted') + 1, args.indexOf('--permission-mode')), ['--add-dir', project]);
+    assert.ok(args.includes('--safe-mode'));
+
+    const asked = await turn('Synthetic need the drawing');
+    assert.deepEqual(asked.externalPathRequest, { path: drawing });
+    const allowed = await turn('Synthetic continue with the drawing', { grantPath: drawing });
+    assert.equal(allowed.state, 'verified', JSON.stringify(allowed));
+    args = helper.runArgs.at(-1)!;
+    // The allowed file brings its folder; the other entry of that folder is denied by name, and nothing there is editable.
+    assert.deepEqual(args.slice(args.indexOf('--restricted') + 1, args.indexOf('--permission-mode')), ['--add-dir', project, '--add-dir', outside]);
+    const denied = args.slice(args.indexOf('--disallowedTools') + 1);
+    assert.ok(denied.includes(`Read(${claudePathRule(join(outside, 'sibling.txt'))})`), denied.join(' '));
+    assert.ok(denied.includes(`Edit(${claudePathRule(outside)}/**)`), denied.join(' '));
+    assert.equal(denied.some(rule => rule.startsWith('Read(') && rule.includes('drawing.txt')), false, denied.join(' '));
+    // The simulated Claude refuses a path outside its working directories, as the real one does.
+    const cli = await helper.launcher.connect('claude_code', AbortSignal.timeout(5_000));
+    assert.ok(cli && 'run' in cli);
+    const refused = await cli.run(['--print', '--restricted'], { work: { root: join(root, 'synthetic-work') }, prompt: 'Synthetic',
+      access: { project, grants: [] } } as never, AbortSignal.timeout(5_000), async () => {});
+    assert.equal(refused.exit, 1);
+    assert.match(String(refused.stderr), /outside the working directories/);
+  } finally {
+    await adapter.close();
+    rmSync(project, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 
