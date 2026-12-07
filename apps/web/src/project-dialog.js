@@ -181,8 +181,8 @@ export function bindProjectDialog(onSaved) {
     else Object.assign(data, { name: name.value.trim(), instructions: instructions.value.trim(), revision: snapshot.revision });
     saving = fields.disabled = submit.disabled = cancel.disabled = true;
     submit.setAttribute('aria-busy', 'true');
-    setText(submit, message(entry ? 'project.binding' : 'project.creating'));
-    const preparation = message(repository ? 'project.cloning-and-preparing' : 'server.project-folder-preparing');
+    setText(submit, entry ? message('project.binding') : message('project.creating'));
+    const preparation = repository ? message('project.cloning-and-preparing') : message('server.project-folder-preparing');
     setText(status, entry ? joinText([preparation, message('project.preparing-edits')], ' ') : preparation);
     let result;
     try {
