@@ -84,7 +84,8 @@ if (provider === 'antigravity_cli') {
       '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--include-directories'];
     if (gemini) assert.deepEqual(passed.filter(flag => !known.includes(flag)), []);
     const listed = mode === 'unlisted-option' ? known.filter(option => option !== '--output-format') : known;
-    console.log(['Usage: synthetic [options]', '', 'Options:', ...listed.map(flag => `  ${flag}  Synthetic option`), '  -h, --help  Display help'].join('\n'));
+    console.log(['Usage: synthetic [options]', '', 'Options:', ...listed.map(flag => flag === '--mode'
+      ? '  --mode <mode>  Start in the given execution mode (choices: "plan", "ask")' : `  ${flag}  Synthetic option`), '  -h, --help  Display help'].join('\n'));
     if (mode === 'model-picker' && !gemini && !cursor && provider === 'claude_code') {
       console.log('  --model <model>  Claude model, such as opus or sonnet.');
       console.log('  --effort <level>  Effort level (choices: low, medium, high, xhigh, max).');
@@ -243,7 +244,8 @@ if (provider === 'antigravity_cli') {
     } else assert.equal(process.env.GOOGLE_GENAI_USE_GCA, 'true');
   } else if (cursor) {
     // A turn that reads the project or an allowed path runs Cursor read-only (review B1, 2026-12-07).
-    assert.deepEqual(flags, ['--print', '--output-format', 'json', '--sandbox', 'disabled', ...(access ? ['--mode', 'ask'] : [])]);
+    // Its local sandbox stays on too, because Cursor enforces ask mode on its server (review M-a).
+    assert.deepEqual(flags, ['--print', '--output-format', 'json', ...(access ? ['--mode', 'ask', '--sandbox', 'enabled'] : ['--sandbox', 'disabled'])]);
     assert.equal(process.env.NO_OPEN_BROWSER, '1');
   } else if (provider === 'codex_cli') {
     const search = legacyCodex ? 'features.web_search_request=true' : 'web_search="live"';

@@ -1,5 +1,5 @@
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
-import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, cursorReadOnlyCheck, geminiPolicyFlags, helperReady, parsedCliResult, resumesNativeSession, unavailableHelper, type CliVersion, type HelperAuthAction,
+import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, cursorHelpOffersAsk, cursorReadOnlyCheck, geminiPolicyFlags, helperReady, parsedCliResult, resumesNativeSession, unavailableHelper, type CliVersion, type HelperAuthAction,
   type GeminiRunPolicy, type HelperAccess, type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import { discoverHelperModels, type HelperModel, type ModelSelection } from './helper-models.ts';
@@ -353,8 +353,9 @@ export class ExternalExecutor {
   }
 
   /**
-   * A project turn runs Cursor Agent read-only (B1 review, 2026-12-07), so its help must list `--mode`. The answer is
-   * kept for that program and version; one that could not be had is asked again at the next project turn.
+   * A project turn runs Cursor Agent read-only (B1 and M-a reviews, 2026-12-07), so its help must list `--sandbox` and
+   * `--mode` with `ask`. The answer is kept for that program and version; one that could not be had is asked again at
+   * the next project turn.
    */
   #cursorHasReadOnly(candidate: HelperCli, version: CliVersion) {
     const key = argumentCheckKey('cursor_agent', version, candidate);
@@ -368,7 +369,7 @@ export class ExternalExecutor {
           this.#cursorReadOnly.delete(key);
           return undefined;
         }
-        return cliArgumentIssue(cursorReadOnlyCheck, receipt) === undefined;
+        return cliArgumentIssue(cursorReadOnlyCheck, receipt) === undefined && cursorHelpOffersAsk(receipt.stdout);
       });
     this.#cursorReadOnly.set(key, pending);
     return pending;

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { helperIndexLimit, projectFileIndex } from '../../apps/adapter/src/runs/assistant-project-folders.ts';
-import { accessArgs, claudePathRule, cliArgs, cliArgumentChecks, cliArgumentIssue, cursorReadOnly, cursorReadOnlyCheck, geminiReadFolders }
+import { accessArgs, claudePathRule, cliArgs, cliArgumentChecks, cliArgumentIssue, cursorHelpOffersAsk, cursorReadOnly, cursorReadOnlyCheck, geminiReadFolders }
   from '../../apps/adapter/src/runs/external-cli.ts';
 import { parse } from '@iarna/toml';
 import { stageGeminiPolicy } from '../../apps/adapter/src/runs/external-gemini-policy.ts';
@@ -106,14 +106,23 @@ test('Claude Code reads the project and allowed paths by rule and may not edit t
     }
     assert.equal(claude.includes('--add-dir'), false, 'add-dir would load the project\'s own Claude skills');
 
-    // Cursor Agent would write the real folder with its sandbox off, so a project turn runs it in its read-only mode (B1).
+    // Cursor Agent would write the real folder with its sandbox off, so a project turn runs it in its read-only mode (B1)
+    // with its local sandbox on, because Cursor enforces ask mode on its server (M-a).
     const cursor = cliArgs('cursor_agent', 'run', undefined, undefined, undefined, undefined, undefined, undefined, access);
-    assert.deepEqual(cursor.slice(-2), cursorReadOnly);
-    assert.equal(cliArgs('cursor_agent', 'run').includes('--mode'), false);
-    assert.deepEqual(cursorReadOnlyCheck.listed, ['--mode']);
+    assert.deepEqual(cursor, ['--print', '--output-format', 'json', ...cursorReadOnly]);
+    assert.deepEqual(cursorReadOnly, ['--mode', 'ask', '--sandbox', 'enabled']);
+    assert.equal(cursor.includes('disabled'), false);
+    assert.deepEqual(cliArgs('cursor_agent', 'run'), ['--print', '--output-format', 'json', '--sandbox', 'disabled']);
+    assert.deepEqual(cursorReadOnlyCheck.listed, ['--mode', '--sandbox']);
     const help = (listed: string[]) => ({ exit: 0, stdout: ['Usage', ...listed.map(option => '  ' + option + '  Option'), '  -h, --help'].join('\n') });
-    assert.equal(cliArgumentIssue(cursorReadOnlyCheck, help(['--print', '--mode <mode>'])), undefined);
-    assert.match(String(cliArgumentIssue(cursorReadOnlyCheck, help(['--print']))), /--mode/);
+    assert.equal(cliArgumentIssue(cursorReadOnlyCheck, help(['--print', '--mode <mode>', '--sandbox <mode>'])), undefined);
+    assert.match(String(cliArgumentIssue(cursorReadOnlyCheck, help(['--print', '--sandbox <mode>']))), /--mode/);
+    // `ask` must be one of the listed modes, not only the option.
+    assert.equal(cursorHelpOffersAsk('  --mode <mode>  Start in the given execution mode (choices: "plan", "ask")\n  --sandbox <mode>  x'), true);
+    assert.equal(cursorHelpOffersAsk('  --mode <mode>  Execution mode:\n      plan  Plan first\n      ask   Read-only questions\n  --print'), true);
+    assert.equal(cursorHelpOffersAsk('  --mode <mode>  Start in the given execution mode (choices: "plan")\n  --ask-me  Unrelated option'), false);
+    assert.equal(cursorHelpOffersAsk('  --print  Ask nothing\n  --sandbox <mode>  x'), false);
+    assert.equal(cursorHelpOffersAsk('  --mode <mode>  plan or task-ask\n'), false);
 
     const gemini = cliArgs('gemini_cli', 'run', undefined, undefined, '0.72.0', undefined, undefined, undefined, access);
     // An allowed file brings its folder; the policy lets Gemini write only in its own folder.

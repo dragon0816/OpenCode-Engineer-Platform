@@ -1260,6 +1260,9 @@ for (const readOnly of [true, false]) test(`Cursor reads a bound project ${readO
       assert.equal(run.state, 'verified', JSON.stringify(run));
       const args = helper.runArgs.at(-1)!;
       assert.equal(args[args.indexOf('--mode') + 1], 'ask', args.join(' '));
+      // Cursor enforces ask mode on its server, so its local sandbox stays on as well (review M-a).
+      assert.equal(args[args.indexOf('--sandbox') + 1], 'enabled', args.join(' '));
+      assert.equal(args.filter(arg => arg === '--sandbox').length, 1, args.join(' '));
     } else {
       assert.equal(run.state, 'failed', JSON.stringify(run));
       assert.equal(run.errorDetail?.code, 'external-cursor-read-only-unavailable', JSON.stringify(run));

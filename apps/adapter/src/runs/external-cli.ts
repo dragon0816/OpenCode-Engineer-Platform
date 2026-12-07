@@ -140,10 +140,22 @@ export const blockedReadGlobs = [
   ...['.git', '.env', '.ssh', '.claude', '.codex', 'credentials', 'secrets'].flatMap(name => [name, name + '.*', name + '/**']),
   '.oep', '.oep/**', 'AGENTS.md', 'CLAUDE.md', '.mcp.json', '*.pem', '*.pfx', '*.key'];
 
-/** The `--mode` value that keeps Cursor Agent from editing files: it answers questions and reads only. */
-export const cursorReadOnly = ['--mode', 'ask'];
-/** Whether this Cursor Agent has the read-only mode a project turn needs (its help lists `--mode`). */
-export const cursorReadOnlyCheck: ArgumentCheck = { kind: 'options', args: ['--help'], listed: ['--mode'] };
+/**
+ * What keeps Cursor Agent from editing files on a project turn: the `ask` mode (it answers and reads only), and its local
+ * sandbox, because Cursor enforces `ask` on its server and `--sandbox disabled` leaves no local policy (review M-a).
+ */
+export const cursorReadOnly = ['--mode', 'ask', '--sandbox', 'enabled'];
+/** Whether this Cursor Agent has the read-only mode a project turn needs (its help lists `--mode` and `--sandbox`). */
+export const cursorReadOnlyCheck: ArgumentCheck = { kind: 'options', args: ['--help'], listed: ['--mode', '--sandbox'] };
+/** Whether a Cursor help text offers `ask` among the `--mode` values, not only the option itself. */
+export function cursorHelpOffersAsk(help: string) {
+  const lines = help.split(/\r?\n/);
+  const start = lines.findIndex(line => /(?:^|[\s,])--mode(?![\w-])/.test(line));
+  if (start === -1) return false;
+  // The option's description runs until the next line that starts another option.
+  const end = lines.findIndex((line, index) => index > start && /^\s*-/.test(line));
+  return /(?:^|[^\w-])["']?ask["']?(?![\w-])/i.test(lines.slice(start, end === -1 ? undefined : end).join(' ').replace(/--mode/, ''));
+}
 
 /**
  * The run arguments that let a helper read the project folder and the allowed paths.
@@ -152,8 +164,8 @@ export const cursorReadOnlyCheck: ArgumentCheck = { kind: 'options', args: ['--h
  *   secret-bearing names inside readable folders.
  * - Gemini CLI: the folders as workspace directories; its policy lets it write only in its own folder and keeps it from
  *   secret-bearing names (external-gemini-policy.ts).
- * - Cursor Agent runs in its read-only mode: with `--sandbox disabled` nothing else would keep it out of the real
- *   folder. It answers but proposes no edits on a project turn.
+ * - Cursor Agent runs in its read-only `ask` mode with its local sandbox on (`--sandbox disabled` would leave nothing
+ *   local to keep it out of the real folder). It answers but proposes no edits on a project turn.
  * - Codex reads in place under its sandbox, which lets it write only in its own folder. Antigravity is told the paths in
  *   the prompt.
  */
@@ -203,7 +215,9 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
     cliBefore(version, 60) ? `${geminiExcludedTools},web_fetch` : geminiExcludedTools, ...model, ...extra.include];
   if (provider === 'cursor_agent') {
     if (operation === 'login') return ['status', '--format', 'json'];
-    return ['--print', '--output-format', 'json', ...(help ?? ['--sandbox', converting ? 'enabled' : 'disabled']), ...extra.mode, ...model];
+    // A project turn's mode brings its own `--sandbox enabled`.
+    return ['--print', '--output-format', 'json', ...(extra.mode.length ? help ?? [] : help ?? ['--sandbox', converting ? 'enabled' : 'disabled']),
+      ...extra.mode, ...model];
   }
   if (provider === 'codex_cli') {
     if (operation === 'login') return [...codexAuth, '-c', 'check_for_update_on_startup=false', 'login', 'status'];

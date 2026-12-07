@@ -44,7 +44,8 @@ export function memoryHelper(root: string, beforeRelease?: () => void, authFixtu
             '{"authType":"oauth-personal"}' };
           // Cursor's help lists its read-only mode unless the test asks for a version without it.
           if (cursor && args[0] === '--help') return { exit: 0, members: 1, orphans: 0,
-            stdout: ['Usage: cursor-agent [options]', '  --print', ...(cursorReadOnly ? ['  --mode <mode>  plan or ask'] : []), '  -h, --help'].join('\n') };
+            stdout: ['Usage: cursor-agent [options]', '  --print', '  --sandbox <mode>  enabled or disabled',
+              ...(cursorReadOnly ? ['  --mode <mode>  plan or ask'] : []), '  -h, --help'].join('\n') };
           if (cursor) return { exit: 0, members: 1, orphans: 0, stdout: args[0] === '--version' ? '2026.11.22-e9042b2' :
             '{"status":"authenticated","isAuthenticated":true}' };
           const stdout = args[0] === '--version'
