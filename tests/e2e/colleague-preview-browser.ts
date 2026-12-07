@@ -55,6 +55,11 @@ export async function verifyColleaguePreviewInBrowser(root: string) {
     const first = await tab(0);
     await page.command('Page.navigate', { url: first });
     navigated = true;
+    await page.ready(shown('#session-gateway-status'));
+    assert.equal(await page.evaluate(shown('#gateway-setup[open]')), false);
+    await click('#open-settings');
+    await click('#settings-nav [data-section=model]');
+    await click('#open-gateway-settings');
     await page.ready(shown('#gateway-setup[open]'));
     assert.equal(await page.evaluate("document.querySelector('#gateway-setup-title').textContent"), '設定公司 Gateway');
     assert.equal(await page.evaluate("document.querySelector('#gateway-key').type"), 'password');

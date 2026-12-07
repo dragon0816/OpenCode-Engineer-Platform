@@ -454,6 +454,28 @@ test('a queued message moves into the running turn with one click', async (t) =>
   assert.equal(store.turns(session.id).length, 1);
 });
 
+test('switching a Gateway conversation to a helper waits for its queued messages', async t => {
+  const { chat, store, gate, running, turn, prompts } = await harness(t);
+  const session = await chat.create('inspector');
+  const first = turn('Synthetic Gateway turn');
+  const release = gate(first.text);
+  t.after(release);
+  await chat.submit(session, first);
+  await running(session, first.text);
+  const queued = { ...turn('Synthetic Gateway follow-up'), route: 'queue' as const };
+  await chat.submit(session, queued);
+  const helper = { provider: 'codex_cli', model: null } as const;
+  await assert.rejects(chat.switchModel(session, session.alias, helper),
+    (error: { detail?: { code: string } }) => error.detail?.code === 'model-change-queued');
+  assert.equal(store.routedMessages().get(queued.id)?.state, 'pending');
+  assert.equal(session.modelSelection, undefined);
+  release();
+  await running(session, queued.text);
+  await until(() => store.turns(session.id).length === 2 && store.turns(session.id).at(-1)?.state === 'verified');
+  assert.deepEqual(prompts.map(({ text }) => text), [first.text, queued.text]);
+  assert.deepEqual((await chat.switchModel(session, session.alias, helper)).modelSelection, helper);
+});
+
 test('a rejected archive preserves queued messages and resumes draining', { timeout: 10_000 }, async t => {
   const { chat, store, gate, running, turn, prompts } = await harness(t);
   const session = await chat.create('inspector');

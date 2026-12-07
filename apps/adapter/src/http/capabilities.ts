@@ -188,10 +188,12 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
         if (action === 'cancel') return workflows.cancel(run);
         if (action === 'resume') {
           const source = input.fromChat === true ? workflows.run(run).workflow_id : undefined;
-          const job = workflows.resume(run, input.prompt, parameters, (assistant, gateway) =>
-            store.agents().some(({ id, state }) => id === assistant && state === 'active') &&
-            (store.agentModelSource(assistant) === 'gateway') === gateway &&
-            (!source || store.workflowStore().grants(assistant).includes(source)), undefined, undefined, chatPreview?.notify);
+          const job = workflows.resume(run, input.prompt, parameters, (assistant, gateway) => {
+            const conversation = chatPreview ? store.sessions(false, chatPreview.session)[0] : undefined;
+            return (!chatPreview || !!conversation) && store.agents().some(({ id, state }) => id === assistant && state === 'active') &&
+              (store.conversationSource(assistant, conversation) === 'gateway') === gateway &&
+              (!source || store.workflowStore().grants(assistant).includes(source));
+          }, undefined, undefined, chatPreview?.notify);
           return { id: job.id };
         }
         if (action === 'approve') return workflows.approve(id, preview);
@@ -224,7 +226,8 @@ export function capabilityManagement(store: WebStore, knowledge: Runtime['knowle
           if (chatPreview && input.digest !== workflowDigest(workflow)) throw new HttpError(409, 'workflow-preview-changed');
           const job = workflows.startOwner(workflow, action, stageTrialFiles(workflow.id, parameters), budget,
             { assistant: agent.id, defaultModel: defaultModel(), fromChat: input.fromChat === true, ownerClick: true,
-              ...(chatPreview && { admit: (run: string) => grants.linkChatPreview(chatPreview.session, run), onProgress: chatPreview.notify }) });
+              ...(chatPreview && { sessionId: chatPreview.session, admit: (run: string) => grants.linkChatPreview(chatPreview.session, run),
+                onProgress: chatPreview.notify }) });
           return { id: job.id };
         }
         throw missing();

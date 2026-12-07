@@ -239,7 +239,7 @@ test('baseline lookups are granted to new assistants', () => {
 
 test('Gemini and Antigravity receive public OEP help through the prompt with MCP disabled', async () => {
   const bundle = mergeHelp(build(), readHelpTopics(resolve('tests/fixtures/company-help'), 'company'));
-  const help = new OepHelp(bundle, async () => ({}));
+  const help = new OepHelp(bundle, async () => ({ gateway: { source: 'unconfigured', issueCode: 'unconfigured' } }));
   const signal = new AbortController().signal;
   const root = resolve(process.env.OEP_DATA_DIR!);
   for (const provider of ['gemini_cli', 'antigravity_cli'] as const) {
@@ -248,7 +248,9 @@ test('Gemini and Antigravity receive public OEP help through the prompt with MCP
     assert.deepEqual(session?.environment, {});
     assert.equal(session?.prepare, undefined);
     assert.match(session?.prompt ?? '', /Settings → Integrations/);
-    assert.doesNotMatch(session?.prompt ?? '', /synthetic-company-help|OEP-HELP-EDITION-FIXTURE|"edition":"company"/);
+    assert.doesNotMatch(session?.prompt ?? '', /synthetic-company-help|OEP-HELP-EDITION-FIXTURE|"edition":"company"|"issueCode"/);
+    const diagnostic = await startHelperHelp(help, provider, root, signal, undefined, 'Diagnose the OEP Gateway');
+    assert.match(diagnostic?.prompt ?? '', /"issueCode":"unconfigured"/);
     assert.equal(await startHelperHelp(help, provider, root, signal, undefined, 'Hello there.'), undefined);
   }
 });

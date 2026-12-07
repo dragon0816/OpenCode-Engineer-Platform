@@ -199,7 +199,8 @@ test('Gemini key storage, launch precedence, redaction and removal work with an 
   writeFileSync(join(profile, '.gemini', 'google_accounts.json'), '{"active":"synthetic@example.test"}');
   assert.equal((await status()).account, 'synthetic@example.test');
   assert.equal(helperFailure(provider, await launch(undefined, 'reports code assist retirement')).code, 'external-cli-gemini-google-discontinued');
-  assert.ok(fake.probes.every(({ args }) => !args.length || args.includes('--version') || args.includes('--help')));
+  assert.ok(fake.probes.every(({ args }) => !args.length || args.includes('--version') || args.includes('--help') ||
+    JSON.stringify(args) === JSON.stringify(['--list-models', '--output-format', 'json'])));
   assert.equal(readFileSync(userSettings, 'utf8'), oauth);
   assert.equal(readFileSync(systemSettings, 'utf8'), system);
 });

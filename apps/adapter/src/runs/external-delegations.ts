@@ -153,6 +153,8 @@ export class ExternalDelegations {
     return this.options.intakeFixture?.(provider) ?? this.options.executor?.status(provider) ?? unavailableHelper;
   }
 
+  models(provider: Provider) { return this.options.executor?.models(provider) ?? []; }
+
   requiresReady(provider: Provider) {
     if (this.options.synthetic) return;
     this.requiresInstalled(provider);

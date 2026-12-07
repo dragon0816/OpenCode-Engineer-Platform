@@ -15,7 +15,7 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   projectDelegation?: () => boolean): Promise<Snapshot> {
   const original = store.sessionOwner(session);
   const validSource = (agent: string) => projectDelegation ? original?.origin === 'delegation' && projectDelegation() :
-    ledger.agentModelSource(agent) === provider;
+    ledger.conversationModel(session, agent).provider === provider;
   if (!original || !validSource(original.agentID)) throw new DelegationError('external-settings-changed');
   if (!ledger.external.settings(provider).enabled) throw new DelegationError('external-disabled');
   if (input.workbook) throw new DelegationError('external-workbook-unavailable');
@@ -28,6 +28,8 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
     throw new DelegationError('external-secret', 'project file');
   }
   const owner = original;
+  const selection = projectDelegation ? ledger.assistantHelperModel(owner.agentID, provider) : ledger.conversationModel(session, owner.agentID);
+  const modelSelection = selection?.model ? selection : undefined;
   const settings = ledger.external.settings(provider);
   const policy = ledger.external.policy();
   if (!settings.enabled) throw new DelegationError('external-disabled');
@@ -97,6 +99,8 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
   if (!currentOwner || currentOwner.agentID !== owner.agentID || currentOwner.workspaceID !== owner.workspaceID ||
       !validSource(owner.agentID) || ledger.external.settings(provider).revision !== settings.revision ||
       ledger.external.policy().revision !== policy.revision) throw new DelegationError('external-settings-changed');
+  const currentSelection = projectDelegation ? ledger.assistantHelperModel(owner.agentID, provider) : ledger.conversationModel(session, owner.agentID);
+  if (JSON.stringify(selection) !== JSON.stringify(currentSelection)) throw new DelegationError('external-settings-changed');
   let project;
   if (binding && projectInput) {
     const current = ledger.assistantProjects?.get(owner.agentID);
@@ -116,7 +120,7 @@ export async function externalTurnSnapshot(ledger: WebStore, store: WebStore, se
     bytes: prompt.length, provenance: {}, parents: [] }, inputs: files, ...(referenceIds.length && { referenceIds }), ...(project && { project }) };
   const digest = sha256(canonical({ manifest, provider, settings: settings.revision, policy: policy.revision, owner: owner.agentID,
     session: session.id, workspace: owner.workspaceID, workspaceLabel, labels, target, targetRevision: ledger.external.workspaceRevision(target),
-    workspaceRevision: ledger.external.workspaceRevision(owner.workspaceID) }));
+    workspaceRevision: ledger.external.workspaceRevision(owner.workspaceID), ...(modelSelection && { modelSelection }) }));
   return { id: input.id, sessionId: session.id, parentRunId: input.id, provider, settingsRevision: settings.revision, digest, manifest,
-    content: includeContent ? Buffer.concat(buffers) : Buffer.alloc(0) };
+    content: includeContent ? Buffer.concat(buffers) : Buffer.alloc(0), ...(modelSelection && { modelSelection }) };
 }

@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { ensureCopyDirectory } from './external-copy.ts';
 import { helperOutputLimit } from './external-cli.ts';
 import type { CliReceipt } from './external-executor.ts';
+import { antigravityModelOptions, type HelperModel, type ModelSelection } from './helper-models.ts';
 import { classifyHelperFailure, type HelperFailureCode } from './external-failure.ts';
 import { checkDirectory, scopedPath } from './workspace.ts';
 
@@ -137,7 +138,7 @@ function deniedPermission(params: unknown) {
 }
 
 /** One ACP connection, with a fresh session and at most one session/prompt request. */
-export function antigravityExchange(cwd: string, prompt?: string) {
+export function antigravityExchange(cwd: string, prompt?: string, selection?: ModelSelection, inspectCatalog = false) {
   const decoder = new StringDecoder('utf8');
   let buffered = '';
   let discardedTail: string | undefined;
@@ -157,6 +158,13 @@ export function antigravityExchange(cwd: string, prompt?: string) {
   let stderrTail = '';
   let stderrCode: HelperFailureCode | undefined;
   let stderrAuth = false;
+  let models: HelperModel[] = [];
+  let effortOption: string | undefined;
+  let modelOption: string | undefined;
+  let currentModel: unknown;
+  let candidates: HelperModel[] = [];
+  let inspecting: HelperModel | undefined;
+  let catalogRequest = 6;
   const inspectError = (evidence: string) => {
     rejectedSettings ||= settingsError.test(evidence);
     return classifyHelperFailure(evidence);
@@ -165,6 +173,11 @@ export function antigravityExchange(cwd: string, prompt?: string) {
   const request = (id: number, method: string, params: ObjectRecord) => {
     expected = id;
     send({ jsonrpc: '2.0', id, method, params });
+  };
+  const nextModel = () => {
+    inspecting = candidates.shift();
+    if (inspecting && modelOption) request(catalogRequest++, 'session/set_config_option', { sessionId, configId: modelOption, value: inspecting.id });
+    else finish();
   };
   const frame = (line: string) => {
     if (!expected || !line.trim()) return;
@@ -196,6 +209,17 @@ export function antigravityExchange(cwd: string, prompt?: string) {
     }
     if (id !== expected) return;
     const error = record(message.error);
+    if (inspecting && expected >= 6) {
+      if (!error) {
+        const options = antigravityModelOptions(message.result);
+        if (options.effortLevels.length) {
+          inspecting.efforts = options.effortLevels;
+          inspecting.defaultEffort = options.defaultEffort;
+        }
+      }
+      nextModel();
+      return;
+    }
     if (message.error !== undefined) {
       const evidence = [error?.message, error?.code, record(error?.data)?.message, record(error?.data)?.status]
         .filter(value => typeof value === 'string' || typeof value === 'number').join(' ');
@@ -211,15 +235,42 @@ export function antigravityExchange(cwd: string, prompt?: string) {
     if (expected === 2 && typeof result?.sessionId === 'string' && result.sessionId) {
       state = 'ready';
       sessionId = result.sessionId;
+      const options = antigravityModelOptions(result);
+      models = options.models;
+      modelOption = options.modelOption;
+      currentModel = options.currentModel;
+      effortOption = options.effortOption;
+      if (inspectCatalog && modelOption) {
+        candidates = models.filter(model => model.id !== currentModel && !model.efforts?.length);
+        nextModel();
+        return;
+      }
       if (prompt !== undefined) {
+        if (selection?.model) {
+          if (options.modelOption) request(4, 'session/set_config_option', { sessionId, configId: options.modelOption, value: selection.model });
+          else request(4, 'session/set_model', { sessionId, modelId: selection.model });
+          return;
+        }
         request(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] });
         return;
       }
+    }
+    if (expected === 4 && selection?.effort) {
+      effortOption = antigravityModelOptions(result).effortOption ?? effortOption;
+      if (!effortOption) { failureCode = 'external-cli-arguments'; finish(); return; }
+      request(5, 'session/set_config_option', { sessionId, configId: effortOption, value: selection.effort });
+      return;
+    }
+    if (expected === 4 || expected === 5) {
+      request(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: prompt }] });
+      return;
     }
     completed = expected === 3 && (result?.stopReason === 'end_turn' || result?.stopReason === 'refusal');
     finish();
   };
   return {
+    models: () => models,
+    canInspectModels: () => Boolean(modelOption && models.some(model => model.id !== currentModel && !model.efforts?.length)),
     start(write: (line: string) => void, closeInput: () => void) {
       send = message => write(JSON.stringify(message) + '\n');
       end = closeInput;

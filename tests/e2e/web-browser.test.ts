@@ -623,7 +623,7 @@ try {
           await noOverflow(`${width} workbench menu`);
           await page.evaluate("document.querySelector('#top-menu').open = false");
           if (narrow) {
-            const targets = ['#toggle-sidebar', '#top-menu-trigger', '#pick', '#session-alias', '#send', '#shortcuts summary'];
+            const targets = ['#toggle-sidebar', '#top-menu-trigger', '#pick', '#open-model-picker', '#send', '#shortcuts summary'];
             assert.deepEqual(await page.evaluate(`${JSON.stringify(targets)}.filter(selector => {
               const box = document.querySelector(selector).getBoundingClientRect();
               return box.width < 40 || box.height < 40 || box.left < 0 || box.right > innerWidth;
@@ -1100,8 +1100,9 @@ try {
         await page.evaluate(`
           document.querySelector('#default-alias').value = ${JSON.stringify(gatewayAliases[1])};
           document.querySelector('#model-settings').requestSubmit();
-          document.querySelector('#session-alias').value = ${JSON.stringify(gatewayAliases[1])};
-          document.querySelector('#session-alias').dispatchEvent(new Event('change'));
+          document.querySelector('#open-chat').click();
+          document.querySelector('#open-model-picker').click();
+          document.querySelector('[data-model-choice="${gatewayAliases[1]}"]').click();
         `);
         await page.ready("document.querySelector('#session-model-status').textContent === '模型已切換' && document.querySelector('#model-settings-status').textContent === '已儲存'");
         // The settings page only bounds history now. A 5 s turn limit saved by 1.0.25 no longer applies: a slow turn
@@ -1117,7 +1118,7 @@ try {
         `);
         await page.ready("document.querySelector('#limits-status').textContent === '已儲存'");
         await reload();
-        await page.ready(`document.querySelector('#session-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
+        await page.ready(`document.querySelector('#composer-model-name').textContent === ${JSON.stringify(gatewayAliases[1])} &&
           document.querySelector('#default-alias').value === ${JSON.stringify(gatewayAliases[1])} &&
           document.querySelector('#limit-recentMessages')?.value === '30' && !document.querySelector('#limit-timeoutSeconds')`);
         await page.ready("!document.querySelector('#send').disabled");

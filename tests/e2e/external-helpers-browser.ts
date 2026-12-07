@@ -82,10 +82,6 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
         // Each helper shows its provider's logo, inline and in the vendor colours, also in the composer model menu.
         assert.deepEqual(await page.evaluate(`['codex_cli', 'claude_code', 'cursor_agent', 'gemini_cli'].map((provider) => document.querySelector(
           '#provider-' + provider + ' .provider-icon svg.provider-logo')?.dataset.mark)`), ['OpenAI', 'Claude', 'Cursor', 'Google Gemini']);
-        assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#session-alias option[value^="external:"]')]
-          .map((option) => [option.value, option.querySelector('svg.provider-logo')?.dataset.logo])`),
-        [['external:codex_cli', 'codex_cli'], ['external:claude_code', 'claude_code'], ['external:cursor_agent', 'cursor_agent'],
-          ['external:gemini_cli', 'gemini_cli']]);
         assert.equal(await page.evaluate("getComputedStyle(document.querySelector('#provider-gemini_cli .provider-logo')).color"), 'rgb(142, 117, 178)');
         const colours = await page.evaluate<string[]>(`(() => {
           const root = document.documentElement;
@@ -198,7 +194,7 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   };
   await setSource('codex_cli');
   await reload('Connected');
-  await page.ready("document.querySelector('#session-alias').value === 'external:codex_cli'");
+  await page.ready("document.querySelector('#composer-model-name').textContent === 'Codex'");
   if (referencePicker) await selectReference();
   await page.evaluate("document.querySelector('#prompt').value = 'Synthetic direct external chat'");
   await activate('#send');
@@ -259,26 +255,15 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   await setSource('gateway');
   signOut();
   await reload('Connected');
-  await page.ready(`!document.querySelector('#session-alias').disabled &&
-    document.querySelector('#session-alias option[value="external:codex_cli"]')?.disabled === false`);
-  assert.deepEqual(await page.evaluate(`Array.from(document.querySelectorAll('#session-alias optgroup'), group => group.label)`),
-    ['LLM Gateway', 'External coding agents']);
-  assert.equal(await page.evaluate(`document.querySelector('#session-alias option[value="external:claude_code"]').textContent`),
-    'Claude Code (enable in Settings)');
-  assert.deepEqual(await page.evaluate(`(() => {
-    const option = document.querySelector('#session-alias option[value="external:cursor_agent"]');
-    return [option.textContent, option.disabled];
-  })()`), ['Cursor Agent (enable in Settings)', true]);
-  assert.deepEqual(await page.evaluate(`(() => {
-    const option = document.querySelector('#session-alias option[value="external:gemini_cli"]');
-    return [option.textContent, option.disabled];
-  })()`), ['Gemini CLI (enable in Settings)', true]);
-  await page.evaluate(`(() => {
-    const menu = document.querySelector('#session-alias');
-    menu.focus();
-    menu.value = 'external:codex_cli';
-    menu.dispatchEvent(new Event('change', { bubbles: true }));
-  })()`);
+  await activate('#open-model-picker');
+  await page.ready(`document.querySelector('[data-model-provider="codex_cli"]')?.getAttribute('aria-disabled') === 'true'`);
+  assert.match(await page.evaluate<string>(`document.querySelector('[data-model-provider="codex_cli"]').title`), /Sign in to Codex/);
+  assert.equal(await page.evaluate(`!!document.querySelector('[data-model-provider="claude_code"], [data-model-provider="cursor_agent"], [data-model-provider="gemini_cli"]')`), false);
+  await escape();
+  await activate('#open-settings');
+  await selectSetting('model');
+  await chooseProvider('codex_cli');
+  await activate('#provider-codex_cli-login');
   await page.ready(`Boolean(document.querySelector('${accept}'))`);
   const loginText = await page.evaluate<string>(`document.querySelector('${dialog}').textContent`);
   assert.match(loginText, /Codex sign-in/);
@@ -297,12 +282,9 @@ export async function verifyExternalHelpersInBrowser({ page, api, key, reload, s
   assert.match(await page.evaluate<string>(`document.querySelector('${advanced} label').textContent`), /OpenAI API key/);
   await assertWorkbenchFits(page, 'external sign-in en 390');
   await escape();
-  await page.ready(`!document.querySelector('${dialog}') && document.activeElement.id === 'session-alias'`);
-  assert.equal(await page.evaluate("document.querySelector('#send').disabled"), true);
-  assert.match(await page.evaluate<string>("document.querySelector('#session-external-model-reason').textContent"), /Sign in to this provider/);
+  await page.ready(`!document.querySelector('${dialog}')`);
   const { agent } = await json(await api.get('/api/agents/main'));
-  assert.equal(agent.modelSource, 'codex_cli');
-  await json(await api.post('/api/agents/main', { revision: agent.revision, action: 'edit', modelSource: 'gateway' }));
+  assert.equal(agent.modelSource, 'gateway');
 
   const helpers = '/api/settings/external-helpers';
   const manage = (provider: string) => '#external-helper-settings [data-external-login="' + provider + '"]';

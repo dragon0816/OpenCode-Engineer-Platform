@@ -126,6 +126,7 @@ export type RunRecord = {
   external?: {
     provider: 'codex_cli' | 'claude_code' | 'cursor_agent' | 'gemini_cli' | 'antigravity_cli'; text: string; digest: string; includesSources: boolean;
     reply?: string; copyDirectory?: string; manifestSha256?: string; files?: { index: number; name: string; deleted: boolean }[];
+    modelFallback?: string;
     timings?: HelperTurnTiming;
     /**
      * `created` is the creation time the operating system reports for the process `pid` (an opaque token); it tells the

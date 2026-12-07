@@ -61,6 +61,18 @@ export async function fakeAntigravity(flags, mode) {
   let phase = 'initialize';
   let promptId;
   let large = false;
+  let selectedModel;
+  let selectedEffort;
+  const configOptions = () => {
+    const second = selectedModel === 'synthetic-agy-b';
+    return [
+      { id: 'model', category: 'model', currentValue: selectedModel ?? 'synthetic-agy', options: [
+        { value: 'synthetic-agy', name: 'Synthetic Antigravity' }, { value: 'synthetic-agy-b', name: 'Synthetic Antigravity B' },
+      ] },
+      { id: 'effort', category: 'thought_level', currentValue: second ? 'medium' : 'low',
+        options: (second ? ['medium', 'max'] : ['low', 'high']).map(value => ({ value })) },
+    ];
+  };
   const update = (sessionUpdate, text, fields = {}) =>
     send({ method: 'session/update', params: { sessionId, update: { sessionUpdate, content: { type: 'text', text }, ...fields } } });
   for await (const line of createInterface({ input: process.stdin })) {
@@ -77,14 +89,29 @@ export async function fakeAntigravity(flags, mode) {
       event('session/new');
       if (mode === 'agy-unknown' || mode === 'agy-settings-unusable') send({ id: message.id, error: { code: -32603, message: privateText } });
       else if (!existsSync(marker)) send({ id: message.id, error: { code: -32000, message: 'Authentication required ' + privateText } });
-      else send({ id: message.id, result: { sessionId, account: privateText } });
+      else send({ id: message.id, result: { sessionId, account: privateText, ...(mode === 'model-picker' && { configOptions: configOptions() }) } });
       phase = 'session/prompt';
     } else if (phase === 'session/prompt') {
+      if (message.method === 'session/set_config_option' && mode === 'model-picker') {
+        if (message.params.configId === 'model') selectedModel = message.params.value;
+        else if (message.params.configId === 'effort') selectedEffort = message.params.value;
+        else assert.fail('Unexpected ACP config option');
+        send({ id: message.id, result: { configOptions: configOptions() } });
+        continue;
+      }
       assert.equal(message.method, 'session/prompt');
       assert.equal(message.params.sessionId, sessionId);
       assert.equal(message.params.prompt[0].type, 'text');
       assert.equal(existsSync('.agents'), false);
       event('session/prompt');
+      if (mode === 'model-picker') {
+        assert.equal(selectedModel, 'synthetic-agy');
+        assert.equal(selectedEffort, 'high');
+        update('agent_message_chunk', 'Synthetic selected ' + selectedModel);
+        send({ id: message.id, result: { stopReason: 'end_turn' } });
+        phase = 'done';
+        continue;
+      }
       if (message.params.prompt[0].text.includes('hold for reset')) {
         while (!existsSync(join(home, 'release-turn'))) await delay(50);
       }

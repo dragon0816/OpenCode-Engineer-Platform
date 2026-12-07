@@ -3659,6 +3659,13 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 
 [Gemini CLI settings and dotenv precedence](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/config/settings.ts) · [Gemini API endpoint selection](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/core/src/core/contentGenerator.ts) · [Headless auth validation](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/validateNonInterActiveAuth.ts) · [Workspace trust](https://geminicli.com/docs/cli/trusted-folders/) · [Gemini API key authentication](https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/authentication.mdx)
 
+## 2026-12-07 Keep the workbench usable without the Gateway
+
+- Open the workbench before Gateway setup. Keep the connection form in Settings → LLM Provider and observe configured Gateway availability in the background.
+- A failed check of one Gateway alias updates that alias's status. Connection and catalog checks determine overall Gateway availability.
+- When a conversation uses an unavailable Gateway, the composer can switch that conversation to the first enabled, signed-in helper, including in Main. When no helper is ready, the action opens LLM Provider. A model selected on the empty Chat page applies to the next conversation.
+- Keep local session creation, the helper executor and its loopback help broker independent of Gateway inference. Doctor and the public help tools report the current setup and availability through the existing local service.
+
 ## 2026-12-07 Keep Antigravity helper execution unavailable pending isolated validation
 
 - The owner reported signing in with Google OAuth. With disposable Windows settings and no copied credentials, `agy` 1.5.25 returned `Authentication required` from ACP `session/new`. Headless startup looked under the redirected home, emitted OAuth diagnostics even with empty stdin, and yielded no authenticated model result.
@@ -3678,6 +3685,15 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Before closing the chat database, wait for any outstanding Windows helper process-identity updates. A late update could otherwise read the closed run ledger after Gemini completed.
 
 [ACP](https://antigravity.google/docs/cli/acp/) · [CLI permissions](https://antigravity.google/docs/permissions/?tab=cli) · [CLI execution modes](https://antigravity.google/docs/cli/modes/)
+
+## 2026-12-07 Store picker choices with the conversation
+
+- Snapshot the assistant default when the workbench creates a conversation. Save picker and Gateway recovery changes on that conversation. Legacy sessions without an explicit choice can continue to inherit the assistant's provider. Existing Gateway aliases and pending updates remain readable. Forked messages carry the source conversation’s explicit model choice.
+- Persist favorites in the owner’s OEP ledger. Provider catalogs are cached in the service by provider, CLI version and executable. Rechecking a provider refreshes the cache through bounded CLI help, model listing, Codex app-server metadata or Antigravity ACP session configuration. Startup publishes helper readiness while discovery runs. Antigravity can switch models inside a disposable ACP session to read each model’s effort choices. The catalog probe sends no prompt. Account-specific model availability can still change between a catalog read and a turn.
+- Send the selected model and advertised effort through the helper’s supported flags or ACP options. Keep the choice in the input snapshot. Ask the owner to finish or remove queued messages before switching to or from a helper. If a nonempty catalog confirms that a saved helper model or effort is unavailable, use that provider’s automatic settings for the turn and show the fallback in the composer. An empty, loading or timed-out catalog leaves the saved selection in effect. Preserve the saved choice and historical run digests.
+- If an approved Gateway alias disappears while selected on the empty Chat page, use the current default and show the fallback in the composer. Refresh and retry once if the list changes during session creation.
+
+[Codex model metadata](https://developers.openai.com/codex/app-server/) · [Claude Code model configuration](https://code.claude.com/docs/en/model-config) · [Cursor CLI model listing](https://cursor.com/changelog/page/13) · [Gemini CLI model selection](https://geminicli.com/docs/cli/cli-reference/) · [ACP session configuration](https://agentclientprotocol.com/protocol/v1/session-config-options)
 
 ## 2026-12-07 Use the bound project folder for helper messages
 
