@@ -467,7 +467,7 @@ function helperChangeNotice(context, assistant, change, previous) {
   return card;
 }
 
-function helperTimingDetails(timing, runId, previous) {
+function helperTimingDetails(timing, runId, previous, handoff) {
   if (previous) return previous;
   const details = node('details', undefined, 'helper-turn-timing');
   details.dataset.helperTiming = runId;
@@ -486,6 +486,11 @@ function helperTimingDetails(timing, runId, previous) {
     breakdown.append(node('dt', label),
       node('dd', message('chat.helper-timing-ms', { milliseconds: formatNumber(timing[field]) })));
   }
+  // Earlier conversation from other sources that this helper turn was given (shared memory, 2026-12-07).
+  if (handoff?.messages > 0) {
+    breakdown.append(node('dt', message('chat.helper-handoff')), node('dd', message(handoff.omitted > 0 ? 'chat.helper-handoff-omitted' : 'chat.helper-handoff-count',
+      { count: formatNumber(handoff.messages), omitted: formatNumber(handoff.omitted) })));
+  }
   details.append(breakdown);
   return details;
 }
@@ -496,7 +501,7 @@ function appendRunTimings(runs, anchors, priorTurnTimings, priorHelperTimings) {
     const anchor = anchors.get(run.id);
     if (!anchor) continue;
     if (run.timing) anchor.append(turnTiming(run, priorTurnTimings.get(run.id)));
-    if (run.finishedAt && run.helperTiming) anchor.append(helperTimingDetails(run.helperTiming, run.id, priorHelperTimings.get(run.id)));
+    if (run.finishedAt && run.helperTiming) anchor.append(helperTimingDetails(run.helperTiming, run.id, priorHelperTimings.get(run.id), run.helperHandoff));
   }
 }
 
