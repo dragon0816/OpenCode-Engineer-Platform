@@ -1369,8 +1369,10 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   async function createKnowledgeBase() {
     setText(sourceStatus, message('biBuilder.creatingWorkspace'));
     const domains = initialDomains.value.split(/[,，]/u).map(name => name.trim()).filter(Boolean);
-    const source = location?.read(title.value.trim());
-    const call = stop => api.call('bi.create', { title: title.value.trim() || undefined,
+    // A name the chosen source type hides is never submitted.
+    const name = !location || location.needsTitle() ? title.value.trim() : '';
+    const source = location?.read(name);
+    const call = stop => api.call('bi.create', { title: name || undefined,
       schema: schema.value, allowModel: consent.checked, ...(domains.length && { domains }), ...(source && { source }) }, stop);
     let result;
     try {

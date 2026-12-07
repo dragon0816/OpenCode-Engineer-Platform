@@ -151,6 +151,8 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   context.after(() => { remoteWaiting.close(); });
   const remoteURL = `https://127.0.0.1:${(remoteWaiting.address() as AddressInfo).port}/synthetic.git`;
   await fill(browser, authorPicker + ' [name=mode]', 'clone');
+  // Cloning takes the repository's name, so the name field is hidden and not submitted.
+  await browser.ready('!document.querySelector("#bi-builder-title").checkVisibility()');
   await fill(browser, authorPicker + ' [name=remote]', remoteURL);
   await press(browser, '#bi-builder-create-workspace');
   await connected.promise;

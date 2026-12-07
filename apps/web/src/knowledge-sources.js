@@ -141,7 +141,7 @@ function servicePicker(id, importing, changed) {
   // The connect code carries the address, certificate fingerprint and member token. It is never shown or logged.
   const code = input('service-code', 4096);
   code.type = 'password';
-  code.autocomplete = 'off';
+  code.autocomplete = 'new-password';
   const url = input('service-url');
   url.inputMode = 'url';
   url.placeholder = '192.0.2.10';
@@ -371,7 +371,8 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   const usable = () => kind.value === 'service' ? service.usable() : kind.value === 'git' ? (importing || mode.value === 'clone' ? Boolean(remote.value.trim()) : true) :
     kind.value === 'local' ? Boolean(path.value.trim()) : kind.value === 'sharepoint' && Boolean(path.value.trim() && library.value.trim());
   const read = title => kind.value === 'service' ? service.read(title) : kind.value === 'git' ? { kind: kind.value, mode: mode.value, remote: remote.value.trim(), branch: branch.value.trim(),
-    username: user.value.trim(), token: secret.value } : { kind: kind.value, path: path.value.trim(), library: library.value.trim() };
+    username: user.value.trim(), token: secret.value } : { kind: kind.value, path: path.value.trim(),
+    ...(kind.value === 'sharepoint' && { library: library.value.trim() }) };
   pathFields.hidden = false;
   libraryField.hidden = true;
   pickFile.hidden = !importing;
