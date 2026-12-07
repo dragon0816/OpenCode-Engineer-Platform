@@ -156,6 +156,10 @@ test('Gemini writes only below its own folder, whatever the spelling, and never 
       assert.equal(write(join(work, 'notes.txt').toUpperCase()), 'allow');
       assert.equal(write(work.replaceAll('\\', '/') + '/notes.txt'), 'allow');
       assert.equal(decide('replace', 'file_path', join(work, 'notes.txt')), 'allow');
+      // Headless Gemini resolves a relative path against its current folder, the edit area.
+      assert.equal(write('notes.txt'), 'allow');
+      assert.equal(write('3_gamma\\readme.md'), 'allow');
+      assert.equal(write('./3_gamma/readme.md'), 'allow');
       // The project, an allowed file and the folder that file brought along are read only (B2).
       assert.equal(write(join(project, '3_gamma', 'readme.md')), 'deny');
       assert.equal(write(granted), 'deny');
@@ -164,7 +168,9 @@ test('Gemini writes only below its own folder, whatever the spelling, and never 
       for (const path of [
         work +'\\.\\..\\project\\x.txt', work + '\\..\\project\\x.txt', work + '\\\\x.txt', work + '\\a\\\\..\\..\\x.txt',
         work + '\\x.txt.', work + '\\x.txt ', work + '\\sub.\\x.txt', work + '\\PROGRA~1\\x.txt', work + '\\x.txt:hidden',
-        '\\\\?\\' + work + '\\x.txt', '\\\\.\\' + work + '\\x.txt', work + '\\.gemini\\settings.json', 'notes.txt']) {
+        '\\\\?\\' + work + '\\x.txt', '\\\\.\\' + work + '\\x.txt', work + '\\.gemini\\settings.json',
+        '..\\project\\x.txt', '../x.txt', 'a\\..\\..\\x.txt', '.gemini\\settings.json', 'C:x.txt', '@C:\\x.txt', '@/x.txt', '\\x.txt',
+        '/x.txt', 'a.\\x.txt', 'PROGRA~1\\x.txt']) {
         assert.equal(write(path), 'deny', path);
       }
       // Reading secret-bearing names is denied as the copy step used to leave them out (M4).

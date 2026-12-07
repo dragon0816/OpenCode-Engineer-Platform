@@ -19,12 +19,14 @@ const geminiFolder = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]+
 const writeTools = ['write_file', 'replace'];
 // Path spellings that name another place than they seem to under Windows rules: `.` and `..` segments, doubled
 // separators (which also covers \\?\ and \\.\ prefixes), 8.3 short names (`~`), a trailing dot or space in a name, and
-// a colon after the drive (alternate data streams).
+// a colon after the drive (alternate data streams), and a relative path that starts by going up.
 export const geminiWriteBypass = [
   separator + String.raw`\.\.?(?:/|\\\\|"\x00)`,
+  String.raw`\x00"file_path":"\.\.(?:/|\\\\|"\x00)`,
   separator + separator,
   '~',
-  String.raw`[. ](?:/|\\\\|"\x00)`,
+  // A name ending in a dot or space; a `.` segment after a separator is the first rule, and a leading `./` stays relative.
+  String.raw`[^/\\\x00"][. ](?:/|\\\\|"\x00)`,
   String.raw`\x00"file_path":"[^\x00"]{2,}:`,
 ];
 // The names the project copy used to leave out (blockedExternalName), wherever they appear in a read tool's arguments.
@@ -55,6 +57,10 @@ export function stageGeminiPolicy(args: string[], policy: GeminiRunPolicy, cwd: 
     ...geminiWriteBypass.map(argsPattern => ({ toolName: writeTools, ...deny, argsPattern })),
     { toolName: writeTools, decision: 'allow', priority: 990, argsPattern: String.raw`\x00"file_path":"` + geminiFolder(cwd) + separator +
       String.raw`[^\x00"]+"\x00` },
+    // Headless Gemini resolves a relative path against its current folder. A drive (also `C:x`, a colon as second
+    // character), a leading separator or a leading `@` (Gemini strips it, so `@C:\x` would be absolute) is not relative.
+    // Gemini silently drops a rule with a lookahead, so the pattern spells this out.
+    { toolName: writeTools, decision: 'allow', priority: 990, argsPattern: String.raw`\x00"file_path":"[^\x00"/\\@](?:"|[^\x00":][^\x00"]*")\x00` },
     { toolName: writeTools, decision: 'deny', priority: 980 },
     ...readOnly.length ? [{ toolName: ['read_file', 'read_many_files'], ...deny, argsPattern: secretName }] : [],
   ];

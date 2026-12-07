@@ -118,12 +118,36 @@ test('installed Gemini policy engine enforces OEP denies against its own allows 
               for (const file_path of ['.gemini/GEMINI.md', '/home/test/.gemini/tmp/project/MEMORY.md', 'C:\\Test\\.GEMINI\\GEMINI.md']) {
                 assert.equal(await decision(tool, { file_path }), 'deny', file_path);
               }
-              assert.equal(await decision(tool, { file_path: '/workspace/readme.md', content: '.gemini/GEMINI.md' }), 'allow');
-              assert.equal(await decision(tool, { file_path: '/workspace/my.gemini/GEMINI.md' }), 'allow');
+              // Writes stay in the run's own folder (here `root`), by absolute or relative path (DECISIONS 2026-12-07).
+              assert.equal(await decision(tool, { file_path: join(root, 'readme.md'), content: '.gemini/GEMINI.md' }), 'allow');
+              assert.equal(await decision(tool, { file_path: join(root, 'my.gemini', 'GEMINI.md') }), 'allow');
+              assert.equal(await decision(tool, { file_path: 'docs/readme.md' }), 'allow');
+              assert.equal(await decision(tool, { file_path: './docs/readme.md' }), 'allow');
+              assert.equal(await decision(tool, { file_path: 'a' }), 'allow');
+              // Gemini drops a rule it cannot load without a word, so every spelling that leaves the folder is checked here.
+              for (const file_path of ['/workspace/readme.md', root + '\\..\\readme.md', root + '\\.\\..\\x.txt', root + '\\\\x.txt',
+                root + '\\x.txt.', root + '\\x.txt ', root + '\\sub.\\x.txt', root + '\\PROGRA~1\\x.txt', root + '\\x.txt:hidden',
+                '\\\\?\\' + root + '\\x.txt', '..\\readme.md', '../readme.md', 'a/../../x.txt', 'C:readme.md', '@C:\\readme.md',
+                '@/x.txt', '\\x.txt', 'a.\\x.txt']) {
+                assert.equal(await decision(tool, { file_path }), 'deny', file_path);
+              }
             }
           }
         }
       } finally { staged.dispose(); }
     }
+    // With folders read in place, the secret-name read rule loads and denies only those names.
+    const staged = stageGeminiPolicy(cliArgs('gemini_cli', 'run', undefined, undefined, '0.71.1'), { root, flags }, root, [root]);
+    try {
+      const paths = flags.map(flag => [resolve(root, staged.args[staged.args.indexOf(flag) + 1])]);
+      const engine = new PolicyEngine(await createPolicyEngineConfig({ tools, policyPaths: paths[0], adminPolicyPaths: paths[1] },
+        ApprovalMode.YOLO, defaultPolicies, false));
+      const read = async (args: Record<string, unknown>) => (await engine.check({ name: args.paths ? 'read_many_files' : 'read_file', args })).decision;
+      assert.equal(await read({ absolute_path: join(root, 'project', 'notes.txt') }), 'allow');
+      for (const name of ['.env', '.git\\config', 'server.pem', 'AGENTS.md', '.mcp.json', 'secrets\\token.txt']) {
+        assert.equal(await read({ absolute_path: join(root, 'project', name) }), 'deny', name);
+      }
+      assert.equal(await read({ paths: [join(root, 'a.txt'), join(root, '.env')] }), 'deny');
+    } finally { staged.dispose(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
