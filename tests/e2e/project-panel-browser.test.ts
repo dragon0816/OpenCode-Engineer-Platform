@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { until } from '../../scripts/phase0/probe-http.ts';
 import { syntheticProjectGit } from '../fixtures/project-file-git.ts';
 import { panelFixture, panelJSON } from '../fixtures/project-panel.ts';
 import { chromium } from './chromium.ts';
@@ -122,5 +123,37 @@ test('the project panel works in Chromium at 390 px and 1440 px in English and T
     await click('#project-panel-lineage details li button');
     await page.ready("[...document.querySelectorAll('#panel-tabs [role=tab]')].some(tab => tab.textContent.includes('Synthetic finished task')) || " +
       "[...document.querySelectorAll('#panel-tabs [role=tab]')].some(tab => tab.textContent.includes('Synthetic queued task'))");
+
+    await t.test('a stalled Git push can be cancelled after reloading the page', async () => {
+      const marker = join(scratch, 'ssh-started');
+      const ssh = join(scratch, 'stall-ssh.mjs');
+      writeFileSync(ssh, `import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(marker)}, String(process.pid));
+setInterval(() => {}, 60000);
+`);
+      const shellPath = (path: string) => '"' + path.replaceAll('\\', '/') + '"';
+      git('config', 'ssh.variant', 'simple');
+      git('config', 'core.sshCommand', `${shellPath(process.execPath)} ${shellPath(ssh)}`);
+      git('remote', 'set-url', 'origin', 'ssh://synthetic.invalid/reload.git');
+      const push = "[...document.querySelectorAll('#project-panel-git button')].find(button => button.textContent === 'Push')";
+      await click('#project-panel-toggle');
+      await page.ready(`${push}?.checkVisibility()`);
+      await page.evaluate(`${push}.click()`);
+      const pid = await until(async () => existsSync(marker) ? Number(readFileSync(marker, 'utf8')) || undefined : undefined, 15_000);
+      await page.evaluate("document.documentElement.dataset.beforeReload = 'true'");
+      await page.command('Page.reload');
+      await page.ready(`!document.documentElement.dataset.beforeReload && ${query(projectLink)}?.checkVisibility() && !document.querySelector('#new-session')?.disabled`, 24_000);
+      await click(projectLink);
+      await wait('#project-panel-toggle');
+      await click('#project-panel-toggle');
+      await wait('[data-project-git-cancel]');
+      await click('[data-project-git-cancel]');
+      await wait('#project-panel-git select');
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      git('remote', 'set-url', 'origin', remote);
+      await page.evaluate(`${push}.click()`);
+      await page.ready(`${query('#project-panel-git-status')}?.textContent.includes('completed')`);
+      assert.match(git('ls-remote', remote, 'refs/heads/synthetic'), /refs\/heads\/synthetic$/);
+    });
   } finally { await page.close(); }
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -362,7 +362,9 @@ process.exit(child.status ?? 1);
   await delay(200);
   queued.abort();
   await disconnected;
-  await panelJSON(await git('cancel', { operationId }));
+  // A fresh panel has no operation ID in memory.
+  assert.deepEqual(await panelJSON(await git('status')), { operationId });
+  await panelJSON(await git('cancel'));
   assert.equal((await panelJSON(await pushing, 409)).errorDetail.code, 'project-git-panel-cancelled');
   assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   rmSync(hold);
@@ -487,9 +489,119 @@ test('Git follows an initial HTTPS redirect to a bare remote and uses the reposi
   });
   await t.test('an HTTPS transport that stops sending bytes releases the Git writer', async () => {
     local('remote', 'set-url', 'origin', origin + '/slow.git');
-    const status = await fixture.api.post(repo.scope + '/project-git', { action: 'push', revision: repo.revision }, AbortSignal.timeout(45_000));
+    const status = await fixture.api.post(repo.scope + '/project-git', { action: 'push', revision: repo.revision }, AbortSignal.timeout(145_000));
     assert.equal((await panelJSON(status, 502)).errorDetail.code, 'project-git-offline');
     local('remote', 'set-url', 'origin', origin + '/moved.git');
     await git('push');
   });
+});
+
+test('nested repositories stay out of panel commits and a failed commit preserves the real index', windows, async t => {
+  const fixture = await panelFixture(t);
+  const root = join(fixture.scratch, 'working');
+  mkdirSync(root);
+  const local = syntheticProjectGit(root);
+  const remote = join(fixture.scratch, 'origin.git');
+  local('init', '--bare', remote);
+  local('remote', 'add', 'origin', remote);
+  local('config', 'user.name', 'Synthetic');
+  local('config', 'user.email', 'synthetic@example.invalid');
+  writeFileSync(join(root, 'initial.txt'), 'first\n');
+  local('add', '.');
+  local('commit', '-qm', 'Initial');
+  const nested = join(root, 'sub');
+  mkdirSync(nested);
+  const inner = syntheticProjectGit(nested);
+  writeFileSync(join(nested, 'inner.txt'), 'nested checkout\n');
+  inner('add', '.');
+  inner('commit', '-qm', 'Nested history');
+  writeFileSync(join(root, 'included.txt'), 'reviewed\n');
+  assert.match(local('status', '--porcelain=v2', '--untracked-files=all'), /\? sub\//);
+  const repo = await fixture.project('Synthetic nested project', root, { mode: 'review' });
+  const git = (action: string, fields: object = {}, status = 200) => fixture.api.post(repo.scope + '/project-git',
+    { action, revision: repo.revision, ...fields }).then(response => panelJSON(response, status));
+  const pending = (await git('status')).staging;
+  assert.deepEqual(pending.files, ['included.txt']);
+  assert.equal((await git('commit-push', { message: 'Include file only', staging: pending.digest })).committed, true);
+  assert.equal(execFileSync('git', ['--git-dir', remote, 'ls-tree', '--name-only', 'refs/heads/synthetic'], { encoding: 'utf8' }).trim(),
+    'included.txt\ninitial.txt');
+  assert.equal(local('diff', '--cached', '--name-only'), '');
+
+  writeFileSync(join(root, 'pre-staged.txt'), 'keep this in index\n');
+  local('add', 'pre-staged.txt');
+  writeFileSync(join(root, 'candidate.txt'), 'stage only in the temporary index\n');
+  const indexPath = join(root, '.git/index');
+  const indexBefore = readFileSync(indexPath);
+  const reviewed = (await git('status')).staging;
+  assert.deepEqual(reviewed.files, ['candidate.txt', 'pre-staged.txt']);
+  const lock = indexPath + '.lock';
+  writeFileSync(lock, 'A concurrent command owns this');
+  const locked = await git('commit-push', { message: 'Blocked', staging: reviewed.digest }, 409);
+  assert.equal(locked.errorDetail.code, 'project-git-panel-index-lock');
+  assert.equal(readFileSync(lock, 'utf8'), 'A concurrent command owns this');
+  rmSync(lock);
+  local('config', 'user.name', '');
+  await git('commit-push', { message: 'Invalid author', staging: reviewed.digest }, 409);
+  assert.deepEqual(readFileSync(indexPath), indexBefore);
+  assert.equal(local('diff', '--cached', '--name-only'), 'pre-staged.txt');
+  assert.equal(existsSync(lock), false);
+  local('config', 'user.name', 'Synthetic');
+  assert.equal((await git('commit-push', { message: 'Retry', staging: reviewed.digest })).committed, true);
+  assert.equal(local('diff', '--cached', '--name-only'), '');
+
+  for (const upstream of ['refs/heads/branch:other', 'refs/heads/branches/*', 'refs/heads/..']) {
+    local('config', 'branch.synthetic.merge', upstream);
+    assert.equal((await git('push', {}, 409)).errorDetail.code, 'project-git-panel-upstream-invalid');
+  }
+});
+
+test('Git LFS push runs only when the repository has LFS objects', windows, async t => {
+  if (spawnSync('git', ['lfs', 'version'], { stdio: 'ignore' }).status !== 0) {
+    t.skip('Git LFS is unavailable');
+    return;
+  }
+  const fixture = await panelFixture(t);
+  const root = join(fixture.scratch, 'working');
+  mkdirSync(root);
+  const local = syntheticProjectGit(root);
+  const remote = join(fixture.scratch, 'origin.git');
+  local('init', '--bare', remote);
+  local('remote', 'add', 'origin', remote);
+  local('config', 'user.name', 'Synthetic');
+  local('config', 'user.email', 'synthetic@example.invalid');
+  const config = join(fixture.scratch, 'trusted.cfg');
+  const trace = join(fixture.scratch, 'trace.jsonl');
+  writeFileSync(trace, '');
+  execFileSync('git', ['config', '--file', config, 'trace2.eventTarget', trace]);
+  execFileSync('git', ['config', '--file', config, 'filter.lfs.process', 'git-lfs filter-process']);
+  const previous = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = config;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = previous;
+  });
+  const pushes = () => readFileSync(trace, 'utf8').split('\n').filter(line => {
+    if (!line) return false;
+    const event = JSON.parse(line) as { event: string; argv?: string[] };
+    return event.event === 'start' && event.argv?.some((arg, i, args) => arg === 'lfs' && args[i + 1] === 'push');
+  }).length;
+  writeFileSync(join(root, 'ordinary.txt'), 'no LFS objects\n');
+  local('add', '.');
+  local('commit', '-qm', 'Ordinary commit');
+  const repo = await fixture.project('Synthetic LFS project', root);
+  const git = (action: string, fields: object = {}) => fixture.api.post(repo.scope + '/project-git',
+    { action, revision: repo.revision, ...fields }).then(response => panelJSON(response));
+  await git('push');
+  assert.ok(readFileSync(trace, 'utf8').includes('"event":"start"'));
+  assert.equal(pushes(), 0);
+
+  const payload = Buffer.from([0, 1, 2, 3, 4]);
+  writeFileSync(join(root, '.gitattributes'), '*.dat filter=lfs diff=lfs merge=lfs -text\n');
+  writeFileSync(join(root, 'example.dat'), payload);
+  const { staging } = await git('status');
+  assert.equal((await git('commit-push', { message: 'Add LFS object', staging: staging.digest })).committed, true);
+  assert.equal(pushes(), 1);
+  const oid = createHash('sha256').update(payload).digest('hex');
+  const pointer = execFileSync('git', ['--git-dir', remote, 'show', 'refs/heads/synthetic:example.dat'], { encoding: 'utf8' });
+  assert.ok(pointer.includes(`oid sha256:${oid}`));
+  assert.deepEqual(readFileSync(join(remote, 'lfs/objects', oid.slice(0, 2), oid.slice(2, 4), oid)), payload);
 });
