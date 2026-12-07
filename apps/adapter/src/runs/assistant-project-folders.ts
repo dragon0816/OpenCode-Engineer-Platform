@@ -727,7 +727,7 @@ export class ProjectFolders {
     displayName: (name: string) => string) {
     const others = this.db.prepare(`SELECT f.*, a.state, a.name FROM assistant_project_folders f
       JOIN agents a ON a.id=f.agent_id WHERE f.agent_id<>? ORDER BY (f.path_key=?) DESC, (a.state='archived') DESC, f.agent_id`)
-      .all(agent, key) as (Binding & { state: 'active' | 'archived'; name: string })[];
+      .all(agent, key) as (Binding & { agent_id: string; state: 'active' | 'archived'; name: string })[];
     const blocked = others.find(folder => (folder.identity === identity || overlaps(folder.path_key, key)) &&
       (folder.state === 'archived' || folder.path_key !== key || folder.identity !== identity ||
         folder.classification !== classification));
