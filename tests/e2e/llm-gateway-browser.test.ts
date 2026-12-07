@@ -119,8 +119,7 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           await click('#open-settings');
           await click('#settings-nav [data-section=model]');
           await page.ready(shown('#llm-gateway-card') + " && document.querySelector('#llm-gateway-state').textContent !== ''");
-          assert.equal(await text('#provider-gateway-required'), '必要');
-          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required').title"), '公司 Gateway 為必要連線');
+          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required') === null"), true);
           assert.equal(await page.evaluate("document.querySelector('#provider-gateway').closest('.provider-row').querySelector('[role=switch]')"), null);
           assert.equal(await text('#llm-gateway-title'), '內建 LLM Gateway');
           assert.equal(await text('#llm-gateway-state'), '運作中（連接埠 4000）');
@@ -163,8 +162,7 @@ test('the built-in LLM gateway card shows status, copies the key without showing
           await page.ready("document.querySelector('#llm-gateway-title').textContent === 'Built-in LLM gateway'");
           await page.ready("document.querySelector('#llm-gateway-state').textContent === 'Running (port 4000)'");
           assert.equal(await text('#llm-gateway-token'), 'The company sign-in expires in 21 days.');
-          assert.equal(await text('#provider-gateway-required'), 'Required');
-          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required').title"), 'Company Gateway is required');
+          assert.equal(await page.evaluate("document.querySelector('#provider-gateway-required') === null"), true);
           assert.equal(await text('#llm-gateway-copy-key'), 'Copy key for another computer');
           await click('#llm-gateway-stop');
           await page.ready("document.querySelector('#llm-gateway-state').textContent === 'Stopped (port 4000)'");
