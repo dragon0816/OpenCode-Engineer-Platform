@@ -10,6 +10,13 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 專案智能體預設可協調（2026-12-07）
+
+- [x] 綁定專案資料夾的智能體預設可以交辦工作給同專案的智能體與外部幫手；擁有者在「觸發」分頁關閉後仍會保留。Web migration 044 新增 `agent_orchestration_choices`，舊表的列不再讀取，回退時保持原樣。 [決策紀錄](DECISIONS.md#2026-12-07--folder-bound-assistants-orchestrate-by-default)
+- [x] 無法交辦時說明原因與解法：協調關閉、對話使用外部幫手（需切回 LLM Gateway）、幫手未安裝、未登入、未啟用或資料夾唯讀。「sub agent」、「subagent」、「子智能體」與「委派」都會帶出交辦工具。
+- [ ] 主分支 `72950da` 的 `test:e2e:delegation`「Telegram Main and BI route durable notices」失敗（Specialist must reach the Gateway），與本分支無關，需另查。
+- [ ] 主分支 `72950da` 的一般主智能體回合系統提示為 3,504 估計 token，超過預算 2,972，`npm run test:e2e:prompt-budget` 在主分支本身就失敗。需另行決定縮減或附理由調整基準。
+
 ### 對話模型選單（2026-12-07）
 
 - [x] 在輸入區以提供者、搜尋、收藏、快捷鍵及可用的推理強度選擇對話模型。支援繁中、英文及窄版畫面。助理設定可指定日後對話的預設值。
