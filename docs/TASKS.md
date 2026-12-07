@@ -2021,3 +2021,23 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] Prompt budget: the e2e has failed since 1.0.47. Root cause: the Workflow/Skill availability guidance (6967108, merged with f30bee1 on 12-04, plus the test-run line from 2e7689f) adds about 691 tokens to every Web turn, including a plain "OK". Send it only on turns that mention workflows or skills, or record a decision and raise the baseline. The orchestration assertions the review added (M2) do not run until this is fixed.
 - [ ] Delegation e2e "Telegram Main and BI route durable notices" fails on main as well ("Specialist must reach the Gateway"). Investigate.
 - [ ] Review nits: N1 (a read-only binding can delegate to a writable assistant of the same folder; record in DECISIONS); N2 (`explain` in synthetic test mode).
+
+## 2026-12-07 · External helpers read the bound project in place
+
+[Decision record](DECISIONS.md#2026-12-07--let-external-helpers-read-the-bound-project-folder-in-place)
+
+- [x] Replace the 400-file project copy with an edit area, a full file-name index and an "OEP project access" prompt section; show a notice when the index is incomplete.
+- [x] Pass read-only project access per provider (Claude Code Read/Edit rules, Gemini include folders and write-deny policy) and keep the Codex sandbox unchanged.
+- [x] Collect edits against the real folder, refuse files changed during the turn, and carry pending edits and deletions into the next turn.
+- [x] Ask once per path outside the project (Allow / Deny card, conversation-wide grant) and refuse confidential projects with a Gateway hint; replace the classification select with a 「機密專案」 checkbox.
+- [x] Contracts for the index, provider arguments, the Gemini policy, path requests and grants; e2e for a 458-file project whose third folder the old copy cut, review and direct modes, Allow / Deny and the confidential refusal with a working Gateway turn.
+- [ ] Live probes with real CLIs: Claude Code path rules on Windows drive and UNC paths, Codex Windows sandbox reads outside the edit area, Gemini policy patterns, and whether Cursor writes into the real folder.
+- [ ] Remove old `agents/<helper>/external-sessions/` copies left by earlier versions.
+- [ ] Allow helper edits to project files whose names contain spaces or non-ASCII characters (`scopedPath` workspace mode refuses them today).
+- [ ] 1.0.53 release notes: projects already marked confidential refuse external helpers after the upgrade.
+- [x] Review fixes (2026-12-07): Cursor runs `--mode ask` on project turns or is refused; Gemini writes only under the edit area (allowlist) and granted files stay read-only; confidential is checked for every origin (Web, Telegram, workflows, delegation, resend); the continuity scope carries an `overlays` marker; secret-name read rules for Claude Code and Gemini plus one prompt line; an 8 MiB index cap; folder and over-20 MiB edits skipped with a note; `\\?\`, `\\.\`, `\\localhost\c$` and bidi characters in path requests; `grantPath` turns always queue; a second answer is 409.
+- [ ] Cursor project edits: write OEP's own `.cursor/cli.json` with `deny Write(<path>/**)` for the project and each allowed path, run with `--sandbox enabled`, and verify both live on Windows before Cursor edits come back.
+- [ ] Live check of Codex reading outside the edit area on Windows (review M5).
+- [ ] Review items m2, m6 and m9 and the review nits of 2026-12-07 (see the review thread).
+- [ ] Gemini `grep`/`glob` tools can still read secret-bearing file contents; only `read_file`/`read_many_files` are denied by name.
+- [ ] An edit area path containing `~` or a segment ending in a dot or space blocks every Gemini write (the bypass rules match it); a project file named `oep-deletions.txt` cannot be edited.
