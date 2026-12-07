@@ -47,7 +47,8 @@ test('company installer staged settings and restart are offered without blocking
     await page.ready("!document.querySelector('#gateway-setup').open && !document.querySelector('#stop').disabled");
     assert.equal((await api.post('/api/settings/gateway/test', { url: address })).status, 200);
     assert.equal((await api.post('/api/settings/gateway/save', { url: address, selected: [alias], alias, locale: 'en' })).status, 200);
-    await navigate();
+    assert.equal((await (await api.get('/api/bootstrap')).json()).gatewaySetup, 'saved');
+    await page.command('Page.reload');
     await page.ready(offered + " && document.querySelector('#gateway-restart').checkVisibility()");
     await page.evaluate("document.querySelector('#gateway-dismiss').click()");
     await page.ready("!document.querySelector('#gateway-setup').open && !document.querySelector('#stop').disabled");

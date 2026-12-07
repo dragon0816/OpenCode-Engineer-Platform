@@ -160,7 +160,12 @@ test('mailbox uses the agent task runner and waits for an owner on effects outsi
   const calls: { instruction: string; data?: string }[] = [];
   const invoked: string[] = [];
   const chat = {
-    create: async () => ({ id: 'synthetic-session' }),
+    create: async () => {
+      const session = { id: randomUUID(), upstreamID: randomUUID(), agent: 'inspector' as const, alias: 'synthetic',
+        project: 'default' as const, createdAt: Date.now() };
+      store.createSession(session);
+      return session;
+    },
     runAgentInstruction: async (_session: unknown, instruction: string, policy: AgentTaskPolicy, { signal }: AgentTaskExecution) => {
       calls.push({ instruction, data: policy.pluginEventData });
       if (await policy.tool(writeFileTool, { name: 'synthetic.txt' }, signal)) invoked.push('files');
