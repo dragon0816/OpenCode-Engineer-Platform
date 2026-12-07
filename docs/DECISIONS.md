@@ -3653,3 +3653,18 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Gemini’s Code Assist for individuals retirement error points the owner to the API key in Settings and Google AI Studio in both locales. Tests use a synthetic CLI and a unique Windows credential target.
 
 [Gemini CLI settings and dotenv precedence](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/config/settings.ts) · [Gemini API endpoint selection](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/core/src/core/contentGenerator.ts) · [Headless auth validation](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/validateNonInterActiveAuth.ts) · [Workspace trust](https://geminicli.com/docs/cli/trusted-folders/) · [Gemini API key authentication](https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/authentication.mdx)
+
+## 2026-12-07 · Prepare Windows project folder permissions outside the settings transaction
+
+- Reproduced `project-folder-conflict` through the Windows project binding code on synthetic fixed NTFS folders. The original adapter used a 10-second synchronous Python deadline and the Python worker gave PowerShell 8 seconds for the inheritable DACL change. A longer worker deadline completed the same change.
+
+  | Files | Original bind | ACL worker with longer deadline |
+  | ---: | --- | ---: |
+  | 0 | 1.58 s, success | 1.24 s |
+  | 10,000 | 2.81 s, success | 2.01 s |
+  | 40,000 | 8.53 s, conflict | 5.90 s |
+  | 80,000 | 8.43 s, conflict | 10.62 s |
+
+  The original bind includes validation and planning. The long worker attempts followed the first bind and cleanup, so the file system cache may affect the comparison. The 80,000-file grant alone exceeded the original worker deadline. A follow-up with 80,000 files and the eight-second worker returned `timeout` after propagation started (8.20 seconds). The fixed settings path kept the adapter responsive and committed the binding in 17.14 seconds while other tests were running.
+- Grant, restore and release use the same asynchronous 30-minute ACL worker. Keep the project and any bot registration in the caller's synchronous settings transaction. Reserve the source and destination during propagation, recheck the pinned directory identity before commit, and remove the pending ACL record in the same transaction that publishes the grant. Web ledger schema 41 keeps the pending record for compensation after a failed commit or restart.
+- Doctor's Settings panel and the adapter log report allowlisted stages and kinds. The project dialog shows permission preparation and localized errors for common failures. The ACL worker retains the existing PowerShell rules and recognizes execution-policy errors by their exception or error-record identifiers. A process-only probe blocked the unsigned script under Restricted and AllSigned on this machine. Neither Group Policy scope was set here.

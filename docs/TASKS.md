@@ -1908,3 +1908,10 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Fixed a stale packaged test: `upgrade-quarantined-helper` expected OEP's own helpers, removed in 1.0.46; it now checks the changed-binary guard on a shipped third-party executable.
 - [ ] Flaky, pre-existing: e2e external-helpers "under an owner cap of one, a helper turn runs in its place ahead of Gateway turns" fails about 2 in 5 runs on main before this release too (`c288567`). The `finishedAt <= gateway-2 start` assertion races at millisecond scale. Fix the ordering assertion or the seat hand-off.
 - [ ] Live Gemini turn with a signed-in account (the development PC's Gemini is not signed in).
+
+## 2026-12-07 · Project folder permissions on large NTFS trees
+
+- [x] Reproduced the 1.0.51 binding failure with synthetic nested files. An 80,000-file grant took 10.62 seconds with a longer worker deadline and exceeded the original eight-second worker limit.
+- [x] Run grants and compensation asynchronously, preserve atomic settings and channel updates, and recover unfinished ACL changes on startup.
+- [x] Show permission preparation and localized folder errors. Surface bounded reason codes in the adapter log and Doctor, including PowerShell execution-policy failures.
+- [x] Add Windows contracts for inherited grants, rollback and recovery, timeout classification, and overlap.
