@@ -75,13 +75,15 @@ export function projectWorker(operation: 'validate' | 'plan' | 'verify' | 'write
 const aclSeconds = 30 * 60;
 
 export function changeProjectAcl(stage: 'grant' | 'restore' | 'release', path: string, identity: string,
-  payload: { old?: Grant; next?: Grant; restore?: boolean }, signal: AbortSignal, report: Report) {
-  return new Promise<void>((resolve, reject) => {
+  payload: { old?: Grant; next?: Grant; restore?: boolean; expectedProfile?: string }, signal: AbortSignal, report: Report) {
+  return new Promise<'changed' | 'different'>((resolve, reject) => {
     const child = execFile(python(), workerArgs(['change', path, identity]), {
       env: { ...projectWorkerEnv(), OEP_ACL_TIMEOUT_SECONDS: String(aclSeconds) },
       windowsHide: true, timeout: (aclSeconds + 60) * 1000, maxBuffer: 16 * 1024, signal,
-    }, (error, _stdout, stderr) => {
-      if (!error) resolve();
+    }, (error, stdout, stderr) => {
+      if (!error && stdout.trim() === '{}') resolve('changed');
+      else if (!error && stage === 'release' && stdout.trim() === '{"different": true}') resolve('different');
+      else if (!error) reject(folderFailure(new FolderPermissionError(stage, 'worker-failed', true), report));
       else if (signal.aborted) reject(signal.reason);
       else reject(folderFailure(folderWorkerError(stage, stderr, error.killed ? 'ETIMEDOUT' : error.code), report));
     });

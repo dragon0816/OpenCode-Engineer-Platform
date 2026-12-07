@@ -51,6 +51,9 @@ type Proposal = { id: string; agent_id: string; binding_revision: number; bindin
 export type HelperDraft = { id: string; sha256: string };
 type PendingHelperDraft = { draft: HelperDraft; files: ProjectFile[] };
 
+const systemFolderFailures = new Set<FolderIssue['folderIssue']>([
+  'timeout', 'execution-policy', 'python-missing', 'acl-denied', 'acl-conflict', 'worker-failed',
+]);
 const fileLimit = 512 * 1024;
 const changeLimit = 2 * 1024 * 1024;
 const noise = projectNoise;
@@ -516,7 +519,9 @@ export class ProjectFolders {
   git?: Pick<ProjectGit, 'checkoutRemote'>;
   private readonly preparing = new Set<Reservation>();
   private lastFolderFailure?: FolderIssue & { at: number };
-  private readonly reportFolderIssue = (issue: FolderIssue) => { this.lastFolderFailure = { ...issue, at: Date.now() }; };
+  private readonly reportFolderIssue = (issue: FolderIssue) => {
+    if (systemFolderFailures.has(issue.folderIssue)) this.lastFolderFailure = { ...issue, at: Date.now() };
+  };
   private readonly releasing = new Map<string, Promise<void>>();
   private readonly closed = new AbortController();
   private readonly fileCaches = new Map<string, ProjectGitCache>();
@@ -656,13 +661,14 @@ export class ProjectFolders {
     this.checkReservation(reservation);
     this.preparing.add(reservation);
     let journaled = false;
+    let sealed = false;
     const clear = () => this.db.prepare('DELETE FROM assistant_project_acl_pending WHERE path_key=?').run(change!.key);
     try {
-      if (reservation.targets.some(a => this.pendingGrants().some(b => this.targetsOverlap(a, b)))) {
-        this.releaseLater();
-        throw this.permissionProblem('busy');
-      }
       if (change) {
+        if (reservation.targets.some(a => this.pendingGrants().some(b => this.targetsOverlap(a, b)))) {
+          this.releaseLater();
+          throw this.permissionProblem('busy');
+        }
         this.db.prepare('INSERT INTO assistant_project_acl_pending VALUES (?,?,?,?,?)').run(
           change.key, change.path, change.identity, change.old ? JSON.stringify(change.old) : null, JSON.stringify(change.next));
         journaled = true;
@@ -679,7 +685,10 @@ export class ProjectFolders {
           clear();
         }
         write();
+        sealed = true;
       });
+      if (!sealed) throw folderFailure(new FolderPermissionError('configure', 'worker-failed'), this.reportFolderIssue);
+      if (change) this.lastFolderFailure = undefined;
     } catch (error) {
       if (journaled && change && !this.closed.signal.aborted && this.pendingGrants().some(entry => entry.key === change.key)) {
         if (error instanceof FolderPermissionError && error.stage === 'grant' && !error.mayHaveChanged) clear();
@@ -716,9 +725,9 @@ export class ProjectFolders {
 
   private otherProjects(agent: string, { key, identity }: FolderTarget, classification: Classification,
     displayName: (name: string) => string) {
-    const others = this.db.prepare(`SELECT f.*, a.state FROM assistant_project_folders f
+    const others = this.db.prepare(`SELECT f.*, a.state, a.name FROM assistant_project_folders f
       JOIN agents a ON a.id=f.agent_id WHERE f.agent_id<>? ORDER BY (f.path_key=?) DESC, (a.state='archived') DESC, f.agent_id`)
-      .all(agent, key) as (Binding & { state: 'active' | 'archived' })[];
+      .all(agent, key) as (Binding & { state: 'active' | 'archived'; name: string })[];
     const blocked = others.find(folder => (folder.identity === identity || overlaps(folder.path_key, key)) &&
       (folder.state === 'archived' || folder.path_key !== key || folder.identity !== identity ||
         folder.classification !== classification));
@@ -727,7 +736,8 @@ export class ProjectFolders {
       folderFailure(new FolderPermissionError('configure', replaced ? 'changed' : 'overlap'), this.reportFolderIssue);
       const code = blocked.state === 'archived' ? 'project-folder-archived-overlap' :
         replaced ? 'project-folder-recreated-overlap' : 'project-folder-owned-overlap';
-      throw new HttpError(409, code, { project: displayName(basename(blocked.path)) });
+      const name = blocked.name || (blocked.agent_id === 'main' ? 'Main' : blocked.agent_id);
+      throw new HttpError(409, code, { project: displayName(name) });
     }
     return others;
   }
@@ -854,10 +864,27 @@ export class ProjectFolders {
     return { ...plan, helper_sid: helper, helper_access: helper ? 'deny' : null };
   }
 
+  private removalReservation(agent: string, current?: Binding): Reservation {
+    return { agents: [agent], targets: current ? [{ key: current.path_key, identity: current.identity }] : [] };
+  }
+
+  /** Reserve the binding before stopping work for archive or deletion. */
+  async withAgentRemoval(agent: string, remove: (detach: () => void) => Promise<void>) {
+    const reservation = this.removalReservation(agent, this.get(agent));
+    this.checkReservation(reservation);
+    this.preparing.add(reservation);
+    try { await remove(() => this.removeBinding(agent, this.get(agent))); }
+    finally { this.preparing.delete(reservation); }
+  }
+
   /** Removes the binding in the caller's transaction. OEP's folder rules are released afterwards in the background. */
   remove(agent: string) {
     const current = this.get(agent);
-    this.checkReservation({ agents: [agent], targets: current ? [{ key: current.path_key, identity: current.identity }] : [] });
+    this.checkReservation(this.removalReservation(agent, current));
+    return this.removeBinding(agent, current);
+  }
+
+  private removeBinding(agent: string, current?: Binding) {
     if (current) {
       if (this.busy(current.identity)) throw new HttpError(409, 'project-change-busy');
       this.detach(agent, current);
@@ -919,7 +946,10 @@ export class ProjectFolders {
       await changeProjectAcl('restore', change.path, change.identity, { old: change.next, next: change.old, restore: true },
         this.closed.signal, this.reportFolderIssue);
     }
-    if (!this.closed.signal.aborted) this.db.prepare('DELETE FROM assistant_project_acl_pending WHERE path_key=?').run(change.key);
+    if (!this.closed.signal.aborted) {
+      this.db.prepare('DELETE FROM assistant_project_acl_pending WHERE path_key=?').run(change.key);
+      this.lastFolderFailure = undefined;
+    }
   }
 
   private async recoverGrants() {
@@ -954,8 +984,9 @@ export class ProjectFolders {
       const { path, info: { dev, ino, birthtimeNs } } = directory;
       const identity = [dev, ino, birthtimeNs].join(':');
       try {
-        if (this.planGrant(path, identity).profile !== grant.profile) directory = undefined;
-        else await changeProjectAcl('release', path, identity, { old: grant }, this.closed.signal, this.reportFolderIssue);
+        const result = await changeProjectAcl('release', path, identity, { old: grant, expectedProfile: grant.profile },
+          this.closed.signal, this.reportFolderIssue);
+        if (result === 'different') directory = undefined;
       } catch { return failed(); }
     }
     if (this.closed.signal.aborted) return;
@@ -964,6 +995,7 @@ export class ProjectFolders {
       this.db.prepare('DELETE FROM assistant_project_grants WHERE path_key=? AND profile=?').run(key, grant.profile);
       this.audit('project-folder-released:' + grant.profile + ':' + (directory ? 'revoked' : 'missing'));
     });
+    this.lastFolderFailure = undefined;
   }
 
   close() {

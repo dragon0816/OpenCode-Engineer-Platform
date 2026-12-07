@@ -476,6 +476,10 @@ def lower_invariant(text):
     return result.value
 
 
+def project_profile(path, identity):
+    return hashlib.sha256((lower_invariant(path) + ":" + identity).encode("utf-8")).hexdigest()[:32]
+
+
 def plan_permissions(path, identity):
     """
     Names the AppContainer profile of a project folder and the accounts its rules are for. Windows PowerShell used to
@@ -491,7 +495,7 @@ def plan_permissions(path, identity):
             helper = candidate
     except OSError:
         pass  # No external-helper account is configured on this computer.
-    profile = hashlib.sha256((lower_invariant(path) + ":" + identity).encode("utf-8")).hexdigest()[:32]
+    profile = project_profile(path, identity)
     userenv = c.WinDLL("userenv", use_last_error=True)
     derive = api(userenv, "DeriveAppContainerSidFromAppContainerName", c.c_long, w.LPCWSTR, c.POINTER(c.c_void_p))
     sid = c.c_void_p()
@@ -556,8 +560,11 @@ def permissions(operation, path, identity, request):
     powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     command = [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
                "-File", str(helper), "-Operation", operation, "-ProjectPath", path, "-Identity", identity]
-    contain_acl_child()
     with pinned(path, project_inode(identity)):
+        expected_profile = request.get("expectedProfile")
+        if expected_profile is not None and expected_profile != project_profile(path, identity):
+            return {"different": True}
+        contain_acl_child()
         try:
             response = subprocess.run(command, input=json.dumps(request).encode("ascii"), stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, timeout=acl_timeout())

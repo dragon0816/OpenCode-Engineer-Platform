@@ -20,6 +20,10 @@ import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const error = (code: string) => (issue: unknown) => issue instanceof HttpError && issue.detail.code === code;
 
+function isNamedOverlap(issue: unknown, name: string) {
+  return issue instanceof HttpError && issue.detail.code === 'project-folder-owned-overlap' && issue.detail.params?.project === name;
+}
+
 function scaffold() {
   const scratch = resolve('.phase0/tmp');
   mkdirSync(scratch, { recursive: true });
@@ -158,6 +162,16 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     record.prepare("UPDATE assistant_project_grants SET helper_sid=?, helper_access='read'").run(legacy.helper_sid);
     assert.equal(settings.hasLegacyHelperReads(), true);
     const beforeReview = dacl();
+    const revision = store.agents().find(agent => agent.id === writer)!.revision;
+    await assert.rejects(() => settings.configure(writer, consent, seal =>
+      store.updateAgent(writer, revision, {}, 'available', false, () => {
+        assert.notEqual(dacl(), beforeReview);
+        seal();
+        throw new Error('synthetic legacy transaction failure');
+      })), /synthetic legacy transaction failure/);
+    assert.equal(dacl(), beforeReview);
+    assert.equal(settings.hasLegacyHelperReads(), true);
+    assert.equal(record.prepare('SELECT COUNT(*) AS count FROM assistant_project_acl_pending').get()?.count, 0);
     await configure(writer, consent);
     assert.notEqual(dacl(), beforeReview);
     assert.equal(record.prepare('SELECT helper_access FROM assistant_project_grants').get()?.helper_access, 'deny');
@@ -256,6 +270,8 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     // Model an existing main binding created before C9, with a verified grant and applied proposal.
     record.prepare('UPDATE assistant_project_folders SET agent_id=\'main\' WHERE agent_id=?').run(writer);
     record.prepare('UPDATE assistant_project_changes SET agent_id=\'main\' WHERE agent_id=?').run(writer);
+    await assert.rejects(() => configure('bi', { ...consent, path: join(folder, 'docs') }), (issue: unknown) =>
+      isNamedOverlap(issue, 'Main'));
     const mainRevision = store.agents().find(({ id }) => id === 'main')!.revision;
     const oldDacl = dacl();
     const targetRevision = store.agents().find(({ id }) => id === recipient)!.revision;
@@ -329,14 +345,17 @@ test('large project permission grants yield to the adapter and publish only afte
   assert.equal(dacl.status, 0);
   assert.ok(dacl.stdout.includes(sid), 'the deepest file inherited the runtime rules');
   const doctor = new Doctor();
-  doctor.readFrom('settings', () => ({ status: 'degraded', ...settings.folderDiagnostics() }));
+  doctor.readFrom('settings', () => {
+    const { failed, ...diagnostics } = settings.folderDiagnostics();
+    return { status: failed ? 'degraded' : 'ok', ...diagnostics };
+  });
   const overlap = settings.configure('bi', { ...selection, path: join(folder, 'group-0') }, () => assert.fail('unexpected commit'));
   await assert.rejects(overlap, (issue: unknown) => error('project-folder-owned-overlap')(issue) &&
     /重疊/.test((issue as HttpError).detail.text));
   const report = doctor.status('settings');
   assert.ok('values' in report);
-  assert.equal(report.values.folderStage, 'configure');
-  assert.equal(report.values.folderIssue, 'overlap');
+  assert.equal(report.status, 'ok');
+  assert.equal(report.values.folderIssue, undefined);
   await settings.configure(id, null, seal => store.updateAgent(id, 1, {}, 'available', false, seal));
   await settings.releaseGrants();
 });
@@ -435,11 +454,11 @@ test('archived projects retain exclusive folder ownership and identify how to fr
   await projects.configure(id, selection, seal => store.createAgent(store.agentCreation(id, { name: 'Synthetic' }, () => {}, seal)));
   store.updateAgent(id, 1, null, 'available');
   for (const path of [parent, folder, child]) {
-    await assert.rejects(() => projects.configure('bi', { ...selection, path }, () => assert.fail('unexpected commit')),
+    await assert.rejects(() => projects.configure('bi', { ...selection, path }, () => assert.fail('unexpected commit'), undefined, name => 'Displayed ' + name),
       (error: unknown) => {
         assert.ok(error instanceof HttpError);
         assert.equal(error.detail.code, 'project-folder-archived-overlap');
-        assert.deepEqual(error.detail.params, { project: 'Archived fixture' });
+        assert.deepEqual(error.detail.params, { project: 'Displayed Synthetic' });
         assert.match(error.detail.text, /取消封存.*解除綁定/);
         assert.ok(!error.detail.text.includes(folder));
         return true;
