@@ -7,16 +7,23 @@ import { GitError, type GitCredential } from '../knowledge-git/git.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import { SourceError } from './folder.ts';
 import { gitBranch, type SourceGit } from './git.ts';
-import { CertificateOffer, discover, discoverPinned, memberToken, type LeafPin, OpenLabClient, readConnectCode, repositoryId, ServiceBusy, serviceOrigin,
-  type Repository, type ServiceInfo } from './openlab-client.ts';
+import { CertificateOffer, currentFingerprint, discover, memberToken, type LeafPin, OpenLabClient, repositoryId, ServiceBusy, serviceOrigin,
+  type Branch, type Repository, type ServiceInfo } from './openlab-client.ts';
 
 export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
 export type ManagedSource = { kind: 'service'; serviceId: string; repositoryId: string; name: string; repositoryKind: Repository['kind'] };
-// `pin` holds a system-trusted leaf named by a connect code. Every request that carries the token must reach it.
-type Connection = ServiceInfo & { origin: string; username: string; certificate?: string; pin?: LeafPin };
+/** A fresh Marketplace session from OEP's own Marketplace sign-in. It throws when the person is not signed in. */
+export type MarketplaceSessions = () => Promise<{ bearer: string; actor: string }>;
+// `pin` holds a system-trusted leaf an earlier connect code named. Every request that carries the token must reach it.
+// `auth: 'marketplace'` marks a token from a Marketplace sign-in, which OEP renews before `tokenExpires` and on 401.
+// A connection without `auth` keeps the operator token it was made with until that token stops working.
+type Connection = ServiceInfo & { origin: string; username: string; certificate?: string; pin?: LeafPin;
+  auth?: 'marketplace'; actor?: string; tokenExpires?: number };
 type Discovered = { info: ServiceInfo; cert: string | undefined; pin?: LeafPin };
 type Subscription = ManagedSource & { id: string; kbId: string; branch: string; cursor?: string; stopped?: boolean; authRequired?: boolean;
   diverged?: boolean; restart?: boolean; restartHead?: string; restore?: boolean };
+type HandleResult = { connection?: ReturnType<typeof details>; repositories?: Repository[]; branches?: Branch[]; branch?: Branch;
+  subscription?: string };
 export type LiveReceipt = { sourceId: string; kbId: string; commit: string; importedAt: string; revision: string };
 type State = { current?: string; connections: Record<string, Connection>; subscriptions: Record<string, Subscription> };
 type SubscriptionView = ManagedSource & { id: string; kbId: string; branch: string; stopped?: boolean; vault?: string } & Partial<LiveReceipt> & Status;
@@ -28,6 +35,18 @@ type Failure = (error: unknown) => { issue: string };
 const isBusy = (issue: string) => issue === 'git-busy' || issue === 'service-busy';
 const offline = (issue: string) => issue === 'service-offline' || issue === 'git-offline';
 const needsSignIn = (issue: string) => issue === 'service-auth' || issue === 'git-auth';
+// Renew a Marketplace token this long before it expires, so a long Git transfer never starts with a dying token.
+const renewMarginMs = 30 * 60_000;
+const marketplaceIssues = ['service-marketplace-sign-in', 'service-marketplace-account', 'service-marketplace-offline'];
+
+/** Maps a failure of OEP's Marketplace sign-in to a source issue without carrying anything from the session. */
+function marketplaceIssue(error: unknown) {
+  if (error instanceof SourceError) return error;
+  const code = (error as { detail?: { code?: unknown } } | undefined)?.detail?.code;
+  if (code === 'share-sign-in-required' || code === 'share-portal-required') return new SourceError('service-marketplace-sign-in');
+  if (code === 'share-denied' || code === 'share-sign-in-account-disabled') return new SourceError('service-marketplace-account');
+  return new SourceError('service-marketplace-offline');
+}
 const jitter = (max: number) => Math.floor(Math.random() * max);
 const metadataTimeout = 30_000;
 const reconcileInterval = 120_000;
@@ -44,12 +63,13 @@ function liveFetchTimeout() {
   return Number.isSafeInteger(requested) && requested >= 1_000 && requested <= 1_800_000 ? requested : 120_000;
 }
 
-const serviceKey = (connection: Connection) => 'OEP_KB_SERVICE_' + createHash('sha256')
+export const serviceKey = (connection: Pick<Connection, 'serviceId' | 'origin' | 'username'>) => 'OEP_KB_SERVICE_' + createHash('sha256')
   .update(JSON.stringify([connection.serviceId, connection.origin, connection.username])).digest('hex').toUpperCase();
 
-const details = (connection: Connection) => {
-  const { certificate, pin, ...visible } = connection;
-  return { ...visible, fingerprint: certificate ? new X509Certificate(certificate).fingerprint256 : pin?.fingerprint };
+const details = (connection: Connection, trustedNow = false) => {
+  const { certificate, pin, tokenExpires: _expires, ...visible } = connection;
+  return { ...visible, fingerprint: certificate ? new X509Certificate(certificate).fingerprint256 : pin?.fingerprint,
+    ...(trustedNow && { trustedNow }) };
 };
 
 export class OpenLab {
@@ -64,6 +84,8 @@ export class OpenLab {
   readonly #workers = new Map<string, Worker>();
   readonly #status = new Map<string, Status>();
   readonly #refreshes = new Map<string, AbortController>();
+  readonly #renewals = new Map<string, Promise<void>>();
+  #marketplace?: MarketplaceSessions;
   #enabled = false;
   #closed = false;
   #stateUnreadable = false;
@@ -102,6 +124,9 @@ export class OpenLab {
   private saveSubscription(subscription: Subscription) {
     this.persist({ ...this.#state, subscriptions: { ...this.#state.subscriptions, [subscription.id]: subscription } });
   }
+
+  /** Connects OEP's Marketplace sign-in, which provides the sessions exchanged for KB tokens. */
+  useMarketplace(sessions: MarketplaceSessions) { this.#marketplace = sessions; }
 
   start() {
     if (this.#closed) return;
@@ -161,6 +186,88 @@ export class OpenLab {
     return { client, connection, credential: { username: connection.username, token, tls } };
   }
 
+  /**
+   * Access with a usable token. A Marketplace token is renewed first when it is missing or close to its expiry.
+   * An operator token is used as it is until the server refuses it.
+   */
+  private async accessFor(id: unknown, signal: AbortSignal) {
+    const connection = this.connection(id);
+    if (connection.auth === 'marketplace') {
+      let stored = this.#tokens.get(serviceKey(connection));
+      if (!stored) {
+        try { stored = this.#credentials.read(serviceKey(connection)); }
+        catch { throw new SourceError('service-credentials'); }
+      }
+      if (!memberToken(stored) || (connection.tokenExpires ?? 0) - Date.now() < renewMarginMs) {
+        // A token that is still valid keeps working when the Marketplace cannot be reached for an early renewal.
+        await this.renew(connection.serviceId, signal).catch(error => {
+          if (!memberToken(stored) || (connection.tokenExpires ?? 0) <= Date.now() + 60_000) throw error;
+        });
+      }
+    }
+    return this.access(connection.serviceId);
+  }
+
+  /** Runs work once, and once more after renewing a Marketplace token the server refused. */
+  private async withAccess<T>(id: unknown, signal: AbortSignal, work: (access: Access) => Promise<T>) {
+    const access = await this.accessFor(id, signal);
+    try { return await work(access); }
+    catch (error) {
+      if (access.connection.auth !== 'marketplace' || !needsSignIn(this.#failure(error).issue)) throw error;
+      this.#tokens.delete(serviceKey(access.connection));
+      await this.renew(access.connection.serviceId, signal);
+      return work(this.access(access.connection.serviceId));
+    }
+  }
+
+  private async marketplaceSession() {
+    if (!this.#marketplace) throw new SourceError('service-marketplace-sign-in');
+    try { return await this.#marketplace(); }
+    catch (error) { throw marketplaceIssue(error); }
+  }
+
+  /**
+   * Exchanges a fresh Marketplace session for a new KB token on a saved connection. The saved certificate or pin
+   * must still match; a changed certificate stops here with `service-pin-changed`. One renewal runs per service.
+   */
+  private renew(serviceId: string, signal: AbortSignal) {
+    let renewal = this.#renewals.get(serviceId);
+    if (!renewal) {
+      renewal = (async () => {
+        const connection = this.connection(serviceId);
+        const session = await this.marketplaceSession();
+        signal.throwIfAborted();
+        const client = new OpenLabClient(connection.origin, '', connection.certificate, connection.pin?.fingerprint);
+        const grant = await client.exchangeMarketplace(session.bearer, signal);
+        if (grant.actor !== session.actor) throw new SourceError('service-protocol');
+        const username = await new OpenLabClient(connection.origin, grant.token, connection.certificate, connection.pin?.fingerprint).member(signal);
+        if (username !== grant.username) throw new SourceError('service-protocol');
+        if (this.#closed) throw new GitError('cancelled');
+        this.saveToken({ ...this.connection(serviceId), username, auth: 'marketplace', actor: grant.actor,
+          tokenExpires: Date.parse(grant.expiresAt) }, grant.token);
+      })().finally(() => { this.#renewals.delete(serviceId); });
+      this.#renewals.set(serviceId, renewal);
+    }
+    return waitForMetadata(renewal, signal);
+  }
+
+  /** Stores a token in the credential store and its connection, and clears the sign-in state of its subscriptions. */
+  private saveToken(connection: Connection, token: string) {
+    const key = serviceKey(connection);
+    try { this.#credentials.write(key, token); }
+    catch { throw new SourceError('service-credentials'); }
+    const subscriptions = { ...this.#state.subscriptions };
+    for (const item of Object.values(subscriptions)) {
+      if (item.serviceId === connection.serviceId && item.authRequired) subscriptions[item.id] = { ...item, authRequired: undefined };
+    }
+    this.persist({ ...this.#state, connections: { ...this.#state.connections, [connection.serviceId]: connection }, subscriptions });
+    this.#tokens.set(key, token);
+    for (const [id, status] of this.#status) {
+      if (subscriptions[id]?.serviceId === connection.serviceId && status.issue && (needsSignIn(status.issue) ||
+          marketplaceIssues.includes(status.issue))) this.#status.delete(id);
+    }
+  }
+
   private async checkService({ connection }: Access, signal: AbortSignal) {
     const info = await new OpenLabClient(connection.origin, '', connection.certificate, connection.pin?.fingerprint).info(signal);
     if (info.serviceId !== connection.serviceId) throw new SourceError('identity-changed');
@@ -168,20 +275,13 @@ export class OpenLab {
   }
 
   private async connect(input: Record<string, unknown>, signal: AbortSignal) {
-    if (input.code !== undefined) {
-      const code = readConnectCode(input.code);
-      const discovered = await discoverPinned(code.origin, code.fingerprint, signal);
-      if (discovered.info.serviceId !== code.serviceId) throw new SourceError('service-code-service');
-      try { return await this.signIn(code.origin, code.token, discovered, signal, code.member); }
-      catch (error) {
-        // The leaf changed between the identity check and sign-in. The token was not sent.
-        if (error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue)) {
-          throw new SourceError('service-fingerprint');
-        }
-        throw error;
-      }
+    if (input.action === 'reconnect') {
+      const connection = this.connection(input.serviceId);
+      return this.connectMarketplace(connection.origin, undefined, false, signal);
     }
     const origin = serviceOrigin(input.url);
+    // People sign in with their Marketplace account. An operator token is still accepted here for service use.
+    if (input.token === undefined) return this.connectMarketplace(origin, input.fingerprint, input.useSystemTrust === true, signal);
     const token = typeof input.token === 'string' ? input.token.trim() : undefined;
     if (!memberToken(token)) throw new SourceError('service-auth');
     const known = Object.values(this.#state.connections).find(item => item.origin === origin);
@@ -193,8 +293,64 @@ export class OpenLab {
   }
 
   /**
+   * Certificate trust for a Marketplace sign-in. The first connection to a new address trusts the certificate it
+   * meets and pins it (trust on first use). A known address must present the trusted certificate; a different one is
+   * refused with `service-pin-changed` and its new fingerprint, until the person explicitly trusts that fingerprint.
+   * An externally issued certificate that the system trusts needs no pin. No credential is sent before these checks.
+   */
+  private async trustedService(origin: string, fingerprint: unknown, useSystemTrust: boolean, signal: AbortSignal) {
+    const known = Object.values(this.#state.connections).find(item => item.origin === origin);
+    const changed = async (error: unknown): Promise<never> => {
+      if (error instanceof CertificateOffer && error.issue !== 'service-trust') throw error;
+      const offered = error instanceof CertificateOffer ? error.fingerprint :
+        error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue) ?
+          await currentFingerprint(origin, signal) : undefined;
+      if (offered === undefined) throw error;
+      throw new CertificateOffer(offered, undefined, 'service-pin-changed');
+    };
+    let discovered: Discovered & { trustedNow?: boolean };
+    let confirmed: string | undefined;
+    if (known?.pin && fingerprint === undefined) {
+      // A leaf pin from an earlier connect code stays in force.
+      discovered = await discover(origin, undefined, known.pin.fingerprint, signal, true).catch(changed);
+    } else if (fingerprint !== undefined) {
+      // The person chose to trust this fingerprint after OEP showed it.
+      discovered = await discover(origin, known?.certificate, fingerprint, signal, useSystemTrust);
+      confirmed = discovered.pin?.fingerprint;
+      discovered = { ...discovered, pin: undefined, trustedNow: true };
+    } else {
+      try { discovered = await discover(origin, known?.certificate, undefined, signal); }
+      catch (error) {
+        if (known || !(error instanceof CertificateOffer) || error.issue !== 'service-trust') return changed(error);
+        // Trust on first use: pin the certificate this new address presents and show its fingerprint.
+        discovered = { ...await discover(origin, undefined, error.fingerprint, signal), trustedNow: true };
+      }
+    }
+    if (known && discovered.info.serviceId !== known.serviceId) throw new SourceError('identity-changed');
+    return { discovered, confirmed: confirmed ?? discovered.pin?.fingerprint };
+  }
+
+  /** Signs in to the KB server with OEP's Marketplace sign-in. Nothing is typed besides the server address. */
+  private async connectMarketplace(origin: string, fingerprint: unknown, useSystemTrust: boolean, signal: AbortSignal) {
+    const { discovered, confirmed } = await this.trustedService(origin, fingerprint, useSystemTrust, signal);
+    const session = await this.marketplaceSession();
+    signal.throwIfAborted();
+    const pinChanged = (error: unknown): never => {
+      // The leaf changed after the identity check. Neither the session nor a token was sent to it.
+      if (error instanceof SourceError && ['service-certificate', 'service-pin-changed'].includes(error.issue)) {
+        throw new SourceError('service-pin-changed');
+      }
+      throw error;
+    };
+    const grant = await new OpenLabClient(origin, '', discovered.cert, confirmed).exchangeMarketplace(session.bearer, signal).catch(pinChanged);
+    if (grant.actor !== session.actor) throw new SourceError('service-protocol');
+    return this.signIn(origin, grant.token, discovered, signal, grant.username, confirmed,
+      { auth: 'marketplace', actor: grant.actor, tokenExpires: Date.parse(grant.expiresAt) }).catch(pinChanged);
+  }
+
+  /**
    * A connection made with a connect code keeps its system-trusted leaf pin when the member signs in again by hand.
-   * Another leaf is refused before the token is sent; the member needs a new code from the administrator.
+   * Another leaf is refused before the token is sent.
    */
   private async signInPinned(known: Connection, pin: LeafPin, token: string, signal: AbortSignal) {
     const changed = (error: unknown): never => {
@@ -208,26 +364,20 @@ export class OpenLab {
     return this.signIn(known.origin, token, discovered, signal).catch(changed);
   }
 
-  private async signIn(origin: string, token: string, { info, cert, pin }: Discovered, signal: AbortSignal, member?: string,
-    confirmed = pin?.fingerprint) {
+  private async signIn(origin: string, token: string, { info, cert, pin, trustedNow }: Discovered & { trustedNow?: boolean },
+    signal: AbortSignal, member?: string, confirmed = pin?.fingerprint, marketplace?: Pick<Connection, 'auth' | 'actor' | 'tokenExpires'>) {
     const username = await new OpenLabClient(origin, token, cert, confirmed).member(signal);
-    if (member !== undefined && username !== member) throw new SourceError('service-code-member');
+    if (member !== undefined && username !== member) throw new SourceError('service-protocol');
     signal.throwIfAborted();
     if (this.#closed) throw new GitError('cancelled');
-    const connection: Connection = { ...info, origin, username, certificate: cert, ...(pin && { pin }) };
-    const key = serviceKey(connection);
-    try { this.#credentials.write(key, token); }
-    catch { throw new SourceError('service-credentials'); }
-    const affected = Object.values(this.#state.subscriptions).filter(item => item.serviceId === info.serviceId);
-    const subscriptions = { ...this.#state.subscriptions };
-    for (const item of affected) subscriptions[item.id] = { ...item, authRequired: undefined };
-    this.persist({ current: info.serviceId, connections: { ...this.#state.connections, [info.serviceId]: connection }, subscriptions });
-    this.#tokens.set(key, token);
+    const connection: Connection = { ...info, origin, username, certificate: cert, ...(pin && { pin }), ...marketplace };
+    this.saveToken(connection, token);
+    this.persist({ ...this.#state, current: info.serviceId });
     const worker = this.#workers.get(info.serviceId);
     worker?.abort.abort();
     await worker?.job;
     this.startService(info.serviceId);
-    return { connection: details(connection) };
+    return { connection: details(connection, trustedNow) };
   }
 
   private receipts() {
@@ -251,8 +401,8 @@ export class OpenLab {
     });
   }
 
-  async handle(input: Record<string, unknown>, signal: AbortSignal) {
-    if (input.action === 'connect') return this.connect(input, signal);
+  async handle(input: Record<string, unknown>, signal: AbortSignal): Promise<HandleResult> {
+    if (input.action === 'connect' || input.action === 'reconnect') return this.connect(input, signal);
     if (input.action === 'connection') {
       if (this.#stateUnreadable) throw new SourceError('service-state');
       const connection = this.#state.current && this.#state.connections[this.#state.current];
@@ -268,14 +418,32 @@ export class OpenLab {
       if (!this.activeSubscriptions(item.serviceId).length) this.#workers.get(item.serviceId)?.abort.abort();
       return {};
     }
-    const access = this.access(input.serviceId);
+    if (input.action === 'repositories') {
+      return this.withAccess(input.serviceId, signal, async access => {
+        await this.checkService(access, signal);
+        return { repositories: await access.client.repositories(signal) };
+      });
+    }
+    const id = repositoryId(input.repositoryId);
+    if (input.action === 'branches') {
+      return this.withAccess(input.serviceId, signal, async access => {
+        await this.checkService(access, signal);
+        return { branches: await access.client.branches(id, signal) };
+      });
+    }
+    if (input.action === 'create-branch') {
+      return this.withAccess(input.serviceId, signal, async access => {
+        await this.checkService(access, signal);
+        return { branch: await access.client.createBranch(id, gitBranch(input.branch), gitBranch(input.from), signal) };
+      });
+    }
+    if (input.action !== 'subscribe') throw new SourceError('invalid-input');
+    return this.withAccess(input.serviceId, signal, access => this.subscribe(access, id, input, signal));
+  }
+
+  private async subscribe(access: Access, id: string, input: Record<string, unknown>, signal: AbortSignal) {
     const info = await this.checkService(access, signal);
     const { client } = access;
-    if (input.action === 'repositories') return { repositories: await client.repositories(signal) };
-    const id = repositoryId(input.repositoryId);
-    if (input.action === 'branches') return { branches: await client.branches(id, signal) };
-    if (input.action === 'create-branch') return { branch: await client.createBranch(id, gitBranch(input.branch), gitBranch(input.from), signal) };
-    if (input.action !== 'subscribe') throw new SourceError('invalid-input');
     if (!info.events) throw new SourceError('live-unavailable');
     const branch = gitBranch(input.branch);
     const existing = () => Object.values(this.#state.subscriptions)
@@ -307,25 +475,27 @@ export class OpenLab {
   }
 
   async authorSource(input: Record<string, unknown>, title: string | undefined, signal: AbortSignal) {
-    const access = this.access(input.serviceId);
-    const info = await this.checkService(access, signal);
-    const { client, credential } = access;
-    const mode = input.mode;
-    let repo: Repository;
-    if (mode === 'init' && title?.trim()) {
-      repo = await client.initialize(title.trim(), repositoryId(input.requestId), signal);
-    } else if (mode === 'clone') repo = await client.get(repositoryId(input.repositoryId), signal);
-    else throw new SourceError('invalid-input');
-    if (repo.kind !== 'bi') throw new SourceError('service-bi-only');
-    return { source: this.source(info.serviceId, repo), repo, credential, branch: mode === 'clone' ? gitBranch(input.branch) : repo.defaultBranch };
+    return this.withAccess(input.serviceId, signal, async access => {
+      const info = await this.checkService(access, signal);
+      const { client, credential } = access;
+      const mode = input.mode;
+      let repo: Repository;
+      if (mode === 'init' && title?.trim()) {
+        repo = await client.initialize(title.trim(), repositoryId(input.requestId), signal);
+      } else if (mode === 'clone') repo = await client.get(repositoryId(input.repositoryId), signal);
+      else throw new SourceError('invalid-input');
+      if (repo.kind !== 'bi') throw new SourceError('service-bi-only');
+      return { source: this.source(info.serviceId, repo), repo, credential, branch: mode === 'clone' ? gitBranch(input.branch) : repo.defaultBranch };
+    });
   }
 
   async authorAccess(source: ManagedSource & { kbId: string }, signal: AbortSignal) {
-    const access = this.access(source.serviceId);
-    await this.checkService(access, signal);
-    const repo = await access.client.get(source.repositoryId, signal);
-    if (repo.kbId !== source.kbId || repo.kind !== source.repositoryKind) throw new SourceError('identity-changed');
-    return { repo, credential: access.credential };
+    return this.withAccess(source.serviceId, signal, async access => {
+      await this.checkService(access, signal);
+      const repo = await access.client.get(source.repositoryId, signal);
+      if (repo.kbId !== source.kbId || repo.kind !== source.repositoryKind) throw new SourceError('identity-changed');
+      return { repo, credential: access.credential };
+    });
   }
 
   origin(source: ManagedSource) { return this.#state.connections[source.serviceId]?.origin; }
@@ -360,7 +530,7 @@ export class OpenLab {
       const started = Date.now();
       let retryAt = 0;
       try {
-        const access = this.access(serviceId);
+        const access = await this.accessFor(serviceId, AbortSignal.any([signal, AbortSignal.timeout(metadataTimeout)]));
         const info = await this.checkService(access, AbortSignal.any([signal, AbortSignal.timeout(metadataTimeout)]));
         if (!info.events) throw new SourceError('live-unavailable');
         await this.stream(serviceId, access, info.serviceEvents, worker);
@@ -368,11 +538,23 @@ export class OpenLab {
       } catch (error) {
         if (signal.aborted) return;
         if (error instanceof ServiceBusy) retryAt = error.retryAt;
-        const { issue } = this.#failure(error instanceof DOMException && error.name === 'TimeoutError' ? new SourceError('service-offline') : error);
+        let { issue } = this.#failure(error instanceof DOMException && error.name === 'TimeoutError' ? new SourceError('service-offline') : error);
+        let renewed = false;
+        if (needsSignIn(issue) && this.connection(serviceId).auth === 'marketplace') {
+          // A refused Marketplace token is renewed with a fresh Marketplace session; the stream reopens after the backoff.
+          this.#tokens.delete(serviceKey(this.connection(serviceId)));
+          const failed = await this.renew(serviceId, AbortSignal.any([signal, AbortSignal.timeout(metadataTimeout)]))
+            .then(() => undefined, (failure: unknown) => this.#failure(failure).issue);
+          if (signal.aborted) return;
+          renewed = !failed;
+          if (failed) issue = failed === 'service-marketplace-session' ? 'service-marketplace-sign-in' : failed;
+        }
         const items = this.activeSubscriptions(serviceId);
-        for (const item of items) this.#status.set(item.id, { ...this.#status.get(item.id),
-          state: isBusy(issue) ? 'busy' : offline(issue) ? 'offline' : 'error', issue });
-        if (needsSignIn(issue)) {
+        if (!renewed) {
+          for (const item of items) this.#status.set(item.id, { ...this.#status.get(item.id),
+            state: isBusy(issue) ? 'busy' : offline(issue) || issue === 'service-marketplace-offline' ? 'offline' : 'error', issue });
+        }
+        if (!renewed && (needsSignIn(issue) || issue === 'service-marketplace-sign-in' || issue === 'service-marketplace-account')) {
           this.#tokens.delete(serviceKey(this.connection(serviceId)));
           const subscriptions = { ...this.#state.subscriptions };
           for (const item of items) subscriptions[item.id] = { ...item, authRequired: true };

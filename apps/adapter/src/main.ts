@@ -676,6 +676,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         } catch { return undefined; }
       } });
   const sharePlatform = sharePlatformManagement(root, store, knowledgeStore, portableContext, plugins);
+  knowledgeSources?.openLab.useMarketplace(() => sharePlatform.marketplaceSession());
   const knowledgeGit = knowledgeStore && knowledgeGitManagement(root, store, knowledgeStore, portableContext, { freezeSubscriptions: true });
   const sessionOwner = (session: Parameters<typeof publicSession>[0], agentID: string, workspaceID: string) => {
     const owner = store.sessionOwner(session);

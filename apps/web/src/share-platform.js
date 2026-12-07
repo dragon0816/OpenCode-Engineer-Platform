@@ -948,6 +948,8 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
           credential.value = '';
           showSignInStatus(status, '');
           afterEnrollment(state);
+          // A form that was waiting for this sign-in, such as the OEP Knowledge Service source, continues.
+          document.dispatchEvent(new CustomEvent('oep:marketplace-signed-in'));
         }, (error) => {
           if (signInRejections.has(error.detail?.code)) credential.value = '';
           showSignInStatus(status, signInError(error, mode), true);

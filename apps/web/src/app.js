@@ -4171,6 +4171,25 @@ const plugins = bindPlugins((view, title, entry) => {
   await openProjectChat(id);
 });
 find('settings-open-mcp').addEventListener('click', () => plugins.open('mcp'));
+// The OEP Knowledge Service signs in with the Marketplace account: show the Marketplace sign-in, then return.
+let marketplaceReturn;
+document.addEventListener('oep:open-marketplace', (event) => {
+  // A plugin page, such as the knowledge base builder, reopens from its own entry; its source picker continues there.
+  // The plugin navigation is rebuilt meanwhile, so the entry is found again by its plugin and page.
+  const entry = !find('plugin-page-view').hidden && document.querySelector('[data-plugin-page][aria-current]');
+  marketplaceReturn = entry ? { plugin: entry.dataset.pluginId, page: entry.dataset.pluginPage } : event.detail?.returnTo;
+  plugins.open('share');
+});
+document.addEventListener('oep:marketplace-signed-in', () => {
+  const target = marketplaceReturn;
+  marketplaceReturn = undefined;
+  if (typeof target === 'string') plugins.open(target);
+  else if (target) {
+    const entry = [...document.querySelectorAll('#plugin-navigation [data-plugin-page]')]
+      .find(item => item.dataset.pluginId === target.plugin && item.dataset.pluginPage === target.page);
+    if (entry && !entry.disabled) entry.click();
+  }
+}, { capture: true });
 const builderReview = bindBuilderReview({ openPanel: openFeaturePreview, openWorkflow: (id, opener) => plugins.openWorkflow(id, opener),
   openSkillRevision: (name, title, revision, opener) => plugins.openSkillRevision(name, title, revision, opener),
   refresh: () => { if (current) refresh(current); } });

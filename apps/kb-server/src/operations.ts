@@ -160,21 +160,9 @@ ingress:
 
 const escapeXml = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-const runtimeFiles = ['kb-server.mjs', 'oep_job.py', 'KB-DataAcl.ps1', 'KB-ConnectCode.ps1'];
-export const connectLauncher = '產生連線碼.cmd';
-
-/**
- * Writes the double-click launcher that creates a member connect code. It runs KB-ConnectCode.ps1 with this
- * Node and the configuration the operator deployed with, so the operator needs no environment of their own.
- */
-export function writeConnectLauncher(config: Config, target: string, node = process.execPath) {
-  const env = { OEP_KB_ROOT: config.root, OEP_KB_LAN_HOST: config.host, OEP_KB_LAN_PORT: String(config.apiPort),
-    OEP_KB_LAN_ORIGIN: config.lanOrigin, OEP_KB_GITEA_PORT: String(config.forgePort), OEP_KB_INTERNAL_PORT: String(config.internalPort),
-    ...(config.insecure && { OEP_KB_INSECURE_LOOPBACK: '1' }) };
-  writeFileSync(join(target, 'kb-connect.json'), JSON.stringify({ node, env }, null, 2) + '\n');
-  writeFileSync(join(target, connectLauncher),
-    '@echo off\r\n"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0KB-ConnectCode.ps1"\r\n');
-}
+const runtimeFiles = ['kb-server.mjs', 'oep_job.py', 'KB-DataAcl.ps1'];
+/** Files an earlier deploy wrote for the retired connect code. They no longer work, so deploy removes them. */
+export const retiredLauncherFiles = ['產生連線碼.cmd', 'KB-ConnectCode.ps1', 'kb-connect.json'];
 
 export async function deploy(config: Config, destination: string) {
   const target = resolve(destination);
@@ -192,8 +180,9 @@ export async function deploy(config: Config, destination: string) {
       } finally { rmSync(next, { force: true }); }
     }
   }
-  writeConnectLauncher(config, target);
-  return target;
+  const removed = retiredLauncherFiles.filter(file => existsSync(join(target, file)));
+  for (const file of removed) rmSync(join(target, file), { force: true });
+  return { target, removed };
 }
 
 export async function serviceXml(config: Config, directory: string) {
@@ -204,7 +193,8 @@ export async function serviceXml(config: Config, directory: string) {
   await verifyWinSW(join(install, 'OepKnowledge.exe'));
   const keys = ['OEP_KB_ROOT', 'OEP_KB_GITEA', 'OEP_KB_LAN_HOST', 'OEP_KB_LAN_PORT', 'OEP_KB_LAN_ORIGIN',
     'OEP_KB_GITEA_PORT', 'OEP_KB_INTERNAL_PORT', 'OEP_KB_TUNNEL_PORT', 'OEP_KB_TUNNEL_ORIGIN',
-    'OEP_KB_TLS_CERT', 'OEP_KB_TLS_KEY', 'OEP_KB_SERVICE_ACCOUNT', 'OEP_PYTHON'];
+    'OEP_KB_TLS_CERT', 'OEP_KB_TLS_KEY', 'OEP_KB_SERVICE_ACCOUNT', 'OEP_PYTHON',
+    'OEP_KB_MARKETPLACE_ORIGIN', 'OEP_KB_MARKETPLACE_FINGERPRINT'];
   const settings = { ...process.env, OEP_KB_ROOT: config.root, OEP_KB_GITEA: config.binary } as NodeJS.ProcessEnv;
   const environment = keys.flatMap(key => settings[key] ?
     ['  <env name="' + key + '" value="' + escapeXml(settings[key]!) + '"/>'] : []).join('\n');

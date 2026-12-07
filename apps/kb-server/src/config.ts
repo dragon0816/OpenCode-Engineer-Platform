@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
+import { normalizeFingerprint } from '../../../packages/contracts/src/kb-server.ts';
 
 export const loopback = '127.0.0.1';
 export const org = 'oep-kbs';
@@ -50,8 +51,18 @@ export function loadConfig(env = process.env) {
     throw new Error('Set a separate HTTPS tunnel origin or enable quick tunnel mode.');
   }
   if (!tunnelPort && (quick || tunnelOrigin)) throw new Error('Set OEP_KB_TUNNEL_PORT to enable tunnel ingress.');
+  // Members sign in with their Marketplace account. The KB server checks each sign-in against this origin.
+  const marketplaceOrigin = env.OEP_KB_MARKETPLACE_ORIGIN ? origin(env.OEP_KB_MARKETPLACE_ORIGIN, insecure) : undefined;
+  const marketplaceFingerprint = env.OEP_KB_MARKETPLACE_FINGERPRINT ? normalizeFingerprint(env.OEP_KB_MARKETPLACE_FINGERPRINT) : undefined;
+  if (env.OEP_KB_MARKETPLACE_FINGERPRINT && !marketplaceFingerprint) {
+    throw new Error('Set OEP_KB_MARKETPLACE_FINGERPRINT to the SHA-256 fingerprint of the Marketplace certificate.');
+  }
+  if (marketplaceFingerprint && !marketplaceOrigin?.startsWith('https:')) {
+    throw new Error('OEP_KB_MARKETPLACE_FINGERPRINT needs an HTTPS OEP_KB_MARKETPLACE_ORIGIN.');
+  }
   const forgeDir = join(root, 'g');
   return { root, host, apiPort, forgePort, internalPort, tunnelPort, lanOrigin, tunnelOrigin, quick, insecure,
+    marketplaceOrigin, marketplaceFingerprint,
     serviceAccount: env.OEP_KB_SERVICE_ACCOUNT,
     forgeDir, repoDir: join(forgeDir, 'repos'), stateFile: join(root, 'oep.sqlite'),
     binary: resolve(env.OEP_KB_GITEA ?? join(root, 'bin', 'gitea.exe')), ini: join(forgeDir, 'app.ini'),

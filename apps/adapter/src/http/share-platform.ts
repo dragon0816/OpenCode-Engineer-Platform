@@ -81,5 +81,7 @@ export function sharePlatformManagement(root: string, store: WebStore, knowledge
   // A packed .oepplugin chosen in the publish form arrives as raw bytes.
   return Object.assign(handle, { stagePlugin: (bytes: Buffer) => connection.operate(() => publishing.stagePlugin(bytes)),
     cachedStatus: () => connection.status(), cachedCatalog: () => installations.view(),
+    // The OEP Knowledge Service signs in with the person's Marketplace account.
+    marketplaceSession: () => connection.freshSession(),
     cachedBinding: () => catalog.binding()?.key });
 }

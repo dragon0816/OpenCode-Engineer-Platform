@@ -45,12 +45,7 @@ const issues = {
   'knowledge-package-invalid': message('kbSources.knowledge-package-invalid'),
   'knowledge-import-changed': message('kbSources.knowledge-import-changed'),
   'service-url': message('kbSources.service-url'),
-  'service-code': message('kbSources.service-code'),
-  'service-code-version': message('kbSources.service-code-version'),
-  'service-code-service': message('kbSources.service-code-service'),
-  'service-code-member': message('kbSources.service-code-member'),
   'service-pin-changed': message('kbSources.service-pin-changed'),
-  'service-fingerprint': message('kbSources.service-fingerprint'),
   'service-connect': message('kbSources.service-connect'),
   'service-state': message('kbSources.service-state'),
   'service-credentials': message('kbSources.service-credentials'),
@@ -63,6 +58,11 @@ const issues = {
   'service-protocol': message('kbSources.service-protocol'),
   'service-repository': message('kbSources.service-repository'),
   'service-bi-only': message('kbSources.service-bi-only'),
+  'service-marketplace-sign-in': message('kbSources.service-marketplace-sign-in'),
+  'service-marketplace-session': message('kbSources.service-marketplace-session'),
+  'service-marketplace-account': message('kbSources.service-marketplace-account'),
+  'service-marketplace-offline': message('kbSources.service-marketplace-offline'),
+  'service-marketplace-unconfigured': message('kbSources.service-marketplace-unconfigured'),
   'live-unavailable': message('kbSources.live-unavailable'),
   'live-branch-missing': message('kbSources.live-branch-missing'),
   'live-diverged': message('kbSources.live-diverged'),
@@ -137,19 +137,32 @@ export function sourceStop(id) {
   } };
 }
 
+/** Opens OEP's existing Marketplace sign-in. The form resumes the connection after a successful sign-in. */
+// A connection waiting for the Marketplace sign-in. When the sign-in rebuilds the page it came from, the service
+// picker with the same id continues it, so the person does not choose the source type or press Connect again.
+let marketplaceResume;
+const resumeWindowMs = 30_000;
+globalThis.document?.addEventListener('oep:marketplace-signed-in', () => {
+  if (marketplaceResume) marketplaceResume.signedIn = Date.now();
+});
+function resumeFor(id) {
+  const resume = marketplaceResume;
+  if (!resume || resume.id !== id || !resume.signedIn || Date.now() - resume.signedIn > resumeWindowMs) return undefined;
+  return resume;
+}
+
+export function openMarketplaceSignIn(resume) {
+  marketplaceResume = resume && { ...resume, signedIn: 0 };
+  document.dispatchEvent(new CustomEvent('oep:open-marketplace', { detail: { returnTo: 'knowledge' } }));
+}
+
 function servicePicker(id, importing, changed) {
   const panel = node('div');
   panel.hidden = true;
-  // The connect code carries the address, certificate fingerprint and member token. It is never shown or logged.
-  const code = input('service-code', 4096);
-  code.type = 'password';
-  code.autocomplete = 'new-password';
+  // People sign in with their Marketplace account; the form asks only for the server address.
   const url = input('service-url');
   url.inputMode = 'url';
   url.placeholder = '192.0.2.10';
-  const token = input('service-token', 2560);
-  token.type = 'password';
-  token.autocomplete = 'new-password';
   const identity = status();
   const feedback = status();
   const trustConfirmation = node('p', message('kbSources.confirm-system-trust'));
@@ -166,15 +179,18 @@ function servicePicker(id, importing, changed) {
   const modeField = label(message('kbSources.git-mode'), mode);
   const catalog = node('div');
   const operation = sourceStop(id + '-service-stop');
-  let connection, offer, systemTrust, busy, loaded, initialization;
-  const connectCode = button(message('kbSources.connect-code'), () => void run(signal => useCode(signal)));
-  connectCode.dataset.serviceAction = 'connect-code';
+  let connection, offer, systemTrust, busy, loaded, initialization, awaitingMarketplace;
   const connect = button(message('kbSources.connect'), () => void run(signal => signIn(signal)));
   connect.dataset.serviceAction = 'connect';
   const trust = button(message('kbSources.trust'), () => void run(signal => signIn(signal, offer)));
   trust.dataset.serviceAction = 'trust';
   const unpin = button(message('kbSources.unpin'), () => void run(signal => signIn(signal, systemTrust, true)));
   unpin.dataset.serviceAction = 'unpin';
+  const marketplace = button(message('kbSources.marketplace-sign-in'), () => {
+    awaitingMarketplace = true;
+    openMarketplaceSignIn({ id, url: url.value.trim() });
+  });
+  marketplace.dataset.serviceAction = 'marketplace-sign-in';
   const list = button(message('kbSources.refresh-repositories'), () => void run(loadRepositories));
   const create = button(message('kbSources.create-remote-branch'), () => void run(async signal => {
     const { branch: created } = sourceResult(await serviceRequest('create-branch', { serviceId: connection.serviceId,
@@ -186,13 +202,11 @@ function servicePicker(id, importing, changed) {
   catalog.append(label(message('kbSources.repositories'), repository), label(message('kbSources.remote-branches'), branch), list);
   if (!importing) catalog.append(branchActions);
   picker.append(...(importing ? [] : [modeField]), catalog);
-  const manual = node('details');
-  manual.className = 'kb-service-manual';
-  manual.append(node('summary', message('kbSources.manual-connect')), node('p', message('kbSources.manual-connect-hint')),
-    label(message('kbSources.service-url-label'), url), label(message('kbSources.token'), token),
-    connect, trust, unpin, trustConfirmation);
-  panel.append(label(message('kbSources.connect-code-label'), code), node('p', message('kbSources.connect-code-hint')), connectCode,
-    manual, operation.button, feedback, identity, picker);
+  const connectFields = node('div');
+  connectFields.className = 'kb-service-connect';
+  connectFields.append(label(message('kbSources.service-url-label'), url), node('p', message('kbSources.service-hint')),
+    connect, trust, unpin, marketplace, trustConfirmation);
+  panel.append(connectFields, operation.button, feedback, identity, picker);
 
   const needsRepository = () => importing || mode.value === 'clone';
   function draw() {
@@ -202,46 +216,39 @@ function servicePicker(id, importing, changed) {
     trust.hidden = !offer;
     unpin.hidden = !systemTrust;
     trustConfirmation.hidden = !systemTrust;
-    connectCode.disabled = busy || !code.value.trim();
-    connect.disabled = busy || !url.value.trim() || !token.value.trim();
-    trust.disabled = unpin.disabled = connect.disabled;
+    marketplace.hidden = !awaitingMarketplace;
+    connect.disabled = busy || !url.value.trim();
+    trust.disabled = unpin.disabled = marketplace.disabled = connect.disabled;
     create.disabled = busy || !branchName.value.trim() || !branch.value;
-    for (const field of [code, url, token, mode, repository, branch, list, branchName]) field.disabled = Boolean(busy);
+    for (const field of [url, mode, repository, branch, list, branchName]) field.disabled = Boolean(busy);
     changed();
   }
 
-  function show(value) {
+  function show(value, trustedNow) {
     connection = value;
     if (!connection) return;
     url.value = connection.origin;
-    setText(identity, message('kbSources.service-identity', { ...connection, fingerprint: connection.fingerprint ?? 'HTTPS' }));
+    setText(identity, joinText([message('kbSources.service-identity', { ...connection, account: connection.actor ?? connection.username,
+      fingerprint: connection.fingerprint ?? 'HTTPS' }), trustedNow && connection.fingerprint &&
+      message('kbSources.trusted-now', { fingerprint: connection.fingerprint })].filter(Boolean)));
   }
 
   async function signIn(signal, fingerprint, useSystemTrust) {
-    const result = await serviceRequest('connect', { url: url.value.trim(), token: token.value, fingerprint, useSystemTrust }, signal);
+    const result = await serviceRequest('connect', { url: url.value.trim(), fingerprint, useSystemTrust }, signal);
     systemTrust = result.issue === 'service-use-system-trust' ? result.fingerprint : undefined;
     offer = undefined;
+    awaitingMarketplace = result.issue === 'service-marketplace-sign-in' || result.issue === 'service-marketplace-session';
     if (systemTrust) {
       setText(feedback, message('kbSources.service-use-system-trust', result));
       return;
     }
-    if (result.issue === 'service-trust' && result.fingerprint) {
+    if (result.issue === 'service-pin-changed' && result.fingerprint) {
       offer = result.fingerprint;
-      setText(feedback, message('kbSources.fingerprint', { fingerprint: offer }));
+      setText(feedback, joinText([issueMessage(result.issue), message('kbSources.fingerprint', { fingerprint: offer })]));
       return;
     }
-    token.value = '';
-    offer = undefined;
     sourceResult(result);
-    show(result.connection);
-    if (needsRepository()) await loadRepositories(signal);
-  }
-
-  async function useCode(signal) {
-    offer = systemTrust = undefined;
-    const result = sourceResult(await serviceRequest('connect', { code: code.value }, signal));
-    code.value = '';
-    show(result.connection);
+    show(result.connection, result.connection?.trustedNow);
     if (needsRepository()) await loadRepositories(signal);
   }
 
@@ -277,17 +284,22 @@ function servicePicker(id, importing, changed) {
     finally { busy = false; draw(); }
   }
 
+  // After the Marketplace sign-in succeeds, continue connecting without another click.
+  document.addEventListener('oep:marketplace-signed-in', () => {
+    if (!awaitingMarketplace || !panel.isConnected) return;
+    awaitingMarketplace = false;
+    marketplaceResume = undefined;
+    void run(signal => signIn(signal));
+  });
   url.addEventListener('input', () => {
-    if (offer || systemTrust) setText(feedback, '');
-    offer = systemTrust = undefined;
+    if (offer || systemTrust || awaitingMarketplace) setText(feedback, '');
+    offer = systemTrust = awaitingMarketplace = undefined;
     if (connection && url.value.trim() !== connection.origin) {
       connection = undefined;
       setText(identity, '');
     }
     draw();
   });
-  token.addEventListener('input', draw);
-  code.addEventListener('input', draw);
   branchName.addEventListener('input', draw);
   branch.addEventListener('change', draw);
   repository.addEventListener('change', () => void run(loadBranches));
@@ -299,13 +311,20 @@ function servicePicker(id, importing, changed) {
     panel.hidden = !visible;
     if (visible && !loaded) {
       loaded = true;
+      const resume = resumeFor(id);
+      if (resume) {
+        marketplaceResume = undefined;
+        url.value = resume.url;
+        void run(signal => signIn(signal));
+        return;
+      }
       void run(async signal => {
         show(sourceResult(await serviceRequest('connection', {}, signal)).connection);
         if (connection && needsRepository()) await loadRepositories(signal);
       });
     }
   }, usable: () => Boolean(connection && !busy && (needsRepository() ? repository.value && branch.value : true)),
-  needsTitle: () => Boolean(connection) && !needsRepository(), created: () => { initialization = undefined; }, clearSecret: () => { token.value = code.value = ''; offer = undefined; }, read(title) {
+  needsTitle: () => Boolean(connection) && !needsRepository(), created: () => { initialization = undefined; }, clearSecret: () => { offer = undefined; }, read(title) {
     if (!importing && mode.value === 'init' && (!initialization || initialization.title !== title || initialization.serviceId !== connection?.serviceId)) {
       initialization = { title, serviceId: connection?.serviceId, id: crypto.randomUUID() };
     }
@@ -379,6 +398,11 @@ export function sourcePicker(id, choose, { importing = false, changed = () => {}
   libraryField.hidden = true;
   pickFile.hidden = !importing;
   git.hidden = true;
+  // Back from the Marketplace sign-in on a rebuilt page: choose the service again so its connection continues.
+  if (resumeFor(id)) {
+    kind.value = 'service';
+    setTimeout(draw);
+  }
   return { container, usable, read, created: service.created, kind: () => kind.value, clearSecret: () => { secret.value = ''; service.clearSecret(); },
     needsTitle: () => kind.value === 'local' || kind.value === 'git' && mode.value === 'init' || kind.value === 'service' && service.needsTitle() };
 }
@@ -583,10 +607,27 @@ function liveSubscriptions(open, visible, refresh) {
         } catch (error) { setText(failure, errorText(error)); }
         finally { resume.disabled = false; }
       });
-      actions.append(openVault, stop, resume);
+      // One step back in after a sign-in ends: OEP signs in again with the Marketplace account.
+      const reconnect = button(message('kbSources.reconnect'), async () => {
+        reconnect.disabled = true;
+        try {
+          const result = await serviceRequest('reconnect', { serviceId: row.item.serviceId });
+          if (result.issue === 'service-marketplace-sign-in' || result.issue === 'service-marketplace-session') {
+            setText(failure, issueMessage(result.issue));
+            openMarketplaceSignIn();
+            return;
+          }
+          sourceResult(result);
+          setText(failure, '');
+          await poll();
+        } catch (error) { setText(failure, errorText(error)); }
+        finally { reconnect.disabled = false; }
+      });
+      reconnect.dataset.serviceAction = 'reconnect';
+      actions.append(openVault, stop, resume, reconnect);
       element.append(heading, line, detail, actions, failure);
       list.append(element);
-      row = { element, heading, line, detail, openVault, stop, resume };
+      row = { element, heading, line, detail, openVault, stop, resume, reconnect };
       rows.set(item.id, row);
     }
     const changed = JSON.stringify(item) !== JSON.stringify(row.item);
@@ -600,6 +641,8 @@ function liveSubscriptions(open, visible, refresh) {
     row.openVault.hidden = !item.vault;
     row.stop.hidden = item.stopped;
     row.resume.hidden = item.issue !== 'live-diverged' || item.stopped;
+    row.reconnect.hidden = item.stopped || !['service-auth', 'git-auth', 'service-marketplace-sign-in', 'service-marketplace-account']
+      .includes(item.issue);
   }
 
   async function poll() {

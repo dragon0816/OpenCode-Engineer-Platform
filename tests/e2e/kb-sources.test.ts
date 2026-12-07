@@ -15,9 +15,12 @@ import { verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { startKnowledgeRuntime } from '../../apps/launcher/src/knowledge.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
-import { hostedKnowledge, member, memoryCredentials } from '../fixtures/knowledge/openlab.ts';
+import { hostedKnowledge, memoryCredentials } from '../fixtures/knowledge/openlab.ts';
 import { operator } from '../fixtures/knowledge/kb-server.ts';
-import { decodeConnectCode, encodeConnectCode } from '../../packages/contracts/src/kb-connect-code.ts';
+import { syntheticMarketplace } from '../fixtures/knowledge/marketplace.ts';
+import { certificate } from '../../apps/kb-server/src/certificate.ts';
+import { loadConfig } from '../../apps/kb-server/src/config.ts';
+import { marketplaceMemberName } from '../../apps/kb-server/src/marketplace.ts';
 import { chromium } from './chromium.ts';
 import { selectLocale } from './gui-locales.ts';
 import { dataDirectory } from './test-data.ts';
@@ -122,10 +125,12 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   })()`), true);
   await fill(browser, authorPicker + ' [name=kind]', 'service');
   await browser.ready('document.querySelector("#bi-builder-create-workspace").disabled');
-  assert.deepEqual(await browser.evaluate(`['[name=service-code]', '[name=service-url]', '[name=path]'].map(field =>
+  // Only the server address is asked for: the person signs in with the Marketplace account, with no token or code field.
+  assert.deepEqual(await browser.evaluate(`['[name=service-url]', '[name=path]'].map(field =>
     document.querySelector('${authorPicker} ' + field).checkVisibility()).concat(document.querySelector('#bi-builder-title').checkVisibility())`),
-  [true, false, false, false]);
-  assert.equal(await browser.evaluate(`document.querySelector('${authorPicker} [name=service-code]').type`), 'password');
+  [true, false, false]);
+  assert.equal(await browser.evaluate(`document.querySelectorAll('${authorPicker} [name=service-code], ${authorPicker} [name=service-token]').length +
+    [...document.querySelectorAll('${authorPicker} input[type=password]')].filter(field => field.checkVisibility()).length`), 0);
   await fill(browser, authorPicker + ' [name=kind]', 'local');
   await browser.ready('document.querySelector("#bi-builder-title")?.checkVisibility()');
   await press(browser, authorPicker + ' button:first-child');
@@ -238,59 +243,87 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   assert.deepEqual(reader.knowledge.reviewStore.sourceImports(), before);
 });
 
-test('Chromium connects, initializes and pushes a managed KB, then searches the live edition in both locales', { timeout: 600_000 }, async t => {
+test('Chromium signs in with the Marketplace account, pushes a managed KB, then searches the live edition in both locales', { timeout: 600_000 }, async t => {
   const root = dataDirectory();
-  const host = await hostedKnowledge(root);
+  // A synthetic Marketplace with a self-signed certificate that the KB server and OEP both pin.
+  const marketTls = await certificate(loadConfig({ OEP_KB_ROOT: join(root, 'marketplace-tls'),
+    OEP_KB_GITEA: resolve(process.env.OEP_KB_TEST_GITEA ?? '.phase0/kb-assets/gitea.exe') }));
+  const market = await syntheticMarketplace(marketTls);
+  t.after(() => market.close());
+  const marketPrint = new X509Certificate(marketTls.cert).fingerprint256;
+  const host = await hostedKnowledge(root, { OEP_KB_MARKETPLACE_ORIGIN: market.origin, OEP_KB_MARKETPLACE_FINGERPRINT: marketPrint });
   t.after(() => host.close());
-  const viewer = await member(host.config, 'browser-reader');
+  const accounts = { writer: 'Synthetic_Writer', reader: 'Synthetic.Reader' };
+  const password = 'synthetic-' + randomUUID();
+  for (const name of Object.values(accounts)) market.account(name, password);
+  const readerMember = marketplaceMemberName(accounts.reader);
   const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepplugin');
   const artifact = Uint8Array.from(readFileSync(file));
+  const share = '/api/capabilities/share';
+
+  async function useMarketplace(api: Awaited<ReturnType<typeof webAPI>>, account?: string) {
+    assert.equal((await api.post(share + '/configure', { portal: market.origin, bridge: '' })).status, 200);
+    const trusted = await api.post(share + '/trust', { endpoint: 'portal', origin: market.origin, fingerprint: marketPrint });
+    assert.equal(trusted.status, 200, await trusted.clone().text());
+    if (account) await signInMarketplace(api, account);
+  }
+  async function signInMarketplace(api: Awaited<ReturnType<typeof webAPI>>, account: string) {
+    const signedIn = await api.post(share + '/sign-in', { mode: 'password', account, password });
+    assert.equal(signedIn.status, 200, await signedIn.clone().text());
+  }
 
   async function chooseService(browser: Browser, picker: string) {
     const kind = JSON.stringify(picker + ' [name=kind]');
     await browser.ready(`document.querySelector(${kind})?.checkVisibility() && !document.querySelector(${kind}).disabled`);
     await fill(browser, `${picker} [name=kind]`, 'service');
-    await browser.ready(`document.querySelector('${picker} [name=service-code]')?.checkVisibility() && !document.querySelector('${picker} [name=service-code]').disabled`);
+    await browser.ready(`document.querySelector('${picker} [name=service-url]')?.checkVisibility() && !document.querySelector('${picker} [name=service-url]').disabled`);
   }
+  const text = (picker: string) => `document.querySelector('${picker}').innerText`;
+  const visible = (picker: string, action: string) => `document.querySelector('${picker} [data-service-action=${action}]').checkVisibility()`;
+  const idle = (picker: string) => `!document.querySelector('${picker} [data-service-action=connect]').disabled`;
 
-  const feedback = (picker: string) => `document.querySelector('${picker} .kb-service-manual ~ [role=status]')?.textContent`;
-  async function pasteCode(browser: Browser, picker: string, code: string) {
-    await fill(browser, `${picker} [name=service-code]`, code);
-    await press(browser, `${picker} [data-service-action=connect-code]`);
-    await browser.ready(`!document.querySelector('${picker} [data-service-action=connect-code]').disabled || !document.querySelector('${picker} [name=service-code]').value`);
-  }
-
-  async function connectWithCode(browser: Browser, picker: string, locale: 'zh-TW' | 'en') {
+  // The writer is not signed in to the Marketplace yet: OEP shows that sign-in step and then continues by itself.
+  async function connectWriter(browser: Browser, picker: string, locale: 'zh-TW' | 'en') {
     await chooseService(browser, picker);
-    const expected = (en: string, zh: string) => JSON.stringify(locale === 'en' ? en : zh);
-    await pasteCode(browser, picker, 'oepkb1.not-a-real-code');
-    await browser.ready(`${feedback(picker)} === ${expected("This connect code is not valid. Copy the whole code from the administrator's message again and paste it.",
-      '連線碼無效。請從管理員的訊息重新完整複製連線碼後貼上。')}`);
-    const { status, body } = await operator(host.config, '/connect-code', 'browser-editor');
-    assert.equal(status, 201);
-    const issued = decodeConnectCode(body.code);
-    assert.equal(issued.fingerprint, host.fingerprint);
-    const wrong = issued.fingerprint.replace(/^../, issued.fingerprint.startsWith('00') ? '01' : '00');
-    await pasteCode(browser, picker, encodeConnectCode({ ...issued, fingerprint: wrong }));
-    await browser.ready(`${feedback(picker)} === ${expected("The server's certificate does not match the connect code, so OEP did not connect. Ask the administrator to check the server or create a new code.",
-      '伺服器憑證與連線碼不符，OEP 未連線。請管理員檢查伺服器或重新產生連線碼。')}`);
-    await pasteCode(browser, picker, body.code);
-    await browser.ready(`!document.querySelector('${picker} [name=service-code]').value && document.querySelector('${picker}').innerText.includes(${JSON.stringify(host.fingerprint)})`);
-    assert.equal(await browser.evaluate(`document.querySelector('${picker}').innerText.includes(${JSON.stringify(issued.token)})`), false);
+    await fill(browser, `${picker} [name=service-url]`, new URL(host.config.lanOrigin).host);
+    await press(browser, `${picker} [data-service-action=connect]`);
+    const signInFirst = locale === 'en' ? 'Sign in to the Marketplace first.' : '請先登入市集。';
+    await browser.ready(`${idle(picker)} && ${visible(picker, 'marketplace-sign-in')} && ${text(picker)}.includes(${JSON.stringify(signInFirst)})`);
+    await press(browser, `${picker} [data-service-action=marketplace-sign-in]`);
+    const pane = '#share-connection-pane';
+    await browser.ready(`document.querySelector('#share-password')?.checkVisibility() && !document.querySelector('#share-password button[type=submit]').disabled`);
+    await fill(browser, `${pane} input[name=account]`, accounts.writer);
+    await fill(browser, `${pane} input[name=password]`, password);
+    await press(browser, '#share-password button[type=submit]');
+    // Back in the builder, the connection finishes and shows the certificate it now trusts.
+    const trustedNow = locale === 'en' ? 'OEP now trusts this server' : 'OEP 已信任這台伺服器的憑證';
+    await browser.ready(`document.querySelector('${picker}')?.checkVisibility() && ${idle(picker)} && ` +
+      `${JSON.stringify([host.fingerprint, trustedNow, accounts.writer])}.every(value => ${text(picker)}.includes(value))`, 60_000)
+      .catch(async error => { throw new Error('Writer connection: ' + await browser.evaluate(text(picker)), { cause: error }); });
+    assert.equal(await browser.evaluate(visible(picker, 'marketplace-sign-in')), false);
     await browser.ready('document.querySelector("#bi-builder-title")?.checkVisibility()');
   }
 
-  async function connectService(browser: Browser, picker: string, url: string, token: string) {
+  // The reader is already signed in: one click connects, and a changed certificate needs the person's explicit trust.
+  async function connectReader(browser: Browser, picker: string, locale: 'zh-TW' | 'en') {
     await chooseService(browser, picker);
-    await click(browser, `${picker} .kb-service-manual > summary`);
-    await browser.ready(`document.querySelector('${picker} [name=service-url]')?.checkVisibility() && !document.querySelector('${picker} [name=service-url]').disabled`);
-    await fill(browser, `${picker} [name=service-url]`, url);
-    await fill(browser, `${picker} [name=service-token]`, token);
+    // A bare host:port gets https:// added.
+    await fill(browser, `${picker} [name=service-url]`, new URL(host.proxyOrigin).host);
     await press(browser, `${picker} [data-service-action=connect]`);
-    const fingerprint = JSON.stringify(host.fingerprint);
-    await browser.ready(`document.querySelector('${picker}').innerText.includes(${fingerprint})`);
-    await press(browser, `${picker} [data-service-action=trust]`);
-    await browser.ready(`!document.querySelector('${picker} [name=service-token]').value && document.querySelector('${picker}').innerText.includes(${fingerprint})`);
+    const trustedNow = locale === 'en' ? 'OEP now trusts this server' : 'OEP 已信任這台伺服器的憑證';
+    await browser.ready(`${idle(picker)} && ${JSON.stringify([host.fingerprint, trustedNow])}.every(value => ${text(picker)}.includes(value))`, 60_000)
+      .catch(async error => { throw new Error('Reader connection: ' + await browser.evaluate(text(picker)), { cause: error }); });
+    const changed = locale === 'en' ? 'The server certificate has changed' : '伺服器憑證已更換';
+    const rotated = new X509Certificate(await host.rotateProxyCertificate()).fingerprint256;
+    for (const expected of [rotated, host.fingerprint]) {
+      await press(browser, `${picker} [data-service-action=connect]`);
+      await browser.ready(`${idle(picker)} && ${visible(picker, 'trust')} && ` +
+        `${JSON.stringify([changed, expected])}.every(value => ${text(picker)}.includes(value))`);
+      await press(browser, `${picker} [data-service-action=trust]`);
+      await browser.ready(`${idle(picker)} && !${visible(picker, 'trust')} && ${text(picker)}.includes(${JSON.stringify(expected)})`);
+      // The original certificate answers again, and is now a change too.
+      if (expected === rotated) host.restoreProxyCertificate();
+    }
   }
 
   for (const [caseIndex, locale] of (['zh-TW', 'en'] as const).entries()) {
@@ -306,7 +339,10 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
         const install = await api.post('/api/plugins/install', { token: (await preview.json()).token, consent: true });
         assert.equal(install.status, 200, await install.clone().text());
       }
-      await enableSources(await webAPI(writer.app.pairURL()));
+      const writerAPI = await webAPI(writer.app.pairURL());
+      await enableSources(writerAPI);
+      await useMarketplace(writerAPI);
+      await useMarketplace(readerAPI, accounts.reader);
       const browser = await chromium(join(root, 'c' + caseIndex));
       subtest.after(() => browser.close());
       const readerBrowser = await chromium(join(root, 'r' + caseIndex));
@@ -318,7 +354,7 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       await click(browser, '#knowledge-tab-build');
       await click(browser, entry);
       await browser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-      await connectWithCode(browser, authorPicker, locale);
+      await connectWriter(browser, authorPicker, locale);
       const title = 'Synthetic managed knowledge ' + caseIndex;
       await fill(browser, '#bi-builder-title', title);
       await press(browser, '#bi-builder-create-workspace');
@@ -335,14 +371,12 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       await click(readerBrowser, '#knowledge-tab-overview');
       await readerBrowser.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await press(readerBrowser, '#knowledge-source-import summary');
-      // The manual path accepts a bare host:port and adds https://.
-      await connectService(readerBrowser, '#kb-import-source', new URL(host.proxyOrigin).host, viewer.token);
+      await connectReader(readerBrowser, '#kb-import-source', locale);
       const roots = getCACertificates('default');
       const replacement = await host.rotateProxyCertificate();
       try {
         setDefaultCACertificates([...roots, replacement]);
         const { issuer, fingerprint256 } = new X509Certificate(replacement);
-        await fill(readerBrowser, '#kb-import-source [name=service-token]', viewer.token);
         await press(readerBrowser, '#kb-import-source [data-service-action=connect]');
         const confirmation = locale === 'en' ? 'Confirm this issuer and fingerprint with your administrator' : '請先向系統管理員確認簽發者與指紋';
         await readerBrowser.ready(`${JSON.stringify([issuer, fingerprint256, confirmation])}.every(text =>
@@ -354,7 +388,7 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       }
       await press(readerBrowser, '#kb-import-source [data-service-action=connect]');
       await readerBrowser.ready(`!document.querySelector('#kb-import-source [data-service-action=unpin]').checkVisibility() &&
-        !document.querySelector('#kb-import-source [name=service-token]').value`);
+        !document.querySelector('#kb-import-source [data-service-action=connect]').disabled`);
       await readerBrowser.ready(`Array.from(document.querySelectorAll('#kb-import-source [name=repository] option')).some(option => option.value === ${JSON.stringify(binding.repositoryId)})`);
       await fill(readerBrowser, '#kb-import-source [name=repository]', binding.repositoryId);
       await press(readerBrowser, '#kb-source-import button[type=submit]');
@@ -395,6 +429,28 @@ test('Chromium connects, initializes and pushes a managed KB, then searches the 
       await until(async () => host.activeStreams === 0 || undefined, 15_000);
       assert.equal((await readerAPI.post(route + '/enable', {})).status, 200);
       await until(async () => host.activeStreams === 1 || undefined, 15_000);
+
+      // A revoked KB token ends the stream; OEP renews it with a fresh Marketplace session and the stream returns.
+      const signIns = () => {
+        const db = new DatabaseSync(host.config.stateFile, { readOnly: true });
+        try {
+          return db.prepare("SELECT count(*) AS count FROM member_audit WHERE action = 'marketplace-sign-in' AND member = ?").get(readerMember)!.count as number;
+        } finally { db.close(); }
+      };
+      const before = signIns();
+      assert.equal((await operator(host.config, '/revoke', readerMember)).status, 200);
+      await until(async () => signIns() > before && host.activeStreams === 1 || undefined, 60_000);
+      const live = async () => (await (await readerAPI.get('/api/knowledge/sources/live')).json()).subscriptions[0];
+      await until(async () => (await live()).state === 'live' && (await live()).issue === undefined || undefined, 30_000);
+      // Signed out of the Marketplace, the renewal cannot happen: the row offers the one-step Marketplace sign-in.
+      assert.equal((await readerAPI.post(share + '/sign-out', {})).status, 200);
+      assert.equal((await operator(host.config, '/revoke', readerMember)).status, 200);
+      await until(async () => (await live()).issue === 'service-marketplace-sign-in' || undefined, 60_000);
+      await readerBrowser.ready(`document.querySelector('#kb-live-sources [data-service-action=reconnect]')?.checkVisibility()`, 15_000);
+      await signInMarketplace(readerAPI, accounts.reader);
+      await press(readerBrowser, '#kb-live-sources [data-service-action=reconnect]');
+      await until(async () => host.activeStreams === 1 && (await live()).state === 'live' && (await live()).issue === undefined || undefined, 60_000);
+      await readerBrowser.ready(`!document.querySelector('#kb-live-sources [data-service-action=reconnect]').checkVisibility()`, 15_000);
 
       // Re-enter the Library to refresh its list of removable published imports.
       await click(readerBrowser, '#capability-plugins');

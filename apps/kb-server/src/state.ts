@@ -1,14 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { emptyOid } from './config.ts';
+import { marketplaceTokenHours } from '../../../packages/contracts/src/kb-server.ts';
 
 export const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 export const replayLimit = 10_000;
 export const tokenDays = 90;
+/** A member keeps at most this many Marketplace sign-in tokens, for example one per OEP device. */
+export const marketplaceTokenLimit = 8;
+export type MemberAction = 'add' | 'enable' | 'revoke' | 'marketplace-sign-in';
 
 export type Member = {
   username: string; forgeId: number; tokenName: string | null; hash: string | null; expires: number; active: number;
+  marketplaceActor?: string | null;
 };
+export type MarketplaceToken = { id: number; username: string; tokenName: string; hash: string | null; expires: number };
 export type KB = {
   id: string; kbId: string; name: string; kind: 'bi' | 'document'; createdAt: string;
   owner: string; requestKey: string | null; requestHash: string; ready: number;
@@ -54,7 +60,18 @@ export class State {
       CREATE TABLE IF NOT EXISTS ref_state (
         kb TEXT NOT NULL, branch TEXT NOT NULL, oid TEXT NOT NULL, PRIMARY KEY (kb, branch)
       );
+      CREATE TABLE IF NOT EXISTS marketplace_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, tokenName TEXT UNIQUE NOT NULL,
+        hash TEXT UNIQUE, expires INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS marketplace_tokens_member ON marketplace_tokens(username, id);
     `);
+    if (!this.db.prepare('PRAGMA table_info(members)').all().some(column => column.name === 'marketplaceActor')) {
+      this.db.exec(`BEGIN IMMEDIATE;
+        ALTER TABLE members ADD COLUMN marketplaceActor TEXT;
+        CREATE UNIQUE INDEX IF NOT EXISTS members_marketplace ON members(marketplaceActor) WHERE marketplaceActor IS NOT NULL;
+        COMMIT;`);
+    }
     if (!this.db.prepare('PRAGMA table_info(push_audit)').all().some(column => column.name === 'kind')) {
       this.db.exec(`BEGIN IMMEDIATE;
         ALTER TABLE push_audit ADD COLUMN kind TEXT NOT NULL DEFAULT 'push';
@@ -75,13 +92,21 @@ export class State {
     return this.db.prepare('SELECT * FROM members WHERE username = ?').get(name) as Member | undefined;
   }
 
+  /** An operator-issued token, or a Marketplace sign-in token of an active member. `expires` is the token's own. */
   memberForToken(hash: string) {
-    return this.db.prepare('SELECT * FROM members WHERE hash = ? AND active = 1 AND expires > ?')
-      .get(hash, Date.now()) as Member | undefined;
+    const now = Date.now();
+    return (this.db.prepare('SELECT * FROM members WHERE hash = ? AND active = 1 AND expires > ?').get(hash, now) ??
+      this.db.prepare(`SELECT m.username, m.forgeId, t.tokenName, t.hash, t.expires, m.active, m.marketplaceActor
+        FROM marketplace_tokens t JOIN members m ON m.username = t.username
+        WHERE t.hash = ? AND m.active = 1 AND t.expires > ?`).get(hash, now)) as Member | undefined;
   }
 
-  /** Operator member changes. Never store a token or its hash here. */
-  auditMember(actor: string, member: string, action: 'add' | 'enable' | 'revoke' | 'connect-code') {
+  memberForActor(actor: string) {
+    return this.db.prepare('SELECT * FROM members WHERE marketplaceActor = ?').get(actor) as Member | undefined;
+  }
+
+  /** Member changes by the operator CLI and Marketplace sign-ins. Never store a token or its hash here. */
+  auditMember(actor: string, member: string, action: MemberAction) {
     this.db.prepare('INSERT INTO member_audit (actor, member, action, time) VALUES (?, ?, ?, ?)')
       .run(actor, member, action, new Date().toISOString());
   }
@@ -91,11 +116,50 @@ export class State {
   }
 
   members() {
-    return this.db.prepare('SELECT username, expires, active FROM members ORDER BY username').all();
+    return this.db.prepare(`SELECT m.username, m.expires, m.active, m.marketplaceActor,
+      (SELECT count(*) FROM marketplace_tokens t WHERE t.username = m.username AND t.hash IS NOT NULL AND t.expires > ?) AS marketplaceTokens
+      FROM members m ORDER BY m.username`).all(Date.now());
   }
 
   saveMember(name: string, id: number) {
-    this.db.prepare('INSERT OR IGNORE INTO members VALUES (?, ?, NULL, NULL, 0, 0)').run(name, id);
+    this.db.prepare(`INSERT OR IGNORE INTO members (username, forgeId, tokenName, hash, expires, active)
+      VALUES (?, ?, NULL, NULL, 0, 0)`).run(name, id);
+  }
+
+  /** Links a new or existing member to a Marketplace actor and enables it. */
+  linkMarketplace(name: string, id: number, actor: string) {
+    this.#transaction(() => {
+      this.saveMember(name, id);
+      this.db.prepare('UPDATE members SET marketplaceActor = ?, active = 1 WHERE username = ?').run(actor, name);
+    });
+  }
+
+  reserveMarketplaceToken(name: string, tokenName: string) {
+    // Until the token is set, the row expires now so a crash leaves only a row the sweep retires.
+    return Number(this.db.prepare('INSERT INTO marketplace_tokens (username, tokenName, hash, expires) VALUES (?, ?, NULL, ?)')
+      .run(name, tokenName, Date.now()).lastInsertRowid);
+  }
+
+  setMarketplaceToken(id: number, token: string) {
+    const expires = Date.now() + marketplaceTokenHours * 3_600_000;
+    this.db.prepare('UPDATE marketplace_tokens SET hash = ?, expires = ? WHERE id = ?').run(tokenHash(token), expires, id);
+    return expires;
+  }
+
+  marketplaceTokens(name: string) {
+    return this.db.prepare('SELECT * FROM marketplace_tokens WHERE username = ? ORDER BY id DESC').all(name) as MarketplaceToken[];
+  }
+
+  /** Tokens past their expiry, beyond the per-member limit, or of an inactive member. */
+  retiredMarketplaceTokens() {
+    return this.db.prepare(`SELECT t.* FROM marketplace_tokens t JOIN members m ON m.username = t.username
+      WHERE t.expires <= ? OR m.active = 0 OR t.id NOT IN
+        (SELECT id FROM marketplace_tokens k WHERE k.username = t.username ORDER BY id DESC LIMIT ?)`)
+      .all(Date.now(), marketplaceTokenLimit) as MarketplaceToken[];
+  }
+
+  deleteMarketplaceToken(id: number) {
+    this.db.prepare('DELETE FROM marketplace_tokens WHERE id = ?').run(id);
   }
 
   setToken(name: string, tokenName: string, token: string) {
@@ -120,7 +184,9 @@ export class State {
   }
 
   clearToken(name: string) {
-    this.db.prepare('UPDATE members SET active = 0, tokenName = NULL, hash = NULL WHERE username = ?').run(name);
+    // A Marketplace member stays enabled when its operator token ends; its sign-in tokens carry its access.
+    this.db.prepare(`UPDATE members SET tokenName = NULL, hash = NULL,
+      active = CASE WHEN marketplaceActor IS NULL THEN 0 ELSE active END WHERE username = ?`).run(name);
   }
 
   kb(id: string, includePending = false) {

@@ -7,7 +7,8 @@ import { canonical, sha256 } from '../../../packages/knowledge/src/snapshot.ts';
 import { gitBodyLimit, idPattern, memberPattern, oidPattern, org, randomSecret } from './config.ts';
 import { Forge, ForgeError } from './forge.ts';
 import { branchName, sensitive } from './push-scan.ts';
-import { State, type KB, type Member } from './state.ts';
+import { State, type KB, type MarketplaceToken, type Member } from './state.ts';
+import { marketplaceMemberName } from './marketplace.ts';
 import { entry } from './processes.ts';
 import { retainCommits } from './receive.ts';
 
@@ -86,16 +87,27 @@ export class Repositories {
     return this.#serialize('member:' + name, () => this.#issue(name, existingOnly));
   }
 
-  /**
-   * Issues a token for a connect code. A new name is added, an inactive or expired member is re-enabled, and an
-   * active member's current token is revoked first, exactly as `member revoke` then `member enable` would.
-   */
-  connectMember(name: string, disconnect: (hash: string) => void) {
-    return this.#serialize('member:' + name, async () => {
-      const account = this.state.member(name);
-      if (account?.active && account.expires > Date.now()) await this.#revoke(name, disconnect);
-      return this.#issue(name, false);
-    });
+  /** The Gitea user for a member name, created when missing. */
+  async #forgeUser(name: string) {
+    return await this.forge.api<{ id: number }>('/users/' + name).catch(allowMissing) ??
+      await this.forge.api<{ id: number }>('/admin/users', 'POST', {
+        username: name, email: name + '@oep.invalid', password: randomSecret(), restricted: true, visibility: 'private',
+        must_change_password: false, send_notify: false,
+      });
+  }
+
+  /** Sets a fresh random Gitea password and returns Basic credentials for one token operation. */
+  async #basic(name: string) {
+    const password = randomSecret();
+    await this.forge.api('/admin/users/' + name, 'PATCH', { login_name: name, source_id: 0, password, must_change_password: false });
+    return 'Basic ' + Buffer.from(name + ':' + password).toString('base64');
+  }
+
+  async #createToken(name: string, tokenName: string, basic: string) {
+    const { sha1: token } = await this.forge.api<{ sha1: string }>('/users/' + name + '/tokens', 'POST',
+      { name: tokenName, scopes: ['write:repository'] }, basic);
+    if (!oidPattern.test(token)) throw new HttpError(502, 'Gitea did not issue a member token.');
+    return token;
   }
 
   async #issue(name: string, existingOnly: boolean) {
@@ -104,29 +116,67 @@ export class Repositories {
     let account = this.state.member(name);
     if (!account && existingOnly) throw new HttpError(404, 'Member not found.');
     if (account?.active && account.expires > Date.now()) throw new HttpError(409, 'Revoke the current token before issuing another.');
-    const password = randomSecret();
     if (!account) {
-      const user = await forge.api<{ id: number }>('/users/' + name).catch(allowMissing) ??
-        await forge.api<{ id: number }>('/admin/users', 'POST', {
-          username: name, email: name + '@oep.invalid', password, restricted: true, visibility: 'private',
-          must_change_password: false, send_notify: false,
-        });
-      this.state.saveMember(name, user.id);
+      this.state.saveMember(name, (await this.#forgeUser(name)).id);
       account = this.state.member(name)!;
     }
-    await forge.api('/admin/users/' + name, 'PATCH', { login_name: name, source_id: 0, password, must_change_password: false });
+    const basic = await this.#basic(name);
     await forge.api('/teams/' + this.#team + '/members/' + name, 'PUT');
     if (account.tokenName) {
-      await forge.api('/users/' + name + '/tokens/' + account.tokenName, 'DELETE', undefined,
-        'Basic ' + Buffer.from(name + ':' + password).toString('base64')).catch(allowMissing);
+      await forge.api('/users/' + name + '/tokens/' + account.tokenName, 'DELETE', undefined, basic).catch(allowMissing);
     }
     const tokenName = 'oep-' + randomUUID();
     this.state.reserveToken(name, tokenName);
-    const { sha1: token } = await forge.api<{ sha1: string }>('/users/' + name + '/tokens', 'POST',
-      { name: tokenName, scopes: ['write:repository'] }, 'Basic ' + Buffer.from(name + ':' + password).toString('base64'));
-    if (!oidPattern.test(token)) throw new HttpError(502, 'Gitea did not issue a member token.');
+    const token = await this.#createToken(name, tokenName, basic);
     const expires = this.state.setToken(name, tokenName, token);
     return { username: name, token, expiresAt: new Date(expires).toISOString() };
+  }
+
+  /** The member name for a Marketplace actor: its linked member, or the first free derived name. */
+  #marketplaceName(actor: string) {
+    const linked = this.state.memberForActor(actor);
+    if (linked) return linked.username;
+    for (const wide of [false, true]) {
+      const name = marketplaceMemberName(actor, wide);
+      if (!this.state.member(name)) return name;
+    }
+    throw new HttpError(409, 'No free KB member name for this Marketplace account. Ask the KB server operator.');
+  }
+
+  /**
+   * Issues a short-lived token for a Marketplace actor whose session the Marketplace just confirmed. The first
+   * sign-in creates the member and later ones re-enable it. Each sign-in gets its own token, so OEP on several devices
+   * does not sign the others out.
+   */
+  marketplaceSignIn(actor: string, disconnect: (hash: string) => void) {
+    const name = this.#marketplaceName(actor);
+    return this.#serialize('member:' + name, async () => {
+      let account = this.state.member(name);
+      if (account && account.marketplaceActor !== actor) {
+        throw new HttpError(409, 'No free KB member name for this Marketplace account. Ask the KB server operator.');
+      }
+      if (account && !account.active) {
+        // A revoked or restored member starts clean: its earlier sign-in and operator tokens end first.
+        for (const token of this.state.marketplaceTokens(name)) await this.#retireMarketplaceToken(token, disconnect);
+        if (account.tokenName) await this.#retire(account);
+      }
+      this.state.linkMarketplace(name, account?.forgeId ?? (await this.#forgeUser(name)).id, actor);
+      account = this.state.member(name)!;
+      const basic = await this.#basic(name);
+      await this.forge.api('/teams/' + this.#team + '/members/' + name, 'PUT');
+      const tokenName = 'oep-mp-' + randomUUID();
+      const id = this.state.reserveMarketplaceToken(name, tokenName);
+      const token = await this.#createToken(name, tokenName, basic);
+      const expires = this.state.setMarketplaceToken(id, token);
+      return { actor, username: name, token, expiresAt: new Date(expires).toISOString() };
+    });
+  }
+
+  async #retireMarketplaceToken(token: MarketplaceToken, disconnect?: (hash: string) => void) {
+    if (token.hash) disconnect?.(token.hash);
+    await this.forge.api('/users/' + token.username + '/tokens/' + token.tokenName, 'DELETE', undefined,
+      await this.#basic(token.username)).catch(allowMissing);
+    this.state.deleteMarketplaceToken(token.id);
   }
 
   revoke(name: string, disconnect: (hash: string) => void) {
@@ -138,7 +188,10 @@ export class Repositories {
     if (!member) throw new HttpError(404, 'Member not found.');
     this.state.revoke(name);
     if (member.hash) disconnect(member.hash);
+    // Revocation ends this member's Marketplace sign-ins too. A later Marketplace sign-in enables it again.
+    for (const token of this.state.marketplaceTokens(name)) if (token.hash) disconnect(token.hash);
     await this.#retire(member);
+    for (const token of this.state.marketplaceTokens(name)) await this.#retireMarketplaceToken(token);
   }
 
   async retireTokens() {
@@ -148,16 +201,24 @@ export class Repositories {
         if (member?.tokenName && (!member.active || member.expires <= Date.now())) await this.#retire(member);
       }).catch(() => { console.error('Could not delete a retired KB token from Gitea. Retrying.'); });
     }
+    for (const { id, username } of this.state.retiredMarketplaceTokens()) {
+      await this.#serialize('member:' + username, async () => {
+        const token = this.state.retiredMarketplaceTokens().find(row => row.id === id);
+        if (token) await this.#retireMarketplaceToken(token);
+      }).catch(() => { console.error('Could not delete a retired KB token from Gitea. Retrying.'); });
+    }
   }
 
   async #retire(member: Member) {
     const name = member.username;
-    await this.forge.api('/teams/' + this.#team + '/members/' + name, 'DELETE').catch(allowMissing);
+    const current = this.state.member(name);
+    // An enabled Marketplace member keeps its team access for its sign-in tokens when an operator token ends.
+    if (!current?.active || !current.marketplaceActor) {
+      await this.forge.api('/teams/' + this.#team + '/members/' + name, 'DELETE').catch(allowMissing);
+    }
     if (member.tokenName) {
-      const password = randomSecret();
-      await this.forge.api('/admin/users/' + name, 'PATCH', { login_name: name, source_id: 0, password, must_change_password: false });
       await this.forge.api('/users/' + name + '/tokens/' + member.tokenName, 'DELETE', undefined,
-        'Basic ' + Buffer.from(name + ':' + password).toString('base64')).catch(allowMissing);
+        await this.#basic(name)).catch(allowMissing);
     }
     this.state.clearToken(name);
   }

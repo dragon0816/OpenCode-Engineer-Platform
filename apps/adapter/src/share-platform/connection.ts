@@ -329,6 +329,19 @@ export class ShareConnection {
     }
   }
 
+  /**
+   * A freshly issued Marketplace session for the OEP Knowledge Service. Refreshing it makes the Marketplace check that
+   * the account is still active, so the KB server never receives an older session. The session is not kept here
+   * beyond the usual cache.
+   */
+  async freshSession() {
+    const member = this.current.member;
+    if (!member || this.needsSignIn) throw signInRequired();
+    this.session = undefined;
+    const session = await this.memberSession();
+    return { bearer: session.value, actor: member.actor };
+  }
+
   async memberRequest(route: PortalRoute, body: object = {}) {
     const session = await this.memberSession();
     try { return await this.portal(route, body, 'Bearer ' + session.value); }

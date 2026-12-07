@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual, X509Certificate } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, rm } from 'node:fs/promises';
 import { createServer, request as upstreamRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
@@ -11,11 +11,12 @@ import { gitBodyLimit, idPattern, loopback, oidPattern, writeNewSecrets, type Co
 import { Forge, ForgeError } from './forge.ts';
 import { branchName } from './push-scan.ts';
 import { bodyObject, HttpError, Repositories, repoGit } from './repositories.ts';
-import { State, tokenHash, type KB, type Member } from './state.ts';
+import { State, tokenHash, type KB, type Member, type MemberAction } from './state.ts';
 import { acquireRoot } from './operations.ts';
 import { certificate, certificateStatus } from './certificate.ts';
 import { dataAclStatus } from './acl.ts';
-import { encodeConnectCode } from '../../../packages/contracts/src/kb-connect-code.ts';
+import { marketplaceAuthPath } from '../../../packages/contracts/src/kb-server.ts';
+import { MarketplaceRefused, sessionRefused, verifyMarketplaceSession } from './marketplace.ts';
 
 export const apiVersion = '0.1.0';
 const heartbeatMs = 20_000;
@@ -127,6 +128,7 @@ export async function startServer(config: Config) {
   const metaQuota = new Quota();
   const gitQuota = new Quota();
   const rejectedQuota = new Quota();
+  const signInQuota = new Quota();
   const activeGit = new Map<string, number>();
   let totalGit = 0;
   let state: State | undefined;
@@ -241,8 +243,8 @@ export async function startServer(config: Config) {
       if (typeof name !== 'string') throw new HttpError(400, 'Member name is required.');
       // The local CLI reports the Windows account that ran it. Only holders of the control secret reach this listener.
       const actor = typeof claimed === 'string' && /^[^\x00-\x1f\x7f]{1,256}$/.test(claimed) ? claimed : 'unknown';
-      const audit = (action: 'add' | 'enable' | 'revoke' | 'connect-code') => {
-        // Best effort: the member change already happened, and a connect code must still reach the operator.
+      const audit = (action: MemberAction) => {
+        // Best effort: the member change already happened, and an issued token must still reach the operator.
         try { db.auditMember(actor, name, action); }
         catch { console.error('Could not record the KB member audit entry for ' + action + '.'); }
       };
@@ -254,14 +256,6 @@ export async function startServer(config: Config) {
         const issued = await repos.addMember(name, true);
         audit('enable');
         json(response, 201, issued);
-      }
-      else if (request.url === '/control/member/connect-code') {
-        if (!tls) throw new HttpError(409, 'Connect codes need the HTTPS LAN listener. Turn off OEP_KB_INSECURE_LOOPBACK.');
-        const issued = await repos.connectMember(name, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
-        const fingerprint = new X509Certificate(tls.cert).fingerprint256;
-        const code = encodeConnectCode({ origin: config.lanOrigin, serviceId: db.serviceId, fingerprint, member: issued.username, token: issued.token });
-        audit('connect-code');
-        json(response, 201, { member: issued.username, origin: config.lanOrigin, fingerprint, expiresAt: issued.expiresAt, code });
       } else if (request.url === '/control/member/revoke') {
         await repos.revoke(name, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
         audit('revoke');
@@ -292,6 +286,33 @@ export async function startServer(config: Config) {
         throw new HttpError(401, 'A valid member token is required.');
       }
       return { member, hash, header, token };
+    }
+
+    /**
+     * Exchanges a Marketplace session for a short-lived KB token. The bearer goes to the Marketplace once and is never
+     * stored or logged. Refusals carry no bearer.
+     */
+    async function marketplaceSignIn(request: IncomingMessage, response: ServerResponse, source: string) {
+      if (request.method !== 'POST') throw new HttpError(405, 'Method not allowed.');
+      const retry = signInQuota.take(source, 20);
+      if (retry) { response.setHeader('Retry-After', retry); throw new HttpError(429, 'Too many sign-in attempts.'); }
+      const header = request.headers.authorization ?? '';
+      try {
+        if (!/^Bearer \S{1,400}$/.test(header)) throw sessionRefused();
+        const actor = await verifyMarketplaceSession(config, header.slice(7));
+        if (!backend.ready) throw new HttpError(503, 'Gitea is restarting. Retry shortly.');
+        const issued = await repos.marketplaceSignIn(actor, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
+        try { db.auditMember('marketplace:' + actor, issued.username, 'marketplace-sign-in'); }
+        catch { console.error('Could not record the KB member audit entry for marketplace-sign-in.'); }
+        json(response, 200, issued);
+      } catch (error) {
+        if (!(error instanceof MarketplaceRefused)) throw error;
+        if (error.status === 401 || error.status === 403) {
+          const wait = rejectedQuota.take(source, 40);
+          if (wait) { response.setHeader('Retry-After', wait); throw new HttpError(429, 'Too many authentication attempts.'); }
+        }
+        throw new HttpError(error.status, error.message);
+      }
     }
 
     function view(kb: KB, origin: string) {
@@ -462,6 +483,7 @@ export async function startServer(config: Config) {
             features: { git: true, branches: true, events: !(route === 'tunnel' && config.quick), serviceEvents: true, maxPushBytes: gitBodyLimit } });
           return;
         }
+        if (path === marketplaceAuthPath) { await marketplaceSignIn(request, response, source); return; }
         if (git) { await gitTransfer(request, response, url, git[1], git[2], route, source, authenticate(request, response, source, true)); return; }
         if (!path.startsWith('/v1/')) throw new HttpError(404, 'Not found.');
         const { member, hash, token } = authenticate(request, response, source, false);

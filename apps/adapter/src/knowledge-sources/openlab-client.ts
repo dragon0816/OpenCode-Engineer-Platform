@@ -4,7 +4,7 @@ import { request } from 'node:https';
 import { isIP } from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { checkServerIdentity, connect, TLSSocket, type PeerCertificate } from 'node:tls';
-import { ConnectCodeError, decodeConnectCode, knowledgeServerOrigin } from '../../../../packages/contracts/src/kb-connect-code.ts';
+import { knowledgeServerOrigin, marketplaceAuthPath, marketplaceGrant, normalizeFingerprint } from '../../../../packages/contracts/src/kb-server.ts';
 import { SourceError } from './folder.ts';
 import { gitBranch } from './git.ts';
 
@@ -28,23 +28,15 @@ export function serviceOrigin(value: unknown) {
   return origin;
 }
 
-/** Reads a pasted connect code. Problems map to one issue so neither the code nor its token reaches an error. */
-export function readConnectCode(value: unknown) {
-  try { return decodeConnectCode(value); }
-  catch (error) {
-    if (error instanceof ConnectCodeError) throw new SourceError(error.problem === 'version' ? 'service-code-version' : 'service-code');
-    throw error;
-  }
-}
-
 const cloneUrl = (origin: string, id: string) => origin + '/git/' + repositoryId(id) + '.git';
 const hostname = (url: URL) => url.hostname.replace(/^\[|\]$/g, '');
 
 export class CertificateOffer extends SourceError {
   readonly fingerprint: string;
   readonly issuer?: string;
-  constructor(fingerprint: string, issuer?: string) {
-    super(issuer === undefined ? 'service-trust' : 'service-use-system-trust');
+  /** `service-pin-changed` offers the new leaf of a server this OEP already trusted, for an explicit re-trust. */
+  constructor(fingerprint: string, issuer?: string, issue?: 'service-pin-changed') {
+    super(issue ?? (issuer === undefined ? 'service-trust' : 'service-use-system-trust'));
     this.fingerprint = fingerprint;
     this.issuer = issuer;
   }
@@ -96,6 +88,8 @@ export const leafPin = (cert: X509Certificate): LeafPin => ({ fingerprint: cert.
 
 export async function discover(origin: string, known: string | undefined, fingerprint: unknown, signal: AbortSignal,
   useSystemTrust = false): Promise<{ info: ServiceInfo; cert: string | undefined; pin?: LeafPin }> {
+  // A confirmed fingerprint may arrive in any case or without colons.
+  if (typeof fingerprint === 'string') fingerprint = normalizeFingerprint(fingerprint) ?? fingerprint;
   const infoSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   const info = (certificate?: string, peer?: (cert: X509Certificate) => void) =>
     new OpenLabClient(origin, '', certificate).info(infoSignal, peer);
@@ -114,7 +108,7 @@ export async function discover(origin: string, known: string | undefined, finger
   try {
     if (fingerprint === undefined) return { info: await info(known), cert: known };
   } catch (error) {
-    if (!(error instanceof SourceError) || error.issue !== 'service-certificate') throw error;
+    if (!(error instanceof SourceError) || !['service-certificate', 'service-pin-changed'].includes(error.issue)) throw error;
     if (known) {
       // Probe with default trust before proposing a new self-signed pin. No credentials are sent.
       const trusted = await systemInfo().catch(untrusted => {
@@ -132,26 +126,18 @@ export async function discover(origin: string, known: string | undefined, finger
   return { info: await info(cert), cert };
 }
 
-/**
- * Connects with the certificate named by a connect code. The code arrived out of band from the operator, so a match
- * needs no confirmation and a mismatch is refused. A generated self-signed leaf is pinned; a publicly trusted
- * certificate is accepted only when it is that exact certificate. No credentials are sent before the check.
- */
-export async function discoverPinned(origin: string, fingerprint: string, signal: AbortSignal) {
-  const mismatch = (error: unknown) => {
-    if (error instanceof CertificateOffer) throw new SourceError('service-fingerprint');
-    throw error;
-  };
-  try { return await discover(origin, undefined, fingerprint, signal); }
-  catch (error) {
-    if (!(error instanceof SourceError) || error.issue !== 'service-certificate') mismatch(error);
-  }
-  return discover(origin, undefined, fingerprint, signal, true).catch(mismatch);
+/** The leaf a server currently presents, without trusting it. No credentials are sent. */
+export async function currentFingerprint(origin: string, signal: AbortSignal) {
+  const cert = await inspectCertificate(origin, signal).catch(error => { signal.throwIfAborted();
+    if (error instanceof SourceError) throw error;
+    throw new SourceError('service-offline');
+  });
+  return cert.fingerprint256;
 }
 
 export type ServiceInfo ={ serviceId: string; version: string; giteaVersion: string; events: boolean; serviceEvents: boolean; maxPushBytes: number };
 export type Repository = { id: string; kbId: string; name: string; kind: 'bi' | 'document'; defaultBranch: string; remote: string };
-type Branch = { name: string; oid: string };
+export type Branch = { name: string; oid: string };
 type EventTarget = { kb: string; branch: string };
 export type LiveEvent = { kind: 'ready' | 'reset'; cursor: string } |
   { kind: 'push' | 'reconcile'; cursor: string; target: EventTarget };
@@ -171,14 +157,22 @@ function httpIssue(code: number) {
   return 'service-protocol';
 }
 
-function requestFailure(error: NodeJS.ErrnoException, signal: AbortSignal): never {
+function requestFailure(error: NodeJS.ErrnoException, signal: AbortSignal, pinned = false): never {
   signal.throwIfAborted();
-  // A trusted leaf other than the pinned one answered. Only a new connect code or a confirmed pin can move on.
+  // A leaf other than the pinned one answered. Only an explicit re-trust of the new certificate can move on.
   if (error.code === 'ERR_TLS_PIN_CHANGED') throw new SourceError('service-pin-changed');
   if (error.code?.startsWith('ERR_TLS_') || /CERT|SELF_SIGNED|UNABLE_TO_(?:VERIFY|GET_ISSUER)/.test(error.code ?? '')) {
-    throw new SourceError('service-certificate');
+    throw new SourceError(pinned ? 'service-pin-changed' : 'service-certificate');
   }
   throw new SourceError('service-offline');
+}
+
+function exchangeIssue(code: number) {
+  if (code === 401) return 'service-marketplace-session';
+  if (code === 403) return 'service-marketplace-account';
+  if (code === 404 || code === 501) return 'service-marketplace-unconfigured';
+  if (code === 502) return 'service-marketplace-offline';
+  return httpIssue(code);
 }
 
 export class OpenLabClient {
@@ -199,7 +193,8 @@ export class OpenLabClient {
     this.#pin = pin;
   }
 
-  private async open(path: string, signal: AbortSignal, options: { body?: object; key?: string; cursor?: string; stream?: boolean } = {}) {
+  private async open(path: string, signal: AbortSignal, options: { body?: object; key?: string; cursor?: string; stream?: boolean;
+    authorization?: string; issue?: (code: number) => string } = {}) {
     signal.throwIfAborted();
     if (this.#retryAt > Date.now()) throw new ServiceBusy(this.#retryAt);
     const url = new URL(this.origin + path);
@@ -216,14 +211,14 @@ export class OpenLabClient {
       const req = request(url, { agent: false, method: bytes ? 'POST' : 'GET', signal, minVersion: 'TLSv1.2',
         ...(cert && { ca: cert.toString() }), ...((cert || pin) && { checkServerIdentity: check }),
         headers: { Accept: options.stream ? 'text/event-stream' : 'application/json',
-          ...(this.#token && { Authorization: 'Bearer ' + this.#token }),
+          ...(options.authorization ? { Authorization: options.authorization } : this.#token && { Authorization: 'Bearer ' + this.#token }),
           ...(bytes && { 'Content-Type': 'application/json', 'Content-Length': bytes.length }),
           ...(options.key && { 'Idempotency-Key': options.key }), ...(options.cursor && { 'Last-Event-ID': options.cursor }) },
       }, resolve);
       if (options.stream) req.setTimeout(65_000, () => req.destroy());
       req.once('error', reject);
       req.end(bytes);
-    }).catch(error => requestFailure(error, signal));
+    }).catch(error => requestFailure(error, signal, Boolean(cert)));
     const status = response.statusCode ?? 502;
     if (status < 200 || status >= 300) {
       response.destroy();
@@ -231,13 +226,14 @@ export class OpenLabClient {
         this.#retryAt = Math.max(this.#retryAt, retryTime(response.headers['retry-after']));
         throw new ServiceBusy(this.#retryAt);
       }
-      throw new SourceError(httpIssue(status));
+      throw new SourceError((options.issue ?? httpIssue)(status));
     }
     return response;
   }
 
-  private async json(path: string, signal: AbortSignal, body?: object, key?: string, peer?: (cert: X509Certificate) => void) {
-    const response = await this.open(path, signal, { body, key });
+  private async json(path: string, signal: AbortSignal, body?: object, key?: string, peer?: (cert: X509Certificate) => void,
+    options: { authorization?: string; issue?: (code: number) => string } = {}) {
+    const response = await this.open(path, signal, { body, key, ...options });
     const certificate = peer && response.socket instanceof TLSSocket && response.socket.getPeerX509Certificate();
     if (certificate) peer?.(certificate);
     const chunks: Buffer[] = [];
@@ -250,7 +246,7 @@ export class OpenLabClient {
       }
     } catch (error) {
       if (error instanceof SourceError) throw error;
-      requestFailure(error as NodeJS.ErrnoException, signal);
+      requestFailure(error as NodeJS.ErrnoException, signal, Boolean(this.#cert));
     }
     try { return record(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
     catch { throw new SourceError('service-protocol'); }
@@ -263,6 +259,17 @@ export class OpenLabClient {
         typeof giteaVersion !== 'string' || git !== true || branches !== true || typeof events !== 'boolean' ||
         typeof maxPushBytes !== 'number' || !Number.isSafeInteger(maxPushBytes) || maxPushBytes <= 0) throw new SourceError('service-protocol');
     return { serviceId, version, giteaVersion, events, serviceEvents: serviceEvents === true, maxPushBytes };
+  }
+
+  /**
+   * Exchanges a fresh Marketplace session for a short-lived KB token. The session goes only to this server, after the
+   * same certificate checks as every other request, and is never kept.
+   */
+  async exchangeMarketplace(session: string, signal: AbortSignal) {
+    const grant = marketplaceGrant(await this.json(marketplaceAuthPath, signal, {}, undefined, undefined,
+      { authorization: 'Bearer ' + session, issue: exchangeIssue }));
+    if (!grant) throw new SourceError('service-protocol');
+    return grant;
   }
 
   async member(signal: AbortSignal) {

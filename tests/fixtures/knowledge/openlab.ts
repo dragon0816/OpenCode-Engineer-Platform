@@ -20,14 +20,15 @@ export async function member(config: Config, name: string, action = '/add') {
   return body as { username: string; token: string };
 }
 
-export async function hostedKnowledge(root: string) {
+/** A KB server with a TLS-terminating proxy hop. `env` adds settings such as OEP_KB_MARKETPLACE_ORIGIN. */
+export async function hostedKnowledge(root: string, env: Record<string, string> = {}) {
   const binary = resolve(process.env.OEP_KB_TEST_GITEA ?? '.phase0/kb-assets/gitea.exe');
   await downloadGitea(binary);
   const [lan, forge, internal, hop, edge] = await reservePorts(5);
   const proxyOrigin = `https://${loopback}:${edge}`;
   const config = loadConfig({ OEP_KB_ROOT: join(root, 's'), OEP_KB_GITEA: binary,
     OEP_KB_LAN_PORT: String(lan), OEP_KB_GITEA_PORT: String(forge), OEP_KB_INTERNAL_PORT: String(internal),
-    OEP_KB_TUNNEL_PORT: String(hop), OEP_KB_TUNNEL_ORIGIN: proxyOrigin });
+    OEP_KB_TUNNEL_PORT: String(hop), OEP_KB_TUNNEL_ORIGIN: proxyOrigin, ...env });
   const server = await startServer(config);
   const tls = await certificate(config);
   const fingerprint = new X509Certificate(tls.cert).fingerprint256;
