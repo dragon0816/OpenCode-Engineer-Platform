@@ -171,7 +171,8 @@ test('creating a project and switching model providers leaves untouched settings
     using db = new DatabaseSync(file);
     db.prepare("INSERT INTO web_model_selection (id,ids) VALUES (1,'[]')").run();
   }
-  const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, false);
+  const runtime = { ...helperAdapterRuntime(root), gatewayCursor: () => 0, gatewaySince: () => [], setTurnBoundary: () => undefined };
+  const adapter = await startAdapter(root, runtime, () => {}, false);
   try {
     const browser = await chromium(join(root, 'chromium'));
     try {
@@ -213,7 +214,7 @@ test('creating a project and switching model providers leaves untouched settings
         adapter.listener.handle = handle;
         resume.resolve();
       }
-      await browser.ready("!document.querySelector('#project-dialog').open");
+      await browser.ready("!document.querySelector('#project-dialog').open && document.querySelector('#top-agent').textContent.includes('Synthetic navigation')");
       await click('#open-settings');
       await click('#settings-nav [data-section="model"]');
       assert.deepEqual(await browser.evaluate('window.prompts'), [], 'opening model settings should not ask to discard');
@@ -241,7 +242,7 @@ test('creating a project and switching model providers leaves untouched settings
       // Sharing an active project's folder still gives the second assistant read access.
       await prepare('Synthetic read-only', fixture);
       await click('#project-create-submit');
-      await browser.ready("!document.querySelector('#project-dialog').open");
+      await browser.ready("!document.querySelector('#project-dialog').open && document.querySelector('#top-agent').textContent.includes('Synthetic read-only')");
       using db = new DatabaseSync(file);
       const reader = db.prepare("SELECT agent_id FROM assistant_project_folders WHERE access='read'").get();
       assert.ok(reader);
