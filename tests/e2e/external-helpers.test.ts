@@ -10,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { strFromU8, unzipSync } from 'fflate';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
+import { publicRun } from '../../apps/adapter/src/http/chat.ts';
+import { turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
 import { AttachmentService } from '../../apps/adapter/src/runs/attachments.ts';
 import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
@@ -677,6 +679,94 @@ for (const provider of ['codex_cli', 'claude_code'] as const) {
     } finally { await helper.close(); }
   });
 }
+
+/** A Gateway turn as the chat service records it after OpenCode answered, and its OpenCode transcript (oldest first). */
+function gatewayTurn(helper: Awaited<ReturnType<typeof helperChat>>, transcript: object[], question: string, answer: string) {
+  const id = randomUUID();
+  const submissionID = 'msg_' + randomUUID();
+  helper.store.saveTurn(helper.session.id, { id, state: 'accepted', createdAt: Date.now(), workspace: 'synthetic',
+    mode: 'web-chat', alias: 'gpt-5.4-mini', sessionID: helper.session.upstreamID, submissionID, retries: 0, errors: [] }, 'synthetic-' + id);
+  helper.store.change(id, 'running');
+  helper.store.change(id, 'verified', { finishedAt: Date.now() });
+  transcript.push({ id: submissionID, type: 'user', text: question + turnMarker(id) + 'Synthetic appended context' },
+    { id: 'msg_' + randomUUID(), type: 'assistant', content: [{ type: 'reasoning', text: 'Synthetic hidden reasoning' },
+      { type: 'tool', name: 'oep_web_search', state: { status: 'completed', input: {}, content: [{ type: 'text', text: 'Synthetic tool output' }] } },
+      { type: 'text', text: answer }] });
+  return id;
+}
+
+test('a helper turn after a Gateway turn is handed the earlier exchange, sanitized, without the Gateway address or key', { timeout: 60_000 }, async () => {
+  const gatewayUrl = 'https://gateway.example.invalid/v1';
+  const gatewayKey = 'synthetic-gateway-key-' + randomUUID();
+  const plantedSecret = 'sk-proj-' + 'Q7x'.repeat(10);
+  const transcript: object[] = [];
+  const helper = await helperChat('codex_cli', { transcript: () => [...transcript].reverse(),
+    // Stands in for the relay's redaction, which knows the Gateway URL and keys.
+    redact: text => text.replaceAll(gatewayUrl, '[gateway]').replaceAll(gatewayKey, '[key]') });
+  try {
+    gatewayTurn(helper, transcript, 'Synthetic gateway question', `Synthetic gateway answer via ${gatewayUrl} with ${gatewayKey} and ${plantedSecret}`);
+    const turn = await helper.submit('Synthetic follow-up');
+    const result = await turn.complete;
+    assert.equal(result.state, 'verified', JSON.stringify(result.external?.issue));
+    const { task, resume } = helper.prompts().at(-1)!;
+    assert.equal(resume, undefined);
+    assert.match(task, /\[Owner to LLM Gateway gpt-5\.4-mini\]\nSynthetic gateway question\n/);
+    assert.match(task, /\[LLM Gateway gpt-5\.4-mini\]\nSynthetic gateway answer via \[gateway\] with \[key\] and 〔憑證已遮蔽〕/);
+    assert.ok(task.endsWith("The owner's current message:\n\nSynthetic follow-up"), task);
+    for (const hidden of ['Synthetic appended context', 'Synthetic hidden reasoning', 'Synthetic tool output', gatewayUrl, 'gateway.example.invalid',
+      gatewayKey, plantedSecret]) assert.equal(task.includes(hidden), false, hidden);
+    assert.deepEqual(result.external?.handoff, { messages: 2, omitted: 0, resumed: false });
+    assert.deepEqual(publicRun(result).helperHandoff, { messages: 2, omitted: 0, resumed: false });
+  } finally { await helper.close(); }
+});
+
+test('Codex continues its own session after a Gateway turn and gets only that turn; without its session it gets the whole conversation', { timeout: 90_000 }, async () => {
+  const transcript: object[] = [];
+  const helper = await helperChat('codex_cli', { transcript: () => [...transcript].reverse() });
+  try {
+    const first = await (await helper.submit('Synthetic first')).complete;
+    assert.equal(first.state, 'verified', JSON.stringify(first.external?.issue));
+    const native = first.external!.helperSession!.id;
+    assert.equal(helper.prompts().at(-1)!.task, 'Synthetic first');
+    gatewayTurn(helper, transcript, 'Synthetic gateway middle', 'Synthetic gateway middle answer');
+
+    const third = await (await helper.submit('Synthetic third')).complete;
+    assert.equal(third.state, 'verified', JSON.stringify(third.external?.issue));
+    const resumed = helper.prompts().at(-1)!;
+    assert.equal(resumed.resume, native);
+    assert.equal(third.external?.helperSession?.id, native);
+    assert.match(resumed.task, /^\[OEP conversation handoff\]\n\nYou are continuing your own session/);
+    assert.match(resumed.task, /\[Owner to LLM Gateway gpt-5\.4-mini\]\nSynthetic gateway middle\n\n\[LLM Gateway gpt-5\.4-mini\]\nSynthetic gateway middle answer/);
+    assert.equal(resumed.task.includes('Synthetic first'), false);
+    assert.ok(resumed.task.endsWith('\n\nSynthetic third'));
+    assert.deepEqual(third.external?.handoff, { messages: 2, omitted: 0, resumed: true });
+
+    // Right after its own turn there is nothing it missed: the message goes alone, as before.
+    const again = await (await helper.submit('Synthetic again')).complete;
+    assert.equal(again.state, 'verified');
+    assert.deepEqual(helper.prompts().at(-1), { task: 'Synthetic again', resume: native });
+    assert.equal(again.external?.handoff, undefined);
+
+    // The helper's settings changed, so its native session cannot be continued: the whole conversation is handed over.
+    const settings = helper.store.external.settings('codex_cli');
+    helper.store.external.saveSettings({ ...settings, enabled: false });
+    helper.store.external.saveSettings({ ...helper.store.external.settings('codex_cli'), enabled: true });
+    const fourth = await (await helper.submit('Synthetic fourth')).complete;
+    assert.equal(fourth.state, 'verified', JSON.stringify(fourth.external?.issue));
+    const fresh = helper.prompts().at(-1)!;
+    assert.equal(fresh.resume, undefined);
+    let at = 0;
+    for (const part of ['[Owner to Codex]\nSynthetic first', '[Codex]\nSynthetic reply', '[Owner to LLM Gateway gpt-5.4-mini]\nSynthetic gateway middle',
+      '[Owner to Codex]\nSynthetic third', '[Owner to Codex]\nSynthetic again', "The owner's current message:\n\nSynthetic fourth"]) {
+      const found = fresh.task.indexOf(part, at);
+      assert.ok(found >= at, part);
+      at = found + part.length;
+    }
+    assert.deepEqual(fourth.external?.handoff, { messages: 8, omitted: 0, resumed: false });
+    // A helper-only conversation never reads the Gateway transcript; this one read it for the turns after a Gateway turn.
+    assert.equal(helper.gatewayCalls(), 0);
+  } finally { await helper.close(); }
+});
 
 test('a message merged into a running helper turn becomes the next input of the same helper session, and one turn at a time changes the project', { timeout: 90_000 }, async () => {
   const helper = await helperChat('codex_cli');

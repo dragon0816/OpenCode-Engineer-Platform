@@ -6,7 +6,8 @@ import type { ModelCall } from '../../../../packages/contracts/src/run.ts';
 import { jsonInput, send } from '../../../../scripts/phase0/probe-http.ts';
 import { boundedUpstreamText, bufferedCompletion, CompletionFormatError, redactFields, redactJson, upstreamJson, validateCompletion } from '../../../../scripts/phase0/probe-redaction.ts';
 
-import { countModelTools, latestTurnUser, limitHistory, markerIndex, withoutStandingContext } from './turn-limits.ts';
+import { countModelTools, latestTurnUser, limitHistory, markerIndex, turnMarker, withoutStandingContext } from './turn-limits.ts';
+import { withHelperTurns } from '../runs/helper-handoff.ts';
 import { deliveryAttempt, injectMerged, toolCallIds } from './merged-messages.ts';
 import type { TurnBoundary } from './turn-limits.ts';
 import { allowedToolDefinitions, authorizeToolCalls, hideRejectedSkills, matchesNonce, withoutToolCalls } from './scoped-completion.ts';
@@ -488,7 +489,7 @@ export async function startGateway(options: GatewayConnection & {
             let withholding: ReturnType<typeof withheldTools> | undefined;
             let carried: { ids: readonly string[]; anchors: Map<string, string> } | undefined;
             if (filtered && policy) {
-              const current = markerIndex(filtered, policy.marker);
+              let current = markerIndex(filtered, policy.marker);
               const candidates = policy.merges?.() ?? [];
               const anchors = delivered.get(policy);
               const fresh = candidates.filter(({ id }) => !anchors?.has(id)).map(({ id }) => id);
@@ -507,6 +508,13 @@ export async function startGateway(options: GatewayConnection & {
               // Earlier turns' copies of the standing context are left out: this turn's message carries the current one.
               request.messages = withoutStandingContext(filtered, current).map((message, index) => policy.webEvidence && message.role === 'tool'
                 ? { ...message, content: policy.webEvidence(message.content, index > current) } : message);
+              // Turns external helpers answered, before the Gateway turn each preceded (owner decision 2026-12-07).
+              const exchanges = policy.helperTurns?.() ?? [];
+              if (exchanges.length) {
+                const handed = withHelperTurns(request.messages, exchanges, id => markerIndex(request.messages, turnMarker(id)));
+                request.messages = handed.messages;
+                current += handed.added;
+              }
               // Messages the owner sent during this turn and OEP merged into it (owner decision 2026-12-02).
               if (merges.length) {
                 const anchors = new Map(delivered.get(policy));

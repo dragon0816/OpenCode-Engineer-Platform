@@ -110,6 +110,9 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
 }
 
 // Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
+/** Helpers whose CLI continues a native session by ID: `cliArgs` passes a resume ID only for these. */
+export const resumesNativeSession = (provider: Provider) => provider === 'codex_cli' || provider === 'claude_code';
+
 export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion,
   help?: readonly string[], purpose?: 'bi-conversion', selection?: ModelSelection) {
   const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;

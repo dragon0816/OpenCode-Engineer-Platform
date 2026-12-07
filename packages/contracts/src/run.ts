@@ -134,6 +134,11 @@ export type RunRecord = {
      */
     helperJob?: { id?: string; pid?: number; created?: string; projectIdentity?: string };
     helperSession?: { id: string; scope: string };
+    /**
+     * Earlier conversation put before the helper's prompt (owner decision 2026-12-07): how many messages were handed over,
+     * how many earlier ones were left out for size, and whether the helper continued its own session (missed turns only).
+     */
+    handoff?: { messages: number; omitted: number; resumed: boolean };
     /** `detail` is the helper CLI's own sanitized error text, when the failure carries one. */
     issue?: { code: string; item?: string; detail?: string;
       /** Kept of a failed helper run: its exit code and sanitized output tails (never the assistant's text). */

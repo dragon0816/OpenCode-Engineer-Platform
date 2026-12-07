@@ -1030,6 +1030,29 @@ test('a complete reply and a saved partial reply are shown whole when their last
   } finally { finish(); }
 });
 
+test('a Gateway turn after a helper turn gives the relay that exchange for its history', async t => {
+  const { chat, store, gate, turn, running, runtime } = await harness(t);
+  const session = await chat.create('inspector');
+  // A helper turn of the same conversation, as the chat service records it once the helper answered.
+  const helper = randomUUID();
+  store.saveTurn(session.id, { id: helper, state: 'accepted', createdAt: Date.now(), workspace: 'synthetic', mode: 'external-chat',
+    retries: 0, errors: [], external: { provider: 'codex_cli', text: 'Synthetic helper question', digest: 'synthetic', includesSources: false } },
+  'synthetic-' + helper);
+  store.change(helper, 'running');
+  store.change(helper, 'verified', { finishedAt: Date.now(), external: { ...store.get(helper).external!, reply: 'Synthetic helper answer' } });
+  const next = turn('Synthetic Gateway question');
+  const finish = gate(next.text);
+  try {
+    await chat.submit(session, next);
+    await running(session, next.text);
+    const exchanges = runtime.boundary(next.id).helperTurns?.() ?? [];
+    assert.deepEqual(exchanges.map(({ runId, before, messages }) => ({ runId, before, messages })), [{ runId: helper,
+      before: [{ id: next.id, required: true }], messages: [{ role: 'user', content: '[Owner to Codex]\nSynthetic helper question' },
+        { role: 'assistant', content: '[Codex]\nSynthetic helper answer' }] }]);
+  } finally { finish(); }
+  await until(() => store.get(next.id).state === 'verified');
+});
+
 test('a steer returned by a request that outlives its stopped turn still runs as the follow-up', async t => {
   const { chat, store, gate, turn, running, prompts, runtime } = await harness(t);
   const session = await chat.create('inspector');

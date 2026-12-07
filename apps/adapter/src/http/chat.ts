@@ -58,6 +58,7 @@ import { verifiedExternalOutput } from '../runs/external-copy.ts';
 import { workspaceTask } from '../runs/workspace-task.ts';
 import { ExternalExecutionUnknown } from '../runs/external-executor.ts';
 import type { Provider } from '../runs/external-ledger.ts';
+import { conversationTurns, gatewayHelperTurns, helperHandoff, resumableTurn, type TranscriptMessage } from '../runs/helper-handoff.ts';
 import { externalTurnSnapshot } from '../runs/external-turn.ts';
 import { ExternalTiming } from '../runs/external-timing.ts';
 import type { WriterJob } from '../runs/project-writer-jobs.ts';
@@ -301,7 +302,7 @@ export function publicRun(run: RunRecord) {
     externalModelFallback: run.external?.modelFallback,
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
     ...((run.state === 'failed' || run.state === 'cancelled') && run.unsubmitted && { unsent: true, ...(run.restored && { restored: true }) }),
-    helperTiming: run.external?.timings, ...(run.timing && { timing: run.timing }),
+    helperTiming: run.external?.timings, ...(run.external?.handoff && { helperHandoff: run.external.handoff }), ...(run.timing && { timing: run.timing }),
     ...(run.workflowRounds && { workflowConclusions: workflowConclusions(run) }),
     // What was kept of a failed helper run, for the owner and for whoever looks into it later.
     ...(run.external?.issue?.diagnostics && { helperFailure: run.external.issue.diagnostics }),
@@ -1964,6 +1965,10 @@ export class ChatService {
       const projectIdentity = binding?.identity;
       const scope = createHash('sha256').update(JSON.stringify([initial.settingsRevision, project?.assistant, project?.revision])).digest('hex');
       const native = prior?.state === 'verified' && prior.external?.provider === item.provider ? prior.external.helperSession : undefined;
+      // A chat turn continues its own native session past other sources' turns and is handed what it did not see.
+      const continuity = delegation ? { resume: native?.scope === scope ? native.id : undefined, handoff: undefined }
+        : await this.helperContinuity(session, run.id, item.provider, scope);
+      if (continuity.handoff) item = { ...item, handoff: continuity.handoff.record };
       const worker = this.delegations?.externalWorker();
       if (!worker) throw new DelegationError('external-helper-unavailable');
       const launch = (writerJob: WriterJob | undefined, active: AbortSignal) => {
@@ -2001,7 +2006,7 @@ export class ChatService {
               .finally(() => { this.helperIdentities.delete(identity); });
             this.helperIdentities.add(identity);
           },
-          resume: native?.scope === scope ? native.id : undefined,
+          resume: continuity.resume, handoff: continuity.handoff?.prompt,
           publish: text => {
             if (active.aborted) return;
             // The helper is still writing, so this text can end in the middle of anything.
@@ -2073,6 +2078,30 @@ export class ChatService {
         external: { ...prior.external!, issue, timings: report(),
         ...(partial && { reply: partial }) } });
     } finally { this.externalReplies.delete(run.id); }
+  }
+
+  /**
+   * The native session a helper chat turn continues and the earlier conversation it is handed (owner decision 2026-12-07,
+   * see helper-handoff.ts). Called after the turn's input was checked, so whatever stops a helper from running stops this.
+   */
+  private async helperContinuity(session: WebSession, runId: string, provider: Provider, scope: string) {
+    const runs = this.store.turns(session.id);
+    const own = resumableTurn(runs, runId, provider, scope);
+    const unseen = own ? own.missed : runs.slice(0, Math.max(0, runs.findIndex(({ id }) => id === runId)));
+    let transcript: TranscriptMessage[] = [];
+    let gatewayUnreadable = false;
+    if (unseen.some(run => !run.external && run.submissionID)) {
+      try { transcript = (await this.transcriptMessages(session.upstreamID)).data.reverse() as TranscriptMessage[]; }
+      catch { gatewayUnreadable = true; }
+    }
+    let delegations: Record<string, unknown>[] = [];
+    try {
+      delegations = (this.delegations?.ledger.context({ store: this.store.runStore, sessionId: session.id, runId }, Date.now(),
+        own?.run.finishedAt ?? 0) ?? []).filter(({ earlier }) => !earlier).map(({ earlier: _earlier, ...result }) => result);
+    } catch { /* A conversation without a delegation ledger hands over its messages only. */ }
+    const handoff = unseen.length || delegations.length ? helperHandoff({ turns: conversationTurns(unseen, '', transcript), delegations,
+      resumed: Boolean(own), redact: this.runtime.redact, gatewayUnreadable }) : undefined;
+    return { resume: own?.session, handoff };
   }
 
   private helperStopped(run: RunRecord) {
@@ -3374,6 +3403,11 @@ export class ChatService {
       const marker = turnMarker(run.id);
       const routedMessages = !channel && !delegation && !task && this.store.runStore === 'web' ? this.store.routedMessages() : undefined;
       endBoundary = this.runtime.setTurnBoundary({ id: run.id, marker, limits: this.store.historyLimits(), signal,
+        // Earlier turns are settled before this one runs (one turn at a time per conversation), so this is read once.
+        helperTurns: (() => {
+          let exchanges: ReturnType<typeof gatewayHelperTurns> | undefined;
+          return () => exchanges ??= gatewayHelperTurns(this.store.turns(session.id), run.id, this.runtime.redact);
+        })(),
         // Messages the owner sent during this turn and OEP merged into it reach the model at its next step.
         merges: () => routedMessages?.merges(run.id).map(({ id, input }) => ({ id, text: input.text, attachments: input.attachments })) ?? [],
         interruptedText: text => interruptedReplies.push(text),

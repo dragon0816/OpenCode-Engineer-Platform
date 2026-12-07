@@ -1,5 +1,5 @@
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
-import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, geminiPolicyFlags, helperReady, parsedCliResult, unavailableHelper, type CliVersion, type HelperAuthAction,
+import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, geminiPolicyFlags, helperReady, parsedCliResult, resumesNativeSession, unavailableHelper, type CliVersion, type HelperAuthAction,
   type GeminiRunPolicy, type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import { discoverHelperModels, type HelperModel, type ModelSelection } from './helper-models.ts';
@@ -51,7 +51,9 @@ export type HelperCli = {
 export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void;
   onJob?: HelperProcessStarted; writerJob?: WriterJob;
   /** OEP's note for this turn, appended to the prompt after the owner's message (not part of the snapshot digest). */
-  note?: string };
+  note?: string;
+  /** Earlier conversation from other sources, sanitized, put before the owner's message (see helper-handoff.ts). */
+  handoff?: string };
 export interface ExternalLauncher {
   // Find the provider's CLI. A stopped receipt requires every process the CLI started to have ended.
   connect(provider: Provider, signal: AbortSignal): Promise<{ installation: 'unknown' | 'missing'; issue?: HelperIssue } | HelperCli>;
@@ -372,7 +374,7 @@ export class ExternalExecutor {
   }
 
   async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: (version: CliVersion, guardedJob?: boolean) => void | Promise<void>,
-    validate: () => Promise<unknown>, { timing, resume, publish, onJob, writerJob, note }: ExternalTurnExecution) {
+    validate: () => Promise<unknown>, { timing, resume, publish, onJob, writerJob, note, handoff }: ExternalTurnExecution) {
     const provider = snapshot.provider;
     if (this.#authenticating.has(provider)) throw new DelegationError('external-auth-busy');
     const key = provider + ':' + snapshot.sessionId;
@@ -387,7 +389,7 @@ export class ExternalExecutor {
     let released = false;
     let receipt: CliReceipt | undefined;
     let help: Awaited<ReturnType<typeof startHelperHelp>>;
-    const resumable = provider === 'codex_cli' || provider === 'claude_code';
+    const resumable = resumesNativeSession(provider);
     try {
       // Wait for both steps to settle before returning, so a retry cannot overlap a partially reconciled copy.
       const [copyResult, cliResult] = await Promise.allSettled([timing.measure('copyMs', prepare), connect()]);
@@ -402,7 +404,7 @@ export class ExternalExecutor {
       signal.throwIfAborted();
       const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, help?.args, undefined, snapshot.modelSelection);
       let launchedAt: number | undefined;
-      receipt = await cli.run(args, { ...copy, prompt: copy.prompt + (note ?? '') + (help?.prompt ?? ''),
+      receipt = await cli.run(args, { ...copy, prompt: (handoff ?? '') + copy.prompt + (note ?? '') + (help?.prompt ?? ''),
         helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy, modelSelection: snapshot.modelSelection,
         onGeminiKeyRead: this.#noteGeminiKeyRead }, signal, async guardedJob => {
         if (released || this.#authenticating.has(provider) || !helperReady(this.status(provider))) {

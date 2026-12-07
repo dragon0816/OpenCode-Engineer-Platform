@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,12 @@ import { canonicalWorkspaceDirectory } from '../../../apps/adapter/src/runs/work
 import { guardedFixtureDirectory } from '../../project-test-directory.ts';
 import { dataDirectory } from '../../e2e/test-data.ts';
 
-export async function helperChat(provider: 'codex_cli' | 'claude_code') {
+/**
+ * `transcript` stands in for the OpenCode session of Gateway turns (newest first, as the client lists it); `redact` for
+ * the relay's redaction of the Gateway URL and keys.
+ */
+export async function helperChat(provider: 'codex_cli' | 'claude_code',
+  options: { transcript?: () => object[]; redact?: (text: string) => string } = {}) {
   const project = canonicalWorkspaceDirectory(guardedFixtureDirectory('oep-helper-project-'));
   const root = canonicalWorkspaceDirectory(dataDirectory());
   const owner = mkdtempSync(join(root, 'owner-'));
@@ -31,11 +36,16 @@ export async function helperChat(provider: 'codex_cli' | 'claude_code') {
   const unexpected = () => { throw new Error('External helper requested the gateway'); };
   let gatewayCalls = 0;
   const runtime = {
-    alias, aliases: [alias], modelSeat: new ModelSeat(), setTurnBoundary: unexpected, gatewayCursor: unexpected, gatewaySince: unexpected, redact: (text: string) => text,
+    alias, aliases: [alias], modelSeat: new ModelSeat(), setTurnBoundary: unexpected, gatewayCursor: unexpected, gatewaySince: unexpected,
+    redact: options.redact ?? ((text: string) => text),
     webSearch: () => { gatewayCalls++; return unexpected(); },
     client: { session: { create: async (profile: object) => ({ ...profile, id: randomUUID() }),
       prompt: () => { gatewayCalls++; return unexpected(); } },
-    message: { list: async () => { gatewayCalls++; return unexpected(); } } },
+    message: { list: async () => {
+      if (options.transcript) return { data: options.transcript() };
+      gatewayCalls++;
+      return unexpected();
+    } } },
   };
   const completions = new Map<string, () => void>();
   const audit = join(root, 'timing.jsonl');
@@ -74,6 +84,8 @@ export async function helperChat(provider: 'codex_cli' | 'claude_code') {
       environment, signal: new AbortController().signal, input: String(delay) });
     return { project, audit, chat, agent, folders, store, modelSeat: runtime.modelSeat, session, create, submit, close, native,
       ownerProfile: owner, legacy: !executeTurn,
+      prompts: () => { try { return readFileSync(join(owner, 'prompts.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { task: string; resume?: string }); }
+        catch { return []; } },
       gatewayCalls: () => gatewayCalls };
   } catch (error) {
     await close();

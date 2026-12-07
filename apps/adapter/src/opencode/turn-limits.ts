@@ -1,5 +1,6 @@
 import type { RelayScope } from './scoped-completion.ts';
 import type { DeliveryAttempt, MergedMessage } from './merged-messages.ts';
+import type { HelperExchange } from '../runs/helper-handoff.ts';
 
 // OEP does not limit how long a turn runs or how many tools it calls (owner decision 2026-12-01): OpenCode, the model
 // provider or the external helper decides when to give up, and the owner can stop a turn. These settings only bound the
@@ -163,6 +164,11 @@ export type TurnBoundary = {
   engagedGroups?: (groups: readonly string[]) => void;
   pluginEventData?: string;
   scope?: RelayScope;
+  /**
+   * Turns external helpers answered in this conversation, as messages placed before the Gateway turn each preceded
+   * (helper-handoff.ts). OpenCode's own session only holds Gateway turns.
+   */
+  helperTurns?: () => readonly HelperExchange[];
   /** Messages merged into this running turn (see merged-messages.ts), in the order the owner sent them. */
   merges?: () => readonly MergedMessage[];
   /** Claims the merged messages a model request is about to carry; returns the IDs it may send. */

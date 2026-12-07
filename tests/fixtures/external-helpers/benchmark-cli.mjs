@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -14,6 +14,8 @@ else {
   const task = readFileSync(0, 'utf8');
   const resume = flags.indexOf(claude ? '--resume' : 'resume');
   const id = resume === -1 ? randomUUID() : flags[resume + 1];
+  // What the helper received, so tests can check the conversation handed over to it.
+  appendFileSync(join(process.env.USERPROFILE, 'prompts.jsonl'), JSON.stringify({ task, resume: resume === -1 ? undefined : id }) + '\n');
   if (task === 'Create draft' || task === 'Review draft') {
     assert.equal(flags.includes('--ephemeral') || flags.includes('--no-session-persistence'), false);
     if (claude) assert.ok(flags.includes('stream-json') && flags.includes('--include-partial-messages'));
