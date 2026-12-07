@@ -119,16 +119,20 @@ test('cache shares scans and waits for the rate limit after a mutation', async (
   } finally { cache.close(); }
 });
 
-test('a new watcher refreshes Git status immediately after a gap in coverage', async () => {
+test('a new watcher refreshes Git status immediately after a gap in coverage', { timeout: 5000 }, async t => {
   let reads = 0;
   const cache = new ProjectGitCache(async () => { reads++; return undefined; }, 60_000);
-  try {
-    await cache.get();
-    cache.resumeWatching();
-    const refresh = cache.get();
-    assert.equal(reads, 2);
-    await refresh;
-  } finally { cache.close(); }
+  t.after(() => cache.close());
+  await cache.get();
+  cache.resumeWatching();
+  await cache.get();
+  assert.equal(reads, 2);
+  cache.invalidate();
+  const waiting = cache.get();
+  assert.equal(reads, 2);
+  cache.resumeWatching();
+  await Promise.all([cache.get(), waiting]);
+  assert.equal(reads, 3);
 });
 
 test('the recursive watcher debounces writes, ignores cache churn and closes after its last listener', async () => {

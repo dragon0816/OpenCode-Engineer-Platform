@@ -19,6 +19,7 @@ import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-c
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
 import { legacyScheduledRows } from '../../apps/adapter/src/runs/scheduled-task-store.ts';
 import { restoreCursorHelperSchema } from '../fixtures/upgrade/cursor-helper-schema.ts';
+import { restoreProjectGrantsSchema } from '../fixtures/upgrade/project-grants-schema.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
 import { conversionArtifactsVersion, knowledgeSchemaVersion, KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 
@@ -72,7 +73,10 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
       assert.equal(db.prepare(`SELECT count(*) AS total FROM ${table}`).get()?.total, 0);
       db.exec(`DROP TABLE ${table}`);
     }
-    if (file === web) restoreCursorHelperSchema(db, true);
+    if (file === web) {
+      restoreCursorHelperSchema(db, true);
+      restoreProjectGrantsSchema(db);
+    }
     else db.exec('ALTER TABLE bi_conversion_revisions DROP COLUMN artifact');
     db.exec(`PRAGMA user_version=${prior}`);
   }
@@ -89,30 +93,45 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   run(snapshot, ['reconcile-upgrade', data, copy]);
 });
 
-test('Web schemas 41 and 42 upgrade to 43 and reconcile with their rollback backups', (t) => {
+test('Web schemas 41, 42 and 43 converge to 43 and reconcile with their rollback backups', (t) => {
   assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, webLedgerVersion], [41, 42, 43]);
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v41-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
+  const pickerTables = ['web_conversation_models', 'web_assistant_helper_models', 'web_model_favorites'];
   for (const { version, fromPreview } of [{ version: 41, fromPreview: false }, { version: 41, fromPreview: true },
-    { version: 42, fromPreview: false }, { version: 42, fromPreview: true }]) {
+    { version: 42, fromPreview: false }, { version: 42, fromPreview: true }, { version: 43, fromPreview: false }]) {
     const label = (fromPreview ? 'preview' : 'acl') + version;
     const data = join(root, label);
     const copy = join(root, label + '-backup');
     const restored = join(root, label + '-restored');
     mkdirSync(data);
     const file = join(data, 'web.sqlite');
-    new WebStore(file).close();
+    const keepPicker = version === 43 || version === 42 && fromPreview;
+    {
+      const store = new WebStore(file);
+      try {
+        if (keepPicker) store.createSession({ id: 'synthetic-picker-session', upstreamID: 'synthetic-picker-upstream',
+          agent: 'inspector', alias: 'synthetic', project: 'default', createdAt: 1 });
+      } finally { store.close(); }
+    }
     const source = fromPreview ? 'antigravity_cli' : 'gemini_cli';
     {
       using db = new DatabaseSync(file);
-      if (version !== 42 || !fromPreview) {
-        db.exec('DROP TABLE web_conversation_models; DROP TABLE web_assistant_helper_models; DROP TABLE web_model_favorites');
+      db.prepare("INSERT INTO assistant_project_folders VALUES ('main', ?, ?, ?, 'public','review','write',1,NULL,NULL)")
+        .run(pending[1], pending[0], pending[2]);
+      db.prepare("INSERT INTO assistant_project_grants VALUES (?, 'synthetic-profile','S-1-15-2-1-2-3-4-5-6-7',NULL,NULL,?,?)")
+        .run(pending[0], pending[1], pending[2]);
+      if (version < webLedgerVersion) restoreProjectGrantsSchema(db, !fromPreview);
+      if (!keepPicker) {
+        for (const table of pickerTables) db.exec(`DROP TABLE ${table}`);
       } else {
+        const selection = JSON.stringify({ provider: 'antigravity_cli', model: 'synthetic-model' });
+        db.prepare("INSERT INTO web_conversation_models VALUES ('synthetic-picker-session',?)").run(selection);
+        db.prepare("INSERT INTO web_assistant_helper_models VALUES ('main',?)").run(selection);
         db.exec("INSERT INTO web_model_favorites VALUES ('antigravity_cli','synthetic-model')");
       }
-      if (fromPreview) db.exec('DROP TABLE assistant_project_acl_pending');
-      else {
+      if (!fromPreview) {
         if (version === 41) {
           restoreCursorHelperSchema(db, true);
           migrateGeminiCli(db);
@@ -127,13 +146,15 @@ test('Web schemas 41 and 42 upgrade to 43 and reconcile with their rollback back
     backup(data, copy);
     const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
     assert.deepEqual([before.userVersion, after.userVersion], [version, 43], label);
-    assert.equal(after.counts.web_model_favorites, Number(version === 42 && fromPreview), label);
+    for (const table of pickerTables) assert.equal(after.counts[table], Number(keepPicker), label + ' ' + table);
     assert.equal(after.counts.assistant_project_acl_pending, fromPreview ? 0 : 1, label);
     run(snapshot, ['reconcile-upgrade', data, copy]);
     {
       using db = new DatabaseSync(file);
       const row = db.prepare('SELECT path_key, path, identity, old_grant, new_grant FROM assistant_project_acl_pending').get();
       assert.deepEqual(row && Object.values(row), fromPreview ? undefined : [...pending], label);
+      const grant = db.prepare('SELECT path, identity FROM assistant_project_grants').get()!;
+      assert.deepEqual(Object.values(grant), pending.slice(1, 3), label);
       assert.equal(db.prepare("SELECT source FROM agent_model_sources WHERE agent_id='main'").get()?.source, source);
       if (!fromPreview) db.exec("INSERT INTO external_helper_settings VALUES ('antigravity_cli',0,0,0,1)");
     }
@@ -143,6 +164,9 @@ test('Web schemas 41 and 42 upgrade to 43 and reconcile with their rollback back
     assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, version, label);
     const acl = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='assistant_project_acl_pending'").get();
     assert.equal(Boolean(acl), !fromPreview, label);
+    const grantColumns = db.prepare("SELECT name FROM pragma_table_info('assistant_project_grants')").all().map(({ name }) => name);
+    assert.equal(grantColumns.includes('path') && grantColumns.includes('identity'), version === 43, label);
+    if (keepPicker) for (const table of pickerTables) assert.equal(db.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count, 1, label);
   }
 });
 
@@ -204,6 +228,7 @@ test('a 1.0.20 data folder gains host grants and terminal proposals without losi
   ] as const;
   {
     using db = new DatabaseSync(file);
+    restoreProjectGrantsSchema(db);
     db.exec(`DROP TABLE host_grant_uses; DROP TABLE host_grants; DROP TABLE assistant_project_changes;
       ${oldProposals}
       ALTER TABLE assistant_project_changes ADD COLUMN regeneration TEXT;
@@ -451,6 +476,7 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
     {
       using db = new DatabaseSync(file);
       restoreCursorHelperSchema(db, prior >= 24);
+      restoreProjectGrantsSchema(db);
       db.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;
         DROP TABLE assistant_project_locations; DROP TABLE kb_git_editions; DROP TABLE kb_git_subscriptions; DROP TABLE kb_git_publishers; DROP TABLE kb_git_signer;
         DROP TABLE agent_task_conversations; DROP TABLE scheduled_agent_occurrences; DROP TABLE scheduled_agent_tasks;
@@ -460,6 +486,7 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
         ALTER TABLE assistant_project_folders DROP COLUMN default_branch;
         ALTER TABLE assistant_project_changes DROP COLUMN regeneration;
         INSERT INTO assistant_project_folders VALUES ('main','synthetic','synthetic','1:2:3','public','review','write',1);
+        INSERT INTO assistant_project_grants VALUES ('synthetic','synthetic-profile','S-1-15-2-1-2-3-4-5-6-7',NULL,NULL);
         INSERT INTO external_helper_settings VALUES ('claude_code',1,1,1,2);
         PRAGMA user_version=${prior};`);
       if (prior === 23) db.exec('DROP TABLE agent_workbook_settings');
@@ -476,6 +503,8 @@ test('Project settings reconcile from Web v23 and v25 and restore the original s
       using db = new DatabaseSync(file, { readOnly: true });
       const binding = db.prepare('SELECT agent_id, identity, test_command, default_branch FROM assistant_project_folders').get()!;
       assert.deepEqual(Object.values(binding), ['main', '1:2:3', null, null]);
+      const grant = db.prepare('SELECT path, identity FROM assistant_project_grants').get()!;
+      assert.deepEqual(Object.values(grant), ['synthetic', '1:2:3']);
       assert.equal(db.prepare("SELECT enabled FROM agent_workbook_settings WHERE agent_id='main'").get()?.enabled,
         prior === 25 ? 0 : undefined);
       assert.equal(db.prepare("SELECT timeout_seconds FROM external_helper_limits WHERE provider='claude_code'").get()?.timeout_seconds,
@@ -548,6 +577,7 @@ test('Web v31 helper settings, limits, snapshots and Cursor sources move to the 
     // Web v31 has the Cursor Agent tables (020) and the helper limits (024).
     db.exec(`DROP TABLE attention_seen; DROP TABLE attention_observed; DROP TABLE attention_preferences; DROP TABLE web_project_settings;`);
     restoreCursorHelperSchema(db, true);
+    restoreProjectGrantsSchema(db);
     db.exec(`INSERT INTO external_helper_settings VALUES ('cursor_agent',1,1,0,4);
       INSERT INTO external_helper_settings VALUES ('claude_code',1,0,1,3);
       INSERT INTO external_helper_limits VALUES ('cursor_agent',300,NULL);

@@ -3763,3 +3763,23 @@ Rejected: always asking for the provider, dismissing an incident kind permanentl
   | Read project memory | 231/34 → 96/34 | 37/33 → 33/32 | 35/33 → 35/34 | 38/37 → 36/32 |
   | Scan Git directly | — | — | — | 104/97 → 107/102 |
   | Open Explorer in Chromium | 672/764 → 117/119 | 779/670 → 108/124 | 663/657 → 117/110 | 764/872 → 224/219 |
+
+## 2026-12-07 · Release project ACLs by stored directory identity
+
+- NTFS lookups use the path spelling saved at grant time. The normalized SQLite key remains the key for overlap and sharing. Windows regressions with Greek final sigma, decomposed Unicode, and invariant case differences reproduced ACLs left behind after a release was recorded as missing.
+- Before 1.0.52, extend migration 041 to save the original path and directory identity on each grant. Backfill from surviving bindings, including archived bindings. Release compares the saved identity at the original path and pins that directory during the ACL change. This supersedes the release profile comparison from the first review. If the original folder is missing or replaced, discard its ledger record without editing a replacement folder. Retain pre-upgrade orphan records with no surviving binding for recovery. Rebinding the original folder can refresh such a record when the stored grant matches it.
+- Keep Doctor failures associated with the affected folder. Recovery or removal of another folder leaves the reported failure available. An access denial during folder selection is recorded in the adapter log as a selection refusal.
+- Delete and archive reserve the binding while OEP stops the assistant's work. If stopping work never returns, restarting the adapter clears this in-memory reservation. The project and its channel stay in the state of the last committed transaction.
+
+## 2026-12-07 · Bound pooled Windows file probes and pair replies
+
+- Each pooled Windows file request has a ten-second deadline within the caller's original deadline. Cancellation, a probe timeout, a disconnected child, or a bad reply retires that child. The line protocol echoes the request sequence so a buffered reply can only satisfy its own request.
+- A read can retry once on a fresh child after losing a reused worker. A memory mutation whose reply was lost leaves recovery to the existing transaction journal. Folder reads keep the same live path, inode and DACL checks.
+- Reconnecting an Explorer watcher can interrupt a Git scan cooldown already in progress. A Chromium regression withholds the watcher request until the first directory listing is visible.
+
+## 2026-12-07 · Recover legacy folder grants before release
+
+- A legacy grant with no original path can be recovered when the normalized key reopens safely and the reopened directory's spelling and identity match the saved profile. A missing ASCII path is recorded as missing. An ambiguous legacy record stays available for rebinding the original folder and appears as an informational count in Doctor. A missing or replaced folder leaves an audit record and a hint about permissions on folders that were moved.
+- Look up all bindings by directory identity before releasing a grant. Keep the record while the same physical folder is bound under another key, including archived bindings. A case-only rename can still be released through its saved identity. The final-sigma regression reproduced the surviving ACL on the pre-fix branch.
+- Repair development databases that already ran the old 041 in a transaction. Keep the pending journal and backfill grants from surviving bindings before applying Antigravity migration 042. Also check the grant columns when reopening a database already at 042.
+- Require the caller's transaction seal for no-ACL-change operations, including unbinding, unchanged-grant edits, and handover. Doctor retains up to 64 recent folder failures and clears a validation failure when that resolved folder validates successfully.

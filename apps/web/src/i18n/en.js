@@ -205,6 +205,8 @@ export default {
   'doctor.settings': "Open Settings",
   'doctor.details': "Item observations",
   'doctor.startup-stage': 'Last startup failure stage',
+  'doctor.project-folder-legacy-grants': 'OEP kept {count} older folder permission records whose original locations could not be verified. If you still use an affected folder, bind the original folder again so OEP can manage its permissions.',
+  'doctor.project-folder-release-unverified': 'An original project folder was missing or had been replaced during release. If it was moved, it may still have its previous OEP permissions.',
   'doctor.ok': "OK",
   'doctor.degraded': "Needs attention",
   'doctor.unavailable': "Unavailable",

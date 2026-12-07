@@ -115,9 +115,13 @@ export function bindDoctor(navigate, openDocs, installHelper) {
     }
     const list = make('dl');
     for (const [name, value] of Object.entries(result.values ?? {})) {
+      if (name === 'folderLegacyGrants' || name === 'folderReleaseUnverified') continue;
       list.append(make('dt', name === 'startupStage' ? message('doctor.startup-stage') : name), make('dd', String(value)));
     }
     item.append(list);
+    const legacyGrants = result.values?.folderLegacyGrants;
+    if (legacyGrants) item.append(make('p', message('doctor.project-folder-legacy-grants', { count: legacyGrants })));
+    if (result.values?.folderReleaseUnverified) item.append(make('p', message('doctor.project-folder-release-unverified')));
     const provider = result.values?.provider;
     if (area === 'helpers' && result.reasonCodes?.includes('not-found') && canInstallExternalHelper(provider)) {
       const name = { codex_cli: 'Codex', claude_code: 'Claude Code', cursor_agent: 'Cursor Agent', gemini_cli: 'Gemini CLI',
