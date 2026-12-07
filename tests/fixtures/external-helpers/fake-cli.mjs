@@ -23,7 +23,10 @@ const geminiRun = ['--output-format', 'json', '--approval-mode', 'auto_edit', '-
 const geminiToolFlags = legacyGemini || geminiHelpFailed ? ['--exclude-tools'] :
   policyOnlyGemini ? ['--policy'] : ['--policy', '--admin-policy'];
 const reply = 'The sample source describes a public test page. [Source](https://example.test/source)';
-if (provider === 'grandchild') {
+if (provider === 'antigravity_cli') {
+  const { fakeAntigravity } = await import('./fake-antigravity.mjs');
+  await fakeAntigravity(flags, mode);
+} else if (provider === 'grandchild') {
   if (mode === 'edit') writeFileSync('subagent.txt', 'Synthetic subagent change');
   setInterval(() => {}, 1000);
 } else if (provider === 'child') {

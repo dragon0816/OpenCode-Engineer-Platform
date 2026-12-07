@@ -13,10 +13,10 @@ const claudeInstallerUrl = 'https://claude.ai/install.ps1';
 const codexScript = fileURLToPath(new URL('../../../../scripts/windows/install-codex.ps1', import.meta.url));
 const timeoutMs = 180_000;
 
-// Every external helper can be installed for the current user when the owner turns it on (DECISIONS 2026-12-01).
-export const canInstallHelper = (provider: unknown): provider is Provider =>
+export type InstallableHelper = Exclude<Provider, 'antigravity_cli'>;
+// Antigravity uses Google's standalone installer, linked from Settings.
+export const canInstallHelper = (provider: unknown): provider is InstallableHelper =>
   provider === 'codex_cli' || provider === 'claude_code' || provider === 'cursor_agent' || provider === 'gemini_cli';
-export type InstallableHelper = Provider;
 export type InstallStage = 'checking' | 'installing' | 'working';
 // Why an installation failed, read from the installer's output: no connection to the download site, a company policy or
 // registry that refused it, a folder the installer could not write, or something else.

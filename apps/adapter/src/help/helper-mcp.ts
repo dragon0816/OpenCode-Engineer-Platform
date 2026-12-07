@@ -34,7 +34,7 @@ export async function startHelperHelp(help: OepHelp, provider: Provider, root: s
   signal.throwIfAborted();
   const match = query && help.uiGuidance(query);
   if (query !== undefined && !match && !helpTriggers.test(query)) return;
-  if (provider === 'gemini_cli') {
+  if (provider === 'gemini_cli' || provider === 'antigravity_cli') {
     return query ? { args: [], environment: {}, prompt: help.publicReference(query), close: async () => {} } : undefined;
   }
   const bridge = await startLoopbackMcp({

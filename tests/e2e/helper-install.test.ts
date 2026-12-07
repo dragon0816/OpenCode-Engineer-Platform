@@ -30,12 +30,13 @@ test('an owner install request streams progress, checks for Cursor again and rep
     // Reading the list starts a check of every helper that was never checked, and reports it as being checked.
     const first = await (await api.get(helperSettings)).json() as { provider: string; checking: boolean }[];
     assert.deepEqual(first.map(({ provider, checking }) => [provider, checking]),
-      [['codex_cli', true], ['claude_code', true], ['cursor_agent', true], ['gemini_cli', true]]);
+      [['codex_cli', true], ['claude_code', true], ['cursor_agent', true], ['gemini_cli', true], ['antigravity_cli', true]]);
     assert.equal((await api.post(helperSettings + '/recheck', { provider: 'cursor_agent' })).status, 200);
-    assert.deepEqual(checks.splice(0).sort(), ['claude_code', 'codex_cli', 'cursor_agent', 'cursor_agent', 'gemini_cli']);
+    assert.deepEqual(checks.splice(0).sort(), ['antigravity_cli', 'claude_code', 'codex_cli', 'cursor_agent', 'cursor_agent', 'gemini_cli']);
     const checked = await (await api.get(helperSettings)).json() as { checking: boolean; status: { installation: string } }[];
     assert.ok(checked.every(({ checking, status }) => !checking && status.installation === 'missing'));
     assert.equal((await api.post(install, { provider: 'opencode' })).status, 400);
+    assert.equal((await api.post(install, { provider: 'antigravity_cli' })).status, 400);
     assert.equal((await fetch(api.origin + install, { method: 'POST', body: '{"provider":"cursor_agent"}' })).status, 403);
     assert.equal(calls.length, 0);
     const response = await api.post(install, { provider: 'cursor_agent' }, AbortSignal.timeout(20_000));

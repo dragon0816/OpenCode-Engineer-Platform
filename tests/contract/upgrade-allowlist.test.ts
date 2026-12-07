@@ -6,14 +6,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
-import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { antigravityCliVersion, projectAclPendingVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { legacyAgentRows, migrateAgentLedger } from '../../apps/adapter/src/runs/agent-ledger.ts';
 import { migrateChannelAccounts } from '../../apps/adapter/src/channels/accounts.ts';
 import { migrateDelegations } from '../../apps/adapter/src/runs/delegation-schema.ts';
 import { historicalKnowledgeStore, knowledgeStorePath } from '../fixtures/upgrade/historical-knowledge.ts';
 import { artifactPath, attachmentPath, fixtureMcpId, seedPhase3bFixture } from '../fixtures/upgrade/phase3b.ts';
 import { TelegramInbox } from '../../apps/adapter/src/telegram/inbox.ts';
-import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelpers } from '../../apps/adapter/src/runs/external-schema.ts';
+import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelpers, migrateGeminiCli } from '../../apps/adapter/src/runs/external-schema.ts';
 import { migrateReferences, ReferenceLedger } from '../../apps/adapter/src/runs/reference-ledger.ts';
 import { mcpOAuthCredentialName } from '../../apps/adapter/src/runs/custom-mcp-credentials.ts';
 import { migratePlugins } from '../../apps/adapter/src/plugins/schema.ts';
@@ -87,6 +87,54 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
     }
   }
   run(snapshot, ['reconcile-upgrade', data, copy]);
+});
+
+test('both version 41 Web schemas upgrade to 42 and reconcile with their rollback backups', (t) => {
+  assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, webLedgerVersion], [41, 42, 42]);
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v41-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
+  for (const fromPreview of [false, true]) {
+    const label = fromPreview ? 'preview' : 'acl';
+    const data = join(root, label);
+    const copy = join(root, label + '-backup');
+    const restored = join(root, label + '-restored');
+    mkdirSync(data);
+    const file = join(data, 'web.sqlite');
+    new WebStore(file).close();
+    const source = fromPreview ? 'antigravity_cli' : 'gemini_cli';
+    {
+      using db = new DatabaseSync(file);
+      if (fromPreview) db.exec('DROP TABLE assistant_project_acl_pending');
+      else {
+        restoreCursorHelperSchema(db, true);
+        migrateGeminiCli(db);
+        db.prepare('INSERT INTO assistant_project_acl_pending (path_key, path, identity, old_grant, new_grant) VALUES (?, ?, ?, ?, ?)').run(...pending);
+        assert.throws(() => db.exec("INSERT INTO external_helper_settings VALUES ('antigravity_cli',0,0,0,1)"), /CHECK constraint failed/);
+      }
+      db.prepare('INSERT INTO external_helper_settings VALUES (?,1,0,0,3)').run(source);
+      db.prepare("INSERT INTO agent_model_sources VALUES ('main',?)").run(source);
+      db.exec(`PRAGMA user_version=${projectAclPendingVersion}`);
+    }
+    backup(data, copy);
+    const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
+    assert.deepEqual([before.userVersion, after.userVersion], [41, 42], label);
+    assert.equal(after.counts.assistant_project_acl_pending, fromPreview ? 0 : 1, label);
+    run(snapshot, ['reconcile-upgrade', data, copy]);
+    {
+      using db = new DatabaseSync(file);
+      const row = db.prepare('SELECT path_key, path, identity, old_grant, new_grant FROM assistant_project_acl_pending').get();
+      assert.deepEqual(row && Object.values(row), fromPreview ? undefined : [...pending], label);
+      assert.equal(db.prepare("SELECT source FROM agent_model_sources WHERE agent_id='main'").get()?.source, source);
+      if (!fromPreview) db.exec("INSERT INTO external_helper_settings VALUES ('antigravity_cli',0,0,0,1)");
+    }
+    cpSync(copy, restored, { recursive: true });
+    run(snapshot, ['reconcile-restore', restored, join(copy, 'backup.manifest.json')]);
+    using db = new DatabaseSync(join(restored, 'web.sqlite'), { readOnly: true });
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 41, label);
+    const acl = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='assistant_project_acl_pending'").get();
+    assert.equal(Boolean(acl), !fromPreview, label);
+  }
 });
 
 test('a 1.0.50 KnowledgeStore adds live indexes and preserves searchable editions and workflow attachments', (t) => {

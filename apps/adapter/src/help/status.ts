@@ -11,7 +11,7 @@ const runErrors = ['terminal-timeout', 'terminal-stopped', 'project-file-busy', 
 const states = ['serving', 'starting', 'stopped', 'not-ours', 'absent'] as const;
 const installations = ['detected', 'missing', 'unknown', 'unsupported'] as const;
 const logins = ['signedIn', 'signedOut', 'unknown', 'probeFailed', 'reauthRequired'] as const;
-const providers = ['claude_code', 'codex_cli', 'cursor_agent', 'gemini_cli'] as const;
+const providers = ['claude_code', 'codex_cli', 'cursor_agent', 'gemini_cli', 'antigravity_cli'] as const;
 const allowed = <T extends string>(values: readonly T[], input: unknown) => values.find(value => value === input);
 const versionPattern = /^v?\d{1,5}\.\d{1,5}\.\d{1,5}(?:-preview)?$/;
 

@@ -114,7 +114,7 @@ const settingsRows: Record<string, Record<string, string[]>> = {
       '#model-count', '.model-favorite', '.model-up', '.model-down', '#model-health [role=switch]'],
     'model-status': ['#model-credentials', '#model-health li'],
     'model-gateway': ['#model-gateway-title', '#open-gateway-settings'],
-    'model-providers': ['#provider-gateway', '#provider-codex_cli', '#provider-claude_code', '#provider-cursor_agent', '#provider-gemini_cli',
+    'model-providers': ['#provider-gateway', '#provider-codex_cli', '#provider-claude_code', '#provider-cursor_agent', '#provider-gemini_cli', '#provider-antigravity_cli',
       '#recheck-providers', '#providers-checked', '#provider-codex_cli-recheck', '#provider-claude_code-login',
       '#provider-cursor_agent-login', '#provider-gemini_cli-login'],
     'model-search': ['#gateway-search-default', '#exa-search-key', '#search-source-status', '#test-search', '#web-lookup-audit'],
@@ -1218,7 +1218,7 @@ try {
               .every(status => /^(已設定|未設定)$/.test(status.textContent))`);
           }
           if (section === 'mcp') await page.ready("document.querySelector('#mcp-knowledge-status').textContent !== ''");
-          if (section === 'model') await page.ready("document.querySelectorAll('#provider-list [data-provider]').length === 5");
+          if (section === 'model') await page.ready("document.querySelectorAll('#provider-list [data-provider]').length === 6");
           await assertUiTextInThemes(page, `#settings-${section}`);
           await assertContrastInThemes(page, [
             { selector: `#settings-${section} h2` }, { selector: `#settings-${section} .settings-help` },

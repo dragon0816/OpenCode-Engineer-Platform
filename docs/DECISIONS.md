@@ -3645,6 +3645,11 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Show the issuer and SHA-256 fingerprint before switching a pinned address to system trust. Ask the user to confirm both with the administrator and renew the offer if the displayed certificate changes before confirmation.
 - Measure one accepted push through event receipt, Git fetch, import and successful retrieval against the ten-second target. Wait for the server's asynchronous reconciliation journal independently of the client's divergence status.
 
+## 2026-12-07 Evaluate the official Antigravity CLI for external helpers
+
+- Use Google's supported headless CLI as the candidate for Antigravity external helper turns. Google permits third-party clients to invoke the unmodified runtime. Personal Google sign-in belongs to the official runtime and uses the Windows keyring locally.
+- Defer provider implementation until an approved Windows runtime is available and OEP can verify isolated settings, no startup command execution and the required write and web restrictions. The research check found profile directories but no usable CLI in the checked locations. [Proposal](design/PROPOSAL_ANTIGRAVITY_HELPER.md)
+
 ## 2026-12-07 Save Gemini CLI API keys in Windows Credential Manager
 
 - Settings → External Helpers → Gemini CLI → Manage sign-in saves, replaces and removes an API key under the OEP-owned Windows Credential Manager target `OEP/EXTERNAL/GEMINI_API_KEY`. Reuse the WinCred helper with stdin JSON. Hide the controls where the launcher has no credential store and ask for confirmation before removal. Precedence is the saved key, `GEMINI_API_KEY`, Google sign-in when credentials are present, and finally `GOOGLE_API_KEY`. Only the saved key and `GEMINI_API_KEY` override a Google sign-in and hide Sign out. A credential read failure or timeout shows a warning and follows the remaining precedence. Checking status never sends a model prompt. Saving, replacing or removing a key applies from the next turn.
@@ -3653,6 +3658,26 @@ The managed OEP Knowledge Service is listed as coming soon. This slice defines t
 - Gemini’s Code Assist for individuals retirement error points the owner to the API key in Settings and Google AI Studio in both locales. Tests use a synthetic CLI and a unique Windows credential target.
 
 [Gemini CLI settings and dotenv precedence](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/config/settings.ts) · [Gemini API endpoint selection](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/core/src/core/contentGenerator.ts) · [Headless auth validation](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/packages/cli/src/validateNonInterActiveAuth.ts) · [Workspace trust](https://geminicli.com/docs/cli/trusted-folders/) · [Gemini API key authentication](https://github.com/google-gemini/gemini-cli/blob/main/docs/get-started/authentication.mdx)
+
+## 2026-12-07 Keep Antigravity helper execution unavailable pending isolated validation
+
+- The owner reported signing in with Google OAuth. With disposable Windows settings and no copied credentials, `agy` 1.5.25 returned `Authentication required` from ACP `session/new`. Headless startup looked under the redirected home, emitted OAuth diagnostics even with empty stdin, and yielded no authenticated model result.
+- Keep Antigravity helper execution unavailable. An authenticated disposable profile is needed before checking command denial, file writes outside the workspace, URL access, startup customizations and runtime state. Keep ACP as the candidate for a silent sign-in status check.
+- When OEP detects the Gemini Code Assist retirement error, the Gemini CLI card links to both Google’s Antigravity migration guide and the existing AI Studio key setup.
+
+[Windows probe results](design/PROPOSAL_ANTIGRAVITY_HELPER.md#isolated-sign-in-follow-up-2026-12-07) · [Google migration guide](https://antigravity.google/docs/cli/gcli-migration/)
+
+## 2026-12-07 Use an OEP-owned Antigravity ACP profile
+
+- Detect the owner-installed CLI and use ACP for both status and turns. Select the same private profile for sign-in, status and turns with `GEMINI_HOME`, `--gemini-dir` and `--app-data-dir`. Redirect home, app data and temp. The CLI keeps its own sign-in and runtime state. The owner completes Google sign-in in a separate native console using `agy acp --login`. OEP never captures that console’s stdin or output.
+- Bound the version check and ACP status setup. Status uses `initialize` followed by `session/new` with an empty MCP list. A session ID means signed in. ACP error `-32000` means signed out. Other outcomes leave sign-in unknown. A turn creates its own ACP session and sends the prompt over stdin. Discard raw protocol metadata and stderr and retain only assistant text after a successful terminal reply and process receipt. OEP sets no model turn deadline.
+- Use the verified copy and omit project startup paths. Start with a dedicated profile, omit default customizations, and disable telemetry and auto-update. Set accept-edits mode and deny commands, MCP, URL reads, browser execution, URL downloads and tool access to the profile subtree. Select a rejection option if the runtime asks for permission and exposes one. The ACP client offers no terminal or filesystem capabilities. Outside-workspace edits rely on the CLI’s permission handling. Windows Jobs supervise process lifetime. Runtime enforcement, startup behavior and native persistence still require an authenticated Windows check.
+- Keep the 200 KB reply limit on assistant text. Discard oversized non-reply ACP frames through the next newline and continue the turn. Drop thought and tool payloads, add a paragraph break after tool calls, and retain only a classified code for runtime errors. Assemble the reply before masking Google OAuth forms so a credential split across frames stays private.
+- Ask Windows to foreground the sign-in console where supported. The console stays open until the owner finishes or closes it. Poll no-prompt ACP status and recheck when the console closes. Scope sign-in and reset to their provider. A settings rejection may be retried within the same status budget with the workspace access restriction and tool denies intact. Prefer authentication evidence and remember the fallback only after ACP verifies a ready session.
+- Reset waits for active profile users, gives the next sign-in a new native profile name and retries deleting retired profiles at startup. Google Account settings control revocation. Assistants and projects sharing an OEP data folder may share native Antigravity state. OEP disables prompt history where supported. Google documents no CLI setting that disables all native memory or knowledge features.
+- Before closing the chat database, wait for any outstanding Windows helper process-identity updates. A late update could otherwise read the closed run ledger after Gemini completed.
+
+[ACP](https://antigravity.google/docs/cli/acp/) · [CLI permissions](https://antigravity.google/docs/permissions/?tab=cli) · [CLI execution modes](https://antigravity.google/docs/cli/modes/)
 
 ## 2026-12-07 Use the bound project folder for helper messages
 
