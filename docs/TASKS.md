@@ -2039,5 +2039,7 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] Cursor project edits: write OEP's own `.cursor/cli.json` with `deny Write(<path>/**)` for the project and each allowed path, run with `--sandbox enabled`, and verify both live on Windows before Cursor edits come back.
 - [ ] Live check of Codex reading outside the edit area on Windows (review M5).
 - [ ] Review items m2, m6 and m9 and the review nits of 2026-12-07 (see the review thread).
-- [ ] Gemini `grep`/`glob` tools can still read secret-bearing file contents; only `read_file`/`read_many_files` are denied by name.
+- [ ] Gemini `grep_search`, `glob` and wildcard `read_many_files` patterns can still read secret-named files; only `read_file`/`read_many_files` paths are denied by name and by percent escape.
+- [x] Re-review fixes (2026-12-07): Gemini path rules read `file_path` only; `%` denied in write paths and percent escapes in read arguments; relative `replace` denied with project access and the Gemini prompt asks for absolute edit paths; Cursor runs `--mode ask --sandbox enabled` and its help must offer `ask`; the path card warns when a path holds OEP's data folder; queued turns of a project that became confidential are refused at dispatch.
+- [ ] Live check with a signed-in Cursor Agent on Windows: in `--mode ask --sandbox enabled` it still reads the bound project and allowed paths, and neither writes there nor runs a shell command that writes; decide on `--add-dir` from the result.
 - [ ] An edit area path containing `~` or a segment ending in a dot or space blocks every Gemini write (the bypass rules match it); a project file named `oep-deletions.txt` cannot be edited.
