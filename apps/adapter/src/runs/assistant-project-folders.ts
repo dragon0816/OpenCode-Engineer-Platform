@@ -1221,7 +1221,7 @@ export class ProjectFolders {
       catch { throw new HttpError(503, 'unavailable'); }
       this.fileWatches.set(scope, watch);
     }
-    invalidate();
+    this.fileCaches.get(scope)?.resumeWatching();
     return watch.add(listener);
   }
 
