@@ -124,7 +124,7 @@ test('the project panel works in Chromium at 390 px and 1440 px in English and T
     await page.ready("[...document.querySelectorAll('#panel-tabs [role=tab]')].some(tab => tab.textContent.includes('Synthetic finished task')) || " +
       "[...document.querySelectorAll('#panel-tabs [role=tab]')].some(tab => tab.textContent.includes('Synthetic queued task'))");
 
-    await t.test('a stalled Git push can be cancelled after reloading the page', async () => {
+    await t.test('a stalled Git push remains cancellable after a reload and a failed status poll', async () => {
       const marker = join(scratch, 'ssh-started');
       const ssh = join(scratch, 'stall-ssh.mjs');
       writeFileSync(ssh, `import { writeFileSync } from 'node:fs';
@@ -145,10 +145,25 @@ setInterval(() => {}, 60000);
       await page.ready(`!document.documentElement.dataset.beforeReload && ${query(projectLink)}?.checkVisibility() && !document.querySelector('#new-session')?.disabled`, 24_000);
       await click(projectLink);
       await wait('#project-panel-toggle');
+      await page.evaluate(`(() => {
+        const originalFetch = window.fetch;
+        let polls = 0;
+        window.fetch = (url, options) => {
+          if (String(url).endsWith('/project-git') && JSON.parse(options?.body ?? '{}').action === 'status') {
+            document.documentElement.dataset.fixtureGitPoll = String(++polls);
+            if (polls === 2) return Promise.resolve(new Response('{}', { status: 503 }));
+          }
+          return originalFetch(url, options);
+        };
+      })()`);
       await click('#project-panel-toggle');
       await wait('[data-project-git-cancel]');
+      await page.ready('Number(document.documentElement.dataset.fixtureGitPoll) >= 3');
+      await page.ready(`${query('#project-panel-git-status')}?.textContent === 'Running Git…'`);
       await click('[data-project-git-cancel]');
       await wait('#project-panel-git select');
+      assert.equal(await page.evaluate(`${query('#project-panel-git')}.hasAttribute('aria-busy')`), false);
+      assert.equal(await page.evaluate(query('[data-project-git-cancel]') + ' === null'), true);
       assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
       git('remote', 'set-url', 'origin', remote);
       await page.evaluate(`${push}.click()`);

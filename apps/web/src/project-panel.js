@@ -279,15 +279,17 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
       const info = await gitRequest(state.entry, { action: 'status' }, state.abort.signal);
       if (view !== state) return;
       if (info.operationId) {
-        if (state.resumedOperation !== info.operationId) {
+        const changed = state.resumedOperation !== info.operationId;
+        if (changed) {
           state.resumedCancel?.remove();
           state.resumedOperation = info.operationId;
           state.resumedCancel = cancelControl(state, info.operationId);
           git.replaceChildren();
           git.disabled = true;
           git.setAttribute('aria-busy', 'true');
-          setStatus(message('projectPanel.working'));
         }
+        if (changed || state.gitPollFailed) setStatus(message('projectPanel.working'));
+        state.gitPollFailed = false;
         state.gitPoll = setTimeout(() => void loadGit(state), 750);
         return;
       }
@@ -305,6 +307,10 @@ export function bindProjectPanel({ node, action, openChanges, openRun }) {
       if (view === state) {
         git.replaceChildren();
         setStatus(errorText(error));
+        if (state.resumedOperation) {
+          state.gitPollFailed = true;
+          state.gitPoll = setTimeout(() => void loadGit(state), 750);
+        }
       }
     }
   }
