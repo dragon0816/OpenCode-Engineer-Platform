@@ -15,6 +15,12 @@
 - [x] 確認 Google 支援並允許第三方使用官方 CLI 的無介面模式與 ACP。完成 Windows 唯讀檢查及 OEP 權限對照。 [提案](design/PROPOSAL_ANTIGRAVITY_HELPER.md) · [決策紀錄](DECISIONS.md#2026-12-07-evaluate-the-official-antigravity-cli-for-external-helpers)
 - [ ] 取得擁有者核准安裝官方 Windows CLI，或取得既有執行檔路徑。確認 Google 登入、啟動設定隔離、命令封鎖、工作副本外寫入限制及網頁存取限制後，再實作幫手及 Gemini CLI 錯誤提示。
 
+### Gemini CLI API 金鑰（2026-12-07）
+
+- [x] 雙語設定支援儲存、輪替和移除 Gemini API 金鑰。使用 Windows 認證管理員，並以存放的金鑰、環境變數和 Google 登入為優先順序。
+- [x] 本機狀態檢查、停用個人 Google 登入的錯誤提示，以及合成 CLI 與雙語 Chromium 測試。 [使用說明](help/usage/settings-providers.md#gemini-cli) · [決策](DECISIONS.md#2026-12-07-save-gemini-cli-api-keys-in-windows-credential-manager)
+- [ ] 使用 Google AI Studio 的實際金鑰確認模型請求成功。
+
 ### 多來源知識庫（2026-12-05）
 
 - [x] 新增可與 BI 知識庫並存的 `oep.kb-sources` 套件，沿用既有轉檔、卡片、審核、證據、基準測試與問答。

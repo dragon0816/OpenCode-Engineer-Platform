@@ -9,7 +9,7 @@ const semver = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
 export const validCliVersion = (provider: Provider, version: unknown): version is CliVersion =>
   typeof version === 'string' && (provider === 'cursor_agent' ? cursorVersion : semver).test(version);
 export type LoginState = 'unknown' | 'signedIn' | 'signedOut' | 'probeFailed' | 'reauthRequired';
-export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' } | { action: 'key'; key: string };
+export type HelperAuthAction = { action: 'cli' | 'device' | 'logout' | 'remove-key' } | { action: 'key'; key: string };
 // Why the last check could not finish: it ran out of time, or the CLI could not be started or read. It carries no
 // paths or provider output.
 export type HelperIssue = 'timeout' | 'failed' | 'options-probe-failed' | 'options-probe-timeout';
@@ -19,6 +19,10 @@ export type HelperStatus = {
   login: LoginState;
   version?: CliVersion;
   account?: string;
+  geminiKeySource?: 'stored' | 'environment' | 'google-environment';
+  geminiKeyStorage?: true;
+  geminiKeyReadFailed?: true;
+  geminiGoogleSignInDiscontinued?: boolean;
   /**
    * Set when this version of the CLI does not accept what OEP passes on a run (see cliArgumentChecks): the CLI's own
    * sanitized words, or the options its help does not list. Found before the owner's first turn, without a model call.
@@ -33,9 +37,10 @@ export const helperReady = (status: HelperStatus) => status.installation === 'de
 // A CLI that rejects the arguments is still offered (it is a warning, not a gate): the check reads the CLI's help, and a
 // CLI may accept more than its help lists.
 export const helperDoctorReason = (status: HelperStatus) => status.issue ?? (status.installation === 'missing' ? 'not-found' :
-  status.installation === 'unsupported' ? 'failed' : status.installation === 'detected' && status.login !== 'signedIn' ? 'signed-out' :
+  status.installation === 'unsupported' ? 'failed' : status.geminiKeyReadFailed ? 'gemini-key-read-failed' :
+    status.installation === 'detected' && status.login !== 'signedIn' ? 'signed-out' :
     status.arguments ? 'arguments-rejected' : undefined);
-export const helperDoctorState = (status: HelperStatus) => helperReady(status) && !status.arguments && !status.issue ? 'ok' :
+export const helperDoctorState = (status: HelperStatus) => helperReady(status) && !helperDoctorReason(status) ? 'ok' :
   helperDoctorReason(status) ? 'degraded' : 'unknown';
 
 const codexAuth = ['-c', 'cli_auth_credentials_store="keyring"'];
@@ -90,9 +95,13 @@ export function helperEnvironment(provider: Provider, owner: NodeJS.ProcessEnv, 
     if (provider === 'gemini_cli') environment.NO_BROWSER = 'true';
     if (provider === 'cursor_agent') environment.NO_OPEN_BROWSER = '1';
   }
-  // Without a Gemini API key, Gemini CLI signs in with Google.
-  const key = Object.keys(environment).some((name) => /^(?:GEMINI|GOOGLE)_API_KEY$/i.test(name));
-  if (provider === 'gemini_cli' && operation !== 'probe' && !key) environment.GOOGLE_GENAI_USE_GCA = 'true';
+  if (provider === 'gemini_cli') {
+    // The direct launcher injects one selected key for a run. Probes and explicit Google sign-in receive neither key.
+    for (const name of Object.keys(environment)) {
+      if (/^(?:GEMINI_API_KEY|GOOGLE_API_KEY|GOOGLE_GENAI_USE_GCA)$/i.test(name)) delete environment[name];
+    }
+    if (operation !== 'probe') environment.GOOGLE_GENAI_USE_GCA = 'true';
+  }
   return environment;
 }
 
@@ -212,17 +221,20 @@ function object(input: string): Record<string, unknown> {
 const accountEmail = (email: unknown) => typeof email === 'string' && email.length <= 254 &&
   /^[a-z\d.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z\d-]+(?:\.[a-z\d-]+)+$/i.test(email) ? email : undefined;
 
-export function cliLoginDetails(provider: Provider, exit: number, output: string): Pick<HelperStatus, 'login' | 'account'> {
+export function cliLoginDetails(provider: Provider, exit: number, output: string): Pick<HelperStatus, 'login' | 'account' | 'geminiKeySource' | 'geminiKeyReadFailed'> {
   const value = output.trim();
   if (provider === 'gemini_cli') {
     // The helper launcher's own answer: the Gemini auth type it would use, and the Google account Gemini recorded.
     try {
-      const { authType, account } = object(value);
+      const { authType, account, keySource, keyReadFailed } = object(value);
+      const warning = keyReadFailed === true ? { geminiKeyReadFailed: true as const } : {};
       if (exit === 0 && (authType === 'oauth-personal' || authType === 'gemini-api-key')) {
         const email = authType === 'oauth-personal' ? accountEmail(account) : undefined;
-        return { login: 'signedIn', ...(email && { account: email }) };
+        return { login: 'signedIn', ...warning, ...(email && { account: email }),
+          ...(authType === 'gemini-api-key' && (keySource === 'stored' || keySource === 'environment' || keySource === 'google-environment') &&
+            { geminiKeySource: keySource }) };
       }
-      if (exit === 1 && authType === 'none') return { login: 'signedOut' };
+      if (exit === 1 && authType === 'none') return { login: 'signedOut', ...warning };
     } catch { /* Discard raw status output. */ }
     return { login: 'probeFailed' };
   }

@@ -7,6 +7,7 @@ import { HttpError } from './errors.ts';
 import type { WebMessageCode } from './messages.ts';
 import type { HelperAuthAction } from '../runs/external-cli.ts';
 import { isBrowserCode } from '../runs/external-login.ts';
+import { geminiKeyFormat } from '../runs/external-gemini-auth.ts';
 
 const namedGate = new Set(['external-confidential', 'external-secret', 'external-changed']);
 // Failures with an additional safe explanation, and their corresponding messages.
@@ -15,6 +16,7 @@ const quoted: Record<HelperFailureCode | 'external-cli-failed' | 'external-cli-i
   'external-cli-arguments': 'external-cli-arguments-detail', 'external-cli-quota': 'external-cli-quota-detail',
   'external-cli-sign-in': 'external-cli-sign-in-detail', 'external-cli-rate-limited': 'external-cli-rate-limited-detail',
   'external-cli-model-error': 'external-cli-model-error-detail', 'external-cli-network': 'external-cli-network-detail',
+  'external-cli-gemini-google-discontinued': 'external-cli-gemini-google-discontinued-detail',
   'external-cli-failed': 'external-cli-failed-detail', 'external-cli-invalid-output': 'external-cli-invalid-output-detail',
 };
 export const externalError = (error: DelegationError) => {
@@ -51,8 +53,9 @@ export function helperAuth(input: Record<string, unknown>) {
       exchange !== undefined && (!id(exchange) || action !== 'cli' && action !== 'device') ||
       (provider === 'cursor_agent' || provider === 'gemini_cli') && action === 'cli' && !id(exchange)) throw invalidExternal();
   let request: HelperAuthAction;
-  if (action === 'key' && typeof key === 'string' && /^[\x21-\x7e]{8,1024}$/.test(key)) request = { action, key };
+  if (action === 'key' && typeof key === 'string' && geminiKeyFormat.test(key)) request = { action, key };
   else if ((action === 'cli' || action === 'logout') && key === undefined) request = { action };
+  else if (provider === 'gemini_cli' && action === 'remove-key' && key === undefined) request = { action };
   else if (provider === 'codex_cli' && action === 'device' && id(exchange) && key === undefined) request = { action };
   else throw invalidExternal();
   return { provider, request, exchange: typeof exchange === 'string' ? exchange : undefined };

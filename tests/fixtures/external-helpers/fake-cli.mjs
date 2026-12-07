@@ -2,8 +2,10 @@
 // node fake-cli.mjs <provider> <mode> <CLI arguments>.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
+import { parseEnv } from 'node:util';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parse } from '@iarna/toml';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +14,7 @@ const [provider, mode, ...flags] = process.argv.slice(2);
 const file = fileURLToPath(import.meta.url);
 const cursor = provider === 'cursor_agent';
 const gemini = provider === 'gemini_cli';
+const geminiKey = gemini ? process.env.GEMINI_API_KEY : undefined;
 const legacyCodex = mode === 'legacy-codex';
 const legacyGemini = mode === 'legacy-gemini';
 const geminiHelpFailed = mode === 'gemini-help-failed';
@@ -28,10 +31,12 @@ if (provider === 'grandchild') {
   child.once('spawn', () => writeFileSync('child-ready.txt', JSON.stringify([process.pid, child.pid])));
   setInterval(() => {}, 1000);
 } else if (flags.includes('--version')) {
+  if (gemini) assert.equal(Boolean(geminiKey || process.env.GOOGLE_API_KEY), false);
   if (mode === 'no-version') console.log('synthetic unrecognized version');
   else console.log(cursor ? '2026.11.22-e9042b2' : provider === 'codex_cli' ? (legacyCodex ? 'codex-cli 0.81.0' : 'codex-cli 1.2.3') :
     gemini ? (legacyGemini ? '0.59.0' : policyOnlyGemini ? '0.58.0' : '0.72.0') : '2.1.248 (Claude Code)');
 } else if (flags.includes('--help')) {
+  if (gemini) assert.equal(Boolean(geminiKey || process.env.GOOGLE_API_KEY), false);
   // OEP asks whether this version accepts a run's arguments. A CLI that checks them first rejects one it does not
   // know; the others print their help, which lists the options they have.
   const passed = flags.filter(flag => /^--[a-z]/.test(flag) && flag !== '--help');
@@ -112,7 +117,32 @@ if (provider === 'grandchild') {
     if (mode === 'gemini-proxy') assert.equal(process.env.HTTPS_PROXY, 'http://proxy.example.test:8080');
     if (!searchOnly) assert.equal(process.env.HTTPS_PROXY, '');
     assert.equal(process.env.NO_BROWSER, 'true');
-    assert.equal(process.env.GOOGLE_GENAI_USE_GCA, 'true');
+    if (geminiKey) {
+      const sha = createHash('sha256').update(geminiKey).digest('hex');
+      assert.equal(sha, process.env.SYNTHETIC_GEMINI_KEY_DIGEST);
+      assert.equal(process.argv.some(arg => arg.includes(geminiKey)), false);
+      assert.equal(task.includes(geminiKey), false);
+      assert.equal(process.env.GOOGLE_API_KEY, undefined);
+      assert.equal(process.env.GOOGLE_GENAI_USE_GCA, undefined);
+      assert.equal(process.env.GOOGLE_GENAI_USE_VERTEXAI, undefined);
+      assert.equal(process.env.GEMINI_RESTRICTED_MODE, undefined);
+      // Like Gemini, dotenv only supplies values the child environment does not already define.
+      const dotenv = join(process.env.USERPROFILE, '.gemini', '.env');
+      if (existsSync(dotenv)) {
+        for (const [key, value] of Object.entries(parseEnv(readFileSync(dotenv, 'utf8')))) process.env[key] ??= value;
+      }
+      assert.equal(process.env.GOOGLE_GEMINI_BASE_URL, '');
+      // Gemini reads a trusted workspace setting over the user's auth selection and keeps system policy above both.
+      assert.equal(process.env.GEMINI_CLI_TRUST_WORKSPACE, 'true');
+      const source = readFileSync(join('.gemini', 'settings.json'), 'utf8');
+      assert.equal(source.includes(geminiKey), false);
+      const user = JSON.parse(readFileSync(join(process.env.USERPROFILE, '.gemini', 'settings.json'), 'utf8'));
+      const workspace = JSON.parse(source);
+      const system = JSON.parse(readFileSync(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH, 'utf8'));
+      assert.equal(user.security.auth.selectedType, 'oauth-personal');
+      assert.equal(system.security.auth.enforcedType, 'gemini-api-key');
+      assert.equal(system.security.auth.selectedType ?? workspace.security.auth.selectedType ?? user.security.auth.selectedType, 'gemini-api-key');
+    } else assert.equal(process.env.GOOGLE_GENAI_USE_GCA, 'true');
   } else if (cursor) {
     assert.deepEqual(flags, ['--print', '--output-format', 'json', '--sandbox', 'disabled']);
     assert.equal(process.env.NO_OPEN_BROWSER, '1');
@@ -140,6 +170,9 @@ if (provider === 'grandchild') {
   // The helper runs with the owner's environment, minus OEP's own variables, in the run's work folder.
   assert.equal(Object.keys(process.env).some((key) => key.toUpperCase().startsWith('OEP_')), false);
   assert.equal(process.env.NODE_OPTIONS, undefined);
+  if (geminiKey && task.includes('leave extra Gemini settings')) {
+    writeFileSync(join('.gemini', 'synthetic-extra.txt'), 'Keep this Gemini file');
+  }
   appendFileSync(join(process.env.USERPROFILE, 'runs.jsonl'), JSON.stringify({ provider, user: userInfo().username, cwd: process.cwd(),
     ownerSetting: process.env.SYNTHETIC_OWNER_SETTING }) + '\n');
   if (task.includes('probe boundaries')) {
@@ -153,6 +186,8 @@ if (provider === 'grandchild') {
     'sign-in': "Authentication required. Please run the login command again. Credentials file: C:\\Users\\synthetic-owner\\.helper\\auth.json",
     'rate limit': '429 Too Many Requests: rate limit reached, try again in 20s. Authorization: Bearer syntheticbearervalue123',
     'model error': 'The model `synthetic-model` does not exist or you do not have access to it. Request ID: 0123456789abcdef0123456789abcdef',
+    'code assist retirement': 'This client is no longer supported for Gemini Code Assist for individuals. Migrate to Antigravity.',
+    'key error': `Authentication failed, credential echo: ${geminiKey}`,
   };
   const failure = Object.keys(reported).find(kind => task.includes('reports ' + kind));
   if (failure) {
@@ -163,7 +198,10 @@ if (provider === 'grandchild') {
       emit({ type: 'turn.started' });
       emit({ type: 'error', message: text });
       emit({ type: 'turn.failed', error: { message: text } });
-    } else if (gemini) console.log(JSON.stringify({ error: { type: 'Error', message: text, code: 1 } }, null, 2));
+    } else if (gemini) {
+      if (geminiKey) console.error('Authentication failed, credential echo: ' + geminiKey);
+      console.log(JSON.stringify({ error: { type: 'Error', message: text, code: 1 } }, null, 2));
+    }
     else if (cursor) console.error('Error: ' + text + '\n    at run (file:///C:/synthetic/cli.js:10:5)');
     else emit({ type: 'result', subtype: 'success', is_error: true, result: text });
     process.exitCode = 1;
@@ -189,6 +227,7 @@ if (provider === 'grandchild') {
     }
     if (task.includes('hang')) setInterval(() => {}, 1000);
     else {
+      if (geminiKey) mkdirSync('folder', { recursive: true });
       writeFileSync('folder/Example.txt', 'Synthetic verified modification\r\n');
       writeFileSync('added.txt', 'Synthetic added file');
       if (task.includes('alternate stream')) writeFileSync('added.txt:hidden', 'Synthetic ignored stream');
@@ -201,7 +240,14 @@ if (provider === 'grandchild') {
         emit({ type: 'item.completed', item: { type: 'agent_message', text: reply } });
         emit({ type: 'turn.completed' });
       } else if (gemini) {
-        console.log(JSON.stringify({ session_id: 'synthetic', response: reply, stats: { tools: { totalCalls: 2 } } }, null, 2));
+        const response = geminiKey ? 'Synthetic credential echo: ' + geminiKey : reply;
+        const frame = JSON.stringify({ session_id: 'synthetic', response, stats: { tools: { totalCalls: 2 } } });
+        if (geminiKey) {
+          const split = frame.indexOf('Synthetic credential echo: ') + 'Synthetic credential echo: '.length + 5;
+          process.stdout.write(frame.slice(0, split));
+          await new Promise(resolve => setTimeout(resolve, 50));
+          process.stdout.write(frame.slice(split) + '\n');
+        } else console.log(frame);
       } else emit({ type: 'result', subtype: 'success', is_error: false, result: reply });
     }
   }
