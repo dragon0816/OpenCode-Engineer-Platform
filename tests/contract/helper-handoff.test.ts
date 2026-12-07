@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import { startGateway } from '../../apps/adapter/src/opencode/gateway.ts';
 import { historyLimitDefaults, turnMarker } from '../../apps/adapter/src/opencode/turn-limits.ts';
 import {
-  conversationTurns, gatewayHelperTurns, helperHandoff, recentMessages, resumableTurn, withHelperTurns, type TranscriptMessage,
+  conversationTurns, gatewayHelperTurns, handoffText, helperHandoff, maskBlockedSecrets, recentMessages, resumableTurn, withHelperTurns,
+  type TranscriptMessage,
 } from '../../apps/adapter/src/runs/helper-handoff.ts';
 import type { RunRecord } from '../../packages/contracts/src/run.ts';
 
@@ -14,6 +15,8 @@ const gatewayKey = 'sk-synthetic-' + randomBytes(12).toString('hex');
 const plantedSecret = 'sk-proj-' + 'Q7x'.repeat(10);
 const scope = 'synthetic-scope';
 const identity = (text: string) => text;
+// Built in parts so the repository's secret scan does not take the synthetic key lines for real ones.
+const keyLine = (edge: 'BEGIN' | 'END', kind = '') => ['-----' + edge, kind + 'PRIVATE KEY-----'].join(' ');
 
 const gateway = (id: string, submissionID: string, extra: Partial<RunRecord> = {}): RunRecord => ({ id, state: 'verified', createdAt: 1,
   workspace: 'synthetic', mode: 'web-chat', alias: 'gpt-5.4-mini', submissionID, sessionID: 'upstream', retries: 0, errors: [], ...extra } as RunRecord);
@@ -92,6 +95,8 @@ test('the size bound keeps the most recent messages and says how many earlier on
   const long = recentMessages([{ speaker: 'Codex', text: 'start ' + 'x'.repeat(100) + ' end' }], 50);
   assert.equal(long.omitted, 0);
   assert.ok(long.kept[0].text.startsWith('…') && long.kept[0].text.endsWith(' end') && long.kept[0].text.length <= 50);
+  // As written into the prompt (brackets, newline, and the blank line before the next part: 5 characters), it fills the bound exactly.
+  assert.equal(`[Codex]\n${long.kept[0].text}\n\n`.length, 50);
   // The default bound is generous: a short conversation is handed over whole.
   assert.equal(helperHandoff({ turns: conversationTurns(runs.slice(0, 3), 'none'), resumed: false, redact: identity })!.record.omitted, 0);
 });
@@ -125,7 +130,8 @@ test('a Gateway request carries helper turns as messages before the Gateway turn
   const [g1, current] = [randomUUID(), randomUUID()];
   const runs = [helper('h0', 'Synthetic opening question', 'Synthetic opening answer'), gateway(g1, 'm1'),
     helper('h1', 'Synthetic helper question', `Synthetic helper answer ${plantedSecret}`),
-    gateway('lost', 'never-received', { unsubmitted: true, state: 'failed' }), gateway(current, 'm3', { state: 'running' })];
+    // A Gateway turn missing from OpenCode's transcript, though OEP did not mark it unsubmitted.
+    gateway('lost', 'never-received', { state: 'failed' }), gateway(current, 'm3', { state: 'running' })];
   const marker = turnMarker(current);
   relay.setTurnBoundary({ id: current, marker, limits: historyLimitDefaults, signal: new AbortController().signal,
     helperTurns: () => gatewayHelperTurns(runs, current, relay.redact) });
@@ -146,20 +152,79 @@ test('a Gateway request carries helper turns as messages before the Gateway turn
     'user: [Owner to Codex]', 'assistant: [Codex]',
     'user: Synthetic gateway question' + turnMarker(g1).split('\n')[0],
     'assistant: Synthetic gateway answer',
-    // The Gateway turn OpenCode never received is skipped for the next one, the current turn.
+    // The Gateway turn missing from the request does not drop the exchange before it: it goes before the next one present.
     'user: [Owner to Codex]', 'assistant: [Codex]',
     'user: Synthetic current question' + marker.split('\n')[0],
   ]);
   assert.equal(forwarded[2].content, '[Codex]\nSynthetic opening answer');
   assert.equal(JSON.stringify(forwarded).includes(plantedSecret), false);
-  // The history window left the first Gateway turn out: the helper turn before it is left out as well, the later one stays.
+  // The history window left the first Gateway turn out: helper exchanges do not count against the window, so both move
+  // before the current turn, in order.
   const windowed = await ask([system, now]);
   assert.deepEqual(windowed.map(({ content }) => String(content).split('\n').slice(0, 2).join(' ').trim()), ['System',
+    '[Owner to Codex] Synthetic opening question', '[Codex] Synthetic opening answer',
     '[Owner to Codex] Synthetic helper question', '[Codex] Synthetic helper answer 〔憑證已遮蔽〕', 'Synthetic current question']);
 });
 
+test('helper turns whose message never reached the helper, or that the owner took back, are not handed over', () => {
+  const runs = [helper('h1', 'Synthetic delivered question', 'Synthetic delivered answer'),
+    helper('h2', 'Synthetic unsent question', undefined, { state: 'failed', unsubmitted: true }),
+    helper('h3', 'Synthetic restored question', undefined, { state: 'cancelled', unsubmitted: true, restored: 'r1' }),
+    helper('h4', 'Synthetic taken back', undefined, { state: 'failed', restored: 'r2' }), gateway('now', 'm1', { state: 'running' })];
+  assert.deepEqual(conversationTurns(runs, 'now').map(({ runId }) => runId), ['h1']);
+  assert.deepEqual(gatewayHelperTurns(runs, 'now', identity).map(({ runId }) => runId), ['h1']);
+  // An unsent turn of the same helper changed no native session, so the helper still continues its own.
+  const later = [...runs.slice(0, 4), helper('next', '', undefined)];
+  assert.equal(resumableTurn(later, 'next', 'codex_cli', scope)?.session, runs[0].external!.helperSession!.id);
+});
+
+test('a private key block is masked whole, wherever it appears', () => {
+  const body = ['MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDsynthetic', 'c3ludGhldGljLWtleS1ib2R5LWxpbmUtdHdvLW9ubHk=',
+    'ZW5kIG9mIHN5bnRoZXRpYyBwcml2YXRlIGtleSBib2R5'];
+  const pem = [keyLine('BEGIN'), ...body, keyLine('END')].join('\n');
+  const runs = [gateway('g1', 'm1'), helper('now', '', undefined)];
+  const transcript = [user('m1', 'g1', 'Synthetic key question'), assistant('m2', `Here is the key:\n${pem}\nKeep it safe.`)];
+  const { prompt } = helperHandoff({ turns: conversationTurns(runs, 'now', transcript), resumed: false, redact: identity })!;
+  for (const line of [...body, 'BEGIN PRIVATE KEY', 'END PRIVATE KEY']) assert.equal(prompt.includes(line), false, line);
+  assert.match(prompt, /Here is the key:\n〔已遮蔽〕\nKeep it safe\./);
+  // A block without its END line is masked to the end of the text.
+  assert.equal(handoffText(`Start\n${keyLine('BEGIN', 'RSA ')}\n${body[0]}\n${body[1]}`, identity), 'Start\n〔已遮蔽〕');
+});
+
+test('the last masking step catches what the helper input check calls a secret', () => {
+  // Called directly: removing the helper input check's pattern from this step makes these fail. The earlier
+  // delegation-summary masking also catches token shapes, so through handoffText only the private key needs this step.
+  const token = 'sk-proj-' + 'Q7x'.repeat(10);
+  const github = 'ghp_' + 'a1'.repeat(18);
+  assert.equal(maskBlockedSecrets(`Use ${token} now`), 'Use 〔已遮蔽〕 now');
+  assert.equal(maskBlockedSecrets(`"${github}"`), '"〔已遮蔽〕"');
+  assert.equal(maskBlockedSecrets(keyLine('BEGIN', 'EC ')), '〔已遮蔽〕');
+  assert.equal(maskBlockedSecrets('An ordinary sentence about sk-learn.'), 'An ordinary sentence about sk-learn.');
+});
+
+test('each text of a delegation result is sanitized before it is written as JSON', () => {
+  const token = 'sk-proj-' + 'Z9y'.repeat(10);
+  const delegations = [{ delegationId: 'd1', specialist: 'Synthetic writer', status: 'succeeded',
+    summary: `Wrote the report.\n${token}\nDone.`, fileIds: ['f1'], reasonDetail: `${keyLine('BEGIN')}\nc3ludGhldGlj\n${keyLine('END')}` }];
+  const { prompt } = helperHandoff({ turns: [], delegations, resumed: false, redact: identity })!;
+  assert.equal(prompt.includes(token), false);
+  assert.equal(prompt.includes('c3ludGhldGlj'), false);
+  assert.ok(prompt.includes(JSON.stringify(`Wrote the report.\n〔憑證已遮蔽〕\nDone.`)), prompt);
+  assert.ok(prompt.includes('"fileIds":["f1"]'));
+});
+
+test('a shortened helper exchange keeps its speaker line', () => {
+  const exchange = { runId: 'h1', before: ['current'], messages: [
+    { role: 'user' as const, content: '[Owner to Codex]\n' + 'q'.repeat(500) + ' question end' },
+    { role: 'assistant' as const, content: '[Codex]\n' + 'a'.repeat(500) + ' answer end' }] };
+  const { messages: result } = withHelperTurns([{ role: 'user', content: 'Current' }], [exchange], () => 0, 200);
+  assert.match(String(result[0].content), /^\[Owner to Codex\]\n….* question end$/s);
+  assert.match(String(result[1].content), /^\[Codex\]\n….* answer end$/s);
+  assert.ok(String(result[0].content).length <= 100 && String(result[1].content).length <= 100);
+});
+
 test('helper exchanges in a Gateway request are bounded, whole and counted', () => {
-  const exchanges = Array.from({ length: 5 }, (_, index) => ({ runId: 'h' + index, before: [{ id: 'current', required: true }],
+  const exchanges = Array.from({ length: 5 }, (_, index) => ({ runId: 'h' + index, before: ['current'],
     messages: [{ role: 'user' as const, content: `[Owner to Codex]\nQ${index} ` + 'q'.repeat(400) },
       { role: 'assistant' as const, content: `[Codex]\nA${index} ` + 'a'.repeat(400) }] }));
   const messages = [{ role: 'user', content: 'Current' }];

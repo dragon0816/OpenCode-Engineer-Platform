@@ -699,12 +699,16 @@ test('a helper turn after a Gateway turn is handed the earlier exchange, sanitiz
   const gatewayUrl = 'https://gateway.example.invalid/v1';
   const gatewayKey = 'synthetic-gateway-key-' + randomUUID();
   const plantedSecret = 'sk-proj-' + 'Q7x'.repeat(10);
+  // A synthetic private key block: no line of its body may reach the helper.
+  const keyBody = ['MIIEvQIBADANBgkqhkiG9w0BAQEFAASCsyntheticE2E', 'c3ludGhldGljLWUyZS1rZXktYm9keS1saW5l'];
+  // Built in parts so the repository's secret scan does not take the synthetic key lines for real ones.
+  const keyBlock = [['-----BEGIN', 'PRIVATE KEY-----'].join(' '), ...keyBody, ['-----END', 'PRIVATE KEY-----'].join(' ')].join('\n');
   const transcript: object[] = [];
   const helper = await helperChat('codex_cli', { transcript: () => [...transcript].reverse(),
     // Stands in for the relay's redaction, which knows the Gateway URL and keys.
     redact: text => text.replaceAll(gatewayUrl, '[gateway]').replaceAll(gatewayKey, '[key]') });
   try {
-    gatewayTurn(helper, transcript, 'Synthetic gateway question', `Synthetic gateway answer via ${gatewayUrl} with ${gatewayKey} and ${plantedSecret}`);
+    gatewayTurn(helper, transcript, 'Synthetic gateway question', `Synthetic gateway answer via ${gatewayUrl} with ${gatewayKey} and ${plantedSecret}\n${keyBlock}`);
     const turn = await helper.submit('Synthetic follow-up');
     const result = await turn.complete;
     assert.equal(result.state, 'verified', JSON.stringify(result.external?.issue));
@@ -714,7 +718,7 @@ test('a helper turn after a Gateway turn is handed the earlier exchange, sanitiz
     assert.match(task, /\[LLM Gateway gpt-5\.4-mini\]\nSynthetic gateway answer via \[gateway\] with \[key\] and 〔憑證已遮蔽〕/);
     assert.ok(task.endsWith("The owner's current message:\n\nSynthetic follow-up"), task);
     for (const hidden of ['Synthetic appended context', 'Synthetic hidden reasoning', 'Synthetic tool output', gatewayUrl, 'gateway.example.invalid',
-      gatewayKey, plantedSecret]) assert.equal(task.includes(hidden), false, hidden);
+      gatewayKey, plantedSecret, ...keyBody, 'PRIVATE KEY']) assert.equal(task.includes(hidden), false, hidden);
     assert.deepEqual(result.external?.handoff, { messages: 2, omitted: 0, resumed: false });
     assert.deepEqual(publicRun(result).helperHandoff, { messages: 2, omitted: 0, resumed: false });
   } finally { await helper.close(); }

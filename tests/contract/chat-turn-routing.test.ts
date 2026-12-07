@@ -1047,7 +1047,7 @@ test('a Gateway turn after a helper turn gives the relay that exchange for its h
     await running(session, next.text);
     const exchanges = runtime.boundary(next.id).helperTurns?.() ?? [];
     assert.deepEqual(exchanges.map(({ runId, before, messages }) => ({ runId, before, messages })), [{ runId: helper,
-      before: [{ id: next.id, required: true }], messages: [{ role: 'user', content: '[Owner to Codex]\nSynthetic helper question' },
+      before: [next.id], messages: [{ role: 'user', content: '[Owner to Codex]\nSynthetic helper question' },
         { role: 'assistant', content: '[Codex]\nSynthetic helper answer' }] }]);
   } finally { finish(); }
   await until(() => store.get(next.id).state === 'verified');
