@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import { parentPort, Worker, workerData } from 'node:worker_threads';
 import { idPattern, loadConfig, loopback, readSecrets } from './config.ts';
 import { acquireRoot, backup, connectLauncher, deploy, namedTunnel, restore, serviceXml, withRootOffline } from './operations.ts';
@@ -31,11 +32,17 @@ async function scan() {
   if (message) throw new Error(message);
 }
 
+/** The Windows account recorded in the member audit. */
+function operatorAccount() {
+  const user = userInfo().username;
+  return process.env.USERDOMAIN ? process.env.USERDOMAIN + '\\' + user : user;
+}
+
 async function local(path: string, method: string, name?: string) {
   const config = loadConfig();
   const response = await fetch(config.internalOrigin + '/control/' + path, {
     method, headers: { authorization: 'Bearer ' + readSecrets(config).control, 'content-type': 'application/json' },
-    body: name === undefined ? undefined : JSON.stringify({ name }), signal: AbortSignal.timeout(120_000),
+    body: name === undefined ? undefined : JSON.stringify({ name, actor: operatorAccount() }), signal: AbortSignal.timeout(120_000),
   }).catch(() => { throw new Error('Could not connect to the local KB server control listener.'); });
   const value = await response.json();
   if (!response.ok) throw new Error(typeof value.error === 'string' ? value.error : 'Operator request failed.');
@@ -105,6 +112,7 @@ async function main() {
   }
   if (command === 'member') {
     if (action === 'list') { await local('member', 'GET'); return; }
+    if (action === 'history') { await local('member/history', 'GET'); return; }
     if ((action === 'add' || action === 'revoke' || action === 'enable') && argument) {
       await local('member/' + action, 'POST', argument); return;
     }
@@ -142,7 +150,7 @@ async function main() {
     return;
   }
   throw new Error('Usage: kb-server download | deploy <install-dir> | serve | stop | status | cert renew | secure-data-root | ' +
-    'member add|enable|revoke|connect-code <name> | member list | refs history <kb> | backup <new-dir> | restore <backup-dir> | ' +
+    'member add|enable|revoke|connect-code <name> | member list | member history | refs history <kb> | backup <new-dir> | restore <backup-dir> | ' +
     'install-service <install-dir> | tunnel config <uuid> <credentials-file> | tunnel quick | pin [winsw]');
 }
 

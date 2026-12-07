@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
+import { userInfo } from 'node:os';
 import { promisify } from 'node:util';
 import { gitBodyLimit, loadConfig, loopback, readSecrets, type Config } from '../../apps/kb-server/src/config.ts';
 import { backup, connectLauncher, namedTunnel } from '../../apps/kb-server/src/operations.ts';
@@ -529,6 +530,18 @@ test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }
     const added = await connectCode('code-editor');
     assert.equal(JSON.parse((await tlsGet('/v1/kbs/' + kb.id, added)).body).kbId, kb.kbId);
     await assert.rejects(cli(restored, 'member', 'connect-code', 'Not-Valid'), /Invalid member name/);
+    // Member operations are audited with the Windows account, member, action and time, and never a token.
+    const account = process.env.USERDOMAIN ? process.env.USERDOMAIN + '\\' + userInfo().username : userInfo().username;
+    const history = JSON.parse((await cli(restored, 'member', 'history')).stdout) as { actor: string; member: string; action: string; time: string }[];
+    assert.deepEqual(history.slice(0, 4).map(({ actor: who, member: name, action }) => [who, name, action]), [
+      [account, 'code-editor', 'connect-code'], [account, another, 'connect-code'], [account, another, 'connect-code'], [account, actor, 'enable']]);
+    assert(history.some(row => row.actor === 'unknown' && row.action === 'add' && row.member === actor), 'fixture calls without an actor are kept');
+    assert(history.some(row => row.action === 'revoke' && row.member === another));
+    assert(history.every(row => !Number.isNaN(Date.parse(row.time))));
+    const auditText = JSON.stringify(audit(restored, 'SELECT * FROM member_audit'));
+    for (const secret of [member.token, secondMember.token, returning.token, reenabled.token, reissued.token, added.token]) {
+      assert(!auditText.includes(secret));
+    }
     const quickProxy = tunnelProxy(restored.tunnelPort!, 'sample.trycloudflare.com');
     const endpoint = 'http://' + loopback + ':' + await listen(quickProxy);
     t.after(() => close(quickProxy));
