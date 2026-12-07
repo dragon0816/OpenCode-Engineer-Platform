@@ -14,11 +14,11 @@ import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts
 const windows = { skip: process.platform !== 'win32' };
 const isCode = (code: string) => (error: unknown) => error instanceof HttpError && error.detail.code === code;
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, folderName = 'Synthetic project') {
   const scratch = resolve('.phase0/tmp');
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, 'oep-acl-review-'));
-  const folder = join(root, 'Synthetic Ü-ΑΣ');
+  const folder = join(root, folderName);
   const data = join(root, 'data');
   mkdirSync(folder);
   mkdirSync(data);
@@ -119,6 +119,7 @@ test('unbind still seals when a failed restore left a pending ACL record', windo
   });
   await projects.releaseGrants();
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_acl_pending').get()?.count, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count, 0);
 });
 
 test('pending grant refuses unbind, archive and delete before stopping work', windows, async t => {
@@ -176,7 +177,7 @@ test('a caller that omits the transaction seal leaves no permission or journal',
 });
 
 test('a release checks the same invariant Unicode profile as a grant inside the worker', windows, async t => {
-  const { folder } = fixture(t);
+  const { folder } = fixture(t, 'Synthetic Ü-ΑΣ');
   const { info: { dev, ino, birthtimeNs } } = inspectWorkspaceDirectory(folder);
   const identity = [dev, ino, birthtimeNs].join(':');
   const grant = JSON.parse(projectWorker('plan', [folder, identity], '{}')) as Grant;
