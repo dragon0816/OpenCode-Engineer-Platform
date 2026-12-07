@@ -114,6 +114,23 @@ export class DelegationLedger {
     this.work = work;
   }
 
+  projectLineage(agent: string, revision: number, redact: (value: string) => string) {
+    const rows = this.db.prepare(`SELECT d.id, d.status, d.created_at AS createdAt, d.finished_at AS finishedAt,
+      a.name, COALESCE(s.provider, json_extract(w.payload, '$.project.provider'), 'gateway') AS provider,
+      CASE WHEN c.decision IS NULL AND c.delegation_id IS NOT NULL AND d.status='queued' THEN 1 ELSE 0 END AS awaiting,
+      COALESCE(json_extract(w.payload, '$.task'), CAST(substr(s.content, 1, json_extract(s.manifest, '$.task.bytes')) AS TEXT)) AS task,
+      (SELECT e.at FROM delegation_events e WHERE e.delegation_id=d.id AND e.state='running' ORDER BY e.sequence LIMIT 1) AS startedAt
+      FROM delegations d JOIN agent_work_items w ON w.id=d.work_id JOIN agents a ON a.id=d.target_agent_id
+      LEFT JOIN session_ownership o ON o.session_id=d.parent_session_id AND d.parent_store='web'
+      LEFT JOIN external_confirmations c ON c.delegation_id=d.id LEFT JOIN external_snapshots s ON s.id=c.snapshot_id
+      WHERE (o.agent_id=? AND COALESCE(json_extract(w.payload, '$.project.parentRevision'), ?)=?)
+         OR (w.agent_id=? AND json_extract(w.payload, '$.projectRevision')=?)
+      ORDER BY d.created_at DESC, d.id DESC`).all(agent, revision, revision, agent, revision);
+    return rows.map(({ awaiting, name, task, ...row }) => ({ ...row,
+      status: awaiting ? 'awaiting_confirmation' : row.status,
+      title: redact(String(task || name)).trim().split(/\r?\n/, 1)[0].slice(0, 160) }));
+  }
+
   atomic<T>(callback: () => T) {
     this.db.exec('BEGIN IMMEDIATE');
     try {

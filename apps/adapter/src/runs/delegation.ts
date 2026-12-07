@@ -308,7 +308,7 @@ export class DelegationService {
   private changed(id: string, committed: boolean) {
     if (committed) {
       const row = this.ledger.get(id);
-      if (row?.parentStore === 'web') this.notify(row.parentSessionId);
+      if (row) this.notify(row.parentSessionId);
     }
     return committed;
   }

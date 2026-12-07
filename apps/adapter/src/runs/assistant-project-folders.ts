@@ -641,6 +641,24 @@ export class ProjectFolders {
     return this.checked(binding);
   }
 
+  async withPanelDirectory<T>(agent: string, revision: number, signal: AbortSignal, write: boolean,
+    operation: (path: string) => Promise<T>) {
+    const binding = this.get(agent);
+    if (!binding || binding.revision !== revision) throw conflict();
+    if (write && binding.access !== 'write') throw new HttpError(403, 'project-git-panel-read-only');
+    const run = async () => {
+      const path = await workspaceTask('checkProjectPreview', [binding, this.root, this.requireGrant(binding), ''], signal);
+      signal.throwIfAborted();
+      this.requireBinding(agent, binding);
+      try { return await operation(path); }
+      finally {
+        if (write) this.fileCaches.get(this.fileScope(agent, binding))?.invalidate();
+        this.requireBinding(agent, binding);
+      }
+    };
+    return write ? this.withWriter(agent, randomUUID(), signal, run) : run();
+  }
+
   view(agent: string) {
     const binding = this.get(agent);
     if (!binding) return null;
