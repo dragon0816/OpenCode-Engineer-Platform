@@ -16,10 +16,19 @@
 - [x] 對話輸入區可一鍵切換至已啟用且登入的幫手，或開啟模型提供者。空白對話第一則訊息前可選擇模型。
 - [x] 合約涵蓋 Main 和其他助理送出幫手回合並讀取 OEP 說明與即時狀態。 [使用說明](help/usage/gateway.md) · [決策紀錄](DECISIONS.md#2026-12-07-keep-the-workbench-usable-without-the-gateway)
 
+### Antigravity 外部幫手（2026-12-07）
+
+- [x] 確認 Google 支援並允許第三方使用官方 CLI 的無介面模式與 ACP。完成 Windows 唯讀檢查及 OEP 權限對照。 [提案](design/PROPOSAL_ANTIGRAVITY_HELPER.md) · [決策紀錄](DECISIONS.md#2026-12-07-evaluate-the-official-antigravity-cli-for-external-helpers)
+- [x] 安裝官方 Windows CLI `1.5.25` 並重查隔離設定檔的登入狀態。ACP 回報需要驗證，無介面模式未取得模型結果。已記錄啟動寫入的位置與檔案。 [實測紀錄](design/PROPOSAL_ANTIGRAVITY_HELPER.md#isolated-sign-in-follow-up-2026-12-07)
+- [x] Gemini CLI 卡片偵測到 Code Assist 停用錯誤時，提供 Google 的 Antigravity 移轉說明與 AI Studio 連結。
+- [x] 接入官方 ACP，使用 OEP 專用設定檔、登入終端機、無提示狀態檢查與每則訊息的新工作階段。新增雙語設定與合成 CLI 驗證。 [使用說明](help/usage/settings-providers.md#antigravity) · [決策紀錄](DECISIONS.md#2026-12-07-use-an-oep-owned-antigravity-acp-profile)
+- [ ] 擁有者在隔離的 OEP 開發資料目錄完成登入，再用合成提示驗證官方 CLI 的回覆、命令封鎖、工作副本外寫入限制與網頁存取限制。
+
 ### Gemini CLI API 金鑰（2026-12-07）
 
 - [x] 雙語設定支援儲存、輪替和移除 Gemini API 金鑰。使用 Windows 認證管理員，並以存放的金鑰、環境變數和 Google 登入為優先順序。
 - [x] 本機狀態檢查、停用個人 Google 登入的錯誤提示，以及合成 CLI 與雙語 Chromium 測試。 [使用說明](help/usage/settings-providers.md#gemini-cli) · [決策](DECISIONS.md#2026-12-07-save-gemini-cli-api-keys-in-windows-credential-manager)
+- [x] 關閉對話服務前等待 Windows 幫手程序識別查詢完成，避免查詢回呼讀取已關閉的資料庫。金鑰與工作副本復原的端對端測試連續通過五次。
 - [ ] 使用 Google AI Studio 的實際金鑰確認模型請求成功。
 
 ### 多來源知識庫（2026-12-05）

@@ -830,7 +830,7 @@ test('the packaged desktop app checks external helpers one at a time and saves m
   mkdirSync(helperBin);
   const helperPaths: Record<string, string> = {};
   for (const [provider, variable] of [['codex_cli', 'OEP_CODEX_CLI_PATH'], ['claude_code', 'OEP_CLAUDE_CODE_PATH'],
-    ['cursor_agent', 'OEP_CURSOR_AGENT_PATH'], ['gemini_cli', 'OEP_GEMINI_CLI_PATH']]) {
+    ['cursor_agent', 'OEP_CURSOR_AGENT_PATH'], ['gemini_cli', 'OEP_GEMINI_CLI_PATH'], ['antigravity_cli', 'OEP_ANTIGRAVITY_CLI_PATH']]) {
     const launcher = join(helperBin, provider + '.cmd');
     writeFileSync(launcher, `@set ELECTRON_RUN_AS_NODE=1\r\n@"${executable}" "${resolve('tests/fixtures/external-helpers/fake-cli.mjs')}" ${provider} normal %*\r\n`);
     helperPaths[variable] = launcher;
@@ -839,7 +839,10 @@ test('the packaged desktop app checks external helpers one at a time and saves m
   type Helper = { provider: string; enabled: boolean; revision: number; available: boolean;
     status: { installation: string; login: string; version?: string; issue?: string } };
   const ready = (found: string) => ({ installation: 'detected', login: 'signedIn', version: found });
-  const versions: Record<string, string> = { codex_cli: '1.2.3', claude_code: '1.2.3', cursor_agent: '2026.11.22-e9042b2', gemini_cli: '1.2.3' };
+  const versions: Record<string, string> = { codex_cli: '1.2.3', claude_code: '1.2.3', cursor_agent: '2026.11.22-e9042b2',
+    gemini_cli: '1.2.3', antigravity_cli: '1.5.25' };
+  const expected = Object.entries(versions).map(([provider, found]) =>
+    [provider, { ...ready(found), login: provider === 'antigravity_cli' ? 'signedOut' : 'signedIn' }]);
   const statuses = (helpers: Helper[]) => helpers.map(({ provider, status: { installation, login, version: found } }) =>
     [provider, { installation, login, version: found }]);
   let page: Page | undefined;
@@ -847,21 +850,20 @@ test('the packaged desktop app checks external helpers one at a time and saves m
     page = await attach(app.profile, (url) => /^http:\/\/127\.0\.0\.1:\d+\//.test(url));
     await page.ready('document.querySelector("#stop")?.disabled === false', 90_000);
     // The start checks every helper by itself, enabled or not (1.0.33), so none stays unchecked.
-    const allReady = JSON.stringify(Object.entries(versions).map(([provider, found]) => [provider, ready(found)]));
+    const allChecked = JSON.stringify(expected);
     const first = page;
-    await until(async () => JSON.stringify(statuses(await first.api<Helper[]>('/api/settings/external-helpers'))) === allReady || undefined, 120_000);
+    await until(async () => JSON.stringify(statuses(await first.api<Helper[]>('/api/settings/external-helpers'))) === allChecked || undefined, 120_000);
     await page.evaluate(`document.querySelector('#open-settings').click(); document.querySelector('[data-section=model]').click(); true`);
     await page.ready('!document.querySelector("#settings-model").hidden');
     await page.ready(`[...document.querySelectorAll('#provider-list [data-provider]')].map((entry) => entry.dataset.provider).join() ===
-      'gateway,codex_cli,claude_code,cursor_agent,gemini_cli'`);
+      'gateway,codex_cli,claude_code,cursor_agent,gemini_cli,antigravity_cli'`);
 
-    // 「全部重新檢查」 asks for all four helpers at once. The service runs the checks one after another, and every helper
-    // is found, installed and signed in, with no administrator setup.
+    // 「全部重新檢查」 checks each helper in turn, including the signed-out Antigravity profile.
     // Element actions, not pointer coordinates: the settings layout moves while helper rows render.
     await page.evaluate(`document.querySelector('#recheck-providers').click(); true`);
     await page.ready(`document.querySelector('#providers-checked').textContent === '剛剛檢查'`, 120_000);
     const checked = await page.api<Helper[]>('/api/settings/external-helpers');
-    assert.deepEqual(statuses(checked), Object.entries(versions).map(([provider, found]) => [provider, ready(found)]));
+    assert.deepEqual(statuses(checked), expected);
     assert.equal(await page.evaluate(`document.querySelector('#external-helper-settings-status').textContent`), '');
     await page.ready(`document.querySelectorAll('#provider-list [data-helper-row] .provider-ready').length === 4 &&
       !document.querySelector('#provider-list [data-helper-row] .provider-warning')`);
@@ -896,7 +898,7 @@ test('the packaged desktop app checks external helpers one at a time and saves m
     const current = page;
     await until(async () => (await current.api<{ externalModels: { provider: string; available: boolean }[] }>('/api/agents'))
       .externalModels.some(({ provider, available }) => provider === 'codex_cli' && available) || undefined, 60_000);
-    await until(async () => JSON.stringify(statuses(await current.api<Helper[]>('/api/settings/external-helpers'))) === allReady || undefined, 120_000);
+    await until(async () => JSON.stringify(statuses(await current.api<Helper[]>('/api/settings/external-helpers'))) === allChecked || undefined, 120_000);
     assert.deepEqual(await page.api('/api/settings/model/gateway/search'), search);
     await page.evaluate('document.querySelector("#open-settings").click(); document.querySelector("[data-section=runtime]").click(); document.querySelector("#stop").click(); document.querySelector("#stop-confirm").click(); true');
     assert.equal(await waitForExit(app.exited, 60_000), 0);

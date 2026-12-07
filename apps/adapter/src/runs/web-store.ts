@@ -14,7 +14,7 @@ import type { GatewayModelCatalog } from '../opencode/gateway.ts';
 import { historyLimitDefaults, savedHistoryLimits } from '../opencode/turn-limits.ts';
 import type { HistoryLimits } from '../opencode/turn-limits.ts';
 import type { SessionOrigin } from '../opencode/permissions.ts';
-import { agentOrchestrationVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
+import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
   terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
@@ -26,7 +26,7 @@ import { RoutedMessages } from './routed-messages.ts';
 import { defaultTurnConcurrency } from '../opencode/model-seat.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
-import { migrateAgentModelSources, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
+import { migrateAgentModelSources, migrateAntigravityCli, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import { migrateReferences, ReferenceLedger, verifyReferences } from './reference-ledger.ts';
 import type { WorkRequest } from './work-items.ts';
@@ -248,6 +248,7 @@ export class WebStore extends Ledger {
         if (version < sessionModelUpdatesVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/038_session_model_updates.sql'), 'utf8'));
         if (version < agentOrchestrationVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/039_agent_orchestration.sql'), 'utf8'));
         if (!telegram && version < chatWorkflowPreviewsVersion) db.exec(readFileSync(atRepo('apps/adapter/migrations/040_chat_workflow_previews.sql'), 'utf8'));
+        if (version < antigravityCliVersion) migrateAntigravityCli(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);

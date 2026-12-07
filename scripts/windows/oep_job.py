@@ -11,6 +11,7 @@ the Windows system library directly through ctypes. Nothing is compiled and noth
   command <executable> <line> <owner> <stop> <writer> <permit>   runs a command in a Job, in the current directory
   terminal <node> <worker> <owner> <stop> <writer> <permit>      runs an interactive terminal's worker in a Job
   helper <executable> <line> <directory> [<owner> <writer> <permit>]   runs an external helper CLI
+  helper-console <executable> <line> <directory>                      runs sign-in in a separate native console
   identity <pid>                                                 prints the creation time of a live process
   kb <owner> <created> <job> <executable> <line>                   runs Gitea in a Job for the verified owner process
   kb-drain <job>                                                  stops a previous Gitea Job and waits for its release
@@ -44,6 +45,7 @@ JOB_OBJECT_QUERY, JOB_OBJECT_TERMINATE = 0x0004, 0x0008
 PROCESS_TERMINATE, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE = 0x0001, 0x1000, 0x00100000
 JOB_LIST_ATTRIBUTE, HANDLE_LIST_ATTRIBUTE = 0x0002000D, 0x00020002
 CREATE_SUSPENDED, CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT = 0x00000004, 0x08000000, 0x00080000
+CREATE_NEW_CONSOLE = 0x00000010
 STARTF_USESTDHANDLES = 0x100
 HANDLE_FLAG_INHERIT = 1
 KILL_ON_JOB_CLOSE = 0x2000
@@ -91,6 +93,24 @@ def api(library, name, result, *arguments):
     function.restype = result
     function.argtypes = arguments
     return function
+
+
+def activate_sign_in_console(process_id):
+    # Borrow the console of the CLI just started in this Job. Detach so closing the window only affects its CLI.
+    try:
+        if not api(kernel32, 'AttachConsole', BOOL, DWORD)(process_id):
+            return
+        try:
+            api(kernel32, 'SetConsoleTitleW', BOOL, LPCWSTR)('OEP - Antigravity sign-in')
+            # Some terminal hosts do not provide a visible window handle. Windows also controls focus permission.
+            window = api(kernel32, 'GetConsoleWindow', wintypes.HWND)()
+            if window:
+                user32 = ctypes.WinDLL('user32', use_last_error=True)
+                api(user32, 'SetForegroundWindow', BOOL, wintypes.HWND)(window)
+        finally:
+            api(kernel32, 'FreeConsole', BOOL)()
+    except (AttributeError, OSError):
+        pass
 
 
 CloseHandle = api(kernel32, 'CloseHandle', BOOL, HANDLE)
@@ -310,13 +330,13 @@ class Job:
         CloseHandle(process.Thread)
         return process.Process
 
-    def run_inherited(self, executable, command_line, directory):
+    def run_inherited(self, executable, command_line, directory, console=False):
         """
         Starts an external helper CLI inside this Job with the caller's own token, environment and standard handles,
         and waits for it to end. The Job does not restrict the CLI; it only lets the caller end every process the CLI
         started.
         """
-        handles = standard_handles()
+        handles = () if console else standard_handles()
         if os.environ.get('OEP_HELPER_RELEASE_BYTE') == '1':
             # The adapter releases the CLI with one byte once it knows this wrapper. The CLI must not see the request.
             os.environ.pop('OEP_HELPER_RELEASE_BYTE', None)
@@ -330,8 +350,9 @@ class Job:
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
         attributes = self.attributes()
         try:
-            process = create_process(executable, command_line, directory, attributes, CREATE_SUSPENDED | CREATE_NO_WINDOW,
-                                     True, handles)
+            window = CREATE_NEW_CONSOLE if console else CREATE_NO_WINDOW
+            process = create_process(executable, command_line, directory, attributes, CREATE_SUSPENDED | window,
+                                     not console, None if console else handles)
         finally:
             attributes.close()
         try:
@@ -339,6 +360,8 @@ class Job:
                 error = ctypes.get_last_error()
                 TerminateProcess(process.Process, 1)
                 raise failure(error)
+            if console:
+                activate_sign_in_console(process.ProcessId)
             WaitForSingleObject(process.Process, INFINITE)
             code = DWORD(0)
             if not GetExitCodeProcess(process.Process, ctypes.byref(code)):
@@ -718,21 +741,21 @@ def main(arguments):
             code = run_terminal(arguments[1], '"' + arguments[1] + '" "' + arguments[2] + '"', os.getcwd(),
                                 int(arguments[3]), given(arguments[4]), writer, given(arguments[6]), bool(writer))
             return 0 if code == 0 else 1
-        if mode != 'helper' or count not in (4, 7):
-            return 251 if mode == 'helper' else 1
+        if mode not in ('helper', 'helper-console') or count not in ((4,) if mode == 'helper-console' else (4, 7)):
+            return 251 if mode in ('helper', 'helper-console') else 1
         command_line = line(arguments[2])
         if count == 7:
             return min(run_terminal(arguments[1], command_line, arguments[3], int(arguments[4]), None, arguments[5],
                                     arguments[6], False) & 0xFFFFFFFF, 249)
         job = Job()
         try:
-            code = job.run_inherited(arguments[1], command_line, arguments[3])
+            code = job.run_inherited(arguments[1], command_line, arguments[3], mode == 'helper-console')
             return min(code, 249) if job.terminate_and_wait(10000)[1] == 0 else 250
         finally:
             job.close()
     # The same answers as before: 251 from a helper run that could not start, 1 from the others.
     except BaseException:
-        return 251 if mode == 'helper' else 1
+        return 251 if mode in ('helper', 'helper-console') else 1
 
 
 if __name__ == '__main__':
