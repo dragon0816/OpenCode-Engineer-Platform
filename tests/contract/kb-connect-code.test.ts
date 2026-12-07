@@ -255,8 +255,17 @@ test('deploy writes a double-click launcher with the deployed configuration and 
   assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'Windows PowerShell 5.1 needs a BOM to read the zh-TW text');
   const text = bytes.toString('utf8');
   assert.match(text, /-Verb RunAs/);
-  assert.match(text, /member connect-code \$name/);
-  assert.match(text, /Set-Clipboard -Value \$result\.code/);
+  assert.match(text, /@\('member', 'connect-code', \$name\)/);
+  assert.match(text, /Set-PrivateClipboard \(\[string\]\$result\.code\)/);
+  for (const format of ['ExcludeClipboardContentFromMonitorProcessing', 'CanIncludeInClipboardHistory', 'CanUploadToCloudClipboard']) {
+    assert.ok(text.includes("'" + format + "'"), format);
+  }
+  // Information before issuing, not a confirmation: the script never waits for input between these lines.
+  assert.match(text, /'這是新成員。/);
+  assert.match(text, /'這會取代 ' \+ \$name \+ ' 目前的權杖，對方需改用新連線碼。/);
+  assert.match(text, /\$setting\.Name -cmatch '\^OEP_KB_\[A-Z_\]\+\$'/);
+  assert.match(text, /catch \{\s+Write-Host '未取得系統管理員權限/);
+  assert.match(text, /catch \{ throw '知識庫服務傳回無效的回應。/, 'a JSON parse error never echoes the server output');
   assert.match(text, /連線碼已複製，請私下傳給 ' \+ \$name \+ '，貼到 OEP 知識庫的『連線碼』欄/);
   for (const line of text.split('\n').filter(line => /Write-(?:Host|Output)|Out-|Tee-/.test(line))) {
     assert.doesNotMatch(line, /\$output|\.code|\$\w*token/i, line);
