@@ -14,7 +14,7 @@ import { DelegationService } from '../../apps/adapter/src/runs/delegation.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
 import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
 import { ExternalExecutor } from '../../apps/adapter/src/runs/external-executor.ts';
-import { helperDoctorReason, helperDoctorState, helperReady } from '../../apps/adapter/src/runs/external-cli.ts';
+import { helperDoctorReason, helperDoctorState, helperReady, type HelperStatus } from '../../apps/adapter/src/runs/external-cli.ts';
 import { verifiedExternalOutput } from '../../apps/adapter/src/runs/external-copy.ts';
 import { helpers, type Provider } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
@@ -283,6 +283,118 @@ async function assertDirectPolicy(provider: Provider) {
     rmSync(folder, { recursive: true, force: true });
   }
 }
+
+test('Antigravity signs into its OEP profile and keeps ACP metadata out of chat and Doctor', {
+  skip: process.platform !== 'win32', timeout: 120_000,
+}, async () => {
+  const root = dataDirectory();
+  const provider = 'antigravity_cli';
+  const fake = directCliFixture(root);
+  const executor = new ExternalExecutor(root, fake.launcher);
+  const adapter = await startAdapter(root, helperAdapterRuntime(root), () => {}, true, undefined, undefined, { executor });
+  const settings = '/api/settings/external-helpers';
+  const fixtureEvents = join(root, 'antigravity-profile', 'home', '.gemini', 'fixture-events.jsonl');
+  const events = () => readFileSync(fixtureEvents, 'utf8').trim().split('\n').map(line => JSON.parse(line).type as string);
+  const noAuthData = (text: string) => assert.doesNotMatch(text, /synthetic-private-state|synthetic-account@example\.test|synthetic-provider-session/);
+  let page: Awaited<ReturnType<typeof chromium>> | undefined;
+  try {
+    const api = await webAPI(adapter.pairURL());
+    const json = async (response: Response, code = 200) => {
+      const text = await response.text();
+      noAuthData(text);
+      assert.equal(response.status, code, text);
+      return JSON.parse(text);
+    };
+    fake.mode('agy-unknown');
+    const unknown: HelperStatus = await json(await api.post(settings + '/recheck', { provider }));
+    assert.deepEqual(unknown, { installation: 'detected', version: '1.5.25', login: 'unknown' });
+    assert.equal(helperDoctorState(unknown), 'unknown');
+    fake.mode('normal');
+    page = await chromium(join(root, 'c'));
+    await page.command('Page.navigate', { url: adapter.pairURL() });
+    await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
+    await selectLocale(page, 'en');
+    await page.evaluate("document.querySelector('#open-settings').click()");
+    await page.evaluate("document.querySelector('#settings-nav [data-section=model]').click()");
+    const row = "document.querySelector('#provider-antigravity_cli')";
+    const manage = "document.querySelector('#provider-antigravity_cli-login')";
+    await page.ready(row + "?.textContent.includes('Signed out')", 30_000);
+    await json(await api.post('/api/doctor/v1/status', { area: 'helpers' }));
+    assert.ok(events().every(event => event === 'session/new'));
+    const dialog = "document.querySelector('dialog.external-dialog[open]')";
+    for (const [locale, label, action, close] of [
+      ['zh-TW', '管理登入', '開啟登入終端機', '關閉'],
+      ['en', 'Manage sign-in', 'Open sign-in terminal', 'Close'],
+    ] as const) {
+      await selectLocale(page, locale);
+      const actionLabel = JSON.stringify(action);
+      if (!await page.evaluate(manage + '?.checkVisibility()')) await page.evaluate(row + '.click()');
+      await page.ready(manage + '?.checkVisibility() && ' + manage + '?.textContent === ' + JSON.stringify(label));
+      await page.evaluate(manage + '.click()');
+      const submit = dialog + "?.querySelector('button[type=submit]')";
+      await page.ready(submit + '?.textContent === ' + actionLabel);
+      if (locale === 'en') {
+        await page.evaluate(submit + '.click()');
+        await page.ready(dialog + "?.textContent.includes('Signed in')", 30_000);
+        noAuthData(await page.evaluate(dialog + '.textContent'));
+      }
+      await page.evaluate('Array.from(' + dialog + '.querySelectorAll("button")).find(button => button.textContent === ' +
+        JSON.stringify(close) + ').click()');
+    }
+    assert.equal(events().filter(event => event === 'login').length, 1);
+    await page.close();
+    page = undefined;
+
+    const configured = (await json(await api.get(settings))).find((setting: { provider: Provider }) => setting.provider === provider);
+    assert.deepEqual(configured.status, { installation: 'detected', version: '1.5.25', login: 'signedIn' });
+    await json(await api.post(settings, { provider, revision: configured.revision, enabled: true }));
+    const { revision } = await json(await api.get('/api/agents'));
+    const { agent } = await json(await api.post('/api/agents', { revision, name: 'Synthetic Antigravity assistant', modelSource: provider }), 201);
+    const workspace = agent.workspaces.find(({ isDefault }: { isDefault: boolean }) => isDefault).id;
+    const sessions = '/api/agents/' + agent.id + '/workspaces/' + workspace + '/sessions';
+    const { id } = await json(await api.post(sessions, {}), 201);
+    const route = sessions + '/' + id;
+    using ledger = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    const read = ledger.prepare('SELECT record FROM runs WHERE id=?');
+    for (const task of ['edit copy', 'reply', 'reports sign-in']) {
+      const turnId = randomUUID();
+      await json(await api.post(route + '/turns', { id: turnId, text: 'Synthetic owner task ' + task, attachments: [], workbook: false }), 202);
+      const run = await until(async () => {
+        const record = read.get(turnId)?.record;
+        if (typeof record !== 'string') return;
+        noAuthData(record);
+        const run = JSON.parse(record) as RunRecord;
+        if (['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
+      }, 30_000);
+      if (task === 'reports sign-in') {
+        assert.equal(run.state, 'failed');
+        assert.equal(run.external?.issue?.code, 'external-cli-sign-in');
+      } else {
+        assert.equal(run.state, 'verified', JSON.stringify(run.external?.issue));
+        assert.equal(run.external?.reply, 'OK');
+        assert.equal(run.external?.helperSession, undefined);
+        if (task === 'edit copy') {
+          const { copyDirectory, manifestSha256 } = run.external!;
+          assert.ok(copyDirectory && manifestSha256);
+          assert.equal(verifiedExternalOutput(copyDirectory, manifestSha256, 0)?.data.toString(), 'Synthetic added file');
+        }
+      }
+    }
+    const sequence = events();
+    const prompts = sequence.flatMap((event, index) => event === 'session/prompt' ? [index] : []);
+    assert.equal(prompts.length, 3);
+    assert.ok(prompts.every(index => sequence[index - 1] === 'session/new'));
+    await json(await api.get(route + '/state'));
+    const { reportId } = await json(await api.post('/api/doctor/v1/report', { areas: ['helpers'] }));
+    const download = await api.post('/api/doctor/v1/report', { reportId });
+    assert.equal(download.status, 200);
+    for (const bytes of Object.values(unzipSync(new Uint8Array(await download.arrayBuffer())))) noAuthData(strFromU8(bytes));
+    noAuthData(readFileSync(join(root, 'web-turns.jsonl'), 'utf8'));
+  } finally {
+    await page?.close();
+    await adapter.close();
+  }
+});
 
 test('Codex direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('codex_cli'));
 test('Cursor direct input ignores classification, names secret attachments and rejects changes at release', () => assertDirectPolicy('cursor_agent'));

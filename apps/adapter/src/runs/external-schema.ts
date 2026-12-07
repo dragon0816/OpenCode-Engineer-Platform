@@ -8,34 +8,36 @@ const modelSources = () => readFileSync(atRepo('apps/adapter/migrations/007_agen
 const cursorAgent = () => readFileSync(atRepo('apps/adapter/migrations/020_cursor_agent.sql'), 'utf8');
 const helperLimits = () => readFileSync(atRepo('apps/adapter/migrations/024_external_helper_limits.sql'), 'utf8');
 const geminiCli = () => readFileSync(atRepo('apps/adapter/migrations/032_gemini_cli.sql'), 'utf8');
+const antigravityCli = () => readFileSync(atRepo('apps/adapter/migrations/041_antigravity_cli.sql'), 'utf8');
 const creates = (sql: string) => sql.split(';').map((part) => part.trim()).filter((part) => part.startsWith('CREATE '));
 const cursorDefinitions = () => creates(cursorAgent());
 const geminiDefinitions = () => creates(geminiCli());
+const antigravityDefinitions = () => creates(antigravityCli());
 const notTable = (...tables: string[]) => (sql: string) => !tables.some((table) => sql.startsWith(`CREATE TABLE ${table} `));
+const sources = () => definitions().split(';').find((sql) => sql.trim().startsWith('CREATE TABLE external_sources '))!;
 
 export function migrateExternalHelpers(db: DatabaseSync) {
   db.exec(definitions());
 }
 
-export function verifyExternalHelpers(db: DatabaseSync) {
-  const sources = definitions().split(';').find((sql) => sql.trim().startsWith('CREATE TABLE external_sources '))!;
-  verifyDefinitions(db, externalTables, [sources, ...geminiDefinitions().filter(notTable('agent_model_sources', 'external_helper_limits'))].join(';'));
+export function verifyExternalHelpers(db: DatabaseSync, tables = antigravityDefinitions()) {
+  verifyDefinitions(db, externalTables, [sources(), ...tables.filter(notTable('agent_model_sources', 'external_helper_limits'))].join(';'));
 }
 
 export function migrateExternalHelperLimits(db: DatabaseSync) {
   db.exec(helperLimits());
 }
 
-export function verifyExternalHelperLimits(db: DatabaseSync) {
-  verifyDefinitions(db, ['external_helper_limits'], geminiDefinitions().find((sql) => sql.startsWith('CREATE TABLE external_helper_limits '))!);
+export function verifyExternalHelperLimits(db: DatabaseSync, tables = antigravityDefinitions()) {
+  verifyDefinitions(db, ['external_helper_limits'], tables.find((sql) => sql.startsWith('CREATE TABLE external_helper_limits '))!);
 }
 
 export function migrateAgentModelSources(db: DatabaseSync) {
   db.exec(modelSources());
 }
 
-export function verifyAgentModelSources(db: DatabaseSync) {
-  verifyDefinitions(db, ['agent_model_sources'], geminiDefinitions().find((sql) => sql.startsWith('CREATE TABLE agent_model_sources '))!);
+export function verifyAgentModelSources(db: DatabaseSync, tables = antigravityDefinitions()) {
+  verifyDefinitions(db, ['agent_model_sources'], tables.find((sql) => sql.startsWith('CREATE TABLE agent_model_sources '))!);
 }
 
 export function migrateCursorAgent(db: DatabaseSync) {
@@ -48,17 +50,32 @@ export function migrateCursorAgent(db: DatabaseSync) {
 // Cursor Agent definitions (020) and the helper limits (024), which must match exactly before the copy. Tables that
 // already have the Gemini CLI definitions are left as they are.
 export function migrateGeminiCli(db: DatabaseSync) {
+  const gemini = geminiDefinitions();
   try {
-    verifyExternalHelpers(db);
-    verifyAgentModelSources(db);
-    verifyExternalHelperLimits(db);
+    verifyExternalHelpers(db, gemini);
+    verifyAgentModelSources(db, gemini);
+    verifyExternalHelperLimits(db, gemini);
     return;
   } catch { /* Rebuild the Cursor Agent tables below. */ }
-  const sources = definitions().split(';').find((sql) => sql.trim().startsWith('CREATE TABLE external_sources '))!;
-  verifyDefinitions(db, externalTables, [sources, ...cursorDefinitions().filter(notTable('agent_model_sources'))].join(';'));
+  verifyDefinitions(db, externalTables, [sources(), ...cursorDefinitions().filter(notTable('agent_model_sources'))].join(';'));
   verifyDefinitions(db, ['agent_model_sources'], cursorDefinitions().find((sql) => sql.startsWith('CREATE TABLE agent_model_sources '))!);
   verifyDefinitions(db, ['external_helper_limits'], helperLimits());
   db.exec(geminiCli());
+}
+
+export function migrateAntigravityCli(db: DatabaseSync) {
+  const antigravity = antigravityDefinitions();
+  try {
+    verifyExternalHelpers(db, antigravity);
+    verifyAgentModelSources(db, antigravity);
+    verifyExternalHelperLimits(db, antigravity);
+    return;
+  } catch { /* Validate and rebuild the previous schema below. */ }
+  const gemini = geminiDefinitions();
+  verifyExternalHelpers(db, gemini);
+  verifyAgentModelSources(db, gemini);
+  verifyExternalHelperLimits(db, gemini);
+  db.exec(antigravityCli());
 }
 
 function verifyDefinitions(db: DatabaseSync, tables: string[], definitions: string) {

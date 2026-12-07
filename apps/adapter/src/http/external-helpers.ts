@@ -51,6 +51,7 @@ export function helperAuth(input: Record<string, unknown>) {
   const { provider, action, key, exchange, ...extra } = input;
   if (!isProvider(provider) || Object.keys(extra).length ||
       exchange !== undefined && (!id(exchange) || action !== 'cli' && action !== 'device') ||
+      provider === 'antigravity_cli' && (action !== 'cli' || !id(exchange)) ||
       (provider === 'cursor_agent' || provider === 'gemini_cli') && action === 'cli' && !id(exchange)) throw invalidExternal();
   let request: HelperAuthAction;
   if (action === 'key' && typeof key === 'string' && geminiKeyFormat.test(key)) request = { action, key };

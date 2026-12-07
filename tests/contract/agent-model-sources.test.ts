@@ -36,7 +36,7 @@ test('assistant source choices persist and signed-out or unavailable helper sour
     const list = await json(await api.get(agents));
     assert.deepEqual(list.agents.map(({ modelSource }: { modelSource: string }) => modelSource), ['gateway', 'gateway']);
     assert.deepEqual(list.externalModels.map(({ provider, enabled }: { provider: string; enabled: boolean }) => [provider, enabled]),
-      [['codex_cli', false], ['claude_code', false], ['cursor_agent', false], ['gemini_cli', false]]);
+      [['codex_cli', false], ['claude_code', false], ['cursor_agent', false], ['gemini_cli', false], ['antigravity_cli', false]]);
     const mainStart = list.agents[0];
     const edit = { action: 'edit', revision: mainStart.revision };
     assert.equal((await json(await api.post(main, { ...edit, modelSource: 'claude_code' }), 409)).errorDetail.code, 'external-disabled');

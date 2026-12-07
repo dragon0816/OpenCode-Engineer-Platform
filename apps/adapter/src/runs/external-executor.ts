@@ -121,9 +121,14 @@ export class ExternalExecutor {
   };
 
   #noteHelperFailure(provider: Provider, error: unknown) {
-    if (provider !== 'gemini_cli' || !(error instanceof DelegationError) || error.code !== 'external-cli-gemini-google-discontinued') return;
-    this.#geminiGoogleSignInDiscontinued = true;
-    this.#status.set(provider, { ...this.status(provider), geminiGoogleSignInDiscontinued: true });
+    if (!(error instanceof DelegationError)) return;
+    if (provider === 'gemini_cli' && error.code === 'external-cli-gemini-google-discontinued') {
+      this.#geminiGoogleSignInDiscontinued = true;
+      this.#status.set(provider, { ...this.status(provider), geminiGoogleSignInDiscontinued: true });
+    } else if (provider === 'antigravity_cli' && error.code === 'external-cli-sign-in') {
+      this.#ready.delete(provider);
+      this.#status.set(provider, { ...this.status(provider), login: 'signedOut' });
+    }
   }
 
   /**
@@ -167,7 +172,9 @@ export class ExternalExecutor {
         throw error;
       }
       await this.#probe(provider, signal);
-      if (relay && this.status(provider).login !== 'signedIn') throw new DelegationError('external-auth-failed');
+      if ((relay || provider === 'antigravity_cli') && this.status(provider).login !== 'signedIn') {
+        throw new DelegationError('external-auth-failed');
+      }
       return this.status(provider);
     } catch (error) {
       if (error instanceof DelegationError) throw error;
@@ -198,7 +205,7 @@ export class ExternalExecutor {
     if (versionReceipt.reason || versionReceipt.exit !== 0) return record(base);
     const version = cliVersion(provider, versionReceipt.stdout);
     if (!version) return record(base);
-    const detected: HelperStatus = { installation: 'detected', version, login: 'probeFailed',
+    const detected: HelperStatus = { installation: 'detected', version, login: provider === 'antigravity_cli' ? 'unknown' : 'probeFailed',
       ...(candidate.geminiKeyStorage && { geminiKeyStorage: true }) };
     if (!checkLogin) { record(detected); return candidate; }
     const auth = await candidate.probe(cliArgs(provider, 'login'), signal);
@@ -446,7 +453,7 @@ export class ExternalExecutor {
       if (receipt.reason) throw new DelegationError(receipt.reason);
       const reply = cliReply(provider, receipt, released, () => checkCliResult(provider, receipt.stdout), this.#redact);
       const changes = await (async () => {
-        try { return await workspaceTask('collectCopy', [copy.run, copy.staged], signal); }
+        try { return await workspaceTask('collectCopy', [copy.run, copy.staged, provider], signal); }
         catch (error) {
           check();
           throw error instanceof DelegationError ? error : new DelegationError(externalCopyUnsafe);

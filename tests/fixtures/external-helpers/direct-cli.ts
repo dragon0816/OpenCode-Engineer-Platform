@@ -47,7 +47,7 @@ export function directCliFixture(root: string, geminiCredentials?: CredentialEnv
     environment.GEMINI_CLI_SYSTEM_SETTINGS_PATH = system;
     writeFileSync(join(profile, '.gemini', 'settings.json'), '{"security":{"auth":{"selectedType":"oauth-personal"}}}');
   };
-  const direct = directExternalHelpers({ environment, search: false, geminiCredentials });
+  const direct = directExternalHelpers({ root, environment, search: false, geminiCredentials });
   const receipts: CliReceipt[] = [];
   const probes: { provider: Provider; args: string[] }[] = [];
   let launches = 0;

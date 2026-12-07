@@ -117,7 +117,8 @@ export function bindDoctor(navigate, openDocs, installHelper) {
     item.append(list);
     const provider = result.values?.provider;
     if (area === 'helpers' && result.reasonCodes?.includes('not-found') && canInstallExternalHelper(provider)) {
-      const name = { codex_cli: 'Codex', claude_code: 'Claude Code', cursor_agent: 'Cursor Agent', gemini_cli: 'Gemini CLI' }[provider];
+      const name = { codex_cli: 'Codex', claude_code: 'Claude Code', cursor_agent: 'Cursor Agent', gemini_cli: 'Gemini CLI',
+        antigravity_cli: 'Antigravity' }[provider];
       const install = button(message('externalHelpers.install.named-action', { name }), () => void installHelper(provider, install));
       install.dataset.doctorInstall = provider;
       item.append(install);
