@@ -272,7 +272,7 @@ test('project permissions, writer reservation, explicit apply, remote staging an
     record.prepare('UPDATE assistant_project_folders SET agent_id=\'main\' WHERE agent_id=?').run(writer);
     record.prepare('UPDATE assistant_project_changes SET agent_id=\'main\' WHERE agent_id=?').run(writer);
     await assert.rejects(() => configure('bi', { ...consent, path: join(folder, 'docs') }), (issue: unknown) =>
-      issue instanceof HttpError && isNamedOverlap(issue, '主智能體') && issue.detail.params?.mainProject === 1);
+      issue instanceof HttpError && isNamedOverlap(issue, 'main') && issue.detail.params?.mainProject === 1);
     const mainRevision = store.agents().find(({ id }) => id === 'main')!.revision;
     const oldDacl = dacl();
     const targetRevision = store.agents().find(({ id }) => id === recipient)!.revision;

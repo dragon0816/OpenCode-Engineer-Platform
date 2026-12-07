@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
@@ -8,6 +8,7 @@ import { agentManagement } from '../../apps/adapter/src/http/agents.ts';
 import { HttpError } from '../../apps/adapter/src/http/errors.ts';
 import { Doctor } from '../../apps/adapter/src/runs/doctor.ts';
 import { projectWorker } from '../../apps/adapter/src/runs/project-folder-acl.ts';
+import { webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import { inspectWorkspaceDirectory } from '../../apps/adapter/src/runs/workspace.ts';
 import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts';
@@ -145,6 +146,22 @@ test('Doctor treats ACL denial during folder validation as an input refusal', wi
   } finally { icacls(folder, '/remove:d', '*S-1-1-0'); }
 });
 
+test('Doctor clears validation by resolved location and bounds validation failures', windows, async t => {
+  const { root, folder, projects } = fixture(t);
+  const recent = Array.from({ length: 64 }, (_, index) => join(root, 'Validation ' + index));
+  for (const path of recent) mkdirSync(path);
+  await withoutPython(root, async () => {
+    for (const path of [folder.toUpperCase(), ...recent]) {
+      assert.throws(() => projects.validateDirectory(path), isCode('project-folder-python-missing'));
+    }
+  });
+  assert.equal(projects.folderDiagnostics().values.folderStage, 'validate');
+  for (const path of recent.slice(0, -1)) projects.validateDirectory(path);
+  assert.equal(projects.folderDiagnostics().failed, true);
+  projects.validateDirectory(recent.at(-1)!.toUpperCase());
+  assert.equal(projects.folderDiagnostics().failed, false);
+});
+
 test('unbind still seals when a failed restore left a pending ACL record', windows, async t => {
   const { root, projects, id, selection, db, update } = fixture(t);
   await projects.configure(id, selection, update(1));
@@ -213,10 +230,22 @@ test('project edits reject stale and inactive assistants before starting permiss
 });
 
 test('a caller that omits the transaction seal leaves no permission or journal', windows, async t => {
-  const { db, projects, id, selection } = fixture(t);
+  const { db, projects, id, selection, update } = fixture(t);
   await assert.rejects(() => projects.configure(id, selection, () => {}), isCode('project-folder-worker-failed'));
   assert.equal(projects.view(id), null);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_acl_pending').get()?.count, 0);
+  await projects.configure(id, selection, update(1));
+  const binding = projects.view(id);
+  const noSeal = () => assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_acl_pending').get()?.count, 0);
+  await assert.rejects(() => projects.configure(id, null, noSeal), isCode('project-folder-worker-failed'));
+  await assert.rejects(() => projects.configure(id, { ...selection, defaultBranch: 'synthetic' }, noSeal),
+    isCode('project-folder-worker-failed'));
+  assert.deepEqual(projects.view(id), binding);
+  db.prepare("UPDATE assistant_project_folders SET agent_id='main' WHERE agent_id=?").run(id);
+  await assert.rejects(() => projects.handover(id, 2, noSeal), isCode('project-folder-worker-failed'));
+  assert.deepEqual(projects.view('main'), binding);
+  assert.equal(projects.view(id), null);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_handovers').get()?.count, 0);
 });
 
 for (const [label, name] of [['final sigma', 'Synthetic Ü-ΑΣ'], ['decomposed Unicode', 'Synthetic cafe\u0301'],
@@ -242,10 +271,11 @@ for (const [label, name] of [['final sigma', 'Synthetic Ü-ΑΣ'], ['decomposed 
 test('migration 041 backfills exact bind paths and keeps an unidentifiable legacy grant for recovery', windows, async t => {
   const { data, root, folder, store, db, projects, id, selection, update } = fixture(t, 'Synthetic cafe\u0301-ΑΣ');
   const legacy = 'synthetic-legacy-orphan';
-  const legacyFolder = join(root, 'Synthetic orphan');
+  const legacyParent = join(root, 'Synthetic legacy container');
+  const legacyFolder = join(legacyParent, 'Synthetic orphan cafe\u0301');
   const other = { ...selection, path: legacyFolder };
   const editLegacy = (revision: number) => (seal: () => void) => store.updateAgent(legacy, revision, {}, 'available', false, seal);
-  mkdirSync(legacyFolder);
+  mkdirSync(legacyFolder, { recursive: true });
   store.createAgent(store.agentCreation(legacy, { name: 'Synthetic legacy orphan' }, () => {}));
   await projects.configure(id, selection, update(1));
   await projects.configure(legacy, other, editLegacy(1));
@@ -262,16 +292,106 @@ test('migration 041 backfills exact bind paths and keeps an unidentifiable legac
     assert.deepEqual(target(orphan.path_key), { path: null, identity: null });
     await settings.releaseGrants();
     assert.deepEqual(target(orphan.path_key), { path: null, identity: null });
-    assert.equal(settings.folderDiagnostics().values.folderStage, 'release');
+    assert.equal(settings.folderDiagnostics().failed, false);
+    assert.equal(settings.folderDiagnostics().values.folderLegacyGrants, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM web_settings_audit WHERE section LIKE 'project-folder-release-failed:%'").get()?.count, 0);
     const edit = (agent: string, revision: number) => (seal: () => void) => migrated.updateAgent(agent, revision, {}, 'available', false, seal);
+    const neighbor = 'synthetic-neighbor';
+    migrated.createAgent(migrated.agentCreation(neighbor, { name: 'Synthetic neighbor' }, () => {}));
+    const child = join(legacyFolder, 'Synthetic child');
+    mkdirSync(child);
+    for (const [revision, path] of [[1, legacyParent], [3, child]] as const) {
+      await settings.configure(neighbor, { ...other, path }, edit(neighbor, revision));
+      await settings.configure(neighbor, null, edit(neighbor, revision + 1));
+      await settings.releaseGrants();
+    }
+    assert.equal(settings.folderDiagnostics().values.folderLegacyGrants, 1);
+    assert.equal(settings.folderDiagnostics().failed, false);
+    assert.equal(db.prepare("SELECT COUNT(*) AS count FROM web_settings_audit WHERE section LIKE 'project-folder-release-failed:%'").get()?.count, 0);
     await settings.configure(legacy, other, edit(legacy, 2));
     assert.deepEqual(target(orphan.path_key), { path: legacyFolder, identity: orphan.identity });
     assert.equal(settings.folderDiagnostics().failed, false);
+    assert.equal(settings.folderDiagnostics().values.folderLegacyGrants, 0);
     await settings.configure(id, null, edit(id, 2));
     await settings.configure(legacy, null, edit(legacy, 3));
     await settings.releaseGrants();
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count, 0);
   } finally { migrated.close(); }
+});
+
+test('old migration 041 stores open at 042 and preserve the pending ACL journal', t => {
+  const { data, db, folder, id } = fixture(t);
+  const pathKey = folder.toLowerCase();
+  using old = new DatabaseSync(join(data, 'web.sqlite'));
+  old.prepare('INSERT INTO assistant_project_folders VALUES (?,?,?,?,?,?,?,?,?,?)')
+    .run(id, folder, pathKey, '1:2:3', 'public', 'review', 'write', 1, null, null);
+  restoreProjectGrantsSchema(old);
+  const script = readFileSync(new URL('../../apps/adapter/migrations/041_project_acl_pending.sql', import.meta.url), 'utf8');
+  old.exec(script.slice(0, script.indexOf(';') + 1));
+  old.prepare('INSERT INTO assistant_project_grants VALUES (?,?,?,?,?)').run(pathKey, 'synthetic', 'synthetic-runtime', null, null);
+  old.prepare('INSERT INTO assistant_project_acl_pending VALUES (?,?,?,?,?)').run(pathKey, folder, '1:2:3', null, '{}');
+  for (const version of [41, webLedgerVersion]) {
+    old.exec(`PRAGMA user_version=${version}`);
+    new WebStore(join(data, 'web.sqlite')).close();
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 42);
+    assert.deepEqual({ ...db.prepare('SELECT path, identity FROM assistant_project_grants WHERE path_key=?').get(pathKey) },
+      { path: folder, identity: '1:2:3' });
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_acl_pending').get()?.count, 1);
+    if (version === 41) {
+      using previous = new DatabaseSync(join(data, 'web.sqlite'));
+      previous.exec('ALTER TABLE assistant_project_grants DROP COLUMN path; ALTER TABLE assistant_project_grants DROP COLUMN identity');
+    }
+  }
+});
+
+for (const name of ['Synthetic ASCII orphan', 'Synthetic café orphan']) {
+  test(`release recovers a legacy grant with a safe reopening name (${name})`, windows, async t => {
+    const { root, folder, db, projects, selection, id, update } = fixture(t, name);
+    const before = icacls(folder);
+    await projects.configure(id, selection, update(1));
+    const missing = join(root, 'Missing synthetic orphan').toLowerCase();
+    db.prepare('INSERT INTO assistant_project_grants (path_key,profile,runtime_sid) VALUES (?,?,?)')
+      .run(missing, 'synthetic-missing', 'synthetic-runtime');
+    db.exec('UPDATE assistant_project_grants SET path=NULL, identity=NULL');
+    await projects.configure(id, null, update(2));
+    await projects.releaseGrants();
+    assert.equal(icacls(folder), before);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count, 0);
+    assert.equal(projects.folderDiagnostics().values.folderReleaseUnverified, true);
+    assert.equal(projects.folderDiagnostics().failed, false);
+  });
+}
+
+test('a case-only folder rename retains the identity and allows the original grant to be revoked', windows, async t => {
+  const { folder, db, projects, selection, id, update } = fixture(t);
+  await projects.configure(id, selection, update(1));
+  const grant = db.prepare('SELECT runtime_sid FROM assistant_project_grants').get()!;
+  const renamed = folder.replace(/[^\\]+$/, name => name.toUpperCase());
+  renameSync(folder, folder + ' temporary');
+  renameSync(folder + ' temporary', renamed);
+  assert.ok(icacls(renamed).includes(String(grant.runtime_sid)));
+  await projects.configure(id, null, update(2));
+  await projects.releaseGrants();
+  assert.equal(icacls(renamed).includes(String(grant.runtime_sid)), false);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count, 0);
+  assert.equal(projects.folderDiagnostics().values.folderReleaseUnverified, false);
+});
+
+test('release retains an orphan keyed by an alias while another binding uses its directory identity', windows, async t => {
+  const { root, folder, db, projects, selection, id, update } = fixture(t);
+  await projects.configure(id, selection, update(1));
+  const binding = projects.get(id)!;
+  const before = icacls(folder);
+  const aliasKey = join(root, 'synthetic alias').toLowerCase();
+  db.prepare(`INSERT INTO assistant_project_grants
+      SELECT ?,profile,runtime_sid,helper_sid,helper_access,path,identity FROM assistant_project_grants WHERE path_key=?`)
+    .run(aliasKey, binding.path_key);
+  await projects.releaseGrants();
+  assert.equal(icacls(folder), before);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count, 2);
+  await projects.configure(id, null, update(2));
+  await projects.releaseGrants();
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count, 0);
 });
 
 test('release of a replaced project folder leaves the replacement ACL alone', windows, async t => {
@@ -288,5 +408,6 @@ test('release of a replaced project folder leaves the replacement ACL alone', wi
   assert.equal(icacls(folder), before);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM assistant_project_grants').get()?.count, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS count FROM web_settings_audit WHERE section LIKE 'project-folder-released:%:missing'").get()?.count, 1);
+  assert.equal(projects.folderDiagnostics().values.folderReleaseUnverified, true);
   assert.equal(projectWorker('verify', [previous, identity], JSON.stringify({ old: grant })), '{}');
 });

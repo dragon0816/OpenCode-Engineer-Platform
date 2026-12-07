@@ -1960,3 +1960,11 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] Bound individual probes and verify the request sequence in each reply. Cover cancellation, worker exit and respawn, stale replies, and the missing Python diagnostic.
 - [x] Verify that a replacement directory carrying the original grant still fails the inode check.
 - [x] Test that Explorer loads the listing while the watcher connects and that a new watcher wakes a pending Git cooldown.
+
+## 2026-12-07 · Close the legacy folder grant review
+
+[Decision record](DECISIONS.md#2026-12-07--recover-legacy-folder-grants-before-release)
+
+- [x] Recover legacy grants when the directory identity can be verified. Keep unresolved records informational and cover parent and child bindings, missing paths, and case-only renames.
+- [x] Preserve ACLs on directories still bound under another key. Repair old development schema 041 with the journal intact and verify the upgrade to 042.
+- [x] Require the transaction seal for edits that reuse a grant, unbinding, and handover. Bound and clear Doctor validation failures, and verify the Main assistant overlap label in both browser locales.

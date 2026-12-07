@@ -3762,3 +3762,10 @@ Rejected: always asking for the provider, dismissing an incident kind permanentl
 - Each pooled Windows file request has a ten-second deadline within the caller's original deadline. Cancellation, a probe timeout, a disconnected child, or a bad reply retires that child. The line protocol echoes the request sequence so a buffered reply can only satisfy its own request.
 - A read can retry once on a fresh child after losing a reused worker. A memory mutation whose reply was lost leaves recovery to the existing transaction journal. Folder reads keep the same live path, inode and DACL checks.
 - Reconnecting an Explorer watcher can interrupt a Git scan cooldown already in progress. A Chromium regression withholds the watcher request until the first directory listing is visible.
+
+## 2026-12-07 · Recover legacy folder grants before release
+
+- A legacy grant with no original path can be recovered when the normalized key reopens safely and the reopened directory's spelling and identity match the saved profile. A missing ASCII path is recorded as missing. An ambiguous legacy record stays available for rebinding the original folder and appears as an informational count in Doctor. A missing or replaced folder leaves an audit record and a hint about permissions on folders that were moved.
+- Look up all bindings by directory identity before releasing a grant. Keep the record while the same physical folder is bound under another key, including archived bindings. A case-only rename can still be released through its saved identity. The final-sigma regression reproduced the surviving ACL on the pre-fix branch.
+- Repair development databases that already ran the old 041 in a transaction. Keep the pending journal and backfill grants from surviving bindings before applying Antigravity migration 042. Also check the grant columns when reopening a database already at 042.
+- Require the caller's transaction seal for no-ACL-change operations, including unbinding, unchanged-grant edits, and handover. Doctor retains up to 64 recent folder failures and clears a validation failure when that resolved folder validates successfully.

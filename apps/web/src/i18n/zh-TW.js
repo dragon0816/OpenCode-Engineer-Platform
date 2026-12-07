@@ -205,6 +205,8 @@ export default {
   'doctor.settings': "開啟設定",
   'doctor.details': "項目觀察結果",
   'doctor.startup-stage': '上次啟動失敗的階段',
+  'doctor.project-folder-legacy-grants': 'OEP 保留了 {count} 筆無法確認原始位置的舊資料夾權限記錄。如果仍在使用受影響的資料夾，請重新綁定原始資料夾，讓 OEP 管理其權限。',
+  'doctor.project-folder-release-unverified': '解除權限時，原始專案資料夾已不存在或已被取代。如果資料夾曾搬移，它可能仍保留原本的 OEP 權限。',
   'doctor.ok': "正常",
   'doctor.degraded': "需要處理",
   'doctor.unavailable': "無法使用",

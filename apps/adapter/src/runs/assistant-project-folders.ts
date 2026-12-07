@@ -2,7 +2,7 @@ import { ProjectLocks, type WriterSeat } from './turn-routing.ts';
 import { ProjectWriterJobs } from './project-writer-jobs.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { buffer } from 'node:stream/consumers';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, posix, resolve, sep } from 'node:path';
@@ -37,6 +37,8 @@ export type ProjectSelection = Pick<Binding, 'path' | 'mode' | 'classification'>
 type Location = { host_id: string; repo_url: string | null; repo_origin: 'clone' | 'existing' | null; credential_ref: string | null };
 type FolderTarget = { path: string; key: string; identity: string };
 type StoredGrant = Grant & { path_key: string; path: string | null; identity: string | null };
+type LocatedGrant = StoredGrant & { path: string; identity: string };
+const hasGrantTarget = (grant: StoredGrant): grant is LocatedGrant => grant.path !== null && grant.identity !== null;
 type Reservation = { agents: string[]; targets: { key: string; identity: string }[] };
 type ProjectCommit = (seal: () => void) => void | Promise<void>;
 type PendingGrant = FolderTarget & { old_grant: string | null; new_grant: string };
@@ -56,6 +58,7 @@ type PendingHelperDraft = { draft: HelperDraft; files: ProjectFile[] };
 const systemFolderFailures = new Set<FolderIssue['folderIssue']>([
   'timeout', 'execution-policy', 'python-missing', 'acl-denied', 'acl-conflict', 'worker-failed',
 ]);
+const folderFailureLimit = 64;
 const fileLimit = 512 * 1024;
 const changeLimit = 2 * 1024 * 1024;
 const noise = projectNoise;
@@ -146,9 +149,9 @@ function inspectProjectDirectory(input: string, dataRoot: string, report?: (issu
   return { path, key: pathKey(path), identity: [dev, ino, birthtimeNs].join(':') };
 }
 
-function validateProjectDirectory(input: string, dataRoot: string, report?: (issue: FolderIssue) => void) {
+function validateProjectDirectory(input: string, dataRoot: string, report?: (issue: FolderIssue, key?: string) => void) {
   const directory = inspectProjectDirectory(input, dataRoot, report);
-  try { projectWorker('validate', [directory.path, directory.identity], undefined, report); }
+  try { projectWorker('validate', [directory.path, directory.identity], undefined, report && (issue => report(issue, directory.key))); }
   catch (error) { if (report) throw error; throw invalid(); }
   return directory;
 }
@@ -560,7 +563,7 @@ export class ProjectFolders {
   git?: Pick<ProjectGit, 'checkoutRemote'>;
   private readonly preparing = new Set<Reservation>();
   private readonly folderFailures = new Map<string, FolderIssue & { at: number }>();
-  private readonly releasing = new Map<string, Promise<void>>();
+  private readonly releasing = new Map<string, { identity: string; task: Promise<void> }>();
   private readonly closed = new AbortController();
   private readonly fileCaches = new Map<string, ProjectGitCache>();
   private readonly fileWatches = new Map<string, ProjectFileWatch>();
@@ -662,7 +665,10 @@ export class ProjectFolders {
 
   folderDiagnostics() {
     const { at, ...failure } = [...this.folderFailures.values()].at(-1) ?? {};
-    return { at, values: { ...failure, folderPreparing: this.preparing.size }, failed: Boolean(at) };
+    const folderLegacyGrants = this.orphanGrants().filter(grant => !hasGrantTarget(grant)).length;
+    const folderReleaseUnverified = Boolean(this.db.prepare(`SELECT 1 FROM web_settings_audit
+      WHERE section LIKE 'project-folder-released:%:missing' LIMIT 1`).get());
+    return { at, values: { ...failure, folderPreparing: this.preparing.size, folderLegacyGrants, folderReleaseUnverified }, failed: Boolean(at) };
   }
 
   private folderReporter(key: string) {
@@ -671,6 +677,7 @@ export class ProjectFolders {
       if (!systemFolderFailures.has(issue.folderIssue) && issue.folderStage !== 'restore' && issue.folderStage !== 'release') return;
       this.folderFailures.delete(key);
       this.folderFailures.set(key, { ...issue, at: Date.now() });
+      if (this.folderFailures.size > folderFailureLimit) this.folderFailures.delete(this.folderFailures.keys().next().value!);
     };
   }
 
@@ -678,7 +685,19 @@ export class ProjectFolders {
     if (process.platform === 'win32' && !/^[a-z]:\\/i.test(path)) {
       throw folderFailure(new FolderPermissionError('validate', 'not-ntfs'));
     }
-    return validateProjectDirectory(path, this.root, this.folderReporter(pathKey(resolve(path))));
+    const full = resolve(path);
+    const directory = validateProjectDirectory(path, this.root, (issue, key) => {
+      if (issue.folderIssue === 'acl-denied' || !systemFolderFailures.has(issue.folderIssue)) return;
+      if (!key) {
+        try { key = pathKey(realpathSync.native(full)); }
+        catch { key = pathKey(full); }
+      }
+      this.folderReporter(key)(issue);
+    });
+    for (const key of [pathKey(full), directory.key]) {
+      if (this.folderFailures.get(key)?.folderStage === 'validate') this.folderFailures.delete(key);
+    }
+    return directory;
   }
 
   private permissionProblem(kind: 'overlap' | 'busy') {
@@ -712,6 +731,7 @@ export class ProjectFolders {
     this.checkReservation(reservation);
     this.preparing.add(reservation);
     let journaled = false;
+    let sealed = false;
     const clear = () => this.db.prepare('DELETE FROM assistant_project_acl_pending WHERE path_key=?').run(change!.key);
     try {
       if (change) {
@@ -735,13 +755,12 @@ export class ProjectFolders {
           clear();
         }
         write();
+        sealed = true;
       });
-      if (change) {
-        if (this.hasPendingGrant(change.key)) {
-          throw folderFailure(new FolderPermissionError('configure', 'worker-failed'), this.folderReporter(change.key));
-        }
-        this.folderFailures.delete(change.key);
+      if (change ? this.hasPendingGrant(change.key) : !sealed) {
+        throw folderFailure(new FolderPermissionError('configure', 'worker-failed'), change && this.folderReporter(change.key));
       }
+      if (change) this.folderFailures.delete(change.key);
     } catch (error) {
       if (journaled && change && !this.closed.signal.aborted && this.hasPendingGrant(change.key)) {
         if (error instanceof FolderPermissionError && error.stage === 'grant' && !error.mayHaveChanged) clear();
@@ -791,7 +810,7 @@ export class ProjectFolders {
       const code = blocked.state === 'archived' ? 'project-folder-archived-overlap' :
         replaced ? 'project-folder-recreated-overlap' : 'project-folder-owned-overlap';
       const mainProject = blocked.agent_id === 'main' && !blocked.name;
-      throw new HttpError(409, code, mainProject ? { project: '主智能體', mainProject: 1 } :
+      throw new HttpError(409, code, mainProject ? { project: 'main', mainProject: 1 } :
         { project: displayName(blocked.name || blocked.agent_id) });
     }
     return others;
@@ -827,8 +846,8 @@ export class ProjectFolders {
     targets.push(target);
     if (this.busy(identity)) throw this.permissionProblem('busy');
     const others = this.otherProjects(agent, target, selection.classification, displayName);
-    if ([...this.releasing.keys()].some(released => overlaps(key, released)) ||
-        this.orphanGrants().some(grant => grant.path_key !== key && overlaps(key, grant.path_key))) {
+    if (this.isReleasing(target) ||
+        this.orphanGrants().some(grant => hasGrantTarget(grant) && grant.path_key !== key && overlaps(key, grant.path_key))) {
       this.releaseLater();
       folderFailure(new FolderPermissionError('configure', 'busy'));
       throw new HttpError(409, 'project-folder-releasing');
@@ -940,8 +959,8 @@ export class ProjectFolders {
     }
   }
 
-  private referenced(key: string) {
-    return Boolean(this.db.prepare('SELECT 1 FROM assistant_project_folders WHERE path_key=? LIMIT 1').get(key));
+  private referenced(key: string, identity: string | null) {
+    return Boolean(this.db.prepare('SELECT 1 FROM assistant_project_folders WHERE path_key=? OR identity=? LIMIT 1').get(key, identity));
   }
 
   /** Releases, after the current transaction, the folder rules of grants that no binding uses any more. */
@@ -956,29 +975,66 @@ export class ProjectFolders {
 
   private orphanGrants() {
     return this.db.prepare(`SELECT path_key,path,identity,profile,runtime_sid,helper_sid,helper_access FROM assistant_project_grants g
-      WHERE NOT EXISTS (SELECT 1 FROM assistant_project_folders f WHERE f.path_key=g.path_key)`).all() as StoredGrant[];
+      WHERE NOT EXISTS (SELECT 1 FROM assistant_project_folders f WHERE f.path_key=g.path_key OR f.identity=g.identity)`).all() as StoredGrant[];
   }
 
-  /**
-   * Revokes OEP's rules on folders that no project uses. A folder that was deleted, moved or replaced no longer holds
-   * this grant at its path, so only the record is removed. A failed release keeps the record and retries on the next
-   * removal or start.
-   */
+  private isReleasing({ key, identity }: { key: string; identity: string }) {
+    return [...this.releasing].some(([other, release]) => overlaps(key, other) || identity === release.identity);
+  }
+
+  /** Retry failed revocations after the next unbind or start. */
   async releaseGrants() {
     if (this.closed.signal.aborted) return;
     await this.recoverGrants();
     if (this.closed.signal.aborted) return;
-    const pending = this.pendingGrants();
-    await Promise.all(this.orphanGrants().map(grant => {
-      const { path_key: key } = grant;
-      if (pending.some(folder => overlaps(folder.key, key)) ||
-          [...this.preparing].some(entry => entry.targets.some(folder => overlaps(folder.key, key)))) return;
-      const running = this.releasing.get(key);
-      if (running) return running;
-      const task = this.release(grant).finally(() => this.releasing.delete(key));
-      this.releasing.set(key, task);
-      return task;
-    }));
+    await Promise.all(this.orphanGrants().map(grant => this.releaseOrphan(grant)));
+  }
+
+  private releaseBlocked(key: string, identity: string | null) {
+    return this.closed.signal.aborted || this.referenced(key, identity) ||
+      [...this.pendingGrants(), ...[...this.preparing].flatMap(entry => entry.targets)]
+        .some(folder => overlaps(folder.key, key) || folder.identity === identity);
+  }
+
+  private async releaseOrphan(grant: StoredGrant): Promise<void> {
+    const key = grant.path_key;
+    const running = this.releasing.get(key);
+    if (running) return running.task;
+    if (this.releaseBlocked(key, grant.identity) ||
+        !this.db.prepare('SELECT 1 FROM assistant_project_grants WHERE path_key=? AND profile=?').get(key, grant.profile)) return;
+    const located = hasGrantTarget(grant) ? grant : this.locateLegacyGrant(grant);
+    if (!located || this.releaseBlocked(key, located.identity)) return;
+    for (const release of this.releasing.values()) {
+      if (located.identity !== release.identity) continue;
+      await release.task;
+      return this.releaseOrphan(located);
+    }
+    const task = this.release(located).finally(() => this.releasing.delete(key));
+    this.releasing.set(key, { identity: located.identity, task });
+    return task;
+  }
+
+  private locateLegacyGrant(grant: StoredGrant): LocatedGrant | undefined {
+    const key = grant.path_key;
+    if (process.platform !== 'win32' || !/^[a-z]:\\/i.test(key) || key !== resolve(key) || key !== pathKey(key)) return;
+    try {
+      checkProjectLocation(key, this.root);
+      const entry = lstatSync(key, { throwIfNoEntry: false });
+      if (!entry || entry.isFile()) {
+        if (/^[\x20-\x7e]+$/.test(key)) this.finishRelease(grant, 'missing');
+        return;
+      }
+      if (!entry.isDirectory()) return;
+      const { identity } = inspectProjectDirectory(key, this.root);
+      const path = realpathSync.native(key);
+      // The old key alone cannot distinguish two Unicode spellings or a replaced directory.
+      // Confirm the saved profile from the reopened spelling and identity before recording a target.
+      if (path.normalize('NFC') !== path || pathKey(path) !== key ||
+          digest(Buffer.from(`${path.toLowerCase()}:${identity}`)).slice(0, 32) !== grant.profile) return;
+      this.db.prepare('UPDATE assistant_project_grants SET path=?, identity=? WHERE path_key=? AND profile=?')
+        .run(path, identity, key, grant.profile);
+      return { ...grant, path, identity };
+    } catch { /* Keep an unresolved legacy record for the owner to rebind. */ }
   }
 
   private async restoreGrant(change: AclChange) {
@@ -1004,7 +1060,7 @@ export class ProjectFolders {
 
   private async recoverGrants() {
     await Promise.all(this.pendingGrants().map(async ({ old_grant, new_grant, ...target }) => {
-      if ([...this.preparing].some(entry => entry.targets.some(folder => this.targetsOverlap(folder, target)))) return;
+      if (this.isReleasing(target) || [...this.preparing].some(entry => entry.targets.some(folder => this.targetsOverlap(folder, target)))) return;
       const reservation = { agents: [], targets: [target] };
       this.preparing.add(reservation);
       try {
@@ -1019,18 +1075,14 @@ export class ProjectFolders {
     }));
   }
 
-  private async release({ path_key: key, path, identity, ...grant }: StoredGrant) {
+  private async release(located: LocatedGrant) {
+    const { path_key: key, path, identity, ...grant } = located;
     const report = this.folderReporter(key);
     const failed = () => {
       if (this.closed.signal.aborted) return;
       this.audit('project-folder-release-failed:' + grant.profile);
       console.error('OEP could not release a project folder permission. It will retry on the next start.');
     };
-    if (path === null || identity === null) {
-      // An orphan from before migration 041 has no binding to tell us which NTFS entry it came from.
-      folderFailure(new FolderPermissionError('release', 'changed'), report);
-      return failed();
-    }
     let matches = false;
     try {
       if (lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) {
@@ -1047,11 +1099,16 @@ export class ProjectFolders {
       try { await changeProjectAcl('release', path, identity, { old: grant }, this.closed.signal, report); }
       catch { return failed(); }
     }
+    this.finishRelease(located, matches ? 'revoked' : 'missing');
+  }
+
+  private finishRelease({ path_key: key, identity, profile }: StoredGrant, outcome: 'revoked' | 'missing') {
     if (this.closed.signal.aborted) return;
     this.transaction(() => {
-      if (this.referenced(key)) return;
-      this.db.prepare('DELETE FROM assistant_project_grants WHERE path_key=? AND profile=?').run(key, grant.profile);
-      this.audit('project-folder-released:' + grant.profile + ':' + (matches ? 'revoked' : 'missing'));
+      if (this.referenced(key, identity)) return;
+      if (this.db.prepare('DELETE FROM assistant_project_grants WHERE path_key=? AND profile=?').run(key, profile).changes) {
+        this.audit('project-folder-released:' + profile + ':' + outcome);
+      }
     });
     this.folderFailures.delete(key);
   }
@@ -1080,7 +1137,7 @@ export class ProjectFolders {
     this.db.prepare('DELETE FROM assistant_project_folders WHERE agent_id=?').run(agent);
     this.db.prepare('DELETE FROM assistant_project_locations WHERE agent_id=?').run(agent);
     this.audit('project-folder-detached:' + agent);
-    if (!this.referenced(binding.path_key)) this.releaseLater();
+    if (!this.referenced(binding.path_key, binding.identity)) this.releaseLater();
   }
 
   recover() {
