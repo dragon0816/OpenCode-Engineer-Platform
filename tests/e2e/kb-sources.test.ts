@@ -17,6 +17,8 @@ import { startKnowledgeRuntime } from '../../apps/launcher/src/knowledge.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
 import { hostedKnowledge, memoryCredentials } from '../fixtures/knowledge/openlab.ts';
+import { attachmentImageServer } from '../fixtures/knowledge/attachment-images.ts';
+import type { ImageTransport } from '../../apps/adapter/src/knowledge-attachments/images.ts';
 import { operator } from '../fixtures/knowledge/kb-server.ts';
 import { syntheticMarketplace } from '../fixtures/knowledge/marketplace.ts';
 import { certificate } from '../../apps/kb-server/src/certificate.ts';
@@ -74,7 +76,8 @@ function renderedAbove(region: string, target: string, allowed?: string) {
   })()`;
 }
 
-async function launch(root: string, local: string, knowledgeSourceCredentials?: ReturnType<typeof memoryCredentials>) {
+async function launch(root: string, local: string, knowledgeSourceCredentials?: ReturnType<typeof memoryCredentials>,
+  attachmentImages?: ImageTransport) {
   mkdirSync(root, { recursive: true });
   const profile = join(root, 'profile');
   const audit = join(root, 'audit');
@@ -86,8 +89,81 @@ async function launch(root: string, local: string, knowledgeSourceCredentials?: 
   const runtime = { root, version: '0.0.0-test', alias, aliases: [alias], builtInAliases: [alias], aliasHealth: () => [],
     redact: (value: string) => value, knowledge, endpoint: { request: async () => new Response(null, { status: 503 }) } } as unknown as Runtime;
   const app = await startAdapter(root, runtime, () => {}, false, undefined, undefined, undefined, undefined,
-    async () => [local], { version: '1.0.50', knowledgeSourceCredentials });
+    async () => [local], { version: '1.0.50', knowledgeSourceCredentials, attachmentImages });
   return { app, knowledge, async close() { await app.close(); await knowledge.close(); } };
+}
+
+// The attached page renders in a sandboxed frame without scripts. Chromium runs it out of process, so the test reads it
+// through its own frame target, in an isolated world that the page's policy does not affect.
+async function attachedFrame(browser: Browser, contains: string) {
+  // Out-of-process frames are reported as targets only while auto-attach is on.
+  await browser.command('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+  const { targetInfos } = await browser.command<{ targetInfos: { targetId: string; type: string }[] }>('Target.getTargets');
+  for (const { targetId } of targetInfos.filter(({ type }) => type === 'iframe')) {
+    const { sessionId } = await browser.command<{ sessionId: string }>('Target.attachToTarget', { targetId, flatten: true });
+    const { executionContextId } = await browser.command<{ executionContextId: number }>('Page.createIsolatedWorld',
+      { frameId: targetId, worldName: 'attachment-check' }, undefined, sessionId);
+    const evaluate = async <T>(expression: string) => (await browser.command<{ result: { value: T } }>('Runtime.evaluate',
+      { expression, contextId: executionContextId, returnByValue: true }, undefined, sessionId)).result.value;
+    if (await evaluate<boolean>(contains)) return { evaluate, detach: () => browser.command('Target.detachFromTarget', { sessionId }) };
+    await browser.command('Target.detachFromTarget', { sessionId });
+  }
+}
+
+/**
+ * Clicks an in-page link of an attached page with real mouse events and returns where the frame scrolled. Activation is
+ * the browser's own link behavior; the page has no scripts.
+ */
+async function followAnchor(browser: Browser, frameSelector: string, link: string, target: string) {
+  const frame = await until(async () => attachedFrame(browser, `Boolean(document.querySelector(${JSON.stringify(link)}))`), 15_000)
+    .catch(error => { throw new Error('Attached frame with ' + link, { cause: error }); });
+  // Math.abs avoids -0, which the debugger reports without a plain value.
+  const position = () => frame.evaluate<number>(`Math.abs(Math.round(document.getElementById(${JSON.stringify(target)}).getBoundingClientRect().top))`);
+  try {
+    await browser.evaluate(`document.querySelector(${JSON.stringify(frameSelector)}).scrollIntoView({ block: 'start' })`);
+    const before = await position();
+    let after: number | undefined;
+    // What the last click hit, for a readable failure.
+    let lastClick = '';
+    // Out-of-process frames can hit-test a click against a stale scroll position right after scrolling; such a click
+    // lands on text, not the link, so it is measured again and repeated.
+    for (let attempt = 0; attempt < 3 && after === undefined; attempt++) {
+      const box = await frame.evaluate<{ x: number; y: number }>(`(() => {
+        const link = document.querySelector(${JSON.stringify(link)});
+        // Centre the link in this frame, clear of the app's sticky bars. Scroll only the frame: scrollIntoView would also
+        // move the page around it. Aim at the first line box, since a wrapped link's overall box can centre on plain text.
+        scrollTo(0, link.getClientRects()[0].top + scrollY - innerHeight / 2);
+        const { left, top, width, height } = link.getClientRects()[0];
+        return { x: left + width / 2, y: top + height / 2 };
+      })()`);
+      const outer = await browser.evaluate<{ x: number; y: number }>(`(() => {
+        const frame = document.querySelector(${JSON.stringify(frameSelector)});
+        const { left, top } = frame.getBoundingClientRect();
+        return { x: left + frame.clientLeft, y: top + frame.clientTop };
+      })()`);
+      await delay(300);
+      lastClick = JSON.stringify({ box, outer, inner: await frame.evaluate<string>(`document.elementFromPoint(${box.x}, ${box.y})?.outerHTML.slice(0, 120)`), page: await browser.evaluate<string>(`document.elementFromPoint(${outer.x + box.x}, ${outer.y + box.y})?.outerHTML.slice(0, 60)`) });
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+        await browser.command('Input.dispatchMouseEvent', { type, x: outer.x + box.x, y: outer.y + box.y, button: 'left', clickCount: 1 });
+      }
+      after = await until(async () => {
+        const top = await position();
+        // An object, so a top of 0 still counts as reached.
+        return top <= 2 ? { top } : undefined;
+      }, 3_000).then(({ top }) => top, () => undefined);
+    }
+    if (after === undefined) {
+      throw new Error('Anchor ' + target + ' at ' + await frame.evaluate<string>(
+        `JSON.stringify([document.getElementById(${JSON.stringify(target)}).getBoundingClientRect().top, scrollY, location.href])`) + ' ' + lastClick);
+    }
+    return { before, after, href: await frame.evaluate<string>('location.href') };
+  } finally { await frame.detach(); }
+}
+
+async function uploadFile(browser: Browser, selector: string, file: string) {
+  const { root } = await browser.command<{ root: { nodeId: number } }>('DOM.getDocument', { depth: 0 });
+  const { nodeId } = await browser.command<{ nodeId: number }>('DOM.querySelector', { nodeId: root.nodeId, selector });
+  await browser.command('DOM.setFileInputFiles', { nodeId, files: [file] });
 }
 
 async function openKnowledge(browser: Browser) {
@@ -298,6 +374,13 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
   const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp');
   const artifact = Uint8Array.from(readFileSync(file));
   const share = '/api/capabilities/share';
+  // Synthetic attachment pages: one localizable image on a local HTTPS server, one private-address image, many in-page links.
+  const imageServer = attachmentImageServer(root);
+  await imageServer.ready;
+  t.after(() => imageServer.close());
+  const fixturePage = resolve('tests/fixtures/knowledge/attachment-anchors.html');
+  const cardPage = join(root, 'card-page.html');
+  writeFileSync(cardPage, '<!doctype html><title>Synthetic card page</title><h1 id="top">Synthetic card page</h1><p>Synthetic text.</p><a href="#top">Top</a>');
 
   async function useMarketplace(api: Awaited<ReturnType<typeof webAPI>>, account?: string) {
     assert.equal((await api.post(share + '/configure', { portal: market.origin, bridge: '' })).status, 200);
@@ -367,7 +450,7 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
   for (const [caseIndex, locale] of (['zh-TW', 'en'] as const).entries()) {
     await t.test(locale, async subtest => {
       const writerRoot = join(root, 'a' + caseIndex);
-      const writer = await launch(writerRoot, root, memoryCredentials());
+      const writer = await launch(writerRoot, root, memoryCredentials(), imageServer.transport);
       const reader = await launch(join(root, 'b' + caseIndex), root, memoryCredentials());
       subtest.after(async () => { await writer.close(); await reader.close(); });
       const readerAPI = await webAPI(reader.app.pairURL());
@@ -435,12 +518,82 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await delay(500);
       assert.equal(host.activeStreams, 0);
       await enableSources(readerAPI);
-      await until(async () => host.activeStreams === 1 || undefined, 15_000);
+      await until(async () => host.activeStreams === 1 || undefined, 15_000).catch(error => { throw new Error('Live stream after install', { cause: error }); });
 
       const edition = gitSnapshot('synthetic-browser-live-1', '2026-11-26T10:00:00Z', ' Synthetic browserbeacon.');
       edition.vault.id = binding.vault;
       edition.vault.title = title;
       writer.knowledge.reviewStore.import(edition, Buffer.from('synthetic live browser edition'));
+
+      // HTML attachments (DECISIONS 2026-12-08, Q7–Q10): attach on the draft, check the stored page, publish through review.
+      imageServer.requests.length = 0;
+      const dashboardSection = '.knowledge-attachment[data-attachment-target="dashboard:"]';
+      const loaded = (section: string) => `document.querySelector('${section} .knowledge-attachment-view iframe')?.dataset.loaded === 'true'`;
+      await click(browser, '#bi-builder-view-dashboard');
+      // Attachments are edited on the working draft; the published edition only shows them.
+      await browser.ready(`[...document.querySelectorAll('#bi-builder-edition option')].some(option => option.value === 'working')`, 30_000);
+      await fill(browser, '#bi-builder-edition', 'working');
+      await browser.ready(`document.querySelector('${dashboardSection} [data-attachment-action=upload]')?.checkVisibility()`, 30_000).catch(async error => {
+        throw new Error('Dashboard view: ' + await browser.evaluate(`document.querySelector('#bi-builder-dashboard-summary')?.parentElement?.innerText`), { cause: error });
+      });
+      const editorPage = await browser.evaluate<string>('location.href');
+      await uploadFile(browser, `${dashboardSection} input[type=file]`, fixturePage);
+      await browser.ready(loaded(dashboardSection), 60_000).catch(async error => {
+        throw new Error('Dashboard attachment: ' + await browser.evaluate(`document.querySelector('${dashboardSection}')?.innerText`), { cause: error });
+      });
+      const failedImages = locale === 'en' ? 'Images that could not be saved: 1.' : '無法儲存的圖片：1 張';
+      assert.ok((await browser.evaluate<string>(`document.querySelector('${dashboardSection}').innerText`)).includes(failedImages));
+      const pictures = await until(async () => attachedFrame(browser, 'Boolean(document.getElementById("topic-119"))'), 15_000).catch(error => { throw new Error('Attached frame in the builder', { cause: error }); });
+      const stored = await pictures.evaluate<Record<string, unknown>>(`({
+        chart: document.querySelector('img[alt="Synthetic chart"]')?.getAttribute('src')?.slice(0, 22) ?? null,
+        placeholder: document.querySelector('img[alt="[secret.png]"]')?.hasAttribute('src') ?? null,
+        links: document.querySelectorAll('a[href^="about:srcdoc#"]').length,
+        remote: [...document.querySelectorAll('[src], [href]')].filter(node => !/^(?:data:|about:srcdoc#)/.test(node.getAttribute('src') ?? node.getAttribute('href'))).length,
+      })`);
+      await pictures.detach();
+      assert.deepEqual(stored, { chart: 'data:image/png;base64,', placeholder: false, links: 240, remote: 0 });
+      // The public image was downloaded once while attaching; the private-address image was never requested.
+      assert.deepEqual(imageServer.requests, ['images.example.test/chart.png']);
+      const jump = await followAnchor(browser, `${dashboardSection} iframe`, 'a[href="about:srcdoc#topic-100"]', 'topic-100');
+      assert.ok(jump.before > 100, 'the target section starts out of view');
+      assert.equal(jump.href, 'about:srcdoc#topic-100');
+      assert.equal((await followAnchor(browser, `${dashboardSection} iframe`, '#topic-100 a', 'contents')).href, 'about:srcdoc#contents');
+      assert.equal(await browser.evaluate('location.href'), editorPage, 'in-page links never navigate the app');
+
+      const cardSection = '#bi-builder-inspection-card .knowledge-attachment';
+      await click(browser, '#bi-builder-view-cards');
+      await click(browser, '#bi-builder-inspection-cards li button');
+      await browser.ready(`document.querySelector('${cardSection} [data-attachment-action=upload]')?.checkVisibility()`, 30_000);
+      const cardTitle = await browser.evaluate<string>(`document.querySelector('#bi-builder-inspection-card h4').textContent`);
+      await click(browser, `${cardSection} [data-attachment-action=sources]`);
+      const noSources = locale === 'en' ? 'No imported HTML source has a saved copy yet.' : '目前沒有已儲存副本的 HTML 來源。';
+      await browser.ready(`document.querySelector('${cardSection} [role=status]')?.textContent === ${JSON.stringify(noSources)}`);
+      await uploadFile(browser, `${cardSection} input[type=file]`, cardPage);
+      await browser.ready(loaded(cardSection), 60_000);
+      await click(browser, `${cardSection} [data-attachment-action=remove]`);
+      await browser.ready(`!document.querySelector('${cardSection} iframe') && document.querySelector('${cardSection} [data-attachment-action=upload]')?.checkVisibility()`);
+      await uploadFile(browser, `${cardSection} input[type=file]`, cardPage);
+      await browser.ready(loaded(cardSection), 60_000);
+      const replace = locale === 'en' ? 'Replace with another HTML file' : '換成另一個 HTML 檔';
+      assert.equal(await browser.evaluate(`document.querySelector('${cardSection} [data-attachment-action=upload]').textContent`), replace);
+
+      // Publish the draft through the ordinary review: the review keeps the attachments it was submitted with.
+      const grant = (await (await writerAPI.get(`/api/plugins/oep.kb-sources/pages/oep.kb-sources.build/${verifyPackage(Buffer.from(artifact)).digest}`)).json()).token;
+      const runtime = async <T>(method: string, params: object) => {
+        const response = await writerAPI.post('/api/plugins/oep.kb-sources/runtime', { method, params }, undefined, { 'x-oep-plugin': grant });
+        assert.equal(response.status, 200, await response.clone().text());
+        return await response.json() as T;
+      };
+      const publishDraft = async () => {
+        const workspace = await runtime<{ id: string; version: number }>('bi.workspace', { vault: binding.vault });
+        const prepared = await runtime<{ id: string }>('bi.prepareworkspace', { vault: workspace.id, version: workspace.version });
+        const { reviewId } = await runtime<{ reviewId: string }>('bi.submit', { id: prepared.id });
+        writer.knowledge.reviewStore.decideReview(reviewId, 0, 'approved');
+        return writer.knowledge.reviewStore.publishReview(reviewId).revision;
+      };
+      const attachedRevision = await publishDraft();
+      await click(browser, '#bi-builder-view-build');
+
       await press(browser, '#kb-git-refresh');
       await press(browser, '#kb-source-save', 60_000);
       await fill(browser, '#kb-source-git [name=commit-message]', 'Publish synthetic live browser edition');
@@ -452,7 +605,18 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       });
 
       const text = locale === 'en' ? ['Live updates', 'Last updated', 'Commit'] : ['即時更新', '上次更新', '提交'];
-      await readerBrowser.ready(`${JSON.stringify(text)}.every(text => document.querySelector('#kb-live-sources').innerText.includes(text))`, 15_000);
+      await readerBrowser.ready(`${JSON.stringify(text)}.every(text => document.querySelector('#kb-live-sources').innerText.includes(text))`, 15_000).catch(async error => {
+        throw new Error('Live source: ' + await readerBrowser.evaluate(`document.querySelector('#kb-live-sources').innerText`) + ' ' + JSON.stringify(await (await readerAPI.get('/api/knowledge/sources/live')).json()), { cause: error });
+      });
+      // The attachments arrive with the published edition, from the companion branch the KB server lists beside it.
+      const receivedVault = reader.knowledge.reviewStore.liveSourceEditions(true)[0].vault;
+      assert.equal(reader.knowledge.reviewStore.snapshot(receivedVault)?.publication.revision, attachedRevision);
+      const browsed = await until(async () => {
+        const page = await (await readerAPI.post('/api/knowledge/browse', { vault: receivedVault })).json();
+        return page.attachments?.dashboards?.length ? page.attachments : undefined;
+      }, 30_000);
+      assert.deepEqual(browsed.dashboards.map(({ target, name }: { target: string; name: string }) => [target, name]),
+        [['dashboard:', 'attachment-anchors.html']]);
       await press(readerBrowser, '#kb-live-sources li button');
       await readerBrowser.ready(`document.querySelector('#knowledge-browser')?.checkVisibility() && !document.querySelector('#vault').disabled`);
       await fill(readerBrowser, '#knowledge-fts input', 'browserbeacon');
@@ -461,6 +625,20 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         throw new Error('Live search result: ' + await readerBrowser.evaluate(`document.querySelector('#knowledge-matches')?.innerText`), { cause: error });
       });
       assert.equal(await readerBrowser.evaluate(`document.querySelector('#kb-live-sources').scrollWidth <= document.querySelector('#kb-live-sources').clientWidth + 1`), true);
+
+      // The Library shows the received pages read-only, from the stored copy: nothing is fetched while viewing.
+      const viewedFrom = imageServer.requests.length;
+      await click(readerBrowser, '#knowledge-attachments button[data-attachment-target="dashboard:"]');
+      const libraryDashboard = '.knowledge-attachment[data-attachment-target="dashboard:"]';
+      await readerBrowser.ready(loaded(libraryDashboard), 30_000);
+      assert.equal((await followAnchor(readerBrowser, `${libraryDashboard} iframe`, 'a[href="about:srcdoc#topic-60"]', 'topic-60')).href, 'about:srcdoc#topic-60');
+      const receivedPage = await until(async () => attachedFrame(readerBrowser, 'Boolean(document.getElementById("topic-60"))'), 15_000);
+      assert.equal(await receivedPage.evaluate(`document.querySelector('img[alt="Synthetic chart"]').getAttribute('src').startsWith('data:image/png;base64,')`), true);
+      await receivedPage.detach();
+      await readerBrowser.evaluate(`[...document.querySelectorAll('#knowledge-cards button')].find(button => button.textContent === ${JSON.stringify(cardTitle)}).click()`);
+      await readerBrowser.ready(loaded('.knowledge-attachment[data-attachment-target^="card:"]'), 30_000);
+      assert.equal(await readerBrowser.evaluate(`document.querySelectorAll('.knowledge-attachment [data-attachment-action]').length`), 0, 'subscribers cannot change attachments');
+      assert.equal(imageServer.requests.length, viewedFrom);
       if (locale !== 'en') return;
       const route = '/api/plugins/oep.kb-sources';
       assert.equal((await readerAPI.post(route + '/disable', {})).status, 200);
@@ -514,10 +692,8 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       await click(readerBrowser, details + ' > button');
       const liveVault = reader.knowledge.reviewStore.liveSourceEditions(true)[0].vault;
       await until(async () => !reader.knowledge.reviewStore.snapshot(liveVault) || undefined, 15_000);
-      const next = gitSnapshot('synthetic-browser-live-2', '2026-11-27T10:00:00Z', ' Synthetic removalbeacon.');
-      next.vault.id = binding.vault;
-      next.vault.title = title;
-      writer.knowledge.reviewStore.import(next, Buffer.from('synthetic second browser edition'));
+      // The knowledge base now has reviewed publications, so its next edition goes through review as well.
+      await publishDraft();
       await press(browser, '#kb-git-refresh');
       await press(browser, '#kb-source-save', 60_000);
       await fill(browser, '#kb-source-git [name=commit-message]', 'Publish after UI removal');

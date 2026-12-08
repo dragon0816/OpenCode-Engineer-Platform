@@ -2,6 +2,7 @@ import { errorText } from './api.js';
 import { appendRatingHistory } from './bi-benchmark-review.js';
 import { highlightQuote, loadEditedPassage, sourceLocation, sourceSegment, sourceViews } from './bi-source-passage.js';
 import { appendMarkdown } from './markdown.js';
+import { attachmentSection } from './knowledge-attachment.js';
 import { formatDate, joinText, message, optionText, resolveText, setText } from './i18n.js';
 
 // Dashboard and Cards view structure adapted from AEP aep_bi/host/bi_page.py at 861d0c0ca0813073f3944d4aff88818980beff2a.
@@ -184,6 +185,8 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
       drawAnalyses(result.analysisViews, body);
       return;
     }
+    const attached = body === dashboardBody && attachmentFor(result, 'dashboard:' + (scope() || ''), result.attachments?.dashboard,
+      'dashboard', () => load({ offset: 0 }));
     const statistics = element('dl');
     statistics.className = 'bi-statistics';
     for (const [label, value] of [
@@ -216,7 +219,17 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
       body.append(entry);
     }
     drawAnalyses(result.analysisViews, body);
+    if (attached) body.append(attached);
     if (body === dashboardBody) body.append(button(message('biBuilder.cardsView'), showCards));
+  }
+
+  // Only the Knowledge-Base Application builder reports attachments; other builders leave the field out.
+  function attachmentFor(result, name, info, kind, changed) {
+    const { attachments } = result;
+    if (!attachments || !(info || attachments.canEdit)) return;
+    const schema = target()?.id;
+    return attachmentSection({ api, signal, schema, target: name, info, canEdit: attachments.canEdit, kind, changed,
+      load: () => api.call('bi.attachment', { schema, edition: result.edition, target: name }, signal) });
   }
 
   function drawAnalyses(analyses = [], body = dashboardBody) {
@@ -338,6 +351,8 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
       }));
     }
     if (result.card.markdownBody) appendMarkdown(detail, result.card.markdownBody);
+    const attached = attachmentFor(result, 'card:' + result.card.id, result.cardAttachment, 'card', () => load({ offset, card: result.card.id }));
+    if (attached) detail.append(attached);
     detail.append(values,
       element('h5', message('biBuilder.citationsCount', { count: result.citationCount })), citations,
       element('h5', message('biBuilder.relationsCount', { count: result.relationCount })), relations);

@@ -4,6 +4,7 @@ import { classificationControl } from './external-helpers.js';
 import { loadEditedPassage, sourceLocation } from './bi-source-passage.js';
 import { appendMarkdown } from './markdown.js';
 import { externalURL, openReader } from './document-preview.js';
+import { attachmentIssue, attachmentSummary, showAttachment } from './knowledge-attachment.js';
 
 const find = (id) => document.getElementById(id);
 function node(tag, text) {
@@ -79,6 +80,42 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
   const filters = [['type', 'types'], ['category', 'categories'], ['domain', 'domains']];
   const columns = [['title', message('ui.cards')], ['key', message('cards.key')], ['type', message('ui.type')], ['category', message('ui.category')], ['domain', message('ui.domain-folder')], ['version', message('cards.version')]];
   const browse = (data, signal) => request('/api/knowledge/browse', { data: { vault: active, ...data }, signal });
+  const attachmentList = node('div');
+  attachmentList.id = 'knowledge-attachments';
+  results.before(attachmentList);
+
+  // Display-only HTML attachments that came with this edition. They render from the stored copy in the sandboxed preview.
+  async function appendAttachment(body, info, signal) {
+    const section = node('section');
+    section.className = 'knowledge-attachment';
+    section.dataset.attachmentTarget = info.target;
+    section.append(node('h3', info.target.startsWith('card:') ? message('attachments.cardTitle') : message('attachments.dashboardTitle')),
+      content('p', info.name));
+    const summary = attachmentSummary(info);
+    if (summary) section.append(node('p', summary));
+    const view = node('div');
+    view.className = 'knowledge-attachment-view';
+    section.append(view);
+    body.append(section);
+    try {
+      const stored = await request('/api/knowledge/attachment', { data: { vault: active, target: info.target }, signal });
+      if (!signal.aborted) await showAttachment(view, stored, signal);
+    } catch {
+      if (!signal.aborted) view.replaceChildren(node('p', attachmentIssue('attachment-invalid')));
+    }
+  }
+
+  function drawAttachments(dashboards = []) {
+    attachmentList.replaceChildren(...dashboards.map((info) => {
+      const open = button(joinText([message('attachments.dashboardTitle'), info.name]), (event) => {
+        const { body, signal, setTitle } = openPreview(JSON.stringify(['attachment', active, info.target, info.sha256]), info.name, event.currentTarget);
+        setTitle(info.name);
+        if (!body.childElementCount) void appendAttachment(body, info, signal);
+      });
+      open.dataset.attachmentTarget = info.target;
+      return open;
+    }));
+  }
 
   function openPassage(passage, query = '', opener) {
     const key = JSON.stringify(['passage', active, passage.sourceVersion, passage.id, passage.locator, query]);
@@ -124,11 +161,12 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
     if (body.childElementCount) return;
     body.append(node('p', message('cards.loading-card')));
     try {
-      const { card, related, passages, history, evidence, revisions } = await browse({ card: id }, signal);
+      const { card, related, passages, history, evidence, revisions, attachments } = await browse({ card: id }, signal);
       if (signal.aborted) return;
       setTitle(card.title);
       body.replaceChildren();
       if (card.markdownBody) appendMarkdown(body, card.markdownBody);
+      if (attachments?.card) void appendAttachment(body, attachments.card, signal);
       const details = node('details');
       details.append(node('summary', message('ui.advanced')), node('p', message('cards.type-key-version-version', { type: card.type, key: card.key, version: card.version })));
       const fields = node('dl');
@@ -190,6 +228,7 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
     try {
       const page = await browse({ ...values, offset, sort, descending }, current.signal);
       if (current.signal.aborted) return;
+      drawAttachments(page.attachments?.dashboards);
       for (const [field, choices] of filters) {
         const select = form.elements.namedItem(field);
         select.replaceChildren(optionText(message('ui.all'), ''), ...page[choices].map(item => {
@@ -296,6 +335,7 @@ export function bindKnowledgeBrowser(refreshVaults, openPreview, externalCitatio
       search.reset();
       matches.replaceChildren();
       results.replaceChildren();
+      attachmentList.replaceChildren();
       if (vault) void load();
     },
   };

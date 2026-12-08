@@ -71,6 +71,7 @@ const issues = {
   'live-diverged': message('kbSources.live-diverged'),
   'live-fetch-timeout': message('kbSources.live-fetch-timeout'),
   'live-unpublished': message('kbSources.live-unpublished'),
+  'live-attachments-invalid': message('kbSources.live-attachments-invalid'),
 };
 
 export function sourceResult(result) {

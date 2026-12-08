@@ -987,6 +987,8 @@ html:has(#chat-view:not([hidden])):has(.files:not([hidden]) .project-view:not([h
 .html-preview { display: block; width: 100%; height: min(62vh, 48rem); border: 1px solid var(--line); border-radius: var(--radius-control); background: white; }
 .standalone-preview { max-width: 72rem; margin: auto; padding: var(--space-4); }
 .standalone-preview .html-preview { height: 80vh; }
+.knowledge-attachment { margin-block: 1rem; }
+.knowledge-attachment .html-preview { height: min(78vh, 64rem); }
 .preview-links { padding-block: var(--space-2); }
 .preview-links li + li { margin-block-start: var(--space-1); }
 .reader-link { color: var(--link); border: 0; background: transparent; padding: 0; text-align: start; text-decoration: underline; }

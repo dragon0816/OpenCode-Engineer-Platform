@@ -217,6 +217,7 @@ const assets = new Map([
   ['/markdown.js', ['src/markdown.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-quality.js', ['src/knowledge-quality.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-browser.js', ['src/knowledge-browser.js', 'text/javascript; charset=utf-8']],
+  ['/knowledge-attachment.js', ['src/knowledge-attachment.js', 'text/javascript; charset=utf-8']],
   ['/knowledge.js', ['src/knowledge.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-sources.js', ['src/knowledge-sources.js', 'text/javascript; charset=utf-8']],
   ['/knowledge-export.js', ['src/knowledge-export.js', 'text/javascript; charset=utf-8']],
