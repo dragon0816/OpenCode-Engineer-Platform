@@ -28,7 +28,7 @@ import { syntheticRepository } from '../fixtures/knowledge/repository.ts';
 import { chromium } from './chromium.ts';
 import { assertNativeDialogTextInThemes, assertUiTextInThemes } from './forbidden-shell-text.ts';
 import { assertContrastInThemes } from './gui-contrast.ts';
-import { inLocales, labelInLocale, selectLocale } from './gui-locales.ts';
+import { inLocales, labelInLocale, labelVariants, selectLocale } from './gui-locales.ts';
 import { mappingChecks } from './gui-mapping.ts';
 import { completion, toolCall } from './synthetic-completion.ts';
 import type { WireRequest } from './synthetic-completion.ts';
@@ -277,7 +277,8 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
       const labels = (scope: string, expected: string[]) => inLocales(browser, locale => browser.evaluate<string[]>(`(() => {
         const root = document.querySelector(${JSON.stringify(scope)});
         const actions = [...root.querySelectorAll('button, summary, a')].map((item) => item.textContent.trim());
-        return ${JSON.stringify(expected.map(label => label.startsWith('schedule-') ? label : labelInLocale(label, locale)))}.filter(label => !actions.includes(label));
+        return ${JSON.stringify(expected.map(label => label.startsWith('schedule-') ? [label] : labelVariants(label, locale)))}
+          .filter(variants => !variants.some(label => actions.includes(label))).map(variants => variants.join(' / '));
       })()`).then((missing) => assert.deepEqual(missing, [], locale + ' ' + scope)));
       const preview = '#file-preview .feature-preview:not([hidden])';
       const mapping = mappingChecks(browser, 'feature');
@@ -418,6 +419,8 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
         assert.match(await browser.evaluate<string>("document.querySelector('#vault-technical').textContent"), /tag-a@/);
         await mapping.check('feature-knowledge-overview', '#knowledge-overview', { selectors: ['#vault-details dt:nth-of-type(3)', '#vault-details dd:nth-of-type(3)', '#knowledge-overview-empty'] });
         await mapping.check('feature-knowledge-advanced', '#knowledge-overview', { selectors: ['details #vault-technical dd:nth-of-type(4)'] });
+        await mapping.check('feature-knowledge-live', '#knowledge-source-import', { selectors: ['details [name=kind]', '#kb-live-sources'],
+          labels: ['匯入快照或訂閱'] });
         mapping.seen('feature-knowledge-cards');
         assert.equal((await (await api.get('/api/knowledge/vaults')).json()).vaults[0]?.id, vault);
         await browser.evaluate(`{
@@ -1066,7 +1069,7 @@ test('uses the same validated knowledge service from Chromium and OpenCode chat 
   }
 });
 
-test('publishes a knowledge base through Git and subscribes from another OEP in both Chromium locales', { timeout: 120_000 }, async () => {
+test('publishes a knowledge base through Git; another OEP cannot start a generic Git subscription', { timeout: 120_000 }, async () => {
   const root = dataDirectory();
   const sender = join(root, 'git-sender');
   const recipient = join(root, 'git-recipient');
@@ -1137,31 +1140,18 @@ test('publishes a knowledge base through Git and subscribes from another OEP in 
         await browser.command('Page.navigate', { url: target.pairURL() });
         await browser.ready('document.querySelector("#open-review")?.checkVisibility()');
         await browser.evaluate('document.querySelector("#open-capabilities").click(); document.querySelector("#capability-knowledge").click()');
-        await browser.ready('document.querySelector("#knowledge-git-subscribe-submit")');
-        await browser.evaluate(`(() => {
-          document.querySelector('.knowledge-git-subscribe').open = true;
-          document.querySelector('#knowledge-git-subscribe-url').value = ${JSON.stringify(remote)};
-          document.querySelector('#knowledge-git-subscribe-key').value = ${JSON.stringify(publicKey)};
-          document.querySelector('#knowledge-git-subscribe-submit').click();
-        })()`);
-        await browser.ready('document.querySelector("#knowledge-git-check")?.checkVisibility()');
-        const imported = recipientStore.overview()[0];
-        assert.match(imported.id, /^oepkb\//);
-        assert.equal(imported.modelEnabled, true, 'the verified subscription is ready for the model');
-        assert.equal(await browser.evaluate('document.querySelector("#vault").value'), imported.id);
-        await inLocales(browser, async locale => {
-          const edition = await browser.evaluate<string>('document.querySelector("#vault").selectedOptions[0].textContent');
-          assert.ok(edition.includes(locale === 'en' ? '(Git: git-remote)' : '（Git：git-remote）'), edition);
-          const text = await browser.evaluate<string>('document.querySelector(".knowledge-git-subscription").textContent');
-          assert.ok(text.includes(locale === 'en' ? 'Up to date and verified' : '已是最新，已驗證'), text);
-          assert.ok(text.includes(locale === 'en' ? 'Last 90 days' : '最近 90 天'), text);
-          assert.equal(await browser.evaluate('document.querySelector("#knowledge-git-check").textContent'),
-            locale === 'en' ? 'Update now' : '立即更新');
-        });
+        // Generic Git subscriptions are frozen during the desktop migration (DECISIONS 2026-12-05); managed knowledge bases
+        // are subscribed from Build (「匯入快照或訂閱」). The publishing section offers no subscription form, and the API refuses one.
+        await browser.ready('document.querySelector("#knowledge-publishing-title") && document.querySelector("#knowledge-publishing [role=status]")?.textContent === ""');
+        assert.equal(await browser.evaluate('Boolean(document.querySelector(".knowledge-git-subscribe, #knowledge-git-subscribe-submit"))'), false);
         await assertUiTextInThemes(browser, '#knowledge-publishing');
-        await browser.evaluate('document.querySelector("#knowledge-git-check").click()');
-        await browser.ready('document.querySelector("#knowledge-git-check") && !document.querySelector("#knowledge-git-check").disabled');
-        assert.equal(recipientStore.snapshot(imported.id)?.publication.revision, 'git-1');
+        const recipientAPI = await webAPI(target.pairURL());
+        const overview = await (await recipientAPI.get('/api/capabilities/knowledge/git')).json();
+        assert.equal(overview.frozen, true);
+        const refused = await recipientAPI.post('/api/capabilities/knowledge/git/subscribe', { url: remote, publicKey });
+        assert.equal(refused.status, 409);
+        assert.equal((await refused.json()).errorDetail.code, 'knowledge-git-subscriptions-frozen');
+        assert.deepEqual(recipientStore.overview(), []);
       } finally { await target.close(); }
     } finally { await browser.close(); }
   } finally {

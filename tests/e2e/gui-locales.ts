@@ -15,6 +15,14 @@ export function labelInLocale(label: string, locale: Locale) {
   return en.default[keys[0]];
 }
 
+/** Every English text of a Traditional Chinese label. One Chinese word can stand for several English ones (拒絕: Deny, Reject). */
+export function labelVariants(label: string, locale: Locale) {
+  if (locale === 'zh-TW') return [label];
+  const keys = Object.keys(zh.default).filter(key => zh.default[key] === label);
+  assert.ok(keys.length, 'Missing mapping label in Traditional Chinese catalog: ' + label);
+  return [...new Set(keys.map(key => en.default[key]))];
+}
+
 export async function selectLocale(page: Page, locale: Locale, selector = '#settings-locale') {
   await page.evaluate(`(() => {
     const select = document.querySelector(${JSON.stringify(selector)});
