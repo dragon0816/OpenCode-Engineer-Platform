@@ -4017,6 +4017,7 @@ Owner answers to the ten questions in [PROPOSAL_KB_SOURCES_OWNER_REQUESTS](desig
   - External images are downloaded when the file is attached, and viewing never contacts the vendor.
   - Attachments travel with publish to the OEP Knowledge Service, up to 2 MiB per file and 16 MiB per version.
   - v1 attaches by manual upload and from an imported HTML source. Agent-generated attachments come later.
+
 ## 2026-12-08 · Plugin install core (phase 2)
 
 - **Scope.** Phase 2 of PROPOSAL_APPLICATIONS_AND_PLUGINS: parse, validate, install, update, roll back and uninstall Claude Code-format plugins (外掛). No per-agent enabling and no runtime wiring yet (phase 3). Hooks are listed and never executed. The install preview is the consent; no permission, approval or classification gate is added.
@@ -4110,3 +4111,29 @@ Fixes for the phase 3 review. Still no permission, approval or classification ga
   - A reserved settings row instead of a column for the install key (a column is checked by the ledger reconciliation and the snapshot tooling).
   - Expanding commands only when the turn starts (the message stored would change after the owner sent it, and same-ID resends would look like a different message).
   - Re-resolving programs on every sync and trusting the result (the original finding).
+
+## 2026-12-08 · HTML attachments: implementation choices (item 4)
+
+Implements the owner answers Q7–Q10 above. Branch `t3/kb-html-attachments`.
+
+- **Companion branch, not a section inside `.oepkb`.** Older OEP refuses any unknown content in an edition: the portable frame rejects unknown entries, manifest keys and trailing bytes; the Git tree reader rejects unknown paths; card projection rejects unknown keys. So attachments travel beside the edition, never inside it.
+  - Format `oep-kb-attachments/1`: `manifest.json` (canonical JSON + LF) and `files/<sha256>.html`. Identical files travel once.
+  - The manifest binds the bundle to one edition by `repositoryId`, `revision` and `payloadSha256`, the edition's payload digest (the subscriber's `portableImport.editionHash`). A bundle for another edition is skipped; a bundle that fails a check is reported as `live-attachments-invalid` and never blocks the edition.
+  - It is pushed as `oep-attachments/<branch>` in the same repository, built with Git plumbing outside the worktree, **before** the edition, so a subscriber that sees the new edition can already fetch its attachments. Push again without changes is a no-op. An edition with no attachments still pushes an empty manifest when a companion exists, so subscribers drop old ones.
+  - Older OEP fetches only its own branch, so it never reads the companion. Known limitation: an older OEP's branch picker may list `oep-attachments/main`. New OEP hides these branches and refuses the prefix for editions (`gitBranch`), while service listings and events accept the name (`gitBranchName`).
+  - The KB server needs no change: it accepts any valid branch push and lists all branches. Plain Git-folder imports do not receive attachments in v1; Knowledge Service subscribers do.
+- **The edition does not change.** Its hash, review rules and search index are untouched, which is what keeps attachments display-only (Q7). The `oep.kb-sources` worker and payload do not change, so no Application or worker version bump (the proposal's 1.1.0 / 1.6.0 stay with the other branch's items).
+- **Storage.** A separate SQLite file `knowledge-attachments.sqlite` in the web root, with additive `CREATE TABLE IF NOT EXISTS` tables, so no migration number. An older OEP never opens it; a rollback keeps it for the next upgrade; data snapshots copy it as a plain file like the other builder databases.
+  - Rows are keyed by knowledge base, edition and target. Edition is `working` (the draft), `review:<id>` (frozen at submit), or a published revision. A published revision of a local review resolves through `reviewStatus(review).publication`, the same mapping as the benchmark score, and is then copied to the revision key.
+  - Targets: `card:<id>`, `dashboard:` (whole knowledge base) and `dashboard:<domain>`. One attachment per target; replace means attach again.
+- **Images (Q8).** Localized when attaching and stored inside the page as `data:` images, so each attachment is one self-contained file and viewing contacts nothing.
+  - HTTPS only. Refused before any lookup: other schemes, credentials, explicit ports, IP literals, UNC and drive paths. Every DNS answer must be public IPv4 (the existing special-use blocklist), and the connection uses the checked address.
+  - Up to 3 redirects, each checked again. 1 MiB per image, PNG/JPEG/GIF/WebP checked by magic bytes, 8 s per hop, 30 s in total, at most 64 images, 4 at a time.
+  - An image that fails, or would push the page over 2 MiB, stays as `<img alt="[file name]">` with no source. The attach still succeeds and the card shows how many images could not be saved.
+  - Attaching from an imported HTML source reuses the images stored when it was converted, and fetches only the rest, against the source's own address.
+- **Viewer and in-page links.** The existing sandboxed preview (`renderHTML`: `sandbox=""`, CSP `script-src 'none'`, `img-src data:`) gained an `inPageLinks` option.
+  - Verified in Chromium: a plain `href="#id"` in a `srcdoc` frame resolves against the parent page and does nothing. `about:srcdoc#id` is a same-document fragment navigation inside the frame and scrolls to the target with scripts off.
+  - So `href="#id"` is rewritten to `about:srcdoc#id`, and `name` is kept on `<a>` for older pages. No scripts are enabled. External links stay inert and are listed under the page, opened only through the existing browser hand-off.
+- **Where it shows.** Card detail and Dashboard in the Knowledge-Base Application builder (attach on the working draft; the published edition shows read-only), and the Library for published and subscribed editions (Dashboard pages as buttons above the card list, card pages in the card view). Q10: manual upload and attach from an imported HTML source; no agent-generated attachments.
+- **Scope.** Enabled only in the Knowledge-Base Application builder; the BI Knowledge builder is unchanged.
+- **Rejected.** An optional section inside `.oepkb` (older OEP refuses the whole import); a separate archive entry or tag (tags are not fetched, and an entry still changes the edition hash); storing images as separate files (more paths to validate, and the viewer would need a second loader); executing a small script for anchor links (the sandbox stays script-free); a KB server change (not needed).

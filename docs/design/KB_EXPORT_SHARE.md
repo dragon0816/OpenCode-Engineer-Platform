@@ -14,6 +14,8 @@ An approved review can also be exported before it is used or published (「匯�
 
 Core import gives the source vault a namespaced local identity, preserves publication revision and provenance, and rejects different edition content under a previously imported revision. Re-export time and optional originals are excluded from edition identity. Exact retries leave the active receipt intact. Newer revisions activate with model access and assistant binding cleared. Removal withdraws the active receipt and access while retaining revisions and evidence. Importing a withdrawn edition again still requires the owner's explicit action. Imports use the ordinary core citation index. Schema and Dashboard definitions stay as inert data in the receiving core. Assistant binding and model consent are separate post-import actions.
 
+HTML attachments on cards and the Dashboard are not part of the `.oepkb` file or the Git edition: older readers refuse unknown entries. When an edition is published to a Git remote or the Knowledge Service, its attachments go on the companion branch `oep-attachments/<branch>`, bound to the edition by repository, revision and payload digest. See DECISIONS 2026-12-08 (HTML attachments: implementation choices).
+
 ## AEP contract mapping
 
 Contract reviewed at [AEP 861d0c0](https://github.com/dragon0816/agentic-engineering-platform/tree/861d0c0ca0813073f3944d4aff88818980beff2a).
