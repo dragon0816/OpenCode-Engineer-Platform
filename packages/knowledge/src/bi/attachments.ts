@@ -12,6 +12,19 @@ export const attachmentBranchPrefix = 'oep-attachments/';
 export const attachmentBranch = (branch: string) => attachmentBranchPrefix + branch;
 export const isAttachmentBranch = (branch: string) => branch.startsWith(attachmentBranchPrefix);
 export const attachmentFilePath = /^(?:manifest\.json|files\/[a-f0-9]{64}\.html)$/;
+/** The manifest lists names and digests only; 1 MiB holds several thousand entries. */
+export const attachmentManifestLimit = 1024 * 1024;
+const attachmentEntryLimit = 10_000;
+/**
+ * Limits for reading a companion bundle tree before any blob is read: the published limits plus the manifest. They are
+ * far below the edition tree cap, so an oversized branch is refused from its listing.
+ */
+export const attachmentTreeRules = {
+  accept: (path: string) => attachmentFilePath.test(path),
+  fileLimit: (path: string) => path === 'manifest.json' ? attachmentManifestLimit : attachmentFileLimit,
+  totalLimit: attachmentEditionLimit + attachmentManifestLimit,
+  entryLimit: attachmentEntryLimit + 1,
+};
 
 export type AttachmentIssue = 'attachment-invalid' | 'attachment-too-large' | 'attachment-edition-limit' | 'attachment-bundle-invalid';
 export class AttachmentError extends Error {
@@ -85,7 +98,9 @@ export function projectAttachments(binding: AttachmentBinding, items: readonly A
   entries.sort((a, b) => (a.target < b.target ? -1 : Number(a.target > b.target)));
   const manifest: Manifest = { format: attachmentBundleFormat, repositoryId: binding.repositoryId, revision: binding.revision,
     payloadSha256: binding.payloadSha256, attachments: entries };
-  files.set('manifest.json', fileBytes(manifest));
+  const bytes = fileBytes(manifest);
+  if (entries.length > attachmentEntryLimit || bytes.length > attachmentManifestLimit) throw new AttachmentError('attachment-edition-limit');
+  files.set('manifest.json', bytes);
   return files;
 }
 
@@ -105,14 +120,32 @@ function parse(data: Buffer) {
  * undefined, so the caller keeps what it had.
  */
 export function readAttachmentBundle(files: ReadonlyMap<string, Buffer>, expected: AttachmentBinding) {
+  const bundle = verifyBundle(files, expected);
+  return bundle?.items;
+}
+
+/**
+ * Verifies a companion bundle of any edition of one repository, for publishing: the publisher merges its own changes over
+ * the attachments already on the remote, even when they were published with an earlier edition.
+ */
+export function readAnyAttachmentBundle(files: ReadonlyMap<string, Buffer>, repositoryId: string) {
+  const bundle = verifyBundle(files);
+  if (bundle!.binding.repositoryId !== repositoryId) bad();
+  return bundle!;
+}
+
+function verifyBundle(files: ReadonlyMap<string, Buffer>, expected?: AttachmentBinding) {
   const raw = files.get('manifest.json');
-  if (!raw) bad();
+  if (!raw || raw.length > attachmentManifestLimit) bad();
   const value = parse(raw!);
   if (!value || typeof value !== 'object' || Array.isArray(value)) bad();
   const { format, repositoryId, revision, payloadSha256, attachments, ...extra } = value as Record<string, unknown>;
   if (format !== attachmentBundleFormat || Object.keys(extra).length || typeof repositoryId !== 'string' ||
-      typeof revision !== 'string' || typeof payloadSha256 !== 'string' || !Array.isArray(attachments) || attachments.length > 10_000) bad();
-  if (repositoryId !== expected.repositoryId || revision !== expected.revision || payloadSha256 !== expected.payloadSha256) return;
+      typeof revision !== 'string' || typeof payloadSha256 !== 'string' || !Array.isArray(attachments) ||
+      attachments.length > attachmentEntryLimit) bad();
+  const binding = { repositoryId, revision, payloadSha256 } as AttachmentBinding;
+  if (expected && (repositoryId !== expected.repositoryId || revision !== expected.revision || payloadSha256 !== expected.payloadSha256)) return;
+  if (!identifier.test(binding.repositoryId) || !identifier.test(binding.revision) || !digestPattern.test(binding.payloadSha256)) bad();
   const used = new Set<string>(['manifest.json']);
   const targets = new Set<string>();
   const items: AttachmentItem[] = [];
@@ -134,5 +167,5 @@ export function readAttachmentBundle(files: ReadonlyMap<string, Buffer>, expecte
   }
   if (used.size !== files.size || [...files.keys()].some(path => !attachmentFilePath.test(path))) bad();
   checkEditionTotal([...new Map(items.map(item => [sha256(item.bytes), item])).values()]);
-  return items;
+  return { binding, items };
 }

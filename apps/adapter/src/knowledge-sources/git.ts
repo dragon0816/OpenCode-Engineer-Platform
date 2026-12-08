@@ -7,11 +7,20 @@ import { GitError, GitRunner, localGitRemote, remoteLocation, type GitCredential
 import { isObjectId, readTree } from '../knowledge-git/tree.ts';
 import { projectRepoUrl } from '../runs/project-repository.ts';
 import { decodeFolder, readFolder, SourceError, writeEdition } from './folder.ts';
-import { attachmentBranch, attachmentFilePath, isAttachmentBranch } from '../../../../packages/knowledge/src/bi/attachments.ts';
+import { AttachmentError, attachmentBranch, attachmentTreeRules, isAttachmentBranch, readAnyAttachmentBundle, type AttachmentBinding,
+  type AttachmentItem } from '../../../../packages/knowledge/src/bi/attachments.ts';
+import { GitEditionError } from '../../../../packages/knowledge/src/git/edition.ts';
 
 export type EditionFolder = ReturnType<typeof decodeFolder>;
-/** Builds the companion attachment bundle for an edition about to be pushed, or undefined when there is none to send. */
-export type CompanionBundle = (edition: EditionFolder) => ReadonlyMap<string, Buffer> | undefined;
+/** The attachments already on the remote: `binding` is absent when the remote bundle cannot be verified. */
+export type RemoteAttachments = { binding?: AttachmentBinding; items: AttachmentItem[] };
+/**
+ * What to publish on the companion branch with an edition (DECISIONS 2026-12-08, review follow-up). `files` is absent when
+ * the remote stays as it is; `send` lists the pages that would reach the remote for the first time, which are checked for
+ * credentials before anything is pushed; `settle` records the result locally after the push.
+ */
+export type CompanionPlan = { files?: ReadonlyMap<string, Buffer>; send: readonly AttachmentItem[]; settle(): void };
+export type CompanionBundle = (edition: EditionFolder, remote: RemoteAttachments | undefined) => CompanionPlan | undefined;
 
 export function sourceRemote(input: unknown) {
   return typeof input === 'string' && isAbsolute(input.trim()) ? remoteLocation(input) : projectRepoUrl(input);
@@ -266,27 +275,43 @@ export class SourceGit {
     await this.run(['switch', ...(create ? ['--create', branch] : ['--', branch])]);
   }
 
-  private checkCompanionText(files: ReadonlyMap<string, Buffer>, credential?: GitCredential) {
-    for (const [file, data] of files) {
-      const text = decodeText(data);
+  /** Refuses the push when a page that would be sent matches the same credential check as the edition's files. */
+  private checkAttachments(items: readonly AttachmentItem[], credential?: GitCredential) {
+    for (const { name, bytes } of items) {
+      const text = decodeText(bytes);
       if (this.secret(text) || sensitiveKnowledgeText(text) ||
           detect(text, credential && credential.token.length >= 4 ? [credential.token] : [], { network: false }).length) {
-        throw new SourceError('git-secret', file);
+        throw new SourceError('git-secret', name);
       }
+    }
+  }
+
+  /** The companion bundle on the remote, read within the published limits, or undefined when there is none. */
+  private async remoteCompanion(remote: string, branch: string, kbId: string, credential?: GitCredential) {
+    const target = attachmentBranch(branch);
+    const head = await this.remoteHead(remote, target, credential);
+    if (!head) return;
+    await this.run(['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--', remote,
+      '+' + branchRef(target) + ':' + fetchedAttachments], this.transport(remote, credential));
+    const commit = await this.ref(fetchedAttachments);
+    if (commit !== head) throw new SourceError('changed');
+    try {
+      const { binding, items } = readAnyAttachmentBundle(await readTree(this.git, this.gitDir, commit, this.signal, false, attachmentTreeRules), kbId);
+      return { commit, attachments: { binding, items } satisfies RemoteAttachments };
+    } catch (error) {
+      if (!(error instanceof AttachmentError) && !(error instanceof GitEditionError)) throw error;
+      // An unreadable bundle is replaced only when this computer has attachment changes to publish.
+      return { commit, attachments: { items: [] } satisfies RemoteAttachments };
     }
   }
 
   /**
    * Writes the attachment bundle as its own commit on `oep-attachments/<branch>` with Git plumbing, outside the working tree,
-   * and pushes it when it differs from the remote one. An edition without attachments creates no branch; an existing
-   * companion is replaced by an empty bundle so subscribers clear what they had.
+   * on top of the remote commit it was merged with, and pushes it when its content differs.
    */
-  private async pushCompanion(remote: string, branch: string, files: ReadonlyMap<string, Buffer>, credential?: GitCredential) {
+  private async pushCompanion(remote: string, branch: string, files: ReadonlyMap<string, Buffer>, parent: string | undefined,
+    credential?: GitCredential) {
     const target = attachmentBranch(branch);
-    const upstream = await this.remoteHead(remote, target, credential);
-    const manifest = JSON.parse(files.get('manifest.json')!.toString('utf8')) as { attachments: unknown[] };
-    if (!upstream && !manifest.attachments.length) return;
-    this.checkCompanionText(files, credential);
     const blob = async (data: Buffer) => this.text(['hash-object', '-w', '--stdin'], data);
     const rows: string[] = [];
     const nested: string[] = [];
@@ -297,17 +322,18 @@ export class SourceGit {
     }
     if (nested.length) rows.push(`040000 tree ${await this.text(['mktree'], nested.join('\n') + '\n')}\tfiles`);
     const tree = await this.text(['mktree'], rows.join('\n') + '\n');
-    let parent: string | undefined;
-    if (upstream) {
-      await this.run(['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--', remote,
-        '+' + branchRef(target) + ':' + fetchedAttachments], this.transport(remote, credential));
-      parent = await this.ref(fetchedAttachments);
-      if (parent !== upstream) throw new SourceError('changed');
-      if (await this.text(['rev-parse', parent + '^{tree}']) === tree) return;
-    }
+    if (parent && await this.text(['rev-parse', parent + '^{tree}']) === tree) return;
     const commit = await this.text([...author, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', 'Attachments for ' + branch]);
-    await this.run(['push', '--no-follow-tags', '--recurse-submodules=no', ...this.git.receivePack(remote), '--', remote,
-      commit + ':' + branchRef(target)], this.transport(remote, credential));
+    try {
+      // A fast-forward from the merged commit only: another publisher's newer bundle is never overwritten.
+      await this.run(['push', '--no-follow-tags', '--recurse-submodules=no', ...this.git.receivePack(remote), '--', remote,
+        commit + ':' + branchRef(target)], this.transport(remote, credential));
+    } catch (error) {
+      if (this.signal?.aborted || error instanceof GitError && (error.reason === 'auth' || error.reason === 'too-large')) throw error;
+      const actual = await this.remoteHead(remote, target, credential);
+      if (actual === commit) return;
+      throw actual !== parent ? new SourceError('changed') : error;
+    }
   }
 
   /** Fetches and reads a subscriber's companion bundle at the exact commit the service listed. */
@@ -317,7 +343,7 @@ export class SourceGit {
       '+' + branchRef(attachmentBranch(branch)) + ':' + fetchedAttachments], { ...this.transport(remote, credential), timeoutMs });
     const commit = await this.ref(fetchedAttachments);
     if (commit !== head) throw new SourceError('changed');
-    return readTree(this.git, this.gitDir, commit, this.signal, false, path => attachmentFilePath.test(path));
+    return readTree(this.git, this.gitDir, commit, this.signal, false, { accept: attachmentTreeRules.accept });
   }
 
   private async remoteHead(remote: string, branch: string, credential?: GitCredential) {
@@ -389,15 +415,26 @@ export class SourceGit {
     await scanBatch();
   }
 
+  /**
+   * Pushes the edition, then its attachments. The attachments to publish are merged with the remote's and checked first,
+   * so a page that fails the credential check stops the push before anything is sent, and a failed edition push never
+   * leaves attachments bound to an edition the remote does not have.
+   */
   async push(remote: string, kbId: string, credential?: GitCredential, companion?: CompanionBundle) {
     const { branch, commit } = await this.clean();
     if (!commit) throw new SourceError('git-no-commit');
     const { edition } = await this.tree(commit);
     if (!edition) throw new SourceError('edition-required');
     this.checkIdentity(edition, kbId);
-    // The companion goes first, so a subscriber that sees the new edition can already fetch its attachments.
-    const bundle = companion?.(edition);
-    if (bundle) await this.pushCompanion(remote, branch, bundle, credential);
+    const current = companion && await this.remoteCompanion(remote, branch, kbId, credential);
+    const plan = companion?.(edition, current?.attachments);
+    if (plan) this.checkAttachments(plan.send, credential);
+    await this.pushEdition(remote, branch, commit, kbId, credential);
+    if (plan?.files) await this.pushCompanion(remote, branch, plan.files, current?.commit, credential);
+    plan?.settle();
+  }
+
+  private async pushEdition(remote: string, branch: string, commit: string, kbId: string, credential?: GitCredential) {
     const upstream = await this.remoteHead(remote, branch, credential);
     if (upstream === commit) return;
     if (upstream) {

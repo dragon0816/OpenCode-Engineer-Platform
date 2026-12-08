@@ -7,12 +7,15 @@ const treeBytesLimit = portableLimit * 2;
 
 export const isObjectId = (value: unknown): value is string => typeof value === 'string' && objectId.test(value);
 
+/** Path and size rules for a tree that is not an edition, such as a companion attachment bundle. */
+export type TreeRules = { accept(path: string): boolean; fileLimit?(path: string): number; totalLimit?: number; entryLimit?: number };
+
 /**
  * Reads the exact regular blobs of a commit tree. Only known file paths, regular non-executable
  * files and bounded sizes are accepted; symlinks, submodules and unexpected entries fail closed.
  */
 export async function readTree(git: GitRunner, gitDir: string, commit: string, signal?: AbortSignal, managed = false,
-  accept?: (path: string) => boolean) {
+  rules?: TreeRules) {
   if (!isObjectId(commit)) throw new GitEditionError('knowledge-git-invalid', 'commit');
   const listing = (await git.run(['ls-tree', '-r', '-l', '-z', '--full-tree', commit], { gitDir, signal })).toString('utf8');
   const entries: { path: string; oid: string; size: number }[] = [];
@@ -20,15 +23,17 @@ export async function readTree(git: GitRunner, gitDir: string, commit: string, s
   for (const item of listing.split('\0')) {
     if (!item) continue;
     const match = /^(\d{6}) (\w+) ([a-f0-9]{40}(?:[a-f0-9]{24})?) +(\d+|-)\t(.+)$/s.exec(item);
-    // An edition tree accepts only edition paths. A companion attachment bundle passes its own path rule.
-    const known = (path: string) => accept ? accept(path) :
+    // An edition tree accepts only edition paths. A companion attachment bundle passes its own rules.
+    const known = (path: string) => rules ? rules.accept(path) :
       path === 'manifest.json' || editionFilePath.test(path) || managed && path === 'schemas/default.json';
     if (!match || match[1] !== '100644' || match[2] !== 'blob' || !known(match[5])) {
       throw new GitEditionError('knowledge-git-invalid', 'tree entry');
     }
     const size = Number(match[4]);
     total += size;
-    if (!Number.isSafeInteger(size) || entries.length >= editionFileLimit || total > treeBytesLimit) {
+    // Sizes come from the listing, so an oversized tree is refused before any blob is read into memory.
+    if (!Number.isSafeInteger(size) || entries.length >= (rules?.entryLimit ?? editionFileLimit) || total > (rules?.totalLimit ?? treeBytesLimit) ||
+        rules?.fileLimit && size > rules.fileLimit(match[5])) {
       throw new GitEditionError('knowledge-git-invalid', 'tree size');
     }
     entries.push({ path: match[5], oid: match[3], size });

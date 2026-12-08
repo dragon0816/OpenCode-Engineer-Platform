@@ -631,12 +631,14 @@ export class PluginRuntime {
       case 'bi.attachsources':
       case 'bi.attach':
       case 'bi.detach':
+      case 'bi.detachall':
       case 'bi.attachment': {
         // HTML attachments are display-only and belong to the Knowledge-Base Application builder (DECISIONS 2026-12-08).
         requirePlugin(sources && extraction.attachments, 'runtime-forbidden');
         try {
           if (method === 'bi.attachsources') return { sources: extraction.attachmentSources(params.schema) };
           if (method === 'bi.detach') return extraction.detach(params.schema, params.target);
+          if (method === 'bi.detachall') return extraction.detachAll(params.schema);
           if (method === 'bi.attachment') return extraction.attachment(params.schema, params.edition, params.target);
           requirePlugin((params.source === undefined) !== (params.run === undefined), 'runtime-input');
           if (params.run !== undefined) return await extraction.attach(params.schema, params.target, { run: id(params.run) }, requestSignal);

@@ -229,6 +229,7 @@ export function biInspection(api, signal, target, showCards, editCard, scope, op
     if (!attachments || !(info || attachments.canEdit)) return;
     const schema = target()?.id;
     return attachmentSection({ api, signal, schema, target: name, info, canEdit: attachments.canEdit, kind, changed,
+      removedAll: attachments.removedAll === true,
       load: () => api.call('bi.attachment', { schema, edition: result.edition, target: name }, signal) });
   }
 

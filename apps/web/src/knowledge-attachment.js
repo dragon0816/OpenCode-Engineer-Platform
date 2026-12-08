@@ -40,7 +40,7 @@ export function attachmentSummary(info) {
  * The attachment of one card or Dashboard in the Knowledge-Base Application builder. `load` reads the stored copy;
  * on the working edition `api` also offers attach, replace and remove. `changed` redraws the owner after a change.
  */
-export function attachmentSection({ api, signal, schema, target, info, canEdit, load, changed, kind }) {
+export function attachmentSection({ api, signal, schema, target, info, canEdit, load, changed, kind, removedAll = false }) {
   const section = element('section', undefined, 'knowledge-attachment');
   section.dataset.attachmentTarget = target;
   section.append(element('h5', kind === 'dashboard' ? message('attachments.dashboardTitle') : message('attachments.cardTitle')));
@@ -135,6 +135,25 @@ export function attachmentSection({ api, signal, schema, target, info, canEdit, 
       });
       remove.dataset.attachmentAction = 'remove';
       actions.append(remove);
+    }
+    // Publishing keeps the attached pages the Knowledge Service already has unless they are removed on purpose, so removing
+    // all of them is a separate, explicit action on the Dashboard.
+    if (kind === 'dashboard') {
+      const clear = button(message('attachments.removeAll'), async () => {
+        if (!window.confirm(message('attachments.removeAllConfirm'))) return;
+        busy(true);
+        try {
+          const result = await api.call('bi.detachall', { schema }, signal);
+          if (signal.aborted) return;
+          if (result.issue) setText(status, attachmentIssue(result.issue));
+          else await changed();
+        } catch (error) {
+          if (!signal.aborted) setText(status, errorText(error));
+        } finally { busy(false); }
+      });
+      clear.dataset.attachmentAction = 'remove-all';
+      actions.append(clear);
+      if (removedAll) section.append(element('p', message('attachments.removedAll'), 'knowledge-attachment-note'));
     }
     section.append(actions);
   }

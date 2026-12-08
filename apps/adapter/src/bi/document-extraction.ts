@@ -883,7 +883,8 @@ export class DocumentExtraction {
         review => this.knowledge.reviewStore.reviewStatus(review)?.publication) : undefined;
     const attached = attachmentEdition ? new Map(this.attachments!.list(target.vault, attachmentEdition).map(item => [item.target, item])) : undefined;
     Object.assign(result, attached && { attachments: { edition: attachmentEdition, canEdit: attachmentEdition === 'working',
-      dashboard: attached.get('dashboard:' + (options.domain ?? '')) ?? null } });
+      dashboard: attached.get('dashboard:' + (options.domain ?? '')) ?? null,
+      ...(attachmentEdition === 'working' && { removedAll: this.attachments!.removedAll(target.vault, 'working') }) } });
     if (!card) return result;
     if (attached) Object.assign(result, { cardAttachment: attached.get('card:' + card.id) ?? null });
     const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
@@ -1484,6 +1485,16 @@ export class DocumentExtraction {
   detach(targetId: unknown, targetName: unknown) {
     const scope = this.attachmentScope(targetId);
     return { removed: this.attachments!.remove(scope.target.vault, 'working', attachmentTarget(targetName)) };
+  }
+
+  /**
+   * Explicitly removes every attached page of the draft. When this draft is published, the attached pages on the Knowledge
+   * Service or Git remote are removed as well; without it, a publish keeps the pages the remote already has.
+   */
+  detachAll(targetId: unknown) {
+    const scope = this.attachmentScope(targetId);
+    this.attachments!.clear(scope.target.vault, 'working');
+    return { removedAll: true };
   }
 
   attachment(targetId: unknown, edition: unknown, targetName: unknown) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { AttachmentError, attachmentBranch, attachmentFileLimit, projectAttachments, readAttachmentBundle }
+import { AttachmentError, attachmentBranch, attachmentFileLimit, attachmentTreeRules, projectAttachments, readAttachmentBundle }
   from '../../packages/knowledge/src/bi/attachments.ts';
 import { sha256, type Snapshot } from '../../packages/knowledge/src/snapshot.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
@@ -96,7 +96,7 @@ test('editions stay readable by older OEP because attachments never enter the ed
   const commit = (await git.run(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'Synthetic'],
     { gitDir: repository })).toString().trim();
   await assert.rejects(readTree(git, repository, commit), /knowledge-git-invalid|tree entry/);
-  assert.equal((await readTree(git, repository, commit, undefined, false, path => path.startsWith('files/'))).size, 1);
+  assert.equal((await readTree(git, repository, commit, undefined, false, attachmentTreeRules)).size, 1);
 
   // Branch names in the reserved prefix are never offered for editions.
   assert.throws(() => gitBranch(attachmentBranch('main')), (error: unknown) => sourceFailure(error).issue === 'git-branch');
@@ -180,7 +180,11 @@ test('the attachment store follows draft, review and publication, and stays with
   assert.equal(store.resolve(vault, 'edition-2', review => publications.get(review)), 'edition-2');
   assert.deepEqual(store.list(vault, 'edition-2').map(({ target }) => target), ['card:card-a', 'dashboard:']);
   assert.ok(store.read(vault, 'edition-2', 'card:card-a')!.bytes.equals(page('Second')));
-  assert.deepEqual(store.items(vault, 'edition-2', () => undefined).map(({ name }) => name), ['second.html', 'overview.html']);
+  const changes = store.changes(vault, 'edition-2', () => undefined);
+  assert.deepEqual(changes.changed.map(({ name }) => name), ['second.html', 'overview.html']);
+  assert.deepEqual([changes.removed, changes.removedAll], [[], false]);
+  // The draft remembers the removal, so a publish removes the page from the remote as well.
+  assert.deepEqual(store.changes(vault, 'working', () => undefined).removed, ['dashboard:']);
   assert.deepEqual(store.list(vault, 'working').map(({ target }) => target), ['card:card-a']);
 
   // A received bundle replaces that edition as a whole.
@@ -198,54 +202,141 @@ test('the attachment store follows draft, review and publication, and stays with
   assert.throws(() => store.list(vault, '../x'), issue('attachment-invalid'));
 });
 
-test('Git publishing pushes attachments on a companion branch before the edition, and only when they change', async context => {
+// A Git-published knowledge base with a local bare remote. `use` swaps the attachment store, like a reinstalled OEP.
+async function publishedSource(context: TestContext) {
   const { root, closing } = scratch(context);
   const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
-  const attachments = new AttachmentStore(join(root, 'knowledge-attachments.sqlite'));
-  closing(() => { attachments.close(); store.close(); });
+  const stores: AttachmentStore[] = [];
+  closing(() => { for (const item of stores) item.close(); store.close(); });
   const sources = new KnowledgeSources(root, store, { domains: () => [], secret: () => false });
-  sources.attachments = attachments;
+  const use = (name: string) => {
+    const attachments = new AttachmentStore(join(root, name));
+    stores.push(attachments);
+    sources.attachments = attachments;
+    return attachments;
+  };
+  const attachments = use('knowledge-attachments.sqlite');
   const git = new GitRunner(join(root, 'git'));
   const remote = join(root, 'remote.git');
   await git.run(['init', '--bare', '--template=', '--initial-branch=main', remote]);
   const created = await sources.create({ kind: 'git', mode: 'init', remote }, (id: string, snapshot?: Snapshot) =>
     ({ id, title: snapshot?.vault.title ?? 'Synthetic', version: 0, allowModel: false, conflicts: 0, offset: 0, choice: 'synthetic', cards: [] }));
   const { vault } = created.binding!;
-  const snapshot = gitSnapshot('edition-1', '2026-12-01T00:00:00.000Z');
-  snapshot.vault.id = vault;
-  store.import(snapshot, Buffer.from(vault + 'edition-1'));
-  attachments.put(vault, 'edition-1', 'dashboard:', 'overview.html', page('Synthetic overview'), { localized: 0, failed: 0, kept: 0 });
-  await sources.author(vault, 'save', { revision: 'edition-1' });
-  await sources.author(vault, 'commit', { message: 'Publish synthetic edition' });
-  await sources.author(vault, 'push', {});
+  const save = async (revision: string, day: number) => {
+    const snapshot = gitSnapshot(revision, `2026-12-0${day}T00:00:00.000Z`);
+    snapshot.vault.id = vault;
+    store.import(snapshot, Buffer.from(vault + revision));
+    await sources.author(vault, 'save', { revision });
+    await sources.author(vault, 'commit', { message: 'Publish ' + revision });
+  };
+  const publish = async (revision: string, day: number) => {
+    await save(revision, day);
+    await sources.author(vault, 'push', {});
+  };
   const refs = async () => Object.fromEntries((await git.text(['ls-remote', remote], { localTransport: true })).split('\n').filter(Boolean)
     .map(line => line.split('\t').reverse()).filter(([ref]) => ref !== 'HEAD'));
+  const bundle = async () => {
+    const files = await readTree(git, remote, (await refs())['refs/heads/oep-attachments/main'], undefined, false, attachmentTreeRules);
+    return JSON.parse(files.get('manifest.json')!.toString()) as { revision: string; attachments: { target: string; name: string }[] };
+  };
+  return { root, store, sources, attachments, use, git, remote, vault, save, publish, refs, bundle };
+}
+const noImages = { localized: 0, failed: 0, kept: 0 };
+const targets = (items: { target: string }[]) => items.map(({ target }) => target);
+
+test('Git publishing pushes attachments on a companion branch after the edition, and only when they change', async context => {
+  const { git, remote, attachments, publish, sources, vault, refs, bundle } = await publishedSource(context);
+  attachments.put(vault, 'edition-1', 'dashboard:', 'overview.html', page('Synthetic overview'), noImages);
+  await publish('edition-1', 1);
   const pushed = await refs();
   assert.deepEqual(Object.keys(pushed).sort(), ['refs/heads/main', 'refs/heads/oep-attachments/main']);
-  const files = await readTree(git, remote, pushed['refs/heads/oep-attachments/main'], undefined, false, path => /^(manifest\.json|files\/)/.test(path));
-  const manifest = JSON.parse(files.get('manifest.json')!.toString());
+  const manifest = await bundle();
   assert.equal(manifest.revision, 'edition-1');
   assert.equal(manifest.attachments[0].name, 'overview.html');
   // The edition branch is exactly what an older OEP reads: no attachment files inside it.
   const edition = await readTree(git, remote, pushed['refs/heads/main']);
   assert.equal([...edition.keys()].some(path => path.startsWith('files/') || path.includes('attachment')), false);
 
-  // Pushing again without changes leaves the companion commit alone.
+  // Pushing again without changes leaves both commits alone.
   await sources.author(vault, 'push', {});
   assert.deepEqual(await refs(), pushed);
-  // A published edition without attachments still records that it has none, so subscribers drop the old ones.
-  const next = gitSnapshot('edition-2', '2026-12-02T00:00:00.000Z');
-  next.vault.id = vault;
-  store.import(next, Buffer.from(vault + 'edition-2'));
-  await sources.author(vault, 'save', { revision: 'edition-2' });
-  await sources.author(vault, 'commit', { message: 'Advance synthetic edition' });
-  await sources.author(vault, 'push', {});
-  const advanced = await refs();
-  assert.notEqual(advanced['refs/heads/oep-attachments/main'], pushed['refs/heads/oep-attachments/main']);
-  const emptied = await readTree(git, remote, advanced['refs/heads/oep-attachments/main'], undefined, false, path => /^(manifest\.json|files\/)/.test(path));
-  assert.deepEqual(JSON.parse(emptied.get('manifest.json')!.toString()).attachments, []);
-  assert.equal((await git.text(['rev-list', '--count', advanced['refs/heads/oep-attachments/main']], { gitDir: remote })), '2');
   // Older OEP and the edition import only fetch the edition branch.
   const installed = await sources.import({ kind: 'git', remote });
-  assert.equal(installed.revision, 'edition-2');
+  assert.equal(installed.revision, 'edition-1');
+});
+
+test('a computer without the attachments keeps the remote ones; only explicit removals remove them', async context => {
+  const { attachments, use, publish, vault, refs, bundle } = await publishedSource(context);
+  attachments.put(vault, 'edition-1', 'dashboard:', 'overview.html', page('Synthetic overview'), noImages);
+  attachments.put(vault, 'edition-1', 'card:card-recent', 'recent.html', page('Synthetic recent'), noImages);
+  await publish('edition-1', 1);
+  const first = await refs();
+
+  // The reviewer's case: OEP was reinstalled, so this computer has no attachment data, and it publishes the next edition.
+  // The remote's pages stay and move to the new edition; before the fix an empty bundle replaced them.
+  const reinstalled = use('reinstalled.sqlite');
+  await publish('edition-2', 2);
+  const carried = await bundle();
+  assert.equal(carried.revision, 'edition-2');
+  assert.deepEqual(targets(carried.attachments), ['card:card-recent', 'dashboard:']);
+  assert.notEqual((await refs())['refs/heads/oep-attachments/main'], first['refs/heads/oep-attachments/main']);
+  // This computer now has them as well: the published edition, and the draft, so the builder shows what subscribers see.
+  assert.deepEqual(targets(reinstalled.list(vault, 'edition-2')), ['card:card-recent', 'dashboard:']);
+  assert.deepEqual(targets(reinstalled.list(vault, 'working')), ['card:card-recent', 'dashboard:']);
+  assert.deepEqual(reinstalled.changes(vault, 'working', () => undefined).changed, []);
+
+  // Removing one page in the draft removes that page only.
+  assert.equal(reinstalled.remove(vault, 'working', 'card:card-recent'), true);
+  reinstalled.copy(vault, 'working', 'edition-3');
+  await publish('edition-3', 3);
+  assert.deepEqual(targets((await bundle()).attachments), ['dashboard:']);
+  assert.deepEqual(reinstalled.changes(vault, 'working', () => undefined).removed, [], 'a published removal is settled');
+
+  // Removing everything must be explicit, and then the remote's pages go as well.
+  reinstalled.clear(vault, 'working');
+  assert.equal(reinstalled.removedAll(vault, 'working'), true);
+  reinstalled.copy(vault, 'working', 'edition-4');
+  await publish('edition-4', 4);
+  const emptied = await bundle();
+  assert.deepEqual([emptied.revision, emptied.attachments], ['edition-4', []]);
+  assert.equal(reinstalled.removedAll(vault, 'working'), false);
+
+  // A page attached later is published again; with no change since, a reinstall keeps it too.
+  reinstalled.put(vault, 'working', 'dashboard:', 'again.html', page('Synthetic again'), noImages);
+  reinstalled.copy(vault, 'working', 'edition-5');
+  await publish('edition-5', 5);
+  use('reinstalled-again.sqlite');
+  await publish('edition-6', 6);
+  const kept = await bundle();
+  assert.deepEqual([kept.revision, kept.attachments.map(({ name }) => name)], ['edition-6', ['again.html']]);
+});
+
+test('a push checks the attachments it would send first, and never sends them for an edition the remote refused', async context => {
+  const { git, remote, attachments, save, publish, sources, vault, refs, bundle } = await publishedSource(context);
+  // A page stored without the attach-time check, for example by an older build, that matches the credential rules.
+  const flagged = Buffer.from('<!doctype html><title>Synthetic setup</title>\n<h1>Synthetic analyzer</h1>\n<p>Default password: instrument</p>\n');
+  attachments.put(vault, 'edition-1', 'dashboard:', 'setup.html', flagged, noImages);
+  await save('edition-1', 1);
+  const refused = await sources.author(vault, 'push', {}).then(() => undefined, (error: unknown) => sourceFailure(error));
+  assert.deepEqual(refused, { issue: 'git-secret', file: 'setup.html' });
+  assert.deepEqual(await refs(), {}, 'neither the edition nor the page was sent');
+  assert.equal(attachments.remove(vault, 'edition-1', 'dashboard:'), true);
+  await sources.author(vault, 'push', {});
+  assert.deepEqual(Object.keys(await refs()), ['refs/heads/main']);
+
+  // Someone else advances the edition branch. The next push is refused, and its attachments are not pushed either.
+  attachments.put(vault, 'edition-1', 'dashboard:', 'overview.html', page('Synthetic overview'), noImages);
+  await sources.author(vault, 'push', {});
+  const before = await refs();
+  const head = before['refs/heads/main'];
+  const tree = await git.text(['rev-parse', head + '^{tree}'], { gitDir: remote });
+  const other = await git.text(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-p', head, '-m', 'Elsewhere'],
+    { gitDir: remote });
+  await git.run(['update-ref', 'refs/heads/main', other, head], { gitDir: remote });
+  attachments.put(vault, 'edition-2', 'dashboard:', 'newer.html', page('Synthetic newer'), noImages);
+  await assert.rejects(publish('edition-2', 2));
+  const after = await refs();
+  assert.equal(after['refs/heads/main'], other);
+  assert.equal(after['refs/heads/oep-attachments/main'], before['refs/heads/oep-attachments/main']);
+  assert.equal((await bundle()).revision, 'edition-1');
 });

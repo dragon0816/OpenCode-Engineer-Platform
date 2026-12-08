@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, normalize, parse } from 'node:path';
 import { defaultWindowDays, GitEditionError, projectEdition } from '../../../../packages/knowledge/src/git/edition.ts';
-import { PortableError, readPortable } from '../../../../packages/knowledge/src/portable.ts';
+import { editionDomains, PortableError, readPortable } from '../../../../packages/knowledge/src/portable.ts';
 import { identifier, sha256, type Snapshot } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import type { DocumentExtraction } from '../bi/document-extraction.ts';
@@ -12,8 +12,8 @@ import { windowsCredentials } from '../runs/custom-mcp-credentials.ts';
 import { projectCredential } from '../runs/project-repository.ts';
 import { WorkspacePathError } from '../runs/workspace.ts';
 import { observedFolder, readFolder, readPackage, SourceError, stageFolder } from './folder.ts';
-import { gitBranch, SourceDivergence, SourceGit, sourceRemote, type CompanionBundle } from './git.ts';
-import { projectAttachments } from '../../../../packages/knowledge/src/bi/attachments.ts';
+import { gitBranch, SourceDivergence, SourceGit, sourceRemote, type CompanionBundle, type EditionFolder } from './git.ts';
+import { projectAttachments, type AttachmentBinding } from '../../../../packages/knowledge/src/bi/attachments.ts';
 import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { OpenLab, type CredentialStore, type ManagedSource } from './openlab.ts';
 import { CertificateOffer, type Repository } from './openlab-client.ts';
@@ -60,6 +60,17 @@ export function sourceFailure(error: unknown) {
   return { issue: 'operation-failed' };
 }
 
+const sameBinding = (a: AttachmentBinding, b: AttachmentBinding) =>
+  a.repositoryId === b.repositoryId && a.revision === b.revision && a.payloadSha256 === b.payloadSha256;
+
+/** Attachment targets that exist in an edition: its cards, its categories and the whole-base Dashboard. */
+function editionTargets({ snapshot, portable }: EditionFolder) {
+  const cards = new Set(snapshot.cards.map(({ id }) => id));
+  const domains = new Set(editionDomains(snapshot, readPortable(portable).domains).map(({ id }) => id));
+  return (target: string) => target === 'dashboard:' || target.startsWith('card:') && cards.has(target.slice(5)) ||
+    target.startsWith('dashboard:') && domains.has(target.slice(10));
+}
+
 export class KnowledgeSources {
   private readonly root: string;
   private readonly checkouts: string;
@@ -88,11 +99,32 @@ export class KnowledgeSources {
     this.openLab.attachments = store;
   }
 
+  /**
+   * The companion bundle to publish with an edition: the remote's attachments with this computer's changes on top
+   * (DECISIONS 2026-12-08, review follow-up). A computer without attachment data for the edition, for example another
+   * author or a reinstalled OEP, keeps the remote's attachments and carries them to the new edition. Only an explicit
+   * "remove all" publishes an empty bundle over attachments the remote has.
+   */
   private companion(vault: string): CompanionBundle | undefined {
     const store = this.#attachments;
     if (!store) return;
-    return ({ manifest }) => projectAttachments({ repositoryId: manifest.repositoryId, revision: manifest.revision,
-      payloadSha256: manifest.payloadSha256 }, store.items(vault, manifest.revision, review => this.knowledge.reviewStatus(review)?.publication));
+    return (edition, remote) => {
+      const { manifest } = edition;
+      const binding: AttachmentBinding = { repositoryId: manifest.repositoryId, revision: manifest.revision, payloadSha256: manifest.payloadSha256 };
+      const local = store.changes(vault, manifest.revision, review => this.knowledge.reviewStatus(review)?.publication);
+      const owned = local.changed.length > 0 || local.removed.length > 0 || local.removedAll;
+      const merged = new Map(local.removedAll ? [] : (remote?.items ?? []).map(item => [item.target, item]));
+      for (const target of local.removed) merged.delete(target);
+      for (const item of local.changed) merged.set(item.target, item);
+      const live = editionTargets(edition);
+      const items = [...merged.values()].filter(({ target }) => live(target));
+      const settle = () => store.settle(vault, local, items);
+      // Nothing changed here: leave the remote as it is (absent, unreadable, or already this edition's bundle).
+      if (!owned && (!remote?.binding || sameBinding(remote.binding, binding))) return remote?.binding ? { send: [], settle } : undefined;
+      if (!remote && !items.length) return { send: [], settle };
+      const sent = new Set((remote?.items ?? []).map(item => item.name + '\0' + sha256(item.bytes)));
+      return { files: projectAttachments(binding, items), send: items.filter(item => !sent.has(item.name + '\0' + sha256(item.bytes))), settle };
+    };
   }
 
   private checkout(id: string, signal?: AbortSignal, repo?: Pick<Repository, 'kbId' | 'kind'>) {
