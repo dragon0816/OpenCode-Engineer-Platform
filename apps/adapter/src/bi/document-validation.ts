@@ -39,6 +39,16 @@ export function modelCandidates(content: string) {
   return result.candidates as { name?: unknown; fields: Record<string, unknown> }[];
 }
 
+/**
+ * Reads a helper's candidates.json for a group of chunks. It has the Gateway's candidate shape; each candidate is then
+ * checked against its chunk with the same verbatim evidence rules as a Gateway candidate.
+ */
+export function assistantCandidates(value: unknown) {
+  if (!object(value) || !Array.isArray(value.candidates) ||
+      !value.candidates.every((item) => object(item) && object(item.fields))) throw new Error('Invalid extraction output');
+  return value.candidates as ReturnType<typeof modelCandidates>;
+}
+
 // Older definitions represented inference with the judgement class alone.
 export const readingField = (field?: FieldDefinition) => field?.basis === 'inference' ||
   field?.basis === undefined && field?.class === 'judgement';

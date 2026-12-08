@@ -7,7 +7,7 @@ import { defaultOcr, parseOcr, type OcrOptions } from './document-ocr.ts';
 export type Question = { question: string; expect: string | null; must?: string[]; mustNot?: string[]; check?: 'coverage' };
 export type PipelineSettings = {
   convert: { reader: 'auto' | 'text' | 'html' | 'pdf' | 'image'; ocr: OcrOptions; removeClutter: boolean };
-  ingest: { method: 'model' | 'rules'; model: string; labels: Record<string, string>;
+  ingest: { method: 'model' | 'rules' | 'assistant'; model: string; assistant?: string; labels: Record<string, string>;
     duplicates: 'hold' | 'update'; minEvidence: number; skill?: string; authoredSkill?: Skill; skillInstructions?: string };
   testing: { name: string; model: string; questions: Question[]; threshold: number; evidenceChecks: boolean };
   dashboard: DashboardView[];
@@ -53,7 +53,7 @@ export function ingestSkillSettings(value: unknown, skills: readonly string[]) {
 }
 
 export function stageSettings(stage: unknown, value: unknown, fields: string[], aliases: readonly string[],
-  skills: readonly string[] = [''], analyses: readonly string[] = []): Partial<PipelineSettings> {
+  skills: readonly string[] = [''], analyses: readonly string[] = [], assistants: readonly string[] = []): Partial<PipelineSettings> {
   if (stage === 'dashboard') {
     const input = Array.isArray(value) ? { views: value } : record(value);
     const panels = input.analyses ?? [];
@@ -75,7 +75,10 @@ export function stageSettings(stage: unknown, value: unknown, fields: string[], 
       if (labels.some(([field]) => field !== 'name' && !fields.includes(field))) {
         throw new Error('Field rules must match the selected schema');
       }
-      return { ingest: { method: oneOf(input.method, ['model', 'rules']), model: model(),
+      const method = oneOf(input.method, ['model', 'rules', 'assistant']);
+      // 助理擷取 names one of the helpers offered under 轉換助理; it is chosen separately from conversion.
+      const assistant = method === 'assistant' ? oneOf(input.assistant, assistants) : undefined;
+      return { ingest: { method, model: model(), ...(assistant && { assistant }),
         ...ingestSkillSettings(input, skills),
         labels: Object.fromEntries(labels.map(([field, label]) => [field, string(label, 'rule', 500).trim()])),
         duplicates: oneOf(input.duplicates, ['hold', 'update']), minEvidence: integer(input.minEvidence, 1, fields.length) } };

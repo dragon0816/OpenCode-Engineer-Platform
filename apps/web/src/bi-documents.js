@@ -44,6 +44,7 @@ export const biDocumentIssues = {
   'duplicate': message('biDocument.issue.duplicate'),
   'isolation-unavailable': message('applications.isolation-unavailable'),
   'script-failed': message('biDocument.issue.script-failed'),
+  'assistant-output': message('biDocument.issue.assistant-output'),
   'script-output': message('biDocument.issue.script-output'),
 };
 const issues = biDocumentIssues;

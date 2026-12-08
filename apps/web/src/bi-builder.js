@@ -3,7 +3,7 @@ import { openBrowserLink, externalURL, openReader } from './document-preview.js'
 import { openKnowledgeExport } from './knowledge-export.js';
 import { bindSourceAuthor, sourcePicker, sourceResult, sourceStop } from './knowledge-sources.js';
 import { biDocumentIssues } from './bi-documents.js';
-import { canAcknowledgeConversion, conversionControls, conversionCheckList, showConversionComparison } from './bi-convert.js';
+import { canAcknowledgeConversion, conversionCheckList, conversionControls, helperAgentLabel, showConversionComparison } from './bi-convert.js';
 import { candidatePanel, canDeleteCandidate, issueActions, openCandidateReference } from './bi-candidate.js';
 import { chooseDiscardReason, discardReasonLabel, discardReasons, latestDiscard } from './bi-candidate-discard.js';
 import { appendConversionMarkdown, conversionEditor, skillMarkdownEditor } from './bi-markdown-editor.js';
@@ -488,8 +488,36 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       }
     });
   }
-  const method = select('method', { model: message('biBuilder.modelMethod'), rules: message('biBuilder.rulesMethod') });
+  const method = select('method', { model: message('biBuilder.modelMethod'), assistant: message('biBuilder.assistantMethod'),
+    rules: message('biBuilder.rulesMethod') });
   const model = element('select', undefined, 'ingest-model');
+  // 助理擷取 lists the same helpers as 轉換助理 and is chosen separately from conversion.
+  const ingestAssistant = element('select', undefined, 'ingest-assistant');
+  const modelField = field(message('biBuilder.model'), model);
+  const assistantField = field(message('biBuilder.extractionAssistant'), ingestAssistant);
+  const ingestNote = element('p', message('biDocument.gateway'), 'ingest-destination');
+  let extractionHelpers = [];
+  function drawIngestMethod() {
+    const helper = method.value === 'assistant';
+    method.querySelector('option[value=assistant]').disabled = !extractionHelpers.length && !helper;
+    modelField.hidden = helper;
+    assistantField.hidden = !helper;
+    const chosen = extractionHelpers.find(({ id }) => id === ingestAssistant.value);
+    // The note names the provider that will receive the converted text.
+    setText(ingestNote, !helper ? message('biDocument.gateway') : chosen ?
+      message('biDocument.assistantDestination', { name: chosen.label, provider: helperAgentLabel(chosen) }) :
+      message('biDocument.assistantMissing'));
+  }
+  function drawExtractionHelpers(agents) {
+    extractionHelpers = agents.filter(({ provider }) => provider !== 'gateway');
+    const selected = ingestAssistant.value || settings?.ingest.assistant || '';
+    ingestAssistant.replaceChildren(...extractionHelpers.map(agent => optionText(helperAgentLabel(agent), agent.id)));
+    if (extractionHelpers.some(({ id }) => id === selected)) ingestAssistant.value = selected;
+    drawIngestMethod();
+  }
+  method.addEventListener('change', drawIngestMethod);
+  ingestAssistant.addEventListener('change', drawIngestMethod);
+  drawIngestMethod();
   const duplicates = select('duplicates', { hold: message('biBuilder.holdDuplicates'), update: message('biBuilder.updateDuplicates') });
   const minEvidence = integer('min-evidence', 1, 100);
   const fieldRules = element('textarea', undefined, 'field-rules');
@@ -642,7 +670,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const evidenceChecks = check('evidence-checks');
   const inputs = {
     convert: () => ({ reader: reader.value, removeClutter: removeClutter.checked, ocr: { language: language.value, mode: ocrMode.value } }),
-    ingest: () => ({ method: method.value, model: model.value, duplicates: duplicates.value, minEvidence: minEvidence.valueAsNumber,
+    ingest: () => ({ method: method.value, model: model.value, ...(method.value === 'assistant' && { assistant: ingestAssistant.value }),
+      duplicates: duplicates.value, minEvidence: minEvidence.valueAsNumber,
       labels: parseRules(fieldRules.value), skill: skill.value,
       ...(skillOverride(skill.value) && { skillInstructions: skillOverride(skill.value) }) }),
     testing: () => ({ name: benchmarkName.value.trim(), model: testModel.value, threshold: threshold.valueAsNumber,
@@ -841,6 +870,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     conversionOptions = { ...options, scope: target + ':' + domain };
     defaultsForConversion.update({ ...options, effective: options.inherited }, options.choice, Boolean(domain));
     overrideForConversion.update(options, prior ?? {}, true);
+    drawExtractionHelpers(options.agents);
   }
 
   function importConverter(file) {
@@ -886,9 +916,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     scopeLines[0], schemaOrigin, schemaFields, importSchemas,
     field(message('biBuilder.schemaTemplate'), templates), field(message('biBuilder.schemaHistory'), showSchemaHistory),
     applyTemplate, schemaStatus, skillControls, skillOrigin, field(message('biBuilder.fieldRules'), fieldRules),
-    field(message('biBuilder.method'), method), field(message('biBuilder.model'), model),
+    field(message('biBuilder.method'), method), modelField, assistantField,
     field(message('biBuilder.duplicates'), duplicates), field(message('biBuilder.minEvidence'), minEvidence),
-    element('p', message('biDocument.gateway')), saveIngest]);
+    ingestNote, saveIngest]);
   const ingestActions = element('div');
   ingestActions.className = 'bi-actions';
   ingestActions.append(continueIngest, testingRun, nextTesting);
@@ -1595,6 +1625,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     }
     if (!stage || stage === 'ingest') {
       method.value = value.ingest.method;
+      if (value.ingest.assistant && extractionHelpers.some(({ id }) => id === value.ingest.assistant)) ingestAssistant.value = value.ingest.assistant;
+      drawIngestMethod();
       skill.value = value.ingest.skill ?? '';
       drawSkillOrigin();
       drawSkillTabs();
@@ -1856,7 +1888,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       result.repository && state === 'validated' ? message('biBuilder.validatedRepository') :
       result.conversionIssues?.length ? message('biConvert.checks') :
       result.issue ? joinText([biDocumentIssues[result.issue], message('biBuilder.retryHint')]) : result.state === 'extracting' ?
-      message('biDocument.progress', { completed: result.completedChunks, total: result.totalChunks }) :
+      (result.extractionAssistant ? message('biDocument.assistantProgress', { completed: result.completedChunks, total: result.totalChunks,
+        runs: result.assistantRuns, provider: helperAgentLabel(result.extractionAssistant) }) :
+        message('biDocument.progress', { completed: result.completedChunks, total: result.totalChunks })) :
       states[state] || states[result.state];
     if (feedback.textContent !== resolveText(detail)) setText(feedback, detail);
     validation.replaceChildren();
@@ -1903,6 +1937,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
       candidates.dataset.finding = 'candidates';
       extractionReport.append(element('h4', message('biBuilder.extractionReport')),
         element('p', message('biBuilder.extractionReportHint')), counts, candidates);
+      if (result.droppedCandidates) {
+        const dropped = element('p', message('biBuilder.droppedCandidates', { count: result.droppedCandidates }));
+        dropped.dataset.finding = 'dropped-candidates';
+        extractionReport.append(dropped);
+      }
     }
     if (result.benchmark && (result.benchmarkDomain ?? '') === packDomain) {
       const benchmark = element('p', benchmarkLabels[result.benchmark.state](result.benchmark));

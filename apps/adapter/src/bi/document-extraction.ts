@@ -21,7 +21,7 @@ import { stageReviewProposal } from '../http/review.ts';
 import { officeFileLimit, OfficeProjectionError, projectOfficeText, type OfficeFile, type OfficeFormat } from '../runs/attachments.ts';
 import { defaultOcr, documentFileLimit, documentOcr, ocrLocator } from './document-ocr.ts';
 import type { OcrOptions } from './document-ocr.ts';
-import { checkProposal, consolidate, modelCandidates, readingField, verifyCandidate } from './document-validation.ts';
+import { assistantCandidates, checkProposal, consolidate, modelCandidates, readingField, verifyCandidate } from './document-validation.ts';
 import { candidateDeletionKey, cardFingerprint, removeWorkingItems } from './working-deletions.ts';
 import type { BiWorkingDeletion } from '../../../../packages/knowledge/src/store.ts';
 import type { CandidateDecision, DocumentCandidate } from './document-validation.ts';
@@ -45,7 +45,7 @@ import { bundleFromProjection, builtinConvertSkill, conversionAssetPath, convers
   convertAgentOutput, convertGatewaySections, convertPolicy, ConvertFiles,
   GatewayConversionRequestLimitError, importConvertSkill, referencedConversionAssets, relativeAsset, validateConversion,
   scriptOutputProblem, type ConvertAgent, type ConvertAgentOutput, type ConvertChoice, type ConvertIssue, type ConvertPolicy, type SkillPackage } from './convert-bundle.ts';
-import { DelegationError } from '../runs/delegation-ledger.ts';
+import { DelegationError, externalCopyUnsafe } from '../runs/delegation-ledger.ts';
 import { checkDirectory, openWorkspaceFile } from '../runs/workspace.ts';
 import { syncWorkspaceCopy } from '../runs/workspace-write.ts';
 import { syncProjectFiles } from '../runs/assistant-project-folders.ts';
@@ -65,13 +65,15 @@ type SchemaTarget = { vault: string; title: string; schema: Snapshot['schema']; 
 type State = 'converting' | 'converted' | 'extracting' | 'validating' | 'ingested' | 'testing' | 'validated' |
   'awaiting-review' | 'needs-attention' | 'failed';
 type Cause = WorkerIssue | OfficeProjectionError['issue'] | 'link' | 'model' | 'gateway-request-limit' |
-  'interrupted' | 'base-changed' | 'no-candidates' | 'isolation-unavailable';
+  'interrupted' | 'base-changed' | 'no-candidates' | 'isolation-unavailable' | 'assistant-output';
 export type ExtractionStatus = { id: string; source: Source; schema: string; state: State; completedChunks: number;
   totalChunks: number; candidates: DocumentCandidate[]; pages?: PageStatus[]; issue?: Cause; reviewId?: string; reused?: boolean;
   baseRevision?: string | null; reviewState?: string; staleReviewId?: string; vault?: string; title?: string; publication?: string;
   summary?: Counts;
   sourceRemoved?: boolean;
   batchCount?: number;
+  /** 助理擷取: the helper that receives the text, how many helper runs the document takes and candidates over six per chunk. */
+  extractionAssistant?: { label: string; provider: string }; assistantRuns?: number; droppedCandidates?: number;
   mode?: PipelineMode; stage?: 'convert' | 'ingest' | 'testing'; benchmark?: BenchmarkReport;
   benchmarkCurrent?: boolean; benchmarkFresh?: boolean; benchmarkDomain?: string; canBenchmark?: boolean;
   benchmarkRatings?: BenchmarkRatings;
@@ -111,7 +113,10 @@ type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?
   bundles?: boolean; choices?: unknown; trial?: StoredStatus['trial']; retained?: Source; retainedCharset?: string;
   conversionConsent?: boolean };
 type ConvertAssistant = { list: () => ConvertAgent[]; run: (id: string, prompt: string,
-  input: { ref: string; bytes: Buffer; segments: SegmentForAgent[] }, signal: AbortSignal) => Promise<unknown> };
+  input: { ref: string; bytes: Buffer; segments: SegmentForAgent[] }, signal: AbortSignal) => Promise<unknown>;
+  extract?: (id: string, prompt: string, input: { chunks: Chunk[]; schema: unknown; skill: string }, signal: AbortSignal) => Promise<unknown> };
+/** A helper extraction run covers up to 12 chunks (owner decision 2026-12-08), so a 48-chunk document takes four runs. */
+export const assistantChunksPerRun = 12;
 type SegmentForAgent = { locator: string; text: string };
 type AuthoringProject = {
   create: (title: string, classification: 'confidential' | 'unclassified', owner: string, locale: 'en' | 'zh-TW') =>
@@ -227,6 +232,7 @@ export class DocumentExtraction {
         CREATE TABLE IF NOT EXISTS pdf_originals (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS html_originals (digest TEXT PRIMARY KEY, bytes BLOB NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS schemas (digest TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS assistant_batches (key TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS convert_skills (vault TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, files TEXT NOT NULL,
           PRIMARY KEY(vault,id)) STRICT;
         CREATE TABLE IF NOT EXISTS convert_choices (vault TEXT NOT NULL, domain TEXT NOT NULL, body TEXT NOT NULL,
@@ -583,7 +589,7 @@ export class DocumentExtraction {
       return next;
     }
     const next = { ...settings, ...stageSettings(stage, value, schema.document.fields as string[], aliases,
-      skillIds, panels.available.map(({ id }) => id)) };
+      skillIds, panels.available.map(({ id }) => id), this.conversionAssistant?.list().map(({ id }) => id)) };
     if (stage === 'ingest' && settings.ingest.authoredSkill) next.ingest.authoredSkill = settings.ingest.authoredSkill;
     this.workspaces.configure(stage === 'ingest' ? rulesKey : key, next, stage === 'testing');
     return next;
@@ -2692,6 +2698,55 @@ export class DocumentExtraction {
     throw new ExtractionError('model');
   }
 
+  /**
+   * One helper run for up to 12 chunks, through the conversion-helper staging and result path. A malformed result or a
+   * failed run is retried once; a finished group is kept, so running the stage again repeats only the groups that failed.
+   */
+  private async extractBatch(assistant: string, prompt: string, chunks: Chunk[], fields: string[], narrative: string[],
+    assessments: string[], skill: string, settings: PipelineSettings['ingest'], signal: AbortSignal, key: string, inbox?: InboxBuild) {
+    const db = this.database();
+    const cached = db.prepare('SELECT body FROM assistant_batches WHERE key=?').get(key);
+    let candidates = cached ? JSON.parse(String(cached.body)) as ReturnType<typeof modelCandidates> : undefined;
+    if (!candidates) {
+      const helper = this.conversionAssistant;
+      if (!helper?.extract) throw new DelegationError('external-helper-unavailable');
+      const schema = { fields, ...(narrative.length && { narrativeFields: narrative }), ...(assessments.length && { assessmentFields: assessments }),
+        ...(Object.keys(settings.labels).length && { fieldLabels: settings.labels }) };
+      for (let attempt = 0; !candidates; attempt++) {
+        signal.throwIfAborted();
+        inbox?.beforeRequest?.();
+        try { candidates = assistantCandidates(await helper.extract(assistant, prompt, { chunks, schema, skill }, signal)); }
+        catch (error) {
+          signal.throwIfAborted();
+          const retryable = !(error instanceof DelegationError) || ['external-cli-failed', externalCopyUnsafe].includes(error.code);
+          if (!retryable) throw error;
+          if (attempt >= 1) throw error instanceof DelegationError && error.code === 'external-cli-failed' ? error : new ExtractionError('assistant-output');
+        }
+      }
+      db.prepare('INSERT OR REPLACE INTO assistant_batches VALUES (?,?)').run(key, JSON.stringify(candidates));
+    }
+    // Each candidate is checked against the chunk holding the segment it cites, as a Gateway candidate is checked
+    // against the chunk it came from. At most six candidates per chunk are kept, the same limit the prompt states.
+    const kept = new Map<Chunk, number>();
+    const located: { candidate: ReturnType<typeof modelCandidates>[number]; chunk: Chunk }[] = [];
+    let dropped = 0;
+    for (const candidate of candidates) {
+      const cited = Object.values(candidate.fields).flatMap(entry => {
+        const segment = entry && typeof entry === 'object' ? (entry as { segment?: unknown }).segment : undefined;
+        return typeof segment === 'string' ? [segment] : [];
+      });
+      const chunk = chunks.find(parts => cited.some(id => parts.some(part => part.id === id))) ?? chunks[0];
+      const count = kept.get(chunk) ?? 0;
+      if (count >= 6) {
+        dropped++;
+        continue;
+      }
+      kept.set(chunk, count + 1);
+      located.push({ candidate, chunk });
+    }
+    return { located, dropped };
+  }
+
   private async ingest(segments: ConvertedSegment[], checkpoint: Checkpoint, status: StoredStatus, signal: AbortSignal,
     worker: typeof documentWorker, inbox?: InboxBuild, groups = [segments]) {
     signal.throwIfAborted();
@@ -2726,11 +2781,15 @@ export class DocumentExtraction {
     checkpoint.settings = { ...settings, ingest: config };
     status.baseRevision = base.parent;
     const changedRules = canonical(config) !== canonical(defaults.ingest);
+    const assistant = config.method === 'assistant' ? this.conversionAssistant?.list().find(({ id }) => id === config.assistant) : undefined;
+    if (config.method === 'assistant' && !assistant) throw new DelegationError('external-disabled');
     const document = status.batchSources?.map(({ source, revision }) => [source, revision]) ?? status.source.documentId;
     const receipt = sha256(canonical([vault, schema.sha256, document, status.source.ref,
       ...(status.conversionVersion ? [{ conversionRevision: status.conversionVersion }] : []),
       ...(status.source.domainHint ? [{ domain: status.source.domainHint.id }] : []),
-      ...(changedRules ? [config] : []), ...(config.method === 'model' ? [sha256(instructions)] : []),
+      ...(changedRules ? [config] : []), ...(config.method !== 'rules' ? [sha256(instructions)] : []),
+      // Changing the helper or its provider extracts again instead of reusing a review.
+      ...(assistant ? [{ assistant: assistant.id, provider: assistant.provider }] : []),
       ...(checkpoint.workingVersion === undefined ? [] : [checkpoint.workingVersion]),
       ...(checkpoint.scheduled ? [checkpoint.scheduled.id] : [])]));
     const reviewId = checkpoint.scheduled?.id ?? 'extract-' + sha256(canonical([receipt, base.parent]));
@@ -2774,14 +2833,35 @@ export class DocumentExtraction {
     const plans: Plan[] = [];
     for (const group of groups) plans.push(await worker<Plan>(['plan'], json(group), signal));
     status.totalChunks = plans.reduce((total, plan) => total + plan.chunks.length, 0);
+    delete status.droppedCandidates;
+    if (assistant) {
+      status.extractionAssistant = { label: assistant.label, provider: assistant.provider };
+      status.assistantRuns = plans.reduce((total, plan) => total + Math.ceil(plan.chunks.length / assistantChunksPerRun), 0);
+    } else {
+      delete status.extractionAssistant;
+      delete status.assistantRuns;
+    }
     this.save(status);
     let offset = 0;
     for (const [index, plan] of plans.entries()) {
-      for (const sourceChunk of plan.chunks) {
-        const chunk = offset ? sourceChunk.map(({ id, text }) => {
-          const [segment, part] = id.split('.');
-          return { id: (Number(segment) + offset) + '.' + part, text };
-        }) : sourceChunk;
+      const chunks = plan.chunks.map(sourceChunk => offset ? sourceChunk.map(({ id, text }) => {
+        const [segment, part] = id.split('.');
+        return { id: (Number(segment) + offset) + '.' + part, text };
+      }) : sourceChunk);
+      if (assistant) {
+        for (let start = 0; start < chunks.length; start += assistantChunksPerRun) {
+          const batch = chunks.slice(start, start + assistantChunksPerRun);
+          const { located, dropped } = await this.extractBatch(assistant.id, plan.prompt, batch, fields, narrative, assessments,
+            instructions, config, signal, receipt + ':' + index + ':' + start, inbox);
+          partials.push(...located.map(({ candidate, chunk }) => verifyCandidate(candidate, chunk, segments, fields, definitions)));
+          if (dropped) status.droppedCandidates = (status.droppedCandidates ?? 0) + dropped;
+          status.completedChunks += batch.length;
+          this.save(status);
+        }
+        offset += groups[index].length;
+        continue;
+      }
+      for (const chunk of chunks) {
         const extracted = config.method === 'rules' ? await worker<ReturnType<typeof modelCandidates>>(['rules'],
           json({ chunk, fields, labels: config.labels }), signal) :
           await this.extractChunk(plan.prompt, fields, chunk, signal, config, narrative, assessments, instructions, inbox);
@@ -2791,6 +2871,7 @@ export class DocumentExtraction {
       }
       offset += groups[index].length;
     }
+    if (assistant) this.database().prepare('DELETE FROM assistant_batches WHERE key LIKE ?').run(receipt + ':%');
     status.state = 'validating';
     this.save(status);
     const identities = await worker<string[]>(['identities'], json(partials.map(({ name }) => [cardType, name])), signal);

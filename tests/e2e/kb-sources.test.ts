@@ -646,12 +646,25 @@ test('Chromium downloads the conversion Skill template, imports a changed copy, 
     assert.match(markdown, /^## Operating range$/m);
     assert.match(markdown, /The synthetic gauge reads 7 millimetres\./);
 
+    // 擷取方法 offers 助理擷取 next to the Gateway; with no helper agent set up it cannot be chosen, and the note names
+    // where the text goes.
+    await click(browser, '#bi-builder-step-ingest');
+    await click(browser, '#bi-builder-ingest-settings');
+    await browser.ready('document.querySelector("#chat-files #bi-builder-ingest-configuration")?.checkVisibility()');
+    assert.deepEqual(await browser.evaluate(`[...document.querySelector('#bi-builder-method').options].map(option => [option.value, option.disabled])`),
+      [['model', false], ['assistant', true], ['rules', false]]);
+    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-assistant").checkVisibility()'), false);
+    assert.equal(await browser.evaluate('document.querySelector("#bi-builder-ingest-destination").textContent'),
+      '執行擷取會把轉換後的文字傳送至已設定的 Gateway 模型。');
+    await closePreview(browser);
+
     // A failing script reports its error type and the line in the owner's file, not a bare "invalid".
     const broken = join(root, 'broken-convert.zip');
     writeFileSync(broken, zipSync({
       'SKILL.md': strToU8('---\nname: synthetic-broken\ndescription: Fails on purpose.\n---\nFails on purpose.\n'),
       'convert.py': strToU8('def convert(kind, data, projection):\n    total = len(projection["sections"])\n    return total / 0\n'),
     }));
+    await click(browser, '#bi-builder-step-convert');
     await click(browser, '#bi-builder-convert-settings');
     await selectFile(browser, '#bi-builder-convert-skill-zip', broken);
     await browser.ready('document.querySelector("#bi-builder-convert-default-skill")?.selectedOptions[0]?.textContent === "synthetic-broken"');

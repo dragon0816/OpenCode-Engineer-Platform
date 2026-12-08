@@ -24,6 +24,11 @@ const checkLabels = {
   'script-output': detail => message('biConvert.issue.scriptOutput', { detail }),
 };
 
+/** The label a helper has under 轉換助理 and 助理擷取: its agent name and the provider that receives the text. */
+export function helperAgentLabel({ label, provider }) {
+  return message('biConvert.helperAgent', { name: label, provider: helperLabels[provider] ?? provider });
+}
+
 export function canAcknowledgeConversion(run) {
   const issues = run.conversionIssues ?? [];
   return run.state === 'needs-attention' && run.stage === 'convert' && issues.some(({ severity }) => severity === 'warning') &&
@@ -54,7 +59,7 @@ export function conversionControls(scope) {
     update(options, choice, inherit) {
       const skills = options.skills.map(({ id, name }) => [id, id === builtin ? message('biConvert.builtin') : name]);
       const agents = [['local', message('biConvert.scriptOnly')], ...options.agents.map(({ id, label, provider }) => [
-        id, provider === 'gateway' ? label : message('biConvert.helperAgent', { name: label, provider: helperLabels[provider] ?? provider }),
+        id, provider === 'gateway' ? label : helperAgentLabel({ label, provider }),
       ])];
       for (const [select, items, key, fallback] of [
         [skill, skills, 'skill', message('biConvert.builtin')], [agent, agents, 'agent', message('biConvert.scriptOnly')],
