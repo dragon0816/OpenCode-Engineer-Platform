@@ -94,11 +94,23 @@ function componentItem(plugin, component) {
     if (details.userConfig?.length) item.append(element('p', message('agentPlugins.mcp-settings', { names: details.userConfig.join(', ') })));
   }
   if (component.kind === 'setting' && details.sensitive) item.append(element('p', message('agentPlugins.setting-sensitive')));
-  // Plugin agents are stored with the plugin but not run yet (phase 3b).
+  // Plugin agents run natively on the Claude Code helper (phase 4); Gateway agents wait for phase 3b.
   if (component.kind === 'agent') item.append(element('p', message('agentPlugins.agent-deferred')));
   if (details.preprocessing) item.append(element('p', message('agentPlugins.skill-preprocessing')));
   if (details.ignored?.length) item.append(element('p', message('agentPlugins.agent-ignored', { fields: details.ignored.join(', ') })));
   return item;
+}
+
+/**
+ * What an agent that uses the Claude Code helper gets (phase 4): Claude Code loads the plugin itself, and in v1 starts its MCP
+ * servers itself too (owner decision 2026-12-08), so OEP's MCP broker, folder grants and audit do not cover those calls.
+ */
+function claudeHelperSection(components) {
+  const section = element('section', undefined, 'agent-plugin-claude-helper');
+  section.dataset.agentPluginKind = 'claude-code';
+  section.append(element('h3', message('agentPlugins.claude-heading')), element('p', message('agentPlugins.claude-native')));
+  if (components.some(item => item.kind === 'mcp')) section.append(element('p', message('agentPlugins.claude-mcp')));
+  return section;
 }
 
 /** One section per component kind, and hooks in their own 「Hook（尚未支援）」 section (D.4). */
@@ -114,6 +126,7 @@ export function componentSections(plugin, components) {
     section.append(element('h3', heading), list);
     sections.push(section);
   }
+  if (components.some(item => ['skill', 'command', 'agent', 'mcp'].includes(item.kind))) sections.push(claudeHelperSection(components));
   const hooks = components.filter(item => item.kind === 'hook');
   if (hooks.length) {
     const section = element('section', undefined, 'agent-plugin-hooks');

@@ -738,6 +738,18 @@ function render(context) {
         note.setAttribute('role', 'status');
         anchor.after(note);
       }
+      // How a Claude Code turn got the agent's plugins: as text on an older Claude Code, and the MCP servers it left out.
+      if (run.externalPlugins?.mode === 'mapped' || run.externalPlugins?.paused?.length) {
+        const lines = [...run.externalPlugins.mode === 'mapped' ? [message('chat.helper-plugins-mapped')] : [],
+          ...(run.externalPlugins.paused ?? []).map(({ plugin, server, reason }) =>
+            message('chat.helper-plugin-paused', { server: `${plugin}:${server}`, reason: (pausedReasons[reason] ?? pausedReasons.unavailable)() }))];
+        for (const line of lines) {
+          const note = node('p', line, 'helper-project-notice');
+          note.setAttribute('role', 'status');
+          note.dataset.helperPlugins = run.externalPlugins.mode;
+          anchor.after(note);
+        }
+      }
       if (run.externalReadablePath) {
         const note = node('p', message('chat.helper-path-readable', { path: run.externalReadablePath }), 'helper-project-notice');
         note.setAttribute('role', 'status');
@@ -4636,11 +4648,19 @@ const executeCommand = bindCommands(prompt, find('slash-palette'), find('command
 // left (`/stop` stopped the old conversation's turn). Commands that concern no conversation run at once.
 }, (name) => ['/new', '/theme', '/help', '/clear-search'].includes(name) || heldForArrival('command'), pluginCommands);
 
-// `/plugin:command` entries of the composer agent's enabled plugins (Gateway turns only: OEP expands them there).
+// Why a Claude Code turn left a plugin MCP server out (run.externalPlugins.paused[].reason).
+const pausedReasons = {
+  'program-changed': () => message('chat.helper-plugin-paused-program-changed'),
+  refused: () => message('chat.helper-plugin-paused-refused'),
+  'secret-missing': () => message('chat.helper-plugin-paused-secret-missing'),
+  unavailable: () => message('chat.helper-plugin-paused-unavailable'),
+};
+// `/plugin:command` entries of the composer agent's enabled plugins: on Gateway turns OEP expands them; on Claude Code
+// turns the helper runs them itself (or OEP expands them for a Claude Code too old to load plugins).
 const pluginCommandLists = new Map();
 function pluginCommands(update) {
   const id = composerAssistant()?.id;
-  if (!id || composerSelection().provider !== 'gateway') return [];
+  if (!id || !['gateway', 'claude_code'].includes(composerSelection().provider)) return [];
   const cached = pluginCommandLists.get(id);
   if (!cached || Date.now() - cached.at > 15_000) {
     pluginCommandLists.set(id, { at: Date.now(), commands: cached?.commands ?? [] });
