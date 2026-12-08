@@ -13,7 +13,9 @@ import { commandHeader } from '../../apps/adapter/src/agent-plugins/bindings.ts'
 import { credentialReference, expandCommand, pluginServerId, projectedSkillName, resolveMcpProgram, skillNameLimit,
   substituteVariables } from '../../apps/adapter/src/agent-plugins/projection.ts';
 import { programCheck } from '../../apps/adapter/src/agent-plugins/registry.ts';
+import { agentManagement } from '../../apps/adapter/src/http/agents.ts';
 import { reservedSkillNames } from '../../apps/adapter/src/runs/capability-library.ts';
+import { helperAdapterRuntime } from '../fixtures/external-helpers/memory-cli.ts';
 import type { CustomStdioMcp } from '../../apps/adapter/src/runs/custom-mcp.ts';
 import { projects, WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -391,4 +393,31 @@ test('a relative MCP path that leaves the plugin copy is not resolved and is mar
   }
   // A full local path outside the copy is used as written (not opened here), as before.
   assert.deepEqual(resolveMcpProgram(outside, [], copy, {}), { executable: outside, args: [] });
+});
+
+test('archiving and restoring an agent derive its plugin servers again, as editing its plugins does', async (t) => {
+  const { root, store, registry, bindings, enable, serverId } = setup(t);
+  enable('writer', ['synthetic-notes']);
+  const echo = serverId('synthetic-notes', 'echo');
+  const enabled = () => store.customMcpServers().find(({ id }) => id === echo)!.enabled;
+  assert.equal(enabled(), true);
+  const changed: string[][] = [];
+  const telegram = { channels: () => [], agentStatus: () => 'available' } as unknown as Parameters<typeof agentManagement>[3];
+  const external = { status: () => ({ installation: 'missing', login: 'unknown' }), models: () => [] } as unknown as Parameters<typeof agentManagement>[4];
+  const management = agentManagement(root, store, helperAdapterRuntime(root), telegram, external, { plugins: {
+    choices: () => registry.list().map(plugin => ({ id: plugin.name, name: plugin.name, state: plugin.state, summary: bindings.summary(plugin.name) })),
+    changed: async names => {
+      changed.push([...names]);
+      for (const name of names) bindings.sync(name);
+      return false;
+    },
+  } });
+  const revision = () => store.agents().find(({ id }) => id === 'writer')!.revision;
+  await management.update('writer', { action: 'archive', revision: revision() });
+  assert.deepEqual(changed, [['synthetic-notes']]);
+  assert.equal(enabled(), false, 'no active agent has the plugin');
+  await management.update('writer', { action: 'restore', revision: revision() });
+  assert.deepEqual(changed, [['synthetic-notes'], ['synthetic-notes']]);
+  assert.equal(enabled(), true, 'the restored agent has its plugin MCP again');
+  assert.deepEqual(store.agentBindings('writer').plugins, ['synthetic-notes']);
 });

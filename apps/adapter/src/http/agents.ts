@@ -429,6 +429,8 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         if (action === 'archive' && telegram.channels().some(({ agentId, state }) => agentId === id && state === 'enabled')) {
           throw new HttpError(409, 'agent-channel-bound');
         }
+        // Its plugins' servers may have no active agent left (C.2): they are derived again below.
+        changedPlugins = store.agentBindings(id).plugins;
         await projects.withAgentRemoval(id, async detach => {
           // Stop the assistant's own turns and terminals after reserving the binding.
           const finish = async () => {
@@ -442,8 +444,10 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         });
       } else {
         if (keys.length) throw invalid();
-        if (action === 'restore') store.restoreAgent(id, revision);
-        else throw invalid();
+        if (action !== 'restore') throw invalid();
+        store.restoreAgent(id, revision);
+        // A restored agent gets its plugins back, and with them their servers, as when its plugins are edited.
+        changedPlugins = store.agentBindings(id).plugins;
       }
     } catch (error) {
       compensate(undo);
