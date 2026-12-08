@@ -3,7 +3,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { GitError, GitRunner, localGitRemote, remoteLocation } from '../knowledge-git/git.ts';
-import { AgentPluginError } from './files.ts';
+import { AgentPluginError, invalidPlugin, pluginLimits } from './files.ts';
 
 const refPattern = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const commitPattern = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -43,9 +43,30 @@ export class PluginGit {
       await this.runner.run(['-C', target, 'fetch', '-q', '--depth', '1', '--no-tags', '--no-recurse-submodules', '--', url,
         ref ?? 'HEAD'], options);
       const commit = await this.runner.text(['-C', target, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}'], options);
+      await this.checkSize(target, commit, options);
       await this.runner.run(['-C', target, '-c', 'core.symlinks=false', 'checkout', '-q', '--detach', commit], options);
       return commit;
     } catch (error) { return failure(error); }
+  }
+
+  /**
+   * Refuses a commit with more files or bytes than a plugin may have (B.3) before it is checked out, so a huge repository
+   * never reaches the disk as a working tree. Sizes come from the tree (`git ls-tree -r -l`), not from the files.
+   */
+  private async checkSize(target: string, commit: string, options: { localTransport: boolean; unattended: boolean; signal?: AbortSignal }) {
+    const listing = await this.runner.run(['-C', target, 'ls-tree', '-r', '-l', '-z', '--full-tree', commit], options);
+    let files = 0;
+    let bytes = 0;
+    for (const record of listing.toString('utf8').split('\0')) {
+      const match = /^\d+ blob [0-9a-f]+ +(\d+)\t/.exec(record);
+      if (!match) continue;
+      files++;
+      bytes += Number(match[1]);
+    }
+    if (files > pluginLimits.files) throw invalidPlugin(`The plugin has more than ${pluginLimits.files} files (Git commit ${commit.slice(0, 12)})`);
+    if (bytes > pluginLimits.totalBytes) {
+      throw invalidPlugin(`The plugin is larger than ${pluginLimits.totalBytes / 1024 / 1024} MiB (Git commit ${commit.slice(0, 12)})`);
+    }
   }
 
   /** The commit the source currently points to, for the update check. A pinned commit never changes. */

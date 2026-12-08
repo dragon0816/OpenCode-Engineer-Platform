@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { zipSync } from 'fflate';
-import { readPluginFolder } from '../../apps/adapter/src/agent-plugins/files.ts';
+import { AgentPluginError, pluginLimits, readPluginFolder } from '../../apps/adapter/src/agent-plugins/files.ts';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
@@ -292,5 +292,39 @@ test('Chromium: 能力 → 外掛 previews a folder with 「Hook（尚未支援�
   } finally {
     await page?.close();
     await app.close();
+  }
+});
+
+test('a Git commit with more files or bytes than a plugin may have is refused before checkout', { timeout: 120_000 }, async () => {
+  const root = dataDirectory();
+  const work = join(root, 'git-work');
+  cpSync(join(fixtures, 'synthetic-notes'), work, { recursive: true });
+  git(work, 'init', '-q', '-b', 'main');
+  git(work, 'add', '-A');
+  git(work, 'commit', '-q', '-m', 'Synthetic notes 1.0.0');
+  const store = new WebStore(join(root, 'web.sqlite'));
+  const registry = store.agentPluginRegistry(root);
+  const limits = { ...pluginLimits };
+  const refused = async () => {
+    try { await registry.previewGit({ url: work }, 'owner'); }
+    catch (error) {
+      assert.ok(error instanceof AgentPluginError && error.code === 'invalid', String(error));
+      return error.reason!;
+    }
+    assert.fail('Expected the Git source to be refused');
+  };
+  try {
+    // The messages name the commit: they come from the tree listing, before any file is checked out.
+    pluginLimits.files = 5;
+    assert.match(await refused(), /^The plugin has more than 5 files \(Git commit [0-9a-f]{12}\)$/);
+    Object.assign(pluginLimits, limits, { totalBytes: 1024 });
+    assert.match(await refused(), /^The plugin is larger than 0\.0009765625 MiB \(Git commit [0-9a-f]{12}\)$/);
+    Object.assign(pluginLimits, limits);
+    assert.equal((await registry.previewGit({ url: work }, 'owner')).name, 'synthetic-notes');
+    assert.deepEqual(readdirSync(join(root, 'agent-plugins', '.staging')), []);
+  } finally {
+    Object.assign(pluginLimits, limits);
+    registry.close();
+    store.close();
   }
 });
