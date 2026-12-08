@@ -479,6 +479,23 @@ export function bindMcpSettings(projects, selectedProject) {
       if (owner) {
         card.dataset.pluginServer = owner;
         card.append(element('p', message('tools.from-plugin', { plugin: owner })));
+        // The allowed projects stay the owner's choice, as for any custom server (C.3).
+        const scope = element('fieldset', undefined, 'mcp-plugin-projects');
+        scope.append(element('legend', message('ui.allowed-projects')));
+        for (const project of projects()) {
+          const input = element('input');
+          input.type = 'checkbox';
+          input.value = project.id;
+          input.id = `mcp-plugin-project-${server.id}-${project.id}`;
+          input.checked = server.appliesToProjects.includes(project.id);
+          const label = element('label');
+          label.htmlFor = input.id;
+          label.append(input, element('span', projectLabel(project)));
+          input.addEventListener('change', () => void apply({ action: 'projects',
+            appliesToProjects: [...scope.querySelectorAll('input:checked')].map((choice) => choice.value) }, input));
+          scope.append(label);
+        }
+        card.append(scope);
         for (const entry of server.environment) {
           const form = element('form', undefined, 'mcp-plugin-credential');
           const input = element('input');

@@ -2522,8 +2522,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         const existing = store.customMcpServers().find(({ id }) => id === input.id);
         if (input.action !== 'create' && !existing) throw new HttpError(404, 'server-not-found');
         // A plugin's server comes and goes with the plugin and its agent checkboxes (C.3). Its credentials, tool switches,
-        // trust check and sign-in stay here in 能力 → MCP.
-        if (existing?.plugin && !['credential', 'tool', 'trust', 'oauth-login', 'oauth-logout'].includes(String(input.action))) {
+        // trust check, sign-in and allowed projects stay here in 能力 → MCP, as for any custom server.
+        if (existing?.plugin && !['credential', 'tool', 'trust', 'oauth-login', 'oauth-logout', 'projects'].includes(String(input.action))) {
           throw new HttpError(409, 'agent-plugin-managed', { plugin: existing.plugin.name });
         }
         if (input.action === 'remove' && existing) {
@@ -2553,6 +2553,17 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           store.saveCustomMcp({ ...definition, trust, enabled: true });
           // A plugin's server is on only while its plugin is enabled on an agent and its settings are complete.
           if (existing.plugin) pluginBindings.sync(existing.plugin.name);
+          changedId = existing.id;
+        } else if (input.action === 'projects' && existing?.plugin) {
+          // The allowed projects of a plugin's server; the rest of its definition follows the plugin. Other servers change
+          // them through 'update' with their whole definition.
+          const ids = projects.map((project) => project.id);
+          const chosen = input.appliesToProjects;
+          if (!Array.isArray(chosen) || chosen.some((id) => typeof id !== 'string' || !ids.includes(id as never)) || new Set(chosen).size !== chosen.length) {
+            throw new HttpError(400, 'save-server-failed');
+          }
+          const { createdAt: _createdAt, updatedAt: _updatedAt, ...definition } = existing;
+          store.saveCustomMcp({ ...definition, appliesToProjects: ids.filter((id) => chosen.includes(id)) } as CustomMcp);
           changedId = existing.id;
         } else if (input.action === 'grant' && existing) {
           if (typeof input.workspace !== 'string' || input.workspace.length > 80 || typeof input.enabled !== 'boolean') {

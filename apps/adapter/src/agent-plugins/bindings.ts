@@ -392,7 +392,9 @@ export class AgentPluginBindings {
     const variables = { root, data, settings };
     const secret = (value: string) => userConfigKeys(value).some(key => sensitive.has(key)) || credentialVariables(value).length > 0;
     const unresolved = (value: string) => userConfigKeys(value).some(key => sensitive.has(key) ? !savedSecrets.has(key) : settings[key] === undefined);
-    const common = { name: `${plugin}:${component.name}`.slice(0, 80), timeouts, dataScope: '', appliesToProjects: [...this.projects],
+    // The allowed projects are the owner's, as for any custom server (C.3): all of them at first, then what 能力 → MCP saved.
+    const appliesToProjects = existing ? this.projects.filter(project => existing.appliesToProjects.includes(project as never)) : [...this.projects];
+    const common = { name: `${plugin}:${component.name}`.slice(0, 80), timeouts, dataScope: '', appliesToProjects,
       deniedTools: existing?.deniedTools ?? [] };
     let waiting = false;
     try {

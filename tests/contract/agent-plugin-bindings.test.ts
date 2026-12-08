@@ -462,3 +462,18 @@ test('an expanded command records its plugin version and is current only while t
   enable('writer', []);
   assert.equal(bindings.commandCurrent('writer', fresh.stamp), false);
 });
+
+test('the allowed projects of a plugin server are the owner’s and survive every later sync', (t) => {
+  const { store, bindings, enable, serverId } = setup(t);
+  enable('writer', ['synthetic-notes']);
+  const echo = serverId('synthetic-notes', 'echo');
+  const server = () => store.customMcpServers().find(({ id }) => id === echo) as CustomStdioMcp & { createdAt?: number; updatedAt?: number };
+  assert.deepEqual(server().appliesToProjects, projects.map(({ id }) => id), 'all projects at first');
+  // What the 'projects' action in 能力 → MCP saves.
+  const { createdAt: _created, updatedAt: _updated, ...definition } = server();
+  store.saveCustomMcp({ ...definition, appliesToProjects: ['default'] });
+  bindings.syncAll();
+  enable('writer', ['synthetic-notes']);
+  assert.deepEqual(server().appliesToProjects, ['default']);
+  assert.equal(server().enabled, true);
+});
