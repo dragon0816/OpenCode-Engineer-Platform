@@ -117,6 +117,8 @@ import { OfficeCapabilities } from './runs/office-capabilities.ts';
 import { knowledgeExport, type PortableContext } from './http/knowledge-portable.ts';
 import { grantKnowledgeUse, publishReviewEdition, reviewBuilder, reviewExport, withLocalEdition } from './http/knowledge-local.ts';
 import { LocalKnowledgeEditions } from './knowledge-local.ts';
+import { AttachmentStore, attachmentStoreFile } from './knowledge-attachments/store.ts';
+import type { ImageTransport } from './knowledge-attachments/images.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
@@ -324,6 +326,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     projectGit?: ProjectGit; attachmentGit?: Pick<ProjectGit, 'output'>; projectSecretStore?: SecretStore;
     pluginCredentials?: CredentialEnvironment['readCredentials']; pluginNetwork?: NonNullable<ConstructorParameters<typeof PluginRuntime>[7]>['request'];
     knowledgeSourceCredentials?: ConstructorParameters<typeof KnowledgeSources>[3];
+    attachmentImages?: ImageTransport;
     builtinGateway?: BuiltinGateway | null; listener?: ReturnType<typeof workbenchListener>;
     startupTiming?: (phase: string, started: number) => void;
     /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
@@ -595,6 +598,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   const sourceExtraction = runtime.knowledge && new DocumentExtraction(join(root, 'kb-sources-documents.sqlite'), runtime.knowledge,
     () => new Set(telegram.approvedBiOrigins()), pluginOptions?.fetchBiPage,
     () => store.executionProfile('bi', 'bi')?.defaultModel ?? undefined, pluginRoot, kbSourcesPlugin);
+  const attachmentStore = runtime.knowledge && new AttachmentStore(join(root, attachmentStoreFile));
+  if (sourceExtraction) {
+    sourceExtraction.attachments = attachmentStore;
+    sourceExtraction.attachmentImages = pluginOptions?.attachmentImages;
+  }
+  const libraryEdition = (vault: string) => {
+    const revision = runtime.knowledge?.reviewStore.snapshot(vault)?.publication.revision;
+    return attachmentStore && revision ? attachmentStore.resolve(vault, revision,
+      review => runtime.knowledge!.reviewStore.reviewStatus(review)?.publication) : undefined;
+  };
+  const libraryAttachments = (vault: string) => {
+    const edition = libraryEdition(vault);
+    return edition ? attachmentStore!.list(vault, edition) : [];
+  };
   const sourceOwns = (vault: string) => vault.startsWith(sourceVaultPrefix) || Boolean(sourceExtraction?.ownsPreviousBuild(vault));
   if (extraction) extraction.otherBuilderOwns = sourceOwns;
   const builderFor = (vault: string) => sourceOwns(vault) ? sourceExtraction : extraction;
@@ -602,6 +619,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     benchmarkScore: (vault, revision) => builderFor(vault)?.publishedBenchmarkScore(vault, revision),
     secret: (value) => runtime.redact(value) !== value, localEdition, vaultIdentity: (vault) => knowledgeSources?.binding(vault)?.kbId };
   const knowledgeSources = knowledgeStore && new KnowledgeSources(pluginRoot, knowledgeStore, portableContext, pluginOptions?.knowledgeSourceCredentials);
+  if (knowledgeSources) knowledgeSources.attachments = attachmentStore;
   let receivingBiDocument = false;
   const externalSources = new ExternalSources(store, chat, root, knowledgeStore);
   const external = new ExternalDelegations(store, dispatcher, externalSources, (id) => events.notify(id, 'delegation'), externalOptions,
@@ -2945,7 +2963,20 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       const result = runtime.knowledge.reviewStore.browse(vault, input);
       if (!result) throw new HttpError(404, 'no-browsable-data');
-      send(response, 200, result);
+      // Display-only HTML attachments of the active edition: received with a subscription or published here.
+      const attached = libraryAttachments(vault);
+      const card = typeof input.card === 'string' ? attached.find(({ target }) => target === 'card:' + input.card) : undefined;
+      const dashboards = typeof input.card === 'string' ? [] : attached.filter(({ target }) => target.startsWith('dashboard:'));
+      send(response, 200, card || dashboards.length ? { ...result, attachments: { card: card ?? null, dashboards } } : result);
+      return;
+    }
+    if (runtime.knowledge && path === '/api/knowledge/attachment' && method === 'POST') {
+      const { vault, target } = await body(request);
+      if (typeof vault !== 'string' || vault.length > 192 || typeof target !== 'string' ||
+          !libraryAttachments(vault).some(item => item.target === target)) throw new HttpError(404, 'file-not-found');
+      const stored = attachmentStore!.read(vault, libraryEdition(vault)!, target);
+      if (!stored) throw new HttpError(404, 'file-not-found');
+      send(response, 200, { name: stored.name, base64: stored.bytes.toString('base64') });
       return;
     }
     if (runtime.knowledge && path === '/api/knowledge/rebuild' && method === 'POST') {
@@ -3623,6 +3654,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await intakeStopped;
       await Promise.all([stopped, pluginStopped, mailboxStopped, workflowStopped, telegram.close(), extraction?.close(), sourceExtraction?.close(), knowledgeGit?.stop(), knowledgeSources?.openLab.stop(),
         external.close(), terminalsStopped, watchingGateway, ...active]);
+      attachmentStore?.close();
       store.close();
     },
   };

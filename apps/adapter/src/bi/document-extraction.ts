@@ -51,6 +51,9 @@ import { checkDirectory, openWorkspaceFile } from '../runs/workspace.ts';
 import { syncWorkspaceCopy } from '../runs/workspace-write.ts';
 import { syncProjectFiles } from '../runs/assistant-project-folders.ts';
 import { HttpError } from '../http/errors.ts';
+import { AttachmentError, attachmentName, attachmentTarget, attachmentText } from '../../../../packages/knowledge/src/bi/attachments.ts';
+import type { AttachmentStore } from '../knowledge-attachments/store.ts';
+import { localizeImages, type ImageTransport } from '../knowledge-attachments/images.ts';
 
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image' | OfficeFormat;
@@ -151,6 +154,19 @@ function discardDecision(reason: unknown, input: unknown): CandidateDecision {
     .trim().slice(0, 200).toWellFormed().trimEnd() : '';
   return { action: 'discard', at: new Date().toISOString(), reason, ...(note && { note }) };
 }
+/** Saved HTML originals keep their own encoding. Attachments are stored as UTF-8, decoded like the saved-copy viewer does. */
+function decodeOriginalHTML(bytes: Buffer, charset?: string) {
+  const bom = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' :
+    bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 'utf-8' : undefined;
+  const meta = /<meta[^>]+charset=["']?([a-z0-9_-]+)/i.exec(bytes.subarray(0, 4096).toString('latin1'))?.[1];
+  for (const encoding of [bom, meta, charset, 'utf-8']) {
+    if (!encoding) continue;
+    try { return new TextDecoder(encoding, { fatal: true }).decode(bytes); }
+    catch { /* Try the next candidate encoding. */ }
+  }
+  throw new AttachmentError('attachment-invalid');
+}
+
 function validImage(type: string, bytes: Buffer) {
   if (bytes.length > convertImageLimit) return false;
   if (type === 'image/png') return bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
@@ -209,6 +225,9 @@ export class DocumentExtraction {
   conversionAssistant?: ConvertAssistant;
   authoringProject?: AuthoringProject;
   otherBuilderOwns?: (vault: string) => boolean;
+  /** HTML attachments on cards and the Dashboard (Knowledge-Base Application builder only). */
+  attachments?: AttachmentStore;
+  attachmentImages?: ImageTransport;
 
   constructor(path: string, knowledge: Knowledge, origins: () => ReadonlySet<string>,
     fetchPage = readApprovedPage, model?: () => string | undefined, pluginRoot?: string, sourcePlugin?: string) {
@@ -859,7 +878,14 @@ export class DocumentExtraction {
         settings.dashboard : snapshot.biDashboard ?? defaults.dashboard, analysisViews, benchmarkHistory,
       domains: domains.map(domain => ({ ...domain, count: domainCounts.get(domain.id) ?? 0 })),
       ...(!preview && edition === 'published' && { publication: snapshot.publication }) };
+    const attachmentEdition = this.attachments && !preview && !options.preview ?
+      edition === 'working' ? editions.working && 'working' : this.attachments.resolve(target.vault, snapshot.publication.revision,
+        review => this.knowledge.reviewStore.reviewStatus(review)?.publication) : undefined;
+    const attached = attachmentEdition ? new Map(this.attachments!.list(target.vault, attachmentEdition).map(item => [item.target, item])) : undefined;
+    Object.assign(result, attached && { attachments: { edition: attachmentEdition, canEdit: attachmentEdition === 'working',
+      dashboard: attached.get('dashboard:' + (options.domain ?? '')) ?? null } });
     if (!card) return result;
+    if (attached) Object.assign(result, { cardAttachment: attached.get('card:' + card.id) ?? null });
     const sources = new Map(snapshot.sources.map(({ id, ref }) => [id, ref]));
     const originalRuns = new Map<string, { originalRun: string; sourceUrl?: string } | undefined>();
     const findOriginal = this.database().prepare(`SELECT id, json_extract(status,'$.source.url') AS url
@@ -1380,6 +1406,93 @@ export class DocumentExtraction {
     return { base64: Buffer.from(bytes).toString('base64'), charset: status.htmlCharset, images: imageSources ?? [] };
   }
 
+  private attachmentScope(targetId: unknown, edition: unknown = 'working') {
+    const target = typeof targetId === 'string' && this.targets().get(targetId);
+    if (!this.attachments || !target || (edition !== 'working' && edition !== 'published')) throw new AttachmentError('attachment-invalid');
+    const workspace = this.workspaces.get(target.vault);
+    const published = this.knowledge.reviewStore.snapshot(target.vault);
+    if (edition === 'published') {
+      if (published?.vault.kind !== 'bi') throw new AttachmentError('attachment-invalid');
+      const key = this.attachments.resolve(target.vault, published.publication.revision,
+        review => this.knowledge.reviewStore.reviewStatus(review)?.publication);
+      return { target, edition: key, snapshot: published };
+    }
+    const edited = this.withWorkingDeletions(published);
+    const draft = workspace?.snapshot ? this.workingSnapshot(workspace) : edited;
+    if (!draft || !(workspace || !published?.portableImport)) throw new AttachmentError('attachment-invalid');
+    return { target, edition: 'working', snapshot: draft };
+  }
+
+  private checkAttachmentTarget(scope: ReturnType<DocumentExtraction['attachmentScope']>, value: unknown) {
+    const name = attachmentTarget(value);
+    if (name.startsWith('card:') ? !scope.snapshot.cards.some(({ id }) => id === name.slice(5)) :
+      name !== 'dashboard:' && !this.domains(scope.target.vault, scope.target.schema, undefined, scope.snapshot)
+        .some(({ id }) => id === name.slice(10))) throw new AttachmentError('attachment-invalid');
+    return name;
+  }
+
+  /** Imported HTML sources of this knowledge base whose saved copy can be attached. */
+  attachmentSources(targetId: unknown) {
+    const { target } = this.attachmentScope(targetId);
+    const rows = this.database().prepare(`SELECT id FROM runs WHERE json_extract(status,'$.vault')=? ORDER BY rowid DESC`).all(target.vault);
+    const seen = new Set<string>();
+    return rows.flatMap(({ id }) => {
+      const status = this.status(String(id));
+      if (!status || status.sourceRemoved || !status.source.sha256 || seen.has(status.source.sha256) || !this.hasOriginalHTML(status)) return [];
+      seen.add(status.source.sha256);
+      return [{ id: status.id, name: status.source.title || status.source.ref }];
+    }).slice(0, 200);
+  }
+
+  /**
+   * Attaches an HTML file to a card or Dashboard of the working edition, replacing any earlier one. An uploaded file has its
+   * external images downloaded now; a saved HTML source reuses the images stored when it was converted.
+   */
+  async attach(targetId: unknown, targetName: unknown, input: { name: unknown; bytes: Buffer } | { run: string }, signal: AbortSignal) {
+    const scope = this.attachmentScope(targetId);
+    const name = this.checkAttachmentTarget(scope, targetName);
+    let text: string;
+    let label: string;
+    let base: URL | undefined;
+    let stored: ((reference: string) => { type: string; bytes: Buffer } | undefined) | undefined;
+    if ('run' in input) {
+      const status = this.load(input.run);
+      if (status.vault !== scope.target.vault || status.sourceRemoved || !this.hasOriginalHTML(status)) throw new AttachmentError('attachment-invalid');
+      const { base64, charset, images } = this.originalHTML(status.id);
+      text = decodeOriginalHTML(Buffer.from(base64, 'base64'), charset);
+      label = status.source.title || status.source.ref;
+      try { base = status.source.url ? new URL(status.source.url) : undefined; } catch { base = undefined; }
+      const projection = this.originalProjection(status);
+      const byReference = new Map<string, string>();
+      for (const { asset, urls } of images) for (const url of urls) if (!byReference.has(url)) byReference.set(url, asset);
+      stored = reference => {
+        const digest = projection.assets?.[byReference.get(reference) ?? ''];
+        if (!digest) return;
+        const row = this.database().prepare('SELECT mime, bytes FROM document_assets WHERE id=?').get(digest);
+        return row?.bytes instanceof Uint8Array && sha256(row.bytes) === digest ? { type: String(row.mime), bytes: Buffer.from(row.bytes) } : undefined;
+      };
+    } else {
+      text = attachmentText(input.bytes);
+      label = attachmentName(input.name);
+    }
+    const localized = await localizeImages(text, signal, this.attachmentImages, stored, base);
+    signal.throwIfAborted();
+    const { localized: done, failed, kept } = localized;
+    return this.attachments!.put(scope.target.vault, 'working', name, label, Buffer.from(localized.html), { localized: done, failed, kept });
+  }
+
+  detach(targetId: unknown, targetName: unknown) {
+    const scope = this.attachmentScope(targetId);
+    return { removed: this.attachments!.remove(scope.target.vault, 'working', attachmentTarget(targetName)) };
+  }
+
+  attachment(targetId: unknown, edition: unknown, targetName: unknown) {
+    const scope = this.attachmentScope(targetId, edition);
+    const stored = this.attachments!.read(scope.target.vault, scope.edition, attachmentTarget(targetName));
+    if (!stored) throw new AttachmentError('attachment-invalid');
+    return { name: stored.name, base64: stored.bytes.toString('base64') };
+  }
+
   private hasOriginalHTML({ source, conversion }: ExtractionStatus) {
     const html = conversion?.extractor?.startsWith('html-') ?? source.originalHTML;
     return Boolean(html && source.documentId && source.sha256 &&
@@ -1822,6 +1935,8 @@ export class DocumentExtraction {
       this.workspaces.save({ ...working, snapshot: pending.draft.repositorySnapshot }, working.version);
     }
     delete stored.pending;
+    // The review shows, and its publication keeps, the attachments the draft had when it was submitted.
+    this.attachments?.copy(pending.draft.vault.id, 'working', 'review:' + pending.id);
     this.recordReview(stored, pending.id, pending.receipt);
     return this.status(id)!;
   }

@@ -23,6 +23,8 @@ import { windowsCredentials, type CredentialEnvironment } from '../runs/custom-m
 import type { WebStore } from '../runs/web-store.ts';
 import { checkDirectory, openWorkspaceFile, scopedPath } from '../runs/workspace.ts';
 import { kbSourcesPlugin, sourceFailure, type KnowledgeSources } from '../knowledge-sources/service.ts';
+import { AttachmentError } from '../../../../packages/knowledge/src/bi/attachments.ts';
+import { ImageRefused } from '../knowledge-attachments/images.ts';
 import { digestPattern, sha256, strictJSON, type IntakeRule, type VerifiedPlugin } from './package.ts';
 import type { IntakeInput } from './intake-store.ts';
 import type { IntakeDispatcher } from './intake.ts';
@@ -486,7 +488,8 @@ export class PluginRuntime {
       case 'bi.catalog': {
         const aliases = [...this.knowledge!.benchmarks.keys()];
         return { choices: extraction.choices(true), runs: extraction.recent(true), aliases, modelNotes: modelNotes(aliases), candidateRepair, bundles,
-          convertTemplate: bundles && convertTemplate(grant.plugin).size > 0 };
+          convertTemplate: bundles && convertTemplate(grant.plugin).size > 0,
+          attachments: Boolean(sources && extraction.attachments) };
       }
       case 'bi.convertertemplate': {
         // The template comes from the verified package, so it always matches the worker that runs it.
@@ -624,6 +627,28 @@ export class PluginRuntime {
         const workspace = method === 'bi.create' ? extraction.createWorkspace(title, params.schema, params.allowModel, params.domains) :
           await extraction.importWorkspace(text(params.folder, 2048), title, params.schema, params.allowModel, signal, run);
         return { workspace, choices: extraction.choices(true) };
+      }
+      case 'bi.attachsources':
+      case 'bi.attach':
+      case 'bi.detach':
+      case 'bi.attachment': {
+        // HTML attachments are display-only and belong to the Knowledge-Base Application builder (DECISIONS 2026-12-08).
+        requirePlugin(sources && extraction.attachments, 'runtime-forbidden');
+        try {
+          if (method === 'bi.attachsources') return { sources: extraction.attachmentSources(params.schema) };
+          if (method === 'bi.detach') return extraction.detach(params.schema, params.target);
+          if (method === 'bi.attachment') return extraction.attachment(params.schema, params.edition, params.target);
+          requirePlugin((params.source === undefined) !== (params.run === undefined), 'runtime-input');
+          if (params.run !== undefined) return await extraction.attach(params.schema, params.target, { run: id(params.run) }, requestSignal);
+          const upload = grant.sources.get(id(params.source));
+          requirePlugin(upload, 'runtime-forbidden');
+          grant.sources.delete(upload.id);
+          return await extraction.attach(params.schema, params.target, { name: upload.name, bytes: upload.bytes }, requestSignal);
+        } catch (error) {
+          if (error instanceof AttachmentError) return { issue: error.issue };
+          if (error instanceof ImageRefused) return { issue: 'attachment-invalid' };
+          throw error;
+        }
       }
       case 'bi.useschema':
         requirePlugin(!extraction.busy(), 'runtime-busy');
