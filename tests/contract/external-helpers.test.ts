@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -11,7 +11,7 @@ import { helperAuth, helperSettings } from '../../apps/adapter/src/http/external
 import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliVersion, geminiPolicyFlags, helperEnvironment } from '../../apps/adapter/src/runs/external-cli.ts';
 import { loginOutput, type LoginPrompt } from '../../apps/adapter/src/runs/external-login.ts';
 import { Dispatcher } from '../../apps/adapter/src/runs/dispatcher.ts';
-import { ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
+import { biExtractionTimeout, ExternalDelegations } from '../../apps/adapter/src/runs/external-delegations.ts';
 import { ExternalExecutor, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
 import { helpers, type Snapshot } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { ExternalSources } from '../../apps/adapter/src/runs/external-sources.ts';
@@ -85,6 +85,62 @@ test('BI helper conversion uses the guarded copy, limits capabilities and time, 
     assert.deepEqual(await run(), answer);
     assert.ok(cliArgs('cursor_agent', 'run', undefined, undefined, undefined, undefined, 'bi-conversion').includes('enabled'));
     assert.ok(cliArgs('codex_cli', 'run', undefined, undefined, '0.80.0', undefined, 'bi-conversion').includes('features.web_search_request=false'));
+  } finally {
+    await delegations.close();
+    await dispatcher.close();
+    store.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('BI helper extraction stages only chunks, schema and Skill, scales its deadline and reads candidates.json', async () => {
+  const folder = canonicalWorkspaceDirectory(mkdtempSync(join(tmpdir(), 'oep-bi-extract-')));
+  const store = new WebStore(join(folder, 'web.sqlite'));
+  const dispatcher = new Dispatcher(store.workItems);
+  const sources = new ExternalSources(store, { attachments: new AttachmentService(store), workspace: () => folder }, folder);
+  const answer = { candidates: [{ name: 'Synthetic sensor', fields: { content: { value: '7 mm', quote: 'reads 7 mm', segment: '1.1' } } }] };
+  const seen: number[] = [];
+  let reply = JSON.stringify(answer);
+  const launcher: ExternalLauncher = {
+    async connect() {
+      return {
+        async probe(args) { return { exit: 0, members: 1, orphans: 0,
+          stdout: args[0] === '--version' ? 'codex-cli 0.100.0' : 'Logged in using ChatGPT' }; },
+        async run(args, { work, inputs, prompt }, _signal, release, timeoutMs) {
+          assert.ok(args.includes('web_search="disabled"'));
+          assert.match(prompt, /Write candidates\.json/);
+          seen.push(timeoutMs!);
+          assert.deepEqual(readdirSync(inputs.root).sort(), ['chunks.json', 'extraction-skill.md', 'schema.json']);
+          assert.equal(JSON.parse(readFileSync(join(inputs.root, 'chunks.json'), 'utf8')).chunks[0][0].text, 'Synthetic sensor reads 7 mm.');
+          assert.deepEqual(JSON.parse(readFileSync(join(inputs.root, 'schema.json'), 'utf8')), { fields: ['content'] });
+          assert.equal(readFileSync(join(inputs.root, 'extraction-skill.md'), 'utf8'), 'Synthetic extraction Skill.');
+          await release();
+          writeFileSync(join(work.root, 'candidates.json'), reply);
+          return { exit: 0, members: 1, orphans: 0, stdout: [{ type: 'thread.started' }, { type: 'turn.started' },
+            { type: 'item.completed', item: { type: 'agent_message', text: 'Synthetic helper reply' } }, { type: 'turn.completed' },
+          ].map(event => JSON.stringify(event)).join('\n') };
+        },
+      };
+    },
+  };
+  const delegations = new ExternalDelegations(store, dispatcher, sources, () => {}, { executor: new ExternalExecutor(folder, launcher) });
+  try {
+    const id = randomUUID();
+    store.createAgent(store.agentCreation(id, { name: 'Synthetic extraction assistant', modelSource: provider }, () => {}));
+    store.external.saveSettings({ ...store.external.settings(provider), enabled: true });
+    await delegations.refresh(provider);
+    const { extract } = delegations.biConversion();
+    const run = (count: number, skill = 'Synthetic extraction Skill.') => extract(id, 'Synthetic extraction prompt.', {
+      chunks: Array.from({ length: count }, () => [{ id: '1.1', text: 'Synthetic sensor reads 7 mm.' }]), schema: { fields: ['content'] }, skill,
+    }, new AbortController().signal);
+    assert.deepEqual(await run(1), answer);
+    assert.deepEqual(await run(12), answer);
+    assert.deepEqual(seen, [140_000, 360_000]);
+    assert.equal(biExtractionTimeout(48), 600_000);
+    // A malformed result comes back empty so the caller can retry it once.
+    reply = '{"candidates": [';
+    assert.equal(await run(1), undefined);
+    await assert.rejects(run(1, 'Use the key sk-proj-' + 'a'.repeat(30)), code('secret'));
   } finally {
     await delegations.close();
     await dispatcher.close();

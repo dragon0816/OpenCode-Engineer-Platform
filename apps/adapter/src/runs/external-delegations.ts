@@ -25,6 +25,9 @@ export type ExternalWorkerOptions = {
   checkOnStart?: boolean;
 };
 
+/** Each helper extraction run gets two minutes plus twenty seconds per chunk, at most ten minutes. */
+export const biExtractionTimeout = (chunks: number) => Math.min(600_000, 120_000 + 20_000 * chunks);
+
 export class ExternalDelegations {
   private readonly store: WebStore;
   private readonly dispatcher: Dispatcher;
@@ -168,61 +171,93 @@ export class ExternalDelegations {
     return this.options.executor.executeTurn(snapshot, signal, start, validate, options);
   }
 
+  /**
+   * One restricted helper run for a BI stage: a staged, read-only copy of the inputs, the helper's sandbox on, no search
+   * and no MCP server, and one JSON result file read from the verified changes. Conversion and extraction share it.
+   */
+  private async biHelperRun(assistant: string, request: { operation: 'bi-conversion' | 'bi-extraction'; task: string;
+    inputs: { name: string; bytes: Buffer; kind: SnapshotFile['kind'] }[]; output: string; outputLimit: number; timeoutMs: number },
+    signal: AbortSignal) {
+    const agent = this.store.agents().find(({ id }) => id === assistant);
+    const provider = agent?.modelSource;
+    if (!agent || !isProvider(provider) || provider === 'gemini_cli' || provider === 'antigravity_cli' || agent.state !== 'active') {
+      throw new DelegationError('external-disabled');
+    }
+    const settings = this.store.external.settings(provider);
+    const validate = () => {
+      signal.throwIfAborted();
+      const current = this.store.agents().find(({ id }) => id === assistant);
+      if (!current || current.state !== 'active' || current.revision !== agent.revision) throw new DelegationError('external-settings-changed');
+      if (!this.store.external.settings(provider).enabled) throw new DelegationError('external-disabled');
+      if (this.store.external.settings(provider).revision !== settings.revision) throw new DelegationError('external-settings-changed');
+      this.requiresReady(provider);
+    };
+    validate();
+    if (!this.options.executor) throw new DelegationError('external-helper-unavailable');
+    const id = randomUUID();
+    const task = Buffer.from(request.task);
+    const content = Buffer.concat([task, ...request.inputs.map(({ bytes }) => bytes)]);
+    if (content.length > maxExternalInput) throw new DelegationError('external-input-limit');
+    // Every staged text file is checked for secret-like text; the original source of a conversion is binary and stays as it is.
+    if ([task, ...request.inputs.filter(({ kind }) => kind !== 'attachment').map(({ bytes }) => bytes)]
+      .some(bytes => blockedExternalText.test(bytes.toString()))) throw new DelegationError('external-secret');
+    const describe = (name: string, bytes: Buffer, kind: SnapshotFile['kind']): SnapshotFile =>
+      ({ sourceId: randomUUID(), kind, name, bytes: bytes.length, sha256: sha256(bytes), provenance: { operation: request.operation }, parents: [] });
+    const manifest = { task: describe('message.txt', task, 'owner_text'),
+      inputs: request.inputs.map(({ name, bytes, kind }) => describe(name, bytes, kind)) };
+    const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider, settingsRevision: settings.revision,
+      digest: sha256(canonical({ manifest, provider, settingsRevision: settings.revision })), manifest, content };
+    let output: unknown;
+    const launch = () => this.options.executor!.execute(snapshot, id, { timeoutMs: request.timeoutMs, purpose: 'bi-conversion' }, signal,
+      validate, validate, () => {}, validate, true, (directory, digest) => {
+        const index = verifiedExternalChanges(directory, digest).findIndex(({ path }) => path === request.output);
+        const file = index >= 0 ? verifiedExternalOutput(directory, digest, index) : undefined;
+        if (!file || file.data.length > request.outputLimit) throw new DelegationError(externalCopyUnsafe);
+        try { output = JSON.parse(file.data.toString('utf8')); }
+        catch (error) {
+          // Extraction retries a malformed result once; conversion keeps failing as it did.
+          if (request.operation === 'bi-conversion') throw error;
+          output = undefined;
+        }
+      });
+    const folders = this.store.assistantProjects!;
+    try {
+      if (folders.get(assistant)) await folders.withWriter(assistant, id, signal, launch);
+      else await folders.writers.run('bi-convert:' + assistant, id, signal, launch);
+    } catch (error) {
+      if (error instanceof ExternalExecutionUnknown) throw new DelegationError('external-stop-unverified');
+      signal.throwIfAborted();
+      if (error instanceof DelegationError) throw error;
+      throw new DelegationError('external-cli-failed');
+    }
+    return output;
+  }
+
   biConversion() {
     const list = () => this.store.agents().flatMap(({ id, name, modelSource, state }) =>
       state === 'active' && isProvider(modelSource) && modelSource !== 'gemini_cli' && modelSource !== 'antigravity_cli'
         ? [{ id, label: name, provider: modelSource }] : []);
-    return { list, run: async (assistant: string, prompt: string,
-      input: { ref: string; bytes: Buffer; segments: { locator: string; text: string }[] }, signal: AbortSignal) => {
-      const agent = this.store.agents().find(({ id }) => id === assistant);
-      const provider = agent?.modelSource;
-      if (!agent || !isProvider(provider) || provider === 'gemini_cli' || provider === 'antigravity_cli' || agent.state !== 'active') {
-        throw new DelegationError('external-disabled');
-      }
-      const settings = this.store.external.settings(provider);
-      const validate = () => {
-        signal.throwIfAborted();
-        const current = this.store.agents().find(({ id }) => id === assistant);
-        if (!current || current.state !== 'active' || current.revision !== agent.revision) throw new DelegationError('external-settings-changed');
-        if (!this.store.external.settings(provider).enabled) throw new DelegationError('external-disabled');
-        if (this.store.external.settings(provider).revision !== settings.revision) throw new DelegationError('external-settings-changed');
-        this.requiresReady(provider);
-      };
-      validate();
-      if (!this.options.executor) throw new DelegationError('external-helper-unavailable');
-      const id = randomUUID();
-      const task = Buffer.from(prompt + '\nWrite the JSON result to conversion.json in the working copy and leave the inputs untouched.');
-      const sections = Buffer.from(JSON.stringify({ sections: input.segments }));
-      const content = Buffer.concat([task, input.bytes, sections]);
-      if (content.length > maxExternalInput) throw new DelegationError('external-input-limit');
-      if (blockedExternalText.test(task.toString()) || blockedExternalText.test(sections.toString())) throw new DelegationError('external-secret');
-      const describe = (name: string, bytes: Buffer, kind: SnapshotFile['kind']): SnapshotFile =>
-        ({ sourceId: randomUUID(), kind, name, bytes: bytes.length, sha256: sha256(bytes), provenance: { operation: 'bi-conversion' }, parents: [] });
-      const manifest = { task: describe('message.txt', task, 'owner_text'),
-        inputs: [describe('source' + externalExtension(input.ref), input.bytes, 'attachment'), describe('projection.json', sections, 'derived')] };
-      const snapshot: Snapshot = { id, sessionId: id, parentRunId: id, provider, settingsRevision: settings.revision,
-        digest: sha256(canonical({ manifest, provider, settingsRevision: settings.revision })), manifest, content };
-      const timeoutMs = Math.min(300_000, 120_000 + Math.ceil(input.bytes.length / (1024 * 1024)) * 1500 + input.segments.length * 1250);
-      let output: unknown;
-      const launch = () => this.options.executor!.execute(snapshot, id, { timeoutMs, purpose: 'bi-conversion' }, signal, validate, validate, () => {}, validate, true,
-        (directory, digest) => {
-          const index = verifiedExternalChanges(directory, digest).findIndex(({ path }) => path === 'conversion.json');
-          const file = index >= 0 ? verifiedExternalOutput(directory, digest, index) : undefined;
-          if (!file || file.data.length > 2 * 1024 * 1024) throw new DelegationError(externalCopyUnsafe);
-          output = JSON.parse(file.data.toString('utf8'));
-        });
-      const folders = this.store.assistantProjects!;
-      try {
-        if (folders.get(assistant)) await folders.withWriter(assistant, id, signal, launch);
-        else await folders.writers.run('bi-convert:' + assistant, id, signal, launch);
-      } catch (error) {
-        if (error instanceof ExternalExecutionUnknown) throw new DelegationError('external-stop-unverified');
-        signal.throwIfAborted();
-        if (error instanceof DelegationError) throw error;
-        throw new DelegationError('external-cli-failed');
-      }
-      return output;
-    } };
+    return { list, run: (assistant: string, prompt: string,
+      input: { ref: string; bytes: Buffer; segments: { locator: string; text: string }[] }, signal: AbortSignal) => this.biHelperRun(assistant, {
+      operation: 'bi-conversion', output: 'conversion.json', outputLimit: 2 * 1024 * 1024,
+      task: prompt + '\nWrite the JSON result to conversion.json in the working copy and leave the inputs untouched.',
+      inputs: [{ name: 'source' + externalExtension(input.ref), bytes: input.bytes, kind: 'attachment' },
+        { name: 'projection.json', bytes: Buffer.from(JSON.stringify({ sections: input.segments })), kind: 'derived' }],
+      timeoutMs: Math.min(300_000, 120_000 + Math.ceil(input.bytes.length / (1024 * 1024)) * 1500 + input.segments.length * 1250),
+    }, signal),
+    // Extraction sends converted text chunks, the schema and the extraction Skill, never the original file.
+    extract: (assistant: string, prompt: string, input: { chunks: { id: string; text: string }[][]; schema: unknown; skill: string },
+      signal: AbortSignal) => this.biHelperRun(assistant, {
+      operation: 'bi-extraction', output: 'candidates.json', outputLimit: 2 * 1024 * 1024,
+      task: prompt + '\n\nThe inputs are chunks.json (the document chunks; segment IDs are unique across chunks), schema.json ' +
+        '(fields, labels, narrative and assessment fields) and extraction-skill.md (the extraction Skill). Follow the Skill. ' +
+        'Return at most six candidates per chunk. Write candidates.json in the working copy as ' +
+        '{"candidates":[{"name":"…","fields":{"<field>":{"value":"…","quote":"…","segment":"<id>"}}}]} and leave the inputs untouched.',
+      inputs: [{ name: 'chunks.json', bytes: Buffer.from(JSON.stringify({ chunks: input.chunks })), kind: 'derived' },
+        { name: 'schema.json', bytes: Buffer.from(JSON.stringify(input.schema)), kind: 'derived' },
+        { name: 'extraction-skill.md', bytes: Buffer.from(input.skill), kind: 'derived' }],
+      timeoutMs: biExtractionTimeout(input.chunks.length),
+    }, signal) };
   }
 
   requiresInstalled(provider: Provider) {
