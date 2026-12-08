@@ -2583,7 +2583,7 @@ export default {
   'agents.install-plugin': '安裝外掛',
   'agents.plugin-restart': '已儲存。外掛的 MCP 伺服器有變更，請到「能力 → MCP」重新啟動執行環境以套用。',
   'agents.plugins-claude-native': 'Claude Code 原生載入：這個智能體使用 Claude Code 時，Claude Code 會自己載入勾選外掛的 Skill、指令與智能體範本，並自己啟動外掛的 MCP 伺服器。第一版中，這些 MCP 呼叫不經過 OEP 的 MCP 代理，因此不套用資料夾授權，也不會寫入 OEP 的稽核紀錄。外掛的 Hook 不會執行。',
-  'agents.plugins-claude-mapped': '以對應方式提供：這台電腦的 Claude Code（{version}）早於 2.1.295，無法原生載入外掛。OEP 會把外掛的 Skill 與外掛指令寫進對話內容；MCP 伺服器與智能體範本這次不提供。更新 Claude Code 後即可原生載入。',
+  'agents.plugins-claude-mapped': '以對應方式提供：這台電腦的 Claude Code（{version}）早於 2.1.295，或不支援 --plugin-dir，無法原生載入外掛。OEP 會把外掛的 Skill 與外掛指令寫進對話內容；MCP 伺服器與智能體範本這次不提供。更新 Claude Code 後即可原生載入。',
   'agents.allow-messages': '處理通道傳入的訊息',
   'agents.allow-delegation': '交辦工作給其他智能體',
   'agents.receive-delegation': '接受主智能體或專案協調者交辦的工作',

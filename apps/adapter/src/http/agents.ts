@@ -6,7 +6,7 @@ import { canonical, sha256 } from '../../../../packages/knowledge/src/snapshot.t
 import { telegramCredentialRef } from '../channels/accounts.ts';
 import { assistantMcpPaused } from '../runs/custom-mcp.ts';
 import { helpers, isProvider, type Provider } from '../runs/external-ledger.ts';
-import { claudePluginMode, helperReady } from '../runs/external-cli.ts';
+import { claudePluginStatusMode, helperReady } from '../runs/external-cli.ts';
 import { modelSelectionInput, supportsHelperModel } from '../runs/helper-models.ts';
 import type { ExternalDelegations } from '../runs/external-delegations.ts';
 import type { AgentSettings, WebStore } from '../runs/web-store.ts';
@@ -225,8 +225,9 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       const status = external.status(provider);
       return { provider, name: helpers[provider].name, enabled, revision, status, models: external.models(provider),
         available: enabled && helperReady(status),
-        // How this Claude Code gets an agent's plugins (phase 4): natively with --plugin-dir, or as text when it is older.
-        ...(provider === 'claude_code' && { pluginMode: claudePluginMode(status.version) }) };
+        // How this Claude Code gets an agent's plugins (phase 4): natively with --plugin-dir, or as text when it is older or
+        // its help does not list --plugin-dir; the same decision a turn makes (claudePluginStatusMode).
+        ...(provider === 'claude_code' && { pluginMode: claudePluginStatusMode(status) }) };
     });
     const library = store.capabilityLibrary();
     const workflowStore = store.workflowStore();

@@ -2583,7 +2583,7 @@ export default {
   'agents.install-plugin': 'Install plugin',
   'agents.plugin-restart': 'Saved. The plugin MCP servers changed: restart the runtime under Capabilities → MCP to apply them.',
   'agents.plugins-claude-native': 'Loaded natively by Claude Code: when this agent uses Claude Code, Claude Code loads the Skills, commands and agent templates of the checked plugins and starts their MCP servers itself. In this version those MCP calls do not go through the OEP MCP broker, so folder grants do not apply to them and OEP does not audit them. Plugin hooks never run.',
-  'agents.plugins-claude-mapped': 'Provided as text: Claude Code on this computer ({version}) is older than 2.1.295 and cannot load plugins. OEP puts the plugin Skills and commands into the conversation; MCP servers and agent templates are not provided. Update Claude Code to load plugins natively.',
+  'agents.plugins-claude-mapped': 'Provided as text: Claude Code on this computer ({version}) is older than 2.1.295 or does not offer --plugin-dir, so it cannot load plugins. OEP puts the plugin Skills and commands into the conversation; MCP servers and agent templates are not provided. Update Claude Code to load plugins natively.',
   'agents.allow-messages': 'Handle incoming channel messages',
   'agents.allow-delegation': 'Delegate work to other assistants',
   'agents.receive-delegation': 'Accept work delegated by the main assistant or a project orchestrator',

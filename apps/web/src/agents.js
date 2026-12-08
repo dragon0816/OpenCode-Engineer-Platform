@@ -481,13 +481,21 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       disabled: plugin.state !== 'ready' && !draft.plugins.includes(plugin.id),
       note: plugin.state !== 'ready' ? message('agentPlugins.state-integrity-failed') : message('agents.plugin-summary', plugin.summary) })),
     message('agents.plugins'), message('agents.no-plugins'));
-    // A Claude Code agent loads its plugins natively (phase 4), or as text on an older Claude Code; either way the owner reads
-    // here what that means for the plugins' MCP servers.
+    // A Claude Code agent loads its plugins natively (phase 4), or as text when its Claude Code cannot (pluginMode is the
+    // decision a turn makes); either way the owner reads here what that means for the plugins' MCP servers. The note shows
+    // only while this agent has a plugin checked.
     const claude = snapshot.externalModels?.find(({ provider }) => provider === 'claude_code');
     if (draft.modelSource === 'claude_code' && claude && (snapshot.plugins ?? []).length) {
       const note = node('p', claude.pluginMode === 'mapped' ? message('agents.plugins-claude-mapped', { version: claude.status?.version ?? '' })
         : message('agents.plugins-claude-native'), 'agent-plugins-helper-note');
       note.id = 'agent-plugins-helper-note';
+      const choices = parent.lastElementChild;
+      const update = () => {
+        const inputs = [...choices.querySelectorAll('input[type="checkbox"]')];
+        note.hidden = !inputs.some(input => input.checked);
+      };
+      choices.addEventListener('change', update);
+      update();
       parent.append(note);
     }
     if (!wizard) parent.append(agentButton(message('capabilities.manage-skills'), openSkills));

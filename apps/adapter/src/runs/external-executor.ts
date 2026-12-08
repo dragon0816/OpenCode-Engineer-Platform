@@ -1,7 +1,7 @@
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkCliResult, claudePluginMode, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, cursorHelpOffersAsk, cursorReadOnlyCheck, geminiPolicyFlags, helperReady, parsedCliResult, resumesNativeSession, unavailableHelper, type CliVersion, type HelperAuthAction,
+import { checkCliResult, claudePluginStatusMode, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, cursorHelpOffersAsk, cursorReadOnlyCheck, geminiPolicyFlags, helperReady, parsedCliResult, resumesNativeSession, unavailableHelper, type CliVersion, type HelperAuthAction,
   type ClaudePlugins, type GeminiRunPolicy, type HelperAccess, type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import { discoverHelperModels, type HelperModel, type ModelSelection } from './helper-models.ts';
@@ -172,7 +172,7 @@ export class ExternalExecutor {
     if (provider !== 'claude_code' || !source || !agent) return;
     const plugins = source.helperPlugins(agent);
     if (!plugins.length) return;
-    if (claudePluginMode(version) !== 'native' || this.status(provider).arguments?.includes('--plugin-dir')) {
+    if (claudePluginStatusMode({ ...this.status(provider), version }) !== 'native') {
       return { report: { mode: 'mapped' }, prompt: mappedPluginPrompt(plugins, source.expand?.(agent, task)),
         helpArgs: help?.args, close: () => {} };
     }

@@ -275,6 +275,16 @@ export function claudePluginMode(version?: string): 'native' | 'mapped' | undefi
   return newer ? 'native' : 'mapped';
 }
 
+/**
+ * How a Claude Code with this status gets an agent's plugins: 'native' only when its version is new enough and its help
+ * lists --plugin-dir (the argument check found every option of the plugin profile); 'mapped' otherwise. The executor and
+ * the agent settings both use this, so the settings say what a turn will actually do.
+ */
+export function claudePluginStatusMode(status: Pick<HelperStatus, 'version' | 'arguments'>): 'native' | 'mapped' | undefined {
+  const mode = claudePluginMode(status.version);
+  return mode === 'native' && status.arguments?.includes('--plugin-dir') ? 'mapped' : mode;
+}
+
 // Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
 /** Helpers whose CLI continues a native session by ID: `cliArgs` passes a resume ID only for these. */
 export const resumesNativeSession = (provider: Provider) => provider === 'codex_cli' || provider === 'claude_code';

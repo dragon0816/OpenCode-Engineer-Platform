@@ -15,7 +15,7 @@ import { claudeServerName, mappedPluginPrompt, mappedSkillBudget, pluginMcpLaunc
 import { readPluginFolder } from '../../apps/adapter/src/agent-plugins/files.ts';
 import { parsePlugin } from '../../apps/adapter/src/agent-plugins/format.ts';
 import { claudeHelpArgs } from '../../apps/adapter/src/help/helper-mcp.ts';
-import { claudePathRule, claudePluginMinimum, claudePluginMode, cliArgs, cliArgumentChecks, type ClaudePlugins, type CliVersion }
+import { claudePathRule, claudePluginMinimum, claudePluginMode, claudePluginStatusMode, cliArgs, cliArgumentChecks, type ClaudePlugins, type CliVersion }
   from '../../apps/adapter/src/runs/external-cli.ts';
 import { ExternalExecutor, snapshotTask, type CliReceipt, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
 import { ExternalTiming } from '../../apps/adapter/src/runs/external-timing.ts';
@@ -109,6 +109,12 @@ test('the plugin profile needs Claude Code 2.1.295; the argument check asks for 
   assert.equal(claudePluginMode('2.1.294'), 'mapped');
   assert.equal(claudePluginMode('2.1.248'), 'mapped');
   assert.equal(claudePluginMode(undefined), undefined);
+  // What a turn does, and what the agent settings show: native also needs --plugin-dir in the CLI's help.
+  assert.equal(claudePluginStatusMode({ version: '2.1.337' }), 'native');
+  assert.equal(claudePluginStatusMode({ version: '2.1.337', arguments: '--plugin-dir' }), 'mapped');
+  assert.equal(claudePluginStatusMode({ version: '2.1.337', arguments: '--no-chrome' }), 'native');
+  assert.equal(claudePluginStatusMode({ version: '2.1.248' }), 'mapped');
+  assert.equal(claudePluginStatusMode({}), undefined);
   const listed = (version: CliVersion) => cliArgumentChecks('claude_code', version)[0].listed;
   for (const flag of ['--plugin-dir', '--settings', '--no-chrome']) {
     assert.ok(listed('2.1.337').includes(flag), flag);
