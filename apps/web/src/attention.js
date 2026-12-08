@@ -36,6 +36,10 @@ export function attentionTarget(hash) {
   if (target.view === 'plugin' && keys === 'plugin,view' && pluginPattern.test(target.plugin)) {
     return { view: 'plugin', plugin: target.plugin };
   }
+  // The Applications rename: the same page under its new name, accepted for one release.
+  if (target.view === 'application' && keys === 'application,view' && pluginPattern.test(target.application)) {
+    return { view: 'plugin', plugin: target.application };
+  }
   if (target.view === 'capabilities' && target.tab === 'workflows' && (keys === 'tab,view' ||
       keys === 'tab,view,workflow' && typeof target.workflow === 'string' && target.workflow.length <= 200)) {
     return { view: 'capabilities', tab: 'workflows', ...(target.workflow && { workflow: target.workflow }) };

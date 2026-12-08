@@ -36,6 +36,11 @@ function target(value: unknown): AttentionTarget | undefined {
   if (!record(value)) return;
   if (value.view === 'review' && exact(value, ['view'])) return { view: 'review' };
   if (value.view === 'plugin' && exact(value, ['view', 'plugin']) && text(value.plugin, 120)) return { view: 'plugin', plugin: value.plugin as string };
+  // The Applications rename (DECISIONS 2026-12-08): a newer service may name the target an Application. For one
+  // release both shapes open the same page, because the shell and the service can briefly differ during an update.
+  if (value.view === 'application' && exact(value, ['view', 'application']) && text(value.application, 120)) {
+    return { view: 'plugin', plugin: value.application as string };
+  }
   if (value.view === 'capabilities' && value.tab === 'workflows' && (exact(value, ['view', 'tab']) ||
       exact(value, ['view', 'tab', 'workflow']) && text(value.workflow))) {
     return value.workflow ? { view: 'capabilities', tab: 'workflows', workflow: value.workflow as string } : { view: 'capabilities', tab: 'workflows' };

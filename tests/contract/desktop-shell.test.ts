@@ -432,6 +432,10 @@ test('the shell accepts only well-formed new-item updates', () => {
     { ...valid, alerts: Array(21).fill({ kind: 'approval', count: 1, target: { view: 'review' } }) }]) {
     assert.equal(attentionUpdate(update), undefined, JSON.stringify(update));
   }
+  // A newer service may name the target an Application; the shell opens the same page.
+  assert.deepEqual(attentionUpdate({ ...valid, alerts: [{ ...pluginAlert, target: { view: 'application', application: 'oep.bi-knowledge' } }] })
+    ?.alerts[0].target, { view: 'plugin', plugin: 'oep.bi-knowledge' });
+  assert.equal(attentionUpdate({ ...valid, alerts: [{ ...pluginAlert, target: { view: 'application', plugin: 'oep.bi-knowledge' } }] }), undefined);
   const { attention, overlays, notices } = attentionWith();
   attention.update({ ...valid, alerts: [{ ...pluginAlert, body: 'document text' }] });
   assert.deepEqual([overlays, notices], [[], []]);
