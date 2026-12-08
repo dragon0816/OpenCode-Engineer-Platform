@@ -97,7 +97,7 @@ test('new items show badges and a top bar list that clear when opened, in zh-TW 
       assert.equal(await page.evaluate("document.activeElement.id"), 'attention-panel-title');
       assert.equal(await page.evaluate("document.querySelectorAll('#attention-panel li').length"), 2);
       const items = await page.evaluate<string[]>("Array.from(document.querySelectorAll('#attention-panel li .attention-text'), node => node.textContent)");
-      assert.ok(items.some(item => /合成外掛|oep\.synthetic|Synthetic/.test(item) && item.includes('重要訊息：合成警示')), items.join(' | '));
+      assert.ok(items.some(item => /合成應用程式|oep\.synthetic|Synthetic/.test(item) && item.includes('重要訊息：合成警示')), items.join(' | '));
       assert.ok(items.some(item => item.endsWith('：合成就緒')), items.join(' | '));
       await page.evaluate("document.querySelector('#attention').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
       assert.equal(await page.evaluate("document.querySelector('#attention-panel').hidden"), true);

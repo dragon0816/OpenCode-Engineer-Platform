@@ -971,12 +971,12 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 - [x] 在外掛清單驗證收件來源、輸入條件、worker 和設定，並於安裝時向擁有者顯示。
 - [x] 接通 Telegram 與 Web 的共用派送器，保存待選、缺設定與停用收件，沿用受控 worker。
-- [x] 在 BI Knowledge 1.6.5 宣告既有收件來源，沿用收件台帳、排程與審核。 [開發指南](guides/OEP_外掛開發指南.md)
+- [x] 在 BI Knowledge 1.6.5 宣告既有收件來源，沿用收件台帳、排程與審核。 [開發指南](guides/OEP_應用程式開發指南.md)
 - [x] 外掛收件採用 Web 遷移 `027_plugin_intake.sql`，升級比對保留 1.0.13 的專案設定。
 
 ## 外掛開發者工具
 
-- [x] 評估 1.0.12 外掛契約，交付可匯入的作者 Skill、Hello 範本、驗證及打包命令與繁中指南。 [能力評估](reviews/PLUGIN_SDK_ASSESSMENT.md) · [開發指南](guides/OEP_外掛開發指南.md)
+- [x] 評估 1.0.12 外掛契約，交付可匯入的作者 Skill、Hello 範本、驗證及打包命令與繁中指南。 [能力評估](reviews/PLUGIN_SDK_ASSESSMENT.md) · [開發指南](guides/OEP_應用程式開發指南.md)
 - [ ] 確認正式發行信任模型，若採用簽章，設計僅當機有效的開發金鑰與辨識標籤。
 - [ ] 訂定版本化通用 RPC、工作區及助理授權，接通套件 Skill／Workflow 與宣告式結果元件。
 - [ ] 規劃通用資料集合、審核及宿主控制的資料遷移與回退。

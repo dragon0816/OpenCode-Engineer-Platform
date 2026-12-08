@@ -2,7 +2,7 @@
   "format": "oep.plugin/v1",
   "id": "oep.synthetic",
   "version": "1.0.0",
-  "name": { "en": "Synthetic plugin", "zh-TW": "合成外掛" },
+  "name": { "en": "Synthetic Application", "zh-TW": "合成應用程式" },
   "publisher": "Synthetic OEP fixture",
   "oepCompatibility": ">=0.7.0 <0.9.0",
   "permissions": {

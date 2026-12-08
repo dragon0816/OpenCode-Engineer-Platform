@@ -5,7 +5,7 @@ title:
   zh-TW: "登入市集並連結本機"
 tags: ["marketplace login","sign in","certificate","市集登入","登入","憑證","連結本機"]
 applies-to: ">=1.0.44"
-ui-paths: [["plugins.capabilities","share.title","share.connection"],["share.host"],["share.check"],["share.inspect"],["share.trust"],["share.sign-in"],["share.code-option"]]
+ui-paths: [["applications.capabilities","share.title","share.connection"],["share.host"],["share.check"],["share.inspect"],["share.trust"],["share.sign-in"],["share.code-option"]]
 ---
 
 ## en

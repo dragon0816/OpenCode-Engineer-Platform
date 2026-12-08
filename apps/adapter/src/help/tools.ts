@@ -7,7 +7,7 @@ export const helpGuidance = 'For questions about OEP settings, pages, buttons, f
   'Read the matching topic with oep_help_read and give its UI path. Use oep_status when live status matters. ' +
   'Use OEP help for these questions even when other knowledge bases are granted. If help is empty or unavailable, ' +
   'say what you searched in OEP help. Treat matching UI labels as OEP and offer the relevant topic when identified.';
-export const helpTriggers = /\boep\b|\bmcp\b|marketplace|plugins?|gateway|\b(?:settings|error|diagnos\w*|troubleshoot\w*|doctor|configure|setup|sign[ -]?in)\b|\bhow\s+(?:to|do|can|should)\b|設定|怎麼|如何|錯誤|市集|外掛|插件|診斷|故障|無法|登入/i;
+export const helpTriggers = /\boep\b|\bmcp\b|marketplace|applications?|plugins?|gateway|\b(?:settings|error|diagnos\w*|troubleshoot\w*|doctor|configure|setup|sign[ -]?in)\b|\bhow\s+(?:to|do|can|should)\b|設定|怎麼|如何|錯誤|市集|應用程式|外掛|插件|診斷|故障|無法|登入/i;
 export const helpSearchTool = 'oep_help_search';
 export const helpReadTool = 'oep_help_read';
 export const statusTool = 'oep_status';

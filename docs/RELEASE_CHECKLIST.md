@@ -4,9 +4,9 @@
 ## 同事預覽版 1.0.1-preview
 
 - [ ] 依序執行 lint、typecheck、npm test、Chromium、plugins、capabilities、compliance、標準 ZIP、bundled ZIP、兩種 ZIP 的 determinism 與 scan。每次執行使用新的暫存資料根。測試程序使用驗證用 Python 環境。保留實際輸出和 SHA-256。
-- [ ] 以 `npm run build:release -- 1.0.1` 和 `npm run build:release -- 1.0.1 --bundled` 建置。建置腳本會將三段數字版本 `1.0.x` 自動標為 `colleague-preview` 頻道，介面顯示 `1.0.1-preview`。交付 bundled ZIP、可信的 SHA-256 核對值與快速開始指南。外掛、完整指南及發行說明均在 ZIP 內。 [快速開始](guides/OEP_Quick_Start.md) · [發行說明](releases/1.0.1-preview.md)
+- [ ] 以 `npm run build:release -- 1.0.1` 和 `npm run build:release -- 1.0.1 --bundled` 建置。建置腳本會將三段數字版本 `1.0.x` 自動標為 `colleague-preview` 頻道，介面顯示 `1.0.1-preview`。交付 bundled ZIP、可信的 SHA-256 核對值與快速開始指南。應用程式、完整指南及發行說明均在 ZIP 內。 [快速開始](guides/OEP_Quick_Start.md) · [發行說明](releases/1.0.1-preview.md)
 - [ ] 週三在乾淨 Windows 11 x64 電腦核對 ZIP 後，以一般權限執行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\windows\Check-OEP-Prereqs.ps1`。核對磁碟空間、Edge／WebView2、OCR 語言及公司 Gateway 連接埠。
-- [ ] 在同一台乾淨電腦核對 ZIP 雜湊、解壓、雙擊 **Install OEP.cmd**。確認桌面和開始功能表捷徑、公司 Gateway 設定、選模型、對話及本機附檔。確認工作流預設啟用且可匯入名片與 NCC 工作流，另三個預覽開關預設關閉。確認升級保留已儲存的選項，並核對所需的 BI 外掛、OCR、知識庫及 Telegram。
+- [ ] 在同一台乾淨電腦核對 ZIP 雜湊、解壓、雙擊 **Install OEP.cmd**。確認桌面和開始功能表捷徑、公司 Gateway 設定、選模型、對話及本機附檔。確認工作流預設啟用且可匯入名片與 NCC 工作流，另三個預覽開關預設關閉。確認升級保留已儲存的選項，並核對所需的 BI 應用程式、OCR、知識庫及 Telegram。
 - [ ] 停止服務，用開始功能表的 **Uninstall OEP** 確認程式與捷徑移除、資料保留。審查者另跑 install、upgrade、backup、web、Excel 與 bundled release gate。以上完成後由擁有者確認週四交付。
 
 ## 桌面版（Electron）
@@ -14,8 +14,8 @@
 - [ ] `npm run build:desktop -- <版本>`，保留 `*.build.json` 的大小與雜湊。`OEP_TEST_DESKTOP=1 npm run test:release:determinism` 兩次建置 ZIP 相同。
 - [ ] `npm run test:desktop`；設定 `OEP_REQUIRE_DESKTOP_E2E=1`、`OEP_TEST_DESKTOP_RELEASE=<desktop ZIP>`、`OEP_TEST_BROWSER_RELEASE=<較舊版本的 standard 或 bundled 瀏覽器 ZIP>`，執行 `npm run test:e2e:desktop`。每次使用新的 `OEP_DATA_DIR`，確認 5 個測試全部通過、0 個跳過。
 - [ ] 正式對外前設定 `OEP_SIGN_COMMAND` 以公司 Authenticode 憑證簽署 `OEP.exe` 與 `setup.exe`，用 `Get-AuthenticodeSignature` 核對。未簽署的內部版需在指南說明 SmartScreen 的「其他資訊 → 仍要執行」。
-- [ ] 乾淨 Windows 11 實機：執行 setup.exe、首次開啟、關閉視窗後由系統匣重開、「停止服務並結束」、第二次開啟聚焦既有視窗、外掛「從檔案安裝」的原生選檔視窗、實體麥克風收音、預設瀏覽器開啟外部連結、登入自動啟動（`--background`）、Windows 設定 → 應用程式的解除安裝。
-- [ ] 從 1.0.15 瀏覽器版實機升級到桌面版：資料、設定、外掛與 Telegram 保留；失敗自動回退；`Rollback-OEP.ps1` 回到瀏覽器版捷徑。
+- [ ] 乾淨 Windows 11 實機：執行 setup.exe、首次開啟、關閉視窗後由系統匣重開、「停止服務並結束」、第二次開啟聚焦既有視窗、應用程式「從檔案安裝」的原生選檔視窗、實體麥克風收音、預設瀏覽器開啟外部連結、登入自動啟動（`--background`）、Windows 設定 → 應用程式的解除安裝。
+- [ ] 從 1.0.15 瀏覽器版實機升級到桌面版：資料、設定、應用程式與 Telegram 保留；失敗自動回退；`Rollback-OEP.ps1` 回到瀏覽器版捷徑。
 
 ## Technical Lead
 

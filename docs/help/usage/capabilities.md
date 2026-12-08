@@ -6,7 +6,7 @@ title:
 tags: ["capabilities", "skills", "published packages", "能力", "技能", "知識庫套件"]
 applies-to: ">=1.0.48"
 ui-anchors: ["ui:capabilities-navigation", "ui:capabilities-skills", "ui:capabilities-knowledge"]
-ui-paths: [["plugins.capabilities"],["plugins.capabilities","capabilities.skills"],["plugins.capabilities","ui.knowledge-base"],["capabilities.knowledge-import"]]
+ui-paths: [["applications.capabilities"],["applications.capabilities","capabilities.skills"],["applications.capabilities","ui.knowledge-base"],["capabilities.knowledge-import"]]
 ---
 
 ## en

@@ -2,7 +2,7 @@
 
 An Application build mirrors the Application source folder used by `npm run plugin:validate`: `manifest.json` (without
 the generated `files` field) and `payload/...`. Use `"format": "oep.app/v1"` with `oep.app.page/v1` pages and
-`oep.app.intake/v1` intake rules; workers import `oep_app`. See docs/guides/OEP_外掛開發指南.md and the Hello template.
+`oep.app.intake/v1` intake rules; workers import `oep_app`. See docs/guides/OEP_應用程式開發指南.md and the Hello template.
 
 Rules:
 

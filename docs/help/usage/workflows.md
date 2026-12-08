@@ -6,7 +6,7 @@ title:
 tags: ["workflow", "run form", "definition", "工作流程", "執行表單", "定義"]
 applies-to: ">=1.0.48"
 ui-anchors: ["ui:capabilities-workflows"]
-ui-paths: [["plugins.capabilities","capabilities.workflows"],["capabilities.workflows","capabilities.add"],["capabilities.import-workflow"]]
+ui-paths: [["applications.capabilities","capabilities.workflows"],["capabilities.workflows","capabilities.add"],["capabilities.import-workflow"]]
 ---
 
 ## en

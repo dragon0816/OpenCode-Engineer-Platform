@@ -118,14 +118,27 @@ test('a help search with no matching topic reports what it searched', () => {
   assert.match(help.uiGuidance('What is the Knowledge Base for?'), /more than one help topic/);
 });
 
+test('questions in the old plugin words still find the renamed Application topics', () => {
+  const bundle = build();
+  for (const [id, zh, en] of [
+    ['applications', '外掛有什麼用？要怎麼安裝？', 'What do plugins do and how do I install them?'],
+    ['application-development', '如何開發外掛？', 'How do I develop a plugin?'],
+  ]) {
+    for (const [query, lang] of [[zh, 'zh-TW'], [en, 'en']] as const) {
+      const result = searchHelp(bundle, query, lang);
+      assert.ok(result.topics?.some(topic => topic.id === id && topic.snippet), query);
+    }
+  }
+});
+
 test('top three help results include the target for all eight owner questions in both languages', () => {
   const bundle = build();
   const questions = [
     ['diagnose-oep', 'OEP 無法通過檢查，怎麼診斷？', 'How do I diagnose why OEP cannot pass the check?'],
     ['mcp', 'MCP 要怎麼設定本機 exe 工具？', 'How do I set up MCP for a local exe tool?'],
     ['multiple-agents', '怎麼開啟專案讓多個智能體用不同模型一起完成小程式？', 'How do I open a project and have multiple agents with different models finish a small program?'],
-    ['plugins', '外掛有什麼用？要怎麼安裝？', 'What do plugins do and how do I install them?'],
-    ['plugin-development', '如何開發外掛？', 'How do I develop a plugin?'],
+    ['applications', '應用程式有什麼用？要怎麼安裝？', 'What do Applications do and how do I install them?'],
+    ['application-development', '如何開發應用程式？', 'How do I develop an Application?'],
     ['marketplace-login', '怎麼登入市集？', 'How do I log in to Marketplace?'],
     ['marketplace-publish', '怎麼在市集發布？', 'How do I publish something to Marketplace?'],
     ['marketplace-install', '怎麼從市集安裝？', 'How do I install from Marketplace?'],

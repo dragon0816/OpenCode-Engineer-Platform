@@ -352,7 +352,7 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
     assert.match(staged.staged.id, /^file:/);
     assert.ok(staged.sources.some(({ id }: { id: string }) => id === staged.staged.id));
     const draft = { kind: 'plugin', id: staged.staged.id, namespace: 'synthetic', visibility: 'team', team: 'synthetic-team',
-      note: 'Synthetic plugin release' };
+      note: 'Synthetic Application release' };
     const preview = await post('publish-preview', draft);
     assert.equal(preview.nextVersion, '1.3.0');
     assert.equal(preview.visibility, 'team');
@@ -430,7 +430,7 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
       };
       await openPluginConsent();
       const consentText = await page.evaluate<string>(`${dialog}.innerText`);
-      assert.match(consentText, /合成外掛[\s\S]*Synthetic OEP fixture[\s\S]*市集發布者：synthetic-team[\s\S]*市集審核：已核准[\s\S]*申請權限/);
+      assert.match(consentText, /合成應用程式[\s\S]*Synthetic OEP fixture[\s\S]*市集發布者：synthetic-team[\s\S]*市集審核：已核准[\s\S]*申請權限/);
       assert.ok(consentText.includes(plugin.sha256));
       // Install is enabled at once: no consent checkbox (DECISIONS 2026-11-30, 1.0.23 gates).
       assert.equal(await page.evaluate(`${dialog}.querySelector('.settings-actions button:last-child').disabled`), false);
@@ -441,7 +441,7 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
       await openPluginConsent();
       await page.evaluate(`${dialog}.querySelector('.settings-actions button:last-child').click()`);
       await page.ready(`!${dialog}.open && ${action('Oep Synthetic')}.textContent === '已安裝 ✓'`);
-      assert.equal(await page.evaluate('document.querySelector("#share-feedback").textContent'), '外掛已安裝。可在「能力 → 外掛」管理。');
+      assert.equal(await page.evaluate('document.querySelector("#share-feedback").textContent'), '應用程式已安裝。可在「能力 → 應用程式」管理。');
       assert.equal((await clean(api.get('/api/plugins')))[0].digest, plugin.sha256);
 
       await inLocales(page, async (locale) => {

@@ -8,6 +8,9 @@ const forbidden = [
   /\b(?:oep-synthetic-demo|synthetic-(?:browser|knowledge|mcp-browser))\b/i,
   /知識庫示範（合成資料）|合成標準題集|測試模型/,
   /產物|差異|即時進度|(?<!鍵盤)快捷鍵|會話模型/,
+  // OEP's packages are called Applications (應用程式). Only the transitional
+  // rename notice may use the old word until phase 2 frees it for plugins.
+  /外掛|插件|\bplug-?ins?\b/i,
 ];
 
 // Product names and file formats such as Telegram, Excel and Markdown use
@@ -48,7 +51,7 @@ export async function assertNoForbiddenShellText(page: Page, selector = 'body', 
     const parts = { normal: [], advanced: [] };
     const shell = [];
     const add = (element, value, attribute = false, contentSource = element) => {
-      if (!value?.trim()) return;
+      if (!value?.trim() || contentSource.closest('#applications-renamed')) return;
       const text = value.trim();
       const modelSurface = contentSource.matches('#model, #default-alias option, #composer-model-name, #model-picker-list *, #quality-aliases option, ' +
         '#model-health code, #model-health button, #model-health [role=switch], #session-model-fallback, #agent-model option, #agent-helper-model option, [data-agent-model]');

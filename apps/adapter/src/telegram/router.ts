@@ -83,17 +83,17 @@ export class TelegramRouter {
     const en = locale === 'en';
     switch (receipt.state) {
       case 'choice':
-        return { text: en ? 'Choose how the plugin should process this item.' : '請選擇外掛處理這筆資料的方式。',
+        return { text: en ? 'Choose how the Application should process this item.' : '請選擇應用程式處理這筆資料的方式。',
           buttons: receipt.candidates.map(({ description, rule, index }) =>
             [{ text: (description?.[locale] ?? rule).slice(0, 60), callbackData: `oepin:${receipt.id}:${index}` }]) };
       case 'settings': {
         const fields = receipt.settings.map(setting => setting.label[locale]).join(en ? ', ' : '、');
         const url = this.workbench?.();
-        return (en ? 'Saved. Open the plugin page to provide these settings: ' : '已保存。請到外掛頁填寫設定：') + fields + (url ? '\n' + url : '');
+        return (en ? 'Saved. Open the Application page to provide these settings: ' : '已保存。請到應用程式頁填寫設定：') + fields + (url ? '\n' + url : '');
       }
       case 'parked':
-        return en ? 'Saved for later. Open the plugin page to check the intake.' : '已保存，請到外掛頁查看收件狀態。';
-      case 'succeeded': return en ? 'The plugin processed this item.' : '外掛已處理這筆資料。';
+        return en ? 'Saved for later. Open the Application page to check the intake.' : '已保存，請到應用程式頁查看收件狀態。';
+      case 'succeeded': return en ? 'The Application processed this item.' : '應用程式已處理這筆資料。';
       case 'failed':
         if (receipt.reason === 'rule-changed') return en ? 'The intake rule changed. Submit the item again to use the new rule.' :
           '收件規則已變更。請重新送出資料以使用新規則。';

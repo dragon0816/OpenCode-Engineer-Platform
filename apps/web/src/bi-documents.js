@@ -42,7 +42,7 @@ export const biDocumentIssues = {
   'invalid-name': message('biDocument.issue.invalid-name'),
   'conflicting-value': message('biDocument.issue.conflicting-value'),
   'duplicate': message('biDocument.issue.duplicate'),
-  'isolation-unavailable': message('plugins.isolation-unavailable'),
+  'isolation-unavailable': message('applications.isolation-unavailable'),
 };
 const issues = biDocumentIssues;
 

@@ -446,7 +446,7 @@ test('the packaged desktop app pairs, chats, guards its window, installs plugins
       assert.ok(decisions.some((item) => item.kind === 'request' && item.permission === permission && !item.allowed), permission);
     }
 
-    // Plugins from Capabilities → 外掛 with its own buttons: the synthetic plugin, the BI plugin of the
+    // Plugins from Capabilities → 應用程式 with its own buttons: the synthetic plugin, the BI plugin of the
     // owner's installed version (1.6.3), then 「從檔案更新」 to the current BI archive (npm run build:plugin:bi).
     const synthetic = join(root, 'synthetic.oepplugin');
     writeFileSync(synthetic, samplePlugin({ range: '>=1.0.0', body: 'Synthetic desktop plugin' }));

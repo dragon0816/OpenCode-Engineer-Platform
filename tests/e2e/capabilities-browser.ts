@@ -81,7 +81,7 @@ export async function verifyCapabilityWorkbench(page: Awaited<ReturnType<typeof 
   const clock = mock.method(Date, 'now', () => now + 5 * 60_000 + 1);
   try {
     await confirmPlugin();
-    await page.ready("document.querySelector('#plugin-dialog[open] [role=alert]')?.textContent.includes('外掛預覽已過期')");
+    await page.ready("document.querySelector('#plugin-dialog[open] [role=alert]')?.textContent.includes('應用程式預覽已過期')");
   } finally {
     clock.mock.restore();
   }

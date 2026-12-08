@@ -6,7 +6,7 @@ title:
 tags: ["MCP","stdio","exe","local tool","設定","執行檔","工具授權"]
 applies-to: ">=1.0.44"
 ui-anchors: ["ui:capabilities-mcp", "ui:settings-mcp-knowledge", "ui:settings-mcp-link", "ui:settings-mcp-list", "ui:settings-mcp-tools", "ui:settings-mcp-restart", "ui:settings-mcp-connection", "ui:settings-mcp-credentials", "ui:settings-mcp-access", "ui:settings-mcp-timeouts"]
-ui-paths: [["plugins.capabilities","capabilities.mcp","ui.add-server"],["plugins.capabilities","capabilities.mcp","capabilities.mcp-grants"],["ui.local-program"],["ui.executable"],["ui.arguments-one-per-line"],["ui.working-folder"],["capabilities.mcp-retrust"],["tools.enable"],["ui.settings","ui.external-tools"],["ui.restart-runtime"]]
+ui-paths: [["applications.capabilities","capabilities.mcp","ui.add-server"],["applications.capabilities","capabilities.mcp","capabilities.mcp-grants"],["ui.local-program"],["ui.executable"],["ui.arguments-one-per-line"],["ui.working-folder"],["capabilities.mcp-retrust"],["tools.enable"],["ui.settings","ui.external-tools"],["ui.restart-runtime"]]
 ---
 
 ## en
