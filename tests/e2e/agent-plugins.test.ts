@@ -3,7 +3,7 @@
 // with 保留外掛資料; the daily update check; and the 能力 → 外掛 screens in Chromium. Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -149,13 +149,20 @@ test('installs from a folder and a ZIP; shows hooks as unsupported; updates, rol
     assert.equal(readFileSync(join(data, 'notes.txt'), 'utf8'), 'Synthetic plugin data');
 
     // A changed stored file disables the plugin until 信任目前版本.
-    const changed = join(root, 'agent-plugins', 'synthetic-notes', '1.1.0', 'commands', 'bye.md');
+    const stored = join(root, 'agent-plugins', 'synthetic-notes', '1.1.0');
+    const changed = join(stored, 'commands', 'bye.md');
     chmodSync(changed, 0o666);
     writeFileSync(changed, '---\ndescription: Edited in place.\n---\nSay goodbye.\n');
+    writeFileSync(join(stored, 'servers', 'added.mjs'), 'export {};\n');
+    chmodSync(join(stored, 'skills', 'hello', 'reference.md'), 0o666);
+    rmSync(join(stored, 'skills', 'hello', 'reference.md'));
     const detail = await request('/api/agent-plugins/synthetic-notes');
     assert.equal(detail.state, 'integrity-failed');
     const trust = await request('/api/agent-plugins/synthetic-notes/trust-current', { data: {} });
     assert.equal(trust.trustCurrent, true);
+    // The preview names each file that differs from the recorded SHA-256, not only the components.
+    assert.deepEqual(trust.fileChanges, { changed: ['commands/bye.md'], added: ['servers/added.mjs'], removed: ['skills/hello/reference.md'] });
+    assert.equal(update.fileChanges, undefined);
     assert.equal(trust.components.find((item: Json) => item.name === 'bye').details.description, 'Edited in place.');
     await request('/api/agent-plugins/install', { data: { token: trust.token } });
     assert.equal((await request('/api/agent-plugins/synthetic-notes')).state, 'ready');

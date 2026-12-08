@@ -228,6 +228,18 @@ export function bindAgentPlugins(view) {
       for (const item of preview.changes.newHooks) changes.append(element('li', message('agentPlugins.change-hook', { name: item })));
       if (changes.childElementCount) content.push(element('h3', message('agentPlugins.changes')), changes);
     }
+    if (preview.fileChanges) {
+      const files = element('ul', undefined, 'agent-plugin-changes');
+      for (const [key, paths] of [['file-changed', preview.fileChanges.changed], ['file-added', preview.fileChanges.added],
+        ['file-removed', preview.fileChanges.removed]]) {
+        for (const path of paths) {
+          const item = element('li', message(`agentPlugins.${key}`, { path }));
+          item.dataset.uiContent = '';
+          files.append(item);
+        }
+      }
+      if (files.childElementCount) content.push(element('h3', message('agentPlugins.file-changes')), files);
+    }
     content.push(...componentSections(preview.name, preview.components));
     if (preview.warnings.length) {
       const warnings = element('details', undefined, 'capability-item-details');

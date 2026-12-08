@@ -219,6 +219,18 @@ export class AgentPluginRegistry {
     const brief = ({ kind, name: item }: PluginComponent) => ({ kind, name: item });
     const mcpLine = (item?: PluginComponent) => item && JSON.stringify([(item.details as McpDetails).commandLine, (item.details as McpDetails).url,
       (item.details as McpDetails).env, (item.details as McpDetails).headers]);
+    // 信任目前版本 lists every file that differs from the recorded per-file SHA-256, so the owner sees changes that no
+    // component summary shows (a changed script an MCP server runs, a Skill's resource file).
+    let fileChanges: { changed: string[]; added: string[]; removed: string[] } | undefined;
+    if (options.trustCurrent && current) {
+      const recorded = new Map((JSON.parse(current.files) as FileEntry[]).map(([path, hash]) => [path, hash]));
+      const present = new Set(entries.map(([path]) => path));
+      fileChanges = {
+        changed: entries.filter(([path, hash]) => recorded.has(path) && recorded.get(path) !== hash).map(([path]) => path),
+        added: entries.filter(([path]) => !recorded.has(path)).map(([path]) => path),
+        removed: [...recorded.keys()].filter(path => !present.has(path)).sort(),
+      };
+    }
     return {
       token, name, version, versionFrom, digest, ...parsed.metadata, source: this.publicSource(resolved),
       fileCount: entries.length, totalBytes: entries.reduce((total, [, , bytes]) => total + bytes, 0),
@@ -232,6 +244,7 @@ export class AgentPluginRegistry {
           .map(({ name: item }) => item),
         newHooks: parsed.components.filter(item => item.kind === 'hook' && !old.has(key(item))).map(({ name: item }) => item),
       } : null,
+      ...(fileChanges && { fileChanges }),
       paths: { root, data },
     };
   }
