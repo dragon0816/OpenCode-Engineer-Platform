@@ -22,7 +22,7 @@ This proposal covers the rename and its compatibility layer, the plugin format, 
 - A plugin is stored as an OEP-owned, read-only copy, unchanged from its source. OEP reads it into components:
   - Skills and commands become per-agent Skills and slash commands;
   - MCP servers become plugin-owned custom MCP servers and go through the existing MCP layer and broker;
-  - subagents run natively on the Claude Code helper.
+  - subagents run on Gateway agents, the Claude Code helper and the Codex helper (owner, 2026-12-08; C.5).
 - The Claude Code helper loads the plugin natively with `--plugin-dir`, using a staged view without hooks and MCP entries. Its MCP servers reach the helper through OEP's per-run bridge under their native tool names. The other helpers get the Skills and the bridge in their own formats.
 - No new permission, approval or classification step is added. The install preview is the existing install consent. Existing folder rules, the 機密專案 rule and the MCP broker apply unchanged.
 
@@ -353,7 +353,7 @@ Legend: **native** = the runtime loads the plugin file itself; **mapped** = OEP 
 | --- | --- | --- | --- | --- | --- |
 | Skills | mapped: OEP Skill library and per-turn `skill` permission | native via `--plugin-dir` | mapped: `.agents/skills` in the edit area | mapped: inlined in the task | native via `--plugin-dir` (to verify), else mapped into the staged workspace |
 | Commands | mapped: composer `/plugin:command`, expanded by OEP | native: `/plugin:command` passed through | mapped: expanded by OEP | mapped: expanded by OEP | native with `--plugin-dir` (to verify), else expanded by OEP |
-| Subagents (`agents/`) | — in v1 (C.5) | native (`Agent` tool) | — in v1 | — | — in v1 |
+| Subagents (`agents/`) | mapped: run-scoped sub-agent from the plugin agent template (C.5) | native (`Agent` tool) | mapped: Codex agent role via `-c agents.*` (to verify), else the agent as a Skill (C.5) | — | — in v1 |
 | MCP servers | mapped: plugin-owned custom MCP server, OpenCode config | bridge, native tool names | bridge (`-c mcp_servers`) | — in v1 | bridge (staged `mcp.json`) |
 | Scripts referenced by Skills | mapped: `oep_terminal` where the agent already has it (C.6) | — (`--restricted` removes Bash) | sandboxed shell in its edit area (C.6) | — | — |
 | `bin/` | — | — | — | — | — |
@@ -527,11 +527,21 @@ The helper Skill projection and the per-run MCP bridge are phases 3 and 4 of the
 
 ### C.5 Subagents
 
-- On the Claude Code helper, plugin agents work natively. Claude Code already ignores their `permissionMode`, `hooks` and `mcpServers`.
-- On Gateway agents, OEP does not use OpenCode's built-in subagents ([`docs/DECISIONS.md` 2026-11-22 multi-agent decision](../DECISIONS.md#L366-L370)). The orchestrator's own sub-agent tool (`oep_spawn_subagent`) is phase 2 of the orchestration proposal and is not built yet.
-- v1 therefore lists plugin agents on Gateway agents as 「智能體範本（尚未支援）」. When `oep_spawn_subagent` lands, a plugin agent becomes a template for it: its body becomes the sub-agent's instructions, and `tools`/`skills` narrow its grants within the parent agent's grants.
-- Codex (`.codex/agents/*.toml`) and Cursor (`agents/` in its plugin format) have their own sub-agent features. Mapping plugin agents onto them waits for the same phase.
+The owner decided on 2026-12-08 that plugin subagents work in v1 on Gateway agents, Codex and Claude Code. Gemini/Antigravity and Cursor stay without them in v1.
 
+- **Claude Code helper: native.** Plugin agents load with `--plugin-dir` and run through the `Agent` tool. Claude Code already ignores their `permissionMode`, `hooks` and `mcpServers`.
+- **Gateway agents: run-scoped sub-agents.**
+  - OEP still does not use OpenCode's built-in subagents ([`docs/DECISIONS.md` 2026-11-22 multi-agent decision](../DECISIONS.md#L366-L370)).
+  - This brings forward the core of orchestration phase 2: a run-scoped sub-agent belonging to the parent conversation, shown as a card like a delegation, removed when the run ends.
+  - For each enabled plugin agent, the parent agent gets one entry in a `oep_run_plugin_agent { agent, task }` tool. It uses the same runner as `oep_spawn_subagent`.
+  - The plugin agent's body becomes the sub-agent's instructions. Its `model` is ignored: the sub-agent uses the parent's model source. Its `tools` and `skills` can only narrow the parent agent's grants.
+  - The sub-agent cannot start further sub-agents. Its result returns to the parent turn as the tool result.
+- **Codex helper: Codex agent roles.**
+  - Codex reads custom agents from `.codex/agents/*.toml` only in trusted projects, and OEP runs with `--ignore-user-config`.
+  - Proposal: convert each plugin agent to a Codex agent file in the run's staging folder and register it with `-c agents.<name>.description=…` and `-c agents.<name>.config_file=…`.
+  - To verify live on the installed Codex: that `-c` overrides register agent roles with `--ignore-user-config`, and that the role keeps the run's sandbox and approval settings.
+  - Fallback if not: write each plugin agent as a read-only Skill in `.agents/skills` (「以 Skill 方式提供」). Codex then follows it in the main thread instead of a separate sub-agent. The UI says so. When the helper bridge lands, Codex can call `oep_run_plugin_agent` through it instead.
+- **Gemini/Antigravity and Cursor.** Not in v1, shown as 「尚未支援」.
 ### C.6 Scripts, working folder and environment
 
 Plugin scripts run only where an existing OEP tool already runs programs. No new runner is added.
@@ -666,10 +676,11 @@ Each phase is one mergeable branch with its gates (lint, typecheck, scan, build,
 | 1c. SDK (OEP-plugin repository, by its maintainer) | `@oep/app-sdk`, CLI `oep-app` with the `oep-plugin` alias, `.oepapp`, `oep.app/v1` behind the host range, fake host `oep_app`, docs and developer Skill renamed | 2–3 days | 1 |
 | 2. Plugin install core | Parser and validator for the Claude Code format; folder, zip and Git sources; copy, digest and integrity; tables `agent_plugins`, `agent_plugin_components`; 能力 → 外掛 list, detail, preview and hooks display; update, rollback and uninstall | 5–7 days | Can start with 1; merges after 1, which frees the 外掛 keys |
 | 3. Gateway agents | Per-agent enable (`agent_capabilities` kind `plugin`) and agent-settings UI; Skill projection with names and variables; composer and channel commands; plugin-owned MCP servers with command resolution, environment, trust from install and runtime restart prompt; `oep_terminal` variables | 5–7 days | 2 |
+| 3b. Gateway plugin subagents | Run-scoped sub-agent runner (the core of orchestration phase 2, shared with `oep_spawn_subagent`); `oep_run_plugin_agent`; template mapping with narrowed grants; card, Stop and cleanup | 6–9 days | 3 |
 | 4. Claude Code helper | Plugin profile instead of `--safe-mode`; staged helper views; `--plugin-dir`; per-server bridge names; argument check; mapped fallback | 3–4 days, plus the bridge if orchestration phases 3–4 have not landed (6–8 and 8–11 days there) | 3; the orchestration bridge |
-| 5. Codex, Cursor, Gemini/Antigravity | Skill writers per format, commands expanded, bridge registration where the CLI supports it | 3–5 days | 4 |
+| 5. Codex, Cursor, Gemini/Antigravity | Skill writers per format, commands expanded, bridge registration where the CLI supports it; Codex agent roles from plugin agents, or the Skill fallback (C.5) | 5–8 days | 4 |
 | 6. Sources | Claude Code `marketplace.json` sources; Codex plugin conversion at install; OEP Marketplace `claude_plugin` kind (after the server supports it) and `application` kind | 3–5 days client; server separate | 2 |
-| Later | Hooks mapped onto OEP's run lifecycle; plugin agents as `oep_spawn_subagent` templates; LSP and output styles if wanted | — | — |
+| Later | Hooks mapped onto OEP's run lifecycle; plugin agents on Gemini/Antigravity and Cursor; LSP and output styles if wanted | — | — |
 
 **Order.** Phase 1 first, because it is small and frees the word. Phase 2 can be built in parallel on its own files and rebased after phase 1, since only i18n keys and the 能力 tab strip overlap.
 
@@ -713,13 +724,15 @@ On the installed OEP:
 6. Turn the plugin off on agent A. The next turn has neither the Skill nor the tool.
 7. Remove the plugin. Its MCP server is gone from 能力 → MCP, and BI and the Knowledge Base still open.
 
-## F. Open owner questions
+## F. Owner questions
+
+All decided on 2026-12-08: question 3 as changed by the owner, the others as recommended.
 
 | # | Question | Recommended default |
 | --- | --- | --- |
 | 1 | Marketplace kinds: Applications move to kind `application` once the server supports it, and plugins get a new kind `claude_plugin`. Agree? | **Yes.** Keep sending `plugin` for Applications until the server advertises `application`. `claude_plugin` avoids reusing `plugin` on the wire with a different meaning. |
 | 2 | Rename the SDK repository too, or only the package and CLI? | **Package and CLI now** (`@oep/app-sdk`, `oep-app`, with the `oep-plugin` alias). Rename the repository to an Application name in a separate step; GitHub redirects the old URL. |
-| 3 | Plugin subagents on Gateway agents in v1? | **No.** Native on the Claude Code helper in v1. On Gateway agents they become templates when the orchestrator's sub-agent tool ships. |
+| 3 | Plugin subagents on Gateway agents in v1? | **Decided by the owner (2026-12-08): yes, on Gateway agents, Codex and Claude Code** (C.5, phase 3b). The original recommendation was Claude Code only. |
 | 4 | Plugin scripts on Gateway agents through the existing `oep_terminal` (owner's own turns, project folder)? | **Yes.** No new runner and no new gate. Agents without the terminal see the scripts as not runnable. |
 | 5 | MCP servers started with `npx`/`uvx`, which download a package on first start, as Claude Code allows? | **Allow.** The install preview shows the exact command line, and the install click is the consent. |
 | 6 | After install, enable the plugin on which agents? | **None by default**, except the agent whose settings opened the install, which is preselected in the dialog. |
