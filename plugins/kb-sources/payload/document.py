@@ -36,7 +36,13 @@ def process(operation, args, data, call, stream_assets=False):
             folder = Path(__file__).with_name("owner-convert")
             sys.path.insert(0, str(folder))
             projection = json.loads(read_source(args[1]))
-            result = runpy.run_path(str(folder / "convert.py"))["convert"](args[0], data, projection)
+            try:
+                result = runpy.run_path(str(folder / "convert.py"))["convert"](args[0], data, projection)
+            except Exception as error:
+                return {"error": "script-failed", "detail": script_detail(error, folder)}
+            problem = script_output(result)
+            if problem:
+                return {"error": "script-output", "detail": problem}
         elif operation == "plan":
             result = plan(json.loads(data))
         elif operation == "rules":
@@ -72,6 +78,57 @@ def process(operation, args, data, call, stream_assets=False):
     except Exception:
         payload = {"error": "invalid"}
     return payload
+
+
+SCRIPT_DETAIL = 300
+PATH_PREFIX = re.compile(r"(?:[A-Za-z]:)?(?:[\\/][^\\/\s'\"<>|]+)+[\\/]")
+
+
+def script_detail(error, folder):
+    """Describe an owner script failure: exception type, message and the line in the owner's files, without paths."""
+    import traceback
+
+    where = ""
+    if isinstance(error, SyntaxError) and error.filename:
+        where = f" ({Path(error.filename).name} line {error.lineno})"
+    else:
+        root = folder.resolve()
+        for frame in reversed(traceback.extract_tb(error.__traceback__)):
+            try:
+                name = Path(frame.filename).resolve().relative_to(root).as_posix()
+            except (OSError, ValueError):
+                continue
+            where = f" ({name} line {frame.lineno})"
+            break
+    text = PATH_PREFIX.sub("", " ".join(str(error).split()))
+    if isinstance(error, SyntaxError):
+        text = PATH_PREFIX.sub("", error.msg or "")
+    if isinstance(error, KeyError):
+        text = "missing key " + text
+    return (type(error).__name__ + (": " + text if text else "") + where)[:SCRIPT_DETAIL]
+
+
+def script_output(result):
+    """Name the first part of an owner script's return value that does not have the expected shape."""
+    if not isinstance(result, dict):
+        return "result: expected a dict with sections"
+    sections = result.get("sections")
+    if not isinstance(sections, list):
+        return "sections: expected a list"
+    for index, section in enumerate(sections):
+        if not isinstance(section, dict):
+            return f"sections[{index}]: expected a dict"
+        for key in ("locator", "text"):
+            if not isinstance(section.get(key), str):
+                return f"sections[{index}].{key}: expected a string"
+    images = result.get("images", [])
+    if not isinstance(images, list):
+        return "images: expected a list"
+    try:
+        json.dumps(result)
+    except (TypeError, ValueError):
+        return "result: not JSON"
+    return None
 
 
 def run(input):
