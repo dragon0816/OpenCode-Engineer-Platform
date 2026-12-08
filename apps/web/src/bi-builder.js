@@ -825,6 +825,8 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const applyProject = button(message('biConvert.applyProject'), 'apply-domain-project', () => perform(async () => {
     await api.call('bi.projectsettings', { schema: schema.value, domain: packDomain, action: 'apply', locale: getLocale() });
     await loadSettings();
+    // Applying may import conversion/convert.py as this domain's conversion Skill.
+    await loadConversionOptions();
     await refreshBenchmark();
     refreshInspection();
   }));

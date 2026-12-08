@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { parseModelJson } from '../../../../packages/knowledge/src/ask.ts';
 import { existsSync, readFileSync, readSync } from 'node:fs';
+import { zipSync } from 'fflate';
 import { basename, dirname, extname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -115,6 +116,8 @@ type BuildOptions = { worker: typeof documentWorker; signal: AbortSignal; title?
 type ConvertAssistant = { list: () => ConvertAgent[]; run: (id: string, prompt: string,
   input: { ref: string; bytes: Buffer; segments: SegmentForAgent[] }, signal: AbortSignal) => Promise<unknown>;
   extract?: (id: string, prompt: string, input: { chunks: Chunk[]; schema: unknown; skill: string }, signal: AbortSignal) => Promise<unknown> };
+/** Conversion Skill files in a domain project are read up to this size, well under the 8 MiB per-file import limit. */
+const conversionFileLimit = 1024 * 1024;
 /** A helper extraction run covers up to 12 chunks (owner decision 2026-12-08), so a 48-chunk document takes four runs. */
 export const assistantChunksPerRun = 12;
 type SegmentForAgent = { locator: string; text: string };
@@ -241,6 +244,8 @@ export class DocumentExtraction {
           PRIMARY KEY(vault,ref)) STRICT;
         CREATE TABLE IF NOT EXISTS authoring_projects (vault TEXT NOT NULL, domain TEXT NOT NULL, agent TEXT NOT NULL,
           path TEXT NOT NULL, baseline TEXT NOT NULL, PRIMARY KEY(vault,domain)) STRICT;
+        CREATE TABLE IF NOT EXISTS authoring_conversions (vault TEXT NOT NULL, domain TEXT NOT NULL, skill TEXT NOT NULL,
+          PRIMARY KEY(vault,domain)) STRICT;
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, status TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT) STRICT;
         CREATE INDEX IF NOT EXISTS run_receipts ON runs(receipt);
         CREATE TABLE IF NOT EXISTS benchmark_reviews (
@@ -431,9 +436,14 @@ export class DocumentExtraction {
   importConverter(schema: unknown, domain: unknown, input: string | Uint8Array) {
     const { selected } = this.packSettings(schema, domain);
     const skill = importConvertSkill(input);
-    this.database().prepare('INSERT OR IGNORE INTO convert_skills VALUES (?,?,?,?)').run(selected.vault, skill.id, skill.name,
-      JSON.stringify([...skill.files].map(([path, data]) => [path, Buffer.from(data).toString('base64')])));
+    this.saveConvertSkill(selected.vault, skill);
     return { id: skill.id, name: skill.name, ...this.conversionOptions(schema, domain) };
+  }
+
+  /** Stores an imported conversion Skill for one knowledge base only (owner decision 2026-12-08). */
+  private saveConvertSkill(vault: string, skill: SkillPackage) {
+    this.database().prepare('INSERT OR IGNORE INTO convert_skills VALUES (?,?,?,?)').run(vault, skill.id, skill.name,
+      JSON.stringify([...skill.files].map(([path, data]) => [path, Buffer.from(data).toString('base64')])));
   }
 
   private checkedConvertChoice(vault: string, input: unknown): ConvertChoice {
@@ -472,8 +482,33 @@ export class DocumentExtraction {
       'dashboard.json': JSON.stringify({ views: settings.dashboard, analyses: settings.analysisLayout ?? [],
         definitions: settings.analysisDefinitions?.map(({ id, title, question, code }) => ({ id, title, question, code })) ?? [] }, null, 2) + '\n',
     };
-    const info = { vault: selected.vault, domain: scope?.id ?? '', schema: schema.document, fields: schema.document.fields };
-    return { ...pack, context, files, header, info, baseline: sha256(canonical([schema.sha256, files])) };
+    // The conversion Skill sits beside the extraction settings so the project assistant can write and revise it. It is
+    // kept out of the baseline, which older projects were bound with; its own export is recorded in authoring_conversions.
+    const conversionSkill = this.effectiveConvertSkill(selected.vault, scope?.id ?? '');
+    const conversion = this.conversionProjectFiles(selected.vault, conversionSkill);
+    const info = { vault: selected.vault, domain: scope?.id ?? '', schema: schema.document, fields: schema.document.fields,
+      conversion: { skill: conversionSkill, files: Object.keys(conversion),
+        entry: 'convert(kind, data, projection) in conversion/convert.py; OEP imports it with the same checks as a ZIP when you choose Apply.' } };
+    return { ...pack, context, files, conversion, conversionSkill, header, info, baseline: sha256(canonical([schema.sha256, files])) };
+  }
+
+  private effectiveConvertSkill(vault: string, domain: string) {
+    return convertPolicy({}, domain ? this.convertChoice(vault, domain) : {}, this.convertChoice(vault)).skill;
+  }
+
+  /** conversion/SKILL.md and conversion/convert.py, from the selected imported Skill or, for the built-in one, the template. */
+  private conversionProjectFiles(vault: string, id: string): Record<string, string> {
+    const decode = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\r\n?/g, '\n');
+    if (id !== builtinConvertSkill) {
+      try {
+        const { files } = this.converter(vault, id);
+        const skill = files.get('SKILL.md');
+        const script = files.get('convert.py');
+        if (skill && script) return { 'conversion/SKILL.md': decode(skill), 'conversion/convert.py': decode(script) };
+      } catch { /* A removed or unreadable Skill falls back to the template. */ }
+    }
+    const template = (name: string) => decode(readFileSync(atRepo('plugins/kb-sources/payload/convert-template/' + name)));
+    return { 'conversion/SKILL.md': template('SKILL.md'), 'conversion/convert.py': template('convert.py') };
   }
 
   async projectSettings(target: unknown, domain: unknown, action: unknown, owner: string, locale: 'en' | 'zh-TW',
@@ -485,14 +520,20 @@ export class DocumentExtraction {
     const db = this.database();
     const get = () => db.prepare('SELECT agent,path,baseline FROM authoring_projects WHERE vault=? AND domain=?').get(vault, scope) as
       { agent: string; path: string; baseline: string } | undefined;
-    const exportFiles = ({ files, info }: ReturnType<DocumentExtraction['projectFiles']>) =>
-      ({ ...files, 'bi-domain.json': JSON.stringify(info, null, 2) + '\n' });
+    const exportFiles = ({ files, conversion, info }: ReturnType<DocumentExtraction['projectFiles']>): Record<string, string> =>
+      ({ ...files, ...conversion, 'bi-domain.json': JSON.stringify(info, null, 2) + '\n' });
+    const folders = ['extraction', 'conversion'];
+    const makeFolders = (path: string) => {
+      for (const folder of folders) if (existsSync(join(path, folder))) checkDirectory(join(path, folder));
+      const missing = folders.filter(folder => !existsSync(join(path, folder)));
+      if (missing.length) syncWorkspaceCopy({ root: path, inode: String(checkDirectory(path).ino) }, missing.map(folder => ({ kind: 'mkdir' as const, path: folder })));
+    };
+    const recordConversion = (skill: string) => db.prepare(`INSERT INTO authoring_conversions VALUES (?,?,?) ON CONFLICT(vault,domain)
+      DO UPDATE SET skill=excluded.skill`).run(vault, scope, skill);
     const write = (path: string, files: ReturnType<typeof exportFiles>) => {
-      if (existsSync(join(path, 'extraction'))) checkDirectory(join(path, 'extraction'));
-      syncWorkspaceCopy({ root: path, inode: String(checkDirectory(path).ino) }, [
-        ...(!existsSync(join(path, 'extraction')) ? [{ kind: 'mkdir' as const, path: 'extraction' }] : []),
-        ...Object.entries(files).map(([path, data]) => ({ kind: 'write' as const, path, data: Buffer.from(data) })),
-      ]);
+      makeFolders(path);
+      syncWorkspaceCopy({ root: path, inode: String(checkDirectory(path).ino) },
+        Object.entries(files).map(([path, data]) => ({ kind: 'write' as const, path, data: Buffer.from(data) })));
     };
     let binding = get();
     if (action === 'open' && (!binding || projects.path(binding.agent) !== binding.path)) {
@@ -510,6 +551,7 @@ export class DocumentExtraction {
           db.prepare(`INSERT INTO authoring_projects VALUES (?,?,?,?,?) ON CONFLICT(vault,domain)
             DO UPDATE SET agent=excluded.agent,path=excluded.path,baseline=excluded.baseline`)
             .run(vault, scope, project.id, project.path, current.baseline);
+          recordConversion(current.conversionSkill);
         });
         binding = get();
       } finally { this.creatingProjects.delete(lock); }
@@ -518,27 +560,26 @@ export class DocumentExtraction {
     const linked = binding;
     if (action === 'open') return { project: linked.agent };
     return projects.withWriter(linked.agent, randomUUID(), signal, async () => {
-      const read = (path: string) => new TextDecoder('utf-8', { fatal: true })
-        .decode(openWorkspaceFile(linked.path, path, 64_000).data);
+      const read = (path: string, limit = 64_000) => new TextDecoder('utf-8', { fatal: true })
+        .decode(openWorkspaceFile(linked.path, path, limit).data);
       if (action === 'sync' || action === 'preview-sync') {
         const current = this.projectFiles(target, domain);
         const files = exportFiles(current);
         const changes = Object.entries(files).flatMap(([path, after]) => {
-          const before = existsSync(join(linked.path, path)) ? read(path) : null;
+          const before = existsSync(join(linked.path, path)) ? read(path, conversionFileLimit) : null;
           return before === after ? [] : [{ path, before, after }];
         });
         const token = sha256(canonical([linked.agent, linked.path, current.baseline, changes]));
         if (action === 'preview-sync') return { project: linked.agent, changes, token };
         if (confirmation !== token) throw new HttpError(409, 'bi-project-stale');
         signal.throwIfAborted();
-        if (!existsSync(join(linked.path, 'extraction'))) {
-          syncWorkspaceCopy({ root: linked.path, inode: String(checkDirectory(linked.path).ino) }, [{ kind: 'mkdir', path: 'extraction' }]);
-        }
+        makeFolders(linked.path);
         syncProjectFiles(linked.path, changes.map(({ path, before, after }) => ({
           path, before: before === null ? null : Buffer.from(before), after: Buffer.from(after),
         })), signal);
         db.prepare('UPDATE authoring_projects SET baseline=? WHERE vault=? AND domain=?')
           .run(current.baseline, vault, scope);
+        recordConversion(current.conversionSkill);
         return { project: linked.agent };
       }
       if (get()?.baseline !== linked.baseline || initial.baseline !== linked.baseline) throw new HttpError(409, 'bi-project-stale');
@@ -567,10 +608,33 @@ export class DocumentExtraction {
         settings.analysisLayout = analyses;
         settings.analysisDefinitions = definitions;
       }
+      // A changed conversion Skill is imported with the same checks as a ZIP and becomes this domain's conversion default.
+      // It is compared with what OEP last wrote to the project; if OEP's choice changed since, the project is stale.
+      const exported = db.prepare('SELECT skill FROM authoring_conversions WHERE vault=? AND domain=?').get(vault, scope)?.skill as string | undefined;
+      const paths = ['conversion/SKILL.md', 'conversion/convert.py'];
+      let conversion: SkillPackage | undefined;
+      if (exported !== undefined && paths.every(path => existsSync(join(linked.path, path)))) {
+        const edited = Object.fromEntries(paths.map(path => [path, read(path, conversionFileLimit).replace(/\r\n?/g, '\n')]));
+        if (canonical(edited) !== canonical(this.conversionProjectFiles(vault, exported))) {
+          if (initial.conversionSkill !== exported) throw new HttpError(409, 'bi-project-stale');
+          const files = new Map(exported === builtinConvertSkill ? [] : [...this.converter(vault, exported).files]);
+          files.set('SKILL.md', Buffer.from(edited['conversion/SKILL.md']));
+          files.set('convert.py', Buffer.from(edited['conversion/convert.py']));
+          conversion = importConvertSkill(zipSync(Object.fromEntries([...files].map(([path, data]) => [path, Uint8Array.from(data)]))));
+        }
+      }
       signal.throwIfAborted();
       const latest = this.projectFiles(target, domain);
-      if (latest.baseline !== linked.baseline || canonical(latest.context.evidenceVersion) !== canonical(initial.context.evidenceVersion)) {
+      if (latest.baseline !== linked.baseline || canonical(latest.context.evidenceVersion) !== canonical(initial.context.evidenceVersion) ||
+          latest.conversionSkill !== initial.conversionSkill) {
         throw new HttpError(409, 'bi-project-stale');
+      }
+      if (conversion) {
+        this.saveConvertSkill(vault, conversion);
+        const choice = this.convertChoice(vault, scope);
+        db.prepare('INSERT INTO convert_choices VALUES (?,?,?) ON CONFLICT(vault,domain) DO UPDATE SET body=excluded.body')
+          .run(vault, scope, JSON.stringify({ ...choice, skill: conversion.id }));
+        recordConversion(conversion.id);
       }
       this.workspaces.configureProject(initial.key, initial.rulesKey, settings, testingChanged);
       db.prepare('UPDATE authoring_projects SET baseline=? WHERE vault=? AND domain=?')

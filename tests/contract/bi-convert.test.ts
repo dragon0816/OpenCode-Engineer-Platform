@@ -767,6 +767,69 @@ test('authoring projects recreate dead bindings and resynchronize against a revi
   } finally { await extraction.close(); store.close(); }
 });
 
+test('a domain project carries the conversion Skill, and Apply imports the revised script as the domain default', { skip: process.platform !== 'win32' }, async t => {
+  const root = scratch(t);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const knowledge = { reviewStore: store, benchmarks: new Map() } as unknown as NonNullable<Runtime['knowledge']>;
+  const extraction = new DocumentExtraction(join(root, 'bi-documents.sqlite'), knowledge, () => new Set());
+  const paths = new Map<string, string>();
+  extraction.authoringProject = {
+    async create() {
+      const id = 'synthetic-conversion-project';
+      const path = join(root, id);
+      mkdirSync(path);
+      paths.set(id, path);
+      return { id, path };
+    },
+    path: id => paths.get(id),
+    withWriter: async (_project, _owner, _signal, action) => action(),
+  };
+  try {
+    const base = extraction.choices()[0];
+    extraction.createWorkspace('Synthetic conversion authoring', base.id, false, ['Calibration']);
+    const target = extraction.choices(true).find(row => row.title === 'Synthetic conversion authoring')!;
+    const domain = target.domains.find(({ label }) => label === 'Calibration')!.id;
+    const call = (action: string, confirmation?: string) => extraction.projectSettings(target.id, domain, action, 'owner', 'en',
+      documentWorker, new AbortController().signal, confirmation);
+    const project = paths.get((await call('open')).project)!;
+    // With the built-in Skill selected, the project starts from the template.
+    const template = readFileSync(resolve('plugins/kb-sources/payload/convert-template/convert.py'), 'utf8');
+    assert.equal(readFileSync(join(project, 'conversion', 'convert.py'), 'utf8'), template);
+    assert.match(readFileSync(join(project, 'conversion', 'SKILL.md'), 'utf8'), /name: my-document-convert/);
+    assert.equal(JSON.parse(readFileSync(join(project, 'bi-domain.json'), 'utf8')).conversion.skill, 'bi-document-convert');
+    // Applying unchanged files imports nothing.
+    await call('apply');
+    assert.equal(extraction.conversionOptions(target.id, domain).skills.length, 1);
+
+    // The project assistant revises the script and renames the Skill; Apply imports it with the ZIP checks and selects it.
+    writeFileSync(join(project, 'conversion', 'SKILL.md'), readFileSync(join(project, 'conversion', 'SKILL.md'), 'utf8')
+      .replace('name: my-document-convert', 'name: synthetic-chat-convert'));
+    writeFileSync(join(project, 'conversion', 'convert.py'), template.replace('return {"sections": projection["sections"]}',
+      'return {"sections": [dict(section, text="## Calibration\n\n" + section["text"]) for section in projection["sections"]]}'));
+    await call('apply');
+    const options = extraction.conversionOptions(target.id, domain);
+    const imported = options.skills.find(({ name }) => name === 'synthetic-chat-convert')!;
+    assert.ok(imported);
+    assert.equal(options.choice.skill, imported.id);
+    // Another knowledge-base domain keeps the built-in default; the Skill belongs to this knowledge base only.
+    assert.equal(extraction.conversionOptions(target.id, undefined).effective.skill, 'bi-document-convert');
+    // Applying again is a no-op, and Sync now writes the imported Skill back unchanged.
+    await call('apply');
+    assert.equal(extraction.conversionOptions(target.id, domain).skills.length, 2);
+    const preview = await call('preview-sync');
+    assert.ok('changes' in preview && preview.changes && !preview.changes.some(({ path }) => path.startsWith('conversion/')));
+
+    // A script that cannot be imported is refused, and nothing changes.
+    writeFileSync(join(project, 'conversion', 'SKILL.md'), 'No front matter.');
+    await assert.rejects(call('apply'));
+    assert.equal(extraction.conversionOptions(target.id, domain).choice.skill, imported.id);
+    writeFileSync(join(project, 'conversion', 'SKILL.md'), '---\nname: synthetic-late-convert\ndescription: Late.\n---\nLate.\n');
+    // If OEP's conversion choice changed after the export, the edited project is stale.
+    extraction.configureConversion(target.id, domain, { skill: 'bi-document-convert' });
+    await assert.rejects(call('apply'), (error: unknown) => error instanceof HttpError && error.detail.code === 'bi-project-stale');
+  } finally { await extraction.close(); store.close(); }
+});
+
 test('source deletion sweeps unreferenced originals, revision folders and discarded or adopted trial rows', async t => {
   const root = scratch(t);
   const path = join(root, 'bi-documents.sqlite');
