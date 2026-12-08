@@ -20,6 +20,7 @@ import { renderProjectDiff } from './project-diff.js';
 import { bindChannels, channelName } from './channels.js';
 import { bindDelegationResults } from './delegations.js';
 import { bindPlugins } from './plugins.js';
+import { bindAgentPlugins } from './agent-plugins.js';
 import { attentionTarget, bindAttention } from './attention.js';
 import { bindProductDocs } from './product-docs.js';
 import { bindDoctor } from './doctor.js';
@@ -4151,6 +4152,8 @@ function syncNavigation() {
     if (visible === 'open-chat') sessionTitle.focus();
   }
 }
+// 能力 → 外掛 (Claude Code-style plugins); loads its list when its tab opens.
+bindAgentPlugins(document.getElementById('capabilities-view'));
 const plugins = bindPlugins((view, title, entry) => {
   if (stopped || !settingsView.hidden && !discardSettings() || !agentEditor.leave() || !closePanel(false)) return false;
   leaveModelSection();

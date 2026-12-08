@@ -933,6 +933,7 @@
       <div class="knowledge-body">
         <div id="capability-tabs" class="workspace-tabs" role="tablist" data-i18n-aria-label="plugins.capabilities">
           <button id="capability-plugins" type="button" role="tab" aria-controls="capability-plugin-panel" aria-selected="true" data-i18n="capabilities.plugins"></button>
+          <button id="capability-agent-plugins" type="button" role="tab" aria-controls="capability-agent-plugin-panel" aria-selected="false" tabindex="-1" data-i18n="agentPlugins.tab"></button>
           <button id="capability-skills" type="button" role="tab" aria-controls="capability-skill-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.skills"></button>
           <button id="capability-workflows" hidden type="button" role="tab" aria-controls="capability-workflow-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.workflows"></button>
           <button id="capability-knowledge" type="button" role="tab" aria-controls="capability-knowledge-panel" aria-selected="false" tabindex="-1" data-i18n="ui.knowledge-base"></button>
@@ -948,6 +949,31 @@
           <p class="muted" data-i18n="capabilities.plugin-drop"></p>
           <p id="plugins-status" role="status"></p>
           <ul id="plugins-list" class="capability-cards"></ul>
+        </section>
+        <section id="capability-agent-plugin-panel" role="tabpanel" aria-labelledby="capability-agent-plugins" hidden>
+          <div class="capability-toolbar capability-library-tools">
+            <input id="agent-plugin-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="agentPlugins.search">
+            <input id="agent-plugin-file" type="file" accept=".zip,.plugin" hidden>
+            <details class="capability-add" id="agent-plugin-add">
+              <summary data-i18n="agentPlugins.install"></summary>
+              <div class="capability-add-options">
+                <button id="agent-plugin-pick-folder" type="button" data-i18n="agentPlugins.choose-folder"></button>
+                <form id="agent-plugin-folder-form" class="capability-toolbar">
+                  <label><span data-i18n="capabilities.folder-path"></span> <input id="agent-plugin-folder" maxlength="2048" required></label>
+                  <button type="submit" data-i18n="agentPlugins.read-folder"></button>
+                </form>
+                <button id="agent-plugin-choose-zip" type="button" data-i18n="agentPlugins.choose-zip"></button>
+                <form id="agent-plugin-git-form" class="capability-toolbar">
+                  <label><span data-i18n="agentPlugins.git-url"></span> <input id="agent-plugin-git-url" maxlength="2048" required></label>
+                  <label><span data-i18n="agentPlugins.git-ref"></span> <input id="agent-plugin-git-ref" maxlength="200"></label>
+                  <button type="submit" data-i18n="agentPlugins.install-git"></button>
+                </form>
+              </div>
+            </details>
+          </div>
+          <p class="muted" data-i18n="agentPlugins.intro"></p>
+          <p id="agent-plugins-status" role="status"></p>
+          <ul id="agent-plugins-list" class="capability-cards"></ul>
         </section>
         <section id="capability-skill-panel" role="tabpanel" aria-labelledby="capability-skills" hidden>
           <div class="capability-toolbar capability-library-tools">
@@ -1367,6 +1393,7 @@
       <div id="plugin-page-actions" class="knowledge-body"></div>
     </section>
     <dialog id="plugin-dialog" class="settings-dialog" aria-labelledby="plugin-dialog-title"></dialog>
+    <dialog id="agent-plugin-dialog" class="settings-dialog agent-plugin-dialog" aria-labelledby="agent-plugin-dialog-title"></dialog>
     <dialog id="share-mcp-dialog" class="settings-dialog" aria-labelledby="share-mcp-title"></dialog>
     <dialog id="channel-dialog" class="settings-dialog" aria-labelledby="channel-dialog-title"></dialog>
     <dialog id="delete-agent-dialog" class="settings-dialog" aria-labelledby="delete-agent-question" aria-describedby="delete-agent-help">

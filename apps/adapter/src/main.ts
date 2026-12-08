@@ -125,6 +125,7 @@ import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
 import { servePlugins, upload as pluginUpload } from './plugins/http.ts';
+import { serveAgentPlugins } from './agent-plugins/http.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
 import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
@@ -200,6 +201,7 @@ const assets = new Map([
   ['/mcp-config.js', ['src/mcp-config.js', 'text/javascript; charset=utf-8']],
   ['/packages/mcp/header-policy.js', ['../../packages/mcp/header-policy.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['src/api.js', 'text/javascript; charset=utf-8']],
+  ['/agent-plugins.js', ['src/agent-plugins.js', 'text/javascript; charset=utf-8']],
   ['/gateway-setup.js', ['src/gateway-setup.js', 'text/javascript; charset=utf-8']],
   ['/model-picker.js', ['src/model-picker.js', 'text/javascript; charset=utf-8']],
   ['/llm-gateway.js', ['src/llm-gateway.js', 'text/javascript; charset=utf-8']],
@@ -326,7 +328,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     /** Tests only: how often OEP tries to read the gateway's model list while it uses the built-in stand-in. */
     catalogRefreshMs?: number;
     /** Tests only: Office rendering stand-ins and the Google sharing check without network. */
-    officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe; help?: HelpBundle }) {
+    officePreview?: OfficePreviewOptions; googleProbe?: GoogleProbe; help?: HelpBundle;
+    /** Tests only: the Git program for plugin (外掛) Git sources, and whether the daily update check starts. */
+    agentPluginGit?: string; agentPluginDailyChecks?: boolean }) {
   const root = canonicalWorkspaceDirectory(dataRoot);
   cleanHelperHelpDirectories(root);
   cleanGeminiRunPolicies(root);
@@ -387,8 +391,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return registry;
     } catch (error) { store.close(); throw error; }
   })();
+  const agentPlugins = (() => {
+    try {
+      const registry = store.agentPluginRegistry(pluginRoot, { git: pluginOptions?.agentPluginGit });
+      registry.recover();
+      if (pluginOptions?.agentPluginDailyChecks !== false) registry.startDailyChecks();
+      return registry;
+    } catch (error) { store.close(); throw error; }
+  })();
   try { await recoverPythonJobs(pluginRoot); }
-  catch (error) { store.close(); throw error; }
+  catch (error) { agentPlugins.close(); store.close(); throw error; }
   const dispatcher = new Dispatcher(store.workItems);
   const sessions = new Map(store.sessions().map((session) => [session.id, session]));
   const upstreamIDs = new Map([...sessions.values()].filter((session) => store.sessionOwner(session)?.origin === 'web')
@@ -1417,6 +1429,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => input ? Promise.resolve(input) : body(request, limit), mailbox);
         approved?.finish(response.statusCode < 300);
       } finally { approved?.finish(false); }
+      return;
+    }
+    if (path === '/api/agent-plugins' || path.startsWith('/api/agent-plugins/')) {
+      const stop = new AbortController();
+      response.once('close', () => stop.abort());
+      await serveAgentPlugins(agentPlugins, path, request, response, csrf, () => body(request, 16 * 1024),
+        referencePicker ?? pickLocalReference, stop.signal);
       return;
     }
     const sharePath = '/api/capabilities/share';
@@ -3427,6 +3446,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   } catch (error) {
     stopEditionEvents?.();
     scheduled.close();
+    agentPlugins.close();
     await Promise.all([intake.close(), mailbox.close(), pluginRuntime.close(), workflows.close(), workflowAuthoring.close(), knowledgeGit?.stop()]);
     await dispatcher.close();
     await telegram.close();
@@ -3528,6 +3548,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const terminalsStopped = terminals.close();
       const stopped = chat.close();
       const pluginStopped = pluginRuntime.close();
+      agentPlugins.close();
       const mailboxStopped = mailbox.close();
       const intakeStopped = intake.close();
       const workflowStopped = Promise.all([workflows.close(), workflowAuthoring.close()]);

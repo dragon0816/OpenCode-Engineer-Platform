@@ -783,6 +783,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
 
   function activate(tab) {
     selected = tab.id.slice('capability-'.length);
+    view.dispatchEvent(new CustomEvent('capability-tab', { detail: selected }));
     if (connected && selected === 'mcp') void loadMcp();
     if (connected && selected === 'share') void openShare();
     if (connected && selected === 'knowledge') void activateKnowledge();
