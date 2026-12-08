@@ -707,7 +707,10 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     const sections = [element('p', localized(preview.name)), element('p', message('plugins.package-info', {
       publisher: preview.publisher, version: preview.version, current: preview.currentVersion ?? '—',
     })), element('p', message('plugins.local-trust')), element('p', message('plugins.preview-validity'))];
+    // The help page and the SDK tell the owner to compare this with the hash `oep-plugin pack` printed. A Marketplace
+    // install shows the hash with its source details.
     if (marketplace) sections.push(...marketplaceDetails(marketplace));
+    else if (preview.digest) sections.push(element('p', message('plugins.package-hash', { sha256: preview.digest })));
     const declared = element('ul');
     const previous = new Set(preview.previousPermissions ? permissionRows(preview.previousPermissions).map(([key]) => key) : []);
     for (const [key, label] of permissionRows(preview.permissions)) {
