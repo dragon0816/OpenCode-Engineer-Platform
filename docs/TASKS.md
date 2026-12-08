@@ -2078,7 +2078,8 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 
 ## 2026-12-08 · Applications rename and Claude Code-style plugins (owner decision)
 
-- [ ] Design proposal: rename scope (UI, help, SDK repo, IDs, `.oepapp`, Marketplace package type) with backward compatibility; plugin install sources (file, folder, git, Marketplace); mapping of Skills, MCP, commands and subagents onto Gateway agents and each external helper; per-agent enable UI; hooks shown as unsupported. See DECISIONS 2026-12-08.
+- [x] Design proposal: rename scope (UI, help, SDK repo, IDs, `.oepapp`, Marketplace package type) with backward compatibility; plugin install sources (file, folder, git, Marketplace); mapping of Skills, MCP, commands and subagents onto Gateway agents and each external helper; per-agent enable UI; hooks shown as unsupported. See DECISIONS 2026-12-08 and [the proposal](design/PROPOSAL_APPLICATIONS_AND_PLUGINS.md) (design only; 12 owner questions in section F).
+- [ ] Owner answers to the proposal's section F questions before phase 1 starts.
 - [ ] Implement the rename with `.oepplugin` compatibility; update the KB/BI packages, help and acceptance item.
 - [ ] Implement plugin install and per-agent enable; Claude Code helper gets enabled plugins natively; others get the mapped Skills/MCP.
 - [ ] `startupFailure()` (`apps/launcher/src/web.ts`) turns "Existing OEP launcher" (runtime-job exit 23, per-account mutex) into a generic "check the data directory" message; say another OEP is running instead (found in the 2026-12-08 live check).
