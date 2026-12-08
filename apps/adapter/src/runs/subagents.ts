@@ -165,6 +165,7 @@ export class SubagentRunner {
       }
     } catch (error) {
       if (!reason && error instanceof SubagentStop) reason = error.code;
+      else if (!reason && !signal.aborted) console.error('OEP could not run a sub-agent:', (error as Error)?.message);
     } finally {
       clearTimeout(timer);
       clearInterval(watch);
