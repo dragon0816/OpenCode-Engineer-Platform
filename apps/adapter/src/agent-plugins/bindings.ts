@@ -11,8 +11,9 @@ import { blockedEnvironment, type CustomMcp, type CustomStdioMcp, environmentNam
   validateCustomStdioMcp } from '../runs/custom-mcp.ts';
 import type { CredentialEnvironment } from '../runs/custom-mcp-credentials.ts';
 import { type McpFingerprint, type McpTrust, monitorMcpTrust } from '../runs/mcp-trust.ts';
-import { AgentPluginError } from './files.ts';
-import type { McpDetails, PluginComponent } from './format.ts';
+import { type HelperPlugin, type HelperPluginServer, unsafeMcpArgument } from './claude-helper.ts';
+import { AgentPluginError, digestFiles, readPluginFolder } from './files.ts';
+import { type McpDetails, parsePlugin, type PluginComponent } from './format.ts';
 import { commandInside, credentialReference, expandCommand, pluginServerId, pluginSkillText, projectedSkillName,
   resolveMcpProgram, splitFrontmatter, substituteVariables } from './projection.ts';
 import type { AgentPluginRegistry } from './registry.ts';
@@ -555,6 +556,70 @@ export class AgentPluginBindings {
       }
     }
     return {};
+  }
+
+  // Claude Code helper (phase 4) ---------------------------------------------------------------------------------------
+
+  /**
+   * What a Claude Code helper turn of this agent loads (C.4): each enabled, ready plugin read from its stored copy, which must
+   * still match its recorded digest (a changed copy turns the plugin to integrity-failed and gives the helper nothing of it,
+   * as on the Gateway), with its plain settings and its MCP servers. A server is ready only when its stored definition is on
+   * and, for a local server, its program is the one trusted at consent: install, update, rollback or 信任目前版本 (C.3 Trust).
+   * The helper never re-resolves or re-trusts a program; a changed one pauses the server for the helper as for the Gateway.
+   */
+  helperPlugins(agent: string): HelperPlugin[] {
+    const result: HelperPlugin[] = [];
+    const stored = this.store.customMcpServers();
+    for (const name of this.enabledFor(agent)) {
+      const recorded = this.digest(name);
+      if (!recorded) continue;
+      const { root, data } = this.registry.paths(name);
+      let files;
+      try { files = readPluginFolder(root, { skipGit: false }); }
+      catch { files = undefined; }
+      if (!files || digestFiles(files).digest !== recorded) {
+        this.registry.verify(name);
+        continue;
+      }
+      let manifest: Record<string, unknown> | undefined;
+      try { manifest = parsePlugin(files, name).manifest; }
+      catch { continue; }
+      const components = this.components(name);
+      const installKey = this.registry.installKey(name);
+      const servers = components.filter(item => item.kind === 'mcp').map((component): HelperPluginServer => {
+        const details = component.details as McpDetails;
+        const server = stored.find(item => item.id === pluginServerId(name, component.name, installKey));
+        const base = { name: component.name, secrets: [] as { name: string; reference: string }[], deniedTools: server?.deniedTools ?? [] };
+        if (!server) return { ...base, state: 'unavailable' };
+        if (server.transport === 'stdio') {
+          if (!server.trust || server.trust.changed) return { ...base, state: 'program-changed' };
+          if (this.unchangedProgram && !this.unchangedProgram(server)) {
+            // Recorded as 能力 → MCP's own check does, so the server pauses everywhere and 「重新信任此版本」 is offered there.
+            const { createdAt: _created, updatedAt: _updated, ...definition } = server;
+            this.store.saveCustomMcp({ ...definition, enabled: false, trust: { ...server.trust, changed: true } });
+            return { ...base, state: 'program-changed' };
+          }
+          if (!server.enabled) return { ...base, state: 'unavailable' };
+          const [command, ...args] = server.command;
+          if (args.some(unsafeMcpArgument)) return { ...base, state: 'refused' };
+          return { ...base, state: 'ready', secrets: server.environment,
+            entry: { type: 'stdio', command, args, env: { ...server.plainEnvironment } } };
+        }
+        if (!server.enabled) return { ...base, state: 'unavailable' };
+        return { ...base, state: 'ready', secrets: server.environment,
+          entry: { type: details.transport === 'sse' ? 'sse' : 'http', url: server.url, headers: { ...server.plainHeaders } } };
+      });
+      const skills = components.filter(item => item.kind === 'skill').map(item => ({ name: item.name, path: String(item.details.path ?? '.'),
+        description: String(item.details.description ?? '') }));
+      result.push({ name, root, data, files, manifest, settings: this.plainSettings(name), servers, skills });
+    }
+    return result;
+  }
+
+  /** Credential values for a helper run's plugin MCP servers (Windows Credential Manager, the MCP credential path). */
+  readSecrets(names: string[]) {
+    if (!this.credentials) throw new AgentPluginError('invalid', 'The credential store is unavailable');
+    return this.credentials.readCredentials(names);
   }
 
   /** What a plugin adds for an agent, for the agent-settings checklist (D.3). */

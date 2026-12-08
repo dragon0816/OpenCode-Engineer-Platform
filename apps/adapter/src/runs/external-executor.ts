@@ -1,6 +1,8 @@
 import { DelegationError, externalCopyUnsafe } from './delegation-ledger.ts';
-import { checkCliResult, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, cursorHelpOffersAsk, cursorReadOnlyCheck, geminiPolicyFlags, helperReady, parsedCliResult, resumesNativeSession, unavailableHelper, type CliVersion, type HelperAuthAction,
-  type GeminiRunPolicy, type HelperAccess, type HelperIssue, type HelperStatus } from './external-cli.ts';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { checkCliResult, claudePluginMode, cliArgs, cliArgumentChecks, cliArgumentIssue, cliAuthArgs, cliLoginDetails, cliTextStream, cliVersion, cursorHelpOffersAsk, cursorReadOnlyCheck, geminiPolicyFlags, helperReady, parsedCliResult, resumesNativeSession, unavailableHelper, type CliVersion, type HelperAuthAction,
+  type ClaudePlugins, type GeminiRunPolicy, type HelperAccess, type HelperIssue, type HelperStatus } from './external-cli.ts';
 import type { Provider, Snapshot } from './external-ledger.ts';
 import { discoverHelperModels, type HelperModel, type ModelSelection } from './helper-models.ts';
 import { helperFailure, helperFailureDetail, sanitizeHelperMessage, type HelperFailureCode } from './external-failure.ts';
@@ -13,6 +15,8 @@ import type { WorkingCopy } from './external-turn-copy.ts';
 import type { WriterJob } from './project-writer-jobs.ts';
 import { claudeHelpArgs, codexHelpArgs, startHelperHelp } from '../help/helper-mcp.ts';
 import type { OepHelp } from '../help/tools.ts';
+import { createHelperHelpDirectory } from '../help/helper-directories.ts';
+import { mappedPluginPrompt, stageClaudePlugins, type HelperPlugin, type PausedServer } from '../agent-plugins/claude-helper.ts';
 import type { geminiCopyReset } from './external-gemini-auth.ts';
 
 type Copy = WorkspaceTask['stageCopy']['result']['staged'];
@@ -48,8 +52,21 @@ export type HelperCli = {
       onTiming?: (elapsedMs: number, firstOutputMs?: number) => void;
     }): Promise<CliReceipt>;
 };
+/** Where a Claude Code helper run gets an agent's enabled plugins (AgentPluginBindings, phase 4). */
+export type HelperPluginSource = {
+  helperPlugins(agent: string): HelperPlugin[];
+  readSecrets(names: string[]): Record<string, string | undefined>;
+  /** The owner's `/plugin:command` expanded by OEP, for the mapped path only. */
+  expand?(agent: string, text: string): string | undefined;
+};
+/** How a Claude Code run got its agent's plugins, shown under the turn: natively, or as text on an older Claude Code. */
+export type HelperPluginReport = { mode: 'native' | 'mapped'; paused?: PausedServer[] };
+type ClaudePluginRun = { report: HelperPluginReport; prompt?: string; profile?: ClaudePlugins; environment?: Record<string, string>;
+  helpArgs?: string[]; close: () => void };
 export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void;
   onJob?: HelperProcessStarted; writerJob?: WriterJob;
+  /** The agent whose conversation this is: a Claude Code helper loads its enabled plugins. */
+  agent?: string;
   /** OEP's note for this turn, appended to the prompt after the owner's message (not part of the snapshot digest). */
   note?: string;
   /** Earlier conversation from other sources, sanitized, put before the owner's message (see helper-handoff.ts). */
@@ -105,6 +122,7 @@ export class ExternalExecutor {
   #authenticating = new Set<Provider>();
   #geminiGoogleSignInDiscontinued = false;
   #help?: OepHelp;
+  #plugins?: HelperPluginSource;
   // Finished argument checks by helper, version and program, and the ones that are running.
   readonly #arguments = new Map<string, ArgumentStatus>();
   readonly #argumentChecks = new Map<string, Promise<void>>();
@@ -127,6 +145,46 @@ export class ExternalExecutor {
   }
 
   useHelp(help: OepHelp) { this.#help = help; }
+
+  usePlugins(source: HelperPluginSource) { this.#plugins = source; }
+
+  /**
+   * The plugin profile of a Claude Code run for an agent with enabled plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS C.4). A
+   * Claude Code that supports it loads each plugin natively from a view staged in a disposable Claude config folder, the
+   * help profile's when the turn also has help (its --strict-mcp-config is dropped, since it would skip the plugins' MCP
+   * servers). An older Claude Code, or one whose help does not list --plugin-dir, keeps today's safe-mode arguments and gets
+   * the Skills and an expanded command as text. An agent without plugins gets nothing here, so its arguments are unchanged.
+   */
+  #claudePlugins(provider: Provider, agent: string | undefined, version: CliVersion, task: string,
+    help: Awaited<ReturnType<typeof startHelperHelp>>): ClaudePluginRun | undefined {
+    const source = this.#plugins;
+    if (provider !== 'claude_code' || !source || !agent) return;
+    const plugins = source.helperPlugins(agent);
+    if (!plugins.length) return;
+    if (claudePluginMode(version) !== 'native' || this.status(provider).arguments?.includes('--plugin-dir')) {
+      return { report: { mode: 'mapped' }, prompt: mappedPluginPrompt(plugins, source.expand?.(agent, task)),
+        helpArgs: help?.args, close: () => {} };
+    }
+    const shared = help?.environment.CLAUDE_CONFIG_DIR;
+    const directory = shared ?? createHelperHelpDirectory(this.#root);
+    const close = () => { if (!shared) rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); };
+    try {
+      let settings: string | undefined;
+      if (!shared) {
+        settings = join(directory, 'settings.json');
+        writeFileSync(settings, JSON.stringify({ disableAllHooks: true, disableClaudeAiConnectors: true, autoMemoryEnabled: false }),
+          { flag: 'wx', mode: 0o600 });
+      }
+      const { paused, ...staged } = stageClaudePlugins(directory, plugins, names => source.readSecrets(names));
+      const profile: ClaudePlugins = { ...staged, ...(settings && { settings }) };
+      return { report: { mode: 'native', ...(paused.length && { paused }) }, profile,
+        environment: shared ? undefined : { CLAUDE_CONFIG_DIR: directory, CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' },
+        helpArgs: help?.args.filter(arg => arg !== '--strict-mcp-config'), close };
+    } catch (error) {
+      close();
+      throw error;
+    }
+  }
 
   status(provider: Provider) { return this.#status.get(provider) ?? unavailableHelper; }
 
@@ -404,7 +462,7 @@ export class ExternalExecutor {
   }
 
   async executeTurn(snapshot: Snapshot, signal: AbortSignal, start: (version: CliVersion, guardedJob?: boolean) => void | Promise<void>,
-    validate: () => Promise<unknown>, { timing, resume, publish, onJob, writerJob, note, handoff }: ExternalTurnExecution) {
+    validate: () => Promise<unknown>, { timing, resume, publish, onJob, writerJob, note, handoff, agent }: ExternalTurnExecution) {
     const provider = snapshot.provider;
     if (this.#authenticating.has(provider)) throw new DelegationError('external-auth-busy');
     const key = provider + ':' + snapshot.sessionId;
@@ -419,6 +477,7 @@ export class ExternalExecutor {
     let released = false;
     let receipt: CliReceipt | undefined;
     let help: Awaited<ReturnType<typeof startHelperHelp>>;
+    let plugins: ClaudePluginRun | undefined;
     const resumable = resumesNativeSession(provider);
     try {
       // Wait for both steps to settle before returning, so a retry cannot overlap a partially reconciled copy.
@@ -442,11 +501,12 @@ export class ExternalExecutor {
       if (provider === 'cursor_agent' && access && !await timing.measure('preflightMs', () => this.#cursorHasReadOnly(cli, version))) {
         throw new DelegationError('external-cursor-read-only-unavailable');
       }
-      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, help?.args, undefined, snapshot.modelSelection,
-        access);
+      plugins = this.#claudePlugins(provider, agent, version, Buffer.from(snapshot.content).toString('utf8'), help);
+      const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, plugins ? plugins.helpArgs : help?.args,
+        undefined, snapshot.modelSelection, access, plugins?.profile);
       let launchedAt: number | undefined;
-      receipt = await cli.run(args, { ...copy, prompt: (handoff ?? '') + copy.prompt + (note ?? '') + (help?.prompt ?? ''),
-        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy, modelSelection: snapshot.modelSelection,
+      receipt = await cli.run(args, { ...copy, prompt: (handoff ?? '') + copy.prompt + (note ?? '') + (help?.prompt ?? '') + (plugins?.prompt ?? ''),
+        helpEnvironment: plugins?.environment ?? help?.environment, helpPrepare: help?.prepare, geminiPolicy, modelSelection: snapshot.modelSelection,
         onGeminiKeyRead: this.#noteGeminiKeyRead, access }, signal, async guardedJob => {
         if (released || this.#authenticating.has(provider) || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
@@ -491,7 +551,7 @@ export class ExternalExecutor {
       this.#workingFiles.delete(key);
       this.#workingFiles.set(key, { work: copy.work, index });
       if (this.#workingFiles.size > 8) this.#workingFiles.delete(this.#workingFiles.keys().next().value!);
-      return { ...result, ...changes, ...(copy.notice && { notice: copy.notice }) };
+      return { ...result, ...changes, ...(copy.notice && { notice: copy.notice }), ...(plugins && { plugins: plugins.report }) };
     } catch (error) {
       this.#noteHelperFailure(provider, error);
       this.#workingFiles.delete(key);
@@ -499,12 +559,14 @@ export class ExternalExecutor {
       signal.throwIfAborted();
       throw error;
     } finally {
+      plugins?.close();
       await help?.close();
     }
   }
 
   // Limits are optional: chat turns and delegations pass none, so the helper decides when to give up (owner decision 2026-12-01).
-  async execute(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs?: number; purpose?: 'bi-conversion' }, signal: AbortSignal, check: () => void,
+  async execute(snapshot: Snapshot, runId: string, limits: { maxTurns?: number; timeoutMs?: number; purpose?: 'bi-conversion'; agent?: string },
+    signal: AbortSignal, check: () => void,
     start: (version: CliVersion) => void | Promise<void>, audit: (reason: string, members?: number) => void,
     validate: () => void | Promise<unknown>, discardResult = false,
     consume?: (directory: string, digest: string) => void) {
@@ -517,6 +579,7 @@ export class ExternalExecutor {
     }
     if (discardResult) await validate();
     let help: Awaited<ReturnType<typeof startHelperHelp>>;
+    let plugins: ClaudePluginRun | undefined;
     let run: OutputDirectory | undefined;
     let released = false;
     let zero = false;
@@ -531,9 +594,13 @@ export class ExternalExecutor {
       const version = this.status(provider).version!;
       const geminiPolicy = provider === 'gemini_cli' ? await this.#geminiPolicy(candidate, version) : undefined;
       check();
-      const args = cliArgs(provider, 'run', limits.maxTurns, undefined, version, help?.args, limits.purpose);
-      const receipt = await candidate.run(args, { work, inputs, scratch, prompt: prompt + (help?.prompt ?? ''),
-        helpEnvironment: help?.environment, helpPrepare: help?.prepare, geminiPolicy,
+      // A BI conversion gets no plugins either.
+      plugins = limits.purpose === 'bi-conversion' ? undefined :
+        this.#claudePlugins(provider, limits.agent, version, Buffer.from(snapshot.content).toString('utf8'), help);
+      const args = cliArgs(provider, 'run', limits.maxTurns, undefined, version, plugins ? plugins.helpArgs : help?.args, limits.purpose,
+        undefined, undefined, plugins?.profile);
+      const receipt = await candidate.run(args, { work, inputs, scratch, prompt: prompt + (help?.prompt ?? '') + (plugins?.prompt ?? ''),
+        helpEnvironment: plugins?.environment ?? help?.environment, helpPrepare: help?.prepare, geminiPolicy,
         onGeminiKeyRead: this.#noteGeminiKeyRead }, signal, async () => {
         if (released || this.#authenticating.has(provider) || !helperReady(this.status(provider))) {
           throw new DelegationError('external-cli-login-unavailable');
@@ -563,7 +630,7 @@ export class ExternalExecutor {
       consume?.(run.root, changes.manifestSha256);
       if (discardResult) await workspaceTask('discardCopy', [run], signal);
       return { summary: `${changes.count} ${changes.count === 1 ? 'file changed' : 'files changed'}.`,
-        reply, changes, copyDirectory: run.root };
+        reply, changes, copyDirectory: run.root, ...(plugins && { plugins: plugins.report }) };
     } catch (error) {
       this.#noteHelperFailure(provider, error);
       if (released && !zero || error instanceof UnverifiedWorkspaceCleanup) throw new ExternalExecutionUnknown();
@@ -575,6 +642,7 @@ export class ExternalExecutor {
       } catch { throw new ExternalExecutionUnknown(); }
       throw error;
     } finally {
+      plugins?.close();
       await help?.close();
     }
   }

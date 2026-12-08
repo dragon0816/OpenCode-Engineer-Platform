@@ -944,6 +944,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
   }));
   chat.useHelp(help);
   externalOptions?.executor?.useHelp(help);
+  // A Claude Code helper turn loads its agent's enabled plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS C.4, phase 4).
+  externalOptions?.executor?.usePlugins({ helperPlugins: agent => pluginBindings.helperPlugins(agent),
+    readSecrets: names => pluginBindings.readSecrets(names), expand: (agent, text) => pluginBindings.expand(agent, text) });
   const doctorReports = new Map<string, { owner: string; expires: number; report: ReturnType<Doctor['report']> }>();
 
   let restarting = false;

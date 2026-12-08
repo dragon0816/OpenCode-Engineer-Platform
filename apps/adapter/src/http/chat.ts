@@ -349,6 +349,7 @@ export function publicRun(run: RunRecord) {
     externalModelFallback: run.external?.modelFallback,
     ...(run.external?.pathRequest && { externalPathRequest: run.external.pathRequest }),
     ...(run.external?.notice && { externalNotice: run.external.notice }),
+    ...(run.external?.plugins && { externalPlugins: run.external.plugins }),
     ...(run.external?.readablePath && { externalReadablePath: run.external.readablePath }),
     ...(run.external?.skipped && { externalSkipped: run.external.skipped }),
     // OpenCode never received this turn's message; the owner can take it back into the composer, once.
@@ -2105,7 +2106,7 @@ export class ChatService {
           const helperJob = writerJob ? { id: writerJob.id, projectIdentity } : guardedJob ? { projectIdentity } : undefined;
           this.store.change(run.id, 'running', { external: helperJob ? { ...item, helperJob } : item });
           this.notify(session.id);
-        }, capture, { timing, writerJob,
+        }, capture, { timing, writerJob, agent: owner?.agentID,
           // A helper cannot delegate further: when the owner asks it to, it says so and how to switch back (2026-12-07).
           // It also names the other step when the assistant has no folder or its orchestration is off (review M1).
           note: !delegation && asksForDelegation(input.text) ? externalDelegationNote(item.provider, !project ? 'no-project-folder'
@@ -2172,6 +2173,7 @@ export class ChatService {
           ...(asked && (asked.readable ? { readablePath: asked.path } :
             { pathRequest: { path: asked.path, ...(asked.exposesData && { exposesData: true as const }) } })),
           ...(result.notice && { notice: result.notice }),
+          ...(result.plugins && { plugins: result.plugins }),
           ...(result.skipped?.length && { skipped: result.skipped.slice(0, 20) }),
           ...(result.session && { helperSession: { id: result.session, scope } }),
           files: changes.map(({ path, after }, index) => ({ index, name: path, deleted: after === null })) } });

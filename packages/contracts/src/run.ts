@@ -151,6 +151,12 @@ export type RunRecord = {
     grantedPath?: string;
     /** What the helper was not given a full view of: the project index reached its limit or a folder was unreadable. */
     notice?: 'project-index-partial';
+    /**
+     * How a Claude Code turn got its agent's plugins (phase 4): natively with --plugin-dir, or as text on a Claude Code older
+     * than the plugin profile's minimum. `paused` names plugin MCP servers left out of this turn and why.
+     */
+    plugins?: { mode: 'native' | 'mapped';
+      paused?: { plugin: string; server: string; reason: 'program-changed' | 'refused' | 'unavailable' | 'secret-missing' }[] };
     /** Helper edits OEP left out instead of failing the turn: the project path is a folder, or a file over 20 MiB. */
     skipped?: { path: string; reason: 'folder' | 'large' }[];
     /** `detail` is the helper CLI's own sanitized error text, when the failure carries one. */

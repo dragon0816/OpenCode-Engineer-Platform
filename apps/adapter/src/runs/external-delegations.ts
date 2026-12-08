@@ -93,7 +93,7 @@ export class ExternalDelegations {
             options.synthetic?.(snapshot);
             return { state: 'succeeded' };
           }
-          const result = await options.executor.execute(snapshot, item.runId, {},
+          const result = await options.executor.execute(snapshot, item.runId, { agent: row.targetAgentId },
             signal, check, (version) => {
               ledger.atomic(() => {
                 validate();
