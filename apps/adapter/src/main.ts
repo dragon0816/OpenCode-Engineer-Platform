@@ -1305,7 +1305,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       } else if (name !== undefined || value !== undefined) throw new HttpError(400, 'invalid-json');
       return send(response, 200, { names: projectEnvSecrets.names(project) });
     }
-    const proposalRoute = /^\/api\/chat-proposals\/([a-f0-9-]{36})\/(review|fetch|plugin|decline)$/.exec(path);
+    // `plugin` is the Application install route of pages from before the Applications rename.
+    const proposalRoute = /^\/api\/chat-proposals\/([a-f0-9-]{36})\/(review|fetch|application|plugin|decline)$/.exec(path);
     if (proposalRoute && method === 'POST') {
       const [, id, action] = proposalRoute;
       const input = await body(request, 1024);

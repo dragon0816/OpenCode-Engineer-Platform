@@ -5,20 +5,23 @@ import { remoteLocation } from '../knowledge-git/git.ts';
 import { identity } from '../share-platform/catalog.ts';
 import type { Identity } from '../share-platform/catalog.ts';
 
-export const proposalActions = ['project', 'skill', 'plugin', 'workflow', 'knowledge', 'mcp'] as const;
+export const proposalActions = ['project', 'skill', 'application', 'workflow', 'knowledge', 'mcp'] as const;
 export type ProposalAction = typeof proposalActions[number];
 export const proposalVariants = {
   project: ['new', 'existing', 'git'],
   skill: ['local', 'folder', 'download', 'marketplace'],
-  plugin: ['local', 'download', 'marketplace'],
+  application: ['local', 'download', 'marketplace'],
   workflow: ['local', 'download', 'marketplace'],
   knowledge: ['local', 'download', 'git', 'git-folder', 'marketplace'],
   mcp: ['local', 'download', 'remote', 'marketplace'],
 } as const;
 // Server-staged drafts from the capability builder (OEP_AGENT_CAPABILITY_BUILDER 3.1). They have no prepare tool:
 // the builder stages them on `oep_build_submit` after its own checks and trials.
-export const builderActions = ['builder-workflow', 'builder-skill', 'builder-skill-revision', 'builder-plugin'] as const;
+export const builderActions = ['builder-workflow', 'builder-skill', 'builder-skill-revision', 'builder-application'] as const;
 export type BuilderAction = typeof builderActions[number];
+/** Proposal actions by their name before the Applications rename, as receipts written by an older OEP record them. */
+export const legacyProposalActions: Readonly<Record<string, ProposalAction | BuilderAction>> =
+  { plugin: 'application', 'builder-plugin': 'builder-application' };
 // Secret entry (DECISIONS 2026-11-29): a "request input" card. The owner types the value into a masked dialog that posts
 // it straight to the adapter; the layer never holds the value, and the agent only learns saved, cancelled or expired.
 export const secretAction = 'secret';
@@ -154,6 +157,9 @@ export class ChatProposals {
     for (const line of lines) {
       let row: Receipt;
       try { row = JSON.parse(line); } catch { continue; }
+      if (typeof row?.action === 'string' && Object.hasOwn(legacyProposalActions, row.action)) {
+        row = { ...row, action: legacyProposalActions[row.action] };
+      }
       if (row?.schemaVersion !== 1 || row.origin !== 'owner-chat' || !idPattern.test(row.requestId) ||
           !idPattern.test(row.conversation) || !(proposalActions.includes(row.action as ProposalAction) || isBuilderAction(row.action) || row.action === officeAction ||
             row.action === secretAction) ||

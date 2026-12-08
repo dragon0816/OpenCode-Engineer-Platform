@@ -4975,7 +4975,7 @@ const showProductDocs = bindProductDocs();
 const openSecretEntry = bindSecretEntry();
 const renderChatProposals = bindChatProposals({
   project: openProjectDialog,
-  plugin: (preview, continuation, decline) => plugins.reviewProposal(preview, continuation, decline),
+  application: (preview, continuation, decline) => plugins.reviewProposal(preview, continuation, decline),
   market: (item, continuation, opener, decline) => plugins.openMarketProposal(item, continuation, opener, decline),
   mcp: (offer, opener) => {
     plugins.open('mcp');

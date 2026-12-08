@@ -57,7 +57,7 @@ test('Application files attach as install packages under the new and the older e
   for (const name of ['Synthetic.oepapp', 'Synthetic.OEPPLUGIN']) {
     assert.equal(uploadType(name, 'application/octet-stream'), proposalPackageType, name);
     assert.doesNotThrow(() => validateAttachment(bytes, proposalPackageType), name);
-    assert.equal(proposalArtifact('plugin', name, bytes).name, name);
+    assert.equal(proposalArtifact('application', name, bytes).name, name);
   }
-  assert.throws(() => proposalArtifact('plugin', 'Synthetic.oepapp.zip', bytes));
+  assert.throws(() => proposalArtifact('application', 'Synthetic.oepapp.zip', bytes));
 });

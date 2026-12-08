@@ -58,7 +58,10 @@ test('tool groups wait until the Skill is loaded, a group tool was used or the o
   const used = withheldTools([{ role: 'assistant', content: '', tool_calls: [{ function: { name: 'oep_build_check', arguments: '{"build":"x"}' } }] }], 'Thanks.');
   assert.ok(!used.withheld.has('oep_build_trial'), 'a group used earlier in the conversation stays offered');
   assert.ok(withheldTools([], '請幫我把這份 Excel 檔整理成表格').withheld.size < plain.withheld.size);
-  assert.ok(!withheldTools([], '幫我安裝這個外掛').withheld.has('oep_prepare_plugin_install'));
+  assert.ok(plain.withheld.has('oep_prepare_application_install'));
+  for (const request of ['幫我安裝這個應用程式', '幫我安裝這個外掛', 'Install Synthetic.oepapp']) {
+    assert.ok(!withheldTools([], request).withheld.has('oep_prepare_application_install'), request);
+  }
   assert.deepEqual(used.engaged, ['builder']);
   assert.deepEqual(building.engaged, [], 'words alone do not engage a group');
   const later = withheldTools([{ role: 'user', content: 'Trial the draft with my mapping.' }], 'Trial the draft with my mapping.', new Set(['builder']));
