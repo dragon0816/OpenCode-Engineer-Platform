@@ -3986,3 +3986,23 @@ Branch `t3/cross-ai-handoff-context`. Owner decision of the same day: when the o
   - A UI-only rename (developers would still see "plugin" for Applications, which keeps half the confusion).
 - **Plugin MCP on the Claude Code helper (owner, 2026-12-08).** In v1 the Claude Code helper loads a plugin's MCP servers natively from its `--plugin-dir` copy, instead of waiting for the helper MCP broker (about 14–19 extra working days). Gateway agents use OEP's MCP path from the start. Switch the helper to the broker once that lands. The other twelve proposal questions (PROPOSAL_APPLICATIONS_AND_PLUGINS §F) are awaiting the owner's adjustments.
 - **Remaining proposal questions (owner, 2026-12-08).** Question 3 changed: plugin subagents work in v1 on Gateway agents, Codex and Claude Code, not only Claude Code. Gateway agents get run-scoped sub-agents from plugin agent templates (`oep_run_plugin_agent`), built on the runner planned for `oep_spawn_subagent`. Codex gets agent roles through `-c agents.*` if a live check confirms it works with `--ignore-user-config`; otherwise the agent is offered as a Skill until the helper bridge lands. Gemini/Antigravity and Cursor wait. This adds about 8–12 working days. Questions 1, 2 and 4–12 follow the recommendations in PROPOSAL_APPLICATIONS_AND_PLUGINS §F.
+
+## 2026-12-08 · Plugin install core (phase 2)
+
+- **Scope.** Phase 2 of PROPOSAL_APPLICATIONS_AND_PLUGINS: parse, validate, install, update, roll back and uninstall Claude Code-format plugins (外掛). No per-agent enabling and no runtime wiring yet (phase 3). Hooks are listed and never executed. The install preview is the consent; no permission, approval or classification gate is added.
+- **Storage.** Web migration `045_agent_plugins.sql` adds `agent_plugins` (one row per plugin: version, folder, digest, file list, source, parsed details, state, previous snapshot, latest check) and `agent_plugin_components` (one row per Skill, command, agent template, MCP server, hook, LSP server, output style, workflow, monitor, theme, `bin/` file and setting, with a status and a `derived_id` left NULL until phase 3). The old Application tables, routes and the Marketplace `plugin` kind are not reused.
+- **Copy.** OEP keeps a read-only copy at `<data>/agent-plugins/<name>/<folder>/` and plugin data at `<data>/agent-plugins-data/<name>/`. The folder is the version, `<version>-<digest8>` when that version is already used with other content, or `v-<hash>` when the version is not a safe folder name. Each file has a SHA-256 and the set has one digest (sha256 of the sorted `"<sha>  <path>"` lines). A changed copy turns the plugin to `integrity-failed` until the owner reinstalls or chooses 信任目前版本 through a fresh preview.
+- **OEP rules beyond Claude Code.**
+  - Duplicate names (two Skills, commands, agents or MCP servers with the same name) are refused. Claude Code tolerates them, but OEP derives one object per name, so the result would depend on load order.
+  - Every symlink and junction is refused, whether it points inside or outside the plugin, in folders and ZIP files. Refusing all of them keeps the stored copy self-contained and avoids junction tricks on Windows.
+  - Plugin names must also match `^[a-z0-9][a-z0-9_-]{0,63}$` (case-insensitive) because the name is a folder and an ID.
+  - Limits: 5,000 files, 64 MiB in total and per archive, 1 MiB per Markdown file, path length 1,024, depth 32. ZIP64 is refused.
+- **Git.** Only public HTTPS addresses (no user name or password in the URL) and local repository paths. The fetch reuses the isolated Git runner (no hooks, no credential helpers, `core.symlinks=false`, depth 1, no submodules). Private repositories through the owner's existing Git sign-in are left for later.
+- **Updates.** Never automatic. Git sources are checked once a day with `ls-remote` and show 「有新版本」; a folder source compares digests on demand; a ZIP source cannot be checked and asks for a new file.
+- **UI and i18n.** The screen is 能力 → 外掛 with a new `agentPlugins.*` i18n namespace and `agent-plugin-*` server codes, so it does not collide with the `plugins.*` keys that phase 1 moves to 應用程式.
+- **Rejected.**
+  - Storing plugins in the Application tables (different lifecycle and the rename would have to untangle them again).
+  - Running the plugin from its source folder (later edits would change what agents run without a preview).
+  - Following symlinks that stay inside the plugin (Windows junctions and ZIP links are easy to get wrong).
+  - Last-wins for duplicate names, as Claude Code does (silent, order-dependent).
+  - Automatic updates (owner answer §F 7).
