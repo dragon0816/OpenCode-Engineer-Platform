@@ -250,12 +250,37 @@ export function geminiReadFolders(access?: HelperAccess) {
   return [...new Set(paths.map(path => isFolder(path) ? path : dirname(path)))];
 }
 
+/**
+ * The plugin profile of a Claude Code run (PROPOSAL_APPLICATIONS_AND_PLUGINS C.4, phase 4): the staged plugin views (one
+ * --plugin-dir each, also readable and never editable), the allow rule of each plugin MCP server that starts, the deny rules
+ * of tools turned off in 能力 → MCP, and the settings file with disableAllHooks when no help settings are passed.
+ */
+export type ClaudePlugins = { dirs: readonly string[]; allow: readonly string[]; deny: readonly string[]; settings?: string };
+
+/**
+ * The oldest Claude Code that gets the plugin profile. 2.1.295 made --tools and --restricted apply to tools that register
+ * after launch, as plugin Skills and MCP servers do, and stopped writing generated files into --plugin-dir folders in print
+ * mode (changelog); repeated --plugin-dir (2.1.76) and --restricted (2.1.248) are older. Checked live with 2.1.337
+ * (TASKS phase 4). An older CLI gets the mapped path.
+ */
+export const claudePluginMinimum = '2.1.295';
+
+const versionParts = (version: string) => version.split(/[.-]/).slice(0, 3).map(Number);
+/** Whether this Claude Code loads plugins natively ('native') or gets them as text ('mapped'); undefined when unknown. */
+export function claudePluginMode(version?: string): 'native' | 'mapped' | undefined {
+  if (!version || !semver.test(version.split('-')[0])) return;
+  const [major, minor, patch] = versionParts(version);
+  const [wantMajor, wantMinor, wantPatch] = versionParts(claudePluginMinimum);
+  const newer = major !== wantMajor ? major > wantMajor : minor !== wantMinor ? minor > wantMinor : patch >= wantPatch;
+  return newer ? 'native' : 'mapped';
+}
+
 // Claude Code runs without --max-turns unless a caller asks for a bounded reply (BI settings assist asks for one turn).
 /** Helpers whose CLI continues a native session by ID: `cliArgs` passes a resume ID only for these. */
 export const resumesNativeSession = (provider: Provider) => provider === 'codex_cli' || provider === 'claude_code';
 
 export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'run', turns?: number, chat?: { resume?: string }, version?: CliVersion,
-  help?: readonly string[], purpose?: 'bi-conversion', selection?: ModelSelection, access?: HelperAccess) {
+  help?: readonly string[], purpose?: 'bi-conversion', selection?: ModelSelection, access?: HelperAccess, plugins?: ClaudePlugins) {
   const extra = operation === 'run' ? accessArgs(provider, access) : accessArgs(provider);
   const resume = chat?.resume && uuid.test(chat.resume) ? chat.resume : undefined;
   const converting = purpose === 'bi-conversion';
@@ -284,16 +309,26 @@ export function cliArgs(provider: Provider, operation: 'version' | 'login' | 'ru
   }
   if (operation === 'login') return ['auth', 'status'];
   if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) throw new DelegationError('external-budget-unavailable');
+  // The plugin profile (an agent with enabled plugins) runs without --safe-mode, which would disable the plugins, and with
+  // Skills and commands on. Restricted mode, the tool list, the Bash and PowerShell denials, the web denials and the folder
+  // rules stay; hooks are off through the settings (disableAllHooks) and are left out of the views.
+  const views = plugins?.dirs ?? [];
+  const tools = plugins ? claudeTools + ',Skill' : claudeTools;
+  const allowed = [tools, ...plugins?.allow ?? [],
+    ...help ? ['mcp__oep_help__oep_help_search', 'mcp__oep_help__oep_help_read', 'mcp__oep_help__oep_status'] : []].join(',');
   return ['--print', '--input-format', 'text', '--output-format', chat ? 'stream-json' : 'json',
     ...model, ...(effort ? ['--effort', effort] : []),
     ...(chat ? ['--verbose', '--include-partial-messages'] : ['--no-session-persistence']),
     ...(resume ? ['--resume', resume] : []),
-    ...(help ? ['--disable-slash-commands', '--no-chrome'] : ['--safe-mode']),
+    ...(plugins ? ['--no-chrome'] : help ? ['--disable-slash-commands', '--no-chrome'] : ['--safe-mode']),
+    ...views.flatMap(folder => ['--plugin-dir', folder]),
     // `--add-dir` takes any number of folders, so the option after them ends the list.
-    '--restricted', ...extra.add.flatMap(folder => ['--add-dir', folder]), '--permission-mode', 'dontAsk', '--tools', claudeTools,
-    '--allowedTools', help ? claudeTools + ',mcp__oep_help__oep_help_search,mcp__oep_help__oep_help_read,mcp__oep_help__oep_status' : claudeTools,
-    ...extra.read,
-    '--disallowedTools', ...(help ? [] : ['mcp__*']), 'Bash', 'PowerShell', ...claudeWebDeny, ...extra.deny, ...(help ?? []),
+    '--restricted', ...[...extra.add, ...views].flatMap(folder => ['--add-dir', folder]), '--permission-mode', 'dontAsk', '--tools', tools,
+    '--allowedTools', allowed, ...extra.read, ...views.map(folder => `Read(${claudePathRule(folder)}/**)`),
+    '--disallowedTools', ...(help || plugins ? [] : ['mcp__*']), 'Bash', 'PowerShell', ...claudeWebDeny, ...extra.deny,
+    // The view's .mcp.json holds the servers' secrets: Claude Code reads it, the model never does.
+    ...views.flatMap(folder => [`Edit(${claudePathRule(folder)}/**)`, `Read(${claudePathRule(folder)}/.mcp.json)`]),
+    ...plugins?.deny ?? [], ...(help ?? []), ...(plugins?.settings && !help ? ['--settings', plugins.settings] : []),
     ...(turns === undefined ? [] : ['--max-turns', String(turns)])];
 }
 
@@ -322,6 +357,9 @@ export function cliArgumentChecks(provider: Provider, version?: CliVersion, help
     .map(set => provider === 'gemini_cli' && geminiPolicy?.length ? geminiRunWithPolicy(geminiPolicy, 'oep-gemini-policy.toml') : set);
   const options = (args: string[]) => [...new Set(args.filter(arg => /^--[a-z][\w-]*$/i.test(arg)))];
   const helpRun = help && cliArgs(provider, 'run', undefined, resumable ? {} : undefined, version, help);
+  // A Claude Code new enough for the plugin profile must also list its options; an older one is never given them.
+  const pluginRun = provider === 'claude_code' && claudePluginMode(version) === 'native' ? cliArgs(provider, 'run', undefined, {}, version,
+    undefined, undefined, undefined, undefined, { dirs: ['C:\\oep-plugin'], allow: [], deny: [], settings: 'settings.json' }) : [];
   if (provider === 'codex_cli') {
     const configChecks = [unique[0], ...(helpRun ? [helpRun] : [])].map(run => ({
       kind: 'config' as const, args: [...run.slice(0, run.indexOf('exec')), 'login', 'status'], listed: [],
@@ -331,7 +369,7 @@ export function cliArgumentChecks(provider: Provider, version?: CliVersion, help
       ...unique.map(set => ({ kind: 'help' as const, args: [...set.filter(arg => arg !== '-'), '--help'], listed: [] }))];
   }
   // Match help-only flags against the option listing without opening any MCP or settings files.
-  return [{ kind: 'options', args: ['--help'], listed: options([...unique.flat(), ...(helpRun ?? []),
+  return [{ kind: 'options', args: ['--help'], listed: options([...unique.flat(), ...(helpRun ?? []), ...pluginRun,
     // A project turn also passes its folder; the folder is not passed here, so only the option name is checked.
     ...(provider === 'gemini_cli' ? ['--include-directories'] : []), ...(provider === 'claude_code' ? ['--add-dir'] : [])]) },
     ...unique.map(set => ({ kind: 'help' as const, args: [...set, '--help'], listed: [] }))];
