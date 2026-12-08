@@ -3,7 +3,7 @@
 // projection with collisions and the 64-character limit, command expansion and plugin settings. Synthetic fixtures only.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -476,4 +476,60 @@ test('the allowed projects of a plugin server are the owner’s and survive ever
   enable('writer', ['synthetic-notes']);
   assert.deepEqual(server().appliesToProjects, ['default']);
   assert.equal(server().enabled, true);
+});
+
+// Phase 4: what a Claude Code helper run of an agent gets from its enabled plugins (claude-helper.ts stages it).
+test('a Claude Code helper gets only the agent’s plugins, each server with its state, and never a changed program', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  const program = syntheticProgram(root, 'runtime', 'synthetic-runtime.exe', 'synthetic runtime 1');
+  const source = pluginSource(root, { name: 'synthetic-helper', version: '1.0.0',
+    userConfig: { region: { type: 'string', title: 'Region', description: 'Synthetic region' },
+      token: { type: 'string', title: 'Token', description: 'Synthetic token', sensitive: true } } },
+  { echo: { command: program, args: ['${CLAUDE_PLUGIN_ROOT}/servers/echo.mjs'], env: { REGION: '${user_config.region}', TOKEN: '${user_config.token}' } },
+    relative: { command: program, args: ['servers/echo.mjs'] },
+    remote: { type: 'http', url: 'https://mcp.example.invalid/mcp', headers: { 'X-Region': '${user_config.region}' } } });
+  const { store, bindings, enable, paths, serverId } = setup(t, source, root);
+  assert.deepEqual(bindings.helperPlugins('writer'), []);
+  enable('writer', ['synthetic-helper']);
+  bindings.saveSettings('synthetic-helper', { region: 'north', token: 'synthetic-token-value' });
+  assert.deepEqual(bindings.helperPlugins('reader'), [], 'the other agent gets nothing');
+
+  const [plugin] = bindings.helperPlugins('writer');
+  assert.equal(plugin.name, 'synthetic-helper');
+  assert.equal(plugin.root, paths.root);
+  assert.deepEqual(plugin.settings, { region: 'north' }, 'only plain settings; the sensitive one stays in the credential store');
+  assert.deepEqual(plugin.skills.map(({ name, path }) => [name, path]), [['hello', 'skills/hello'], ['summarize', 'skills/summarize']]);
+  const state = () => Object.fromEntries(bindings.helperPlugins('writer')[0].servers.map(server => [server.name, server.state]));
+  const echo = plugin.servers.find(({ name }) => name === 'echo')!;
+  assert.equal(echo.state, 'ready');
+  // The stored copy's absolute script and the plugin variables, as a Gateway agent's server gets them (phase 3).
+  assert.deepEqual(echo.entry, { type: 'stdio', command: program, args: [paths.root + '/servers/echo.mjs'],
+    env: { CLAUDE_PLUGIN_ROOT: paths.root, CLAUDE_PLUGIN_DATA: paths.data, REGION: 'north' } });
+  assert.deepEqual(echo.secrets, [{ name: 'TOKEN', reference: credentialReference(serverId('synthetic-helper', 'echo'), 'TOKEN') }]);
+  assert.ok(!JSON.stringify(plugin.servers).includes('synthetic-token-value'), 'a secret is a credential name here, never its value');
+  assert.deepEqual(plugin.servers.find(({ name }) => name === 'remote')!.entry,
+    { type: 'http', url: 'https://mcp.example.invalid/mcp', headers: { 'X-Region': 'north' } });
+  // A relative script would run from the helper's own work folder: Claude Code ignores a plugin server's cwd.
+  assert.deepEqual(state(), { echo: 'ready', relative: 'refused', remote: 'ready' });
+
+  // The program changed after consent: the server pauses for the helper and everywhere else, and is never trusted silently.
+  const trusted = fingerprint(program).sha256;
+  writeFileSync(program, 'synthetic runtime 2, changed');
+  assert.equal(state().echo, 'program-changed');
+  const stored = store.customMcpServers().find(({ id }) => id === serverId('synthetic-helper', 'echo')) as CustomStdioMcp;
+  assert.equal(stored.enabled, false);
+  assert.equal(stored.trust?.changed, true);
+  assert.equal(stored.trust?.sha256, trusted, 'the record still describes the program the owner trusted');
+  assert.equal(state().echo, 'program-changed', 'it stays paused on the next run');
+});
+
+test('a Claude Code helper never gets a plugin whose stored copy changed; the copy is marked integrity-failed', (t) => {
+  const { bindings, registry, enable, paths } = setup(t);
+  enable('writer', ['synthetic-notes']);
+  assert.equal(bindings.helperPlugins('writer').length, 1);
+  const file = join(paths.root, 'skills', 'hello', 'SKILL.md');
+  chmodSync(file, 0o644);
+  writeFileSync(file, '---\ndescription: Changed.\n---\nChanged outside OEP.');
+  assert.deepEqual(bindings.helperPlugins('writer'), []);
+  assert.equal(registry.list().find(({ name }) => name === 'synthetic-notes')!.state, 'integrity-failed');
 });
