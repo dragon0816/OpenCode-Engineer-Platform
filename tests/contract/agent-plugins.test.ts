@@ -436,3 +436,31 @@ test('ZIP bombs and archives whose declared sizes differ from their contents are
     }
   }
 });
+
+test('ZIP entries with an absolute path, a drive letter, a backslash or an NTFS stream are refused', () => {
+  const data = new Uint8Array([65]);
+  for (const name of ['/etc/plugin.md', 'C:/plugin.md', 'c:plugin.md', 'p\\..\\escape.md', 'p/commands\\a.md', 'p/commands/a.md:hidden',
+    'p/commands/a.md::$DATA', 'p/con.md', 'p/trailing. ']) {
+    assert.match(reason(() => readPluginZip(zipSync({ 'p/.claude-plugin/plugin.json': new TextEncoder().encode('{"name":"p"}'), [name]: data }), 'p.zip')),
+      /^Path (?:cannot be stored on Windows|contains)/, name);
+  }
+});
+
+test('uninstall removes a junction in the plugin data folder without following it', (t) => {
+  const root = scratch(t);
+  const outside = join(root, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'keep.txt'), 'Outside the plugin data folder.');
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const registry = store.agentPluginRegistry(root);
+    registry.install(registry.previewFolder(join(fixtures, 'synthetic-notes'), 'owner').token, 'owner');
+    const data = join(root, 'agent-plugins-data', 'synthetic-notes');
+    mkdirSync(join(data, 'cache'), { recursive: true });
+    writeFileSync(join(data, 'cache', 'state.json'), '{}');
+    symlinkSync(outside, join(data, 'cache', 'linked'), 'junction');
+    assert.deepEqual(registry.uninstall('synthetic-notes'), { cleanupPending: false, keptData: false });
+    assert.ok(!fs.existsSync(data));
+    assert.equal(fs.readFileSync(join(outside, 'keep.txt'), 'utf8'), 'Outside the plugin data folder.');
+  } finally { store.close(); }
+});
