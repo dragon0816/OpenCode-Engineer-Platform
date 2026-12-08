@@ -3999,3 +3999,21 @@ Branch `t3/cross-ai-handoff-context`. Owner decision of the same day: when the o
 - **Attention target.** The desktop shell and the workbench accept `{view: application, application}` as the same page as `{view: plugin, plugin}` for one release. The service keeps sending `plugin` in this release so an older shell keeps working.
 - **Upgrade proof.** `tests/e2e/application-upgrade.test.ts` installs BI Knowledge and Knowledge-Base with the 1.0.54 source (`6be9370`, `OEP_PREVIOUS_REF` overrides), opens them with this build on both routes, then rolls back to 1.0.54. It extracts the older source under `dist/previous-source` so the older code uses this checkout's packages.
 - **Rejected.** Renaming DOM IDs and storage keys now (larger diff, no visible gain, and a rollback would need the old keys); sending `application` to the Marketplace before it is advertised (the deployed server would refuse the submission); a redirect from `/api/plugins` (older pages post bodies, which a redirect does not keep reliably).
+
+## 2026-12-08 · Knowledge-Base Application owner requests
+
+Owner answers to the ten questions in [PROPOSAL_KB_SOURCES_OWNER_REQUESTS](design/PROPOSAL_KB_SOURCES_OWNER_REQUESTS.md).
+
+- **Source block (Q1).** It moves to the top of the page: pressing 來源 collapses the other bars, puts the block right under the Knowledge-Base row and focuses 來源類型. A dialog was rejected because it needs a new view for no gain.
+- **Conversion Skills (Q2, Q3).**
+  - An imported conversion Skill belongs to the Knowledge Base it was imported into, and is shared by ZIP. Library-wide sharing was rejected, because changing one would affect every Knowledge Base.
+  - This round adds authoring by chat in the domain project. It comes after the template ZIP and readable script errors.
+- **External helpers on confidential Knowledge Bases (Q4): changed from the recommendation.** Confidential Knowledge Bases and domains may use Claude Code, Codex or Cursor for conversion and extraction. The user decides, and the UI names the provider that will receive the text. The owner also chose not to audit the existing conversion-helper path for a confidential check.
+- **Helper extraction (Q5, Q6).**
+  - Up to 12 chunks per helper run.
+  - Conversion and extraction each choose their own helper, from the same list.
+- **HTML attachments (Q7–Q10).**
+  - Attachments are for display only. Q&A does not cite them; content that must be cited is imported as a source.
+  - External images are downloaded when the file is attached, and viewing never contacts the vendor.
+  - Attachments travel with publish to the OEP Knowledge Service, up to 2 MiB per file and 16 MiB per version.
+  - v1 attaches by manual upload and from an imported HTML source. Agent-generated attachments come later.

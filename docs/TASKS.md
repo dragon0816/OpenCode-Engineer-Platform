@@ -2101,3 +2101,13 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] 2026-12-08 plugin acceptance on isolated 1.0.54 (Run B, Claude Code): project 1/1; build partial (`project-folder-conflict` on new nested folders, passed after the folders were pre-created; helper cannot run info/validate/pack by design, so they were run in the Terminal tab); install from file passed (SHA-256 matched through the API, preview shows none); run failed (`isolation-unavailable` from non-default LOCALAPPDATA/TEMP). Run A (Gateway) not run: the local Gateway was not running. Fixes delegated.
 - [x] 2026-12-08 plugin acceptance Run A (Gateway agent, `claude-sonnet-5` alias, which this gateway maps to an upstream GPT model) on isolated 1.0.54: 3 of 4 passed. The agent ran info, template copy, validate and pack itself through `oep_terminal` in one 48.5 s turn and replied in Chinese. Install passed with a matching SHA-256 (pack output, Get-FileHash and install record). Run failed with the known `isolation-unavailable`, fixed on main in `af90a57`. Re-run both runs on the next build.
 - [ ] Isolated installs connect to the owner's real Telegram bot. Run A confirmed this, so it is no longer unverified. Stopped by unassigning the bot in the isolated install. Settings also write the Gateway to fixed Credential Manager names (`OEP/Gateway/*`), so isolated runs must pass the Gateway through environment variables only.
+
+## 2026-12-08 Knowledge-Base Application owner requests
+
+[Decisions](DECISIONS.md#2026-12-08--knowledge-base-application-owner-requests) · [Proposal](design/PROPOSAL_KB_SOURCES_OWNER_REQUESTS.md)
+
+- [ ] 1. Source block at the top of the page.
+- [ ] 2a. Conversion Skill template ZIP, one entry convention, readable script errors, save-default hint.
+- [ ] 3. Helper extraction (12 chunks per run, same verbatim validation, provider shown; confidential allowed).
+- [ ] 2b. Author conversion Skills by chat in the domain project.
+- [ ] 4. HTML attachments on cards and Dashboard (display only, images localized, published within 2/16 MiB, manual upload and from HTML source).
