@@ -1998,7 +1998,7 @@ export default {
   'server.agent-plugin-wrong-plugin': 'The chosen source is a different plugin: {reason}',
   'server.agent-plugin-unchanged': 'The plugin’s stored copy has not changed.',
   'server.agent-plugin-managed': 'This item belongs to the plugin {plugin}. Turn the whole plugin on or off under Plugins in the agent settings.',
-  'server.agent-plugin-command-changed': 'The plugin was turned off, removed or updated after the plugin command {command} was sent, so it did not run. Send the command again.',
+  'server.agent-plugin-command-changed': 'The plugin was turned off, removed or updated after the plugin command was sent, so it did not run. Send the command again.',
   'applications.events-declared': 'Events this Application can send',
   'applications.event-owner': 'Notify the owner',
   'applications.event-assistant': 'Send to assistant {assistant}',

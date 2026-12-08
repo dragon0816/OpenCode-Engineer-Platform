@@ -2840,7 +2840,7 @@ export class ChatService {
       const admitted = readScope();
       // A /plugin:command that waited in the queue runs only if its plugin is still enabled here and unchanged.
       if (input.pluginCommand && !this.ledger.pluginBindings?.commandCurrent(owner.agentID, input.pluginCommand)) {
-        throw new HttpError(409, 'agent-plugin-command-changed', { command: `/${input.pluginCommand.plugin}:${input.pluginCommand.command}` });
+        throw new HttpError(409, 'agent-plugin-command-changed');
       }
       const canWriteWorkbook = allowedModelTool(admitted.permissions, writeWorkbookTool);
       if (input.workbook && !canWriteWorkbook) throw new HttpError(403, 'workbook-capability-disabled');
@@ -3709,7 +3709,10 @@ export class ChatService {
           error = evidence.succeeded ? undefined : calls.some(call => call.status !== 200) ? await modelTurnFailure(calls) :
             'OpenCode ended the turn before it produced a final answer';
         }
-      } else if (reason instanceof HttpError) error = reason.message;
+      } else if (reason instanceof HttpError) {
+        // The run keeps this one by its code, so the conversation shows why the queued plugin command did not run.
+        error = reason.detail.code === 'agent-plugin-command-changed' ? reason.detail.code : reason.message;
+      }
       else if (reason instanceof SubmissionUnsent) error = 'turn-not-sent';
       else if (this.stop.signal.aborted) error = 'OEP stopped before this turn could finish';
       else error = input.workbook || workbookWritten ? 'Workbook data could not be verified. The model must write valid workbook data' : 'The turn could not be completed';
