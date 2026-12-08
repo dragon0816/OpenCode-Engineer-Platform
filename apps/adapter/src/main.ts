@@ -119,6 +119,7 @@ import { grantKnowledgeUse, publishReviewEdition, reviewBuilder, reviewExport, w
 import { LocalKnowledgeEditions } from './knowledge-local.ts';
 import { AttachmentStore, attachmentStoreFile } from './knowledge-attachments/store.ts';
 import type { ImageTransport } from './knowledge-attachments/images.ts';
+import { editionAttachmentTargets } from './knowledge-attachments/targets.ts';
 import { WorkflowService } from './runs/workflow-service.ts';
 import { WorkflowAuthoring } from './runs/workflow-authoring.ts';
 import { sharePlatformManagement } from './http/share-platform.ts';
@@ -610,9 +611,13 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     return attachmentStore && revision ? attachmentStore.resolve(vault, revision,
       review => runtime.knowledge!.reviewStore.reviewStatus(review)?.publication) : undefined;
   };
+  // Only attachments whose card or category the active edition still has: a Dashboard of a deleted category is not offered.
   const libraryAttachments = (vault: string) => {
     const edition = libraryEdition(vault);
-    return edition ? attachmentStore!.list(vault, edition) : [];
+    const snapshot = edition && runtime.knowledge!.reviewStore.snapshot(vault);
+    if (!snapshot) return [];
+    const live = editionAttachmentTargets(snapshot);
+    return attachmentStore!.list(vault, edition).filter(({ target }) => live(target));
   };
   const sourceOwns = (vault: string) => vault.startsWith(sourceVaultPrefix) || Boolean(sourceExtraction?.ownsPreviousBuild(vault));
   if (extraction) extraction.otherBuilderOwns = sourceOwns;

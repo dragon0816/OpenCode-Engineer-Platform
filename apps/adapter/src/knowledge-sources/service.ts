@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, normalize, parse } from 'node:path';
 import { defaultWindowDays, GitEditionError, projectEdition } from '../../../../packages/knowledge/src/git/edition.ts';
-import { editionDomains, PortableError, readPortable } from '../../../../packages/knowledge/src/portable.ts';
+import { PortableError, readPortable } from '../../../../packages/knowledge/src/portable.ts';
 import { identifier, sha256, type Snapshot } from '../../../../packages/knowledge/src/snapshot.ts';
 import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts';
 import type { DocumentExtraction } from '../bi/document-extraction.ts';
@@ -11,6 +11,7 @@ import { GitError, GitRunner, type GitCredential } from '../knowledge-git/git.ts
 import { windowsCredentials } from '../runs/custom-mcp-credentials.ts';
 import { projectCredential } from '../runs/project-repository.ts';
 import { WorkspacePathError } from '../runs/workspace.ts';
+import { editionAttachmentTargets } from '../knowledge-attachments/targets.ts';
 import { observedFolder, readFolder, readPackage, SourceError, stageFolder } from './folder.ts';
 import { AttachmentSecretError, gitBranch, SourceDivergence, SourceGit, sourceRemote, type CompanionBundle, type EditionFolder } from './git.ts';
 import { projectAttachments, type AttachmentBinding } from '../../../../packages/knowledge/src/bi/attachments.ts';
@@ -66,10 +67,7 @@ const sameBinding = (a: AttachmentBinding, b: AttachmentBinding) =>
 
 /** Attachment targets that exist in an edition: its cards, its categories and the whole-base Dashboard. */
 function editionTargets({ snapshot, portable }: EditionFolder) {
-  const cards = new Set(snapshot.cards.map(({ id }) => id));
-  const domains = new Set(editionDomains(snapshot, readPortable(portable).domains).map(({ id }) => id));
-  return (target: string) => target === 'dashboard:' || target.startsWith('card:') && cards.has(target.slice(5)) ||
-    target.startsWith('dashboard:') && domains.has(target.slice(10));
+  return editionAttachmentTargets(snapshot, readPortable(portable).domains);
 }
 
 export class KnowledgeSources {

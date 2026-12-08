@@ -55,6 +55,7 @@ import { AttachmentError, attachmentName, attachmentTarget, attachmentText } fro
 import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { localizeImages, type ImageTransport } from '../knowledge-attachments/images.ts';
 import { AttachmentSecretFound, findAttachmentProblem } from '../knowledge-attachments/scan.ts';
+import { editionAttachmentTargets, liveAttachmentTargets } from '../knowledge-attachments/targets.ts';
 
 type Knowledge = NonNullable<Runtime['knowledge']>;
 type FileKind = 'pdf' | 'html' | 'text' | 'image' | OfficeFormat;
@@ -826,6 +827,17 @@ export class DocumentExtraction {
       relationships: draft.relationships.filter(({ from, to }) => cardIds.has(from) && cardIds.has(to)) });
   }
 
+  /** The attachment targets that still have their card or category in a submitted draft. */
+  private draftAttachmentTargets(draft: Pending['draft']) {
+    if ('repositorySnapshot' in draft) return editionAttachmentTargets(draft.repositorySnapshot);
+    const parent = this.knowledge.reviewStore.snapshot(draft.vault.id);
+    const removed = new Set([...draft.removeCards, ...draft.updateCards.map(({ id }) => id)]);
+    const cards = [...(parent?.cards ?? []).filter(({ id }) => !removed.has(id)), ...draft.updateCards, ...draft.addCards];
+    const legacy = parent?.schema.document.domain;
+    return liveAttachmentTargets(cards.map(({ id }) => id), [...draft.biEdition?.domains ?? [], ...domainList(parent?.schema.document.domains),
+      ...cards.flatMap(card => cardDomains(card as Snapshot['cards'][number], legacy))].map(({ id }) => id));
+  }
+
   private withWorkingDeletions(snapshot?: Snapshot) {
     if (!snapshot) return;
     return removeWorkingItems(snapshot, this.knowledge.reviewStore.biWorkingDeletions(snapshot.vault.id).items);
@@ -884,7 +896,10 @@ export class DocumentExtraction {
     const attachmentEdition = this.attachments && !preview && !options.preview ?
       edition === 'working' ? editions.working && 'working' : this.attachments.resolve(target.vault, snapshot.publication.revision,
         review => this.knowledge.reviewStore.reviewStatus(review)?.publication) : undefined;
-    const attached = attachmentEdition ? new Map(this.attachments!.list(target.vault, attachmentEdition).map(item => [item.target, item])) : undefined;
+    // A published edition shows only the attachments whose card or category it still has.
+    const live = attachmentEdition && attachmentEdition !== 'working' ? editionAttachmentTargets(snapshot) : () => true;
+    const attached = attachmentEdition ? new Map(this.attachments!.list(target.vault, attachmentEdition).filter(item => live(item.target))
+      .map(item => [item.target, item])) : undefined;
     Object.assign(result, attached && { attachments: { edition: attachmentEdition, canEdit: attachmentEdition === 'working',
       dashboard: attached.get('dashboard:' + (options.domain ?? '')) ?? null,
       ...(attachmentEdition === 'working' && { removedAll: this.attachments!.removedAll(target.vault, 'working') }) } });
@@ -1510,7 +1525,9 @@ export class DocumentExtraction {
 
   attachment(targetId: unknown, edition: unknown, targetName: unknown) {
     const scope = this.attachmentScope(targetId, edition);
-    const stored = this.attachments!.read(scope.target.vault, scope.edition, attachmentTarget(targetName));
+    const name = attachmentTarget(targetName);
+    const stored = scope.edition === 'working' || editionAttachmentTargets(scope.snapshot)(name) ?
+      this.attachments!.read(scope.target.vault, scope.edition, name) : undefined;
     if (!stored) throw new AttachmentError('attachment-invalid');
     return { name: stored.name, base64: stored.bytes.toString('base64') };
   }
@@ -1957,8 +1974,9 @@ export class DocumentExtraction {
       this.workspaces.save({ ...working, snapshot: pending.draft.repositorySnapshot }, working.version);
     }
     delete stored.pending;
-    // The review shows, and its publication keeps, the attachments the draft had when it was submitted.
-    this.attachments?.copy(pending.draft.vault.id, 'working', 'review:' + pending.id);
+    // The review shows, and its publication keeps, the attachments the draft had when it was submitted, except those of
+    // cards and categories the draft deleted.
+    this.attachments?.copy(pending.draft.vault.id, 'working', 'review:' + pending.id, this.draftAttachmentTargets(pending.draft));
     this.recordReview(stored, pending.id, pending.receipt);
     return this.status(id)!;
   }

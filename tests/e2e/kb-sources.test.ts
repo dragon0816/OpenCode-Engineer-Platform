@@ -19,6 +19,7 @@ import { gitSnapshot } from '../fixtures/knowledge/git.ts';
 import { hostedKnowledge, memoryCredentials } from '../fixtures/knowledge/openlab.ts';
 import { attachmentImageServer } from '../fixtures/knowledge/attachment-images.ts';
 import type { ImageTransport } from '../../apps/adapter/src/knowledge-attachments/images.ts';
+import { AttachmentStore, attachmentStoreFile } from '../../apps/adapter/src/knowledge-attachments/store.ts';
 import { operator } from '../fixtures/knowledge/kb-server.ts';
 import { syntheticMarketplace } from '../fixtures/knowledge/marketplace.ts';
 import { certificate } from '../../apps/kb-server/src/certificate.ts';
@@ -601,9 +602,21 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
         const prepared = await runtime<{ id: string }>('bi.prepareworkspace', { vault: workspace.id, version: workspace.version });
         const { reviewId } = await runtime<{ reviewId: string }>('bi.submit', { id: prepared.id });
         writer.knowledge.reviewStore.decideReview(reviewId, 0, 'approved');
+        submitted = reviewId;
         return writer.knowledge.reviewStore.publishReview(reviewId).revision;
       };
+      let submitted = '';
+      // A card and a category deleted from the draft after their pages were attached leave rows in the draft's store; they
+      // are never copied into the review, pushed, or offered by the Library.
+      const attachmentRows = new AttachmentStore(join(writerRoot, attachmentStoreFile));
+      for (const target of ['card:deleted-synthetic-card', 'dashboard:deleted-synthetic-category']) {
+        attachmentRows.put(binding.vault, 'working', target, 'orphan.html', Buffer.from('<p>Synthetic orphan</p>'), { localized: 0, failed: 0, kept: 0 });
+      }
       const attachedRevision = await publishDraft();
+      const reviewed = attachmentRows.list(binding.vault, 'review:' + submitted).map(({ target }) => target);
+      assert.equal(reviewed.length, 2, reviewed.join(', '));
+      assert.ok(reviewed.includes('dashboard:') && reviewed.some(target => target.startsWith('card:') && !target.includes('deleted-synthetic')), reviewed.join(', '));
+      attachmentRows.close();
       await click(browser, '#bi-builder-view-build');
 
       await press(browser, '#kb-git-refresh');
@@ -629,6 +642,13 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
       }, 30_000);
       assert.deepEqual(browsed.dashboards.map(({ target, name }: { target: string; name: string }) => [target, name]),
         [['dashboard:', 'attachment-anchors.html']]);
+      // A received edition that still holds the page of a category it no longer has (sent by an older OEP) does not offer it.
+      const readerRows = new AttachmentStore(join(root, 'b' + caseIndex, attachmentStoreFile));
+      readerRows.put(receivedVault, attachedRevision, 'dashboard:deleted-synthetic-category', 'orphan.html', Buffer.from('<p>Synthetic orphan</p>'),
+        { localized: 0, failed: 0, kept: 0 });
+      readerRows.close();
+      const rebrowsed = await (await readerAPI.post('/api/knowledge/browse', { vault: receivedVault })).json();
+      assert.deepEqual(rebrowsed.attachments.dashboards.map(({ target }: { target: string }) => target), ['dashboard:']);
       await press(readerBrowser, '#kb-live-sources li button');
       await readerBrowser.ready(`document.querySelector('#knowledge-browser')?.checkVisibility() && !document.querySelector('#vault').disabled`);
       await fill(readerBrowser, '#knowledge-fts input', 'browserbeacon');
