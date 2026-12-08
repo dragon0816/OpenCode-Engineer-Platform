@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { AttachmentError, attachmentBranch, attachmentFileLimit, projectAttachments, readAttachmentBundle }
+  from '../../packages/knowledge/src/bi/attachments.ts';
+import { sha256, type Snapshot } from '../../packages/knowledge/src/snapshot.ts';
+import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
+import { readPortable, writePortable } from '../../packages/knowledge/src/portable.ts';
+import { AttachmentStore } from '../../apps/adapter/src/knowledge-attachments/store.ts';
+import { fetchImage, ImageRefused, imageURL, localizeImages } from '../../apps/adapter/src/knowledge-attachments/images.ts';
+import { GitRunner } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { readTree } from '../../apps/adapter/src/knowledge-git/tree.ts';
+import { gitBranch, gitBranchName } from '../../apps/adapter/src/knowledge-sources/git.ts';
+import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
+import { gitSnapshot } from '../fixtures/knowledge/git.ts';
+import { attachmentImageServer, attachmentPng } from '../fixtures/knowledge/attachment-images.ts';
+
+const fixtureHTML = readFileSync(new URL('../fixtures/knowledge/attachment-anchors.html', import.meta.url), 'utf8');
+const binding = { repositoryId: 'synthetic-kb', revision: 'edition-2', payloadSha256: 'a'.repeat(64) };
+const page = (text: string) => Buffer.from(`<!doctype html><title>${text}</title><p id="top">${text}</p><a href="#top">Top</a>`);
+
+// Cleanup runs after the test's own closers, so open database files never block removing the folder.
+function scratch(context: TestContext, ...closers: (() => unknown)[]) {
+  const parent = resolve('.phase0');
+  mkdirSync(parent, { recursive: true });
+  const root = mkdtempSync(join(parent, 'attachments-'));
+  context.after(async () => {
+    for (const close of closers) await close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { root, closing: (close: () => unknown) => closers.push(close) };
+}
+const issue = (expected: string) => (error: unknown) => error instanceof AttachmentError && error.issue === expected;
+
+test('attachment bundles bind one edition, share identical files and refuse tampering', () => {
+  const shared = page('Shared synthetic page');
+  const items = [
+    { target: 'dashboard:', name: 'overview.html', bytes: page('Synthetic overview') },
+    { target: 'card:card-b', name: 'b.html', bytes: shared },
+    { target: 'card:card-a', name: 'a.html', bytes: shared },
+  ];
+  const files = projectAttachments(binding, items);
+  // One manifest and one file per distinct page, so identical attachments travel once.
+  assert.deepEqual([...files.keys()].sort(), ['files/' + sha256(page('Synthetic overview')) + '.html', 'files/' + sha256(shared) + '.html', 'manifest.json'].sort());
+  const manifest = JSON.parse(files.get('manifest.json')!.toString());
+  assert.deepEqual(manifest.attachments.map(({ target }: { target: string }) => target), ['card:card-a', 'card:card-b', 'dashboard:']);
+  assert.equal(manifest.format, 'oep-kb-attachments/1');
+  const read = readAttachmentBundle(files, binding)!;
+  assert.deepEqual(read.map(({ target, name }) => [target, name]), [['card:card-a', 'a.html'], ['card:card-b', 'b.html'], ['dashboard:', 'overview.html']]);
+  assert.ok(read[0].bytes.equals(shared));
+
+  // A bundle pushed for another edition is skipped, not applied to this one.
+  assert.equal(readAttachmentBundle(files, { ...binding, revision: 'edition-3' }), undefined);
+  assert.equal(readAttachmentBundle(files, { ...binding, payloadSha256: 'b'.repeat(64) }), undefined);
+
+  const tampered = new Map(files);
+  tampered.set('files/' + sha256(shared) + '.html', page('Changed synthetic page'));
+  assert.throws(() => readAttachmentBundle(tampered, binding), issue('attachment-bundle-invalid'));
+  const extra = new Map(files);
+  extra.set('files/' + 'c'.repeat(64) + '.html', shared);
+  assert.throws(() => readAttachmentBundle(extra, binding), issue('attachment-bundle-invalid'));
+  const reformatted = new Map(files);
+  reformatted.set('manifest.json', Buffer.from(JSON.stringify(manifest, null, 2) + '\n'));
+  assert.throws(() => readAttachmentBundle(reformatted, binding), issue('attachment-bundle-invalid'));
+  const unknownKey = new Map(files);
+  unknownKey.set('manifest.json', Buffer.from(JSON.stringify({ ...manifest, script: true }) + '\n'));
+  assert.throws(() => readAttachmentBundle(unknownKey, binding), issue('attachment-bundle-invalid'));
+
+  // 2 MiB per file and 16 MiB per edition.
+  const big = Buffer.alloc(attachmentFileLimit + 1, 'a');
+  assert.throws(() => projectAttachments(binding, [{ target: 'dashboard:', name: 'big.html', bytes: big }]), issue('attachment-too-large'));
+  const near = (index: number) => Buffer.concat([Buffer.from(`<p>${index}</p>`), Buffer.alloc(attachmentFileLimit - 32, 'b')]);
+  assert.throws(() => projectAttachments(binding, Array.from({ length: 9 }, (_, index) =>
+    ({ target: 'card:card-' + index, name: index + '.html', bytes: near(index) }))), issue('attachment-edition-limit'));
+  assert.throws(() => projectAttachments(binding, [{ target: 'dashboard:', name: 'x.html', bytes: Buffer.from([0xff, 0xfe, 0x00]) }]),
+    issue('attachment-invalid'));
+  assert.throws(() => projectAttachments(binding, [{ target: 'card:../x', name: 'x.html', bytes: shared }]), issue('attachment-invalid'));
+});
+
+test('editions stay readable by older OEP because attachments never enter the edition', async context => {
+  const { root } = scratch(context);
+  // The edition formats refuse unknown content, which is why attachments travel on a separate branch.
+  const snapshot = gitSnapshot('edition-1', '2026-12-01T00:00:00.000Z');
+  const portable = writePortable(snapshot as Snapshot, { classification: 'unclassified' });
+  assert.equal(readPortable(portable).snapshot.publication.revision, 'edition-1');
+  const extended = Buffer.concat([portable, Buffer.from('attachments')]);
+  assert.throws(() => readPortable(extended));
+  const git = new GitRunner(join(root, 'git'));
+  const repository = join(root, 'edition.git');
+  await git.run(['init', '--bare', '--template=', '--initial-branch=main', repository]);
+  const blob = (await git.run(['hash-object', '-w', '--stdin'], { gitDir: repository, input: page('Synthetic') })).toString().trim();
+  const folder = (await git.run(['mktree'], { gitDir: repository, input: `100644 blob ${blob}\t${sha256(page('Synthetic'))}.html\n` }))
+    .toString().trim();
+  const tree = (await git.run(['mktree'], { gitDir: repository, input: `040000 tree ${folder}\tfiles\n` })).toString().trim();
+  const commit = (await git.run(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', tree, '-m', 'Synthetic'],
+    { gitDir: repository })).toString().trim();
+  await assert.rejects(readTree(git, repository, commit), /knowledge-git-invalid|tree entry/);
+  assert.equal((await readTree(git, repository, commit, undefined, false, path => path.startsWith('files/'))).size, 1);
+
+  // Branch names in the reserved prefix are never offered for editions.
+  assert.throws(() => gitBranch(attachmentBranch('main')), (error: unknown) => sourceFailure(error).issue === 'git-branch');
+  assert.equal(gitBranch('main'), 'main');
+  // Service listings and events still carry the companion branch, so its name stays valid there.
+  assert.equal(gitBranchName(attachmentBranch('main')), 'oep-attachments/main');
+  assert.throws(() => gitBranchName('../main'), (error: unknown) => sourceFailure(error).issue === 'git-branch');
+});
+
+test('attaching downloads external images over HTTPS only and keeps refused ones as placeholders', async context => {
+  const { root, closing } = scratch(context);
+  const server = attachmentImageServer(root);
+  closing(() => server.close());
+  await server.ready;
+  const signal = AbortSignal.timeout(30_000);
+
+  const result = await localizeImages(fixtureHTML, signal, server.transport);
+  assert.deepEqual({ localized: result.localized, failed: result.failed, kept: result.kept }, { localized: 1, failed: 1, kept: 0 });
+  assert.match(result.html, new RegExp(`<img alt="Synthetic chart" width="4" height="4" src="data:image/png;base64,${attachmentPng.toString('base64').replaceAll('+', '\\+')}">`));
+  assert.match(result.html, /<img alt="\[secret\.png\]">/);
+  assert.doesNotMatch(result.html, /example\.test/);
+  // The private host was refused before any connection; only the public one was contacted.
+  assert.deepEqual(server.requests, ['images.example.test/chart.png']);
+  // Everything else in the page is unchanged, including all in-page links.
+  assert.equal(result.html.match(/href="#/g)?.length, fixtureHTML.match(/href="#/g)?.length);
+
+  const refused = async (url: string, reason: ImageRefused['reason']) => {
+    await assert.rejects(fetchImage(url, server.transport, signal), (error: unknown) => error instanceof ImageRefused && error.reason === reason, url);
+  };
+  server.requests.length = 0;
+  await refused('http://images.example.test/a.png', 'scheme');
+  await refused('\\\\fileserver\\share\\a.png', 'scheme');
+  await refused('//fileserver/share/a.png', 'scheme');
+  await refused('file:///C:/a.png', 'scheme');
+  await refused('C:\\images\\a.png', 'scheme');
+  // Assembled at runtime: the repository's secret scan refuses literal credentials in URLs.
+  await refused('https://' + ['user', 'synthetic'].join(':') + '@images.example.test/a.png', 'scheme');
+  await refused('https://images.example.test:8443/a.png', 'scheme');
+  await refused('https://127.0.0.1/a.png', 'address');
+  await refused('https://[::1]/a.png', 'address');
+  await refused('https://private.example.test/a.png', 'address');
+  await refused('https://loopback.example.test/a.png', 'address');
+  await refused('https://link-local.example.test/a.png', 'address');
+  await refused('https://mixed.example.test/a.png', 'address');
+  assert.deepEqual(server.requests, [], 'refused addresses are never contacted');
+  await refused('https://redirect-http.example.test/a.png', 'scheme');
+  await refused('https://redirect-private.example.test/a.png', 'address');
+  await refused('https://big.example.test/a.png', 'size');
+  await refused('https://text.example.test/a.png', 'type');
+  await refused('https://fake.example.test/a.png', 'type');
+  const redirected = await fetchImage('https://redirect-ok.example.test/a.png', server.transport, signal);
+  assert.ok(redirected.bytes.equals(attachmentPng));
+  assert.equal(imageURL('chart.png', new URL('https://images.example.test/report/')).href, 'https://images.example.test/report/chart.png');
+
+  // Inline raster images stay; lazy-loading and responsive sources are replaced, never kept as remote references.
+  const mixed = await localizeImages(`<img src="data:image/png;base64,${attachmentPng.toString('base64')}" alt="inline">` +
+    '<img data-src="https://images.example.test/lazy.png" src="placeholder.gif" srcset="https://private.example.test/x.png 2x" onerror="x()">', signal, server.transport);
+  assert.equal(mixed.kept, 1);
+  assert.equal(mixed.localized, 1);
+  assert.doesNotMatch(mixed.html, /srcset|onerror|example\.test|placeholder\.gif/);
+});
+
+test('the attachment store follows draft, review and publication, and stays within the limits', context => {
+  const { root, closing } = scratch(context);
+  const store = new AttachmentStore(join(root, 'knowledge-attachments.sqlite'));
+  closing(() => store.close());
+  const vault = 'synthetic-vault';
+  const images = { localized: 1, failed: 1, kept: 0 };
+  assert.deepEqual(store.list(vault, 'working'), []);
+  store.put(vault, 'working', 'card:card-a', 'first.html', page('First'), images);
+  const replaced = store.put(vault, 'working', 'card:card-a', 'second.html', page('Second'), images);
+  assert.equal(replaced.name, 'second.html');
+  store.put(vault, 'working', 'dashboard:', 'overview.html', page('Overview'), images);
+  assert.deepEqual(store.list(vault, 'working').map(({ target, name }) => [target, name]), [['card:card-a', 'second.html'], ['dashboard:', 'overview.html']]);
+
+  // Submitting freezes the draft's attachments for the review; later draft edits do not change it.
+  store.copy(vault, 'working', 'review:review-1');
+  assert.equal(store.remove(vault, 'working', 'dashboard:'), true);
+  assert.equal(store.remove(vault, 'working', 'dashboard:'), false);
+  const publications = new Map([['review-1', 'edition-2']]);
+  assert.equal(store.resolve(vault, 'edition-2', review => publications.get(review)), 'edition-2');
+  assert.deepEqual(store.list(vault, 'edition-2').map(({ target }) => target), ['card:card-a', 'dashboard:']);
+  assert.ok(store.read(vault, 'edition-2', 'card:card-a')!.bytes.equals(page('Second')));
+  assert.deepEqual(store.items(vault, 'edition-2', () => undefined).map(({ name }) => name), ['second.html', 'overview.html']);
+  assert.deepEqual(store.list(vault, 'working').map(({ target }) => target), ['card:card-a']);
+
+  // A received bundle replaces that edition as a whole.
+  store.replace(vault, 'edition-3', [{ target: 'dashboard:', name: 'received.html', bytes: page('Received') }]);
+  store.replace(vault, 'edition-3', [{ target: 'card:card-z', name: 'again.html', bytes: page('Again') }]);
+  assert.deepEqual(store.list(vault, 'edition-3').map(({ target }) => target), ['card:card-z']);
+
+  assert.throws(() => store.put(vault, 'working', 'card:card-b', 'big.html', Buffer.alloc(attachmentFileLimit + 1, 'a'), images),
+    issue('attachment-too-large'));
+  const near = (index: number) => Buffer.concat([Buffer.from(`<p>${index}</p>`), Buffer.alloc(attachmentFileLimit - 32, 'b')]);
+  for (let index = 0; index < 8; index++) store.put(vault, 'working', 'card:card-' + index, index + '.html', near(index), images);
+  assert.throws(() => store.put(vault, 'working', 'card:card-8', '8.html', near(8), images), issue('attachment-edition-limit'));
+  assert.equal(store.list(vault, 'working').some(({ target }) => target === 'card:card-8'), false);
+  assert.throws(() => store.put(vault, 'working', 'other:x', 'x.html', page('X'), images), issue('attachment-invalid'));
+  assert.throws(() => store.list(vault, '../x'), issue('attachment-invalid'));
+});
+
+test('Git publishing pushes attachments on a companion branch before the edition, and only when they change', async context => {
+  const { root, closing } = scratch(context);
+  const store = new KnowledgeStore(join(root, 'knowledge.sqlite'));
+  const attachments = new AttachmentStore(join(root, 'knowledge-attachments.sqlite'));
+  closing(() => { attachments.close(); store.close(); });
+  const sources = new KnowledgeSources(root, store, { domains: () => [], secret: () => false });
+  sources.attachments = attachments;
+  const git = new GitRunner(join(root, 'git'));
+  const remote = join(root, 'remote.git');
+  await git.run(['init', '--bare', '--template=', '--initial-branch=main', remote]);
+  const created = await sources.create({ kind: 'git', mode: 'init', remote }, (id: string, snapshot?: Snapshot) =>
+    ({ id, title: snapshot?.vault.title ?? 'Synthetic', version: 0, allowModel: false, conflicts: 0, offset: 0, choice: 'synthetic', cards: [] }));
+  const { vault } = created.binding!;
+  const snapshot = gitSnapshot('edition-1', '2026-12-01T00:00:00.000Z');
+  snapshot.vault.id = vault;
+  store.import(snapshot, Buffer.from(vault + 'edition-1'));
+  attachments.put(vault, 'edition-1', 'dashboard:', 'overview.html', page('Synthetic overview'), { localized: 0, failed: 0, kept: 0 });
+  await sources.author(vault, 'save', { revision: 'edition-1' });
+  await sources.author(vault, 'commit', { message: 'Publish synthetic edition' });
+  await sources.author(vault, 'push', {});
+  const refs = async () => Object.fromEntries((await git.text(['ls-remote', remote], { localTransport: true })).split('\n').filter(Boolean)
+    .map(line => line.split('\t').reverse()).filter(([ref]) => ref !== 'HEAD'));
+  const pushed = await refs();
+  assert.deepEqual(Object.keys(pushed).sort(), ['refs/heads/main', 'refs/heads/oep-attachments/main']);
+  const files = await readTree(git, remote, pushed['refs/heads/oep-attachments/main'], undefined, false, path => /^(manifest\.json|files\/)/.test(path));
+  const manifest = JSON.parse(files.get('manifest.json')!.toString());
+  assert.equal(manifest.revision, 'edition-1');
+  assert.equal(manifest.attachments[0].name, 'overview.html');
+  // The edition branch is exactly what an older OEP reads: no attachment files inside it.
+  const edition = await readTree(git, remote, pushed['refs/heads/main']);
+  assert.equal([...edition.keys()].some(path => path.startsWith('files/') || path.includes('attachment')), false);
+
+  // Pushing again without changes leaves the companion commit alone.
+  await sources.author(vault, 'push', {});
+  assert.deepEqual(await refs(), pushed);
+  // A published edition without attachments still records that it has none, so subscribers drop the old ones.
+  const next = gitSnapshot('edition-2', '2026-12-02T00:00:00.000Z');
+  next.vault.id = vault;
+  store.import(next, Buffer.from(vault + 'edition-2'));
+  await sources.author(vault, 'save', { revision: 'edition-2' });
+  await sources.author(vault, 'commit', { message: 'Advance synthetic edition' });
+  await sources.author(vault, 'push', {});
+  const advanced = await refs();
+  assert.notEqual(advanced['refs/heads/oep-attachments/main'], pushed['refs/heads/oep-attachments/main']);
+  const emptied = await readTree(git, remote, advanced['refs/heads/oep-attachments/main'], undefined, false, path => /^(manifest\.json|files\/)/.test(path));
+  assert.deepEqual(JSON.parse(emptied.get('manifest.json')!.toString()).attachments, []);
+  assert.equal((await git.text(['rev-list', '--count', advanced['refs/heads/oep-attachments/main']], { gitDir: remote })), '2');
+  // Older OEP and the edition import only fetch the edition branch.
+  const installed = await sources.import({ kind: 'git', remote });
+  assert.equal(installed.revision, 'edition-2');
+});

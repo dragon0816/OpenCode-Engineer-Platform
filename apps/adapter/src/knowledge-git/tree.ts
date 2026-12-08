@@ -11,7 +11,8 @@ export const isObjectId = (value: unknown): value is string => typeof value === 
  * Reads the exact regular blobs of a commit tree. Only known file paths, regular non-executable
  * files and bounded sizes are accepted; symlinks, submodules and unexpected entries fail closed.
  */
-export async function readTree(git: GitRunner, gitDir: string, commit: string, signal?: AbortSignal, managed = false) {
+export async function readTree(git: GitRunner, gitDir: string, commit: string, signal?: AbortSignal, managed = false,
+  accept?: (path: string) => boolean) {
   if (!isObjectId(commit)) throw new GitEditionError('knowledge-git-invalid', 'commit');
   const listing = (await git.run(['ls-tree', '-r', '-l', '-z', '--full-tree', commit], { gitDir, signal })).toString('utf8');
   const entries: { path: string; oid: string; size: number }[] = [];
@@ -19,8 +20,10 @@ export async function readTree(git: GitRunner, gitDir: string, commit: string, s
   for (const item of listing.split('\0')) {
     if (!item) continue;
     const match = /^(\d{6}) (\w+) ([a-f0-9]{40}(?:[a-f0-9]{24})?) +(\d+|-)\t(.+)$/s.exec(item);
-    if (!match || match[1] !== '100644' || match[2] !== 'blob' || match[5] !== 'manifest.json' && !editionFilePath.test(match[5]) &&
-        !(managed && match[5] === 'schemas/default.json')) {
+    // An edition tree accepts only edition paths. A companion attachment bundle passes its own path rule.
+    const known = (path: string) => accept ? accept(path) :
+      path === 'manifest.json' || editionFilePath.test(path) || managed && path === 'schemas/default.json';
+    if (!match || match[1] !== '100644' || match[2] !== 'blob' || !known(match[5])) {
       throw new GitEditionError('knowledge-git-invalid', 'tree entry');
     }
     const size = Number(match[4]);

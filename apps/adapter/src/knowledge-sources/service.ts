@@ -12,7 +12,9 @@ import { windowsCredentials } from '../runs/custom-mcp-credentials.ts';
 import { projectCredential } from '../runs/project-repository.ts';
 import { WorkspacePathError } from '../runs/workspace.ts';
 import { observedFolder, readFolder, readPackage, SourceError, stageFolder } from './folder.ts';
-import { gitBranch, SourceDivergence, SourceGit, sourceRemote } from './git.ts';
+import { gitBranch, SourceDivergence, SourceGit, sourceRemote, type CompanionBundle } from './git.ts';
+import { projectAttachments } from '../../../../packages/knowledge/src/bi/attachments.ts';
+import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { OpenLab, type CredentialStore, type ManagedSource } from './openlab.ts';
 import { CertificateOffer, type Repository } from './openlab-client.ts';
 
@@ -68,6 +70,7 @@ export class KnowledgeSources {
   private readonly portable: PortableContext;
   private readonly credentials: CredentialStore;
   readonly openLab: OpenLab;
+  #attachments?: AttachmentStore;
 
   constructor(dataRoot: string, knowledge: KnowledgeStore, portable: PortableContext, credentials: CredentialStore = credentialManager) {
     this.knowledge = knowledge;
@@ -77,6 +80,19 @@ export class KnowledgeSources {
     this.checkouts = join(this.root, 'c');
     this.git = new GitRunner(this.root, { authoring: true, checkouts: this.checkouts });
     this.openLab = new OpenLab(this.root, knowledge, credentials, (id, repo, signal) => this.checkout(id, signal, repo), sourceFailure);
+  }
+
+  /** HTML attachments travel with Git and Knowledge Service publishing as a companion branch (DECISIONS 2026-12-08). */
+  set attachments(store: AttachmentStore | undefined) {
+    this.#attachments = store;
+    this.openLab.attachments = store;
+  }
+
+  private companion(vault: string): CompanionBundle | undefined {
+    const store = this.#attachments;
+    if (!store) return;
+    return ({ manifest }) => projectAttachments({ repositoryId: manifest.repositoryId, revision: manifest.revision,
+      payloadSha256: manifest.payloadSha256 }, store.items(vault, manifest.revision, review => this.knowledge.reviewStatus(review)?.publication));
   }
 
   private checkout(id: string, signal?: AbortSignal, repo?: Pick<Repository, 'kbId' | 'kind'>) {
@@ -214,10 +230,12 @@ export class KnowledgeSources {
           case 'merge':
             if (binding.kind === 'service') {
               const { repo, credential } = await this.openLab.authorAccess(binding, signal);
-              await git[action](repo.remote, kbId, credential);
+              if (action === 'push') await git.push(repo.remote, kbId, credential, this.companion(vault));
+              else await git[action](repo.remote, kbId, credential);
             } else {
               if (!remote) throw new SourceError('git-remote');
-              await git[action](remote, kbId, this.credential(binding));
+              if (action === 'push') await git.push(remote, kbId, this.credential(binding), this.companion(vault));
+              else await git[action](remote, kbId, this.credential(binding));
             }
             break;
           default: throw new SourceError('invalid-input');

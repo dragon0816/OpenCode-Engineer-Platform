@@ -6,7 +6,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { checkServerIdentity, connect, TLSSocket, type PeerCertificate } from 'node:tls';
 import { knowledgeServerOrigin, marketplaceAuthPath, marketplaceGrant, normalizeFingerprint } from '../../../../packages/contracts/src/kb-server.ts';
 import { SourceError } from './folder.ts';
-import { gitBranch } from './git.ts';
+import { gitBranch, gitBranchName } from './git.ts';
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const oid = /^[a-f0-9]{40}$/;
@@ -348,7 +348,8 @@ export class OpenLabClient {
   private branch(value: unknown): Branch {
     const { name, oid: head } = record(value);
     if (typeof head !== 'string' || !oid.test(head)) throw new SourceError('service-protocol');
-    return { name: gitBranch(name), oid: head };
+    // Listings include companion attachment branches; callers pick editions with gitBranch().
+    return { name: gitBranchName(name), oid: head };
   }
 
   async branches(id: string, signal: AbortSignal) {
@@ -389,7 +390,7 @@ export class OpenLabClient {
               try { event = record(JSON.parse(data)); } catch { throw new SourceError('service-protocol'); }
               if (target && (event.kb !== target.kb || event.branch !== target.branch)) throw new SourceError('service-protocol');
               if (kind === 'ready' || kind === 'reset') yield { kind, cursor: next };
-              else yield { kind, cursor: next, target: { kb: repositoryId(event.kb), branch: gitBranch(event.branch) } };
+              else yield { kind, cursor: next, target: { kb: repositoryId(event.kb), branch: gitBranchName(event.branch) } };
             }
             kind = next = data = '';
           } else if (line.startsWith('id:')) next = line.slice(3).trim();

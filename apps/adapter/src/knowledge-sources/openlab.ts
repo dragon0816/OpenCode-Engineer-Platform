@@ -8,6 +8,9 @@ import type { KnowledgeStore } from '../../../../packages/knowledge/src/store.ts
 import { SourceError } from './folder.ts';
 import { marketplaceAudience } from '../../../../packages/contracts/src/kb-server.ts';
 import { gitBranch, type SourceGit } from './git.ts';
+import { GitEditionError } from '../../../../packages/knowledge/src/git/edition.ts';
+import { AttachmentError, attachmentBranch, isAttachmentBranch, readAttachmentBundle } from '../../../../packages/knowledge/src/bi/attachments.ts';
+import type { AttachmentStore } from '../knowledge-attachments/store.ts';
 import { CertificateOffer, currentFingerprint, discover, memberToken, type LeafPin, OpenLabClient, repositoryId, ServiceBusy, serviceOrigin,
   type Branch, type Repository, type ServiceInfo } from './openlab-client.ts';
 
@@ -24,8 +27,10 @@ export type MarketplaceTickets = (audience: string) => Promise<{ ticket: string;
 type Connection = ServiceInfo & { origin: string; username: string; certificate?: string; pin?: LeafPin;
   auth?: 'marketplace'; actor?: string; tokenExpires?: number };
 type Discovered = { info: ServiceInfo; cert: string | undefined; pin?: LeafPin };
+// `attachments` remembers the companion commit and edition whose attachments were last stored, so an unchanged pair is not
+// fetched again.
 type Subscription = ManagedSource & { id: string; kbId: string; branch: string; cursor?: string; stopped?: boolean; authRequired?: boolean;
-  diverged?: boolean; restart?: boolean; restartHead?: string; restore?: boolean };
+  diverged?: boolean; restart?: boolean; restartHead?: string; restore?: boolean; attachments?: { commit: string; revision: string } };
 type HandleResult = { connection?: ReturnType<typeof details>; repositories?: Repository[]; branches?: Branch[]; branch?: Branch;
   subscription?: string };
 export type LiveReceipt = { sourceId: string; kbId: string; commit: string; importedAt: string; revision: string };
@@ -104,6 +109,7 @@ export class OpenLab {
   readonly #renewals = new Map<string, Promise<void>>();
   readonly #renewFailed = new Map<string, number>();
   #marketplace?: MarketplaceTickets;
+  attachments?: AttachmentStore;
   #enabled = false;
   #closed = false;
   #stateUnreadable = false;
@@ -458,7 +464,8 @@ export class OpenLab {
     if (input.action === 'branches') {
       return this.withAccess(input.serviceId, signal, async access => {
         await this.checkService(access, signal);
-        return { branches: await access.client.branches(id, signal) };
+        // Companion attachment branches are not editions, so they are never offered for subscription.
+        return { branches: (await access.client.branches(id, signal)).filter(({ name }) => !isAttachmentBranch(name)) };
       });
     }
     if (input.action === 'create-branch') {
@@ -653,12 +660,13 @@ export class OpenLab {
               branches = access.client.liveBranches(item.repositoryId);
               queries.set(item.repositoryId, branches);
             }
+            // A broken attachment bundle is reported, but the edition itself was verified and imported.
             const issue = await this.refresh(item, access, branches, refreshSignal);
             refreshSignal.throwIfAborted();
             retry.delete(id);
             const current = this.#state.subscriptions[id];
             if (checked !== current.cursor || current.diverged || current.restartHead || current.restore) {
-              this.saveSubscription({ ...current, cursor: checked, ...(!issue && { diverged: undefined, restartHead: undefined, restore: undefined }) });
+              this.saveSubscription({ ...current, cursor: checked, ...((!issue || issue === 'live-attachments-invalid') && { diverged: undefined, restartHead: undefined, restore: undefined }) });
             }
             this.#status.set(id, { state: 'live', issue });
           } catch (error) {
@@ -709,7 +717,8 @@ export class OpenLab {
           const items = this.activeSubscriptions(serviceId);
           if (!items.length) worker.abort.abort();
           for (const item of items) {
-            if (item.repositoryId === event.target.kb && item.branch === event.target.branch) queue(item.id, jitter(750));
+            if (item.repositoryId === event.target.kb && (item.branch === event.target.branch ||
+                attachmentBranch(item.branch) === event.target.branch)) queue(item.id, jitter(750));
           }
         }
       }
@@ -733,9 +742,10 @@ export class OpenLab {
     if (repo.kbId !== item.kbId || repo.kind !== item.repositoryKind) throw new SourceError('identity-changed');
     const branch = branches.find(row => row.name === item.branch);
     if (!branch) throw new SourceError('live-branch-missing');
+    const companion = branches.find(row => row.name === attachmentBranch(item.branch));
     if (branch.oid === previous?.commit && !item.restart && !item.restartHead && !item.restore) {
       this.#store.trimLiveSourceHistory(previous.vault);
-      return;
+      return this.syncAttachments(item, repo, credential, companion, previous, signal);
     }
     const restartHead = item.restart ? branch.oid : item.restartHead;
     if (item.restart) this.saveSubscription({ ...item, restart: undefined, restartHead });
@@ -754,5 +764,30 @@ export class OpenLab {
     const receipt: LiveReceipt = { sourceId: item.id, kbId: item.kbId, commit: branch.oid, importedAt: new Date().toISOString(),
       revision: candidate.snapshot.publication.revision };
     this.#store.importLiveSourceEdition(candidate.portable, item.id, JSON.stringify(receipt), item.restore);
+    const imported = this.receipts().get(item.id);
+    return imported && this.syncAttachments(this.#state.subscriptions[item.id] ?? item, repo, credential, companion, imported, signal);
+  }
+
+  /**
+   * Stores the attachments of the edition this subscription just verified. Older OEP versions never fetch the companion
+   * branch. A bundle bound to another edition is skipped until its edition arrives; a broken one never blocks the edition.
+   */
+  private async syncAttachments(item: Subscription, repo: Repository, credential: GitCredential, companion: Branch | undefined,
+    edition: { vault: string; revision: string }, signal: AbortSignal) {
+    const store = this.attachments;
+    if (!store || !companion || item.attachments?.commit === companion.oid && item.attachments.revision === edition.revision) return;
+    const payloadSha256 = this.#store.snapshot(edition.vault)?.portableImport?.editionHash;
+    if (!payloadSha256) return;
+    const git = this.#checkout(item.id, repo, signal);
+    let items;
+    try {
+      const files = await git.fetchCompanion(repo.remote, item.branch, companion.oid, credential, liveFetchTimeout());
+      items = readAttachmentBundle(files, { repositoryId: item.kbId, revision: edition.revision, payloadSha256 });
+    } catch (error) {
+      if (signal.aborted || !(error instanceof AttachmentError) && !(error instanceof GitEditionError)) throw error;
+      return 'live-attachments-invalid';
+    }
+    if (items) store.replace(edition.vault, edition.revision, items);
+    this.saveSubscription({ ...this.#state.subscriptions[item.id], attachments: { commit: companion.oid, revision: edition.revision } });
   }
 }

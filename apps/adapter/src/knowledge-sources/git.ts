@@ -7,12 +7,18 @@ import { GitError, GitRunner, localGitRemote, remoteLocation, type GitCredential
 import { isObjectId, readTree } from '../knowledge-git/tree.ts';
 import { projectRepoUrl } from '../runs/project-repository.ts';
 import { decodeFolder, readFolder, SourceError, writeEdition } from './folder.ts';
+import { attachmentBranch, attachmentFilePath, isAttachmentBranch } from '../../../../packages/knowledge/src/bi/attachments.ts';
+
+export type EditionFolder = ReturnType<typeof decodeFolder>;
+/** Builds the companion attachment bundle for an edition about to be pushed, or undefined when there is none to send. */
+export type CompanionBundle = (edition: EditionFolder) => ReadonlyMap<string, Buffer> | undefined;
 
 export function sourceRemote(input: unknown) {
   return typeof input === 'string' && isAbsolute(input.trim()) ? remoteLocation(input) : projectRepoUrl(input);
 }
 
-export function gitBranch(input: unknown) {
+/** A syntactically safe branch name, as listed by a Git remote or a Knowledge Service. */
+export function gitBranchName(input: unknown) {
   if (typeof input !== 'string' || !input || input.length > 240 || !input.isWellFormed() || input.startsWith('-') ||
       /[\x00-\x20\x7f~^:?*\[\\]/.test(input) || input === '@' || input.includes('@{') ||
       input.includes('..') || input.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.') || part.endsWith('.lock'))) {
@@ -21,8 +27,15 @@ export function gitBranch(input: unknown) {
   return input;
 }
 
+/** A branch an edition can live on. The companion attachment branches are reserved (DECISIONS 2026-12-08). */
+export function gitBranch(input: unknown) {
+  if (isAttachmentBranch(gitBranchName(input))) throw new SourceError('git-branch');
+  return input as string;
+}
+
 const branchRef = (branch: string) => 'refs/heads/' + branch;
 const fetched = 'refs/oep/remote';
+const fetchedAttachments = 'refs/oep/attachments';
 const author = ['-c', 'user.name=OEP', '-c', 'user.email=oep@example.invalid'];
 
 export type GitComparison = { ahead: number; behind: number; local: string[]; remote: string[] };
@@ -57,7 +70,9 @@ export class SourceGit {
     return this.git.run(['--work-tree', this.worktree, '-C', this.worktree, ...args], { gitDir: this.gitDir, signal: this.signal, ...options });
   }
 
-  private async text(args: string[]) { return (await this.run(args)).toString('utf8').trim(); }
+  private async text(args: string[], input?: string | Buffer) {
+    return (await this.run(args, input === undefined ? {} : { input })).toString('utf8').trim();
+  }
 
   async initialize(branch: string, remote?: string, credential?: GitCredential) {
     if (remote && await this.git.text(['ls-remote', '--refs', '--', remote], this.transport(remote, credential))) {
@@ -251,6 +266,60 @@ export class SourceGit {
     await this.run(['switch', ...(create ? ['--create', branch] : ['--', branch])]);
   }
 
+  private checkCompanionText(files: ReadonlyMap<string, Buffer>, credential?: GitCredential) {
+    for (const [file, data] of files) {
+      const text = decodeText(data);
+      if (this.secret(text) || sensitiveKnowledgeText(text) ||
+          detect(text, credential && credential.token.length >= 4 ? [credential.token] : [], { network: false }).length) {
+        throw new SourceError('git-secret', file);
+      }
+    }
+  }
+
+  /**
+   * Writes the attachment bundle as its own commit on `oep-attachments/<branch>` with Git plumbing, outside the working tree,
+   * and pushes it when it differs from the remote one. An edition without attachments creates no branch; an existing
+   * companion is replaced by an empty bundle so subscribers clear what they had.
+   */
+  private async pushCompanion(remote: string, branch: string, files: ReadonlyMap<string, Buffer>, credential?: GitCredential) {
+    const target = attachmentBranch(branch);
+    const upstream = await this.remoteHead(remote, target, credential);
+    const manifest = JSON.parse(files.get('manifest.json')!.toString('utf8')) as { attachments: unknown[] };
+    if (!upstream && !manifest.attachments.length) return;
+    this.checkCompanionText(files, credential);
+    const blob = async (data: Buffer) => this.text(['hash-object', '-w', '--stdin'], data);
+    const rows: string[] = [];
+    const nested: string[] = [];
+    for (const [path, data] of [...files].sort(([a], [b]) => (a < b ? -1 : Number(a > b)))) {
+      const oid = await blob(data);
+      if (path.startsWith('files/')) nested.push(`100644 blob ${oid}\t${path.slice(6)}`);
+      else rows.push(`100644 blob ${oid}\t${path}`);
+    }
+    if (nested.length) rows.push(`040000 tree ${await this.text(['mktree'], nested.join('\n') + '\n')}\tfiles`);
+    const tree = await this.text(['mktree'], rows.join('\n') + '\n');
+    let parent: string | undefined;
+    if (upstream) {
+      await this.run(['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--', remote,
+        '+' + branchRef(target) + ':' + fetchedAttachments], this.transport(remote, credential));
+      parent = await this.ref(fetchedAttachments);
+      if (parent !== upstream) throw new SourceError('changed');
+      if (await this.text(['rev-parse', parent + '^{tree}']) === tree) return;
+    }
+    const commit = await this.text([...author, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', 'Attachments for ' + branch]);
+    await this.run(['push', '--no-follow-tags', '--recurse-submodules=no', ...this.git.receivePack(remote), '--', remote,
+      commit + ':' + branchRef(target)], this.transport(remote, credential));
+  }
+
+  /** Fetches and reads a subscriber's companion bundle at the exact commit the service listed. */
+  async fetchCompanion(remote: string, branch: string, head: string, credential: GitCredential | undefined, timeoutMs?: number) {
+    if (!existsSync(this.gitDir)) await this.initialize(branch);
+    await this.run(['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--', remote,
+      '+' + branchRef(attachmentBranch(branch)) + ':' + fetchedAttachments], { ...this.transport(remote, credential), timeoutMs });
+    const commit = await this.ref(fetchedAttachments);
+    if (commit !== head) throw new SourceError('changed');
+    return readTree(this.git, this.gitDir, commit, this.signal, false, path => attachmentFilePath.test(path));
+  }
+
   private async remoteHead(remote: string, branch: string, credential?: GitCredential) {
     const ref = branchRef(branch);
     const result = await this.git.text(['ls-remote', '--refs', '--', remote, ref], this.transport(remote, credential));
@@ -320,12 +389,15 @@ export class SourceGit {
     await scanBatch();
   }
 
-  async push(remote: string, kbId: string, credential?: GitCredential) {
+  async push(remote: string, kbId: string, credential?: GitCredential, companion?: CompanionBundle) {
     const { branch, commit } = await this.clean();
     if (!commit) throw new SourceError('git-no-commit');
     const { edition } = await this.tree(commit);
     if (!edition) throw new SourceError('edition-required');
     this.checkIdentity(edition, kbId);
+    // The companion goes first, so a subscriber that sees the new edition can already fetch its attachments.
+    const bundle = companion?.(edition);
+    if (bundle) await this.pushCompanion(remote, branch, bundle, credential);
     const upstream = await this.remoteHead(remote, branch, credential);
     if (upstream === commit) return;
     if (upstream) {
