@@ -8,6 +8,9 @@ const documentElements = new Set(`a abbr address article aside b bdi bdo blockqu
   details dfn div dl dt em figcaption figure footer h1 h2 h3 h4 h5 h6 header hr i img ins kbd li main mark nav ol p picture
   pre q rp rt ruby s samp section small span strong sub summary sup table tbody td th thead tfoot time tr u ul var wbr`.split(/\s+/));
 const documentAttributes = new Set('class id title lang dir colspan rowspan scope start width height alt open role aria-label'.split(' '));
+// In-page links stay usable without scripts. A plain "#id" in srcdoc resolves against the parent page's URL,
+// while "about:srcdoc#id" is a same-document fragment navigation inside the sandboxed frame.
+const fragment = /^#[^\s\x00-\x1f\x7f]{1,256}$/;
 const raster = /^data:image\/(?:png|jpeg|gif|webp);base64,[\w+/]+=*$/i;
 const textBlocks = 'address,article,aside,blockquote,caption,dd,div,dt,figcaption,footer,h1,h2,h3,h4,h5,h6,header,li,main,nav,p,pre,section,summary,td,th';
 
@@ -95,7 +98,7 @@ function markQuote(fragment, quote) {
   return highlight();
 }
 
-export async function renderHTML(body, response, title, signal, { quote, locator, imageSource, loadImage, showLinks = true, allowInlineImages = true } = {}) {
+export async function renderHTML(body, response, title, signal, { quote, locator, imageSource, loadImage, showLinks = true, allowInlineImages = true, inPageLinks = false } = {}) {
   if (Number(response.headers.get('Content-Length')) > 2 * 1024 * 1024) throw new Error('HTML preview size');
   const source = await response.text();
   signal.throwIfAborted();
@@ -122,7 +125,11 @@ export async function renderHTML(body, response, title, signal, { quote, locator
     const url = showLinks && tag === 'a' && externalURL(node.getAttribute('href'));
     if (url && links.size < 50 && !links.has(url)) links.set(url, node.textContent.trim().slice(0, 160) || url);
     const inline = node.style.cssText;
-    for (const attr of [...node.attributes]) if (!documentAttributes.has(attr.name)) node.removeAttributeNode(attr);
+    const jump = inPageLinks && tag === 'a' && fragment.exec(node.getAttribute('href') ?? '')?.[0];
+    for (const attr of [...node.attributes]) {
+      if (!documentAttributes.has(attr.name) && !(inPageLinks && tag === 'a' && attr.name === 'name')) node.removeAttributeNode(attr);
+    }
+    if (jump) node.setAttribute('href', 'about:srcdoc' + jump);
     if (inline) {
       node.setAttribute('data-preview-style', ++rule);
       styles.push(`[data-preview-style="${rule}"]{${inline}}`);
