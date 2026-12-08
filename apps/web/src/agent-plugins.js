@@ -1,5 +1,6 @@
 // 能力 → 外掛: Claude Code-style plugins (PROPOSAL_APPLICATIONS_AND_PLUGINS D.3). Install from a folder, a ZIP or Git,
-// review the preview (the install consent), and update, roll back or remove. Per-agent enabling comes in phase 3.
+// review the preview (the install consent), and update, roll back or remove. Phase 3: choose the agents a new plugin is
+// turned on for (only the agent whose settings opened the install is preselected, §F 6) and fill in plugin settings.
 import { errorText, request } from './api.js';
 import { bindCapabilitySearch, capabilityAction as action, capabilityBadge, capabilityCard, capabilityText as element } from './capability-cards.js';
 import { getLocale, message, setText, t } from './i18n.js';
@@ -93,6 +94,8 @@ function componentItem(plugin, component) {
     if (details.userConfig?.length) item.append(element('p', message('agentPlugins.mcp-settings', { names: details.userConfig.join(', ') })));
   }
   if (component.kind === 'setting' && details.sensitive) item.append(element('p', message('agentPlugins.setting-sensitive')));
+  // Plugin agents are stored with the plugin but not run yet (phase 3b).
+  if (component.kind === 'agent') item.append(element('p', message('agentPlugins.agent-deferred')));
   if (details.preprocessing) item.append(element('p', message('agentPlugins.skill-preprocessing')));
   if (details.ignored?.length) item.append(element('p', message('agentPlugins.agent-ignored', { fields: details.ignored.join(', ') })));
   return item;
@@ -134,8 +137,12 @@ export function bindAgentPlugins(view) {
   const file = find('agent-plugin-file');
   const filter = bindCapabilitySearch(find('agent-plugin-search'), list);
   let plugins = [];
+  let agents = [];
   let busy = false;
   let zipTarget;
+  // The agent whose settings opened this tab with 安裝外掛; the install dialog preselects only that agent.
+  let openingAgent;
+  const agentLabel = (id) => agents.find(agent => agent.id === id)?.name || id;
 
   function render() {
     list.replaceChildren(...plugins.map(plugin => {
@@ -167,7 +174,7 @@ export function bindAgentPlugins(view) {
 
   async function refresh() {
     try {
-      ({ plugins } = await request(api));
+      ({ plugins, agents = [] } = await request(api));
       render();
     } catch (error) { setText(status, errorText(error)); }
   }
@@ -204,9 +211,30 @@ export function bindAgentPlugins(view) {
   }
 
   function applied(result, text) {
-    plugins = result.plugins;
+    if (result.plugins) plugins = result.plugins;
     render();
-    setText(status, text);
+    setText(status, result.restartRequired ? message('agentPlugins.restart-required') : text);
+  }
+
+  /** 「同時啟用於」: one checkbox per active agent, only the opening agent checked (§F 6). */
+  function agentChoices() {
+    const group = element('fieldset', undefined, 'agent-choices');
+    group.id = 'agent-plugin-enable-for';
+    group.append(element('legend', message('agentPlugins.enable-for')));
+    const inputs = agents.map(agent => {
+      const input = element('input');
+      input.type = 'checkbox';
+      input.value = agent.id;
+      input.checked = agent.id === openingAgent;
+      const label = element('label');
+      const name = element('span', agent.name || agent.id);
+      name.dataset.uiContent = '';
+      label.append(input, ' ', name);
+      group.append(label);
+      return input;
+    });
+    if (!agents.length) group.append(element('p', message('agentPlugins.no-agents')));
+    return { group, selected: () => inputs.filter(input => input.checked).map(input => input.value) };
   }
 
   function review(preview) {
@@ -260,11 +288,18 @@ export function bindAgentPlugins(view) {
       content.push(warnings);
     }
     content.push(element('p', message('agentPlugins.consent')));
+    const choices = preview.current || preview.trustCurrent ? undefined : agentChoices();
+    if (choices) content.push(choices.group);
     const verb = preview.trustCurrent ? message('agentPlugins.trust-current') : preview.current ? message('agentPlugins.update') :
       message('agentPlugins.install-action');
     openDialog(preview.current ? message('agentPlugins.review-update') : message('agentPlugins.review-install'), content, [{
       text: verb, className: 'button-primary',
-      run: async () => applied(await request(api + '/install', { data: { token: preview.token } }), message('agentPlugins.saved')),
+      run: async () => {
+        const enableFor = choices?.selected() ?? [];
+        applied(await request(api + '/install', { data: { token: preview.token, ...(enableFor.length && { enableFor }) } }),
+          message('agentPlugins.saved'));
+        if (choices) openingAgent = undefined;
+      },
     }]);
   }
 
@@ -286,13 +321,63 @@ export function bindAgentPlugins(view) {
       const content = [element('p', message('agentPlugins.version', { version: detail.version })), element('p', sourceText(detail.source)),
         element('p', message('agentPlugins.digest', { digest: detail.digest })), element('p', countText(detail.counts))];
       if (detail.state === 'integrity-failed') content.push(element('p', message('agentPlugins.integrity-help')));
-      content.push(...componentSections(detail.name, detail.components));
+      const enabled = element('p', detail.enabledOn.length ? message('agentPlugins.enabled-agents', { agents: detail.enabledOn.map(agentLabel).join(', ') }) :
+        message('agentPlugins.enabled-none'));
+      enabled.dataset.uiContent = '';
+      content.push(enabled, ...componentSections(detail.name, detail.components));
+      const form = detail.settings?.length ? settingsForm(detail.settings) : undefined;
+      if (form) content.push(form.section);
       const location = element('p', message('agentPlugins.location', { path: detail.paths.root }));
       location.dataset.uiContent = '';
       content.push(location);
-      openDialog(detail.displayName ?? detail.name, content, []);
+      openDialog(detail.displayName ?? detail.name, content, form ? [{ text: message('agentPlugins.save-settings'), className: 'button-primary',
+        run: async () => applied(await request(`${api}/${encodeURIComponent(detail.name)}/settings`, { data: { values: form.values() } }),
+          message('agentPlugins.settings-saved')) }] : []);
       if (detail.state !== plugin.state) void refresh();
     } catch (error) { setText(status, errorText(error)); }
+  }
+
+  /** Plugin settings (userConfig); a sensitive value is a password field saved in the Windows credential store. */
+  function settingsForm(settings) {
+    const section = element('section', undefined, 'agent-plugin-settings');
+    section.append(element('h3', message('agentPlugins.settings')));
+    const controls = settings.map(setting => {
+      const input = element('input');
+      input.id = `agent-plugin-setting-${setting.key}`;
+      input.dataset.setting = setting.key;
+      if (setting.sensitive) {
+        input.type = 'password';
+        input.autocomplete = 'off';
+        if (setting.configured) input.placeholder = t('agentPlugins.setting-saved');
+      } else if (setting.type === 'boolean') {
+        input.type = 'checkbox';
+        input.checked = (setting.value ?? setting.default) === true;
+      } else {
+        input.type = setting.type === 'number' ? 'number' : 'text';
+        input.value = setting.value ?? '';
+        if (setting.default !== undefined && setting.default !== null) input.placeholder = String(setting.default);
+      }
+      const label = element('label');
+      label.htmlFor = input.id;
+      const name = element('span', setting.title || setting.key);
+      name.dataset.uiContent = '';
+      label.append(name, setting.required ? ` ${t('agentPlugins.setting-required')}` : '');
+      const row = element('div', undefined, 'agent-plugin-setting');
+      row.append(label, input);
+      if (setting.description) {
+        const help = element('small', setting.description);
+        help.dataset.uiContent = '';
+        row.append(help);
+      }
+      section.append(row);
+      return { setting, input };
+    });
+    return { section, values: () => Object.fromEntries(controls.flatMap(({ setting, input }) => {
+      if (setting.sensitive) return input.value ? [[setting.key, input.value]] : [];
+      if (setting.type === 'boolean') return [[setting.key, input.checked]];
+      if (setting.type === 'number') return [[setting.key, input.value === '' ? null : Number(input.value)]];
+      return [[setting.key, input.value.trim() || null]];
+    })) };
   }
 
   async function lifecycle(plugin, operation) {
@@ -367,6 +452,9 @@ export function bindAgentPlugins(view) {
     void previewZip(files[0]);
   });
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
-  view.addEventListener('capability-tab', (event) => { if (event.detail === 'agent-plugins') void refresh(); });
-  return { refresh };
+  view.addEventListener('capability-tab', (event) => {
+    if (event.detail === 'agent-plugins') void refresh();
+    else openingAgent = undefined;
+  });
+  return { refresh, openFor: (agentId) => { openingAgent = agentId; } };
 }

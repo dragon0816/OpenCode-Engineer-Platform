@@ -272,8 +272,12 @@ test('Chromium: 能力 → 外掛 previews a folder with 「Hook（尚未支援�
       '這個版本的 OEP 不會執行外掛的 Hook。其他部分照常使用。', 'SessionStart · *', 'PreToolUse · Bash', '尚未支援']) {
       assert.ok(text.includes(expected), `${expected} in ${text}`);
     }
-    // The preview is the consent: no checkbox to tick before 安裝.
-    assert.equal(await page.evaluate('document.querySelectorAll("#agent-plugin-dialog input").length'), 0);
+    // The preview is the consent: no checkbox to tick before 安裝. The only inputs are 「同時啟用於」 agent choices
+    // (phase 3), none checked when the install was not opened from an agent's settings (§F 6).
+    assert.ok(text.includes('同時啟用於：'), text);
+    assert.equal(await page.evaluate('document.querySelectorAll("#agent-plugin-dialog input:not(#agent-plugin-enable-for input)").length'), 0);
+    assert.ok(await page.evaluate<number>('document.querySelectorAll("#agent-plugin-enable-for input").length') >= 1);
+    assert.equal(await page.evaluate('document.querySelectorAll("#agent-plugin-enable-for input:checked").length'), 0);
     await page.evaluate('document.querySelector("#agent-plugin-dialog .button-primary").click()');
     await page.ready('!document.querySelector("#agent-plugin-dialog").open && document.querySelector("#agent-plugins-status").textContent === "外掛已儲存。"', 20_000);
     const card = await page.evaluate<string>('document.querySelector("[data-agent-plugin=\\"synthetic-notes\\"]").innerText');
@@ -287,6 +291,24 @@ test('Chromium: 能力 → 外掛 previews a folder with 「Hook（尚未支援�
     await page.ready('!document.querySelector("#agent-plugin-dialog").open && document.querySelector("#agent-plugins-status").textContent === "外掛已移除。"', 20_000);
     assert.ok(existsSync(join(root, 'agent-plugins-data', 'synthetic-notes')));
     assert.ok(!existsSync(join(root, 'agent-plugins', 'synthetic-notes')));
+
+    // 安裝外掛 from an agent's settings preselects only that agent, and the agent's 外掛 checklist then shows it on.
+    await page.evaluate('document.querySelector("#open-main-agent").click()');
+    await page.ready('!!document.querySelector("#agent-tab-ability")');
+    await page.evaluate('document.querySelector("#agent-tab-ability").click()');
+    await page.ready('!!document.querySelector("#agent-install-plugin")?.checkVisibility()');
+    await page.evaluate('document.querySelector("#agent-install-plugin").click()');
+    await page.ready('!document.querySelector("#capability-agent-plugin-panel").hidden');
+    await page.evaluate(`document.querySelector('#agent-plugin-add').open = true;
+      document.querySelector('#agent-plugin-folder').value = ${JSON.stringify(source)};
+      document.querySelector('#agent-plugin-folder-form').requestSubmit()`);
+    await page.ready('document.querySelector("#agent-plugin-dialog").open && !!document.querySelector("#agent-plugin-enable-for input")', 20_000);
+    assert.deepEqual(await page.evaluate('[...document.querySelectorAll("#agent-plugin-enable-for input:checked")].map(input => input.value)'), ['main']);
+    await page.evaluate('document.querySelector("#agent-plugin-dialog .button-primary").click()');
+    // This test runtime has no executable check, so the plugin's server stays off and nothing asks for a restart.
+    await page.ready('!document.querySelector("#agent-plugin-dialog").open && document.querySelector("#agent-plugins-status").textContent === "外掛已儲存。"', 20_000);
+    const enabledCard = await page.evaluate<string>('document.querySelector("[data-agent-plugin=\\"synthetic-notes\\"]").innerText');
+    assert.ok(enabledCard.includes('已啟用於 1 個智能體'), enabledCard);
     assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
     assertNoMarker(root, source);
   } finally {

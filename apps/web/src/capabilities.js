@@ -112,7 +112,7 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
   let selected = 'plugins';
   let connected = false;
 
-  function renderSkills({ skills, drafts, assistants }) {
+  function renderSkills({ skills, drafts, assistants, pluginSkills = [] }) {
     const current = assistant.value || 'main';
     const expanded = new Set([...skillList.querySelectorAll('details[data-skill][open]')].map(item => item.dataset.skill));
     assistant.replaceChildren(...assistants.map(item => {
@@ -143,6 +143,18 @@ export function bindCapabilityTabs(view, loadMcp, openPanel, openKnowledge, open
         card.append(review);
         return card;
       })));
+    }
+    // A plugin's Skills come with the plugin: read-only here, on where the plugin is enabled (PROPOSAL_APPLICATIONS_AND_PLUGINS C.2).
+    for (const plugin of [...new Set(pluginSkills.map(skill => skill.plugin))]) {
+      skillGroups.push(capabilityGroup(message('capabilities.from-plugin', { plugin }), pluginSkills.filter(skill => skill.plugin === plugin)
+        .map(({ name, description, enabledFor, state }) => {
+          const on = state === 'ready' && enabledFor.includes(assistant.value);
+          const card = capabilityCard({ title: name, identity: name, description, state: on ? 'enabled' : 'disabled',
+            badge: capabilityBadge(message(on ? 'jobs.enabled' : 'chat.disabled'), on ? 'active' : 'neutral') });
+          card.dataset.pluginSkill = name;
+          card.append(element('p', message('capabilities.plugin-skill-note', { plugin }), 'capability-description'));
+          return card;
+        })));
     }
     replaceList(skillList, skillGroups, message('capabilities.skill-empty'));
     filterSkills();

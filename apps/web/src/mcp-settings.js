@@ -464,7 +464,11 @@ export function bindMcpSettings(projects, selectedProject) {
       });
       testConnection.dataset.mcpTest = '';
       testConnection.classList.add('button-primary');
-      actions.append(control(message('jobs.edit'), (event) => open(server, event.currentTarget)),
+      // A plugin's server comes and goes with the plugin and its agent checkboxes; credentials, the connection test,
+      // trust and tool switches stay here (PROPOSAL_APPLICATIONS_AND_PLUGINS C.3).
+      const owner = server.plugin?.name;
+      if (owner) actions.append(testConnection);
+      else actions.append(control(message('jobs.edit'), (event) => open(server, event.currentTarget)),
         control(server.enabled ? message('tools.disable') : message('tools.enable'), (event) => apply({ action: 'enable', enabled: !server.enabled }, event.currentTarget)),
         testConnection,
         control(message('chat.remove'), (event) => {
@@ -472,6 +476,37 @@ export function bindMcpSettings(projects, selectedProject) {
         }));
       card.append(heading, badges, element('p', joinText([server.transport === 'stdio' ? message('ui.local-program') : message('ui.remote-service'),
         allowed.length ? joinText(allowed, ', ') : server.status !== 'unassigned' && message('tools.no-projects-allowed')].filter(Boolean))));
+      if (owner) {
+        card.dataset.pluginServer = owner;
+        card.append(element('p', message('tools.from-plugin', { plugin: owner })));
+        for (const entry of server.environment) {
+          const form = element('form', undefined, 'mcp-plugin-credential');
+          const input = element('input');
+          input.type = 'password';
+          input.autocomplete = 'off';
+          input.id = `mcp-plugin-credential-${server.id}-${entry.name}`;
+          const label = element('label', message(entry.configured ? 'tools.plugin-credential-saved' : 'tools.plugin-credential', { name: entry.name }));
+          label.htmlFor = input.id;
+          const save = element('button', message('ui.save'));
+          save.type = 'submit';
+          form.append(label, input, save);
+          form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            if (!input.value) return;
+            save.disabled = true;
+            changing++;
+            status.textContent = '';
+            try {
+              await request(endpoint + '/custom', { data: { action: 'credential', id: server.id, name: entry.name, value: input.value } });
+              input.value = '';
+              render(await request(endpoint + '/custom'));
+              find(heading.id)?.focus();
+            } catch (error) { setText(status, errorText(error)); }
+            finally { changing--; save.disabled = false; }
+          });
+          card.append(form);
+        }
+      }
       if (server.transport === 'stdio') {
         const trust = server.trust;
         const state = element('p', trust?.changed ? message('server.mcp-trust-changed') :
@@ -490,7 +525,7 @@ export function bindMcpSettings(projects, selectedProject) {
           void apply({ action: 'trust', confirmed: true }, event.currentTarget);
         }));
       } else if (server.status === 'paused') card.append(element('p', message('tools.paused-isolation-explanation')));
-      if (server.enabled && server.status !== 'paused' && snapshot.workspaces?.length) {
+      if (!owner && server.enabled && server.status !== 'paused' && snapshot.workspaces?.length) {
         const grants = element('details');
         grants.dataset.server = server.id;
         grants.open = openGrants.has(server.id);

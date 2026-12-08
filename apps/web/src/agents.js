@@ -11,13 +11,13 @@ export function vaultChoiceName({ title, gitRemote, localEdition }) {
 
 const steps = ['basic', 'model', 'knowledge', 'ability', 'channel', 'trigger', 'confirm'];
 const detailTabs = ['basic', 'model', 'knowledge', 'channel', 'trigger', 'ability', 'project'];
-const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch', 'projectFolder'];
+const detailFields = ['name', 'introduction', 'instructions', 'avatar', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'plugins', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch', 'projectFolder'];
 const stepLabels = { basic: message('agents.step-basic'), model: message('agents.tab-model'), knowledge: message('agents.tab-knowledge'),
   ability: message('agents.tab-ability'), channel: message('agents.tab-channel'), trigger: message('agents.tab-trigger'), confirm: message('agents.step-confirm') };
 const tabLabels = { ...stepLabels, basic: message('agents.tab-basic'), project: message('project.folder') };
 const fieldLabels = { defaultModel: message('agents.defaultModel'), replyLocale: message('agents.replyLocale') };
 export const newAgentValues = () => ({ name: '', introduction: '', instructions: '', defaultModel: null, modelSource: 'gateway',
-  replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], messageTrigger: true, delegationEnabled: true,
+  replyLocale: 'zh-TW', knowledgeReads: [], mcpGrants: [], skills: [], workflows: [], plugins: [], messageTrigger: true, delegationEnabled: true,
   orchestrationEnabled: true, webRead: false, webSearch: false, projectFolder: null });
 
 function builtinText(agent, field, label, original = '') {
@@ -76,7 +76,7 @@ async function encodeAvatar(file) {
 }
 
 export function bindAgents({ onChange, close, afterCreate, openProjectChanges, openProjectWorkflow, openProjectMemory, openChannels, manageChannel,
-  openMcp, openSkills, openDelegationBudgets, deleteAgent, restoreAgent, archiveProject, unarchiveProject, openSecretEntry }) {
+  openMcp, openSkills, openPlugins, openDelegationBudgets, deleteAgent, restoreAgent, archiveProject, unarchiveProject, openSecretEntry }) {
   const view = document.getElementById('agent-view');
   const title = document.getElementById('agent-title');
   const tabs = document.getElementById('agent-tabs');
@@ -476,8 +476,18 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
         tool.pending ? message('agents.tool-pending') : null;
       return { ...tool, disabled: Boolean(note && (tool.paused || !tool.enabled || !eligibleProject) && !entry?.mcpGrants.includes(tool.id)), note };
     }), message('ui.external-tools'), message('agents.no-tools'));
+    // A plugin is turned on per agent as a whole (PROPOSAL_APPLICATIONS_AND_PLUGINS D.3, §F 9).
+    selections(parent, 'plugins', (snapshot.plugins ?? []).map(plugin => ({ id: plugin.id, name: plugin.name,
+      disabled: plugin.state !== 'ready' && !draft.plugins.includes(plugin.id),
+      note: plugin.state !== 'ready' ? message('agentPlugins.state-integrity-failed') : message('agents.plugin-summary', plugin.summary) })),
+    message('agents.plugins'), message('agents.no-plugins'));
     if (!wizard) parent.append(agentButton(message('capabilities.manage-skills'), openSkills));
     if (!wizard) parent.append(agentButton(message('ui.external-tools'), openMcp));
+    if (!wizard && openPlugins) {
+      const install = agentButton(message('agents.install-plugin'), () => openPlugins(entry.id));
+      install.id = 'agent-install-plugin';
+      parent.append(install);
+    }
   }
 
   function channelFields(parent) {
@@ -765,7 +775,7 @@ export function bindAgents({ onChange, close, afterCreate, openProjectChanges, o
       if (wasWizard) { afterCreate(); title.focus(); }
       else document.getElementById('save-assistant').focus();
       await onChange().catch(() => {});
-      setText(status, message('chat.saved'));
+      setText(status, message(detail.restartRequired ? 'agents.plugin-restart' : 'chat.saved'));
     } catch (error) {
       setText(status, errorText(error, message('agents.save-error')));
       if (error.detail?.code === 'agent-revision-conflict') {

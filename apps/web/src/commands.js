@@ -10,11 +10,19 @@ const commands = [
   ['/help', '', message('commands.show-command-help')],
 ];
 
-/** `ready(name)` may hold a command back; a command it answers false for is not run and stays in the composer. */
-export function bindCommands(prompt, list, toast, handlers, report, ready) {
+/**
+ * `ready(name)` may hold a command back; a command it answers false for is not run and stays in the composer.
+ * `plugins(update)` lists the `/plugin:command` entries of the composer agent's enabled plugins and calls `update` when a
+ * newer list arrives. Those are sent as an ordinary message, which OEP expands (PROPOSAL_APPLICATIONS_AND_PLUGINS C.3).
+ */
+export function bindCommands(prompt, list, toast, handlers, report, ready, plugins) {
   let active = 0;
   let options = [];
   let busy = false;
+  const pluginEntries = () => (plugins?.(() => {
+    if (document.activeElement === prompt && prompt.value.startsWith('/') && !/\s/.test(prompt.value)) open();
+  }) ?? []).map(({ name, argumentHint, description }) => [name, argumentHint ? ' ' + argumentHint : '', description || message('commands.plugin-command'), true]);
+  const pluginCommand = (value) => pluginEntries().some(([name]) => name === /^\S+/.exec(value)?.[0]);
 
   function close() {
     list.hidden = true;
@@ -39,7 +47,7 @@ export function bindCommands(prompt, list, toast, handlers, report, ready) {
       close();
       return;
     }
-    options = commands.filter(([name]) => name.startsWith(prompt.value));
+    options = [...commands, ...pluginEntries()].filter(([name]) => name.startsWith(prompt.value));
     list.replaceChildren();
     for (const [index, entry] of options.entries()) {
       const option = document.createElement('li');
@@ -91,7 +99,7 @@ export function bindCommands(prompt, list, toast, handlers, report, ready) {
       // The composer can have changed while the command waited: then it is no longer this command alone.
       if (ready && (!await ready(name) || prompt.value !== original)) return;
       prompt.value = '';
-      if (name === '/help') notify(joinText(commands.map(commandHelp), '\n'));
+      if (name === '/help') notify(joinText([...commands, ...pluginEntries()].map(commandHelp), '\n'));
       else {
         const result = await handlers[name](argument);
         if (result) notify(result.text, result.undo);
@@ -102,11 +110,11 @@ export function bindCommands(prompt, list, toast, handlers, report, ready) {
     } finally { busy = false; }
   }
 
-  function choose([name, args]) {
-    prompt.value = name + (args ? ' ' : '');
+  function choose([name, args, , plugin]) {
+    prompt.value = name + (args || plugin ? ' ' : '');
     close();
     prompt.focus();
-    if (!args) void execute();
+    if (!args && !plugin) void execute();
   }
 
   prompt.addEventListener('input', open);
@@ -120,6 +128,11 @@ export function bindCommands(prompt, list, toast, handlers, report, ready) {
       event.preventDefault();
       select((active + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length);
     } else if (event.key === 'Enter' && !event.shiftKey) {
+      // A plugin command is sent as the message: the composer's own Enter handler runs next.
+      if (pluginCommand(prompt.value) && (list.hidden || options[active]?.[0] === prompt.value.trim())) {
+        close();
+        return;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!list.hidden && options[active]?.[0] !== prompt.value) choose(options[active]);

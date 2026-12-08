@@ -2581,6 +2581,8 @@ const agentEditor = bindAgents({ onChange: refreshAgents, openProjectChanges, op
   },
   manageChannel: (accountId, opener, onSaved) => channelSettings.manage(accountId, opener, onSaved),
   openMcp: () => plugins.open('mcp'), openSkills: () => plugins.open('skills'),
+  // 安裝外掛 from an agent's settings: the install dialog preselects only that agent (§F 6).
+  openPlugins: (agentId) => { agentPluginPanel.openFor(agentId); plugins.open('agent-plugins'); },
   openDelegationBudgets: () => openAgentSettings('channels'), deleteAgent, restoreAgent, archiveProject, unarchiveProject });
 const channelSettings = bindChannels(() => assistantEntries, refreshAgents);
 const deleteAgentDialog = find('delete-agent-dialog');
@@ -4153,7 +4155,7 @@ function syncNavigation() {
   }
 }
 // 能力 → 外掛 (Claude Code-style plugins); loads its list when its tab opens.
-bindAgentPlugins(document.getElementById('capabilities-view'));
+const agentPluginPanel = bindAgentPlugins(document.getElementById('capabilities-view'));
 const plugins = bindPlugins((view, title, entry) => {
   if (stopped || !settingsView.hidden && !discardSettings() || !agentEditor.leave() || !closePanel(false)) return false;
   leaveModelSection();
@@ -4632,7 +4634,24 @@ const executeCommand = bindCommands(prompt, find('slash-palette'), find('command
   showError(error);
 // A command typed while a conversation is being opened waits for it and acts on it, not on the conversation being
 // left (`/stop` stopped the old conversation's turn). Commands that concern no conversation run at once.
-}, (name) => ['/new', '/theme', '/help', '/clear-search'].includes(name) || heldForArrival('command'));
+}, (name) => ['/new', '/theme', '/help', '/clear-search'].includes(name) || heldForArrival('command'), pluginCommands);
+
+// `/plugin:command` entries of the composer agent's enabled plugins (Gateway turns only: OEP expands them there).
+const pluginCommandLists = new Map();
+function pluginCommands(update) {
+  const id = composerAssistant()?.id;
+  if (!id || composerSelection().provider !== 'gateway') return [];
+  const cached = pluginCommandLists.get(id);
+  if (!cached || Date.now() - cached.at > 15_000) {
+    pluginCommandLists.set(id, { at: Date.now(), commands: cached?.commands ?? [] });
+    void request('/api/agent-plugins/-/commands/' + encodeURIComponent(id)).then(({ commands }) => {
+      const changed = JSON.stringify(commands) !== JSON.stringify(pluginCommandLists.get(id)?.commands);
+      pluginCommandLists.set(id, { at: Date.now(), commands });
+      if (changed) update();
+    }).catch(() => {});
+  }
+  return cached?.commands ?? [];
+}
 
 prompt.addEventListener('keydown', (event) => {
   if (event.key !== 'Enter' || event.shiftKey || composing(event)) return;
