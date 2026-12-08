@@ -4156,3 +4156,14 @@ Review of `t3/kb-html-attachments`, fixed on `t3/kb-html-attachments-fixes`. Whe
   - Viewer: the app's CSP keeps the HTML parser from applying `style` attributes, so inline styles were silently dropped in every HTML preview. They are now read through a constructed stylesheet (first rule only, browser-serialized). A `<picture>` source is kept when it is one inline raster image.
 - **Deleted cards and categories.** One rule decides whether a target still exists (its card is in the edition; its category is in the edition's domain list; the whole-knowledge-base Dashboard always exists). It applies when a draft is submitted for review, when publishing, in the published builder view, in the Library and when a page is read, so the Library never offers a Dashboard for a deleted category.
 - **Test-only follow-up.** `test:e2e:knowledge` had not followed three intended UI changes: 外掛 is the phase 2 name of agent plugins (the phase 1 note that the rendered-UI check refuses 外掛 everywhere no longer applies; only 插件 and "plug-in" stay refused), generic Git subscriptions are frozen (DECISIONS 2026-12-05), and 拒絕 has two English labels (Deny, Reject).
+
+## 2026-12-09 · Cursor loads plugins the same way as Claude Code
+
+- **Owner decision.** The Cursor helper should use plugins the way the Claude Code helper does: native loading with `--plugin-dir`, so Skills, commands, MCP servers and, if Cursor supports them, plugin agents come from the staged helper view. This replaces the proposal's mapped or bridge plan for Cursor (§C.4.1) and its "no subagents on Cursor in v1" line (§C.5). As on Claude Code, plugin MCP calls on Cursor are not covered by OEP's MCP broker or audit in v1.
+- **What the installed CLI shows (2026-12-09).**
+  - `cursor-agent` 2026.11.22 lists `--plugin-dir <path>` ("Load a local plugin directory, can be specified multiple times"), `--approve-mcps`, `--trust` and `--mode ask`.
+  - Its `plugin` subcommand only manages marketplaces.
+- **Not yet verified live.** The CLI on the owner's machine is not signed in (`Authentication required`). These checks wait for a sign-in:
+  - whether Cursor reads `.claude-plugin/plugin.json` directly, or needs a converted `.cursor-plugin/plugin.json` in the view;
+  - whether `--plugin-dir` Skills, commands, MCP and agents load in `--print --mode ask`.
+- Use the same program trust, UNC and outside-root refusal, secret handling and hook stripping as the Claude Code helper (phase 4).
