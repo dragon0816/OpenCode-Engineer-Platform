@@ -3,7 +3,7 @@
 // any of its parts: per-agent enabling and runtime wiring come in phase 3, and hooks are never run.
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from 'node:fs';
-import { delimiter, isAbsolute, join, resolve, sep } from 'node:path';
+import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { atRepo } from '../../../launcher/src/paths.ts';
 import { AgentPluginError, digestFiles, type FileEntry, markReadOnly, type PluginFiles, readPluginFolder, readPluginZip, removeTree,
@@ -45,19 +45,34 @@ function sourceKey(source: PluginSource) {
     `git:${source.url}#${source.ref ?? ''}@${source.commit}`;
 }
 
-function findProgram(command: string, root: string) {
-  if (command.includes('${')) return true;
-  if (isAbsolute(command)) return existsSync(command);
-  if (/[\\/]/.test(command)) return existsSync(resolve(root, command));
+/**
+ * Whether an MCP server's program can be found (找不到程式). The preview runs before the owner consents, so a command the
+ * plugin chose must never make OEP reach another computer: on Windows a file-system call on `\\host\share\x.exe` or
+ * `//host/share/x.exe` opens SMB to that host and sends the owner's NTLM credentials. Only two lookups touch the file system:
+ * a path inside the plugin's stored copy, and a bare program name searched on PATH (folders the owner chose). A UNC or `//`
+ * path, a device path (`\\?\`, `\\.\`), a drive-relative or stream name, and any other path outside the plugin root are
+ * marked unknown instead: the component stays listed with its exact command line, because refusing it would add an install
+ * gate, and the runtime (phase 3, after consent) starts it as written.
+ */
+export function programCheck(command: string, root: string): 'found' | 'missing' | 'unknown' {
+  if (command.includes('${')) return 'found';
+  if (/^[\\/]{2}/.test(command)) return 'unknown';
+  if (isAbsolute(command) || /[\\/]/.test(command)) {
+    const target = resolve(root, command);
+    const location = relative(root, target);
+    if (!location || location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) return 'unknown';
+    return existsSync(target) ? 'found' : 'missing';
+  }
+  if (/[:*?"<>|\u0000-\u001f]/.test(command)) return 'unknown';
   const extensions = process.platform === 'win32' ? ['', ...(process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';')] : [''];
   for (const folder of (process.env.PATH ?? process.env.Path ?? '').split(delimiter)) {
     if (!folder || !isAbsolute(folder)) continue;
     for (const extension of extensions) {
-      try { if (statSync(join(folder, command + extension)).isFile()) return true; }
+      try { if (statSync(join(folder, command + extension)).isFile()) return 'found'; }
       catch { /* Try the next location. */ }
     }
   }
-  return false;
+  return 'missing';
 }
 
 export class AgentPluginRegistry {
@@ -131,8 +146,9 @@ export class AgentPluginRegistry {
       const command = substitute(details.command);
       const args = (details.args ?? []).map(substitute);
       const resolvedCommandLine = [command, ...args].map(part => /^[\w@%+=:,./\\-]+$/.test(part) ? part : `"${part}"`).join(' ');
-      return { ...component, status: findProgram(command, root) ? component.status : 'missing-program' as const,
-        details: { ...details, resolvedCommandLine } };
+      const program = programCheck(command, root);
+      return { ...component, status: program === 'missing' ? 'missing-program' as const : component.status,
+        details: { ...details, resolvedCommandLine, ...(program === 'unknown' && { program }) } };
     });
   }
 

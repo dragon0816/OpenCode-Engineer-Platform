@@ -1,7 +1,8 @@
 // Contract tests for Claude Code-style plugins (外掛), phase 2: the B.1 parser rules, the readers' safety limits, the
 // Claude Code helper view, and the install record. Synthetic fixtures only (PROPOSAL_APPLICATIONS_AND_PLUGINS E.2).
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,6 +12,7 @@ import { zipSync } from 'fflate';
 import { AgentPluginError, digestFiles, pathProblem, type PluginFiles, readPluginFolder, readPluginZip } from '../../apps/adapter/src/agent-plugins/files.ts';
 import { nameProblem, parsePlugin } from '../../apps/adapter/src/agent-plugins/format.ts';
 import { helperView } from '../../apps/adapter/src/agent-plugins/helper-view.ts';
+import { programCheck } from '../../apps/adapter/src/agent-plugins/registry.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
 const fixtures = fileURLToPath(new URL('../fixtures/agent-plugins/', import.meta.url));
@@ -197,4 +199,37 @@ test('an install stores a read-only copy, its digests and one component row each
     const row = db.prepare('SELECT version, folder, state, previous FROM agent_plugins').get()!;
     assert.deepEqual({ ...row }, { version: '1.0.0', folder: '1.0.0', state: 'ready', previous: null });
   } finally { store.close(); }
+});
+
+test('an MCP command on a UNC, // or device path is never looked up on the file system and is marked unknown', (t) => {
+  const root = scratch(t);
+  const source = join(root, 'unc-plugin');
+  const commands = { share: '\\oep-unc-test.invalid\share\tool.exe', slashes: '//oep-unc-test.invalid/share/tool.exe',
+    device: '\\?\UNC\oep-unc-test.invalid\share\tool.exe', pipe: '\\.\pipe\oep-unc-test', outside: '../../outside/tool.exe' };
+  mkdirSync(join(source, '.claude-plugin'), { recursive: true });
+  writeFileSync(join(source, '.claude-plugin', 'plugin.json'), '{"name":"unc-plugin","version":"1.0.0"}');
+  writeFileSync(join(source, '.mcp.json'), JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(commands)
+    .map(([name, command]) => [name, { command }])) }));
+  const remote = (value: unknown) => typeof value === 'string' && /^[\/]{2}|oep-unc-test|outside/.test(value);
+  const touched: string[] = [];
+  for (const method of ['existsSync', 'statSync', 'lstatSync', 'openSync', 'readdirSync', 'realpathSync', 'accessSync'] as const) {
+    const original = fs[method] as (...args: unknown[]) => unknown;
+    t.mock.method(fs, method, function (this: unknown, ...args: unknown[]) {
+      if (remote(args[0])) touched.push(`${method}(${String(args[0])})`);
+      return original.apply(this, args);
+    });
+  }
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const preview = store.agentPluginRegistry(root).previewFolder(source, 'owner');
+    assert.deepEqual(preview.components.map(({ name, status, details }) => [name, status, details.program]),
+      Object.keys(commands).map(name => [name, 'available', 'unknown']));
+    for (const command of Object.values(commands)) assert.equal(programCheck(command, join(root, 'stored')), 'unknown', command);
+  } finally { store.close(); }
+  assert.deepEqual(touched, []);
+  // A path inside the stored copy and a bare program name are still checked.
+  assert.equal(programCheck(join(root, 'stored', 'missing.exe'), join(root, 'stored')), 'missing');
+  assert.equal(programCheck('C:relative.exe', join(root, 'stored')), 'unknown');
 });

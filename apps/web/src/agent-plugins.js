@@ -75,6 +75,7 @@ function componentItem(plugin, component) {
         item.append(element('p', message('agentPlugins.mcp-resolved')), code(details.resolvedCommandLine));
       }
       if (details.downloads) item.append(element('p', message('agentPlugins.mcp-downloads')));
+      if (details.program === 'unknown') item.append(element('p', message('agentPlugins.mcp-program-unknown')));
       const env = Object.keys(details.env ?? {});
       if (env.length) item.append(element('p', message('agentPlugins.mcp-env', { names: env.join(', ') })));
     } else {
