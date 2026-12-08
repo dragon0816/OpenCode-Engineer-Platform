@@ -2082,3 +2082,4 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] Implement the rename with `.oepplugin` compatibility; update the KB/BI packages, help and acceptance item.
 - [ ] Implement plugin install and per-agent enable; Claude Code helper gets enabled plugins natively; others get the mapped Skills/MCP.
 - [ ] `startupFailure()` (`apps/launcher/src/web.ts`) turns "Existing OEP launcher" (runtime-job exit 23, per-account mutex) into a generic "check the data directory" message; say another OEP is running instead (found in the 2026-12-08 live check).
+- [x] Antigravity settings no longer promise an automatic install: OEP cannot install it (Google's own installer), so a missing `agy` shows the manual-install guidance in the row, the sign-in dialog and on Enable. Browser test covers both languages (owner report on 1.0.54, 2026-12-08).

@@ -46,6 +46,14 @@ for (const locale of ['zh-TW', 'en'] as const) {
         assert.equal(await page.evaluate(`${JSON.stringify(providers)}.some(provider => document.querySelector('#provider-' + provider + '-enabled').disabled)`), false);
         assert.equal(calls.length, 0);
 
+        // OEP cannot install Antigravity: turning it on says so and points to the guide instead of promising an install.
+        const manual = chinese ? 'OEP 無法自動安裝它' : 'OEP can’t install it for you';
+        await click(toggle('antigravity_cli'));
+        await page.ready(`document.getElementById('external-helper-settings-status')?.textContent.includes(${JSON.stringify(manual)})`);
+        assert.equal(await page.evaluate(`Boolean(${query(installer('antigravity_cli'))})`), false);
+        assert.equal(await page.evaluate(`${query(toggle('antigravity_cli'))}.checked`), false);
+        assert.equal(calls.length, 0);
+
         if (chinese) {
           // Codex is missing: turning it on installs it, enables it and continues with sign-in.
           await click(toggle('codex_cli'));

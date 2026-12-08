@@ -383,7 +383,8 @@ export function openExternalLogin(setting, opener, onChange) {
     setText(live, loginLabel(status));
     setText(setup, installed ? '' : status.installation === 'unknown' ? message(checkingCli ? 'externalHelpers.status.checking' :
       'externalHelpers.status.installationUnknown') : status.installation === 'missing' ?
-      message('externalHelpers.login.installFirst', { name: setting.name }) : message('server.external-cli-unsupported'));
+      (canInstallExternalHelper(setting.provider) ? message('externalHelpers.login.installFirst', { name: setting.name }) :
+        message('externalHelpers.login.installManually', { name: setting.name })) : message('server.external-cli-unsupported'));
     signIn.disabled = device.disabled = key.disabled = keyButton.disabled = busy || !installed;
     if (isGemini) {
       geminiKeyControls.hidden = !status.geminiKeyStorage;
@@ -707,7 +708,10 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
       rejected.dataset.checkIssue = 'arguments';
       group.append(rejected);
     }
-    if (!installed) group.append(node('p', message('externalHelpers.settings.installHelp', { name: setting.name })));
+    if (!installed) {
+      group.append(node('p', canInstall ? message('externalHelpers.settings.installHelp', { name: setting.name }) :
+        message('externalHelpers.settings.installManually', { name: setting.name })));
+    }
     const guide = installGuides[provider]();
     const install = externalLink(guide.link, guide.href);
     if (check.geminiGoogleSignInDiscontinued && !check.geminiKeySource) {
@@ -771,8 +775,9 @@ export function bindExternalSettings({ list, root, status, onRender, onChange })
         } else if (canInstall && next.installation === 'missing') void installHelper(provider, enabled, true);
         else {
           await load(enabled.id);
+          // OEP cannot install this helper (Antigravity uses Google's own installer): point to the guide instead.
           setText(status, next.installation === 'unsupported' ? message('server.external-cli-unsupported') :
-            joinText([message('externalHelpers.status.installationUnknown'), checkIssues[next.issue] ?? '']));
+            next.installation === 'missing' ? message('externalHelpers.settings.installManually', { name: setting.name }) : joinText([message('externalHelpers.status.installationUnknown'), checkIssues[next.issue] ?? '']));
         }
       } catch (error) {
         setText(status, errorText(error));
