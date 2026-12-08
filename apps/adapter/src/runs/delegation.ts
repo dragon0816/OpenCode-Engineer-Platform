@@ -67,7 +67,7 @@ export class DelegationService {
       const received = run && intake?.delegation(row.targetAgentId, item.sourceKey);
       if (received === 'succeeded' && run) {
         if (run.state === 'running' || run.state === 'indeterminate') store.change(run.id, 'verified', { finishedAt: Date.now() });
-        return { status: 'succeeded', summary: '外掛已處理這筆資料。' };
+        return { status: 'succeeded', summary: '應用程式已處理這筆資料。' };
       }
       if (run?.state === 'verified' && (received === 'settings' || received === 'choice' || received === 'parked')) {
         return { status: 'needs_input', reasonCode: 'plugin-intake-owner-required' };

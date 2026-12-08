@@ -36,7 +36,7 @@ test('Chromium installs an unsigned plugin with consent and mounts the bilingual
     await page.ready('!document.querySelector("#capabilities-view").hidden');
     await page.evaluate('document.querySelector("#install-plugin").focus()');
     const file = join(root, 'synthetic.oepplugin');
-    const sample = samplePlugin({ range: '^2.0.0', body: '<img src=x onerror=alert(1)> Synthetic plugin content' });
+    const sample = samplePlugin({ range: '^2.0.0', body: '<img src=x onerror=alert(1)> Synthetic Application content' });
     writeFileSync(file, sample);
     const { root: documentRoot } = await page.command<{ root: { nodeId: number } }>('DOM.getDocument');
     const { nodeId } = await page.command<{ nodeId: number }>('DOM.querySelector', { nodeId: documentRoot.nodeId, selector: '#plugin-file' });
@@ -62,7 +62,7 @@ test('Chromium installs an unsigned plugin with consent and mounts the bilingual
     await page.evaluate(`document.querySelector(${JSON.stringify(entry)}).focus()`);
     assert.equal(await page.evaluate('document.activeElement.dataset.pluginPage'), samplePage);
     await pressSpace();
-    await page.ready('document.querySelector("#plugin-page-content").textContent === "合成外掛內容"').catch(async (error) => {
+    await page.ready('document.querySelector("#plugin-page-content").textContent === "合成應用程式內容"').catch(async (error) => {
       const state = await page!.evaluate(`({ focus: document.activeElement.outerHTML.slice(0, 180), railHidden: document.querySelector('#session-sidebar').hidden,
         pageHidden: document.querySelector('#plugin-page-view').hidden, content: document.querySelector('#plugin-page-content').textContent })`);
       throw new Error('Plugin page did not mount: ' + JSON.stringify(state), { cause: error });
@@ -78,7 +78,7 @@ test('Chromium installs an unsigned plugin with consent and mounts the bilingual
     await page.evaluate(`const picker = document.querySelector('#menu-locale'); picker.value = 'en'; picker.dispatchEvent(new Event('change'))`);
     await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await page.ready('innerWidth === 390 && document.querySelector("#session-sidebar").hidden');
-    assert.match(await page.evaluate<string>('document.querySelector("#plugin-page-content").textContent'), /^<img src=x onerror=alert\(1\)> Synthetic plugin content$/);
+    assert.match(await page.evaluate<string>('document.querySelector("#plugin-page-content").textContent'), /^<img src=x onerror=alert\(1\)> Synthetic Application content$/);
     assert.equal(await page.evaluate('document.querySelector("#plugin-page-content img") === null'), true);
     await page.evaluate('document.querySelector("#toggle-sidebar").focus()');
     await pressSpace();
@@ -101,7 +101,7 @@ test('Chromium installs an unsigned plugin with consent and mounts the bilingual
     await page.evaluate(`document.querySelector('#toggle-sidebar').click(); document.querySelector('#open-capabilities').click()`);
     await page.ready(`document.querySelector('#plugins-list').textContent.includes('Disabled because the installed package changed')`);
     await page.evaluate(`[...document.querySelectorAll('#plugins-list button')].find(button => button.textContent === 'Reinstall / trust current version').click()`);
-    await page.ready(`document.querySelector('#plugins-status').textContent === 'Plugin changes saved.' && !!document.querySelector('[data-plugin-page]')`);
+    await page.ready(`document.querySelector('#plugins-status').textContent === 'Application changes saved.' && !!document.querySelector('[data-plugin-page]')`);
   } finally {
     await page?.close();
     await app.close();

@@ -34,7 +34,7 @@ function fixture(t: TestContext) {
     scheduled: () => state.scheduled,
     workflows: () => ({ checkpoints: state.checkpoints, drafts: state.drafts }),
     pluginEvents: () => state.events,
-    plugins: () => [{ id: sampleID, name: { en: 'Synthetic plugin', 'zh-TW': '合成外掛' } }],
+    plugins: () => [{ id: sampleID, name: { en: 'Synthetic Application', 'zh-TW': '合成應用程式' } }],
   };
   const attention = new Attention(store.attention(), sources, () => now);
   return { root, store, state, attention, tick: (ms = 1) => { now += ms; return now; } };
@@ -54,7 +54,7 @@ test('one summary counts reviews, approvals and plugin mailbox events by group, 
   assert.deepEqual(Object.keys(summary.scopes).sort(), ['capabilities', 'plugin:' + sampleID, 'review']);
   assert.deepEqual(summary.scopes.review, { count: 2, unseen: 2, important: 1, latestAt: 1_000 });
   assert.deepEqual(summary.plugins[sampleID], { count: 2, unseen: 2, important: 1, latestAt: 900, failed: 0,
-    name: { en: 'Synthetic plugin', 'zh-TW': '合成外掛' } });
+    name: { en: 'Synthetic Application', 'zh-TW': '合成應用程式' } });
   assert.equal(summary.items.length, 6);
   // Items carry names and targets only, never codes, payloads or document text.
   assert.ok(!JSON.stringify(summary).includes('payload'));
@@ -76,7 +76,7 @@ test('opening a page clears its badge while the items remain until they are reso
   state.events[0] = { ...state.events[0], state: 'failed' };
   summary = attention.summary();
   assert.deepEqual(summary.plugins[sampleID], { count: 3, unseen: 2, important: 1, latestAt: 1_002, failed: 1,
-    name: { en: 'Synthetic plugin', 'zh-TW': '合成外掛' } });
+    name: { en: 'Synthetic Application', 'zh-TW': '合成應用程式' } });
   // Opening the review page clears scheduled approvals and drafts listed there.
   tick();
   summary = attention.markSeen('review');
@@ -133,7 +133,7 @@ test('desktop updates start quietly, then alert once per new important item, gro
   const update = attention.desktop();
   assert.equal(update.total, 8);
   assert.deepEqual(update.alerts, [
-    { kind: 'plugin', plugin: sampleID, name: { en: 'Synthetic plugin', 'zh-TW': '合成外掛' }, important: 1, failed: 0,
+    { kind: 'plugin', plugin: sampleID, name: { en: 'Synthetic Application', 'zh-TW': '合成應用程式' }, important: 1, failed: 0,
       target: { view: 'plugin', plugin: sampleID } },
     { kind: 'approval', count: 1, target: { view: 'capabilities', tab: 'workflows', workflow: 'synthetic/second@1.0.0' } },
   ]);

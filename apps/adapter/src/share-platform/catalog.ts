@@ -75,7 +75,9 @@ export function identityFromKey(key: string) {
   const [namespace, name, version] = key.split(/[/@]/);
   return identity({ namespace, name, version });
 }
-export const familyKey = (item: Pick<CatalogItem, 'asset' | 'kind'>) => item.kind + '/' + item.asset.namespace + '/' + item.asset.name;
+// Both marketplace kinds of an Application, `plugin` and the newer `application`, are one family (DECISIONS 2026-12-08).
+export const familyKey = (item: Pick<CatalogItem, 'asset' | 'kind'>) =>
+  (item.kind === 'application' ? 'plugin' : item.kind) + '/' + item.asset.namespace + '/' + item.asset.name;
 
 // Optional review stamp for plugin and MCP entries. Published entries are approved by definition.
 function reviewDate(value: unknown) {

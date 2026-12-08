@@ -851,3 +851,21 @@ test('a draft trial serializes edits to the same draft while another draft remai
     assert.deepEqual(calls, ['trial', other, draft]);
   } finally { release.resolve(); }
 });
+
+test('a build stored before the Applications rename reads as an Application build', (t) => {
+  const { builds, root } = fixture(t);
+  const record = builds.create('application', 'synthetic-dashboard', owner);
+  const file = join(root, 'builds', record.id, 'build.json');
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...stored, kind: 'plugin', state: 'submitted', submission: { digest: stored.digest,
+    proofDigest: 'a'.repeat(64), requestId: randomUUID(), at: 1, target: { kind: 'plugin-install', id: 'oep.synthetic-dashboard',
+      packageDigest: 'b'.repeat(64) } } }));
+  const read = builds.get(record.id, owner);
+  assert.equal(read.kind, 'application');
+  assert.deepEqual(read.submission?.target, { kind: 'application-install', id: 'oep.synthetic-dashboard', packageDigest: 'b'.repeat(64) });
+  const write = builderTools.find(({ name }) => name === buildWriteTool)!;
+  for (const kind of ['application', 'plugin']) {
+    assert.ok(write.validate({ kind, name: 'synthetic-app', path: 'manifest.json', content: '{}' }), kind);
+  }
+  assert.ok(!write.validate({ kind: 'extension', name: 'synthetic-app', path: 'manifest.json', content: '{}' }));
+});

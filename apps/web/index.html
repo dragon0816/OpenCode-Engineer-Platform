@@ -69,14 +69,14 @@
       <summary id="rail-functions-title" data-i18n="ui.main-features"></summary>
       <nav id="primary-navigation" class="views" data-i18n-aria-label="ui.workbench">
         <button id="open-chat" type="button" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v12H9l-5 4z"/></svg><span data-i18n="ui.chat"></span></button>
-        <button id="open-capabilities" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9z"/></svg><span data-i18n="plugins.capabilities"></span></button>
+        <button id="open-capabilities" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h6v6H9z"/></svg><span data-i18n="applications.capabilities"></span></button>
         <button id="open-jobs" type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 4v4m8-4v4"/></svg><span data-i18n="ui.schedules-jobs"></span></button>
         <button id="open-review" type="button" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4h12v16H6zm3 8 2 2 4-4"/></svg><span data-i18n="ui.review"></span></button>
         <button id="open-settings" type="button" aria-keyshortcuts="Control+,"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M8 4v4m8 2v4m-6 2v4"/></svg><span data-i18n="ui.settings"></span></button>
       </nav>
       <details id="rail-plugins" open>
-        <summary data-i18n="plugins.nav-title"></summary>
-        <nav id="plugin-navigation" class="views" data-i18n-aria-label="plugins.nav-title"></nav>
+        <summary data-i18n="applications.nav-title"></summary>
+        <nav id="plugin-navigation" class="views" data-i18n-aria-label="applications.nav-title"></nav>
       </details>
       </details>
       </section>
@@ -799,7 +799,7 @@
                   <button id="attach-git" type="button" role="menuitem" tabindex="-1" data-i18n="chat.attach-git"></button>
                 </div>
               </div>
-              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.docx,.pptx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m,.zip,.oepplugin,.oepkb" multiple hidden>
+              <input id="file-input" type="file" accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.xlsx,.docx,.pptx,.txt,.md,.csv,.htm,.json,.jsonc,.yaml,.yml,.xml,.log,.ini,.cfg,.conf,.toml,.tsv,.py,.js,.mjs,.cjs,.ts,.tsx,.jsx,.c,.h,.cpp,.hpp,.cs,.java,.go,.rs,.ps1,.sh,.bat,.sql,.html,.css,.scpi,.m,.zip,.oepapp,.oepplugin,.oepkb" multiple hidden>
               <span id="attachment-help" hidden data-i18n="chat.attachment-help"></span>
               <button id="manage-attachments" type="button" aria-controls="chat-files" hidden data-i18n="ui.selected-attachments"></button>
             </div>
@@ -929,10 +929,10 @@
     </section>
     <section class="conversation knowledge" id="review-card-workspace" aria-labelledby="review-card-workspace-title" hidden></section>
     <section class="conversation knowledge" id="capabilities-view" aria-labelledby="capabilities-title" hidden>
-      <header class="page-header"><h1 id="capabilities-title" tabindex="-1" data-i18n="plugins.capabilities"></h1></header>
+      <header class="page-header"><h1 id="capabilities-title" tabindex="-1" data-i18n="applications.capabilities"></h1></header>
       <div class="knowledge-body">
-        <div id="capability-tabs" class="workspace-tabs" role="tablist" data-i18n-aria-label="plugins.capabilities">
-          <button id="capability-plugins" type="button" role="tab" aria-controls="capability-plugin-panel" aria-selected="true" data-i18n="capabilities.plugins"></button>
+        <div id="capability-tabs" class="workspace-tabs" role="tablist" data-i18n-aria-label="applications.capabilities">
+          <button id="capability-plugins" type="button" role="tab" aria-controls="capability-plugin-panel" aria-selected="true" data-i18n="capabilities.applications"></button>
           <button id="capability-skills" type="button" role="tab" aria-controls="capability-skill-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.skills"></button>
           <button id="capability-workflows" hidden type="button" role="tab" aria-controls="capability-workflow-panel" aria-selected="false" tabindex="-1" data-i18n="capabilities.workflows"></button>
           <button id="capability-knowledge" type="button" role="tab" aria-controls="capability-knowledge-panel" aria-selected="false" tabindex="-1" data-i18n="ui.knowledge-base"></button>
@@ -941,11 +941,12 @@
         </div>
         <section id="capability-plugin-panel" role="tabpanel" aria-labelledby="capability-plugins">
           <div class="capability-toolbar capability-library-tools">
-            <input id="plugin-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-plugins">
-            <input id="plugin-file" type="file" accept=".oepplugin" hidden>
-            <button id="install-plugin" class="button-primary" type="button" data-i18n="plugins.install-file"></button>
+            <input id="plugin-search" class="capability-search" type="search" autocomplete="off" data-i18n-placeholder="capabilities.search" data-i18n-aria-label="capabilities.search-applications">
+            <input id="plugin-file" type="file" accept=".oepapp,.oepplugin" hidden>
+            <button id="install-plugin" class="button-primary" type="button" data-i18n="applications.install-file"></button>
           </div>
-          <p class="muted" data-i18n="capabilities.plugin-drop"></p>
+          <p id="applications-renamed" class="muted" data-i18n="applications.renamed-notice"></p>
+          <p class="muted" data-i18n="capabilities.application-drop"></p>
           <p id="plugins-status" role="status"></p>
           <ul id="plugins-list" class="capability-cards"></ul>
         </section>
@@ -1262,7 +1263,7 @@
                       <option value="knowledge" data-i18n="ui.knowledge-base"></option>
                       <option value="agent" data-i18n="share.kind.agent"></option>
                       <option value="mcp" disabled>MCP</option>
-                      <option value="plugin" disabled data-i18n="capabilities.plugins"></option>
+                      <option value="plugin" disabled data-i18n="capabilities.applications"></option>
                     </select>
                   </label>
                   <label><span data-i18n="share.category"></span> <select id="share-category"></select></label>
@@ -1279,7 +1280,7 @@
                   <button id="share-refresh-catalog" type="button" data-i18n="share.refresh"></button>
                 </div>
                 <p id="share-availability" class="share-muted share-availability" data-i18n="share.marketplace-availability"></p>
-                <p id="share-availability-plugin" class="share-muted share-availability" data-i18n="share.availability.plugin" hidden></p>
+                <p id="share-availability-plugin" class="share-muted share-availability" data-i18n="share.availability.application" hidden></p>
                 <p id="share-availability-mcp" class="share-muted share-availability" data-i18n="share.availability.mcp" hidden></p>
                 <p id="share-catalog-status" role="status"></p>
                 <p id="share-catalog-empty" class="share-muted" role="status"></p>
@@ -1290,8 +1291,8 @@
                 <p id="share-publish-status" role="status"></p>
                 <div class="capability-toolbar">
                   <button id="share-refresh-submissions" type="button" data-i18n="share.refresh-submissions"></button>
-                  <button id="share-choose-plugin" type="button" data-i18n="share.choose-plugin-file" hidden></button>
-                  <input id="share-plugin-file" type="file" accept=".oepplugin" hidden>
+                  <button id="share-choose-plugin" type="button" data-i18n="share.choose-application-file" hidden></button>
+                  <input id="share-plugin-file" type="file" accept=".oepapp,.oepplugin" hidden>
                 </div>
                 <p id="share-publish-availability" class="share-muted" data-i18n="share.publish-availability" hidden></p>
                 <ul id="share-submission-list" class="feature-list"></ul>

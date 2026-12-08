@@ -3,10 +3,11 @@ import { message, setText } from './i18n.js';
 
 const pending = new Set(['review_required', 'review_opened']);
 const titles = {
-  project: message('chatProposal.project'), skill: message('chatProposal.skill'), plugin: message('chatProposal.plugin'),
+  project: message('chatProposal.project'), skill: message('chatProposal.skill'), application: message('chatProposal.application'),
   workflow: message('chatProposal.workflow'), knowledge: message('chatProposal.knowledge'), mcp: message('chatProposal.mcp'),
   'builder-workflow': message('chatProposal.builder-workflow'), 'builder-skill': message('chatProposal.builder-skill'),
-  'builder-skill-revision': message('chatProposal.builder-skill-revision'), 'builder-plugin': message('chatProposal.builder-plugin'),
+  'builder-skill-revision': message('chatProposal.builder-skill-revision'),
+  'builder-application': message('chatProposal.builder-application'),
   secret: message('secretEntry.card'), 'office-operation': message('hostGrants.office-review'),
 };
 // A secret card ends as saved, cancelled or ended; the Gateway key and tool server credentials apply after a restart.
@@ -92,7 +93,7 @@ export function bindChatProposals(forms) {
     if (prefill.download && !hasArtifact) {
       prompt(offer, message('chatProposal.fetch'), async () => {
         const staged = await send(requestId, 'fetch', continuation);
-        if (staged.action === 'plugin' || staged.action === 'mcp') {
+        if (staged.action === 'application' || staged.action === 'mcp') {
           handedOff = true;
           review = undefined;
           dialog.close();
@@ -103,9 +104,9 @@ export function bindChatProposals(forms) {
     }
     if (prefill.market) { forms.market(prefill.market, continuation, trigger, decline); return; }
     if (action === 'project') { await forms.project(trigger, { ...offer, decline }); return; }
-    // A plugin the built-in agent built opens the same install consent dialog with its packed build.
-    if (action === 'plugin' || action === 'builder-plugin') {
-      forms.plugin(await send(requestId, 'plugin', continuation), continuation, decline);
+    // An Application the built-in agent built opens the same install consent dialog with its packed build.
+    if (action === 'application' || action === 'builder-application') {
+      forms.application(await send(requestId, 'application', continuation), continuation, decline);
       return;
     }
     // Other builder drafts open their existing review screen: Workflow panel, Skill revision panel or Skill review.

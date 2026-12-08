@@ -15,12 +15,12 @@ const sources: readonly [string, string, Locale, Record<string, string>][] = [
     desktop: '安裝桌面版（建議）', browser: '安裝瀏覽器版（舊方式）', gateway: '連上公司 Gateway',
     chat: '建立智能體、開始對話', attachments: '附加檔案與資料夾', help: '遇到問題時',
   }],
-  ['plugins', guides + '外掛開發指南.md', 'zh-TW', {
-    rules: '先讓 AI 開發工具讀規則', create: '做出第一個外掛', mailbox: '把工作結果送進事件信箱',
+  ['applications', guides + '應用程式開發指南.md', 'zh-TW', {
+    rules: '先讓 AI 開發工具讀規則', create: '做出第一個應用程式', mailbox: '把工作結果送進事件信箱',
     intake: '宣告收件規則', worker: '收件工作程序',
   }],
   ['settings', guides + '設定與能力.md', 'zh-TW', {
-    projects: '專案與資料夾', models: '模型、搜尋與網頁讀取', capabilities: 'Skills、外掛、Workflow 與知識庫',
+    projects: '專案與資料夾', models: '模型、搜尋與網頁讀取', capabilities: 'Skills、應用程式、Workflow 與知識庫',
     integrations: 'MCP、外部幫手與預覽功能', orchestration: '專案中的多智能體協作',
   }],
   ['security', guides + '安全與權限.md', 'zh-TW', {

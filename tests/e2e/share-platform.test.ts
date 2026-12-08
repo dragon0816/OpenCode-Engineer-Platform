@@ -890,7 +890,7 @@ test('uses the synthetic Marketplace for installation, publishing and credential
       await page.ready(`${card('Synthetic Calibration')}?.textContent.includes('v1.10.0')`);
       assert.deepEqual(await navigation(), { ...catalogTab, orientation: 'vertical', direction: 'column', besideContent: true, aboveContent: false });
       assert.equal(await page.evaluate(`${cards}.some((node, _, all) => node.offsetLeft !== all[0].offsetLeft)`), true);
-      assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /外掛與 MCP 設定目前無法從市集安裝/);
+      assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /應用程式與 MCP 設定目前無法從市集安裝/);
       assert.equal(await page.evaluate('document.querySelectorAll("#share-catalog-items details").length'), 0);
       assert.match(await page.evaluate<string>(`${card('Synthetic Calibration')}.textContent`), /技能.*不相容.*Synthetic search term.*calibration.*v1\.10\.0.*synthetic-team/s);
       assert.match(await page.evaluate<string>(`${card('Instructions')}.textContent`), /技能.*未安裝/s);
@@ -906,7 +906,7 @@ test('uses the synthetic Marketplace for installation, publishing and credential
       assert.deepEqual(await navigation(), { ...catalogTab, orientation: 'horizontal', direction: 'row', besideContent: false, aboveContent: true });
       await selectLocale(page, 'en');
       assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace');
-      assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Plugins and MCP configurations cannot be installed/);
+      assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Applications and MCP configurations cannot be installed/);
       assert.equal(await page.evaluate(`${cards}.every((node, _, all) => node.offsetLeft === all[0].offsetLeft)`), true);
       assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
       await setFilter('kind', 'workflow');

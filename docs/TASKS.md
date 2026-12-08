@@ -971,12 +971,12 @@ Owner 已核准開始。從 `e616e6a` 開 `phase-2/web-gui`，完成或具體受
 
 - [x] 在外掛清單驗證收件來源、輸入條件、worker 和設定，並於安裝時向擁有者顯示。
 - [x] 接通 Telegram 與 Web 的共用派送器，保存待選、缺設定與停用收件，沿用受控 worker。
-- [x] 在 BI Knowledge 1.6.5 宣告既有收件來源，沿用收件台帳、排程與審核。 [開發指南](guides/OEP_外掛開發指南.md)
+- [x] 在 BI Knowledge 1.6.5 宣告既有收件來源，沿用收件台帳、排程與審核。 [開發指南](guides/OEP_應用程式開發指南.md)
 - [x] 外掛收件採用 Web 遷移 `027_plugin_intake.sql`，升級比對保留 1.0.13 的專案設定。
 
 ## 外掛開發者工具
 
-- [x] 評估 1.0.12 外掛契約，交付可匯入的作者 Skill、Hello 範本、驗證及打包命令與繁中指南。 [能力評估](reviews/PLUGIN_SDK_ASSESSMENT.md) · [開發指南](guides/OEP_外掛開發指南.md)
+- [x] 評估 1.0.12 外掛契約，交付可匯入的作者 Skill、Hello 範本、驗證及打包命令與繁中指南。 [能力評估](reviews/PLUGIN_SDK_ASSESSMENT.md) · [開發指南](guides/OEP_應用程式開發指南.md)
 - [ ] 確認正式發行信任模型，若採用簽章，設計僅當機有效的開發金鑰與辨識標籤。
 - [ ] 訂定版本化通用 RPC、工作區及助理授權，接通套件 Skill／Workflow 與宣告式結果元件。
 - [ ] 規劃通用資料集合、審核及宿主控制的資料遷移與回退。
@@ -2088,8 +2088,12 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 ## 2026-12-08 · Applications rename and Claude Code-style plugins (owner decision)
 
 - [x] Design proposal: rename scope (UI, help, SDK repo, IDs, `.oepapp`, Marketplace package type) with backward compatibility; plugin install sources (file, folder, git, Marketplace); mapping of Skills, MCP, commands and subagents onto Gateway agents and each external helper; per-agent enable UI; hooks shown as unsupported. See DECISIONS 2026-12-08 and [the proposal](design/PROPOSAL_APPLICATIONS_AND_PLUGINS.md) (design only; 12 owner questions in section F).
-- [ ] Owner answers to the proposal's section F questions before phase 1 starts.
-- [ ] Implement the rename with `.oepplugin` compatibility; update the KB/BI packages, help and acceptance item.
+- [x] Owner answers to the proposal's section F questions before phase 1 starts (all twelve answered, DECISIONS 2026-12-08).
+- [x] Phase 1 rename on branch `t3/rename-plugins-to-applications` (not pushed): UI, zh-TW/en, help topics `applications` and `application-development`, guides; `.oepapp` and `oep.app/v1` beside `.oepplugin` and `oep.plugin/v1` (contract 1.2.0); `/api/applications` with `/api/plugins` as an alias; worker module `oep_app` with `oep_plugin` as an alias; builder and proposal kind `application` (stored `plugin` still read); BI and KB built as `.oepapp`; rename notice on the Applications tab; Marketplace reads kind `application` and keeps sending `plugin` until advertised; desktop and web accept the `application` attention target. Upgrade and rollback against 1.0.54 covered by `tests/e2e/application-upgrade.test.ts`. See DECISIONS 2026-12-08 「Applications rename phase 1」.
+- [ ] Live check of phase 1 on a disposable desktop install: upgrade 1.0.54 with BI and KB installed, open both, install a `.oepapp`, roll back.
+- [ ] Remove the rename notice and the old 外掛/插件/plugin help tags after two releases (§F 11); then phase 2 can use 外掛 for plugins.
+- [ ] Phase 1b (code move to Application names, DOM IDs, capability tab key `plugins`, attention group, doctor area) and phase 1c (SDK in the OEP-plugin repository, `oep-app` CLI, developer Skill text).
+- [ ] Marketplace server: advertise kind `application` and accept `oep.app/v1` with `application/vnd.oep.app+zip`; until then `oep.app/v1` packages cannot be published.
 - [ ] Implement plugin install and per-agent enable; Claude Code helper gets enabled plugins natively; others get the mapped Skills/MCP.
 - [ ] `startupFailure()` (`apps/launcher/src/web.ts`) turns "Existing OEP launcher" (runtime-job exit 23, per-account mutex) into a generic "check the data directory" message; say another OEP is running instead (found in the 2026-12-08 live check).
 - [x] Antigravity settings no longer promise an automatic install: OEP cannot install it (Google's own installer), so a missing `agy` shows the manual-install guidance in the row, the sign-in dialog and on Enable. Browser test covers both languages (owner report on 1.0.54, 2026-12-08).

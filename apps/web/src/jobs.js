@@ -11,7 +11,7 @@ const labels = {
   draft: message('jobs.awaiting-approval'), active: message('jobs.enabled'), paused: message('jobs.paused'), rejected: message('jobs.rejected'), removed: message('jobs.removed'),
   queued: message('jobs.queued'), missed: message('jobs.skipped'), expired: message('jobs.missed-retry-window'), ready: message('ui.pending'),
   scheduled: message('biBuilder.inboxPending'), succeeded: message('biBuilder.inboxProcessed'),
-  pending_plugin: message('jobs.waiting-for-bi-plugin'),
+  pending_plugin: message('jobs.waiting-for-bi-application'),
   awaiting_review: message('jobs.pending-review'), blocked: message('jobs.more-information-needed'),
   approved: message('jobs.approved'), published: message('jobs.published'), discarded: message('jobs.discarded'),
 };

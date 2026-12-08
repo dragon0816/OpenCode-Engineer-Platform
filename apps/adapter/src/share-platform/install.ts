@@ -10,7 +10,7 @@ import type { CatalogItem, Identity, ShareCatalog } from './catalog.ts';
 import type { ShareKnowledge } from './knowledge.ts';
 import { invalidReply, portalRoutes } from './transport.ts';
 import { datasetLimit, portableDatasetItem } from './portable-dataset.ts';
-import { isItemKind } from './features.ts';
+import { itemKindOf } from './features.ts';
 import type { ShareItems } from './items.ts';
 import { descriptorLimit } from './mcp-descriptor.ts';
 import { archiveLimit } from '../plugins/zip.ts';
@@ -148,7 +148,8 @@ export class ShareInstallations {
 
   private installable(item: CatalogItem) {
     // Plugins and MCP servers need both a local installer and the marketplace's advertised support.
-    if (isItemKind(item.kind)) return Boolean(this.items?.available(item.kind) && this.catalog.supported()[item.kind].install);
+    const local = itemKindOf(item.kind);
+    if (local) return Boolean(this.items?.available(local) && this.catalog.supported()[local].install);
     return item.kind === 'workflow' ||
       (item.kind === 'knowledge' || portableDatasetItem(item)) && Boolean(this.knowledge) || passiveSkill(item);
   }
@@ -198,7 +199,7 @@ export class ShareInstallations {
     const library = this.store.capabilityLibrary();
     const dataset = portableDatasetItem(item);
     const seen = item.kind === 'knowledge' || dataset ? this.knowledge!.seen(item, binding.key)
-      : isItemKind(item.kind) ? this.items!.seen(binding.key, item) : library.shareSeenDigest(binding.key, exact);
+      : itemKindOf(item.kind) ? this.items!.seen(binding.key, item) : library.shareSeenDigest(binding.key, exact);
     if (seen !== undefined && seen !== item.sha256) throw hashMismatch();
     const receipts = this.receipts(binding);
     if (receipts.some((receipt) => assetKey(receipt.asset) === exact)) {
@@ -234,9 +235,10 @@ export class ShareInstallations {
     exact: string, family: string, dataset: boolean, owner: string) {
     const connection = this.catalog.connection;
     const library = this.store.capabilityLibrary();
-    if (isItemKind(item.kind)) {
-      // Plugins and MCP descriptors are downloaded directly and then go through the same local consent as a local file.
-      const limit = item.kind === 'plugin' ? archiveLimit : descriptorLimit;
+    const local = itemKindOf(item.kind);
+    if (local) {
+      // Applications and MCP descriptors are downloaded directly and then go through the same local consent as a local file.
+      const limit = local === 'plugin' ? archiveLimit : descriptorLimit;
       const reply = await connection.memberRequest(portalRoutes.download, { asset: item.asset });
       if (assetKey(identity(reply.asset)) !== exact || reply.kind !== item.kind || reply.sha256 !== item.sha256 ||
           typeof reply.content !== 'string' || reply.content.length > Math.ceil(limit / 3) * 4 ||

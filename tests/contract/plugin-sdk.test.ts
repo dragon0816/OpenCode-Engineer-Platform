@@ -1,6 +1,7 @@
-// Host contract for plugins authored in the OEP-plugin repository (@oep/plugin-sdk).
+// Host contract for Applications authored in the OEP-plugin repository (@oep/plugin-sdk, renamed @oep/app-sdk in 1c).
 // The fixtures in tests/fixtures/plugin-sdk are copies of the SDK's templates and manifest JSON Schema.
-// This test fails when OEP's plugin rules change without a matching SDK schema and contract version update.
+// Contract 1.2.0 (the Applications rename) leads the SDK: the SDK adopts these fixtures in its phase 1c.
+// This test fails when OEP's Application rules change without a matching SDK schema and contract version update.
 // See docs/DECISIONS.md "OEP-plugin is the plugin authoring home" for the bump rules.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -11,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { packPlugin } from '../../scripts/plugins/package.mjs';
 import {
-  categories, credentialName, dataScopes, eventImportance, handlerKinds, intakeByteLimit, intakeKinds, intakeSources,
+  categories, credentialName, manifestFormats, dataScopes, eventImportance, handlerKinds, intakeByteLimit, intakeKinds, intakeSources,
   knowledgeBasePattern, knowledgeEditionActivated, modelBrokers, networkHost, operations, sourceBrokers,
 } from '../../apps/adapter/src/plugins/package.ts';
 import { archiveLimit, entryLimit, fileLimit, manifestLimit } from '../../apps/adapter/src/plugins/zip.ts';
@@ -48,7 +49,8 @@ function fingerprint() {
 test('the SDK contract record is complete and consistent', () => {
   assert.ok(semver.valid(contract.sdkVersion) && semver.valid(contract.contractVersion));
   assert.ok(semver.validRange(contract.hostCompatibility));
-  assert.equal(contract.format, 'oep.plugin/v1');
+  assert.equal(contract.format, 'oep.app/v1');
+  assert.deepEqual(contract.formats, [...manifestFormats]);
   assert.equal(schema['x-oep-contract-version'], contract.contractVersion);
   assert.equal(schema['x-oep-host-compatibility'], contract.hostCompatibility);
   assert.deepEqual(contract.hostRules.files, Object.keys(hostRuleSources()));
@@ -79,7 +81,7 @@ for (const name of ['hello', 'knowledge']) {
 
 test('the schema enums and limits equal the host parser', () => {
   const p = schema.properties;
-  assert.deepEqual(p.format.const, contract.format);
+  assert.deepEqual(p.format.enum, contract.formats);
   assert.deepEqual(p.category.enum, [...categories]);
   assert.deepEqual(p.permissions.properties.operations.items.enum, [...operations]);
   assert.deepEqual(p.permissions.properties.dataScope.enum, [...dataScopes]);
@@ -149,8 +151,14 @@ function schemaErrors(value: unknown) {
 }
 
 type Manifest = Record<string, any>;
-const cases: { name: string; template?: string; edit: (manifest: Manifest) => void; host: boolean; schema: boolean }[] = [
+const cases: { name: string; template?: string; edit: (manifest: Manifest) => void; page?: string; host: boolean; schema: boolean }[] = [
   { name: 'unchanged hello', edit: () => {}, host: true, schema: true },
+  { name: 'older oep.plugin/v1 family', edit: m => { m.format = 'oep.plugin/v1'; }, page: 'oep.plugin.page/v1', host: true, schema: true },
+  { name: 'older oep.plugin/v1 knowledge', template: 'knowledge', edit: m => { m.format = 'oep.plugin/v1'; },
+    page: 'oep.plugin.page/v1', host: true, schema: true },
+  { name: 'manifest and page from different families', edit: m => { m.format = 'oep.plugin/v1'; }, host: false, schema: true },
+  { name: 'page from the older family', edit: () => {}, page: 'oep.plugin.page/v1', host: false, schema: true },
+  { name: 'unknown format', edit: m => { m.format = 'oep.app/v2'; }, host: false, schema: false },
   { name: 'unchanged knowledge', template: 'knowledge', edit: () => {}, host: true, schema: true },
   { name: 'every category', edit: m => { m.category = 'dashboard'; }, host: true, schema: true },
   { name: 'unknown category', edit: m => { m.category = 'games'; }, host: false, schema: false },
@@ -205,6 +213,10 @@ for (const item of cases) {
     try {
       const template = join(fixtures, item.template ?? 'hello');
       cpSync(join(template, 'payload'), join(root, 'payload'), { recursive: true });
+      if (item.page) {
+        const page = join(root, 'payload', 'page.json');
+        writeFileSync(page, readFileSync(page, 'utf8').replace('oep.app.page/v1', item.page));
+      }
       const manifest = JSON.parse(readFileSync(join(template, 'manifest.json'), 'utf8'));
       item.edit(manifest);
       writeFileSync(join(root, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');

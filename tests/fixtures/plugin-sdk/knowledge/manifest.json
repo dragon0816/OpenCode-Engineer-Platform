@@ -1,11 +1,11 @@
 {
-  "format": "oep.plugin/v1",
+  "format": "oep.app/v1",
   "id": "example.glossary",
   "version": "1.0.0",
   "name": { "en": "Glossary Knowledge", "zh-TW": "詞彙知識範例" },
   "publisher": "Example Publisher",
   "category": "knowledge-building",
-  "oepCompatibility": ">=1.0.37 <2.0.0",
+  "oepCompatibility": ">=1.0.55 <2.0.0",
   "events": [{
     "type": "example.glossary.proposed",
     "description": { "en": "Glossary cards are waiting for review", "zh-TW": "詞彙卡片等待審核" },

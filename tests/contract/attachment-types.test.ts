@@ -49,3 +49,15 @@ test('the composer picker offers every accepted extension, including Office and 
     assert.throws(() => validateAttachment(Buffer.from('invalid Office file'), mime), failure(415, 'attachment-type-mismatch'));
   }
 });
+
+test('Application files attach as install packages under the new and the older extension', async () => {
+  const { proposalPackageType } = await import('../../apps/adapter/src/runs/attachments.ts');
+  const { proposalArtifact } = await import('../../apps/adapter/src/http/chat-proposal-plans.ts');
+  const bytes = Buffer.from('PK\u0003\u0004synthetic');
+  for (const name of ['Synthetic.oepapp', 'Synthetic.OEPPLUGIN']) {
+    assert.equal(uploadType(name, 'application/octet-stream'), proposalPackageType, name);
+    assert.doesNotThrow(() => validateAttachment(bytes, proposalPackageType), name);
+    assert.equal(proposalArtifact('application', name, bytes).name, name);
+  }
+  assert.throws(() => proposalArtifact('application', 'Synthetic.oepapp.zip', bytes));
+});

@@ -7,7 +7,7 @@ import { ChatProposals, proposalActions, type ProposalAction } from '../../apps/
 const testInputs: Record<ProposalAction, object> = {
   project: { name: 'Synthetic project' },
   skill: { source: { type: 'folder', folder: 'synthetic-folder' } },
-  plugin: { source: { type: 'local', file: 'synthetic-attachment' } },
+  application: { source: { type: 'local', file: 'synthetic-attachment' } },
   workflow: { source: { type: 'download', url: 'https://example.invalid/workflow.json' } },
   knowledge: { source: { type: 'git', url: 'https://example.invalid/synthetic.git' } },
   mcp: { source: { type: 'remote', url: 'https://example.invalid/mcp' } },
@@ -90,4 +90,21 @@ test('restart restores terminal receipts and marks an interrupted apply uncertai
   const cards = restarted.cards('new-pair', owner.conversation);
   assert.deepEqual(cards.map(card => card.state), ['applied', 'outcome_unknown']);
   assert.throws(() => restarted.review(cards[0].requestId, 'new-pair'), /request_expired/);
+});
+
+test('receipts from before the Applications rename read plugin as application', () => {
+  const now = Date.now();
+  const conversation = 'b'.repeat(36);
+  const receipt = (requestId: string, action: string, sourceType: string) => JSON.stringify({ schemaVersion: 1, requestId,
+    conversation, action, sourceType, origin: 'owner-chat', event: 'applied', state: 'applied', at: now - 1000 });
+  const service = new ChatProposals(async () => ({ route: '/synthetic', label: 'Synthetic', prefill: {} }), () => {}, () => {},
+    () => now);
+  service.recover([receipt('1'.repeat(8) + '-1111-4111-8111-' + '1'.repeat(12), 'plugin', 'local'),
+    receipt('2'.repeat(8) + '-2222-4222-8222-' + '2'.repeat(12), 'builder-plugin', 'build'),
+    receipt('3'.repeat(8) + '-3333-4333-8333-' + '3'.repeat(12), 'plugin', 'folder')]);
+  assert.deepEqual(service.cards('owner', conversation).map(card => [card.action, card.state]),
+    [['application', 'applied'], ['builder-application', 'applied']]);
+  const tool = proposalTools.find(({ name }) => name === 'oep_prepare_application_install');
+  assert.ok(tool?.validate({ source: { type: 'local', file: 'synthetic-attachment' } }));
+  assert.equal(proposalTools.some(({ name }) => name === 'oep_prepare_plugin_install'), false);
 });

@@ -118,7 +118,8 @@ const messages = {
   'share-draft-changed': "提交內容已變更。請重新預覽後再送出。",
   'share-knowledge-private-unavailable': "市集目前不支援私人知識庫送審。若有權分享給團隊，請明確選擇團隊。",
   'share-knowledge-already-published': "此知識庫版本已在市集發布。",
-  'share-item-unsupported': "這個市集目前不支援外掛或 MCP 設定。請等市集更新後再試。",
+  'share-item-unsupported': "這個市集目前不支援應用程式或 MCP 設定。請等市集更新後再試。",
+  'share-application-format': "這個市集還不接受新格式的應用程式套件。請用舊格式重新打包，或等市集更新後再發布。",
   'share-consent-expired': "安裝確認已過期或已使用。請重新按「安裝」。",
   'share-mcp-program': "請選擇檔名與市集所列程式相同的本機程式（.exe）。",
   'share-mcp-limit': "無法新增 MCP 設定。最多可設定 20 個，請先移除不用的設定。",
@@ -291,30 +292,30 @@ const messages = {
   'bi-document-input': "請確認來源及所選的卡片結構。",
   'bi-document-busy': "請等候目前的擷取工作完成。",
   'bi-document-not-found': "找不到此擷取工作。",
-  'plugin-invalid-package': '外掛套件格式無效或超出大小限制。',
-  'plugin-digest-mismatch': '外掛檔案與清單的雜湊不符。',
-  'plugin-compatibility-consent': '請先確認要繼續使用相容範圍以外的外掛。',
-  'plugin-preview-expired': '外掛預覽已過期或狀態已變更。請重新選檔。',
+  'plugin-invalid-package': '應用程式套件格式無效或超出大小限制。',
+  'plugin-digest-mismatch': '應用程式檔案與清單的雜湊不符。',
+  'plugin-compatibility-consent': '請先確認要繼續使用相容範圍以外的應用程式。',
+  'plugin-preview-expired': '應用程式預覽已過期或狀態已變更。請重新選檔。',
   'plugin-version-conflict': '請選擇較新的版本。同一版本通常須有相同的套件雜湊。',
-  'plugin-migration-unsupported': '此外掛版本需要目前無法執行的資料遷移。',
-  'plugin-operation-pending': '此外掛有待完成的檔案清理。請重新啟動 OEP 後再試。',
-  'plugin-integrity-failed': '已安裝的外掛檔案發生變更或無法讀取，已停用。',
-  'plugin-reinstall-required': '無法驗證目前的套件。請從有效的外掛檔案重新安裝。',
-  'plugin-not-installed': '找不到此外掛或頁面。',
+  'plugin-migration-unsupported': '此應用程式版本需要目前無法執行的資料遷移。',
+  'plugin-operation-pending': '此應用程式有待完成的檔案清理。請重新啟動 OEP 後再試。',
+  'plugin-integrity-failed': '已安裝的應用程式檔案發生變更或無法讀取，已停用。',
+  'plugin-reinstall-required': '無法驗證目前的套件。請從有效的應用程式檔案重新安裝。',
+  'plugin-not-installed': '找不到此應用程式或頁面。',
   'plugin-rollback-unavailable': '沒有通過驗證且可回退的版本。',
-  'plugin-disabled': '外掛已停用。',
-  'plugin-python-dependencies': '無法在 OEP 的 Python 3.12 環境驗證外掛宣告的相依套件。請確認相依套件已由管理員安裝。',
-  'plugin-runtime-forbidden': '目前的外掛頁面或工作沒有這項操作的權限。',
-  'plugin-event-undeclared': '這個外掛沒有宣告此事件。',
+  'plugin-disabled': '應用程式已停用。',
+  'plugin-python-dependencies': '無法在 OEP 的 Python 3.12 環境驗證應用程式宣告的相依套件。請確認相依套件已由管理員安裝。',
+  'plugin-runtime-forbidden': '目前的應用程式頁面或工作沒有這項操作的權限。',
+  'plugin-event-undeclared': '這個應用程式沒有宣告此事件。',
   'plugin-event-input': '事件資料或信箱設定不符合限制。',
-  'plugin-event-rate': '外掛在過去一分鐘送出的事件已達上限。',
+  'plugin-event-rate': '應用程式在過去一分鐘送出的事件已達上限。',
   'plugin-event-not-found': '找不到這則事件。請重新整理信箱。',
   'plugin-event-state': '事件狀態已變更。請重新整理信箱。',
-  'plugin-runtime-input': '外掛輸入無效或超出大小限制。',
-  'plugin-runtime-busy': '外掛工作已達上限，請在工作結束後再試。',
+  'plugin-runtime-input': '應用程式輸入無效或超出大小限制。',
+  'plugin-runtime-busy': '應用程式工作已達上限，請在工作結束後再試。',
   'bi-project-binding': '請在 OEP 中開啟此領域，以建立或重新連結專案。',
   'bi-project-stale': 'BI 領域設定或專案檔案已變更。請重新檢視並同步專案。',
-  'plugin-runtime-failed': 'OEP 無法完成外掛操作。',
+  'plugin-runtime-failed': 'OEP 無法完成應用程式操作。',
   'external-invalid-input': "請檢查外部幫手輸入。",
   'external-confidential': "機密來源不可交辦給外部幫手。",
   'external-secret': "內容含有密鑰或憑證，不會傳送給外部幫手。",
@@ -729,6 +730,12 @@ export function webMessage(code: WebMessageCode, params?: MessageParams) {
 }
 
 const fallbackCodes = new Map(Object.entries(messages).map(([code, text]) => [text, code as WebMessageCode]));
+// Records written before the Applications rename (DECISIONS 2026-12-08) hold the older wording, which said 外掛.
+for (const [code, text] of Object.entries(messages)) {
+  if ((code.startsWith('plugin-') || code === 'share-item-unsupported') && text.includes('應用程式')) {
+    fallbackCodes.set(text.replaceAll('應用程式', '外掛'), code as WebMessageCode);
+  }
+}
 
 export function codeForFallback(text: string) {
   return fallbackCodes.get(text);

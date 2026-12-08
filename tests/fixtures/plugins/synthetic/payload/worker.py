@@ -1,3 +1,4 @@
+import importlib
 import os
 import socket
 import time
@@ -39,6 +40,7 @@ def run(input):
             "gatewayKeyAbsent": not any(name.endswith(("API_KEY", "TOKEN")) for name in os.environ),
             "sourceDenied": denied(lambda: read_source(input["missing"]), BrokerError),
             "publishDenied": denied(lambda: call("publish.request", id=input["missing"]), BrokerError),
+            "moduleAlias": importlib.import_module("oep_app") is importlib.import_module("oep_plugin"),
         }
     sources = call("sources.list")
     if not sources:

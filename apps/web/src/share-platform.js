@@ -41,8 +41,10 @@ const exactIdentity = (asset) => identity(asset) + '@' + asset.version;
 const displayName = (item) => item.displayName || item.asset.name.replace(/(^|-)([a-z])/g, (_, join, letter) =>
   (join ? ' ' : '') + letter.toUpperCase()).replaceAll('-', ' ');
 const kinds = { skill: message('share.kind.skill'), workflow: message('share.kind.workflow'), agent: message('share.kind.agent'),
-  knowledge: message('ui.knowledge-base'), bi_dataset: message('ui.knowledge-base'), plugin: message('capabilities.plugins'), mcp: 'MCP' };
-const kindLabel = (kind) => Object.hasOwn(kinds, kind) ? kinds[kind] : kind;
+  knowledge: message('ui.knowledge-base'), bi_dataset: message('ui.knowledge-base'), plugin: message('capabilities.applications'), mcp: 'MCP' };
+// A newer marketplace lists Applications under kind `application`; OEP shows both kinds as an Application.
+const localKind = (kind) => kind === 'application' ? 'plugin' : kind;
+const kindLabel = (kind) => Object.hasOwn(kinds, localKind(kind)) ? kinds[localKind(kind)] : kind;
 const catalogStatuses = { available: 'share.not-installed', installed: 'share.installed', updates: 'share.updates',
   incompatible: 'share.incompatible' };
 const installLabel = (item) => item.update ? message('share.update') : message('share.install');
@@ -90,11 +92,11 @@ function signInError(error, mode) {
 const signedInActor = (state) => state?.member?.needsSignIn ? undefined : state?.member?.actor;
 // Plugin and MCP items appear only when the marketplace advertises them.
 const itemKinds = ['plugin', 'mcp'];
-const isItem = (kind) => itemKinds.includes(kind);
+const isItem = (kind) => itemKinds.includes(localKind(kind));
 const noFeatures = { plugin: { install: false, submit: false }, mcp: { install: false, submit: false } };
 const effectLabels = { read: message('share.mcp-effect.read'), write: message('share.mcp-effect.write'), send: message('share.mcp-effect.send') };
 const stripQuotes = (value) => value.trim().replace(/^"(.*)"$/, '$1');
-const manageLabels = { plugin: message('share.manage-plugin'), mcp: message('share.manage-mcp') };
+const manageLabels = { plugin: message('share.manage-application'), mcp: message('share.manage-mcp') };
 const transportLabels = { stdio: message('share.mcp-transport.stdio'), remote: message('share.mcp-transport.remote') };
 const mcpConsentLabels = { stdio: message('share.mcp-consent.stdio'), remote: message('share.mcp-consent.remote') };
 
@@ -400,14 +402,14 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     const visible = [...listing.items, ...listing.installed.filter((local) => !listed.has(exactIdentity(local.asset)))
       .map((item) => ({ ...item, installed: true, categories: [], permissions: [], dependencies: [], localOnly: true }))];
     for (const item of visible) {
-      const key = item.kind + '/' + identity(item.asset);
+      const key = localKind(item.kind) + '/' + identity(item.asset);
       if (!families.has(key)) families.set(key, []);
       families.get(key).push(item);
     }
     let matchesType = false;
     for (const [key, items] of families) {
       const item = items[0];
-      if (kind && item.kind !== kind && !(kind === 'knowledge' && item.kind === 'bi_dataset')) continue;
+      if (kind && localKind(item.kind) !== kind && !(kind === 'knowledge' && item.kind === 'bi_dataset')) continue;
       matchesType = true;
       const installed = items.find((version) => version.installed);
       const update = items.find((version) => version.update);
@@ -501,7 +503,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
   // Plugins and MCP descriptors are confirmed in their own local consent dialogs after download.
   function consentStep(result, proposal, decline) {
     if (result.consent?.kind === 'plugin') reviewPlugin(result.consent,
-      (view) => installed(view, message('share.plugin-installed')), proposal, decline);
+      (view) => installed(view, message('share.application-installed')), proposal, decline);
     else if (result.consent?.kind === 'mcp') mcpConsent(result.consent, proposal, decline);
     else catalog(result);
   }
@@ -553,7 +555,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     else if (item.selected) field(info, message('share.state'), message('share.selected'));
     controls.id = 'share-asset-actions';
     if (item.hashConflict) controls.append(element('p', message('server.share-hash-mismatch')));
-    if (item.installed && isItem(item.kind)) controls.append(element('p', manageLabels[item.kind]));
+    if (item.installed && isItem(item.kind)) controls.append(element('p', manageLabels[localKind(item.kind)]));
     if (item.installed && !isItem(item.kind)) controls.append(button(message('share.uninstall'), () => {
       if (window.confirm(t('share.uninstall-confirm', { asset: exactIdentity(item.asset) }))) {
         void run('/remove', { asset: item.asset }, catalog);
@@ -831,7 +833,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
       const preview = find('publish-payload');
       preview.hidden = knowledge || plugin;
       if (plugin) {
-        field(info, message('share.plugin-id'), payload.pluginId);
+        field(info, message('share.application-id'), payload.pluginId);
         field(info, message('share.package-publisher'), payload.publisher);
         field(info, message('share.permissions'), payload.permissions.operations.join(', ') || message('share.none'));
         field(info, message('share.package-files'), String(payload.files));
@@ -906,7 +908,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
         publishSource.dispatchEvent(new Event('change', { bubbles: true }));
         const { revision } = JSON.parse(option.value);
         const source = view.sources.find(({ id }) => id === view.staged.id);
-        setText(find('publish-status'), message('share.plugin-file-loaded', { id: source?.title ?? '', version: revision ?? '' }));
+        setText(find('publish-status'), message('share.application-file-loaded', { id: source?.title ?? '', version: revision ?? '' }));
       }
     } catch (error) { setText(feedback, errorText(error)); }
     finally { setBusy(false); }

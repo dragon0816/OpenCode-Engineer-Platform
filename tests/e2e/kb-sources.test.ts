@@ -89,7 +89,7 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   const writer = await launch(join(root, 'writer'), local);
   context.after(() => writer.close());
   const api = await webAPI(writer.app.pairURL());
-  const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepplugin');
+  const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp');
   async function install(path: string, id: string) {
     const bytes = readFileSync(path);
     const inspected = await api.bytes('/api/plugins/preview', id + '.oepplugin', Uint8Array.from(bytes));
@@ -104,7 +104,7 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
     return (method: string, params = {}) => api.post(route + '/runtime', { method, params }, undefined, { 'x-oep-plugin': grant });
   }
   const multi = await install(file, 'oep.kb-sources');
-  const legacy = await install(resolve('dist/plugins/BI-Knowledge.oepplugin'), 'oep.bi-knowledge');
+  const legacy = await install(resolve('dist/plugins/BI-Knowledge.oepapp'), 'oep.bi-knowledge');
   assert.equal((await multi('bi.importdraft', { folder: local, allowModel: false })).status, 403);
 
   const browser = await chromium(join(root, 'chromium'));
@@ -257,7 +257,7 @@ test('Chromium signs in with the Marketplace account, pushes a managed KB, then 
   const password = 'synthetic-' + randomUUID();
   for (const name of Object.values(accounts)) market.account(name, password);
   const readerMember = marketplaceMemberName(accounts.reader);
-  const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepplugin');
+  const file = resolve(process.env.OEP_KB_SOURCES_TEST_PACKAGE ?? 'dist/plugins/Knowledge-Base.oepapp');
   const artifact = Uint8Array.from(readFileSync(file));
   const share = '/api/capabilities/share';
 

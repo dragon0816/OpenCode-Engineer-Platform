@@ -137,7 +137,7 @@ test('paired page routes scope worker jobs, sources, and owner publication to th
       headers: { ...grantHeader(page.token), 'X-OEP-Filename': 'synthetic.txt' } }), 201);
     assert.equal((await json(await call('sources.read', { id: source.id }))).base64, Buffer.from(sourceText).toString('base64'));
     await json(await call('sources.read', { id: source.id }, otherPage.token, '/api/plugins/' + otherId), 403);
-    const draft = await json(await call('drafts.create', { reviewType, title: 'Synthetic plugin publication' }));
+    const draft = await json(await call('drafts.create', { reviewType, title: 'Synthetic Application publication' }));
     assert.equal(knowledge.reviewBase(draft.id).parent, null);
     async function start(input: Record<string, unknown>, sources: string[] = []) {
       return json(await call('jobs.start', { worker, input, sources }));
@@ -167,7 +167,7 @@ test('paired page routes scope worker jobs, sources, and owner publication to th
     const probeResult = (await frames(probe)).at(-1);
     assert.equal(probeResult.state, 'succeeded', JSON.stringify(probeResult));
     assert.deepEqual(probeResult.result, { privateReadDenied: true, privateWriteDenied: true, packageWriteDenied: true,
-      networkDenied: true, gatewayKeyAbsent: true, sourceDenied: true, publishDenied: true });
+      networkDenied: true, gatewayKeyAbsent: true, sourceDenied: true, publishDenied: true, moduleAlias: true });
     assert.equal(existsSync(outside), false);
     await json(await call('data.write', { path: '../escape.txt', base64: 'WA==' }), 422);
 

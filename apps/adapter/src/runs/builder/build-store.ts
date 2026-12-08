@@ -7,7 +7,12 @@ import { join } from 'node:path';
 import { payloadPath } from '../../plugins/zip.ts';
 import { checkDirectory } from '../workspace.ts';
 
-export type BuildKind = 'workflow' | 'skill' | 'plugin';
+export type BuildKind = 'workflow' | 'skill' | 'application';
+/** Build kinds by their name before the Applications rename. Stored builds and older model calls may still use them. */
+export const legacyBuildKinds: Readonly<Record<string, BuildKind>> = { plugin: 'application' };
+export const buildKind = (kind: unknown): BuildKind | undefined =>
+  kind === 'workflow' || kind === 'skill' || kind === 'application' ? kind :
+    typeof kind === 'string' && Object.hasOwn(legacyBuildKinds, kind) ? legacyBuildKinds[kind] : undefined;
 export type BuildState = 'draft' | 'checked' | 'trialed' | 'submitted' | 'approved' | 'declined';
 export type BuildOwner = { agent: string; project: string; session: string };
 export type Finding = { id: string; severity: 'error' | 'warning'; file?: string; line?: number; message: string; step?: number };
@@ -21,7 +26,7 @@ export type TrialRecord = { case: string; digest: string; result: 'pass' | 'fail
   files?: { parameter: string; attachment: string; name: string }[] };
 export type Submission = { digest: string; proofDigest: string; requestId: string; at: number;
   target: { kind: 'workflow'; id: string } | { kind: 'skill-revision'; name: string; revision: number } |
-    { kind: 'skill-install'; name: string } | { kind: 'plugin-install'; id: string; packageDigest: string } };
+    { kind: 'skill-install'; name: string } | { kind: 'application-install'; id: string; packageDigest: string } };
 /** One step of a build plan: what it does in the owner's words and the OEP capability that does it. */
 export type PlanStep = { text: string; capability: string; templateStep?: number };
 /** A value the Workflow needs: known (with where it came from) or missing (the owner must give it). */
@@ -109,6 +114,15 @@ export class BuildStore {
     catch { throw new BuildError('build-missing'); }
     if (record.format !== 1 || record.id !== id ||
         owner && (record.owner.agent !== owner.agent || record.owner.project !== owner.project)) throw new BuildError('build-missing');
+    // A build written before the Applications rename reads as an Application build. It is rewritten on its next change.
+    const kind = buildKind(record.kind);
+    if (!kind) throw new BuildError('build-missing');
+    const target = record.submission?.target as { kind: string } | undefined;
+    if (kind !== record.kind || target?.kind === 'plugin-install') {
+      record = { ...record, kind, ...(record.submission && { submission: { ...record.submission,
+        target: target?.kind === 'plugin-install' ? { ...record.submission.target, kind: 'application-install' } as Submission['target']
+          : record.submission.target } }) };
+    }
     return record;
   }
 

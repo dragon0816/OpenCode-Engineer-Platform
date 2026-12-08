@@ -10,12 +10,12 @@ export type ProgressResult = 'completed' | 'failed' | 'cancelled' | 'saved' | 'r
 const labels = {
   'zh-TW': {
     receive: '收件', read: '讀取來源', convert: '轉檔', extract: '擷取', review: '送審', think: '思考', reply: '回覆',
-    retry: '重試', plugin: '外掛處理', tool: '進階 · 工具', search: '網路搜尋', page: '讀取網頁', seconds: '秒',
+    retry: '重試', plugin: '應用程式處理', tool: '進階 · 工具', search: '網路搜尋', page: '讀取網頁', seconds: '秒',
     completed: '已完成', failed: '未完成', cancelled: '已停止', saved: '已保存', submitted: '已送審', unverified: '待核對',
   },
   en: {
     receive: 'Intake', read: 'Read source', convert: 'Convert', extract: 'Extract', review: 'Submit for review', think: 'Think', reply: 'Reply',
-    retry: 'Retry', plugin: 'Plugin processing', tool: 'Advanced · Tool', search: 'Web search', page: 'Read web page', seconds: 's',
+    retry: 'Retry', plugin: 'Application processing', tool: 'Advanced · Tool', search: 'Web search', page: 'Read web page', seconds: 's',
     completed: 'Completed', failed: 'Failed', cancelled: 'Stopped', saved: 'Saved', submitted: 'Submitted for review', unverified: 'Needs verification',
   },
 };

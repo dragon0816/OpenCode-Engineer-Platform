@@ -15,7 +15,7 @@ const areas = {
     '查看幫手是否已安裝及登入。可從詳細資料安裝 Cursor Agent 和 Gemini CLI。'],
   marketplace: ['Marketplace', '市集', 'Check connectivity and sign-in. Verify certificate changes with the publisher before trusting them.',
     '確認連線及登入，憑證變更時先向發行者核對，再更新信任。'],
-  plugins: ['Plugins and mailbox', '外掛與信箱', 'Review compatibility, permissions and pending mailbox events.',
+  plugins: ['Applications and mailbox', '應用程式與信箱', 'Review compatibility, permissions and pending mailbox events.',
     '核對相容性、權限與待處理的信箱事件。'],
   mcp: ['MCP', 'MCP', 'Test the server, check trust and grants, and apply settings. Manually retry after the runtime is ready.',
     '測試伺服器，核對信任與授權並套用設定。執行環境就緒後手動重試。'],

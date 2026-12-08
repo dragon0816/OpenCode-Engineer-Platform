@@ -1,6 +1,6 @@
-// Capability builder service: the built-in agent drafts, checks, trials and submits Workflows, Skills and plugins.
+// Capability builder service: the built-in agent drafts, checks, trials and submits Workflows, Skills and Applications.
 // It reuses the existing flows: Workflow drafts and owner preview + approval, Skill import and revision approval,
-// and the plugin package validator plus the plugin install consent screen. Nothing here approves, installs or grants.
+// and the Application package validator plus the Application install consent screen. Nothing here approves, installs or grants.
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { zipSync } from 'fflate';
@@ -62,7 +62,7 @@ type Dependencies = {
 };
 // Where each submission opens for the owner. The names are kept for the model-facing result.
 const reviewTargets = { 'builder-workflow': 'workflow-review', 'builder-skill': 'skill-install',
-  'builder-skill-revision': 'skill-revision', 'builder-plugin': 'plugin-install' } as const;
+  'builder-skill-revision': 'skill-revision', 'builder-application': 'application-install' } as const;
 
 export class Builder {
   private readonly deps: Dependencies;
@@ -504,10 +504,10 @@ export class Builder {
     try {
       if (record.kind === 'workflow') this.checkWorkflowBuild(record, files, findings, python);
       else if (record.kind === 'skill') this.checkSkillBuild(record, files, findings);
-      else this.checkPluginBuild(record, findings);
+      else this.checkApplicationBuild(record, findings);
     } catch (error) {
       const problem = finding('static.format', error instanceof HttpError ? definitionMessage(error) : error instanceof PluginError
-        ? 'Plugin package check failed: ' + error.code : 'The draft could not be read.', record.kind === 'workflow' ? workflowFile : undefined);
+        ? 'Application package check failed: ' + error.code : 'The draft could not be read.', record.kind === 'workflow' ? workflowFile : undefined);
       const at = error instanceof HttpError && error.detail.params?.at;
       if (record.kind === 'workflow' && typeof at === 'string' && /^[1-9]\d?$/.test(at)) problem.step = Number(at);
       findings.push(problem);
@@ -568,17 +568,17 @@ export class Builder {
     for (const [path, data] of files) {
       if (!/\.(?:md|txt)$/i.test(path)) continue;
       for (const match of (text(data) ?? '').matchAll(/\boep_[a-z][a-z_]*\b/g)) {
-        if (!known.has(match[0]) && !/^oep_(?:logkit|plugin)$/.test(match[0])) {
+        if (!known.has(match[0]) && !/^oep_(?:logkit|app|plugin)$/.test(match[0])) {
           findings.push(finding('skill.tool', `${match[0]} is not an OEP tool.`, path));
         }
       }
     }
   }
 
-  private checkPluginBuild(record: BuildRecord, findings: Finding[]) {
+  private checkApplicationBuild(record: BuildRecord, findings: Finding[]) {
     const packed = packPlugin(this.deps.store.folder(record.id));
     if (packed.manifest.id.split('.').pop() !== record.name.replaceAll('-', '_') && !packed.manifest.id.endsWith(record.name)) {
-      findings.push(finding('plugin.id', `Use a manifest id that ends with ${record.name}.`, 'manifest.json'));
+      findings.push(finding('application.id', `Use a manifest id that ends with ${record.name}.`, 'manifest.json'));
     }
   }
 
@@ -641,7 +641,7 @@ export class Builder {
       const files = this.deps.store.files(record.id);
       const tests = [...files.keys()].filter(path => /^tests\/test_[a-z\d_]+\.py$/.test(path)).sort();
       if (!tests.length) {
-        // Without tests, a Skill or plugin trial confirms the checked draft and records that nothing ran.
+        // Without tests, a Skill or Application trial confirms the checked draft and records that nothing ran.
         trial = { case: args.case, digest: record.digest, kind: 'static-only', at: Date.now(), result: 'pass', inputs: [],
           output: 'No tests/test_*.py in the build. The static check passed; behavior was not exercised.' };
         this.deps.store.update(record.id, context.owner, current => ({ ...current, trials: [...current.trials.slice(-19), trial],
@@ -751,13 +751,13 @@ export class Builder {
         plan: { route: '/api/capabilities/skills/zip', label: record.name, prefill: this.skillReview(record, files),
           artifact: { name: `OEP builder · ${record.name}.zip`, bytes, digest: sha256(bytes) }, check: guard } });
     } else {
-      // The existing plugin install consent dialog, opened with the packed build.
+      // The existing Application install consent dialog, opened with the packed build.
       const packed = packPlugin(this.deps.store.folder(record.id));
-      target = { kind: 'plugin-install', id: packed.manifest.id, packageDigest: packed.digest };
-      action = 'builder-plugin';
+      target = { kind: 'application-install', id: packed.manifest.id, packageDigest: packed.digest };
+      action = 'builder-application';
       prepared = this.deps.proposals.stage(action, proposal, { digest, guard, settle,
-        plan: { route: '/api/plugins/install', label: packed.manifest.id, prefill: { plugin: packed.manifest.id, proof },
-          artifact: { name: packed.manifest.id + '.oepplugin', bytes: Buffer.from(packed.bytes), digest: packed.digest } } });
+        plan: { route: '/api/applications/install', label: packed.manifest.id, prefill: { plugin: packed.manifest.id, proof },
+          artifact: { name: packed.manifest.id + '.oepapp', bytes: Buffer.from(packed.bytes), digest: packed.digest } } });
     }
     if (!('requestId' in prepared)) throw new BuildError(prepared.code);
     this.deps.store.update(record.id, context.owner, current => ({ ...current, state: 'submitted',

@@ -10,6 +10,7 @@ import { projects } from '../runs/web-store.ts';
 import type { WebStore } from '../runs/web-store.ts';
 import { assetKey, familyKey, identity, identityFromKey, record } from './catalog.ts';
 import type { CatalogItem } from './catalog.ts';
+import { itemKindOf } from './features.ts';
 import type { ItemKind } from './features.ts';
 import { readDescriptor, summary } from './mcp-descriptor.ts';
 import type { McpDescriptor } from './mcp-descriptor.ts';
@@ -100,7 +101,7 @@ export class ShareItems {
   // Verifies the downloaded bytes, then hands them to the local consent step for that item type.
   consent(item: CatalogItem, binding: string, artifact: Buffer, owner: string) {
     if (artifact.length < 1 || digest(artifact) !== item.sha256) throw mismatch();
-    if (item.kind === 'plugin') {
+    if (itemKindOf(item.kind) === 'plugin') {
       if (!this.registry) throw unsupported();
       let preview: ReturnType<PluginRegistry['preview']>;
       try { preview = this.registry.preview(artifact, owner); }

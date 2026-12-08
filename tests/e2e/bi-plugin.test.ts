@@ -42,7 +42,7 @@ import { until } from '../../scripts/phase0/probe-http.ts';
 
 const plugin = 'oep.bi-knowledge';
 const entry = '[data-plugin-page="oep.bi-knowledge.build"]';
-const archive = resolve(process.env.OEP_BI_TEST_PACKAGE ?? 'dist/plugins/BI-Knowledge.oepplugin');
+const archive = resolve(process.env.OEP_BI_TEST_PACKAGE ?? 'dist/plugins/BI-Knowledge.oepapp');
 assert.ok(existsSync(archive), 'Build the BI plugin before this test');
 const endpoint = '/api/knowledge/reviews';
 const domainScope = '.bi-command-bar #bi-builder-domain-scope';
@@ -2732,7 +2732,7 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
               replies.some(text => /2 筆已排程的 Telegram 收件已暫停/.test(text)) || undefined;
           }, 25_000);
           await click(browser, '#open-jobs');
-          await browser.ready('document.querySelector("#jobs-bi-inbox-notice")?.textContent.includes("plugin is not installed")');
+          await browser.ready('document.querySelector("#jobs-bi-inbox-notice")?.textContent.includes("Application is not installed")');
           const paused = await (await api.get('/api/jobs')).json();
           assert.deepEqual(paused.pausedBiInbox, { plugin: 'missing', count: 2 });
           assert.ok(paused.sources.every(({ state }: { state: string }) => state === 'scheduled'));
@@ -2921,10 +2921,10 @@ test('keeps Telegram originals while BI Knowledge is missing or disabled and res
         add(806, { text: 'https://127.0.0.1/synthetic' });
         attach(807, 'unsupported', 'synthetic.exe', 16);
         attach(808, 'oversized', 'oversized.pdf', 21 * 1024 * 1024);
-        for (const id of [801, 802, 805]) assert.match(await received(id), /外掛未安裝.*已保存/);
-        for (const id of [803, 804]) assert.match(await received(id), /外掛未安裝.*原始檔已保存.*補充 UTF-8/);
+        for (const id of [801, 802, 805]) assert.match(await received(id), /應用程式未安裝.*已保存/);
+        for (const id of [803, 804]) assert.match(await received(id), /應用程式未安裝.*原始檔已保存.*補充 UTF-8/);
         assert.match(await received(806), /不符合已核准公開 HTTPS/);
-        for (const id of [807, 808]) assert.match(await received(id), /外掛未安裝.*已拒絕/);
+        for (const id of [807, 808]) assert.match(await received(id), /應用程式未安裝.*已拒絕/);
         assert.deepEqual(downloads, ['markdown', 'pdf', 'photo']);
         assert.equal(linkReads, 0);
         assert.equal((await (await api.get(endpoint)).json()).reviews.length, 0);
@@ -2942,7 +2942,7 @@ test('keeps Telegram originals while BI Knowledge is missing or disabled and res
         assert.equal((await jobs()).find(({ id }) => id === 804)?.needsSupplement, 'optional');
         add(810, { text: '/supplement 804 ' + intakeImageText });
         const supplemented = await until(async () => replies.filter(reply => reply.topic === 7 && reply.text.includes('804')).at(1)?.text, 25_000);
-        assert.match(supplemented, /外掛未安裝.*已保存/);
+        assert.match(supplemented, /應用程式未安裝.*已保存/);
         assert.equal((await jobs()).find(({ id }) => id === 804)?.needsSupplement, undefined);
         const browser = await chromium(join(root, 'saved-inbox-chromium'));
         try {
@@ -2958,7 +2958,7 @@ test('keeps Telegram originals while BI Knowledge is missing or disabled and res
             db.exec("UPDATE agents SET reply_locale='en' WHERE id='bi'");
           }
           add(811, { text: intakeDisabled });
-          assert.match(await received(811), /plugin is disabled.*was saved/);
+          assert.match(await received(811), /Application is disabled.*was saved/);
           assert.equal((await api.post('/api/plugins/' + plugin + '/enable', {})).status, 200);
           await openBuilder(browser);
           await showStage(browser, 'convert');
@@ -3077,7 +3077,7 @@ test('reviews 1,100 cards in both locales, keeps decisions on reload and publish
 
   await fit(1480);
   await install(browser, app.pairURL());
-  await browser.ready('document.querySelector("#rail-plugins summary").textContent === "外掛"');
+  await browser.ready('document.querySelector("#rail-plugins summary").textContent === "應用程式"');
   await browser.ready('document.querySelector("#new-session")?.checkVisibility()');
   await click(browser, '#new-session');
   await browser.ready('document.querySelector("#sessions [aria-current=true]")?.checkVisibility()');

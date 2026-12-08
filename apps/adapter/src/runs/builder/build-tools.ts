@@ -11,7 +11,7 @@ import { objectRecord } from '../../opencode/tool-transport.ts';
 import { boundedWorkflowValue } from '../workflow-definition.ts';
 import { workflowRoundIssue } from '../workflow-conclusions.ts';
 import { sandboxPath, type PythonSandbox } from '../python-sandbox.ts';
-import { BuildError, buildName } from './build-store.ts';
+import { BuildError, buildKind, buildName, legacyBuildKinds } from './build-store.ts';
 import { patchOperationProblem } from './patch.ts';
 import { planArgsProblem, planSources, planTemplates, type ConversationFile } from './plan.ts';
 import { salesWorkbookFolder } from '../workflow-sales-workbook.ts';
@@ -24,7 +24,7 @@ export const [catalogTool, formatTool, buildWriteTool, buildCheckTool, buildTria
 export const templateKinds = ['sales-orders'] as const;
 export { pythonTool };
 // `sales-orders` is a complete Sales OI Workflow template (CRM browser read, owner mapping, Owner x month EUR workbook).
-export const formatKinds = ['workflow', 'skill', 'plugin', 'python', 'sales-orders'] as const;
+export const formatKinds = ['workflow', 'skill', 'application', 'python', 'sales-orders'] as const;
 // Wall-clock cap of one sandbox call from chat. It must stay below the broker MCP tool timeout (80 s floor).
 export const sandboxChatSeconds = 75;
 
@@ -92,12 +92,12 @@ export const builderTools = [{
   explain: (args: Args) => unknownFields(args, []),
 }, {
   name: formatTool, readOnly: true, required: ['kind'], properties: { kind: { type: 'string', enum: [...formatKinds] } },
-  description: 'Return the exact file format and rules for a workflow, skill, plugin or python build. kind "sales-orders" returns a complete Sales OI Workflow (CRM browser read, owner mapping, Owner x month EUR workbook) to adapt for an SOP.',
-  validate: (args: Args) => only(args, ['kind']) && formatKinds.includes(args.kind as typeof formatKinds[number]),
+  description: 'Return the exact file format and rules for a workflow, skill, application or python build. kind "sales-orders" returns a complete Sales OI Workflow (CRM browser read, owner mapping, Owner x month EUR workbook) to adapt for an SOP.',
+  validate: (args: Args) => only(args, ['kind']) && (formatKinds.includes(args.kind as typeof formatKinds[number]) || args.kind === 'plugin'),
   explain: (args: Args) => unknownFields(args, ['kind']) ?? `kind must be one of ${formatKinds.join(', ')}.`,
 }, {
   name: buildWriteTool, readOnly: false, required: ['path'],
-  properties: { build: buildId, kind: { type: 'string', enum: ['workflow', 'skill', 'plugin'] }, name: string(50, 'lowercase-kebab-case name for a new build'),
+  properties: { build: buildId, kind: { type: 'string', enum: ['workflow', 'skill', 'application'] }, name: string(50, 'lowercase-kebab-case name for a new build'),
     revise: string(64, 'Name of an installed Skill to revise (with kind "skill")'), path: string(200, 'Relative file path in the build'),
     content: string(contentLimit, 'UTF-8 file content: the full file, or with append the next part. For workflow.json it is the JSON text.'),
     append: { type: 'boolean', description: 'Add content to the end of the file instead of replacing it. Write a large file in parts: the first call without append, each further part with append: true.' },
@@ -105,7 +105,7 @@ export const builderTools = [{
   description: 'Create, replace or extend one file in a build draft. Omit build to start a new draft (give kind and name, or kind "skill" with revise). To continue a draft from an earlier turn, pass its build ID (oep_build_status lists your drafts) instead of starting a new one. A Workflow build uses workflow.json with metadata.identity set to the returned workflowId. Write large files in parts of up to about 8 KB with append: true; a part may end anywhere, the file is checked as a whole by oep_build_check. For a Sales OI Workflow use oep_build_from_template and oep_build_patch instead of writing the file. Any change resets checks and trials. Drafts never change installed capabilities.',
   validate: (args: Args) => only(args, ['build', 'kind', 'name', 'revise', 'path', 'content', 'append', 'delete']) &&
     optional(args.build, uuidText) &&
-    optional(args.kind, value => value === 'workflow' || value === 'skill' || value === 'plugin') &&
+    optional(args.kind, value => buildKind(value) !== undefined) &&
     optional(args.name, value => typeof value === 'string' && buildName.test(value)) &&
     optional(args.revise, value => typeof value === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) && value.length <= 64) &&
     str(args.path, 200) && optional(args.content, value => str(value, contentLimit, 0)) &&
@@ -120,7 +120,7 @@ export const builderTools = [{
       ? 'To change an existing draft pass build, path and content (append or delete); leave out kind, name and revise.' : undefined) ??
     (args.build === undefined && args.append === true ? 'append adds to a file of an existing draft: pass its build ID.' : undefined) ??
     (args.build === undefined && (args.kind === undefined || (args.name === undefined) === (args.revise === undefined))
-      ? 'To start a new draft pass kind ("workflow", "skill" or "plugin") and name (or kind "skill" with revise). To change a draft pass build.' : undefined) ??
+      ? 'To start a new draft pass kind ("workflow", "skill" or "application") and name (or kind "skill" with revise). To change a draft pass build.' : undefined) ??
     (args.name !== undefined && !(typeof args.name === 'string' && buildName.test(args.name))
       ? 'name must be lowercase kebab-case: a letter, then letters, digits or hyphens, 2 to 50 characters (for example sales-orders-report).' : undefined) ??
     (!str(args.path, 200) ? 'path must be a relative file path, for example workflow.json.' : undefined) ??
@@ -132,7 +132,7 @@ export const builderTools = [{
       ? 'content must be text: for workflow.json, the JSON as a string.' : undefined),
 }, {
   name: buildCheckTool, readOnly: false, required: ['build'], properties: { build: buildId },
-  description: 'Run the static checks on a build: format, Workflow capabilities and fixed code, Skill fields and tool names, plugin package validation, Python syntax and sandbox rules, and secrets. Fix every error before a trial.',
+  description: 'Run the static checks on a build: format, Workflow capabilities and fixed code, Skill fields and tool names, Application package validation, Python syntax and sandbox rules, and secrets. Fix every error before a trial.',
   validate: (args: Args) => only(args, ['build']) && typeof args.build === 'string' && uuid.test(args.build),
   explain: (args: Args) => unknownFields(args, ['build']) ?? buildProblem(args),
 }, {
@@ -142,11 +142,11 @@ export const builderTools = [{
       description: 'Map Workflow upload parameter names to attachments of this conversation: the attachment ID or its file name. ' +
         'Attachments from earlier messages stay usable.' },
     inputs: { type: 'array', maxItems: 20, items: { type: 'object', properties: { name: string(400), content: string(contentLimit) }, required: ['name', 'content'] },
-      description: 'Synthetic test files staged under input/ (Skill and plugin tests)' },
+      description: 'Synthetic test files staged under input/ (Skill and Application tests)' },
     expect: string(500, 'Text that must appear in the outputs for the case to pass') },
   description: 'Trial a checked build with synthetic or test inputs. A Workflow runs as a preview (writes are only planned). ' +
     'When the owner has already supplied Workflow parameters for the trial, pass those values so the inline Test run form can start with them. ' +
-    'A Skill or plugin runs its tests/test_*.py in the sandbox with the build under input/build/. Results go into the proof bundle.',
+    'A Skill or Application runs its tests/test_*.py in the sandbox with the build under input/build/. Results go into the proof bundle.',
   validate: (args: Args) => only(args, ['build', 'case', 'parameters', 'uploads', 'inputs', 'expect']) && typeof args.build === 'string' && uuid.test(args.build) &&
     caseName(args.case) &&
     optional(args.parameters, value => !!objectRecord(value) && boundedWorkflowValue(value, 64 * 1024)) &&
@@ -294,13 +294,14 @@ export type BuilderInvocation = BuilderContext & { readAttachment: (id: string, 
   ocr?: () => DocumentOcr };
 
 function formatText(kind: string) {
+  if (Object.hasOwn(legacyBuildKinds, kind)) kind = legacyBuildKinds[kind];
   return readFileSync(atRepo(`apps/adapter/src/runs/builder/formats/${kind}.md`), 'utf8');
 }
 
 // What each builder error means and what to do next, for the model.
 const buildErrorMessages: Record<string, string> = {
   'build-missing': 'No such build for this assistant and project. oep_build_status lists your builds.',
-  'build-kind-invalid': 'Start a draft with kind ("workflow", "skill" or "plugin") and name, or kind "skill" with revise.',
+  'build-kind-invalid': 'Start a draft with kind ("workflow", "skill" or "application") and name, or kind "skill" with revise.',
   'build-check-required': 'Run oep_build_check on the current draft and fix every finding until the result is pass.',
   'build-trial-required': 'Run at least one passing oep_build_trial on the checked draft before submitting.',
   'build-trial-upload-invalid': 'uploads must name an upload parameter of the Workflow (single file) that parameters does not also set.',
@@ -409,8 +410,9 @@ async function invokeBuilderOperation(name: string, args: Args, context: Builder
     switch (name) {
       case catalogTool: return builder.catalog(context.owner);
       case formatTool: return args.kind === 'sales-orders' ? { kind: args.kind, ...builder.salesOrdersExample(context.locale) }
-        : { kind: args.kind, format: formatText(args.kind as string) };
-      case buildWriteTool: return builder.write(context, args as Parameters<Builder['write']>[1]);
+        : { kind: buildKind(args.kind) ?? args.kind, format: formatText(args.kind as string) };
+      case buildWriteTool: return builder.write(context, { ...args, ...(args.kind !== undefined && { kind: buildKind(args.kind) }) } as
+        Parameters<Builder['write']>[1]);
       case buildCheckTool: return builder.check(context, args.build as string);
       case buildTrialTool: return await builder.trial(context, args as Parameters<Builder['trial']>[1], id => context.readAttachment(id, true));
       case buildSubmitTool: return builder.submit(context, args as Parameters<Builder['submit']>[1]);
