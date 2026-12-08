@@ -8,7 +8,7 @@ import { lookup as dnsLookup } from 'node:dns/promises';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { specialIpv4 } from '../../../../packages/knowledge/src/bi/link-intake.ts';
-import { attachmentFileLimit } from '../../../../packages/knowledge/src/bi/attachments.ts';
+import { AttachmentError, attachmentFileLimit } from '../../../../packages/knowledge/src/bi/attachments.ts';
 
 export type ImageTransport = {
   /** IPv4 addresses for a host name. The caller refuses the whole answer when any address is special-use. */
@@ -188,7 +188,7 @@ export type LocalizedHTML = { html: string; localized: number; failed: number; k
 
 /**
  * Rewrites every `<img>` to a stored `data:` image or a placeholder. Existing raster `data:` images are kept. Images that
- * would push the file over the 2 MiB attachment limit become placeholders.
+ * would push the file over the 2 MiB attachment limit become placeholders; only a page over 2 MiB without its images fails.
  */
 export async function localizeImages(html: string, signal: AbortSignal, transport: ImageTransport = defaultImageTransport,
   stored?: (reference: string) => { type: string; bytes: Buffer } | undefined, base?: URL): Promise<LocalizedHTML> {
@@ -209,29 +209,37 @@ export async function localizeImages(html: string, signal: AbortSignal, transpor
     }
   }));
   signal.throwIfAborted();
-  let size = Buffer.byteLength(html);
-  let result = '';
-  let at = 0;
+  // Every image first becomes its placeholder (or stays, for a valid inline image): the smallest the page can be. Images are
+  // then stored in page order while the exact size of each rewritten tag still fits, so the estimate never undercounts and
+  // an image that does not fit becomes a placeholder instead of failing the attach.
   const counts = { localized: 0, failed: 0, kept: 0 };
-  for (const { index, text, attributes } of tags) {
+  const plain = tags.map(({ attributes }) => {
     const reference = candidate(attributes);
     const inline = rasterData.exec(reference);
-    let src: string | undefined;
-    if (inline && imageType(inline[1].toLowerCase(), Buffer.from(inline[2], 'base64'))) {
-      src = reference;
-      counts.kept++;
-    } else {
-      const image = reference ? fetched.get(reference) : undefined;
-      const data = image && `data:${image.type};base64,${image.bytes.toString('base64')}`;
-      if (data && size + data.length + 16 - text.length <= attachmentFileLimit) {
-        src = data;
-        counts.localized++;
-      } else counts.failed++;
-    }
-    const rewritten = rebuild(attributes, src, placeholderText(reference));
-    size += Buffer.byteLength(rewritten) - Buffer.byteLength(text);
-    result += html.slice(at, index) + rewritten;
-    at = index + text.length;
+    const keep = Boolean(inline && imageType(inline[1].toLowerCase(), Buffer.from(inline[2], 'base64')));
+    if (keep) counts.kept++;
+    return { reference, keep, text: rebuild(attributes, keep ? reference : undefined, placeholderText(reference)) };
+  });
+  let size = Buffer.byteLength(html) + tags.reduce((total, { text }, index) => total + Buffer.byteLength(plain[index].text) - Buffer.byteLength(text), 0);
+  if (size > attachmentFileLimit) throw new AttachmentError('attachment-too-large');
+  const output = plain.map(({ text }) => text);
+  for (const [index, { attributes }] of tags.entries()) {
+    const { reference, keep } = plain[index];
+    if (keep) continue;
+    const image = reference ? fetched.get(reference) : undefined;
+    const stored = image && rebuild(attributes, `data:${image.type};base64,${image.bytes.toString('base64')}`, placeholderText(reference));
+    const extra = stored ? Buffer.byteLength(stored) - Buffer.byteLength(output[index]) : 0;
+    if (stored && size + extra <= attachmentFileLimit) {
+      output[index] = stored;
+      size += extra;
+      counts.localized++;
+    } else counts.failed++;
+  }
+  let result = '';
+  let at = 0;
+  for (const [index, { index: start, text }] of tags.entries()) {
+    result += html.slice(at, start) + output[index];
+    at = start + text.length;
   }
   return { html: result + html.slice(at), ...counts };
 }

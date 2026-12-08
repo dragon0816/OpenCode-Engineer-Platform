@@ -18,7 +18,7 @@ import { gitBranch, gitBranchName, SourceGit } from '../../apps/adapter/src/know
 import { findAttachmentProblem } from '../../apps/adapter/src/knowledge-attachments/scan.ts';
 import { KnowledgeSources, sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
 import { gitSnapshot } from '../fixtures/knowledge/git.ts';
-import { attachmentImageServer, attachmentPng } from '../fixtures/knowledge/attachment-images.ts';
+import { attachmentImageServer, attachmentPng, largePng } from '../fixtures/knowledge/attachment-images.ts';
 
 const fixtureHTML = readFileSync(new URL('../fixtures/knowledge/attachment-anchors.html', import.meta.url), 'utf8');
 const binding = { repositoryId: 'synthetic-kb', revision: 'edition-2', payloadSha256: 'a'.repeat(64) };
@@ -173,6 +173,26 @@ test('the credential check names where an attached page matches, with the match 
   // The runtime's own secrets count too, and a file name is reported as line 0.
   assert.equal(findAttachmentProblem('setup.html', '<p>synthetic-runtime-value</p>', text => text.includes('synthetic-runtime-value'))?.line, 1);
   assert.deepEqual(findAttachmentProblem('password=setup.html', '<p>Fine</p>'), { line: 0, column: 0, excerpt: 'password=se••••••••' });
+});
+
+test('images that would push a page over 2 MiB become placeholders; the attach still succeeds', async context => {
+  const { root, closing } = scratch(context);
+  const server = attachmentImageServer(root);
+  closing(() => server.close());
+  await server.ready;
+  const signal = AbortSignal.timeout(30_000);
+  const text = '<!doctype html><title>Synthetic large page</title><p>' + 'Synthetic text. '.repeat(65_536) + '</p>';
+  const html = text + ['first', 'second', 'third'].map(name => `<img alt="${name}" src="https://large.example.test/plot.png">`).join('');
+  const result = await localizeImages(html, signal, server.transport);
+  assert.deepEqual([result.localized, result.failed], [1, 2]);
+  assert.ok(Buffer.byteLength(result.html) <= attachmentFileLimit, 'the exact size is counted, including the rewritten tags');
+  assert.ok(result.html.includes(`<img alt="first" src="data:image/png;base64,${largePng.toString('base64')}">`));
+  assert.match(result.html, /<img alt="second"><img alt="third">$/);
+  const store = new AttachmentStore(join(root, 'knowledge-attachments.sqlite'));
+  closing(() => store.close());
+  assert.equal(store.put('synthetic-vault', 'working', 'dashboard:', 'large.html', Buffer.from(result.html), result).bytes, Buffer.byteLength(result.html));
+  // Only a page that is over 2 MiB without its images is refused.
+  await assert.rejects(localizeImages('<p>' + 'a'.repeat(attachmentFileLimit) + '</p>', signal, server.transport), issue('attachment-too-large'));
 });
 
 test('the attachment store follows draft, review and publication, and stays within the limits', context => {

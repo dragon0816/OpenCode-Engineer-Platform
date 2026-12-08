@@ -21,7 +21,10 @@ const addresses: Record<string, string[]> = {
   'big.example.test': ['100.128.0.6'],
   'text.example.test': ['100.128.0.7'],
   'fake.example.test': ['100.128.0.8'],
+  'large.example.test': ['100.128.0.9'],
 };
+// A valid PNG signature with padding: 700 KiB, under the 1 MiB image limit, so three of them cannot all fit in 2 MiB.
+export const largePng = Buffer.concat([attachmentPng, Buffer.alloc(700 * 1024 - attachmentPng.length, 1)]);
 
 export function attachmentImageServer(root: string) {
   const tls = syntheticMcpCertificate(root);
@@ -36,6 +39,7 @@ export function attachmentImageServer(root: string) {
       .end(Buffer.concat([attachmentPng, Buffer.alloc(1024 * 1024 + 1)]));
     if (host === 'text.example.test') return response.writeHead(200, { 'content-type': 'text/html' }).end('<p>not an image</p>');
     if (host === 'fake.example.test') return response.writeHead(200, { 'content-type': 'image/png' }).end('GIF89a not a png');
+    if (host === 'large.example.test') return response.writeHead(200, { 'content-type': 'image/png' }).end(largePng);
     response.writeHead(200, { 'content-type': 'image/png' }).end(attachmentPng);
   });
   const ready = new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
