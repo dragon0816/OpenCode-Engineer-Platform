@@ -3984,3 +3984,4 @@ Branch `t3/cross-ai-handoff-context`. Owner decision of the same day: when the o
   - An OEP-only plugin format (existing plugins would not install).
   - System-wide enabling (project and BI agents would get unrelated tools).
   - A UI-only rename (developers would still see "plugin" for Applications, which keeps half the confusion).
+- **Plugin MCP on the Claude Code helper (owner, 2026-12-08).** In v1 the Claude Code helper loads a plugin's MCP servers natively from its `--plugin-dir` copy, instead of waiting for the helper MCP broker (about 14–19 extra working days). Gateway agents use OEP's MCP path from the start. Switch the helper to the broker once that lands. The other twelve proposal questions (PROPOSAL_APPLICATIONS_AND_PLUGINS §F) are awaiting the owner's adjustments.
