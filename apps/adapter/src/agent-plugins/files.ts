@@ -1,7 +1,7 @@
 // Reads a Claude Code-style plugin (外掛) from a folder or a ZIP into memory, with the file-system safety limits of
 // PROPOSAL_APPLICATIONS_AND_PLUGINS B.3, and writes OEP's read-only stored copy. Nothing here runs plugin code.
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmSync,
+import { type BigIntStats, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmSync,
   writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { unzipSync } from 'fflate';
@@ -82,13 +82,19 @@ function budget() {
 
 const normalized = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
 
-function readPlainFile(path: string, name: string, maximum: number) {
+/**
+ * Reads one file that lstat saw as a plain file. Windows has no O_NOFOLLOW, so the open handle's identity (volume and file
+ * ID) is compared with the lstat result: a file swapped for a symlink or junction in between opens another file and is
+ * refused. A folder above it swapped in that window is caught by the folder check after its listing (readPluginFolder).
+ */
+function readPlainFile(path: string, name: string, maximum: number, seen: BigIntStats) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    const opened = fstatSync(fd);
+    const opened = fstatSync(fd, { bigint: true });
     if (!opened.isFile()) throw invalidPlugin(`Unsupported file type: ${name}`);
-    if (opened.size > maximum) throw invalidPlugin(`The plugin is larger than ${pluginLimits.totalBytes / 1024 / 1024} MiB`);
-    const data = Buffer.alloc(opened.size);
+    if (opened.ino !== seen.ino || opened.dev !== seen.dev) throw new AgentPluginError('source-unavailable', `File changed while it was read: ${name}`);
+    if (opened.size > BigInt(maximum)) throw invalidPlugin(`The plugin is larger than ${pluginLimits.totalBytes / 1024 / 1024} MiB`);
+    const data = Buffer.alloc(Number(opened.size));
     let offset = 0;
     while (offset < data.length) {
       const read = readSync(fd, data, offset, data.length - offset, offset);
@@ -118,9 +124,12 @@ export function readPluginFolder(folder: string, options: { skipGit?: boolean } 
   const visit = (prefix: string) => {
     const directory = prefix ? join(root, ...prefix.split('/')) : root;
     const expected = prefix ? join(realRoot, ...prefix.split('/')) : realRoot;
-    if (normalized(realpathSync.native(directory)) !== normalized(expected)) {
-      throw invalidPlugin(`Symlink or junction leaves the plugin folder: ${prefix}`);
-    }
+    const checkFolder = () => {
+      if (normalized(realpathSync.native(directory)) !== normalized(expected)) {
+        throw invalidPlugin(`Symlink or junction leaves the plugin folder: ${prefix}`);
+      }
+    };
+    checkFolder();
     const entries = readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     for (const entry of entries) {
       if (!prefix && entry.name === '.git' && options.skipGit !== false) continue;
@@ -128,7 +137,7 @@ export function readPluginFolder(folder: string, options: { skipGit?: boolean } 
       const problem = pathProblem(name);
       if (problem) throw invalidPlugin(problem);
       const path = join(directory, entry.name);
-      const stat = lstatSync(path);
+      const stat = lstatSync(path, { bigint: true });
       if (stat.isSymbolicLink()) throw invalidPlugin(`Symlinks and junctions are not supported in a plugin: ${name}`);
       if (stat.isDirectory()) {
         visit(name);
@@ -136,11 +145,13 @@ export function readPluginFolder(folder: string, options: { skipGit?: boolean } 
       }
       if (!stat.isFile()) throw invalidPlugin(`Unsupported file type: ${name}`);
       index(name);
-      count(name, stat.size);
-      const data = readPlainFile(path, name, pluginLimits.totalBytes - total);
+      count(name, Number(stat.size));
+      const data = readPlainFile(path, name, pluginLimits.totalBytes - total, stat);
       total += data.length;
       files.set(name, data);
     }
+    // Checked again once the folder is read, so a folder swapped for a junction while its files were read is refused.
+    checkFolder();
   };
   visit('');
   return files;

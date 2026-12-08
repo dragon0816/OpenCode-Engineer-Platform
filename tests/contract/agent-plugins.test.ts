@@ -392,3 +392,19 @@ test('Git sources refuse network paths, option and transport injection, and acce
     assert.deepEqual(gitSource('file:///C:/repos/notes', undefined), { url: 'file:///C:/repos/notes' });
   }
 });
+
+test('a plugin file swapped between its lstat and its open is refused by the open handle identity check', (t) => {
+  const root = scratch(t);
+  const source = join(root, 'swapped');
+  cpSync(join(fixtures, 'synthetic-notes'), source, { recursive: true });
+  writeFileSync(join(root, 'elsewhere.md'), 'Outside the plugin.');
+  // lstat reports the plugin file, then the open finds another file: what a junction or symlink swap in between looks like.
+  const original = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', function (this: unknown, path: fs.PathLike, options?: fs.StatSyncOptions) {
+    const target = String(path).endsWith(join('commands', 'hello.md')) ? join(root, 'elsewhere.md') : path;
+    return original.call(this, target, options as fs.StatSyncOptions & { bigint: true });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.equal(reason(() => readPluginFolder(source)), 'File changed while it was read: commands/hello.md');
+});
