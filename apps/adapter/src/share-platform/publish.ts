@@ -14,13 +14,14 @@ import type { VerifiedPlugin } from '../plugins/package.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import type { CustomMcp } from '../runs/custom-mcp.ts';
 import { oauthMcpTool } from '../runs/custom-mcp.ts';
+import { applicationWireKind } from './features.ts';
 import type { ShareFeatures, ItemKind } from './features.ts';
 import { describeServer, toolEffects } from './mcp-descriptor.ts';
 import type { ToolEffect } from './mcp-descriptor.ts';
 import { pluginAssetName, pluginFailure } from './items.ts';
 
-type Kind = 'skill' | 'workflow' | 'bi_dataset' | ItemKind;
-const submissionKinds: readonly string[] = ['skill', 'workflow', 'bi_dataset', 'plugin', 'mcp'];
+type Kind = 'skill' | 'workflow' | 'bi_dataset' | ItemKind | 'application';
+const submissionKinds: readonly string[] = ['skill', 'workflow', 'bi_dataset', 'plugin', 'application', 'mcp'];
 type Change = 'patch' | 'minor' | 'major';
 type ReviewState = 'pending' | 'approved' | 'rejected' | 'withdrawn';
 type Submission = { id: string; kind: Kind; asset: Identity; status: ReviewState; submittedAt: string };
@@ -79,6 +80,14 @@ export class SharePublishing {
     return Boolean(this.items && (kind === 'mcp' || this.items.registry) && this.items.features.current()[kind].submit);
   }
 
+  // Until the marketplace advertises `application`, it validates only the older oep.plugin/v1 manifest, so an
+  // oep.app/v1 package cannot be published yet (PROPOSAL_APPLICATIONS_AND_PLUGINS A.3).
+  private applicationKind(plugin: VerifiedPlugin) {
+    const kind = applicationWireKind(this.items!.features.current());
+    if (kind === 'plugin' && plugin.manifest.format !== 'oep.plugin/v1') throw new HttpError(422, 'share-application-format');
+    return kind;
+  }
+
   private stagedPackages() {
     const now = Date.now();
     for (const [token, entry] of this.staged) if (entry.expires <= now) this.staged.delete(token);
@@ -92,6 +101,7 @@ export class SharePublishing {
     let plugin: VerifiedPlugin;
     try { plugin = verifyPackage(bytes); }
     catch (error) { pluginFailure(error); }
+    this.applicationKind(plugin);
     const staged = this.stagedPackages();
     if (staged.size >= 4) staged.delete(staged.keys().next().value!);
     const token = randomUUID();
@@ -232,6 +242,7 @@ export class SharePublishing {
       plugin = staged.plugin;
     } else throw new HttpError(404, 'share-source-missing');
     const { manifest } = plugin;
+    const kind = this.applicationKind(plugin);
     const name = pluginAssetName(manifest.id);
     if (name.length > 128 || !slug.test(name)) throw unsupported();
     // Every text file in the package is checked; binary files cannot be scanned for credentials here.
@@ -242,8 +253,9 @@ export class SharePublishing {
       if (sensitive(content)) throw new HttpError(422, 'share-publication-sensitive');
     }
     const asset = { namespace, name, version: version(manifest.version) };
-    const packageInfo = { media_type: 'application/vnd.oep.plugin+zip', sha256: plugin.digest, size: plugin.bytes.length };
-    const payload = { kind: 'plugin' as const, namespace, name, version: asset.version, ...audience, ...(note ? { note } : {}),
+    const mediaType = kind === 'application' ? 'application/vnd.oep.app+zip' : 'application/vnd.oep.plugin+zip';
+    const packageInfo = { media_type: mediaType, sha256: plugin.digest, size: plugin.bytes.length };
+    const payload = { kind, namespace, name, version: asset.version, ...audience, ...(note ? { note } : {}),
       package: { ...packageInfo, content: plugin.bytes.toString('base64') } };
     const digest = sha256(JSON.stringify([origin, actor, { ...payload, package: packageInfo }]));
     const summary = { pluginId: manifest.id, name: manifest.name, version: manifest.version, publisher: manifest.publisher,
@@ -342,7 +354,8 @@ export class SharePublishing {
     journal.push(attempt);
     this.save(journal);
     try {
-      const result = await this.connection.memberRequest(payload.kind === 'plugin' ? portalRoutes.submitPackage : portalRoutes.submit, payload);
+      const packaged = payload.kind === 'plugin' || payload.kind === 'application';
+      const result = await this.connection.memberRequest(packaged ? portalRoutes.submitPackage : portalRoutes.submit, payload);
       const receipt = submission(result.submission, actor);
       const hash = text(record(result.submission).sha256, 64);
       if (receipt.kind !== payload.kind || receipt.asset.namespace !== asset.namespace || receipt.asset.name !== asset.name ||

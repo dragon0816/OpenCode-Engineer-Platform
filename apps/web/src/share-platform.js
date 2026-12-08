@@ -42,7 +42,9 @@ const displayName = (item) => item.displayName || item.asset.name.replace(/(^|-)
   (join ? ' ' : '') + letter.toUpperCase()).replaceAll('-', ' ');
 const kinds = { skill: message('share.kind.skill'), workflow: message('share.kind.workflow'), agent: message('share.kind.agent'),
   knowledge: message('ui.knowledge-base'), bi_dataset: message('ui.knowledge-base'), plugin: message('capabilities.applications'), mcp: 'MCP' };
-const kindLabel = (kind) => Object.hasOwn(kinds, kind) ? kinds[kind] : kind;
+// A newer marketplace lists Applications under kind `application`; OEP shows both kinds as an Application.
+const localKind = (kind) => kind === 'application' ? 'plugin' : kind;
+const kindLabel = (kind) => Object.hasOwn(kinds, localKind(kind)) ? kinds[localKind(kind)] : kind;
 const catalogStatuses = { available: 'share.not-installed', installed: 'share.installed', updates: 'share.updates',
   incompatible: 'share.incompatible' };
 const installLabel = (item) => item.update ? message('share.update') : message('share.install');
@@ -90,7 +92,7 @@ function signInError(error, mode) {
 const signedInActor = (state) => state?.member?.needsSignIn ? undefined : state?.member?.actor;
 // Plugin and MCP items appear only when the marketplace advertises them.
 const itemKinds = ['plugin', 'mcp'];
-const isItem = (kind) => itemKinds.includes(kind);
+const isItem = (kind) => itemKinds.includes(localKind(kind));
 const noFeatures = { plugin: { install: false, submit: false }, mcp: { install: false, submit: false } };
 const effectLabels = { read: message('share.mcp-effect.read'), write: message('share.mcp-effect.write'), send: message('share.mcp-effect.send') };
 const stripQuotes = (value) => value.trim().replace(/^"(.*)"$/, '$1');
@@ -400,14 +402,14 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     const visible = [...listing.items, ...listing.installed.filter((local) => !listed.has(exactIdentity(local.asset)))
       .map((item) => ({ ...item, installed: true, categories: [], permissions: [], dependencies: [], localOnly: true }))];
     for (const item of visible) {
-      const key = item.kind + '/' + identity(item.asset);
+      const key = localKind(item.kind) + '/' + identity(item.asset);
       if (!families.has(key)) families.set(key, []);
       families.get(key).push(item);
     }
     let matchesType = false;
     for (const [key, items] of families) {
       const item = items[0];
-      if (kind && item.kind !== kind && !(kind === 'knowledge' && item.kind === 'bi_dataset')) continue;
+      if (kind && localKind(item.kind) !== kind && !(kind === 'knowledge' && item.kind === 'bi_dataset')) continue;
       matchesType = true;
       const installed = items.find((version) => version.installed);
       const update = items.find((version) => version.update);
@@ -553,7 +555,7 @@ export function bindSharePlatform(openPanel, canReviewWorkflow, reviewPlugin) {
     else if (item.selected) field(info, message('share.state'), message('share.selected'));
     controls.id = 'share-asset-actions';
     if (item.hashConflict) controls.append(element('p', message('server.share-hash-mismatch')));
-    if (item.installed && isItem(item.kind)) controls.append(element('p', manageLabels[item.kind]));
+    if (item.installed && isItem(item.kind)) controls.append(element('p', manageLabels[localKind(item.kind)]));
     if (item.installed && !isItem(item.kind)) controls.append(button(message('share.uninstall'), () => {
       if (window.confirm(t('share.uninstall-confirm', { asset: exactIdentity(item.asset) }))) {
         void run('/remove', { asset: item.asset }, catalog);

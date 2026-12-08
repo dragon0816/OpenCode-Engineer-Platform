@@ -95,7 +95,9 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
     metadata: { identity: entry.identity, owner: { type: 'team', id: 'synthetic-team' }, visibility: 'team', lifecycle: 'published',
       categories: ['synthetic'], review: { status: 'approved', reviewed_at: reviewedAt },
       package: { artifact_ref: entry.ref, sha256: entry.sha256 } } });
-  const catalog = () => [wire(plugin, 'plugin'), wire(mcp, 'mcp'), wire(skill, 'skill')];
+  // A marketplace that supports the Applications rename lists the same package under kind `application`.
+  let applicationKind = 'plugin';
+  const catalog = () => [wire(plugin, applicationKind), wire(mcp, 'mcp'), wire(skill, 'skill')];
   const key = (asset: { name: string; version: string }) => asset.name + '@' + asset.version;
   const selection = (value: { asset: object; kind: string }, status = 'active') =>
     ({ bridge_id: bridgeID, actor, ...value, status, decided_at: future() });
@@ -171,7 +173,15 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
           assert.equal(sha256(bytes), body.package.sha256);
           assert.equal(bytes.length, body.package.size);
           const manifest = JSON.parse(Buffer.from(unzipSync(bytes)['manifest.json']).toString());
-          assert.equal(manifest.format, 'oep.plugin/v1');
+          // Until it advertises `application`, the marketplace validates only the older manifest family.
+          if (body.kind === 'plugin') {
+            assert.equal(manifest.format, 'oep.plugin/v1');
+            assert.equal(body.package.media_type, 'application/vnd.oep.plugin+zip');
+          } else {
+            assert.equal(body.kind, 'application');
+            assert.ok(['oep.app/v1', 'oep.plugin/v1'].includes(manifest.format));
+            assert.equal(body.package.media_type, 'application/vnd.oep.app+zip');
+          }
           assert.equal(manifest.id.replaceAll('.', '-'), body.name);
           assert.equal(manifest.version, body.version);
           identity = { namespace: body.namespace, name: body.name, version: body.version };
@@ -377,6 +387,12 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
     const leakingSource = (await clean(api.bytes(base + '/plugin-package', 'leaking.oepplugin', new Uint8Array(leaking)))).staged.id;
     assert.equal((await post('publish-preview', { ...draft, id: leakingSource }, 422)).errorDetail.code, 'share-publication-sensitive');
 
+    // A marketplace that still validates oep.plugin/v1 cannot take an oep.app/v1 package; the publish form says so.
+    const current = samplePlugin({ version: '1.4.0', format: 'oep.app/v1' });
+    assert.equal((await clean(api.bytes(base + '/plugin-package', 'synthetic.oepapp', new Uint8Array(current)), 422)).errorDetail.code,
+      'share-application-format');
+    assert.equal(packagePosts.length, 1);
+
     const mcpDraft = { kind: 'mcp', id: serverID, namespace: 'synthetic', change: 'minor', visibility: 'private',
       tools: 'search\nlookup', effect: 'read', sideEffects: 'Reads the synthetic index only.' };
     assert.equal((await post('publish-preview', { ...mcpDraft, tools: 'not a tool name' }, 400)).errorDetail.code, 'share-mcp-tools');
@@ -492,6 +508,28 @@ test('installs and publishes plugins and MCP servers only when the marketplace a
       assert.equal(await page.evaluate('document.querySelector("#share-knowledge-submission").hidden'), false);
       assert.equal(await page.evaluate('document.querySelector("#share-item-visibility-help").hidden'), false);
     } finally { await page.close(); }
+  });
+
+  await t.test('reads kind application as an Application and submits under it once the marketplace advertises it', async () => {
+    features = { schema_version: '1', item_types: [
+      { kind: 'plugin', install: true, submit: true }, { kind: 'application', install: true, submit: true },
+      { kind: 'mcp', install: true, submit: true },
+    ] };
+    applicationKind = 'application';
+    const view = await post('catalog');
+    assert.deepEqual(view.features.plugin, { install: true, submit: true, kind: 'application' });
+    const listed = item(view, 'oep-synthetic');
+    assert.equal(listed.kind, 'application');
+    assert.equal(listed.installed, true, 'The receipt matches the same asset under the newer kind');
+    const packed = samplePlugin({ version: '1.5.0', format: 'oep.app/v1' });
+    const staged = await clean(api.bytes(base + '/plugin-package', 'synthetic.oepapp', new Uint8Array(packed)));
+    const draft = { kind: 'plugin', id: staged.staged.id, namespace: 'synthetic', visibility: 'private' };
+    const preview = await post('publish-preview', draft);
+    const receipt = await post('submit', { ...draft, digest: preview.digest, confirmed: true, authorized: true });
+    assert.equal(receipt.kind, 'application');
+    assert.equal(packagePosts.at(-1)?.kind, 'application');
+    assert.ok((await post('submissions')).submissions.some(({ id }: { id: string }) => id === receipt.id));
+    applicationKind = 'plugin';
   });
 
   await t.test('hides plugin and MCP options again when the marketplace stops advertising them', async () => {

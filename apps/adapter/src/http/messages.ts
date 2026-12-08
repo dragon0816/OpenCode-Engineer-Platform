@@ -119,6 +119,7 @@ const messages = {
   'share-knowledge-private-unavailable': "市集目前不支援私人知識庫送審。若有權分享給團隊，請明確選擇團隊。",
   'share-knowledge-already-published': "此知識庫版本已在市集發布。",
   'share-item-unsupported': "這個市集目前不支援應用程式或 MCP 設定。請等市集更新後再試。",
+  'share-application-format': "這個市集還不接受新格式的應用程式套件。請用舊格式重新打包，或等市集更新後再發布。",
   'share-consent-expired': "安裝確認已過期或已使用。請重新按「安裝」。",
   'share-mcp-program': "請選擇檔名與市集所列程式相同的本機程式（.exe）。",
   'share-mcp-limit': "無法新增 MCP 設定。最多可設定 20 個，請先移除不用的設定。",

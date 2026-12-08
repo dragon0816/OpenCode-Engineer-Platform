@@ -814,6 +814,7 @@ export default {
   'share.enable-skill': "In Capabilities → Skills, enable this Skill for the assistants that need it.",
   'share.artifact-hash': "Package SHA-256",
   'server.share-item-unsupported': "This marketplace does not support Applications or MCP configurations yet. Try again after the marketplace is updated.",
+  'server.share-application-format': "This marketplace does not accept the new Application package format yet. Pack the Application in the older format, or publish after the marketplace is updated.",
   'server.share-consent-expired': "The install confirmation expired or was already used. Press Install again.",
   'server.share-mcp-program': "Choose the program on this computer whose file name matches the one listed by the marketplace (.exe).",
   'server.share-mcp-limit': "Could not add the MCP configuration. You can have up to 20; remove one you no longer use first.",
