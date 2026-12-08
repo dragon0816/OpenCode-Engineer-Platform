@@ -124,7 +124,7 @@ import { kbSourcesPlugin, KnowledgeSources, sourceFailure, sourceVaultPrefix } f
 import { DocumentExtraction } from './bi/document-extraction.ts';
 import { parseCardMarkdown } from './bi/card-markdown.ts';
 import { receiveBiDocument } from './http/bi-documents.ts';
-import { servePlugins, upload as pluginUpload } from './plugins/http.ts';
+import { applicationRoute, applicationsRoute, servePlugins, upload as pluginUpload } from './plugins/http.ts';
 import { biPlugin, PluginRuntime } from './plugins/runtime.ts';
 import { IntakeDispatcher } from './plugins/intake.ts';
 import { PluginEvents } from './plugins/events.ts';
@@ -1324,7 +1324,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const artifact = proposals.artifact(id, csrf, input.continuation);
       if (!/\.oep(?:app|plugin)$/i.test(artifact.name)) throw new ProposalFault('unsupported_source');
       const preview = plugins.preview(artifact.bytes, csrf);
-      proposals.bindInstall(id, csrf, input.continuation, { route: '/api/plugins/install', label: artifact.name, prefill: {},
+      proposals.bindInstall(id, csrf, input.continuation, { route: applicationsRoute + '/install', label: artifact.name, prefill: {},
         check: candidate => candidate.token === preview.token });
       return send(response, 200, preview);
     }
@@ -1408,13 +1408,16 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       }
       return;
     }
-    if (path === '/api/plugins' || path.startsWith('/api/plugins/')) {
-      const limit = ['/api/plugins/oep.bi-knowledge/runtime', '/api/plugins/' + kbSourcesPlugin + '/runtime'].includes(path) ?
-        1024 * 1024 : 256 * 1024;
+    const application = applicationRoute(path);
+    if (application) {
+      const limit = [applicationsRoute + '/oep.bi-knowledge/runtime', applicationsRoute + '/' + kbSourcesPlugin + '/runtime']
+        .includes(application) ? 1024 * 1024 : 256 * 1024;
       const input = proposalHeader && method === 'POST' ? await body(request, limit) : undefined;
-      const approved = await claimProposal(input);
+      // Proposals bind the canonical route, so a page that still posts to /api/plugins claims the same proposal.
+      const approved = proposalHeader ? await proposals.claim(proposalHeader, csrf, application, input) : undefined;
       try {
-        await servePlugins(plugins, pluginRuntime, path, request, response, csrf, () => input ? Promise.resolve(input) : body(request, limit), mailbox);
+        await servePlugins(plugins, pluginRuntime, application, request, response, csrf,
+          () => input ? Promise.resolve(input) : body(request, limit), mailbox);
         approved?.finish(response.statusCode < 300);
       } finally { approved?.finish(false); }
       return;

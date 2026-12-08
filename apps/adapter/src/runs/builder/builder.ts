@@ -756,7 +756,7 @@ export class Builder {
       target = { kind: 'plugin-install', id: packed.manifest.id, packageDigest: packed.digest };
       action = 'builder-plugin';
       prepared = this.deps.proposals.stage(action, proposal, { digest, guard, settle,
-        plan: { route: '/api/plugins/install', label: packed.manifest.id, prefill: { plugin: packed.manifest.id, proof },
+        plan: { route: '/api/applications/install', label: packed.manifest.id, prefill: { plugin: packed.manifest.id, proof },
           artifact: { name: packed.manifest.id + '.oepapp', bytes: Buffer.from(packed.bytes), digest: packed.digest } } });
     }
     if (!('requestId' in prepared)) throw new BuildError(prepared.code);

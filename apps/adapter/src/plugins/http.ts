@@ -36,6 +36,18 @@ export const pluginErrors: Record<string, [number, WebMessageCode]> = {
   'event-state': [409, 'plugin-event-state'],
 };
 
+// /api/applications is the canonical prefix. /api/plugins, the name from before the rename, answers through the same
+// handler for all of 1.x: an open page from before an upgrade, an older desktop shell and older proposals still use it.
+export const applicationsRoute = '/api/applications';
+const legacyApplicationsRoute = '/api/plugins';
+
+/** The canonical Application route for a request path, or undefined when the path is not an Application route. */
+export function applicationRoute(path: string) {
+  for (const prefix of [applicationsRoute, legacyApplicationsRoute]) {
+    if (path === prefix || path.startsWith(prefix + '/')) return applicationsRoute + path.slice(prefix.length);
+  }
+}
+
 export async function upload(request: IncomingMessage) {
   if (header(request, 'content-type') !== 'application/octet-stream' || header(request, 'content-encoding')) {
     throw new HttpError(415, 'plugin-invalid-package');
@@ -59,15 +71,15 @@ export async function servePlugins(registry: PluginRegistry, runtime: PluginRunt
   const list = () => registry.list().map(plugin => ({ ...plugin, mailbox: mailbox.summary(plugin.id) }));
   let runtimeRoute = false;
   try {
-    if (path === '/api/plugins' && get) {
+    if (path === applicationsRoute && get) {
       send(response, 200, list());
       return;
     }
-    if (path === '/api/plugins/preview' && !get) {
+    if (path === applicationsRoute + '/preview' && !get) {
       send(response, 200, registry.preview(await upload(request), owner));
       return;
     }
-    if (path === '/api/plugins/install' && !get) {
+    if (path === applicationsRoute + '/install' && !get) {
       const input = await body();
       // consent is accepted from older pages and ignored.
       if (Object.keys(input).some((key) => !['token', 'consent', 'allowIncompatible'].includes(key)) ||

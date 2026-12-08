@@ -117,7 +117,7 @@ function permissionRows(permissions) {
 }
 
 function pageAPI(plugin, token, signal) {
-  const path = `/api/plugins/${plugin.id}/runtime`;
+  const path = `/api/applications/${plugin.id}/runtime`;
   return {
     call: (method, params, stop) => request(path, { data: { method, params }, pluginToken: token,
       signal: stop ? AbortSignal.any([signal, stop]) : signal }),
@@ -208,7 +208,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       return;
     }
     try {
-      const view = await request(`/api/plugins/${plugin.id}/pages/${page.id}/${plugin.digest}`);
+      const view = await request(`/api/applications/${plugin.id}/pages/${page.id}/${plugin.digest}`);
       if (activePage !== selection) return;
       pageContent.replaceChildren(...view.paragraphs.map((text) => element('p', localized(text))));
       const api = pageAPI(plugin, view.token, selection.stop.signal);
@@ -230,7 +230,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   }
 
   function mailboxPanel(plugin, signal) {
-    const path = `/api/plugins/${plugin.id}/mailbox`;
+    const path = `/api/applications/${plugin.id}/mailbox`;
     const panel = element('section', undefined, 'plugin-actions');
     panel.dataset.pluginMailbox = plugin.id;
     const progress = element('p');
@@ -619,12 +619,12 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
 
   async function refreshMailboxAlerts() {
     if (document.hidden || !installed.some(hasMailbox)) return;
-    try { updateMailboxAlerts(await request('/api/plugins')); }
+    try { updateMailboxAlerts(await request('/api/applications')); }
     catch { /* The next refresh can reconnect. */ }
   }
 
   async function refresh() {
-    installed = await request('/api/plugins');
+    installed = await request('/api/applications');
     render();
   }
 
@@ -768,7 +768,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
       preview.compatible ? [] : [override.box], async () => {
         const data = { token: marketplace?.token ?? preview.token, allowIncompatible: override.box.checked };
         if (!marketplace) {
-          apply(await request('/api/plugins/install', { data, proposal }));
+          apply(await request('/api/applications/install', { data, proposal }));
           return;
         }
         marketplace.installed(await request('/api/capabilities/share/install-plugin', { data, proposal }));
@@ -779,7 +779,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
   async function change(plugin, action, allowIncompatible = false) {
     const opener = document.activeElement;
     try {
-      const result = await request(`/api/plugins/${plugin.id}/${action}`, { data: { allowIncompatible } });
+      const result = await request(`/api/applications/${plugin.id}/${action}`, { data: { allowIncompatible } });
       apply(result);
       if (result.preview) review(result.preview, plugin.id);
       else if (!dialog.open && !opener?.isConnected) installFile.focus();
@@ -824,7 +824,7 @@ export function bindPlugins(showView, openPanel, openBiReview, loadMcp, openKnow
     busy = true;
     try {
       setText(status, message('plugins.loading'));
-      const preview = await request('/api/plugins/preview', { bytes: input });
+      const preview = await request('/api/applications/preview', { bytes: input });
       status.replaceChildren();
       if (target && target !== preview.id) setText(status, message('plugins.wrong-file'));
       else if (!capabilityView.hidden) { tabs.plugins(); review(preview, target); }
