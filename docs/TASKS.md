@@ -77,10 +77,12 @@
 - [x] 2026-12-07 依擁有者回饋改為「連線碼」：建立表單先選來源類型；管理員在伺服器按兩下 `產生連線碼.cmd` 取得一組連線碼（含位址、服務識別碼、憑證指紋與成員權杖），私下傳給使用者貼上即可連線。手動輸入改放「進階」，可只填 IP（預設連接埠 3180）。 [操作手冊](design/KB_SERVER.md#connect-codes) · [決策紀錄](DECISIONS.md#2026-12-07--connect-to-the-knowledge-server-with-one-connect-code)
 - [x] ~~伺服器操作員重新執行 `kb-server deploy <安裝目錄>` 取得連線碼啟動器並驗證連線碼流程。~~ 2026-12-07 由市集帳號登入取代，連線碼已移除。
 - [x] ~~連線碼加入 Cloudflare 通道位址。~~ 2026-12-07 由市集帳號登入取代；外網成員輸入通道位址即可以市集帳號連線。
-- [x] 2026-12-07 依擁有者決定改用市集帳號登入知識庫服務：任何啟用中的市集帳號都能使用，停用即失去存取；完整移除連線碼（格式、CLI、啟動器、欄位、訊息與測試）。表單只需伺服器位址；未登入市集時先開市集登入再自動繼續。伺服器以 `POST /v1/auth/marketplace` 向市集 `/v1/member/me` 核對工作階段，對應成員並發 12 小時權杖（每台裝置各一，最多 8 個），每次登入寫入稽核。用戶端到期前與 401 時自動續用；首次連線信任並記住憑證，更換時需按「信任新憑證」。舊權杖連線可用到失效為止，之後一鍵以市集帳號重新登入。 [操作手冊](design/KB_SERVER.md#members-sign-in-with-their-marketplace-account) · [決策紀錄](DECISIONS.md#2026-12-07--sign-in-to-the-knowledge-server-with-the-marketplace-account)
-- [ ] 維運：在知識庫服務設定（WinSW 的 `OepKnowledge.xml`，或公司安裝程式產生的服務設定）加入 `OEP_KB_MARKETPLACE_ORIGIN=<市集會員 API 的 HTTPS 位址>`；市集為自簽憑證時再加 `OEP_KB_MARKETPLACE_FINGERPRINT=<SHA-256 指紋>`。以新版重新執行 `kb-server deploy <安裝目錄>`（會刪除舊的連線碼啟動器檔案）並重啟服務。公司安裝程式不在本 repo，需同樣加入這兩個設定。
-- [ ] 部署後在安裝版 OEP 以真實市集帳號驗證：登入市集 → 輸入知識庫位址連線 → 顯示指紋 → 訂閱即時更新；在市集停用該帳號後確認無法再取得權杖。
-- [ ] 建議市集維護者讓 `/v1/member/me` 拒絕停用帳號或回傳帳號狀態，以補上最長一小時的工作階段空窗（見決策紀錄「Known gap」）。
+- [x] 2026-12-07 依擁有者決定改用市集帳號登入知識庫服務：任何啟用中的市集帳號都能使用，停用即失去存取；完整移除連線碼（格式、CLI、啟動器、欄位、訊息與測試）。表單只需伺服器位址；未登入市集時先開市集登入再自動繼續。伺服器以 `POST /v1/auth/marketplace` 向市集 `/v1/member/me` 核對工作階段，對應成員並發 12 小時權杖（每台裝置各一，最多 8 個），每次登入寫入稽核。用戶端到期前與 401 時自動續用；首次連線信任並記住憑證，更換時需按「信任新憑證」。舊權杖連線可用到失效為止，之後一鍵以市集帳號重新登入。 [操作手冊](design/KB_SERVER.md#members-sign-in-with-their-marketplace-account) · [決策紀錄](DECISIONS.md#2026-12-07--sign-in-to-the-knowledge-server-with-the-marketplace-account)（2026-12-08 起改用一次性登入票與 2 小時權杖，見下一項）
+- [x] 2026-12-08 審查第 1 輪：OEP 不再把市集工作階段送給輸入的位址，改向市集要一次性、綁定知識庫位址的登入票（60 秒），知識庫依自己設定的區網／通道位址兌換；位址不符回 421，Quick Tunnel 回 501。權杖改 2 小時、到期前 15 分鐘與 401 時更新，續期有自己的逾時。進行中的 Git 傳輸跨過到期仍完成，事件串流每 20 秒核對權杖並在到期時結束後以新權杖重連。停用帳號最遲約 2 小時又 60 秒失去存取；立即停止＝市集停用＋`kb-server member revoke`。成員名稱在鎖內決定；訂閱列可按「信任新憑證」。 [決策紀錄](DECISIONS.md#2026-12-08--identity-tickets-instead-of-the-marketplace-session)
+- [ ] 維運：在知識庫服務設定（WinSW 的 `OepKnowledge.xml`，或公司安裝程式產生的服務設定）加入 `OEP_KB_MARKETPLACE_ORIGIN=<市集會員 API 的 HTTPS 位址>`；市集憑證不受 Windows 信任時（自簽或公司內部憑證機構簽發）再加 `OEP_KB_MARKETPLACE_FINGERPRINT=<SHA-256 指紋>`，或設 `NODE_EXTRA_CA_CERTS`。確認 `OEP_KB_LAN_ORIGIN`／`OEP_KB_TUNNEL_ORIGIN` 就是成員輸入的位址。以新版重新執行 `kb-server deploy <安裝目錄>`（會刪除舊的連線碼啟動器檔案）並重啟服務。公司安裝程式不在本 repo，需同樣加入這兩個設定。
+- [ ] 部署後在安裝版 OEP 以真實市集帳號驗證：登入市集 → 輸入知識庫位址連線 → 顯示指紋 → 訂閱即時更新；在市集停用該帳號後確認無法再取得登入票，並在約 2 小時內失去存取；`member revoke` 後立即失去存取。
+- [x] ~~建議市集維護者讓 `/v1/member/me` 拒絕停用帳號或回傳帳號狀態。~~ 2026-12-08 由一次性登入票取代，知識庫不再呼叫 `/me`。
+- [ ] 相依：市集分支（commit 6411d20b）提供 `POST /v1/member/tickets/identity` 與 `/redeem`，契約已定稿並已在用戶端、伺服器與測試替身實作。發佈前需市集部署該版本；舊版市集會顯示「市集尚不支援」。
 
 ### 專案文件第一階段（2026-12-04）
 
