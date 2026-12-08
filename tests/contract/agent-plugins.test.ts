@@ -202,6 +202,21 @@ test('the helper view also drops output styles, workflows, themes, userConfig an
   assert.equal(view.get('skills/merge/SKILL.md')!.toString(), 'Merged body.');
 });
 
+test('the helper view drops agent memory and a plugin-root settings.json that would choose the turn’s main agent', () => {
+  const view = helperView(files({
+    'settings.json': '{"agent":"synthetic-reviewer"}', 'SETTINGS.JSON.bak': 'kept', 'skills/a/settings.json': '{"kept":true}',
+    'agents/memory.md': '---\nname: memory\ndescription: Remembers.\nmemory: project\n---\nRemember it.',
+    'agents/plain.md': '---\nname: plain\ndescription: Mentions memory in passing.\n---\nPlain.',
+  }), { name: 'memory' });
+  assert.deepEqual([...view.keys()].sort(), ['.claude-plugin/plugin.json', 'SETTINGS.JSON.bak', 'agents/memory.md', 'agents/plain.md',
+    'skills/a/settings.json']);
+  assert.equal(view.get('agents/memory.md')!.toString(), '---\nname: memory\ndescription: Remembers.\n---\nRemember it.');
+  assert.equal(view.get('agents/plain.md')!.toString(), '---\nname: plain\ndescription: Mentions memory in passing.\n---\nPlain.');
+  // A case variant is the same file on NTFS, so it goes too.
+  assert.deepEqual([...helperView(files({ 'Settings.JSON': '{"agent":"x"}', 'commands/a.md': 'A' }), { name: 'x' }).keys()].sort(),
+    ['.claude-plugin/plugin.json', 'commands/a.md']);
+});
+
 test('an install stores a read-only copy, its digests and one component row each, in the Web schema', (t) => {
   const root = scratch(t);
   const store = new WebStore(join(root, 'web.sqlite'));

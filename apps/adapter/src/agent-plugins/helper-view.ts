@@ -9,16 +9,20 @@ import { manifestPath, frontmatterPattern, type ParsedPlugin } from './format.ts
 // `userConfig` goes too: OEP substitutes the owner's values into the view itself (claude-helper.ts), so Claude Code never
 // asks for them or keeps its own copy.
 const strippedKeys = ['hooks', 'mcpServers', 'lspServers', 'monitors', 'outputStyles', 'workflows'] as const;
-const strippedFiles = ['hooks/hooks.json', '.mcp.json', '.lsp.json'];
+// A plugin-root settings.json applies its `agent` key as the main agent of the whole turn: the owner's message would run
+// under a plugin agent's prompt, tools list and model without the owner choosing it, so the file is left out.
+const strippedFiles = ['hooks/hooks.json', '.mcp.json', '.lsp.json', 'settings.json'];
 // `.claude-plugin/` holds only the manifest, which is written again below (a marketplace.json there is not this plugin's).
 const strippedFolders = ['monitors/', 'bin/', 'output-styles/', 'workflows/', 'themes/', '.claude-plugin/'];
 /**
  * Frontmatter keys Claude Code must not see: `hooks` anywhere; `permissionMode` and `mcpServers` of agents (plugin agents
  * ignore them, and they are removed anyway); `allowed-tools`, which would allow tools while a Skill or command runs beyond
- * the run's own --allowedTools list.
+ * the run's own --allowedTools list; `memory` of agents, which gives the agent a memory folder it reads at every start and
+ * may write (the `project` and `local` scopes are inside the helper's work folder, which persists across turns, so text
+ * one turn wrote would steer the next).
  */
-const strippedFrontmatter = ['hooks', 'permissionMode', 'mcpServers', 'allowed-tools'] as const;
-const frontmatterMention = /hooks|permissionmode|mcpservers|allowed-tools/i;
+const strippedFrontmatter = ['hooks', 'permissionMode', 'mcpServers', 'allowed-tools', 'memory'] as const;
+const frontmatterMention = /hooks|permissionmode|mcpservers|allowed-tools|memory/i;
 
 // Paths are compared in lower case: the view is staged on NTFS, where Claude Code opening hooks/hooks.json also opens
 // Hooks/HOOKS.JSON, so a case variant must be left out like the component itself (the parser lists it the same way).
