@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
-import { normalizeFingerprint } from '../../../packages/contracts/src/kb-server.ts';
+import { marketplaceAudience, normalizeFingerprint } from '../../../packages/contracts/src/kb-server.ts';
 
 export const loopback = '127.0.0.1';
 export const org = 'oep-kbs';
@@ -59,6 +59,15 @@ export function loadConfig(env = process.env) {
   }
   if (marketplaceFingerprint && !marketplaceOrigin?.startsWith('https:')) {
     throw new Error('OEP_KB_MARKETPLACE_FINGERPRINT needs an HTTPS OEP_KB_MARKETPLACE_ORIGIN.');
+  }
+  // Marketplace tickets are bound to these origins, so each must be one the Marketplace accepts as an audience.
+  if (marketplaceOrigin) {
+    for (const [name, value] of [['OEP_KB_LAN_ORIGIN', lanOrigin], ['OEP_KB_TUNNEL_ORIGIN', tunnelOrigin]] as const) {
+      if (value && !marketplaceAudience(value)) {
+        throw new Error(name + ' cannot be used for Marketplace sign-in: use https://<host name or IP>[:port] with letters, digits, ' +
+          'hyphens and dots only.');
+      }
+    }
   }
   const forgeDir = join(root, 'g');
   return { root, host, apiPort, forgePort, internalPort, tunnelPort, lanOrigin, tunnelOrigin, quick, insecure,

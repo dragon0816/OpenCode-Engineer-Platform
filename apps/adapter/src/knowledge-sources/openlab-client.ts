@@ -263,12 +263,9 @@ export class OpenLabClient {
   }
 
   /**
-   * Exchanges a fresh Marketplace session for a short-lived KB token. The session goes only to this server, after the
-   * same certificate checks as every other request, and is never kept.
-   */
-  /**
    * Exchanges a single-use Marketplace identity ticket for a KB token. The ticket is bound to `audience`, the origin
-   * OEP connected to; no Marketplace session or other credential is sent.
+   * OEP connected to; no Marketplace session or other credential is sent. The ticket goes only to this server, after
+   * the same certificate checks as every other request, and is never kept.
    */
   async exchangeMarketplace(ticket: string, audience: string, signal: AbortSignal) {
     const grant = marketplaceGrant(await this.json(marketplaceAuthPath, signal, { ticket, audience }, undefined, undefined,

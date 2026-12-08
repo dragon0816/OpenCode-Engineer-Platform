@@ -13,8 +13,10 @@ import { CertificateOffer, currentFingerprint, discover, memberToken, type LeafP
 
 export type CredentialStore = { read(name: string): string | undefined; write(name: string, value: string): void };
 export type ManagedSource = { kind: 'service'; serviceId: string; repositoryId: string; name: string; repositoryKind: Repository['kind'] };
-/** A fresh Marketplace session from OEP's own Marketplace sign-in. It throws when the person is not signed in. */
-/** Issues a single-use Marketplace identity ticket for a KB origin (the audience). The session never leaves OEP. */
+/**
+ * Issues a single-use Marketplace identity ticket for a KB origin (the audience) from OEP's own Marketplace sign-in. It throws when the
+ * person is not signed in. The Marketplace session never leaves OEP.
+ */
 export type MarketplaceTickets = (audience: string) => Promise<{ ticket: string; actor: string }>;
 // `pin` holds a system-trusted leaf an earlier connect code named. Every request that carries the token must reach it.
 // `auth: 'marketplace'` marks a token from a Marketplace sign-in, which OEP renews before `tokenExpires` and on 401.
@@ -40,8 +42,13 @@ const needsSignIn = (issue: string) => issue === 'service-auth' || issue === 'gi
 // Renew a Marketplace token this long before it expires. A Git transfer takes at most 5 minutes on the server, so one
 // that starts with the old token still finishes before that token expires.
 const renewMarginMs = 15 * 60_000;
+// After an early renewal fails, keep using the still-valid token and do not ask the Marketplace again for this long.
+const renewBackoffMs = 2 * 60_000;
 const marketplaceIssues = ['service-marketplace-sign-in', 'service-marketplace-account', 'service-marketplace-offline',
-  'service-marketplace-unsupported'];
+  'service-marketplace-unsupported', 'service-marketplace-refused', 'service-marketplace-session'];
+// The worker stops for these until the person acts: retrying would only spend tickets (and, for a refused fresh ticket,
+// failed redeems that count against the KB server's address at the Marketplace).
+const stopsForPerson = ['service-marketplace-sign-in', 'service-marketplace-account', 'service-marketplace-session'];
 
 /** Maps a failure of OEP's Marketplace sign-in to a source issue without carrying anything from the session. */
 function marketplaceIssue(error: unknown) {
@@ -49,8 +56,12 @@ function marketplaceIssue(error: unknown) {
   const code = (error as { detail?: { code?: unknown } } | undefined)?.detail?.code;
   if (code === 'share-sign-in-required' || code === 'share-portal-required') return new SourceError('service-marketplace-sign-in');
   if (code === 'share-denied' || code === 'share-sign-in-account-disabled') return new SourceError('service-marketplace-account');
-  // The Marketplace answered, but has no identity tickets yet.
-  if (code === 'share-platform-refused') return new SourceError('service-marketplace-unsupported');
+  if (code === 'share-platform-refused') {
+    // 404 or 405: the Marketplace has no identity tickets yet. Anything else it refused is a plain refusal.
+    const status = (error as { status?: unknown }).status;
+    return new SourceError(status === 404 || status === 405 ? 'service-marketplace-unsupported' : 'service-marketplace-refused');
+  }
+  // Network errors, timeouts and Marketplace 5xx replies.
   return new SourceError('service-marketplace-offline');
 }
 const jitter = (max: number) => Math.floor(Math.random() * max);
@@ -91,6 +102,7 @@ export class OpenLab {
   readonly #status = new Map<string, Status>();
   readonly #refreshes = new Map<string, AbortController>();
   readonly #renewals = new Map<string, Promise<void>>();
+  readonly #renewFailed = new Map<string, number>();
   #marketplace?: MarketplaceTickets;
   #enabled = false;
   #closed = false;
@@ -131,7 +143,7 @@ export class OpenLab {
     this.persist({ ...this.#state, subscriptions: { ...this.#state.subscriptions, [subscription.id]: subscription } });
   }
 
-  /** Connects OEP's Marketplace sign-in, which provides the sessions exchanged for KB tokens. */
+  /** Connects OEP's Marketplace sign-in, which issues the identity tickets exchanged for KB tokens. */
   useMarketplace(tickets: MarketplaceTickets) { this.#marketplace = tickets; }
 
   start() {
@@ -204,10 +216,14 @@ export class OpenLab {
         try { stored = this.#credentials.read(serviceKey(connection)); }
         catch { throw new SourceError('service-credentials'); }
       }
-      if (!memberToken(stored) || (connection.tokenExpires ?? 0) - Date.now() < renewMarginMs) {
-        // A token that is still valid keeps working when the Marketplace cannot be reached for an early renewal.
-        await this.renew(connection.serviceId, signal).catch(error => {
-          if (!memberToken(stored) || (connection.tokenExpires ?? 0) <= Date.now() + 60_000) throw error;
+      const usable = memberToken(stored) && (connection.tokenExpires ?? 0) > Date.now() + 60_000;
+      const early = usable && (connection.tokenExpires ?? 0) - Date.now() < renewMarginMs;
+      // A token that is still valid keeps working when an early renewal fails, and the Marketplace is not asked again
+      // for renewBackoffMs. Without a usable token the renewal must succeed.
+      if (!usable || early && Date.now() - (this.#renewFailed.get(connection.serviceId) ?? 0) >= renewBackoffMs) {
+        await this.renew(connection.serviceId, signal).then(() => { this.#renewFailed.delete(connection.serviceId); }, error => {
+          if (!usable) throw error;
+          this.#renewFailed.set(connection.serviceId, Date.now());
         });
       }
     }
@@ -246,7 +262,9 @@ export class OpenLab {
       const own = AbortSignal.timeout(metadataTimeout);
       renewal = (async () => {
         const connection = this.connection(serviceId);
-        const { ticket, audience, actor } = await this.marketplaceTicket(connection.origin);
+        // The renewal's time limit covers the Marketplace ticket request too.
+        const { ticket, audience, actor } = await waitForMetadata(this.marketplaceTicket(connection.origin), own)
+          .catch(error => { throw own.aborted ? new SourceError('service-marketplace-offline') : error; });
         own.throwIfAborted();
         const client = new OpenLabClient(connection.origin, '', connection.certificate, connection.pin?.fingerprint);
         const grant = await client.exchangeMarketplace(ticket, audience, own);
@@ -553,20 +571,20 @@ export class OpenLab {
         let { issue } = this.#failure(error instanceof DOMException && error.name === 'TimeoutError' ? new SourceError('service-offline') : error);
         let renewed = false;
         if (needsSignIn(issue) && this.connection(serviceId).auth === 'marketplace') {
-          // A refused Marketplace token is renewed with a fresh Marketplace session; the stream reopens after the backoff.
+          // A refused Marketplace token is renewed with a fresh identity ticket; the stream reopens after the backoff.
           this.#tokens.delete(serviceKey(this.connection(serviceId)));
           const failed = await this.renew(serviceId, AbortSignal.any([signal, AbortSignal.timeout(metadataTimeout)]))
             .then(() => undefined, (failure: unknown) => this.#failure(failure).issue);
           if (signal.aborted) return;
           renewed = !failed;
-          if (failed) issue = failed === 'service-marketplace-session' ? 'service-marketplace-sign-in' : failed;
+          if (failed) issue = failed;
         }
         const items = this.activeSubscriptions(serviceId);
         if (!renewed) {
           for (const item of items) this.#status.set(item.id, { ...this.#status.get(item.id),
             state: isBusy(issue) ? 'busy' : offline(issue) || issue === 'service-marketplace-offline' ? 'offline' : 'error', issue });
         }
-        if (!renewed && (needsSignIn(issue) || issue === 'service-marketplace-sign-in' || issue === 'service-marketplace-account')) {
+        if (!renewed && (needsSignIn(issue) || stopsForPerson.includes(issue))) {
           this.#tokens.delete(serviceKey(this.connection(serviceId)));
           const subscriptions = { ...this.#state.subscriptions };
           for (const item of items) subscriptions[item.id] = { ...item, authRequired: true };

@@ -98,11 +98,13 @@ function audienceHost(raw: string): [string, boolean] | undefined {
 }
 
 /**
- * The audience of an identity ticket for a KB origin, exactly as the Marketplace's `identity_audience` computes it:
+ * The audience of an identity ticket for a KB origin, as the Marketplace's `identity_audience` computes it:
  * `https://host[:port]` (plain `http` only for `127.0.0.1`, `localhost` and `::1`), scheme and host lowercase, one
  * trailing dot of the host dropped, IPv4 shorthand as a dotted quad, IPv6 compressed in brackets, the default port
  * dropped, at most one trailing `/` and no credentials, path, query, fragment or zone. Undefined for anything else.
  * OEP (the origin it asks a ticket for) and the KB server (its configured origin) both use this, so they cannot drift.
+ * IPv6 is canonicalized by the WHATWG URL parser; an IPv4-mapped address is written `::ffff:102:304` here and may be
+ * written differently by the Marketplace, which only refuses such an audience and never matches the wrong one.
  */
 export function marketplaceAudience(origin: unknown) {
   if (typeof origin !== 'string' || !origin.length || origin.length > 255 || /[^\x21-\x7e]/.test(origin)) return undefined;

@@ -307,8 +307,9 @@ export async function startServer(config: Config) {
         if (requested !== undefined && marketplaceAudience(requested) !== audience) {
           throw new HttpError(421, 'This KB server signs in at its configured address ' + audience + '. Connect with that address.');
         }
-        const actor = await redeemMarketplaceTicket(config, ticket, audience);
+        // Checked before the redeem, which uses the ticket up: a 503 must leave OEP free to retry with the same sign-in.
         if (!backend.ready) throw new HttpError(503, 'Gitea is restarting. Retry shortly.');
+        const actor = await redeemMarketplaceTicket(config, ticket, audience);
         const issued = await repos.marketplaceSignIn(actor, hash => { for (const connection of connections.get(hash) ?? []) connection.close(); });
         try { db.auditMember('marketplace:' + actor, issued.username, 'marketplace-sign-in'); }
         catch { console.error('Could not record the KB member audit entry for marketplace-sign-in.'); }

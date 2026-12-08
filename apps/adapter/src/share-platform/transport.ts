@@ -206,6 +206,10 @@ export class ShareTransport {
     }
     if (status === 401) throw new HttpError(401, 'share-sign-in-required');
     if (status === 403) throw new HttpError(403, 'share-denied');
+    // An identity ticket the Marketplace cannot issue right now is an outage, not a missing feature: only 404 and 405
+    // say the route does not exist.
+    if (route === portalRoutes.identityTicket && status >= 500) throw offline();
+    if (route === portalRoutes.identityTicket && status === 405) throw new HttpError(405, 'share-platform-refused');
     if (status === 404 || status === 409 || status === 413) throw new HttpError(status, 'share-platform-refused');
     if ((route === portalRoutes.datasetPublish || route === portalRoutes.submitPackage || route === portalRoutes.submit) &&
         (status === 400 || status === 422)) throw new HttpError(422, 'share-platform-refused');

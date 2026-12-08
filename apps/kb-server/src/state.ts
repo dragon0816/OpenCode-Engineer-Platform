@@ -93,8 +93,10 @@ export class State {
     return this.db.prepare('SELECT * FROM members WHERE username = ?').get(name) as Member | undefined;
   }
 
-  /** An operator-issued token, or a Marketplace sign-in token of an active member. `expires` is the token's own. */
-  /** The active member a token belongs to, if the token was valid at `now`. Revoking a member or retiring a token ends it. */
+  /**
+   * The active member an operator token or a Marketplace sign-in token belongs to, if the token was valid at `now`
+   * (its own `expires`). Revoking a member or retiring a token ends it.
+   */
   memberForToken(hash: string, now = Date.now()) {
     return (this.db.prepare('SELECT * FROM members WHERE hash = ? AND active = 1 AND expires > ?').get(hash, now) ??
       this.db.prepare(`SELECT m.username, m.forgeId, t.tokenName, t.hash, t.expires, m.active, m.marketplaceActor
@@ -151,7 +153,6 @@ export class State {
     return this.db.prepare('SELECT * FROM marketplace_tokens WHERE username = ? ORDER BY id DESC').all(name) as MarketplaceToken[];
   }
 
-  /** Tokens past their expiry, beyond the per-member limit, or of an inactive member. */
   /**
    * Marketplace tokens to delete from Gitea: those of inactive members, those beyond the newest 8, and expired ones
    * after a grace period. The facade refuses an expired token at once; the grace only lets a Git transfer that started

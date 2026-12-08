@@ -5,12 +5,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { knowledgeServerOrigin, marketplaceAudience, marketplaceAuthPath, marketplaceGrant, marketplaceTicket, marketplaceTicketRoutes,
   normalizeFingerprint }
   from '../../packages/contracts/src/kb-server.ts';
 import { classify } from '../../apps/adapter/src/knowledge-git/git.ts';
+import { certificateFingerprint, portalRoutes, ShareTransport } from '../../apps/adapter/src/share-platform/transport.ts';
 import { leafPin, serviceOrigin } from '../../apps/adapter/src/knowledge-sources/openlab-client.ts';
 import { OpenLab, serviceKey, type MarketplaceTickets } from '../../apps/adapter/src/knowledge-sources/openlab.ts';
 import { sourceFailure } from '../../apps/adapter/src/knowledge-sources/service.ts';
@@ -238,7 +240,7 @@ async function syntheticService(t: TestContext, tls: { key: Buffer; cert: string
     market.audiences.push(audience);
     if (market.mode === 'signed-out') throw Object.assign(new Error('synthetic'), { detail: { code: 'share-sign-in-required' } });
     if (market.mode === 'disabled') throw Object.assign(new Error('synthetic'), { detail: { code: 'share-denied' } });
-    if (market.mode === 'unsupported') throw Object.assign(new Error('synthetic'), { detail: { code: 'share-platform-refused' } });
+    if (market.mode === 'unsupported') throw Object.assign(new Error('synthetic'), { status: 404, detail: { code: 'share-platform-refused' } });
     if (market.mode === 'offline') throw new Error('synthetic Marketplace is unreachable');
     const ticket = 'identity-' + randomBytes(8).toString('hex') + ':' + randomBytes(32).toString('base64url');
     assert.match(ticket, marketplaceTicket);
@@ -547,4 +549,99 @@ test('a system-trusted leaf pinned by an earlier connect code stays pinned for M
   assert.deepEqual(await repositories(), { repositories: [] });
   service.server.setSecureContext(first);
   assert.deepEqual(await repositories(), { repositories: [] }, 'both system-trusted leaves are accepted without a pin');
+});
+
+test('the Marketplace ticket route reports an outage as offline and only a missing route as unsupported', async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-mp-ticket-route-'));
+  const tls = selfSigned(root, 'market');
+  let reply = 500;
+  const market = createServer(tls, (req: IncomingMessage, res: ServerResponse) => {
+    req.resume();
+    if (!reply) { req.socket.destroy(); return; }
+    res.writeHead(reply, { 'Content-Type': 'application/json' }).end(JSON.stringify({ code: 'synthetic' }));
+  });
+  const endpoint = { origin: 'https://127.0.0.1:' + await listen(market),
+    fingerprint: certificateFingerprint(new X509Certificate(tls.cert).fingerprint256) };
+  t.after(() => close(market));
+  const transport = new ShareTransport(undefined, 5_000);
+  const service = await syntheticService(t, selfSigned(root, 'leaf'));
+  const { openLab } = client(t, root);
+  openLab.useMarketplace(async audience => {
+    const issued = await transport.json(endpoint, portalRoutes.identityTicket, { audience }, 'Bearer synthetic-session');
+    return { ticket: String(issued.ticket), actor };
+  });
+  for (const [status, expected] of [[500, 'service-marketplace-offline'], [502, 'service-marketplace-offline'],
+    [503, 'service-marketplace-offline'], [0, 'service-marketplace-offline'], [404, 'service-marketplace-unsupported'],
+    [405, 'service-marketplace-unsupported'], [400, 'service-marketplace-refused'], [409, 'service-marketplace-refused']] as const) {
+    reply = status;
+    await assert.rejects(openLab.handle({ action: 'connect', url: service.origin }, signal()), issue(expected), String(status));
+  }
+  assert.deepEqual(service.credentialed, [], 'nothing reaches the KB server without a ticket');
+});
+
+test('a KB server that refuses fresh tickets stops the subscription with a clear state instead of retrying', async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-mp-mismatch-'));
+  const service = await syntheticService(t, selfSigned(root, 'leaf'));
+  const credentials = memoryCredentials();
+  const store = { liveSourceEditions: () => [] } as unknown as KnowledgeStore;
+  const make = () => new OpenLab(join(root, 'client'), store, credentials, () => { throw new Error('unused'); }, sourceFailure);
+  const first = make();
+  first.useMarketplace(service.tickets);
+  await first.handle({ action: 'connect', url: service.origin }, signal());
+  await first.stop();
+  const path = join(root, 'client', 'openlab.json');
+  const saved = () => JSON.parse(readFileSync(path, 'utf8'));
+  const id = 'synthetic-live';
+  writeFileSync(path, JSON.stringify({ ...saved(), subscriptions: { [id]: { id, kind: 'service', serviceId: service.serviceId,
+    repositoryId: randomUUID(), name: 'Synthetic', repositoryKind: 'document', kbId: 'synthetic-kb', branch: 'main' } } }));
+  const openLab = make();
+  t.after(() => openLab.stop());
+  openLab.useMarketplace(service.tickets);
+  // The KB server now redeems at another Marketplace: its token is refused and so is every fresh ticket.
+  service.tokens.clear();
+  service.state.exchangeStatus = 401;
+  const exchanges = () => service.credentialed.filter(route => route === marketplaceAuthPath).length;
+  const [before, calls] = [exchanges(), service.market.calls];
+  openLab.start();
+  const current = () => openLab.subscriptions()[0];
+  for (let waited = 0; current().issue !== 'service-marketplace-session' && waited < 15_000; waited += 100) await delay(100);
+  assert.deepEqual([current().state, current().issue], ['error', 'service-marketplace-session']);
+  assert.equal(saved().subscriptions[id].authRequired, true, 'the worker waits for the person');
+  await delay(3_000);
+  assert.equal(exchanges() - before, 1, 'one refused exchange, then no retry loop');
+  assert.equal(service.market.calls - calls, 1, 'no further tickets are spent');
+  // Fixed on the server, the person signs in again from the row; the subscription is released.
+  service.state.exchangeStatus = 200;
+  await openLab.handle({ action: 'reconnect', serviceId: service.serviceId }, signal());
+  assert.equal(saved().subscriptions[id].authRequired, undefined);
+  assert.notEqual(current().issue, 'service-marketplace-session');
+});
+
+test('after an early renewal fails, OEP keeps the valid token and waits two minutes before asking the Marketplace again', async t => {
+  const root = mkdtempSync(join(requireTestDataDir(), 'kb-mp-backoff-'));
+  const service = await syntheticService(t, selfSigned(root, 'leaf'));
+  const { openLab } = client(t, root);
+  openLab.useMarketplace(service.tickets);
+  const repositories = () => openLab.handle({ action: 'repositories', serviceId: service.serviceId }, signal());
+  const exchanges = () => service.credentialed.filter(route => route === marketplaceAuthPath).length;
+  service.state.lifetimeMs = 10 * 60_000;
+  await openLab.handle({ action: 'connect', url: service.origin }, signal());
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  service.market.mode = 'offline';
+  const calls = service.market.calls;
+  assert.deepEqual(await repositories(), { repositories: [] }, 'the valid token keeps working');
+  assert.equal(service.market.calls, calls + 1, 'one early renewal attempt');
+  service.market.mode = 'signed-in';
+  for (let round = 0; round < 3; round++) await repositories();
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(await repositories(), { repositories: [] });
+  assert.equal(service.market.calls, calls + 1, 'no new attempt within two minutes');
+  const exchanged = exchanges();
+  service.state.lifetimeMs = 2 * 3_600_000;
+  t.mock.timers.tick(61_000);
+  await repositories();
+  assert.equal(service.market.calls, calls + 2);
+  assert.equal(exchanges(), exchanged + 1, 'renewed once the back-off has passed');
+  await repositories();
+  assert.equal(exchanges(), exchanged + 1, 'the renewed 2-hour token is used as it is');
 });

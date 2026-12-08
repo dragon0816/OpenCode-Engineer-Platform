@@ -65,6 +65,7 @@ const issues = {
   'service-marketplace-unconfigured': message('kbSources.service-marketplace-unconfigured'),
   'service-marketplace-address': message('kbSources.service-marketplace-address'),
   'service-marketplace-unsupported': message('kbSources.service-marketplace-unsupported'),
+  'service-marketplace-refused': message('kbSources.service-marketplace-refused'),
   'live-unavailable': message('kbSources.live-unavailable'),
   'live-branch-missing': message('kbSources.live-branch-missing'),
   'live-diverged': message('kbSources.live-diverged'),
@@ -239,7 +240,7 @@ function servicePicker(id, importing, changed) {
     const result = await serviceRequest('connect', { url: url.value.trim(), fingerprint, useSystemTrust }, signal);
     systemTrust = result.issue === 'service-use-system-trust' ? result.fingerprint : undefined;
     offer = undefined;
-    awaitingMarketplace = result.issue === 'service-marketplace-sign-in' || result.issue === 'service-marketplace-session';
+    awaitingMarketplace = result.issue === 'service-marketplace-sign-in';
     if (systemTrust) {
       setText(feedback, message('kbSources.service-use-system-trust', result));
       return;
@@ -618,7 +619,7 @@ function liveSubscriptions(open, visible, refresh) {
           const result = await serviceRequest('reconnect', { serviceId: row.item.serviceId,
             ...(trust && { fingerprint: trust.fingerprint, useSystemTrust: trust.useSystemTrust }) });
           offered = undefined;
-          if (result.issue === 'service-marketplace-sign-in' || result.issue === 'service-marketplace-session') {
+          if (result.issue === 'service-marketplace-sign-in') {
             setText(failure, issueMessage(result.issue));
             openMarketplaceSignIn();
             return;
@@ -661,7 +662,7 @@ function liveSubscriptions(open, visible, refresh) {
     row.stop.hidden = item.stopped;
     row.resume.hidden = item.issue !== 'live-diverged' || item.stopped;
     row.reconnect.hidden = item.stopped || !['service-auth', 'git-auth', 'service-marketplace-sign-in', 'service-marketplace-account',
-      'service-pin-changed', 'git-certificate'].includes(item.issue);
+      'service-marketplace-session', 'service-pin-changed', 'git-certificate'].includes(item.issue);
   }
 
   async function poll() {

@@ -566,6 +566,11 @@ test('Windows KB service against the pinned Gitea release', { timeout: 900_000 }
       OEP_KB_MARKETPLACE_FINGERPRINT: 'AB:CD' }), /SHA-256 fingerprint/);
     assert.equal(loadConfig({ OEP_KB_ROOT: dir, OEP_KB_MARKETPLACE_ORIGIN: 'https://market.example.test:8443' }).marketplaceOrigin,
       'https://market.example.test:8443');
+    // A LAN or tunnel origin that cannot be a ticket audience is refused at startup, not with a misleading 501 later.
+    assert.throws(() => loadConfig({ OEP_KB_ROOT: dir, OEP_KB_MARKETPLACE_ORIGIN: 'https://market.example.test',
+      OEP_KB_LAN_ORIGIN: 'https://kb_x.example.test:3180' }), /OEP_KB_LAN_ORIGIN cannot be used for Marketplace sign-in/);
+    assert.equal(loadConfig({ OEP_KB_ROOT: dir, OEP_KB_LAN_ORIGIN: 'https://kb_x.example.test:3180' }).lanOrigin,
+      'https://kb_x.example.test:3180', 'without Marketplace sign-in the origin is not checked as an audience');
   });
 
   await t.test('times a 100 MiB update and rejects a 100 MiB incompressible pack at the simulated tunnel', async () => {
