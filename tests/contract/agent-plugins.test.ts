@@ -408,3 +408,31 @@ test('a plugin file swapped between its lstat and its open is refused by the ope
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   assert.equal(reason(() => readPluginFolder(source)), 'File changed while it was read: commands/hello.md');
 });
+
+/** Sets the uncompressed size a ZIP's central directory declares for every entry named `name`. */
+function declareSize(zip: Uint8Array, name: string, size: number) {
+  const view = Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength);
+  let patched = 0;
+  for (let at = view.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])); at >= 0; at = view.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), at + 4)) {
+    if (view.toString('utf8', at + 46, at + 46 + view.readUInt16LE(at + 28)) !== name) continue;
+    view.writeUInt32LE(size, at + 24);
+    patched++;
+  }
+  assert.equal(patched, 1);
+  return zip;
+}
+
+test('ZIP bombs and archives whose declared sizes differ from their contents are refused', () => {
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const manifest = { 'p/.claude-plugin/plugin.json': encode('{"name":"p"}') };
+  // 4 MiB of zeros compress about a thousandfold.
+  assert.equal(reason(() => readPluginZip(zipSync({ ...manifest, 'p/bomb.txt': new Uint8Array(4 * 1024 * 1024) }), 'p.zip')),
+    'Compression ratio is too high: p/bomb.txt');
+  // Declared larger or smaller than the stored or deflated data: never trusted.
+  for (const level of [0, 6] as const) {
+    for (const declared of [5, 50_000]) {
+      const zip = declareSize(zipSync({ ...manifest, 'p/commands/a.md': [encode('Say a, then say a again.'), { level }] }), 'p/commands/a.md', declared);
+      assert.match(reason(() => readPluginZip(zip, 'p.zip')), /^The ZIP archive (?:is damaged|could not be read)$/, `level ${level}, ${declared}`);
+    }
+  }
+});

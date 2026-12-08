@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { type BigIntStats, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmSync,
   writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { crc32 } from 'node:zlib';
 import { unzipSync } from 'fflate';
 
 export type PluginFiles = Map<string, Buffer>;
@@ -157,7 +158,7 @@ export function readPluginFolder(folder: string, options: { skipGit?: boolean } 
   return files;
 }
 
-type CentralRecord = { name: string; mode: number };
+type CentralRecord = { name: string; mode: number; crc: number };
 const utf8Names = new TextDecoder();
 
 /**
@@ -195,7 +196,7 @@ function centralDirectory(bytes: Uint8Array): CentralRecord[] {
     const raw = view.subarray(cursor + 46, cursor + 46 + nameLength);
     const name = flags & 0x800 ? utf8Names.decode(raw) : raw.toString('latin1');
     // Only Unix-made archives (host 3) carry a file mode in the high 16 bits.
-    records.push({ name, mode: host === 3 ? attributes >>> 16 : 0 });
+    records.push({ name, mode: host === 3 ? attributes >>> 16 : 0, crc: view.readUInt32LE(cursor + 16) });
     cursor += 46 + nameLength + extra + comment;
   }
   for (const { name, mode } of records) {
@@ -228,7 +229,10 @@ function archiveRoot(names: readonly string[]) {
  */
 export function readPluginZip(bytes: Uint8Array, filename: string) {
   if (bytes.byteLength > pluginLimits.archiveBytes) throw invalidPlugin(`The ZIP file is larger than ${pluginLimits.archiveBytes / 1024 / 1024} MiB`);
-  const listed = [...new Set(centralDirectory(bytes).map(({ name }) => name))].filter(name => !name.endsWith('/') && !ignoredZipEntry(name));
+  const records = centralDirectory(bytes);
+  // The extractor keeps the last entry of a repeated name, so its checksum is the one that applies.
+  const checksums = new Map(records.map(({ name, crc }) => [name, crc]));
+  const listed = [...checksums.keys()].filter(name => !name.endsWith('/') && !ignoredZipEntry(name));
   // The root is chosen before extraction, without Git's own files, so the skipped .git folder is neither read nor counted.
   const root = archiveRoot(listed.filter(name => !name.split('/').slice(0, 2).includes('.git')));
   const gitFolder = (name: string) => name === root + '.git' || name.startsWith(root + '.git/');
@@ -252,6 +256,8 @@ export function readPluginZip(bytes: Uint8Array, filename: string) {
   const names = Object.keys(extracted);
   let actual = 0;
   for (const name of names) actual += extracted[name].byteLength;
+  // A deflated entry declared smaller than its data is cut to the declared size without an error; its CRC-32 does not match.
+  for (const name of names) if (crc32(extracted[name]) !== checksums.get(name)) throw invalidPlugin('The ZIP archive is damaged');
   if (actual !== declared || actual > pluginLimits.totalBytes) throw invalidPlugin('The ZIP archive is damaged');
   const index = caseIndex();
   for (const name of names) index(name);
