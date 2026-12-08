@@ -1,0 +1,21 @@
+{
+  "name": "synthetic-remote",
+  "version": "0.1.0",
+  "description": "Synthetic test plugin with one remote MCP server that needs a token.",
+  "userConfig": {
+    "token": {
+      "type": "string",
+      "title": "Synthetic token",
+      "description": "Any value. The synthetic server is never contacted.",
+      "sensitive": true,
+      "required": true
+    }
+  },
+  "mcpServers": {
+    "notes-remote": {
+      "type": "http",
+      "url": "https://mcp.example.invalid/mcp",
+      "headers": { "Authorization": "Bearer ${user_config.token}" }
+    }
+  }
+}

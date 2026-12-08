@@ -1,0 +1,10 @@
+{
+  "name": "synthetic-notes",
+  "displayName": "Synthetic Notes",
+  "version": "1.0.0",
+  "description": "Synthetic test plugin with Skills, a command, an agent template, an echo MCP server and hooks.",
+  "author": { "name": "OEP synthetic fixtures" },
+  "license": "MIT",
+  "keywords": ["synthetic", "test"],
+  "flavor": "synthetic-unknown-key"
+}

@@ -1,0 +1,200 @@
+// Contract tests for Claude Code-style plugins (外掛), phase 2: the B.1 parser rules, the readers' safety limits, the
+// Claude Code helper view, and the install record. Synthetic fixtures only (PROPOSAL_APPLICATIONS_AND_PLUGINS E.2).
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { zipSync } from 'fflate';
+import { AgentPluginError, digestFiles, pathProblem, type PluginFiles, readPluginFolder, readPluginZip } from '../../apps/adapter/src/agent-plugins/files.ts';
+import { nameProblem, parsePlugin } from '../../apps/adapter/src/agent-plugins/format.ts';
+import { helperView } from '../../apps/adapter/src/agent-plugins/helper-view.ts';
+import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
+
+const fixtures = fileURLToPath(new URL('../fixtures/agent-plugins/', import.meta.url));
+const scratch = (t: { after: (run: () => void) => void }) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugins-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+};
+const files = (entries: Record<string, string>): PluginFiles => new Map(Object.entries(entries).map(([path, text]) => [path, Buffer.from(text)]));
+const reason = (run: () => unknown) => {
+  try { run(); }
+  catch (error) {
+    assert.ok(error instanceof AgentPluginError, String(error));
+    return error.reason ?? error.code;
+  }
+  assert.fail('Expected an install error');
+};
+const kinds = (plugin: ReturnType<typeof parsePlugin>) => plugin.components.map(({ kind, name, status }) => `${kind}:${name}:${status}`);
+
+test('synthetic-notes parses into every component with hooks, bin and LSP-free parts listed as unsupported', () => {
+  const plugin = parsePlugin(readPluginFolder(join(fixtures, 'synthetic-notes')), 'ignored-folder-name');
+  assert.equal(plugin.name, 'synthetic-notes');
+  assert.equal(plugin.version, '1.0.0');
+  assert.deepEqual(plugin.metadata, { displayName: 'Synthetic Notes', author: 'OEP synthetic fixtures', license: 'MIT',
+    description: 'Synthetic test plugin with Skills, a command, an agent template, an echo MCP server and hooks.', keywords: ['synthetic', 'test'] });
+  assert.deepEqual(kinds(plugin), [
+    'skill:hello:available', 'skill:summarize:available', 'command:hello:available', 'agent:reviewer:available', 'mcp:echo:available',
+    'hook:SessionStart · *:unsupported', 'hook:PreToolUse · Bash:unsupported', 'bin:synthetic-notes-tool:unsupported',
+  ]);
+  const [hello] = plugin.components;
+  assert.deepEqual(hello.details, { path: 'skills/hello', resources: 1,
+    description: 'Greets the reader with a synthetic note. When a test asks for the synthetic greeting.' });
+  const echo = plugin.components.find(({ kind }) => kind === 'mcp')!;
+  assert.equal(echo.details.commandLine, 'node ${CLAUDE_PLUGIN_ROOT}/servers/echo.mjs');
+  assert.equal(echo.details.downloads, false);
+  const agent = plugin.components.find(({ kind }) => kind === 'agent')!;
+  assert.deepEqual(agent.details.tools, ['Read', 'Grep']);
+  // Unknown keys are kept in the stored copy and ignored, with Claude Code's warning text.
+  assert.deepEqual(plugin.unknownKeys, ['flavor']);
+  assert.deepEqual(plugin.warnings, ["flavor: Unknown field 'flavor'. Claude Code ignores it at load time."]);
+});
+
+test('synthetic-remote lists a remote MCP server, its header names and the sensitive setting it uses', () => {
+  const plugin = parsePlugin(readPluginFolder(join(fixtures, 'synthetic-remote')), 'x');
+  assert.deepEqual(kinds(plugin), ['mcp:notes-remote:available', 'setting:token:available']);
+  const [server, setting] = plugin.components;
+  assert.deepEqual(server.details, { transport: 'http', source: '.claude-plugin/plugin.json', url: 'https://mcp.example.invalid/mcp',
+    headers: { Authorization: 'Bearer ${user_config.token}' }, userConfig: ['token'] });
+  assert.deepEqual(setting.details, { type: 'string', title: 'Synthetic token', description: 'Any value. The synthetic server is never contacted.',
+    required: true, sensitive: true });
+  assert.deepEqual(plugin.warnings, []);
+});
+
+test('each bad fixture is refused with its reason', (t) => {
+  const bad = (name: string) => join(fixtures, 'bad', name);
+  assert.match(reason(() => parsePlugin(readPluginFolder(bad('path-escape')), 'x')),
+    /^skills\[0\]: Path contains "\.\." which could be a path traversal attempt: \.\/\.\.\/\.\.\/synthetic-notes\/skills$/);
+  assert.match(reason(() => parsePlugin(readPluginFolder(bad('reserved-name')), 'x')),
+    /^name: Plugin name "claude-notes" is reserved: it passes as one of Anthropic's own\./);
+  assert.equal(reason(() => parsePlugin(readPluginFolder(bad('duplicates')), 'x')),
+    'mcpServers: Duplicate MCP server name "echo": .mcp.json and .claude-plugin/plugin.json');
+
+  const root = scratch(t);
+  const linked = join(root, 'symlink');
+  cpSync(bad('symlink'), linked, { recursive: true });
+  const outside = join(root, 'outside');
+  mkdirSync(join(outside, 'stolen'), { recursive: true });
+  writeFileSync(join(outside, 'stolen', 'SKILL.md'), '---\nname: stolen\ndescription: Outside the plugin.\n---\nNo.\n');
+  symlinkSync(outside, join(linked, 'skills', 'linked'), 'junction');
+  assert.equal(reason(() => readPluginFolder(linked)), 'Symlinks and junctions are not supported in a plugin: skills/linked');
+
+  const oversize = join(root, 'oversize');
+  cpSync(bad('oversize'), oversize, { recursive: true });
+  writeFileSync(join(oversize, 'commands', 'huge.md'), '---\ndescription: Too big.\n---\n' + 'x'.repeat(1024 * 1024));
+  assert.equal(reason(() => readPluginFolder(oversize)), 'Markdown file is larger than 1 MiB: commands/huge.md');
+});
+
+test('ZIP archives are read from the plugin root and refuse symlinks, traversal and case duplicates', () => {
+  const notes = readPluginFolder(join(fixtures, 'synthetic-notes'));
+  const entries = Object.fromEntries([...notes].map(([path, data]) => ['synthetic-notes-main/' + path, new Uint8Array(data)]));
+  const read = readPluginZip(zipSync(entries), 'download.zip');
+  assert.equal(read.name, 'synthetic-notes-main');
+  assert.equal(digestFiles(read.files).digest, digestFiles(notes).digest);
+  // Without a manifest folder or a single top folder, the archive root is the plugin and the file name suggests the name.
+  const flat = readPluginZip(zipSync({ 'commands/a.md': new TextEncoder().encode('Say a.') }), 'flat-plugin.plugin');
+  assert.equal(flat.name, 'flat-plugin');
+  assert.deepEqual([...flat.files.keys()], ['commands/a.md']);
+
+  const link = zipSync({ 'p/.claude-plugin/plugin.json': [new TextEncoder().encode('{"name":"p"}'), {}],
+    'p/skills': [new TextEncoder().encode('/etc'), { os: 3, attrs: (0o120777 << 16) >>> 0 }] });
+  assert.equal(reason(() => readPluginZip(link, 'p.zip')), 'Symlinks and junctions are not supported in a plugin: p/skills');
+  assert.match(reason(() => readPluginZip(zipSync({ 'p/../escape.md': new Uint8Array(1) }), 'p.zip')), /Path contains "\.\."/);
+  assert.match(reason(() => readPluginZip(zipSync({ 'p/A.md': new Uint8Array(1), 'p/a.md': new Uint8Array(1) }), 'p.zip')),
+    /^Duplicate path: p\/A\.md and p\/a\.md/);
+  assert.equal(pathProblem('commands/CON.md'), 'Path cannot be stored on Windows: commands/CON.md');
+});
+
+test('plugin names follow Claude Code: empty, spaces, separators and reserved names are refused', () => {
+  assert.equal(nameProblem(''), 'name: Plugin name cannot be empty');
+  assert.equal(nameProblem('my plugin'), 'name: Plugin name cannot contain spaces. Use kebab-case (e.g., "my-plugin")');
+  for (const name of ['a:b', 'a@b', 'a/b']) assert.match(nameProblem(name)!, /refuses a plugin with this name when it is loaded by path/);
+  for (const name of ['claude', 'anthropic-tools', 'cc-plugin-x', 'claude-code', 'official-claude', 'my-anthropic-official']) {
+    assert.match(nameProblem(name)!, /is reserved/, name);
+  }
+  for (const name of ['synthetic-notes', 'Notes_2', 'claudette']) assert.equal(nameProblem(name), undefined, name);
+  assert.match(reason(() => parsePlugin(files({ '.claude-plugin/plugin.json': '{"version":"1"}' }), 'x')),
+    /^name: Invalid input: expected string, received undefined$/);
+  assert.equal(reason(() => parsePlugin(files({ '.claude-plugin/plugin.json': '[1]' }), 'x')), 'root: manifest must be an object');
+  // Without a manifest the folder name is the plugin name, and at least one component folder is required.
+  assert.equal(parsePlugin(files({ 'skills/a/SKILL.md': '---\ndescription: A.\n---\nA.' }), 'folder-name').name, 'folder-name');
+  assert.match(reason(() => parsePlugin(files({ 'README.md': 'hi' }), 'folder-name')), /^No plugin found/);
+  assert.match(reason(() => parsePlugin(files({ '.codex-plugin/plugin.json': '{"name":"c"}', 'skills/a/SKILL.md': 'A' }), 'c')), /Codex/);
+});
+
+test('component keys merge or replace their default folders as Claude Code does', () => {
+  const base = {
+    'skills/a/SKILL.md': '---\ndescription: A.\n---\nA.',
+    'extra/b/SKILL.md': '---\ndescription: B.\n---\nB.',
+    'commands/old.md': 'Old.',
+    'more/new.md': '---\ndescription: New.\n---\nNew.',
+    'more/sub/deep.md': 'Deep.',
+    'agents/a.md': '---\nname: first\n---\nA.',
+    'templates/t.md': '---\ndescription: T.\n---\nT.',
+    '.mcp.json': '{"mcpServers":{"one":{"command":"uvx","args":["synthetic-server"]}}}',
+    'mcp/extra.json': '{"two":{"type":"sse","url":"https://mcp.example.invalid/sse"}}',
+  };
+  const plugin = parsePlugin(files({ ...base, '.claude-plugin/plugin.json': JSON.stringify({ name: 'merge', skills: './extra',
+    commands: './more', agents: ['./templates'], mcpServers: ['./mcp/extra.json', { three: { command: 'node' } }] }) }), 'x');
+  assert.deepEqual(kinds(plugin), ['skill:a:available', 'skill:b:available', 'command:new:available', 'command:sub:deep:available',
+    'agent:t:available', 'mcp:one:available', 'mcp:two:available', 'mcp:three:available']);
+  assert.equal(plugin.components.find(({ name }) => name === 'one')!.details.downloads, true);
+  // Paths must start with "./" and exist.
+  assert.equal(reason(() => parsePlugin(files({ ...base, '.claude-plugin/plugin.json': '{"name":"m","commands":"more"}' }), 'x')),
+    'commands: Invalid string: must start with "./"');
+  assert.equal(reason(() => parsePlugin(files({ ...base, '.claude-plugin/plugin.json': '{"name":"m","hooks":"./missing.json"}' }), 'x')),
+    'hooks: Path not found: ./missing.json. The runtime loader will report this as a load failure.');
+  // A root SKILL.md alone is one skill named after the plugin; duplicate command names are OEP install errors.
+  assert.deepEqual(kinds(parsePlugin(files({ 'SKILL.md': '---\ndescription: Root.\n---\nRoot.' }), 'solo')), ['skill:solo:available']);
+  assert.equal(reason(() => parsePlugin(files({ 'a/x.md': 'A', 'b/x.md': 'B',
+    '.claude-plugin/plugin.json': '{"name":"d","commands":["./a/x.md","./b/x.md"]}' }), 'x')),
+  'commands: Duplicate command name "x": a/x.md and b/x.md');
+});
+
+test('the Claude Code helper view has no hooks, MCP or LSP servers, monitors or bin/', () => {
+  const source = readPluginFolder(join(fixtures, 'synthetic-notes'));
+  const extra = new Map(source);
+  extra.set('.lsp.json', Buffer.from('{"synthetic":{"command":"synthetic-lsp"}}'));
+  extra.set('monitors/monitors.json', Buffer.from('[]'));
+  extra.set('servers/extra-hooks.json', Buffer.from('{"hooks":{}}'));
+  const manifest = { name: 'synthetic-notes', version: '1.0.0', flavor: 'kept', hooks: './servers/extra-hooks.json',
+    mcpServers: { inline: { command: 'node' } }, lspServers: './.lsp.json', experimental: { monitors: './monitors/monitors.json', themes: './themes' } };
+  extra.set('.claude-plugin/plugin.json', Buffer.from(JSON.stringify(manifest)));
+  const view = helperView(extra, { name: 'synthetic-notes', manifest });
+  const paths = [...view.keys()].sort();
+  for (const path of paths) assert.doesNotMatch(path, /^(?:hooks\/hooks\.json|\.mcp\.json|\.lsp\.json|monitors\/|bin\/|servers\/extra-hooks\.json)/);
+  assert.ok(paths.includes('skills/hello/SKILL.md') && paths.includes('agents/reviewer.md') && paths.includes('commands/hello.md'));
+  assert.deepEqual(JSON.parse(view.get('.claude-plugin/plugin.json')!.toString()),
+    { name: 'synthetic-notes', version: '1.0.0', flavor: 'kept', experimental: { themes: './themes' } });
+  // A plugin without a manifest gets one that names it, so --plugin-dir loads it under the same name.
+  const bare = helperView(files({ 'skills/a/SKILL.md': 'A', 'hooks/hooks.json': '{}' }), { name: 'bare' });
+  assert.deepEqual([...bare.keys()].sort(), ['.claude-plugin/plugin.json', 'skills/a/SKILL.md']);
+  assert.deepEqual(JSON.parse(bare.get('.claude-plugin/plugin.json')!.toString()), { name: 'bare' });
+});
+
+test('an install stores a read-only copy, its digests and one component row each, in the Web schema', (t) => {
+  const root = scratch(t);
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const registry = store.agentPluginRegistry(root);
+    const preview = registry.previewFolder(join(fixtures, 'synthetic-notes'), 'owner');
+    assert.equal(preview.current, null);
+    assert.throws(() => registry.install(preview.token, 'another-browser'), (error: AgentPluginError) => error.code === 'preview-expired');
+    assert.deepEqual(registry.install(preview.token, 'owner'), { name: 'synthetic-notes', changed: true });
+    const [listed] = registry.list();
+    assert.deepEqual(listed.counts, { skill: 2, command: 1, agent: 1, mcp: 1, hook: 2 });
+    assert.equal(listed.digest, preview.digest);
+    const copy = join(root, 'agent-plugins', 'synthetic-notes', '1.0.0');
+    assert.equal(digestFiles(readPluginFolder(copy)).digest, preview.digest);
+    assert.throws(() => writeFileSync(join(copy, 'skills', 'hello', 'SKILL.md'), 'changed'), /EPERM|EACCES/);
+    using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    assert.deepEqual(db.prepare('SELECT kind, count(*) AS total FROM agent_plugin_components GROUP BY kind ORDER BY kind').all()
+      .map(row => `${row.kind}=${row.total}`), ['agent=1', 'bin=1', 'command=1', 'hook=2', 'mcp=1', 'skill=2']);
+    assert.equal(db.prepare('SELECT count(*) AS total FROM agent_plugin_components WHERE derived_id IS NOT NULL').get()!.total, 0);
+    const row = db.prepare('SELECT version, folder, state, previous FROM agent_plugins').get()!;
+    assert.deepEqual({ ...row }, { version: '1.0.0', folder: '1.0.0', state: 'ready', previous: null });
+  } finally { store.close(); }
+});
