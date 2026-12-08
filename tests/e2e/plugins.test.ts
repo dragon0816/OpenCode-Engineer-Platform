@@ -101,7 +101,7 @@ test('Chromium installs an unsigned plugin with consent and mounts the bilingual
     await page.evaluate(`document.querySelector('#toggle-sidebar').click(); document.querySelector('#open-capabilities').click()`);
     await page.ready(`document.querySelector('#plugins-list').textContent.includes('Disabled because the installed package changed')`);
     await page.evaluate(`[...document.querySelectorAll('#plugins-list button')].find(button => button.textContent === 'Reinstall / trust current version').click()`);
-    await page.ready(`document.querySelector('#plugins-status').textContent === 'Plugin changes saved.' && !!document.querySelector('[data-plugin-page]')`);
+    await page.ready(`document.querySelector('#plugins-status').textContent === 'Application changes saved.' && !!document.querySelector('[data-plugin-page]')`);
   } finally {
     await page?.close();
     await app.close();

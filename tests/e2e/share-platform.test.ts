@@ -906,7 +906,7 @@ test('uses the synthetic Marketplace for installation, publishing and credential
       assert.deepEqual(await navigation(), { ...catalogTab, orientation: 'horizontal', direction: 'row', besideContent: false, aboveContent: true });
       await selectLocale(page, 'en');
       assert.equal(await page.evaluate('document.querySelector("#capability-share").textContent'), 'Marketplace');
-      assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Plugins and MCP configurations cannot be installed/);
+      assert.match(await page.evaluate<string>('document.querySelector(".share-availability").innerText'), /Applications and MCP configurations cannot be installed/);
       assert.equal(await page.evaluate(`${cards}.every((node, _, all) => node.offsetLeft === all[0].offsetLeft)`), true);
       assert.equal(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
       await setFilter('kind', 'workflow');

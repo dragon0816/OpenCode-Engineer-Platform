@@ -2732,7 +2732,7 @@ test('schedules BI Telegram intake through the installed Convert and Ingest work
               replies.some(text => /2 筆已排程的 Telegram 收件已暫停/.test(text)) || undefined;
           }, 25_000);
           await click(browser, '#open-jobs');
-          await browser.ready('document.querySelector("#jobs-bi-inbox-notice")?.textContent.includes("plugin is not installed")');
+          await browser.ready('document.querySelector("#jobs-bi-inbox-notice")?.textContent.includes("Application is not installed")');
           const paused = await (await api.get('/api/jobs')).json();
           assert.deepEqual(paused.pausedBiInbox, { plugin: 'missing', count: 2 });
           assert.ok(paused.sources.every(({ state }: { state: string }) => state === 'scheduled'));
@@ -2958,7 +2958,7 @@ test('keeps Telegram originals while BI Knowledge is missing or disabled and res
             db.exec("UPDATE agents SET reply_locale='en' WHERE id='bi'");
           }
           add(811, { text: intakeDisabled });
-          assert.match(await received(811), /plugin is disabled.*was saved/);
+          assert.match(await received(811), /Application is disabled.*was saved/);
           assert.equal((await api.post('/api/plugins/' + plugin + '/enable', {})).status, 200);
           await openBuilder(browser);
           await showStage(browser, 'convert');
