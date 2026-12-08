@@ -98,6 +98,21 @@ function markQuote(fragment, quote) {
   return highlight();
 }
 
+// The app's CSP keeps the HTML parser from applying `style` attributes, so `node.style` stays empty for parsed markup.
+// A constructed sheet reads the declarations instead. Only the first rule's declarations are kept, and they come back
+// serialized by the browser, so an attribute value cannot add rules of its own.
+function inlineStyle(node) {
+  const value = node.getAttribute('style');
+  if (!value) return '';
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('x{' + value + '}');
+    return sheet.cssRules[0]?.style?.cssText ?? '';
+  } catch {
+    return node.style.cssText;
+  }
+}
+
 export async function renderHTML(body, response, title, signal, { quote, locator, imageSource, loadImage, showLinks = true, allowInlineImages = true, inPageLinks = false } = {}) {
   if (Number(response.headers.get('Content-Length')) > 2 * 1024 * 1024) throw new Error('HTML preview size');
   const source = await response.text();
@@ -117,6 +132,12 @@ export async function renderHTML(body, response, title, signal, { quote, locator
   for (const node of template.content.querySelectorAll('*')) {
     if (!template.content.contains(node)) continue;
     const tag = node.localName;
+    // A <picture> source stays only as one inline raster image (attachments store their sources that way).
+    if (tag === 'source' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && node.parentElement?.localName === 'picture' &&
+        allowInlineImages && raster.test(node.getAttribute('srcset') ?? '')) {
+      for (const attr of [...node.attributes]) if (!['srcset', 'media', 'type'].includes(attr.name)) node.removeAttributeNode(attr);
+      continue;
+    }
     if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !documentElements.has(tag)) {
       if (tag === 'style' && node.namespaceURI === 'http://www.w3.org/1999/xhtml') styles.push(node.textContent);
       node.remove();
@@ -124,7 +145,7 @@ export async function renderHTML(body, response, title, signal, { quote, locator
     }
     const url = showLinks && tag === 'a' && externalURL(node.getAttribute('href'));
     if (url && links.size < 50 && !links.has(url)) links.set(url, node.textContent.trim().slice(0, 160) || url);
-    const inline = node.style.cssText;
+    const inline = inlineStyle(node);
     const jump = inPageLinks && tag === 'a' && fragment.exec(node.getAttribute('href') ?? '')?.[0];
     for (const attr of [...node.attributes]) {
       if (!documentAttributes.has(attr.name) && !(inPageLinks && tag === 'a' && attr.name === 'name')) node.removeAttributeNode(attr);
