@@ -346,3 +346,15 @@ test('ZIP symlink detection reads the same entries as the extractor, whatever th
   const zip64 = Buffer.concat([plain.subarray(0, at), locator, plain.subarray(at)]);
   assert.equal(reason(() => readPluginZip(zip64, 'p.zip')), 'ZIP64 archives are not supported');
 });
+
+test('a .git folder at the root of a ZIP source is skipped like in a folder source', () => {
+  const encode = (text: string) => new TextEncoder().encode(text);
+  for (const top of ['', 'repo-main/']) {
+    const read = readPluginZip(zipSync({ [`${top}.claude-plugin/plugin.json`]: encode('{"name":"git-zip"}'), [`${top}commands/a.md`]: encode('A.'),
+      [`${top}.git/HEAD`]: encode('ref: refs/heads/main\n'), [`${top}.git/hooks/pre-commit`]: encode('#!/bin/sh\n') }), 'git-zip.zip');
+    assert.deepEqual([...read.files.keys()].sort(), ['.claude-plugin/plugin.json', 'commands/a.md'], top);
+  }
+  // Only the root's .git is skipped: one deeper is a plugin file like any other.
+  const nested = readPluginZip(zipSync({ 'commands/a.md': encode('A.'), 'skills/s/.git/HEAD': encode('x') }), 'nested.zip');
+  assert.deepEqual([...nested.files.keys()].sort(), ['commands/a.md', 'skills/s/.git/HEAD']);
+});

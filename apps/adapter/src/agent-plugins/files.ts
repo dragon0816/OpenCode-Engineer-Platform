@@ -198,19 +198,34 @@ function centralDirectory(bytes: Uint8Array): CentralRecord[] {
 const componentFolders = new Set(['skills', 'commands', 'agents', 'hooks', 'output-styles', 'workflows', 'themes', 'monitors', 'bin']);
 const ignoredZipEntry =(name: string) => name.startsWith('__MACOSX/') || /(?:^|\/)\.DS_Store$/.test(name);
 
+/** The plugin root inside an archive: the folder that holds `.claude-plugin/`, else the only top-level folder, else the root. */
+function archiveRoot(names: readonly string[]) {
+  const lower = names.map(name => name.toLowerCase());
+  if (lower.includes('.claude-plugin/plugin.json')) return '';
+  const manifests = names.filter((_, index) => /^(?:[^/]+\/)?\.claude-plugin\/plugin\.json$/.test(lower[index]));
+  if (manifests.length === 1) return manifests[0].split('/')[0] + '/';
+  const tops = new Set(names.map(name => name.split('/')[0]));
+  if (tops.size === 1 && names.every(name => name.includes('/')) && !componentFolders.has([...tops][0])) return [...tops][0] + '/';
+  return '';
+}
+
 /**
  * Reads a plugin ZIP (also `.plugin` from Claude's directory). The root is the folder that holds `.claude-plugin/`, else the
- * only top-level folder, else the archive root. Returns the files below the root and the folder name it suggests.
+ * only top-level folder, else the archive root. Returns the files below the root and the folder name it suggests. A `.git`
+ * folder at the root is skipped, as for a folder source.
  */
 export function readPluginZip(bytes: Uint8Array, filename: string) {
   if (bytes.byteLength > pluginLimits.archiveBytes) throw invalidPlugin(`The ZIP file is larger than ${pluginLimits.archiveBytes / 1024 / 1024} MiB`);
-  centralDirectory(bytes);
+  const listed = [...new Set(centralDirectory(bytes).map(({ name }) => name))].filter(name => !name.endsWith('/') && !ignoredZipEntry(name));
+  // The root is chosen before extraction, without Git's own files, so the skipped .git folder is neither read nor counted.
+  const root = archiveRoot(listed.filter(name => !name.split('/').slice(0, 2).includes('.git')));
+  const gitFolder = (name: string) => name === root + '.git' || name.startsWith(root + '.git/');
   const count = budget();
   let declared = 0;
   let extracted: Record<string, Uint8Array>;
   try {
     extracted = unzipSync(bytes, { filter({ name, originalSize, size }) {
-      if (name.endsWith('/') || ignoredZipEntry(name)) return false;
+      if (name.endsWith('/') || ignoredZipEntry(name) || gitFolder(name)) return false;
       const problem = pathProblem(name);
       if (problem) throw invalidPlugin(problem);
       count(name, originalSize);
@@ -228,12 +243,6 @@ export function readPluginZip(bytes: Uint8Array, filename: string) {
   if (actual !== declared || actual > pluginLimits.totalBytes) throw invalidPlugin('The ZIP archive is damaged');
   const index = caseIndex();
   for (const name of names) index(name);
-  const manifests = names.filter(name => /^(?:[^/]+\/)?\.claude-plugin\/plugin\.json$/.test(name));
-  const tops = new Set(names.map(name => name.split('/')[0]));
-  let root = '';
-  if (names.includes('.claude-plugin/plugin.json')) root = '';
-  else if (manifests.length === 1) root = manifests[0].split('/')[0] + '/';
-  else if (tops.size === 1 && names.every(name => name.includes('/')) && !componentFolders.has([...tops][0])) root = [...tops][0] + '/';
   const files: PluginFiles = new Map();
   for (const name of names.sort()) {
     if (!name.startsWith(root)) continue;
