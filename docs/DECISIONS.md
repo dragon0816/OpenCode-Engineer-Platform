@@ -3969,3 +3969,18 @@ Branch `t3/cross-ai-handoff-context`. Owner decision of the same day: when the o
 - **AI access.** A later repair session reads earlier unresolved reports for the same incident code and component, so it does not retry methods that already failed. A developer AI can read an exported report directly. This replaces the earlier rule that the repair agent sees only codes and never raw logs, for these reports only.
 - **Unchanged.** The repair audit stays code-only. The report is a separate local artifact with the same retention as repair history.
 - **Rejected.** Uploading reports to the Marketplace (needs a new Marketplace feature; manual export is enough for now); opening GitHub issues automatically (the repository is public, and reports can carry company addresses and project names); code-only reports (developers could not see the real error); raw unmasked logs (credentials could leave with the report).
+
+## 2026-12-08 · Rename OEP plugins to Applications; add Claude Code-style plugins
+
+- **Problem.** Colleagues read "plugin" the way Claude Code and Codex use it: a bundle of Skills, MCP servers and scripts that is enabled as one unit. An OEP plugin is instead a front-end and back-end program with its own channel to OEP agents. The shared name confuses people.
+- **Decision (owner, 2026-12-08).**
+  - The current OEP plugin becomes an **Application / 應用程式** everywhere: UI, help, SDK, IDs and the file extension.
+  - New packages use `.oepapp`. Existing `.oepplugin` files still install, and installed Knowledge-Base and BI packages keep working with no reinstall.
+- **New plugin (外掛).**
+  - A plugin is a bundle of Skills, MCP servers, scripts, commands and subagents in the Claude Code plugin format, so existing Claude Code plugins install as-is. Codex plugins are close enough to convert.
+  - A plugin is installed once and enabled per agent (智能體), like today's Skill and MCP choices. External helpers follow their agent's choice.
+- **Hooks.** Not supported in the first version. A plugin that contains hooks still installs, and its hooks are shown as not yet supported. Hooks need mapping to OEP's own run lifecycle and come in a later version.
+- **Rejected.**
+  - An OEP-only plugin format (existing plugins would not install).
+  - System-wide enabling (project and BI agents would get unrelated tools).
+  - A UI-only rename (developers would still see "plugin" for Applications, which keeps half the confusion).

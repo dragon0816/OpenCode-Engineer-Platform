@@ -2075,3 +2075,10 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [ ] Owner steps, in order: update the Marketplace to 0.1.2 (Marketplace commit 6411d20b); rerun the elevated KB install script; install OEP 1.0.54; live check with a real Marketplace account (connect, disabled account refused, `member revoke` ends access at once).
 - [ ] Release note: KB sign-in needs Marketplace 0.1.2 or later; projects already marked confidential refuse external helpers; Cursor is refused for project turns on Windows.
 - [ ] `external-copy-unsafe` ("無法驗證外部幫手的工作副本") names no file, so neither the person nor a developer can tell which entry was refused. A colleague hit it on 1.0.51 when delegating to Codex (project copy of up to 400 files; likely a blocked name such as `config.toml`, `AGENTS.md`, `.env`, a `staging-` folder, a path over 16 levels or a case-only duplicate). 1.0.53 no longer copies the project, so this path now covers only attachments, edit-area files and returned edits. Proposed: report the refused relative path and rule (owner decision pending).
+
+## 2026-12-08 · Applications rename and Claude Code-style plugins (owner decision)
+
+- [ ] Design proposal: rename scope (UI, help, SDK repo, IDs, `.oepapp`, Marketplace package type) with backward compatibility; plugin install sources (file, folder, git, Marketplace); mapping of Skills, MCP, commands and subagents onto Gateway agents and each external helper; per-agent enable UI; hooks shown as unsupported. See DECISIONS 2026-12-08.
+- [ ] Implement the rename with `.oepplugin` compatibility; update the KB/BI packages, help and acceptance item.
+- [ ] Implement plugin install and per-agent enable; Claude Code helper gets enabled plugins natively; others get the mapped Skills/MCP.
+- [ ] `startupFailure()` (`apps/launcher/src/web.ts`) turns "Existing OEP launcher" (runtime-job exit 23, per-account mutex) into a generic "check the data directory" message; say another OEP is running instead (found in the 2026-12-08 live check).
