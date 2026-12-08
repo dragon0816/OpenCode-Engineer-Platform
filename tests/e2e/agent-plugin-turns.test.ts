@@ -177,7 +177,7 @@ test('a plugin enabled on one Gateway agent gives only that agent its Skill, MCP
       assert.deepEqual(detail.agent.plugins, ['synthetic-notes']);
       assert.deepEqual((await json(await api.get(`${agents}/${reader.id}`))).agent.plugins, []);
       assert.ok(detail.plugins.some(({ id, summary }: Json) => id === 'synthetic-notes' && summary.mcp === 1 && summary.skills === 2));
-      // Plugin agents are listed as stored, not run (phase 3b).
+      // Plugin agents are listed as stored; agent-plugin-subagents.test.ts runs them as sub-agents (phase 3b).
       const pluginDetail = await json(await api.get('/api/agent-plugins/synthetic-notes'));
       assert.deepEqual(pluginDetail.components.filter(({ kind }: Json) => kind === 'agent').map(({ name }: Json) => name), ['reviewer']);
       assert.deepEqual(pluginDetail.settings, []);
