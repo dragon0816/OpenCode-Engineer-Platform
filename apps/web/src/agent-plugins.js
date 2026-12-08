@@ -76,8 +76,15 @@ function componentItem(plugin, component) {
       }
       if (details.downloads) item.append(element('p', message('agentPlugins.mcp-downloads')));
       if (details.program === 'unknown') item.append(element('p', message('agentPlugins.mcp-program-unknown')));
-      const env = Object.keys(details.env ?? {});
-      if (env.length) item.append(element('p', message('agentPlugins.mcp-env', { names: env.join(', ') })));
+      const env = Object.entries(details.env ?? {});
+      if (env.length) {
+        item.append(element('p', message('agentPlugins.mcp-env')),
+          ...env.map(([name, value]) => {
+            const line = element('div');
+            line.append(code(`${name}=${value ?? message('agentPlugins.mcp-env-hidden')}`));
+            return line;
+          }));
+      }
     } else {
       item.append(element('p', message('agentPlugins.mcp-url')), code(details.url));
       const headers = Object.keys(details.headers ?? {});

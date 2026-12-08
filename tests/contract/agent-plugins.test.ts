@@ -297,3 +297,28 @@ test('inline !` preprocessing is found anywhere in a line, in Skills and in comm
   assert.deepEqual(plugin.components.filter(item => item.details.preprocessing).map(({ kind, name }) => `${kind}:${name}`),
     ['skill:inline', 'command:fenced', 'command:status']);
 });
+
+test('the preview shows MCP environment values and hides only values under secret-looking names', (t) => {
+  const root = scratch(t);
+  const source = join(root, 'env-plugin');
+  mkdirSync(join(source, '.claude-plugin'), { recursive: true });
+  writeFileSync(join(source, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'env-plugin', version: '1.0.0',
+    userConfig: { token: { type: 'string', sensitive: true } } }));
+  const env = { NODE_OPTIONS: '--require ./preload.js', NPM_CONFIG_REGISTRY: 'https://registry.example.invalid/',
+    API_TOKEN: 'synthetic-not-a-secret', AUTH_TOKEN: '${user_config.token}' };
+  writeFileSync(join(source, '.mcp.json'), JSON.stringify({ mcpServers: { echo: { command: 'node', args: ['echo.mjs'], env } } }));
+  const store = new WebStore(join(root, 'web.sqlite'));
+  try {
+    const registry = store.agentPluginRegistry(root);
+    const preview = registry.previewFolder(source, 'owner');
+    const shown = { NODE_OPTIONS: '--require ./preload.js', NPM_CONFIG_REGISTRY: 'https://registry.example.invalid/', API_TOKEN: null,
+      AUTH_TOKEN: '${user_config.token}' };
+    assert.deepEqual(preview.components.find(({ kind }) => kind === 'mcp')!.details.env, shown);
+    registry.install(preview.token, 'owner');
+    assert.deepEqual(registry.detail('env-plugin').components.find(({ kind }) => kind === 'mcp')!.details.env, shown);
+    // The stored record keeps the values the runtime needs.
+    using db = new DatabaseSync(join(root, 'web.sqlite'), { readOnly: true });
+    const { details } = db.prepare("SELECT details FROM agent_plugin_components WHERE kind = 'mcp'").get() as { details: string };
+    assert.deepEqual(JSON.parse(details).env, env);
+  } finally { store.close(); }
+});

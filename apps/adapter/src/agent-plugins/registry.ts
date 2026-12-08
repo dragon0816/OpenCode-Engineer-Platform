@@ -9,6 +9,7 @@ import { atRepo } from '../../../launcher/src/paths.ts';
 import { AgentPluginError, digestFiles, type FileEntry, markReadOnly, type PluginFiles, readPluginFolder, readPluginZip, removeTree,
   setDigest, sha256, writeReadOnlyCopy } from './files.ts';
 import { type McpDetails, type ParsedPlugin, type PluginComponent, parsePlugin } from './format.ts';
+import { sensitiveVariable } from '../runs/sensitive-names.ts';
 import { type GitSource, PluginGit } from './git.ts';
 
 export function migrateAgentPlugins(db: DatabaseSync) {
@@ -147,8 +148,12 @@ export class AgentPluginRegistry {
       const args = (details.args ?? []).map(substitute);
       const resolvedCommandLine = [command, ...args].map(part => /^[\w@%+=:,./\\-]+$/.test(part) ? part : `"${part}"`).join(' ');
       const program = programCheck(command, root);
+      // Values change what runs (NODE_OPTIONS, NPM_CONFIG_REGISTRY), so they are shown. A value under a secret-looking
+      // name is hidden (null) unless it is a ${user_config.*} setting placeholder, which is shown as written.
+      const env = Object.fromEntries(Object.entries(details.env ?? {}).map(([key, value]) =>
+        [key, sensitiveVariable.test(key) && !/\$\{user_config\.[A-Za-z0-9_-]+\}/.test(value) ? null : value]));
       return { ...component, status: program === 'missing' ? 'missing-program' as const : component.status,
-        details: { ...details, resolvedCommandLine, ...(program === 'unknown' && { program }) } };
+        details: { ...details, env, resolvedCommandLine, ...(program === 'unknown' && { program }) } };
     });
   }
 
