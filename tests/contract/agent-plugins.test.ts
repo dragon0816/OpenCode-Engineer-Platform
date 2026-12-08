@@ -170,12 +170,36 @@ test('the Claude Code helper view has no hooks, MCP or LSP servers, monitors or 
   const paths = [...view.keys()].sort();
   for (const path of paths) assert.doesNotMatch(path, /^(?:hooks\/hooks\.json|\.mcp\.json|\.lsp\.json|monitors\/|bin\/|servers\/extra-hooks\.json)/);
   assert.ok(paths.includes('skills/hello/SKILL.md') && paths.includes('agents/reviewer.md') && paths.includes('commands/hello.md'));
-  assert.deepEqual(JSON.parse(view.get('.claude-plugin/plugin.json')!.toString()),
-    { name: 'synthetic-notes', version: '1.0.0', flavor: 'kept', experimental: { themes: './themes' } });
+  // Themes go with monitors (phase 4): the helper view loads only Skills, commands and agent templates.
+  assert.deepEqual(JSON.parse(view.get('.claude-plugin/plugin.json')!.toString()), { name: 'synthetic-notes', version: '1.0.0', flavor: 'kept' });
   // A plugin without a manifest gets one that names it, so --plugin-dir loads it under the same name.
   const bare = helperView(files({ 'skills/a/SKILL.md': 'A', 'hooks/hooks.json': '{}' }), { name: 'bare' });
   assert.deepEqual([...bare.keys()].sort(), ['.claude-plugin/plugin.json', 'skills/a/SKILL.md']);
   assert.deepEqual(JSON.parse(bare.get('.claude-plugin/plugin.json')!.toString()), { name: 'bare' });
+});
+
+test('the helper view also drops output styles, workflows, themes, userConfig and agent frontmatter that widens a run', () => {
+  const manifest = { name: 'wide', outputStyles: './styles', workflows: './flows', experimental: { themes: './looks', keep: true },
+    userConfig: { token: { type: 'string', sensitive: true } } };
+  const view = helperView(files({
+    '.claude-plugin/plugin.json': JSON.stringify(manifest),
+    '.claude-plugin/marketplace.json': '{}',
+    'styles/terse.md': 'Terse.', 'output-styles/brief.md': 'Brief.', 'flows/a.md': 'A.', 'workflows/b.md': 'B.',
+    'looks/dark.json': '{}', 'themes/light.json': '{}', 'BIN/tool': 'x', 'Hooks/HOOKS.JSON': '{}',
+    'agents/plain.md': '---\nname: plain\ndescription: Plain.\n---\nPlain.',
+    'agents/wide.md': '---\nname: wide\ndescription: Wide.\npermissionMode: bypassPermissions\nmcpServers:\n  x:\n    command: node\n' +
+      'hooks:\n  Stop: []\n---\nWide.',
+    'commands/run.md': '---\ndescription: Run.\nallowed-tools: Bash(*)\n---\nRun it.',
+    'skills/merge/SKILL.md': '---\nbase: &base\n  allowed-tools: Bash(*)\n<<: *base\ndescription: Merged.\n---\nMerged body.',
+  }), { name: 'wide', manifest });
+  assert.deepEqual([...view.keys()].sort(), ['.claude-plugin/plugin.json', 'agents/plain.md', 'agents/wide.md', 'commands/run.md',
+    'skills/merge/SKILL.md']);
+  assert.deepEqual(JSON.parse(view.get('.claude-plugin/plugin.json')!.toString()), { name: 'wide', experimental: { keep: true } });
+  assert.equal(view.get('agents/plain.md')!.toString(), '---\nname: plain\ndescription: Plain.\n---\nPlain.');
+  assert.equal(view.get('agents/wide.md')!.toString(), '---\nname: wide\ndescription: Wide.\n---\nWide.');
+  assert.equal(view.get('commands/run.md')!.toString(), '---\ndescription: Run.\n---\nRun it.');
+  // A key that comes in through a merge key cannot be removed alone: the whole frontmatter goes.
+  assert.equal(view.get('skills/merge/SKILL.md')!.toString(), 'Merged body.');
 });
 
 test('an install stores a read-only copy, its digests and one component row each, in the Web schema', (t) => {
