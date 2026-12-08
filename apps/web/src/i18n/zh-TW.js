@@ -1998,6 +1998,7 @@ export default {
   'server.agent-plugin-wrong-plugin': '所選的來源是另一個外掛：{reason}',
   'server.agent-plugin-unchanged': '這個外掛的儲存副本沒有變更。',
   'server.agent-plugin-managed': '這個項目屬於外掛 {plugin}。請在助理設定的「外掛」中啟用或停用整個外掛。',
+  'server.agent-plugin-command-changed': '外掛指令 {command} 送出後，外掛已停用、移除或更新，所以這次沒有執行。請重新送出指令。',
   'applications.events-declared': '此應用程式可送出的事件',
   'applications.event-owner': '通知擁有者',
   'applications.event-assistant': '交給智能體 {assistant}',

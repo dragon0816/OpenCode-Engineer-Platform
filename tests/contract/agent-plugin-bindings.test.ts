@@ -438,3 +438,27 @@ test('turning a plugin on in the install dialog changes the agent revision, so a
   assert.equal(store.agents().find(({ id }) => id === 'reader')!.revision, before + 1);
   assert.throws(() => bindings.enable('synthetic-notes', ['missing-agent']), /Choose active agents|invalid/);
 });
+
+test('an expanded command records its plugin version and is current only while that plugin stays enabled and unchanged', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'agent-plugin-bindings-'));
+  const source = join(root, 'source');
+  cpSync(join(fixtures, 'synthetic-notes'), source, { recursive: true });
+  const { registry, bindings, enable } = setup(t, source, root);
+  enable('writer', ['synthetic-notes']);
+  const expansion = bindings.expandTurn('writer', '/synthetic-notes:hello Ada')!;
+  assert.equal(expansion.text, bindings.expand('writer', '/synthetic-notes:hello Ada'));
+  assert.deepEqual({ ...expansion.stamp, digest: typeof expansion.stamp.digest }, { plugin: 'synthetic-notes', command: 'hello', digest: 'string' });
+  assert.equal(bindings.commandCurrent('writer', expansion.stamp), true);
+  assert.equal(bindings.commandCurrent('reader', expansion.stamp), false, 'another agent never runs it');
+
+  // Updated after the message was queued: the expansion is stale.
+  writeFileSync(join(source, 'commands', 'hello.md'), '---\ndescription: Synthetic hello, updated\n---\nSay hello again to $ARGUMENTS.\n');
+  registry.install(registry.previewFolder(source, 'owner').token, 'owner');
+  assert.equal(bindings.commandCurrent('writer', expansion.stamp), false);
+  const fresh = bindings.expandTurn('writer', '/synthetic-notes:hello Ada')!;
+  assert.equal(bindings.commandCurrent('writer', fresh.stamp), true);
+
+  // Turned off on the agent: stale as well.
+  enable('writer', []);
+  assert.equal(bindings.commandCurrent('writer', fresh.stamp), false);
+});

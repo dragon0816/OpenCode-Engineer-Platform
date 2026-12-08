@@ -18,6 +18,8 @@ import { commandInside, credentialReference, expandCommand, pluginServerId, plug
 import type { AgentPluginRegistry } from './registry.ts';
 
 type StoredServer = CustomMcp & { createdAt?: number; updatedAt?: number };
+/** Which plugin version a `/plugin:command` was expanded from (see `expandTurn`). */
+export type PluginCommandStamp = { plugin: string; command: string; digest: string };
 export type PluginBindingStore = {
   customMcpServers(): StoredServer[];
   saveCustomMcp(definition: CustomMcp): unknown;
@@ -497,6 +499,15 @@ export class AgentPluginBindings {
    * Text that is not such a command, or names a plugin the agent does not have, is returned unchanged (undefined).
    */
   expand(agent: string, text: string) {
+    return this.expandTurn(agent, text)?.text;
+  }
+
+  /**
+   * `expand` with the plugin version it used. The turn may wait in a queue; when it starts, `commandCurrent` checks that
+   * the plugin is still enabled on the agent and unchanged, so a turn never runs an expansion of a plugin the owner has
+   * since turned off, removed or updated.
+   */
+  expandTurn(agent: string, text: string): { text: string; stamp: PluginCommandStamp } | undefined {
     const match = commandPattern.exec(text.trim());
     if (!match) return;
     const [, pluginName, commandName, args = ''] = match;
@@ -516,7 +527,18 @@ export class AgentPluginBindings {
     const projected = component.kind === 'skill' ? (this.db.prepare('SELECT name FROM agent_plugin_skills WHERE plugin = ? AND skill = ?')
       .get(plugin, component.name) as { name: string } | undefined)?.name : undefined;
     const lead = projected ? `Follow the Skill ${projected}.` : '';
-    return [commandHeader(plugin, commandName), lead, body].filter(Boolean).join('\n\n');
+    return { text: [commandHeader(plugin, commandName), lead, body].filter(Boolean).join('\n\n'),
+      stamp: { plugin, command: commandName, digest: this.digest(plugin) ?? '' } };
+  }
+
+  private digest(plugin: string) {
+    return (this.db.prepare("SELECT digest FROM agent_plugins WHERE name = ? AND state = 'ready'").get(plugin) as { digest: string } | undefined)?.digest;
+  }
+
+  /** Whether an expanded command may still run for the agent: its plugin is enabled there, ready and the same version. */
+  commandCurrent(agent: string, stamp: PluginCommandStamp) {
+    return this.enabledFor(agent).includes(stamp.plugin) && this.digest(stamp.plugin) === stamp.digest &&
+      this.invocable(stamp.plugin).has(stamp.command);
   }
 
   /**

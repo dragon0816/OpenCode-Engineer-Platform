@@ -324,6 +324,7 @@ const messages = {
   'agent-plugin-wrong-plugin': '所選的來源是另一個外掛：{reason}',
   'agent-plugin-unchanged': '這個外掛的儲存副本沒有變更。',
   'agent-plugin-managed': '這個項目屬於外掛 {plugin}。請在助理設定的「外掛」中啟用或停用整個外掛。',
+  'agent-plugin-command-changed': '外掛指令 {command} 送出後，外掛已停用、移除或更新，所以這次沒有執行。請重新送出指令。',
   'plugin-runtime-input': '應用程式輸入無效或超出大小限制。',
   'plugin-runtime-busy': '應用程式工作已達上限，請在工作結束後再試。',
   'bi-project-binding': '請在 OEP 中開啟此領域，以建立或重新連結專案。',

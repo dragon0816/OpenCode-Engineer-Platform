@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { officeCall, officeSkill } from '../runs/office-input.ts';
 import { officeToolNames, officeToolTarget } from '../opencode/office-tools.ts';
 import type { OfficeCapabilities } from '../runs/office-capabilities.ts';
+import type { PluginCommandStamp } from '../agent-plugins/bindings.ts';
 import { appendFileSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 import { setImmediate as background, setTimeout as delay } from 'node:timers/promises';
@@ -134,7 +135,9 @@ export type Turn = { id: string; text: string; attachments: string[]; workbook: 
   /** The path an external helper asked to read outside the project, which the owner allowed with this turn. */
   grantPath?: string;
   /** The owner's own choice for a message sent while a turn runs; absent means OEP decides (owner decision 2026-12-02). */
-  route?: BusyInputMode };
+  route?: BusyInputMode;
+  /** Set by OEP when it expanded a `/plugin:command`: the plugin version, checked again when the turn starts. */
+  pluginCommand?: PluginCommandStamp };
 type DelegatedTurn = {
   id: string; toolCap: number; projectRevision?: number;
   project?: { writable: boolean; provider?: Provider; current: () => boolean };
@@ -678,14 +681,15 @@ export class ChatService {
   /**
    * `/plugin:command args` from the composer or a channel, for a Gateway agent that has the plugin enabled: OEP expands
    * the command and sends the result as the message (PROPOSAL_APPLICATIONS_AND_PLUGINS C.3). Anything else is unchanged.
+   * The turn keeps the plugin version it was expanded from; `execute` checks it again when the turn starts.
    */
   private pluginCommand(session: WebSession, input: Turn): Turn {
     const bindings = this.ledger.pluginBindings;
     if (!bindings || !input.text.startsWith('/')) return input;
     const owner = this.store.sessionOwner(session);
     if (!owner || this.ledger.conversationModel(session, owner.agentID).provider !== 'gateway') return input;
-    const text = bindings.expand(owner.agentID, input.text);
-    return text ? { ...input, text } : input;
+    const expansion = bindings.expandTurn(owner.agentID, input.text);
+    return expansion ? { ...input, text: expansion.text, pluginCommand: expansion.stamp } : input;
   }
 
   private executionOwner(session: WebSession, channel?: Destination, delegated = false) {
@@ -1194,8 +1198,10 @@ export class ChatService {
 
   async submit(session: WebSession, input: Turn, reply?: { id: string; text: string }, channel?: Destination,
     lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000), pair?: Pairing, onAccept?: (run: RunRecord) => void): Promise<SubmitResult> {
-    input = this.pluginCommand(session, input);
+    // The message as the owner sent it identifies it, so sending the same message ID again after a plugin update still
+    // finds the turn it started instead of answering message-id-in-use.
     const hash = createHash('sha256').update(JSON.stringify({ ...input, externalConfirmation: undefined })).digest('hex');
+    input = this.pluginCommand(session, input);
     const existing = this.store.turn(session.id, input.id);
     // A message OEP already has is answered with what it has, also while the conversation's model is being changed: the
     // page sends a message again when its first send got no answer, and that copy must not be told "model changing".
@@ -1390,7 +1396,8 @@ export class ChatService {
   }
 
   private canMergeInput(session: WebSession, input: Turn, reply?: { id: string; text: string }) {
-    return !input.workbook && !input.projectFiles?.length && !input.externalConfirmation && !reply && !input.replyTo &&
+    // A plugin command runs as its own turn, so its plugin is checked when that turn starts.
+    return !input.pluginCommand && !input.workbook && !input.projectFiles?.length && !input.externalConfirmation && !reply && !input.replyTo &&
       input.attachments.every(id => {
         const upload = this.store.attachment(session.id, id);
         return upload && !isAttachmentImage(upload.mime);
@@ -2831,6 +2838,10 @@ export class ChatService {
       if (upstream.id !== sessionID) throw new Error('Session ID mismatch');
       validateSessionProfile(upstream, run.workspace, session.agent, session.alias);
       const admitted = readScope();
+      // A /plugin:command that waited in the queue runs only if its plugin is still enabled here and unchanged.
+      if (input.pluginCommand && !this.ledger.pluginBindings?.commandCurrent(owner.agentID, input.pluginCommand)) {
+        throw new HttpError(409, 'agent-plugin-command-changed', { command: `/${input.pluginCommand.plugin}:${input.pluginCommand.command}` });
+      }
       const canWriteWorkbook = allowedModelTool(admitted.permissions, writeWorkbookTool);
       if (input.workbook && !canWriteWorkbook) throw new HttpError(403, 'workbook-capability-disabled');
       if (admitted.model !== run.alias || run.workspace !== this.modelWorkspace(session)) throw new Error('Dispatch scope mismatch');
