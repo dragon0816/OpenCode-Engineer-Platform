@@ -2126,6 +2126,9 @@ Gates on Windows with synthetic data, each suite alone and one after another, on
 - [x] 2b. Author conversion Skills by chat in the domain project.
 - [x] 4. HTML attachments on cards and Dashboard (display only, images localized, published within 2/16 MiB, manual upload and from HTML source). Branch `t3/kb-html-attachments`; [implementation choices](DECISIONS.md#2026-12-08--html-attachments-implementation-choices-item-4).
   - [ ] Live check with the owner's real pages and a real Knowledge Server (not run; synthetic fixtures only).
+  - [x] Review follow-up on `t3/kb-html-attachments-fixes`: pushes keep remote pages unless this computer changed them, explicit remove-all, edition pushed first, credential check when attaching, subscribers stay live when pages cannot be fetched, server limits on attachment branches, picture/CSS/protocol-relative images, exact size count, deleted cards and categories left out. [Follow-up](DECISIONS.md#2026-12-09--html-attachments-review-follow-up)
+  - [ ] Copy remote attachment pages into the draft when pulling, before the first push from a computer (today this happens after its first push).
+  - [ ] Browser check of a category deleted in a draft (the e2e plants the rows directly; a ChangeSet draft's rule has no test of its own).
 - [ ] Add the second half of the Applications transitional notice, which points to the new 能力 → 外掛 tab, now that phase 2 has merged.
 
 Branch `t3/kb-sources-owner-requests` (items 1, 2a, 3, 2b), choices in [DECISIONS](DECISIONS.md#2026-12-08--knowledge-base-application-owner-requests-implementation-choices-items-1-2a-3-2b). Application `oep.kb-sources` 1.1.0, worker 1.6.0; `oep.bi-knowledge` 1.8.0, worker 1.6.0 (same Python payload, no template). Still to check on a real computer: a Claude Code, Codex or Cursor agent running 助理擷取 on a real document, and the template download through the Electron shell's download handling.
