@@ -237,13 +237,13 @@ export function bindAgentPlugins(view) {
     }
     if (preview.fileChanges) {
       const files = element('ul', undefined, 'agent-plugin-changes');
-      for (const [key, paths] of [['file-changed', preview.fileChanges.changed], ['file-added', preview.fileChanges.added],
-        ['file-removed', preview.fileChanges.removed]]) {
-        for (const path of paths) {
-          const item = element('li', message(`agentPlugins.${key}`, { path }));
-          item.dataset.uiContent = '';
-          files.append(item);
-        }
+      const lines = [...preview.fileChanges.changed.map(path => message('agentPlugins.file-changed', { path })),
+        ...preview.fileChanges.added.map(path => message('agentPlugins.file-added', { path })),
+        ...preview.fileChanges.removed.map(path => message('agentPlugins.file-removed', { path }))];
+      for (const line of lines) {
+        const item = element('li', line);
+        item.dataset.uiContent = '';
+        files.append(item);
       }
       if (files.childElementCount) content.push(element('h3', message('agentPlugins.file-changes')), files);
     }
