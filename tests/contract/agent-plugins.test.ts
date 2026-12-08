@@ -12,6 +12,7 @@ import { zipSync } from 'fflate';
 import { AgentPluginError, digestFiles, pathProblem, type PluginFiles, readPluginFolder, readPluginZip } from '../../apps/adapter/src/agent-plugins/files.ts';
 import { nameProblem, parsePlugin } from '../../apps/adapter/src/agent-plugins/format.ts';
 import { helperView } from '../../apps/adapter/src/agent-plugins/helper-view.ts';
+import { gitSource } from '../../apps/adapter/src/agent-plugins/git.ts';
 import { programCheck } from '../../apps/adapter/src/agent-plugins/registry.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
 
@@ -370,4 +371,24 @@ test('Windows device names are refused as plugin names and versions, in any case
   }
   for (const name of ['console', 'nullable', 'com10', 'lpt-tools']) assert.equal(nameProblem(name), undefined, name);
   assert.equal(parsePlugin(files({ '.claude-plugin/plugin.json': '{"name":"devices","version":"1.0.0-con"}', 'commands/a.md': 'A.' }), 'x').version, '1.0.0-con');
+});
+
+test('Git sources refuse network paths, option and transport injection, and accept HTTPS and local drive paths', () => {
+  const refused = (url: unknown, ref?: unknown) => reason(() => gitSource(url, ref));
+  for (const url of ['\\\\oep-unc-test.invalid\\share\\repo', '//oep-unc-test.invalid/share/repo', '\\\\?\\UNC\\oep-unc-test.invalid\\share\\repo',
+    '\\\\.\\C:\\repo', 'file://oep-unc-test.invalid/share/repo', 'file:////oep-unc-test.invalid/share/repo', 'file:///%5C%5Coep-unc-test.invalid/share']) {
+    assert.match(refused(url), /not a network path/, url);
+  }
+  for (const url of ['-c core.sshCommand=calc', '--upload-pack=calc', 'ext::sh -c calc', 'fd::3', 'ssh://example.invalid/repo.git',
+    'git@example.invalid:repo.git', 'http://example.invalid/repo.git', 'https://user@example.invalid/repo.git', 'relative/repo', 42]) {
+    assert.match(refused(url), /^Git URL must be/, String(url));
+  }
+  for (const ref of ['-x', '--upload-pack=calc', 'main..other', 'a//b', '.hidden']) {
+    assert.equal(refused('https://example.invalid/repo.git', ref), 'Git branch, tag or commit is not valid', ref);
+  }
+  assert.deepEqual(gitSource('https://example.invalid/repo.git', ' main '), { url: 'https://example.invalid/repo.git', ref: 'main' });
+  if (process.platform === 'win32') {
+    assert.deepEqual(gitSource('C:\\repos\\notes', ''), { url: 'C:\\repos\\notes' });
+    assert.deepEqual(gitSource('file:///C:/repos/notes', undefined), { url: 'file:///C:/repos/notes' });
+  }
 });

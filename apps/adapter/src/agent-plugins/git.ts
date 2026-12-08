@@ -10,10 +10,25 @@ const commitPattern = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export type GitSource = { url: string; ref?: string };
 
+/**
+ * A network path given as a local repository: `\\server\share`, `//server/share`, a device path (`\\?\`, `\\.\`) or a
+ * file URL that names a host. Git would open SMB to that host and Windows would send the owner's NTLM credentials, so
+ * these are refused like the MCP paths the preview never looks up. Local drive paths and `file:///C:/…` stay allowed.
+ */
+function networkPath(location: string) {
+  if (/^[\\/]{2}/.test(location)) return true;
+  if (!/^file:/i.test(location)) return false;
+  const path = location.slice('file://'.length);
+  return !path.startsWith('/') || /^\/[\\/]/.test(path) || /%(?:2f|5c)/i.test(path);
+}
+
 /** Accepts an HTTPS URL without credentials, or an absolute local or file:// repository path, and an optional branch, tag or commit. */
 export function gitSource(url: unknown, ref: unknown): GitSource {
   const location = remoteLocation(url);
-  if (!location) throw new AgentPluginError('invalid', 'Git URL must be an HTTPS address without a user name or password, or a local repository path');
+  if (!location || networkPath(location)) {
+    throw new AgentPluginError('invalid', 'Git URL must be an HTTPS address without a user name or password, or a local repository path ' +
+      'on this computer (not a network path such as \\\\server\\share or file://server/share)');
+  }
   if (ref !== undefined && ref !== '' && (typeof ref !== 'string' || !refPattern.test(ref.trim()))) {
     throw new AgentPluginError('invalid', 'Git branch, tag or commit is not valid');
   }
@@ -36,6 +51,7 @@ export class PluginGit {
 
   /** Fetches one commit of the source into the empty folder `target` and checks it out. Returns the commit. */
   async fetch({ url, ref }: GitSource, target: string, signal?: AbortSignal) {
+    gitSource(url, ref);
     const options = { localTransport: localGitRemote(url), unattended: true, signal };
     try {
       mkdirSync(target, { recursive: true });
@@ -71,6 +87,8 @@ export class PluginGit {
 
   /** The commit the source currently points to, for the update check. A pinned commit never changes. */
   async remoteCommit({ url, ref }: GitSource, signal?: AbortSignal) {
+    // Stored sources are checked again before the update checks reach them.
+    gitSource(url, ref);
     if (ref && commitPattern.test(ref)) return ref;
     try {
       const output = await this.runner.text(['ls-remote', '--', url, ref ?? 'HEAD'],
