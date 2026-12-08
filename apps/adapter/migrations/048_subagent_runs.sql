@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS subagent_runs (
   template TEXT NOT NULL CHECK(json_valid(template)),
   task TEXT NOT NULL CHECK(length(task) BETWEEN 1 AND 4000),
   child_session_id TEXT REFERENCES web_sessions(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
-  child_run_id TEXT UNIQUE REFERENCES runs(id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+  -- Bound in the same transaction that saves the child turn, before its run row is written: checked at commit.
+  child_run_id TEXT UNIQUE REFERENCES runs(id) ON DELETE RESTRICT ON UPDATE RESTRICT DEFERRABLE INITIALLY DEFERRED,
   status TEXT NOT NULL CHECK(status IN ('running', 'succeeded', 'failed', 'timed_out', 'cancelled')),
   reason_code TEXT,
   result TEXT CHECK(result IS NULL OR json_valid(result)),
