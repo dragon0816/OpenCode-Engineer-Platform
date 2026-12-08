@@ -927,6 +927,20 @@ test('the adapter answers health requests during external project work', { timeo
     assert.equal(folder, project);
     assert.equal(readFileSync(join(folder!, 'example.txt'), 'utf8'), 'Synthetic project input');
     const result = join(work, 'synthetic-result.txt');
+    // 1.0.54 acceptance: a helper that scaffolds a plugin writes its files into folders the project does not have yet.
+    if (prompt.endsWith('Synthetic plugin scaffold')) {
+      mkdirSync(join(work, 'plugins', 'live-hello', 'src'), { recursive: true });
+      writeFileSync(join(work, 'plugins', 'live-hello', 'src', 'main.py'), 'print("synthetic")\n');
+      writeFileSync(join(work, 'plugins', 'live-hello', 'oep-plugin.json'), '{"id":"synthetic.hello"}\n');
+      return 'Synthetic plugin scaffold created';
+    }
+    if (prompt.endsWith('Synthetic blocked scaffold')) {
+      mkdirSync(join(work, 'blocked', 'inner'), { recursive: true });
+      writeFileSync(join(work, 'blocked', 'inner', 'a.txt'), 'Synthetic helper file\n');
+      // Meanwhile another program puts a file where the helper's new folder goes: a real conflict.
+      writeFileSync(join(folder!, 'blocked'), 'Synthetic owner file\n');
+      return 'Synthetic reply before the conflict';
+    }
     // The second message carries the first exchange before it: this synthetic helper has no native session to resume.
     if (prompt.endsWith("The owner's current message:\n\nSynthetic whole project review")) {
       assert.match(prompt, /^\[OEP conversation handoff\][\s\S]*\]\nSynthetic project review\n/);
@@ -1061,6 +1075,47 @@ test('the adapter answers health requests during external project work', { timeo
     assert.equal(readFileSync(join(project, 'synthetic-result.txt'), 'utf8'), 'Synthetic second edit\n');
     assert.equal(existsSync(join(project, 'removed.txt')), false);
     assert.deepEqual((await json(await api.get(route + '/state'))).projectChanges, []);
+
+    const helperTurn = async (text: string) => {
+      const next = { id: randomUUID(), text, attachments: [], workbook: false };
+      await json(await api.post(route + '/turns', next), 202);
+      return await until(async () => {
+        const record = read.get(next.id)?.record;
+        const run = typeof record === 'string' && JSON.parse(record);
+        if (run && ['verified', 'failed', 'cancelled', 'indeterminate'].includes(run.state)) return run;
+      }, 40_000);
+    };
+    // New files in folders that do not exist yet become one project change, and applying it creates the folders.
+    const scaffold = await helperTurn('Synthetic plugin scaffold');
+    assert.equal(scaffold.state, 'verified', JSON.stringify(scaffold.external?.issue));
+    const scaffoldRoute = '/api/agents/' + agent.id + '/project-changes/' + scaffold.id;
+    assert.deepEqual((await json(await api.get(scaffoldRoute))).files.map(({ path }: { path: string }) => path).sort(),
+      ['plugins/live-hello/oep-plugin.json', 'plugins/live-hello/src/main.py']);
+    await json(await api.post(scaffoldRoute, { action: 'apply', expectedRunId: scaffold.id }));
+    assert.equal(readFileSync(join(project, 'plugins', 'live-hello', 'src', 'main.py'), 'utf8'), 'print("synthetic")\n');
+
+    // A real conflict still fails the turn, and the helper's reply stays in the conversation with the error.
+    const blocked = await helperTurn('Synthetic blocked scaffold');
+    assert.equal(blocked.state, 'failed');
+    assert.equal(blocked.external?.issue?.code, 'project-folder-conflict');
+    assert.equal(existsSync(join(project, 'blocked', 'inner')), false);
+    const shown = await json(await api.get(route + '/state'));
+    assert.ok(shown.messages.some((item: { id: string; text: string }) => item.id === blocked.id + '-external-reply' &&
+      item.text === 'Synthetic reply before the conflict'), JSON.stringify(shown.messages.map(({ id }: { id: string }) => id)));
+    assert.equal(shown.runs.find((run: { id: string }) => run.id === blocked.id).errorDetail?.code, 'project-folder-conflict');
+    // The page shows that reply with the error right under it, not only the banner (1.0.54 acceptance).
+    const page = await chromium(join(root, 'c'));
+    try {
+      await page.command('Page.navigate', { url: adapter.pairURL() });
+      await page.ready("document.querySelector('#stop')?.disabled === false && location.hash === ''", 30_000);
+      await page.evaluate('localStorage.setItem("oep.activeSession", ' + JSON.stringify(id) + ')');
+      await page.command('Page.reload');
+      const reply = `#messages article.message[data-id="${blocked.id}-external-reply"]`;
+      await page.ready(`document.querySelector('${reply}')?.textContent.includes('Synthetic reply before the conflict') &&
+        Boolean(document.querySelector('${reply} .message-error[data-run-error="project-folder-conflict"]'))`, 30_000);
+      assert.equal(await page.evaluate<string>(`document.querySelector('${reply} .message-error').textContent`),
+        shown.runs.find((run: { id: string }) => run.id === blocked.id).error);
+    } finally { await page.close(); }
   } finally {
     await adapter?.close();
     rmSync(project, { recursive: true, force: true });

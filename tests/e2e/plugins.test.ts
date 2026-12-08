@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -43,6 +43,9 @@ test('Chromium installs an unsigned plugin with consent and mounts the bilingual
     await page.command('DOM.setFileInputFiles', { nodeId, files: [file] });
     await page.ready('document.querySelector("#plugin-dialog").open');
     assert.match(await page.evaluate<string>('document.querySelector("#plugin-dialog").innerText'), /申請權限[\s\S]*相容範圍/u);
+    // The owner compares this with the hash `oep-plugin pack` printed (help page and SDK, 1.0.54 acceptance).
+    assert.ok((await page.evaluate<string>('document.querySelector("#plugin-dialog").innerText'))
+      .includes('套件 SHA-256：' + verifyPackage(sample).digest));
     // No consent checkbox (DECISIONS 2026-11-30, 1.0.23 gates): only the compatibility override of this out-of-range plugin.
     assert.equal(await page.evaluate('document.querySelectorAll("#plugin-dialog input").length'), 1);
     assert.equal(await page.evaluate('document.querySelector("#plugin-dialog button:last-child").disabled'), true);
@@ -295,6 +298,17 @@ test('Chromium streams a synthetic plugin build and opens its panel and owner re
     await page.ready('!document.querySelector("#review-view").hidden && document.querySelector("#review-bi-pending").textContent.includes("Chromium synthetic build")');
     assert.equal(reviewStore.reviews()[0].status, 'pending');
     assert.equal(reviewStore.overview().length, 0);
+    // The file install preview shows the package SHA-256 in English too.
+    await page.evaluate('document.querySelector("#open-capabilities").click()');
+    await page.ready('!document.querySelector("#capabilities-view").hidden');
+    // Another file name, so the file input reports a new choice.
+    const again = join(root, 'runtime-again.oepplugin');
+    writeFileSync(again, readFileSync(archive));
+    await setFile('#plugin-file', again);
+    await page.ready('document.querySelector("#plugin-dialog").open');
+    assert.ok((await page.evaluate<string>('document.querySelector("#plugin-dialog").innerText'))
+      .includes('Package SHA-256: ' + verifyPackage(readFileSync(archive)).digest));
+    await page.evaluate('document.querySelector("#plugin-dialog").close()');
   } finally {
     await page?.close();
     await app.close();

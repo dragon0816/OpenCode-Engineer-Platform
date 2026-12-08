@@ -772,6 +772,7 @@ export default {
   'plugins.marketplace-review': "市集審核：已核准（{date}）",
   'plugins.marketplace-review-undated': "市集審核：已核准",
   'plugins.marketplace-hash': "檔案 SHA-256：{sha256}",
+  'plugins.package-hash': "套件 SHA-256：{sha256}",
   'share.mcp-dialog-title': "從市集安裝 MCP 設定",
   'share.mcp-intro': "這會在「能力 → MCP」新增一個關閉中的設定。安裝後仍要信任程式並開啟，智能體才能使用。",
   'share.mcp-transport': "連線方式",

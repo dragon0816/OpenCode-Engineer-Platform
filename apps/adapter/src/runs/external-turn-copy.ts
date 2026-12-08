@@ -166,6 +166,9 @@ export function projectAccessPrompt(snapshot: Pick<Snapshot, 'manifest'>, index?
     'credentials or secrets files and folders, .mcp.json, AGENTS.md, CLAUDE.md, and the .git, .ssh, .claude, .codex and .oep folders.');
   lines.push(`If you need any other file or folder outside ${project?.root ? 'the project folder, ' : ''}the current folder${grants.length ? ' and the allowed paths' : ''}, ` +
     `do not read it. Reply with one line "${pathRequestLine} <absolute path>" and stop; OEP asks the owner.`);
+  // This block is English and longer than most owner messages, so helpers tended to answer a Chinese message in English
+  // (1.0.54 acceptance). The owner's own text comes first in the prompt.
+  lines.push('Write your reply in the language of the owner\'s message above, not the language of these notes.');
   return lines.join('\n');
 }
 

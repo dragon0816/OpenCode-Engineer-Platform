@@ -332,7 +332,9 @@ def work(run, environment):
     run.profile_created = True
     try:
         profile_directory = os.path.dirname(profile.rstrip('\\/'))
-        if os.path.basename(profile_directory).lower() != run.name.lower() or is_link(profile_directory):
+        packages = os.path.dirname(profile_directory)
+        if (os.path.basename(profile_directory).lower() != run.name.lower() or os.path.basename(packages).lower() != 'packages'
+                or is_link(profile_directory)):
             raise RuntimeError('Unexpected plugin profile location')
         # The worker cannot write to its own profile folder: nothing it leaves there can outlive it.
         folders = [profile_directory]
@@ -372,6 +374,16 @@ def work(run, environment):
     for variable in [key for key in environment if key.upper().startswith('OEP_PLUGIN_')]:
         del environment[variable]
     environment.pop('__PYVENV_LAUNCHER__', None)
+    # The worker never gets OEP's own LOCALAPPDATA, TEMP or TMP. Windows sets them for an AppContainer process to
+    # "<LOCALAPPDATA it inherits>\Packages\<container>\AC" and "...\AC\Temp", while the profile itself always lives in
+    # the user's real local app data. With OEP's LOCALAPPDATA moved elsewhere (an isolated install, 1.0.54 acceptance)
+    # those folders did not exist, and the bootstrap probe saw "not found" instead of "access denied". Giving the worker
+    # the local app data that holds its profile makes its folders the profile's own AC folders, which exist. This is safe:
+    # the worker learns no other host folder, and the profile is denied to it for writing above, which the bootstrap probe
+    # still checks for each of these folders (a writable or readable folder still fails the probe).
+    container = os.path.join(profile_directory, 'AC')
+    environment.update({'LOCALAPPDATA': os.path.dirname(packages), 'TEMP': os.path.join(container, 'Temp'),
+                        'TMP': os.path.join(container, 'Temp')})
     stopped = lambda: bool(stop) and os.path.isfile(stop)
     if native.has_exited(owner) or stopped():
         return 2

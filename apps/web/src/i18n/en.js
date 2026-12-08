@@ -772,6 +772,7 @@ export default {
   'plugins.marketplace-review': "Marketplace review: approved ({date})",
   'plugins.marketplace-review-undated': "Marketplace review: approved",
   'plugins.marketplace-hash': "File SHA-256: {sha256}",
+  'plugins.package-hash': "Package SHA-256: {sha256}",
   'share.mcp-dialog-title': "Install an MCP configuration from the Marketplace",
   'share.mcp-intro': "This adds a configuration to Capabilities → MCP, turned off. You still need to trust the program and turn it on before assistants can use it.",
   'share.mcp-transport': "Connection",

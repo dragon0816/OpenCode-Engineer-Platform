@@ -10,6 +10,15 @@
 - [ ] 1.0.11 發行前重跑安裝、升級及 bundled 關卡，驗證 1.0.10 Python 快取的清理與回退，以及安裝、啟動、XLSX／PDF 工作程序執行後的發行清單。 [決策紀錄](DECISIONS.md#2026-11-26-bundled-python-安裝完整性)
 - [x] 依擁有者方案 A 改以助理能力控制 Excel 產出，移除對話用途選單，並以 Web migration `025_workbook_capability.sql` 保留舊會話授權。上線前由技術負責人執行 live Excel 關卡。 [決策紀錄](DECISIONS.md#2026-11-26-excel-產出改為助理能力擁有者方案-a)
 
+### 1.0.54 外掛實測修正（2026-12-08，分支 `t3/fix-1054-plugin-acceptance-bugs`）
+
+- [x] 幫手在還不存在的資料夾裡新增檔案時，不再回報 `project-folder-conflict`。提案時記下缺少幾層資料夾，套用時經同一條安全寫入路徑建立，復原時再移除空資料夾。基準後才出現或被換成檔案的資料夾仍算衝突。套用失敗時保留幫手回覆，錯誤顯示在回覆下方。
+- [x] 外掛與沙箱工作程序（含 Workflow、沙箱 Python、BI）的 `LOCALAPPDATA`、`TEMP`、`TMP` 改指向該次 AppContainer 設定檔的資料夾。隔離測試環境改了這三個變數時，不再回報 `isolation-unavailable`；隔離檢查沒有放寬。
+- [x] 從檔案安裝的預覽顯示套件 SHA-256（中英文）。
+- [x] 「在終端機執行」沒反應：實測用網頁腳本呼叫 `click()`，按鈕依設計忽略非真人點擊。真人點擊可正常執行，未改產品，補上幫手回覆多行指令的瀏覽器測試（`test:e2e:external-helpers`）。之後的實測請用真實滑鼠或鍵盤事件。
+- [x] 綁定專案的幫手回合在 OEP 的英文說明後，加一行要求以擁有者訊息的語言回覆。
+- [ ] 重跑 1.0.54 外掛實測（Gateway 與 Claude Code 兩輪），確認以上修正。
+
 ### 專案智能體預設可協調（2026-12-07）
 
 - [x] 綁定專案資料夾的智能體預設可以交辦工作給同專案的智能體與外部幫手；擁有者在「觸發」分頁關閉後仍會保留。Web migration 044 新增 `agent_orchestration_choices`，舊表的列不再讀取，回退時保持原樣。 [決策紀錄](DECISIONS.md#2026-12-07--folder-bound-assistants-orchestrate-by-default)

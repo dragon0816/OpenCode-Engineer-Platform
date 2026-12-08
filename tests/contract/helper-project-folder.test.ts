@@ -71,6 +71,11 @@ test('a helper project index lists every file of a large project, including the 
     assert.match(prompt, /OEP-REQUEST-PATH: <absolute path>/);
     // Every helper is asked to keep out of secret-bearing files (review M4).
     assert.match(prompt, /Never open secret-bearing files.*\.env.*\*\.pem.*\.git/);
+    // The English notes must not pull the reply away from the owner's language (1.0.54 acceptance).
+    assert.match(prompt, /\nWrite your reply in the language of the owner's message above, not the language of these notes\.$/);
+    const grantsOnly = projectAccessPrompt({ manifest: { access: { grants: ['C:\\synthetic'] } } } as never);
+    assert.match(grantsOnly, /Write your reply in the language of the owner's message above/);
+    assert.equal(projectAccessPrompt({ manifest: {} } as never), '');
 
     // The index file stays under 8 MiB; a cut list is marked incomplete like one that reached its limit (m1).
     const many = { ...index, files: Array.from({ length: 50 }, (_, number) => `folder/file-${number}.txt`) };

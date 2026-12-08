@@ -724,6 +724,14 @@ function render(context) {
     for (const run of state.runs) {
       const anchor = lastOfRun.get(run.id) ?? anchors.get(run.id);
       if (!anchor) continue;
+      // A helper's reply stays when a later step of its turn failed; the error is shown right under it.
+      const reply = lastOfRun.get(run.id);
+      if (reply && run.external && run.state === 'failed' && (run.errorDetail || run.error)) {
+        const note = node('p', run.errorDetail ? serverText(run.errorDetail) : run.error, 'message-error');
+        note.setAttribute('role', 'status');
+        note.dataset.runError = run.errorDetail?.code ?? 'failed';
+        reply.append(note);
+      }
       if (run.externalNotice === 'project-index-partial') {
         const note = node('p', message('chat.helper-index-partial'), 'helper-project-notice');
         note.setAttribute('role', 'status');

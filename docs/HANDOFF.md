@@ -59,7 +59,7 @@
 **驗證方式（下次照做可避免誤判）**
 
 - 測試資料放在分支資料夾內的 `.phase0/r/<名稱>/d`，暫存資料夾設為 `.phase0/tmp/<名稱>`。暫存資料夾若放在程式資料夾內的其他位置，建立專案的測試會被拒絕。
-- 會啟動沙箱工作程序的測試（Workflow、沙箱 Python、BI）必須使用真正的 `LOCALAPPDATA`。把它改指到暫存資料夾時，沙箱的自我檢查會失敗並回報「無法驗證隔離」。先前紀錄的 4 項 Workflow 失敗就是這個原因，不是產品問題。
+- 會啟動沙箱工作程序的測試（Workflow、沙箱 Python、BI）以前必須使用真正的 `LOCALAPPDATA`，否則沙箱的自我檢查會回報「無法驗證隔離」。2026-12-08 起工作程序改用自己 AppContainer 設定檔的資料夾（commit `af90a57`），把 `LOCALAPPDATA` 改指到暫存資料夾也能通過（`builder-sandbox.test.ts` 6/6 已驗證）。
 - 本機檔案參考與主機授權的測試需要程式資料夾以外的位置，使用 `C:oep-td-1046x`。
 - BI 的 OCR 與瀏覽器測試需要先執行 `npm run build:plugin:bi`。
 

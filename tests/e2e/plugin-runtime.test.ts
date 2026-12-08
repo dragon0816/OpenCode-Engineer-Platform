@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { startAdapter } from '../../apps/adapter/src/main.ts';
 import { sha256, verifyPackage } from '../../apps/adapter/src/plugins/package.ts';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
-import { recoverPythonJobs } from '../../apps/adapter/src/plugins/python.ts';
+import { recoverPythonJobs, runPythonJob } from '../../apps/adapter/src/plugins/python.ts';
 import type { Runtime } from '../../apps/launcher/src/runtime.ts';
 import { KnowledgeStore } from '../../packages/knowledge/src/store.ts';
 import { sampleID, samplePage, samplePlugin } from '../fixtures/plugins/package.ts';
@@ -260,3 +260,34 @@ test('a lost adapter owner stops Python and the next startup retires its staging
     await closed;
   }
 });
+
+// 1.0.54 acceptance: OEP ran with LOCALAPPDATA, TEMP and TMP under a project folder, and every worker failed with
+// isolation-unavailable. Windows gives an AppContainer process folders below the LOCALAPPDATA it inherits, while its
+// profile is always created in the real local app data, so those folders did not exist and the probe saw "not found".
+test('a worker starts when OEP runs with LOCALAPPDATA, TEMP and TMP in other folders, and still cannot write its temp',
+  { timeout: 120_000, skip: process.platform !== 'win32' }, async () => {
+    const root = dataDirectory();
+    const moved = join(root, 'moved-local-app-data');
+    mkdirSync(join(moved, 'Temp'), { recursive: true });
+    const saved = { LOCALAPPDATA: process.env.LOCALAPPDATA, TEMP: process.env.TEMP, TMP: process.env.TMP };
+    const code = readFileSync('tests/fixtures/plugins/temp_probe_worker.py');
+    try {
+      Object.assign(process.env, { LOCALAPPDATA: moved, TEMP: join(moved, 'Temp'), TMP: join(moved, 'Temp') });
+      const seen = await runPythonJob(root, new Map([['payload/temp_probe_worker.py', code]]),
+        { entry: 'temp_probe_worker.py', timeoutMs: 60_000, dependencies: [] }, {}, AbortSignal.timeout(90_000), () => {},
+        async () => null) as Record<string, string | number>;
+      // The worker gets the folders of its own profile, not OEP's.
+      assert.match(String(seen.LOCALAPPDATA), /\\Packages\\oep\.plugin\.[a-f\d]{32}\\AC$/i);
+      for (const name of ['TEMP', 'TMP']) assert.match(String(seen[name]), /\\Packages\\oep\.plugin\.[a-f\d]{32}\\AC\\Temp$/i, name);
+      for (const name of ['LOCALAPPDATA', 'TEMP', 'TMP']) {
+        assert.equal(String(seen[name]).toLowerCase().startsWith(moved.toLowerCase()), false, name);
+      }
+      // Its temp is still not writable: access denied, or the privilege error Windows gives for the profile's label.
+      assert.ok(seen.write === 5 || seen.write === 1314, String(seen.write));
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
