@@ -322,3 +322,27 @@ test('the preview shows MCP environment values and hides only values under secre
     assert.deepEqual(JSON.parse(details).env, env);
   } finally { store.close(); }
 });
+
+/** The offset of a ZIP's end-of-central-directory record. */
+const endRecord = (zip: Uint8Array) => Buffer.from(zip).lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+
+test('ZIP symlink detection reads the same entries as the extractor, whatever the two end-record counts say', () => {
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const symlinkLast = () => zipSync({ 'p/.claude-plugin/plugin.json': [encode('{"name":"p"}'), {}],
+    'p/skills': [encode('C:/outside'), { os: 3, attrs: (0o120777 << 16) >>> 0 }] });
+  // The total count says one entry, but the extractor reads the count of entries on this disk (two): the symlink is found.
+  const hidden = symlinkLast();
+  Buffer.from(hidden.buffer).writeUInt16LE(1, endRecord(hidden) + 10);
+  assert.equal(reason(() => readPluginZip(hidden, 'p.zip')), 'Symlinks and junctions are not supported in a plugin: p/skills');
+  // A count the extractor would stop short with is refused as damaged rather than read in part.
+  const short = zipSync({ 'p/.claude-plugin/plugin.json': encode('{"name":"p"}'), 'p/commands/a.md': encode('A.') });
+  Buffer.from(short.buffer).writeUInt16LE(1, endRecord(short) + 8);
+  assert.equal(reason(() => readPluginZip(short, 'p.zip')), 'The ZIP archive is damaged');
+  // A ZIP64 locator in front of the end record would make the extractor read another directory.
+  const plain = zipSync({ 'p/.claude-plugin/plugin.json': encode('{"name":"p"}') });
+  const at = endRecord(plain);
+  const locator = Buffer.alloc(20);
+  locator.writeUInt32LE(0x07064b50, 0);
+  const zip64 = Buffer.concat([plain.subarray(0, at), locator, plain.subarray(at)]);
+  assert.equal(reason(() => readPluginZip(zip64, 'p.zip')), 'ZIP64 archives are not supported');
+});

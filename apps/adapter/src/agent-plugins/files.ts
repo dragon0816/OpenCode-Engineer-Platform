@@ -146,19 +146,29 @@ export function readPluginFolder(folder: string, options: { skipGit?: boolean } 
 }
 
 type CentralRecord = { name: string; mode: number };
+const utf8Names = new TextDecoder();
 
-/** Lists ZIP entries with their Unix mode, to refuse symlink entries that the extractor would write as plain files. */
+/**
+ * Lists ZIP entries with their Unix mode, to refuse symlink entries that the extractor would write as plain files. It reads
+ * the archive exactly as fflate's unzipSync (0.8) does, so both see the same entries: the last end record within 65558
+ * bytes of the end, the entry count at offset 8 (entries on this disk) and the directory offset at 16, and names decoded
+ * the same way. An archive fflate would read through a ZIP64 record, or whose two entry counts differ, is refused.
+ */
 function centralDirectory(bytes: Uint8Array): CentralRecord[] {
   const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let end = -1;
-  for (let at = view.length - 22; at >= Math.max(0, view.length - 22 - 0xffff); at--) {
-    if (view.readUInt32LE(at) === 0x06054b50) { end = at; break; }
+  if (view.length < 22) throw invalidPlugin('The file is not a ZIP archive');
+  let end = view.length - 22;
+  while (view.readUInt32LE(end) !== 0x06054b50) {
+    if (!end || view.length - end > 65558) throw invalidPlugin('The file is not a ZIP archive');
+    end--;
   }
-  if (end < 0) throw invalidPlugin('The file is not a ZIP archive');
-  const count = view.readUInt16LE(end + 10);
+  const count = view.readUInt16LE(end + 8);
+  const total = view.readUInt16LE(end + 10);
   const size = view.readUInt32LE(end + 12);
   const offset = view.readUInt32LE(end + 16);
-  if (count === 0xffff || size === 0xffffffff || offset === 0xffffffff) throw invalidPlugin('ZIP64 archives are not supported');
+  if ((end >= 20 && view.readUInt32LE(end - 20) === 0x07064b50) || count === 0xffff || size === 0xffffffff || offset === 0xffffffff) {
+    throw invalidPlugin('ZIP64 archives are not supported');
+  }
   if (offset + size > end) throw invalidPlugin('The ZIP archive is damaged');
   const records: CentralRecord[] = [];
   let cursor = offset;
@@ -171,11 +181,16 @@ function centralDirectory(bytes: Uint8Array): CentralRecord[] {
     const host = view.readUInt8(cursor + 5);
     const attributes = view.readUInt32LE(cursor + 38);
     const raw = view.subarray(cursor + 46, cursor + 46 + nameLength);
-    const name = flags & 0x800 ? raw.toString('utf8') : raw.toString('latin1');
+    const name = flags & 0x800 ? utf8Names.decode(raw) : raw.toString('latin1');
     // Only Unix-made archives (host 3) carry a file mode in the high 16 bits.
     records.push({ name, mode: host === 3 ? attributes >>> 16 : 0 });
     cursor += 46 + nameLength + extra + comment;
   }
+  for (const { name, mode } of records) {
+    if ((mode & 0xf000) === 0xa000) throw invalidPlugin(`Symlinks and junctions are not supported in a plugin: ${name.replace(/\/$/, '')}`);
+  }
+  // Checked after the symlink scan so a crafted count still reports the symlink it hid.
+  if (count !== total) throw invalidPlugin('The ZIP archive is damaged');
   return records;
 }
 
@@ -189,9 +204,7 @@ const ignoredZipEntry =(name: string) => name.startsWith('__MACOSX/') || /(?:^|\
  */
 export function readPluginZip(bytes: Uint8Array, filename: string) {
   if (bytes.byteLength > pluginLimits.archiveBytes) throw invalidPlugin(`The ZIP file is larger than ${pluginLimits.archiveBytes / 1024 / 1024} MiB`);
-  for (const { name, mode } of centralDirectory(bytes)) {
-    if ((mode & 0xf000) === 0xa000) throw invalidPlugin(`Symlinks and junctions are not supported in a plugin: ${name.replace(/\/$/, '')}`);
-  }
+  centralDirectory(bytes);
   const count = budget();
   let declared = 0;
   let extracted: Record<string, Uint8Array>;
