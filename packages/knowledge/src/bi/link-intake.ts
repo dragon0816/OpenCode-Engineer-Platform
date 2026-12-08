@@ -23,6 +23,9 @@ for (const [octets, bits] of [
   [[224, 0, 0, 0], 3],
 ] as const) blocked.addSubnet(octets.join('.'), bits);
 
+/** IANA special-use IPv4 addresses (private, loopback, link-local, shared, documentation, multicast and reserved). */
+export const specialIpv4 = (address: string) => blocked.check(address);
+
 export async function pinIpv4(hostname: string, allowLocal: boolean, signal: AbortSignal) {
   signal.throwIfAborted();
   const abort = Promise.withResolvers<never>();
