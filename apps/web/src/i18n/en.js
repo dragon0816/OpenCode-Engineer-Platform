@@ -4228,7 +4228,7 @@ export default {
   'agentPlugins.mcp-headers': 'Headers: {names}',
   'agentPlugins.mcp-settings': 'Uses settings: {names} (filled in when the plugin is enabled on an agent)',
   'agentPlugins.setting-sensitive': 'Secret value, entered securely and kept in Windows Credential Manager.',
-  'agentPlugins.skill-preprocessing': 'This Skill contains !` commands; OEP does not run them and shows them as written.',
+  'agentPlugins.skill-preprocessing': 'Contains !` commands; OEP does not run them and shows them as written.',
   'agentPlugins.agent-ignored': 'Plugin agent templates ignore these fields: {fields}',
   'agentPlugins.hooks-heading': 'Hooks (not supported yet)',
   'agentPlugins.hooks-note': 'This version of OEP does not run plugin hooks. Everything else in the plugin works.',

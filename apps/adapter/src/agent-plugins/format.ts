@@ -34,6 +34,8 @@ const defaultComponents = ['skills/', 'commands/', 'agents/', 'hooks/hooks.json'
 const downloaders = new Set(['npx', 'uvx', 'pipx', 'bunx', 'pnpx']);
 export const frontmatterPattern = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const decoder = new TextDecoder('utf-8', { fatal: true });
+/** Claude Code runs `!`command`` anywhere in a Skill or command body, and ```! blocks, before the model sees it. */
+const preprocessingPattern = /!`|^[ \t]*```!/m;
 
 type Record_ = Record<string, unknown>;
 const isRecord = (value: unknown): value is Record_ => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -225,7 +227,7 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
       ...(fields['user-invocable'] === false && { userInvocable: false }),
       ...(fields['disable-model-invocation'] === true && { modelInvocation: false }),
       ...(optionalString(fields['argument-hint']) && { argumentHint: optionalString(fields['argument-hint']) }),
-      ...(/^!`|^```!/m.test(body) && { preprocessing: true }),
+      ...(preprocessingPattern.test(body) && { preprocessing: true }),
       ...(hooks !== undefined && { hooks: true }),
       resources: under(folder).filter(file => !same(file, path)).length,
     }, path);
@@ -250,10 +252,11 @@ export function parsePlugin(files: PluginFiles, fallbackName: string): ParsedPlu
   const markdownUnder = (folder: string, recursive: boolean) => under(folder)
     .filter(file => /\.md$/i.test(file) && (recursive || same(parentOf(file), folder)));
   function addCommand(path: string, commandName: string) {
-    const { fields } = frontmatter(path, 'command');
+    const { fields, body } = frontmatter(path, 'command');
     const hooks = frontmatterHooks(fields);
     if (hooks !== undefined) componentHooks.push({ kind: 'command', name: commandName, hooks });
     add('command', commandName, 'available', { path, ...(hooks !== undefined && { hooks: true }),
+      ...(preprocessingPattern.test(body) && { preprocessing: true }),
       ...(optionalString(fields.description) && { description: optionalString(fields.description) }),
       ...(optionalString(fields['argument-hint']) && { argumentHint: optionalString(fields['argument-hint']) }) }, path);
   }

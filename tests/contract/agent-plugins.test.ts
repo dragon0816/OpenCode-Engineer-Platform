@@ -285,3 +285,15 @@ test('hooks in Skill, command and agent frontmatter are listed as hooks and remo
   assert.equal(text('skills/s/notes.md'), 'Not a component.\n');
   for (const path of [...view.keys()].filter(item => item.endsWith('.md'))) assert.doesNotMatch(text(path), /hooks/i, path);
 });
+
+test('inline !` preprocessing is found anywhere in a line, in Skills and in commands', () => {
+  const plugin = parsePlugin(files({
+    'skills/inline/SKILL.md': '---\ndescription: I.\n---\nThe branch is !`git branch --show-current` today.\n',
+    'skills/plain/SKILL.md': '---\ndescription: P.\n---\nNo commands here.\n',
+    'commands/status.md': '---\ndescription: S.\n---\nStatus: !`git status --short`\n',
+    'commands/fenced.md': 'Run:\n  ```!\n  git log -1\n  ```\n',
+    'commands/plain.md': 'Just text with `code`.\n',
+  }), 'preprocessing');
+  assert.deepEqual(plugin.components.filter(item => item.details.preprocessing).map(({ kind, name }) => `${kind}:${name}`),
+    ['skill:inline', 'command:fenced', 'command:status']);
+});

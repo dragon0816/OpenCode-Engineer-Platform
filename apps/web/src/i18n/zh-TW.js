@@ -4228,7 +4228,7 @@ export default {
   'agentPlugins.mcp-headers': '標頭：{names}',
   'agentPlugins.mcp-settings': '使用設定值：{names}（在智能體啟用外掛時填寫）',
   'agentPlugins.setting-sensitive': '機密值，會以安全方式輸入並存放在 Windows 認證管理員。',
-  'agentPlugins.skill-preprocessing': '這個 Skill 含有 !` 指令；OEP 不會執行，會照原文顯示。',
+  'agentPlugins.skill-preprocessing': '含有 !` 指令；OEP 不會執行，會照原文顯示。',
   'agentPlugins.agent-ignored': '外掛智能體範本不使用這些欄位：{fields}',
   'agentPlugins.hooks-heading': 'Hook（尚未支援）',
   'agentPlugins.hooks-note': '這個版本的 OEP 不會執行外掛的 Hook。其他部分照常使用。',
