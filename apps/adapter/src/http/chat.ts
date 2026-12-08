@@ -1076,7 +1076,9 @@ export class ChatService {
         if (!item || run.unsubmitted && routed.some(record => record.state === 'follow-up' && record.runId === run.id)) continue;
         messages.push({ id: run.submissionID!, role: 'user', text: this.runtime.redact(item.text), runId: run.id,
           createdAt: run.createdAt, reply: this.store.reply(run.id) });
-        const text = run.state === 'verified' || run.state === 'cancelled' || run.state === 'indeterminate' ? item.reply : run.state === 'running' ? this.externalReplies.get(run.id) : undefined;
+        // A failed turn keeps the reply the helper gave, for example when its edits could not be staged afterwards
+        // (1.0.54 acceptance); the page shows the error under it.
+        const text = run.state === 'running' ? this.externalReplies.get(run.id) : item.reply;
         if (text) messages.push({ id: run.id + '-external-reply', role: 'assistant',
           text: this.safeReply(text), runId: run.id, createdAt: run.finishedAt ?? run.createdAt });
       }
@@ -2015,6 +2017,8 @@ export class ChatService {
     const timing = new ExternalTiming();
     let executionSignal = signal;
     let documentEvidence: NonNullable<RunRecord['projectMemory']> | undefined;
+    // The helper's complete reply, once it finished: kept when a later step of the turn fails.
+    let finalReply: string | undefined;
     Object.assign(timing.values, item.timings);
     const acceptedMs = timing.values.totalMs;
     timing.add('queueMs', Date.now() - run.createdAt);
@@ -2116,6 +2120,7 @@ export class ChatService {
       const { copyDirectory, changes, manifestSha256, proposed } = result;
       const asked = helperPathRequest(result.reply, this.root, initial);
       const reply = this.safeReply((asked ? asked.reply : result.reply).slice(0, 24_000));
+      finalReply = reply;
       let applied: string[] | undefined;
       let pendingReview: RunRecord['delegationProjectReviews'];
       // runInSeat returned the model seat. runTurn still owns the project writer until the changes and receipt settle.
@@ -2168,7 +2173,7 @@ export class ChatService {
             code: issue.code, ...(issue.detail && { detail: issue.detail }), ...issue.diagnostics }) + '\n');
         } catch { /* The run record keeps the same information. */ }
       }
-      const partial = this.externalReplies.get(run.id);
+      const partial = finalReply ?? this.externalReplies.get(run.id);
       const prior = this.store.get(run.id);
       this.store.change(run.id, state, { finishedAt: Date.now(), ...(state === 'failed' && prior.state === 'accepted' && { unsubmitted: true }),
         ...(documentEvidence && state !== 'indeterminate' && prior.state !== 'accepted' &&

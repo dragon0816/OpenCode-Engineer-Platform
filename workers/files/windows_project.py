@@ -74,43 +74,84 @@ def replace(root, expected, relative, request):
            or re.match(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)", part, re.I) for part in parts):
         raise ValueError("Invalid path component")
     previous, after = request["before"], request["after"]
+    # For a new file: how many of its deepest parent folders to create. For a removed file: how many of them to remove
+    # again while they are empty. The adapter derives the number from the state recorded when the change was proposed.
+    folders = request.get("folders", 0)
     data = base64.b64decode(after, validate=True) if after is not None else None
     if ((previous is not None and not re.fullmatch(r"[a-f0-9]{64}", previous))
-            or (data is not None and len(data) > FILE_LIMIT)):
+            or (data is not None and len(data) > FILE_LIMIT)
+            or type(folders) is not int or not 0 <= folders < len(parts)
+            or folders and (previous is None) == (data is None)):
         raise ValueError("Invalid expected content")
 
-    with ExitStack() as stack:
-        parent = stack.enter_context(pinned(root, expected))
-        directory = root
-        parent_inode = expected
-        for part in parts[:-1]:
-            parent = stack.enter_context(child(parent, part, True))
-            directory = ntpath.join(directory, part)
-            parent_inode = inode(verify(parent, directory, True, exact=True))
-        name = parts[-1]
-        if previous is None:
-            if data is not None:
-                publish(directory, name, data, parent_inode, maximum=FILE_LIMIT, external=True)
-            return
-        with child(parent, name, False, modify=True) as handle:
-            info = verify(handle, ntpath.join(directory, name), False, exact=True)
-            size = info.size_hi << 32 | info.size_lo
-            if size > FILE_LIMIT:
-                raise ValueError("File too large")
-            buffer = c.create_string_buffer(max(size, 1))
-            count = w.DWORD()
-            check(read_file(handle, buffer, size, c.byref(count), None))
-            if count.value != size or hashlib.sha256(buffer.raw[:size]).hexdigest() != previous:
-                raise ValueError("File changed")
-            if data is None:
-                check(set_info(handle, 4, c.byref(w.BOOL(True)), c.sizeof(w.BOOL)))
+    created = 0
+    try:
+        with ExitStack() as stack:
+            parent = stack.enter_context(pinned(root, expected))
+            directory = root
+            parent_inode = expected
+            for index, part in enumerate(parts[:-1]):
+                # FILE_CREATE fails when the name exists: a folder that appeared since the proposal is a conflict, never
+                # reused. A new folder gets the same name, type and reparse checks as an existing one.
+                make = previous is None and index >= len(parts) - 1 - folders
+                parent = stack.enter_context(child(parent, part, True, create=make))
+                created += make
+                directory = ntpath.join(directory, part)
+                parent_inode = inode(verify(parent, directory, True, exact=True))
+            name = parts[-1]
+            if previous is None:
+                if data is not None:
+                    publish(directory, name, data, parent_inode, maximum=FILE_LIMIT, external=True)
                 return
-            check(seek(handle, 0, None, 0))
-            check(write_file(handle, data, len(data), c.byref(count), None))
-            if count.value != len(data):
-                raise ValueError("Incomplete write")
-            check(end_file(handle))
-            check(flush(handle))
+            removed = change_file(parent, ntpath.join(directory, name), name, previous, data)
+    except BaseException:
+        remove_empty_folders(root, expected, parts[:-1], created)
+        raise
+    if removed:
+        remove_empty_folders(root, expected, parts[:-1], folders)
+
+
+def change_file(parent, path, name, previous, data):
+    """Replaces or removes an existing file after checking its content. True when the file was removed."""
+    with child(parent, name, False, modify=True) as handle:
+        info = verify(handle, path, False, exact=True)
+        size = info.size_hi << 32 | info.size_lo
+        if size > FILE_LIMIT:
+            raise ValueError("File too large")
+        buffer = c.create_string_buffer(max(size, 1))
+        count = w.DWORD()
+        check(read_file(handle, buffer, size, c.byref(count), None))
+        if count.value != size or hashlib.sha256(buffer.raw[:size]).hexdigest() != previous:
+            raise ValueError("File changed")
+        if data is None:
+            check(set_info(handle, 4, c.byref(w.BOOL(True)), c.sizeof(w.BOOL)))
+            return True
+        check(seek(handle, 0, None, 0))
+        check(write_file(handle, data, len(data), c.byref(count), None))
+        if count.value != len(data):
+            raise ValueError("Incomplete write")
+        check(end_file(handle))
+        check(flush(handle))
+        return False
+
+
+def remove_empty_folders(root, expected, parents, count):
+    """Removes up to `count` of the deepest `parents`, deepest first, and stops at the first one that is not empty."""
+    for depth in range(len(parents), len(parents) - count, -1):
+        try:
+            with ExitStack() as stack:
+                parent = stack.enter_context(pinned(root, expected))
+                directory = root
+                for part in parents[:depth - 1]:
+                    parent = stack.enter_context(child(parent, part, True))
+                    directory = ntpath.join(directory, part)
+                    verify(parent, directory, True, exact=True)
+                with child(parent, parents[depth - 1], True, modify=True) as folder:
+                    verify(folder, ntpath.join(directory, parents[depth - 1]), True, exact=True)
+                    # Windows refuses to delete a folder that is not empty, and one another program holds open.
+                    check(set_info(folder, 4, c.byref(w.BOOL(True)), c.sizeof(w.BOOL)))
+        except (OSError, ValueError):
+            return
 
 
 def file_parts(relative):

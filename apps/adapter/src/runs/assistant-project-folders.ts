@@ -46,7 +46,12 @@ type Source = 'workflow' | 'helper' | 'terminal';
 type Origin = 'local' | 'remote';
 export type ChangeFile = { path: string; before: string | null; after: Uint8Array | null };
 type Image = { sha256: string; content: string };
-type ProjectFile = { path: string; before: Image | null; after: Image | null };
+/**
+ * `folders`: for a file that did not exist, how many of its parent folders did not exist either when the change was
+ * proposed (the deepest ones). Apply creates exactly these and refuses when one of them has appeared since; undo removes
+ * them again while they are empty. Absent means every parent folder existed.
+ */
+type ProjectFile = { path: string; before: Image | null; after: Image | null; folders?: number };
 type Regeneration = { workflowId: string; parameters: Record<string, unknown> } |
   { sessionId: string; projectFiles: string[]; task: string; runId?: string };
 type Proposal = { id: string; agent_id: string; binding_revision: number; binding_identity: string;
@@ -188,20 +193,35 @@ function image(bytes: Uint8Array): Image {
   return { sha256: digest(bytes), content: Buffer.from(bytes).toString('base64') };
 }
 
-function readImage(root: string, name: string): Image | null {
+/**
+ * Reads a project file as it is now. A file that does not exist reads as null, together with how many of its parent
+ * folders are missing as well: a helper may create a file in folders it creates (1.0.54 acceptance, a new
+ * `plugins/<name>/` folder). The nearest existing folder gets the same checks as the direct parent of a new file
+ * (a real directory inside the project, no link or reparse point); anything else is a conflict.
+ */
+function inspectImage(root: string, name: string): { image: Image | null; folders: number } {
   const path = projectPath(root, name);
-  try {
-    try { lstatSync(path); }
+  const missing = (item: string) => {
+    try { lstatSync(item); return false; }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        checkDirectory(dirname(path));
-        return null;
-      }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
       throw error;
     }
-    return image(openWorkspaceFile(root, name, fileLimit).data);
+  };
+  try {
+    if (!missing(path)) return { image: image(openWorkspaceFile(root, name, fileLimit).data), folders: 0 };
+    let parent = dirname(path);
+    let folders = 0;
+    while (pathKey(parent) !== pathKey(root) && contains(pathKey(root), pathKey(parent)) && missing(parent)) {
+      folders++;
+      parent = dirname(parent);
+    }
+    checkDirectory(parent);
+    return { image: null, folders };
   } catch { throw conflict(); }
 }
+
+const readImage = (root: string, name: string) => inspectImage(root, name).image;
 
 function checkedProject(binding: Binding, dataRoot: string, grant: Grant, check: () => void, report?: (issue: FolderIssue) => void) {
   check();
@@ -459,11 +479,11 @@ export function verifyProjectProposal(binding: BindingWithDocuments, dataRoot: s
     check();
     if (reservedDocumentPath(path, binding.documentRoots) || seen.has(pathKey(path)) || after && after.byteLength > fileLimit) throw invalid();
     seen.add(pathKey(path));
-    const previous = readImage(root, path);
+    const { image: previous, folders } = inspectImage(root, path);
     if ((previous?.sha256 ?? null) !== before) throw conflict();
     size += (previous?.content.length ?? 0) + (after?.byteLength ?? 0) * 4 / 3;
     if (size > changeLimit) throw invalid();
-    return { path, before: previous, after: after === null ? null : image(after) };
+    return { path, before: previous, after: after === null ? null : image(after), ...(folders && { folders }) };
   });
 }
 
@@ -473,22 +493,40 @@ export function prepareProjectEdit(binding: BindingWithDocuments, dataRoot: stri
   if (binding.mode === 'direct' && !gitRoot(root)) throw new HttpError(400, 'project-folder-git-required');
   const before = action === 'apply' ? 'before' : 'after';
   const after = action === 'apply' ? 'after' : 'before';
-  return files.filter((file) => {
+  return files.flatMap((file) => {
     check();
-    const current = readImage(root, file.path)?.sha256 ?? null;
-    if (interrupted && current === (file[after]?.sha256 ?? null)) return false;
-    if ((action === 'apply' && reservedDocumentPath(file.path, binding.documentRoots)) || current !== (file[before]?.sha256 ?? null)) throw new HttpError(409, 'project-file-conflict', { path: file.path });
-    return true;
+    const { image: present, folders } = inspectImage(root, file.path);
+    const current = present?.sha256 ?? null;
+    if (interrupted && current === (file[after]?.sha256 ?? null)) return [];
+    const fileConflict = () => new HttpError(409, 'project-file-conflict', { path: file.path });
+    if ((action === 'apply' && reservedDocumentPath(file.path, binding.documentRoots)) || current !== (file[before]?.sha256 ?? null)) throw fileConflict();
+    if (action === 'revert' || file.before || !file.after) return [file];
+    // A folder the change is to create must still be missing: one that appeared since the proposal belongs to someone
+    // else. An interrupted apply may have created some of them already.
+    const expected = file.folders ?? 0;
+    if (interrupted ? folders > expected : folders !== expected) throw fileConflict();
+    const { folders: _, ...rest } = file;
+    return [folders ? { ...rest, folders } : rest];
   });
 }
+
+/** The parent folders of a project path, outermost first: `a/b/c.txt` has `a` and `a/b`. */
+const parentFolders = (path: string) => path.split('/').slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join('/'));
 
 export function writeProjectEdit(binding: Pick<Binding, 'path' | 'identity'>, files: ProjectFile[], action: 'apply' | 'revert', check: () => void) {
   const before = action === 'apply' ? 'before' : 'after';
   const after = action === 'apply' ? 'after' : 'before';
   const done: ProjectFile[] = [];
+  // Folders created by earlier files of this change: a second new file in a new folder creates nothing.
+  const created = new Set<string>();
   const write = (file: ProjectFile, from: Image | null, to: Image | null) => {
     if ((from?.sha256 ?? null) === (to?.sha256 ?? null)) return;
-    projectWorker('write', [binding.path, binding.identity, file.path], JSON.stringify({ before: from?.sha256 ?? null, after: to?.content ?? null }));
+    // Creating a file creates its missing folders; removing it removes them again while they are empty.
+    const chain = file.folders ? parentFolders(file.path).slice(-file.folders) : [];
+    const folders = from ? to ? 0 : chain.length : chain.filter(folder => !created.has(pathKey(folder))).length;
+    projectWorker('write', [binding.path, binding.identity, file.path],
+      JSON.stringify({ before: from?.sha256 ?? null, after: to?.content ?? null, ...(folders && { folders }) }));
+    for (const folder of chain) if (to) created.add(pathKey(folder)); else created.delete(pathKey(folder));
   };
   try {
     for (const file of files) {
