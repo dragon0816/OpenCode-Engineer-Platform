@@ -11,6 +11,7 @@ import { RoutedMessages } from '../../apps/adapter/src/runs/routed-messages.ts';
 import { verifyWorkItems } from '../../apps/adapter/src/runs/work-items.ts';
 import { verifyDelegations } from '../../apps/adapter/src/runs/delegation-schema.ts';
 import { verifyBudgetChoice } from '../../apps/adapter/src/runs/delegation-ledger.ts';
+import { verifySubagentRuns } from '../../apps/adapter/src/runs/subagent-ledger.ts';
 import { verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from '../../apps/adapter/src/runs/external-schema.ts';
 import { verifyReferences } from '../../apps/adapter/src/runs/reference-ledger.ts';
 import { legacyAllowlistRef, legacyChannelAccounts, legacyChannels, telegramCredentialRef, verifyTelegramSettings } from '../../apps/adapter/src/channels/accounts.ts';
@@ -21,7 +22,7 @@ import { biOwnershipTables, legacyBiOwnership, openBiChannelStore, verifyBiOwner
 import { dataMigrations } from './data-migrations.ts';
 import { assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, externalHelperLimitsVersion, hostGrantsVersion,
   kbGitVersion, modelNotesVersion, pluginEventsVersion, pluginIntakeVersion, projectFoldersVersion, projectLocationsVersion, projectsRootVersion, projectSettingsVersion,
-  agentOrchestrationVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, chatWorkflowPreviewsVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
+  agentOrchestrationVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, chatWorkflowPreviewsVersion, subagentRunsVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, routedMessagesVersion, scheduledTasksVersion, sessionModelUpdatesVersion,
   shareInstallationsVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { BusinessCards } from '../../apps/adapter/src/runs/business-card-store.ts';
@@ -327,6 +328,7 @@ const webV43Empty = new Set(['web_conversation_models', 'web_assistant_helper_mo
 const webV44Empty = new Set(['agent_orchestration_choices']);
 const webV45Empty = new Set(['agent_plugins', 'agent_plugin_components']);
 const webV46Empty = new Set(['agent_plugin_skills', 'agent_plugin_settings']);
+const webV48Empty = new Set(['subagent_runs']);
 const knowledgeV2Empty = new Set(['vault_classifications']);
 const knowledgeV4Empty = new Set(['published_imports']);
 const knowledgeV5Empty = new Set(['review_card_decisions']);
@@ -414,7 +416,7 @@ async function verifyNewCentralStore(name, next, before) {
     const empty = new Set(['runs', 'run_events', ...webAdditions, ...webV3Empty, ...webV5Empty, ...webV6Empty,
       ...webV7Empty, ...webV8Empty, ...webV9Empty, ...webV10Empty, ...webV12Empty, ...webV13Empty, ...webV14Empty, ...webV15Empty,
       ...webV16Empty, ...webV17Empty, ...webV18Empty, ...webV19Empty, ...webV21Empty, ...webV22Empty, ...webV23Empty, ...webV24Empty,
-      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty, ...webV35Empty, ...webV37Empty, ...webV38Empty, ...webV39Empty, ...webV40Empty, ...webV41Empty, ...webV43Empty, ...webV44Empty, ...webV45Empty, ...webV46Empty]);
+      ...webV26Empty, ...webV27Empty, ...webV28Empty, ...webV29Empty, ...webV30Empty, ...webV31Empty, ...webV33Empty, ...webV34Empty, ...webV35Empty, ...webV37Empty, ...webV38Empty, ...webV39Empty, ...webV40Empty, ...webV41Empty, ...webV43Empty, ...webV44Empty, ...webV45Empty, ...webV46Empty, ...webV48Empty]);
     verifyEmptyAdditions(name, next.counts, empty);
     if (Object.keys(next.counts).some((table) => table !== 'channel_accounts' && table !== 'agent_workbook_settings' &&
         !empty.has(table) && !Object.hasOwn(seeds, table) && !Object.hasOwn(schedules, table))) {
@@ -531,6 +533,7 @@ async function reconcileUpgrade() {
     const addAgentPlugins = file === 'web.sqlite' && prior.userVersion < agentPluginsVersion && next.userVersion >= agentPluginsVersion;
     const addAgentPluginBindings = file === 'web.sqlite' && prior.userVersion < agentPluginBindingsVersion &&
       next.userVersion >= agentPluginBindingsVersion;
+    const addSubagentRuns = file === 'web.sqlite' && prior.userVersion < subagentRunsVersion && next.userVersion >= subagentRunsVersion;
     const seedKnowledge = knowledge && [0, 1].includes(prior.userVersion) && next.userVersion >= 2;
     const seedBi = knowledge && [0, 1, 2].includes(prior.userVersion) && next.userVersion >= 3;
     const addPublishedImports = knowledge && prior.userVersion < importedKnowledgeVersion && next.userVersion >= importedKnowledgeVersion;
@@ -603,6 +606,7 @@ async function reconcileUpgrade() {
         if (addOrchestrationChoices) verifyEmptyAdditions(name, next.counts, webV44Empty);
         if (addAgentPlugins) verifyEmptyAdditions(name, next.counts, webV45Empty);
         if (addAgentPluginBindings) verifyEmptyAdditions(name, next.counts, webV46Empty);
+        if (addSubagentRuns) verifyEmptyAdditions(name, next.counts, webV48Empty);
         if (file === 'web.sqlite' && next.userVersion >= projectAclPendingVersion &&
             !columnsOf(oldDb, 'assistant_project_grants').includes('path')) {
           if (newDb.prepare(`SELECT 1 FROM assistant_project_grants AS grant_record
@@ -648,6 +652,7 @@ async function reconcileUpgrade() {
               !(addOrchestrationChoices && webV44Empty.has(table)) &&
               !(addAgentPlugins && webV45Empty.has(table)) &&
               !(addAgentPluginBindings && webV46Empty.has(table)) &&
+              !(addSubagentRuns && webV48Empty.has(table)) &&
               !(addPublishedImports && knowledgeV4Empty.has(table)) && !(addCardDecisions && knowledgeV5Empty.has(table)) &&
               !(addConversionReviews && knowledgeV6Empty.has(table)) && !(addIntroductions && knowledgeV7Empty.has(table)) &&
               !(addWorkingDeletions && knowledgeV8Empty.has(table)) && !(addGitEditions && knowledgeV9Empty.has(table)) &&
@@ -710,6 +715,7 @@ async function reconcileUpgrade() {
             newDb.prepare('SELECT plugin, key, value FROM agent_plugin_settings LIMIT 0');
           }
           if (next.userVersion >= agentPluginInstallKeysVersion) newDb.prepare('SELECT install_key FROM agent_plugins LIMIT 0');
+          if (next.userVersion >= subagentRunsVersion) verifySubagentRuns(newDb);
         }
         if (knowledge && next.userVersion >= 3) verifyBiOwnership(newDb);
         if (knowledge && next.userVersion >= importedKnowledgeVersion) verifyPublishedImports(newDb);

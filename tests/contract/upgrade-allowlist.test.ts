@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { WebStore } from '../../apps/adapter/src/runs/web-store.ts';
-import { agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
+import { agentPluginBindingsVersion, agentPluginInstallKeysVersion, agentPluginsVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, projectAclPendingVersion, subagentRunsVersion, webLedgerVersion } from '../../apps/adapter/src/runs/ledger.ts';
 import { legacyAgentRows, migrateAgentLedger } from '../../apps/adapter/src/runs/agent-ledger.ts';
 import { migrateChannelAccounts } from '../../apps/adapter/src/channels/accounts.ts';
 import { migrateDelegations } from '../../apps/adapter/src/runs/delegation-schema.ts';
@@ -62,7 +62,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
   new KnowledgeStore(knowledge).close();
   const historical = [
     { file: web, prior: 26, latest: webLedgerVersion,
-      tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 44, 45, 46].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
+      tables: [27, 28, 29, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 44, 45, 46, 48].flatMap(version => allowedEmptyTables(`webV${version}Empty`)) },
     { file: knowledge, prior: 6, latest: knowledgeSchemaVersion,
       tables: [7, 8, 9, 11].flatMap(version => allowedEmptyTables(`knowledgeV${version}Empty`)) },
   ];
@@ -95,7 +95,7 @@ test('fresh stores and the 1.0.14 upgrade converge on the current Web and knowle
 
 test('Web schemas 41, 42 and 43 converge to the current schema and reconcile with their rollback backups', (t) => {
   assert.deepEqual([projectAclPendingVersion, antigravityCliVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion,
-    agentPluginBindingsVersion, agentPluginInstallKeysVersion, webLedgerVersion], [41, 42, 43, 44, 45, 46, 47, 47]);
+    agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, webLedgerVersion], [41, 42, 43, 44, 45, 46, 47, 48, 48]);
   const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v41-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const pending = ['synthetic-project', join(root, 'synthetic-project'), '1:2:3', null, '{}'] as const;
@@ -249,6 +249,26 @@ test('Web schema 46 keeps its installed plugins at 47 with no install key, so th
     using db = new DatabaseSync(file);
     assert.deepEqual({ ...db.prepare('SELECT name, install_key FROM agent_plugins').get() }, { name: 'synthetic-notes', install_key: null });
   }
+  run(snapshot, ['reconcile-upgrade', data, copy]);
+});
+
+test('Web schema 47 gains the empty sub-agent table at 48 and reconciles with its rollback backup', (t) => {
+  const root = mkdtempSync(join(process.env.OEP_DATA_DIR ?? tmpdir(), 'schema-v48-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, 'data');
+  const copy = join(root, 'backup');
+  mkdirSync(data);
+  const file = join(data, 'web.sqlite');
+  new WebStore(file).close();
+  {
+    using db = new DatabaseSync(file);
+    db.exec('DROP TABLE subagent_runs');
+    db.exec(`PRAGMA user_version=${agentPluginInstallKeysVersion}`);
+  }
+  backup(data, copy);
+  const { before, after } = JSON.parse(migrate(data))['web.sqlite'];
+  assert.deepEqual([before.userVersion, after.userVersion], [47, webLedgerVersion]);
+  assert.deepEqual([before.counts.subagent_runs, after.counts.subagent_runs], [undefined, 0]);
   run(snapshot, ['reconcile-upgrade', data, copy]);
 });
 

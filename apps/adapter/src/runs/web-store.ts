@@ -17,7 +17,7 @@ import type { SessionOrigin } from '../opencode/permissions.ts';
 import { agentOrchestrationVersion, antigravityCliVersion, assistantSettingsVersion, attentionVersion, businessCardsVersion, capabilitiesVersion, capabilityRevisionsVersion, chatWorkflowPreviewsVersion, cursorAgentVersion,
   externalHelperLimitsVersion, geminiCliVersion, kbGitVersion, Ledger, modelNotesVersion, projectFoldersVersion, projectsRootVersion, projectSettingsVersion, shareInstallationsVersion, telegramChatLedgerVersion,
   hostGrantsVersion, pluginEventsVersion, pluginIntakeVersion, projectLocationsVersion, scheduledTasksVersion,
-  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
+  terminalProjectChangesVersion, routedMessagesVersion, sessionModelUpdatesVersion, modelPickerVersion, orchestrationChoicesVersion, agentPluginsVersion, agentPluginBindingsVersion, agentPluginInstallKeysVersion, subagentRunsVersion, webLedgerVersion, webToolsVersion, workbookCapabilityVersion,
   workflowFormsVersion, workflowRunsVersion } from './ledger.ts';
 import { migrateScheduledTasks, ScheduledTaskStore } from './scheduled-task-store.ts';
 import { AgentPluginRegistry, migrateAgentPluginBindings, migrateAgentPluginInstallKeys, migrateAgentPlugins, verifyAgentPlugins } from '../agent-plugins/registry.ts';
@@ -28,6 +28,7 @@ import { RoutedMessages } from './routed-messages.ts';
 import { defaultTurnConcurrency } from '../opencode/model-seat.ts';
 import { migrateDelegations, verifyDelegations } from './delegation-schema.ts';
 import { DelegationLedger, migrateBudgetChoice, verifyBudgetChoice } from './delegation-ledger.ts';
+import { migrateSubagentRuns, SubagentLedger, verifySubagentRuns } from './subagent-ledger.ts';
 import { migrateAgentModelSources, migrateAntigravityCli, migrateCursorAgent, migrateExternalHelperLimits, migrateExternalHelpers, migrateGeminiCli, verifyAgentModelSources, verifyExternalHelperLimits, verifyExternalHelpers } from './external-schema.ts';
 import { ExternalLedger, externalProvider, type Provider } from './external-ledger.ts';
 import type { ModelSelection } from './helper-models.ts';
@@ -214,6 +215,7 @@ export class WebStore extends Ledger {
   private readonly executionChanges = new Set<() => void>();
   private readonly centralWorkItems?: WorkItems;
   private readonly centralDelegations?: DelegationLedger;
+  private readonly centralSubagents?: SubagentLedger;
   private readonly centralExternal?: ExternalLedger;
   readonly references?: ReferenceLedger;
   readonly assistantProjects?: ProjectFolders;
@@ -281,6 +283,7 @@ export class WebStore extends Ledger {
         if (!telegram && version < agentPluginsVersion) migrateAgentPlugins(db);
         if (!telegram && version < agentPluginBindingsVersion) migrateAgentPluginBindings(db);
         if (!telegram && version < agentPluginInstallKeysVersion) migrateAgentPluginInstallKeys(db);
+        if (!telegram && version < subagentRunsVersion) migrateSubagentRuns(db);
       },
       verify(db) {
         verifyAgentLedger(db, file, telegram);
@@ -325,6 +328,7 @@ export class WebStore extends Ledger {
           db.prepare('SELECT provider, model FROM web_model_favorites LIMIT 0');
           db.prepare('SELECT agent_id, enabled FROM agent_orchestration_choices LIMIT 0');
           verifyAgentPlugins(db);
+          verifySubagentRuns(db);
         }
       },
     });
@@ -332,6 +336,7 @@ export class WebStore extends Ledger {
     if (!telegram) {
       this.centralWorkItems = new WorkItems(this.db);
       this.centralDelegations = new DelegationLedger(this.db, this.centralWorkItems);
+      this.centralSubagents = new SubagentLedger(this.db);
       this.centralExternal = new ExternalLedger(this.db);
       this.references = new ReferenceLedger(this.db, (work) => this.transaction(work));
       this.assistantProjects = new ProjectFolders(this.db, dirname(file), (work) => this.transaction(work), (event) => this.auditSettings(event));
@@ -461,6 +466,12 @@ export class WebStore extends Ledger {
   get delegations() {
     if (!this.centralDelegations) throw new Error('Delegations are stored in the central Web ledger');
     return this.centralDelegations;
+  }
+
+  /** Run-scoped sub-agents: plugin agents on Gateway turns (PROPOSAL_APPLICATIONS_AND_PLUGINS C.5). */
+  get subagents() {
+    if (!this.centralSubagents) throw new Error('Sub-agents are stored in the central Web ledger');
+    return this.centralSubagents;
   }
 
   get external() {
