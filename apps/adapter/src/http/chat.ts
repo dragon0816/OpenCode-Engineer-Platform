@@ -675,6 +675,19 @@ export class ChatService {
     return !disabled && this.ledger.knowledgeSettings().toolbox ? this.ledger.executionKnowledgeReads(agentID, workspaceID) : [];
   }
 
+  /**
+   * `/plugin:command args` from the composer or a channel, for a Gateway agent that has the plugin enabled: OEP expands
+   * the command and sends the result as the message (PROPOSAL_APPLICATIONS_AND_PLUGINS C.3). Anything else is unchanged.
+   */
+  private pluginCommand(session: WebSession, input: Turn): Turn {
+    const bindings = this.ledger.pluginBindings;
+    if (!bindings || !input.text.startsWith('/')) return input;
+    const owner = this.store.sessionOwner(session);
+    if (!owner || this.ledger.conversationModel(session, owner.agentID).provider !== 'gateway') return input;
+    const text = bindings.expand(owner.agentID, input.text);
+    return text ? { ...input, text } : input;
+  }
+
   private executionOwner(session: WebSession, channel?: Destination, delegated = false) {
     const owner = this.store.sessionOwner(session);
     const origin: SessionOrigin = delegated ? 'delegation' : channel ? 'channel' : 'web';
@@ -1181,6 +1194,7 @@ export class ChatService {
 
   async submit(session: WebSession, input: Turn, reply?: { id: string; text: string }, channel?: Destination,
     lease?: TurnLease, signal = lease?.signal ?? AbortSignal.timeout(30_000), pair?: Pairing, onAccept?: (run: RunRecord) => void): Promise<SubmitResult> {
+    input = this.pluginCommand(session, input);
     const hash = createHash('sha256').update(JSON.stringify({ ...input, externalConfirmation: undefined })).digest('hex');
     const existing = this.store.turn(session.id, input.id);
     // A message OEP already has is answered with what it has, also while the conversation's model is being changed: the
@@ -2838,6 +2852,9 @@ export class ChatService {
           !rejectedTools.has(action) && !(action === 'skill' && rejectedNames.has(resource))),
       } : scope;
       const scope = projectedScope(admitted);
+      // One OpenCode server serves every agent and can list a Skill that another agent's workspace projected (a plugin
+      // Skill, PROPOSAL_APPLICATIONS_AND_PLUGINS C.2): the catalog the model sees keeps only this turn's Skills.
+      const hiddenSkills = new Set([...rejectedNames, ...this.ledger.capabilityLibrary().catalogNames().filter(name => !kept.includes(name))]);
       if (changed) {
         await until(async (deadline) => {
           const { data } = await client.skill.list({ location: { directory: run.workspace } }, { signal: AbortSignal.any([deadline, signal]) });
@@ -3356,7 +3373,8 @@ export class ChatService {
               const outcome = await projects.writerJobs.run(binding.identity, writer,
                 { kind: 'command', project: scope.agentID, session: session.id }, toolSignal, async (job, active) => {
                   const before = tracksMemory ? await projectCommandFingerprint(folder, active) : undefined;
-                  const outcome = await runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job);
+                  const outcome = await runTerminalFolder(folder, command, active, this.runtime.redact, process.env, job,
+                    this.ledger.pluginBindings?.terminalEnvironment(scope.agentID, command.program, command.args, folder));
                   if (!outcome.isError && !outcome.stopped && before) {
                     const after = await projectCommandFingerprint(folder, active);
                     if (after && after !== before) recordMemoryChange('commands');
@@ -3569,7 +3587,7 @@ export class ChatService {
         helpForText: text => this.help?.uiGuidance(text) ?? '',
         webGuidance: webSettings && webGuidance(allowedModelTool(scope.permissions, webReadTool),
           allowedModelTool(scope.permissions, webSearchTool), webSettings.webSearch, initiallyConfidential, knowledgeGuidance !== ''),
-        scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: rejectedNames, issue: attempt?.issue, reject: attempt?.reject,
+        scope: { nonce, model: scope.model, permissions: scope.permissions, live: checkScope, rejectedSkills: hiddenSkills, issue: attempt?.issue, reject: attempt?.reject,
           brokered: this.runtime.toolTickets?.brokered },
         addTools,
       });

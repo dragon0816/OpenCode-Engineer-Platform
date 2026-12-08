@@ -110,10 +110,12 @@ export type TerminalFolderResult = { stdout: string; stderr: string; exitCode: n
   error?: 'terminal-timeout' | 'terminal-stopped'; stopped?: true; note?: string };
 
 export async function runTerminalFolder(folder: string, command: TerminalCommand, signal: AbortSignal,
-  redact: (text: string) => string, env: NodeJS.ProcessEnv = process.env, writerJob?: WriterJob): Promise<TerminalFolderResult> {
+  redact: (text: string) => string, env: NodeJS.ProcessEnv = process.env, writerJob?: WriterJob,
+  extra: Readonly<Record<string, string>> = {}): Promise<TerminalFolderResult> {
   if (!command.folder) throw new HttpError(400, 'terminal-command-unavailable');
   if (refusedTerminalCommand(command.program, command.args)) throw new HttpError(403, 'terminal-command-refused');
-  const environment = terminalFolderEnvironment(env);
+  // `extra` carries the plugin variables of a command inside an enabled plugin's copy (CLAUDE_PLUGIN_ROOT and friends).
+  const environment = { ...terminalFolderEnvironment(env), ...extra };
   signal.throwIfAborted();
   const executable = resolveProgram(command.program, environment);
   if (!executable) throw new HttpError(404, 'terminal-program-not-found');

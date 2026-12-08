@@ -22,7 +22,7 @@ import { HttpError } from './errors.ts';
 
 const invalid = () => new HttpError(400, 'agent-settings-invalid');
 const stale = () => new HttpError(409, 'agent-revision-conflict');
-const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'];
+const fields = ['name', 'introduction', 'instructions', 'defaultModel', 'modelSource', 'helperModel', 'replyLocale', 'avatar', 'knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'plugins', 'messageTrigger', 'delegationEnabled', 'orchestrationEnabled', 'webRead', 'webSearch'];
 type Input = Record<string, unknown>;
 
 function parseSettings(input: Input, redact: Runtime['redact'], requireName: boolean): AgentSettings {
@@ -60,7 +60,7 @@ function parseSettings(input: Input, redact: Runtime['redact'], requireName: boo
     if (typeof input[field] !== 'boolean') throw invalid();
     result[field] = input[field];
   }
-  for (const field of ['knowledgeReads', 'mcpGrants', 'skills', 'workflows'] as const) {
+  for (const field of ['knowledgeReads', 'mcpGrants', 'skills', 'workflows', 'plugins'] as const) {
     const list = input[field];
     if (list === undefined) continue;
     if (!Array.isArray(list) || list.length > 1000 || new Set(list).size !== list.length ||
@@ -91,7 +91,13 @@ export type AgentManagementOptions = { secrets?: Secrets; git?: ProjectGit; data
   /** Stops unfinished turns and prevents new chat work until the archive or delete finishes. */
   withStoppedAgentWork?: (id: string, finish: () => Promise<void>) => Promise<void>;
   /** Closes the project terminals of the assistant before it is archived or deleted. */
-  closeProjectTerminals?: (id: string) => Promise<unknown> };
+  closeProjectTerminals?: (id: string) => Promise<unknown>;
+  /**
+   * Plugins (外掛) for the agent-settings checklist (PROPOSAL_APPLICATIONS_AND_PLUGINS D.3), and the refresh after an agent's
+   * plugins changed: it re-derives their MCP servers and answers true when only a runtime restart can apply them.
+   */
+  plugins?: { choices(): { id: string; name: string; state: string; summary: { skills: number; mcp: number; commands: number; agents: number } }[];
+    changed(names: readonly string[]): Promise<boolean> } };
 
 export function agentManagement(root: string, store: WebStore, runtime: Runtime, telegram: ReturnType<typeof startTelegram>,
   external: ExternalDelegations, options: AgentManagementOptions = {}) {
@@ -207,7 +213,8 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     const vaults = (runtime.knowledge?.overview() ?? []).map(({ id, title, revision }) =>
       ({ id, title: runtime.redact(title), revision, gitRemote: names?.get(id), ...(options.localEdition?.(id, revision) && { localEdition: true }),
         ...(options.importedEdition?.(id, revision) && { importedEdition: true }) }));
-    const definitions = store.customMcpServers();
+    // A plugin's servers come with the plugin's checkbox, not as their own grant (C.2).
+    const definitions = store.customMcpServers().filter(server => !server.plugin);
     const tools = definitions.map(({ createdAt: _createdAt, updatedAt: _updatedAt, ...server }) => ({
       id: server.id, name: runtime.redact(server.name),
       paused: assistantMcpPaused(server), enabled: server.enabled,
@@ -226,12 +233,13 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       const workflow = library.workflow(id);
       return workflow && workflowStore.approved(workflow) ? [{ id, name: title ?? id }] : [];
     });
-    const revision = sha256(JSON.stringify([selection, skills, workflows, externalModels.map(({ provider, revision }) => [provider, revision]),
+    const plugins = options.plugins?.choices() ?? [];
+    const revision = sha256(JSON.stringify([selection, skills, workflows, plugins.map(({ id, state }) => [id, state]), externalModels.map(({ provider, revision }) => [provider, revision]),
       vaults.map(({ id, revision }) => [id, revision]),
       definitions.map(({ id, updatedAt }) => [id, updatedAt]), store.agents().map(({ id, revision }) => [id, revision])]));
     const modelNotes = store.modelNotes(models);
     return { revision, models, ...(Object.keys(modelNotes).length ? { modelNotes } : {}),
-      externalModels, appliedModels: runtime.aliases, vaults, tools, skills, workflows, hosts: projectHostChoices() };
+      externalModels, appliedModels: runtime.aliases, vaults, tools, skills, workflows, plugins, hosts: projectHostChoices() };
   }
 
   function validate(settings: AgentSettings, available: ReturnType<typeof choices>, id?: string) {
@@ -253,7 +261,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     if (settings.knowledgeReads?.some((read) => !available.vaults.some(({ id }) => id === read))) {
       throw new HttpError(400, 'agent-knowledge-invalid');
     }
-    for (const field of ['skills', 'workflows'] as const) {
+    for (const field of ['skills', 'workflows', 'plugins'] as const) {
       if (settings[field]?.some((id) => !available[field].some((item) => item.id === id))) throw invalid();
     }
     if (settings.workflows && settings.workflows.length > 50) throw invalid();
@@ -356,7 +364,15 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       compensate(undo);
       throw error;
     }
-    return detail(id);
+    const restartRequired = settings.plugins?.length ? await pluginsChanged(settings.plugins) : false;
+    return { ...detail(id), ...(restartRequired && { restartRequired }) };
+  }
+
+  /** Re-derives the plugin servers after an agent's plugins changed; true when only a runtime restart applies them. */
+  async function pluginsChanged(names: readonly string[]) {
+    if (!names.length || !options.plugins) return false;
+    try { return await options.plugins.changed(names); }
+    catch { return true; }
   }
 
   async function update(id: string, input: Input) {
@@ -364,6 +380,7 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision)) throw invalid();
     const keys = Object.keys(changes);
     const undo: (() => void)[] = [];
+    let changedPlugins: string[] = [];
     try {
       if (action === 'project-handover') {
         const { target, targetRevision } = changes;
@@ -396,9 +413,14 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
         reserveProjectFolder(prepared?.automatic, undo);
         const cloned = await cloneProject(id, project, undo);
         activeAgent(id, revision);
+        const before = settings.plugins ? store.agentBindings(id).plugins : [];
         const commit = (seal?: () => void) => store.updateAgent(id, revision, settings, telegram.agentStatus(id), false, seal);
         if (project === undefined) commit();
         else await projects.configure(id, project, commit, cloned, runtime.redact);
+        if (settings.plugins) {
+          const after = new Set(settings.plugins);
+          changedPlugins = [...before.filter(name => !after.has(name)), ...settings.plugins.filter(name => !before.includes(name))];
+        }
       } else if (action === 'delete' || action === 'archive') {
         if (keys.length) throw invalid();
         const current = activeAgent(id, revision);
@@ -428,7 +450,8 @@ export function agentManagement(root: string, store: WebStore, runtime: Runtime,
       throw error;
     }
     releaseCredential(id);
-    return detail(id);
+    const restartRequired = await pluginsChanged(changedPlugins);
+    return { ...detail(id), ...(restartRequired && { restartRequired }) };
   }
 
   return { list, detail, create, update, projectsRoot, saveProjectsRoot, previewProjectFolder };

@@ -82,7 +82,8 @@ import type { GatewayHomes } from './llm-gateway/detect.ts';
 import { transcribeVoice, voiceSettingsInput, voiceStatus } from './http/voice.ts';
 import { assistantMcpPaused, customMcpTool, oauthMcpTool, oauthSettings, pinCustomRemoteMcp, validateCustomRemoteMcp, validateCustomStdioMcp } from './runs/custom-mcp.ts';
 import type { CustomMcp } from './runs/custom-mcp.ts';
-import { configuredCustomMcpCredentials, saveCustomMcpCredential } from './runs/custom-mcp-credentials.ts';
+import { configuredCustomMcpCredentials, readCustomMcpCredentials, saveCustomMcpCredential } from './runs/custom-mcp-credentials.ts';
+import { reservedSkillNames } from './runs/capability-library.ts';
 import { LiveCompanyConnectors, loadChipsetMap, type CompanyConnectors } from './runs/company-connectors.ts';
 import { CompanyReleaseFiles } from './runs/company-release-files.ts';
 import { CompanyOffice } from './runs/company-office.ts';
@@ -399,6 +400,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return registry;
     } catch (error) { store.close(); throw error; }
   })();
+  // What enabled plugins give each agent (phase 3). Sensitive plugin settings use the MCP credential path (C.6).
+  const pluginBindings = store.agentPluginBindings(agentPlugins, { projects: projects.map(({ id }) => id),
+    reservedSkillNames, fingerprint: (path) => runtime.mcpFingerprint(path),
+    credentials: { readCredentials: mcpCredentials?.readCredentials ?? readCustomMcpCredentials,
+      writeCredential: (name, value) => saveCustomMcpCredential(name, value, mcpCredentials?.writeCredential) } });
   try { await recoverPythonJobs(pluginRoot); }
   catch (error) { agentPlugins.close(); store.close(); throw error; }
   const dispatcher = new Dispatcher(store.workItems);
@@ -639,6 +645,14 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       await telegram.stopAgentWork(id);
       await finish();
     }),
+    plugins: {
+      choices: () => agentPlugins.list().map(plugin => ({ id: plugin.name, name: plugin.displayName ?? plugin.name, state: plugin.state,
+        summary: pluginBindings.summary(plugin.name) })),
+      changed: async (names) => {
+        for (const name of names) pluginBindings.sync(name);
+        return !await applyPlugins();
+      },
+    },
     closeProjectTerminals: async (id) => {
       if (!await store.assistantProjects!.writerJobs.stopProject(id).catch(() => false)) {
         throw new HttpError(409, 'project-writer-stop-unverified');
@@ -984,6 +998,31 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       return true;
     } catch { return false; }
   }
+  // Plugin-owned MCP servers follow their plugin (C.3): every install, update, rollback, uninstall, integrity change or
+  // agent checkbox re-derives them, and the broker is reloaded only when they changed. False means a restart applies them.
+  // Only servers that are on matter to the runtime: a plugin installed for no agent adds its servers turned off.
+  const pluginServers = () => JSON.stringify(store.customMcpServers().filter(server => server.plugin && server.enabled)
+    .map(({ createdAt: _created, updatedAt: _updated, ...server }) => server));
+  let appliedPluginServers = pluginServers();
+  let pluginApply: Promise<boolean> | undefined;
+  function applyPlugins() {
+    pluginApply ??= Promise.resolve().then(async () => {
+      pluginApply = undefined;
+      const current = pluginServers();
+      if (current === appliedPluginServers) return true;
+      const applied = await applyCustomMcp();
+      if (applied) appliedPluginServers = current;
+      return applied;
+    });
+    return pluginApply;
+  }
+  agentPlugins.onChange = (name, consent) => {
+    try { pluginBindings.sync(name, consent); }
+    catch (error) { console.error(`Plugin ${name} could not be applied: ${(error as Error).message}`); }
+    void applyPlugins();
+  };
+  pluginBindings.syncAll();
+  void applyPlugins();
   async function connectCustomMcp(id: string) {
     const server = store.customMcpServers().find((entry) => entry.id === id);
     if (!runtime.reloadCustomMcp || server?.transport !== 'stdio' || !server.enabled ||
@@ -1439,7 +1478,8 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
       const stop = new AbortController();
       response.once('close', () => stop.abort());
       await serveAgentPlugins(agentPlugins, path, request, response, csrf, () => body(request, 16 * 1024),
-        referencePicker ?? pickLocalReference, stop.signal);
+        referencePicker ?? pickLocalReference, stop.signal, { bindings: pluginBindings, apply: applyPlugins,
+          agents: () => store.agents().filter(agent => agent.state === 'active').map(({ id, name }) => ({ id, name })) });
       return;
     }
     const sharePath = '/api/capabilities/share';
@@ -2479,6 +2519,11 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
         }
         const existing = store.customMcpServers().find(({ id }) => id === input.id);
         if (input.action !== 'create' && !existing) throw new HttpError(404, 'server-not-found');
+        // A plugin's server comes and goes with the plugin and its agent checkboxes (C.3). Its credentials, tool switches,
+        // trust check and sign-in stay here in 能力 → MCP.
+        if (existing?.plugin && !['credential', 'tool', 'trust', 'oauth-login', 'oauth-logout'].includes(String(input.action))) {
+          throw new HttpError(409, 'agent-plugin-managed', { plugin: existing.plugin.name });
+        }
         if (input.action === 'remove' && existing) {
           runtime.remoteMcp?.revokeLocal(existing.id);
           mcpOAuth.remove(existing);
@@ -2502,8 +2547,10 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           let trust;
           try { trust = runtime.mcpFingerprint(existing.command[0]); }
           catch { throw new HttpError(422, 'mcp-trust-unavailable'); }
-          if (!existing.trust) store.clearCustomMcpGrants(existing.id);
+          if (!existing.trust && !existing.plugin) store.clearCustomMcpGrants(existing.id);
           store.saveCustomMcp({ ...definition, trust, enabled: true });
+          // A plugin's server is on only while its plugin is enabled on an agent and its settings are complete.
+          if (existing.plugin) pluginBindings.sync(existing.plugin.name);
           changedId = existing.id;
         } else if (input.action === 'grant' && existing) {
           if (typeof input.workspace !== 'string' || input.workspace.length > 80 || typeof input.enabled !== 'boolean') {
