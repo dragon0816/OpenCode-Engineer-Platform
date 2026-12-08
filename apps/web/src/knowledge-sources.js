@@ -569,6 +569,10 @@ export function bindSourceImport(refreshVaults, visible, refreshLive) {
   });
   const disclosure = node('details');
   disclosure.append(node('summary', message('kbSources.import-or-subscribe')), form);
+  // Opening the disclosure puts the person on the source type, the first thing they choose.
+  disclosure.addEventListener('toggle', () => {
+    if (disclosure.open) picker.container.querySelector('[name=kind]').focus();
+  });
   return [disclosure, live.panel];
 }
 

@@ -418,6 +418,11 @@ button:is([type="submit"], .button-primary):enabled { color: var(--primary-text)
 }
 .bi-build-view { display: grid; gap: var(--space-3); min-width: 0; }
 .bi-command-bar { position: sticky; top: 0; z-index: 2; }
+/* 「來源」 opens a source-first view: only the knowledge-base row stays above the source block. */
+.bi-builder[data-source-focus] :is(.bi-domain-row, .bi-view-tabs, .bi-build-bar, .bi-progress) { display: none; }
+.bi-builder[data-source-focus] #bi-builder-sources-panel > h3 {
+  position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
 .bi-top-row, .bi-domain-row, .bi-build-bar, .bi-view-tabs, .bi-sharing, .bi-stage-heading {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); min-width: 0;
 }

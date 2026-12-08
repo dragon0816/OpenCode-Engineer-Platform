@@ -134,6 +134,15 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
         selectStep(4);
         return openCurrentReview(opener);
       }
+      if (index === 0) {
+        // 「來源」 toggles a source-first view: the other bars collapse and the source type is focused.
+        if (sourceFocus && activeView === 'build' && activeStep === 0) {
+          setSourceFocus(false);
+          return selectStep(sourceNextStage(), true);
+        }
+        if (activeView !== 'build') selectView('build');
+        setSourceFocus(true);
+      }
       selectStep(index, true);
       if (index === 5 && canPublish()) return publishCurrentReview();
     });
@@ -220,7 +229,9 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   const initialDomains = element('input', undefined, 'initial-domains');
   initialDomains.maxLength = 2000;
   const titleField = field(message('biBuilder.title'), title);
-  library.append(element('h3', steps[0]), element('p', multiSource ? message('kbSources.create-hint') : message('biBuilder.sourceHint')));
+  const sourceHint = element('p', multiSource ? message('kbSources.create-hint') : message('biBuilder.sourceHint'), 'source-hint');
+  library.append(element('h3', steps[0]));
+  if (!multiSource) library.append(sourceHint);
   // The multi-source form asks for the source type first; the name follows only when that type needs one.
   if (!multiSource) library.append(titleField);
   const consent = element('input', undefined, 'consent');
@@ -290,10 +301,20 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   }) : undefined;
   const sourceAuthor = multiSource ? bindSourceAuthor(api, signal) : undefined;
   const sourceOperation = multiSource ? sourceStop('kb-build-stop') : undefined;
+  // Leaves the source-first view that the 「來源」 button opens and returns to the build steps.
+  const sourcesDone = button(message('biBuilder.sourcesDone'), 'sources-done', () => {
+    setSourceFocus(false);
+    selectStep(sourceNextStage(), true);
+  });
+  sourcesDone.hidden = true;
   sourceActions.append(createWorkspace);
   if (sourceOperation) sourceActions.append(sourceOperation.button);
   if (!multiSource) sourceActions.append(importWorkspace);
-  library.append(...(location ? [location.container, titleField] : []), sourceActions, sourceStatus, ...(sourceAuthor ? [sourceAuthor.panel] : []));
+  sourceActions.append(sourcesDone);
+  const sourceKind = location?.container.querySelector('[name=kind]');
+  // The hint describes the source type instead of sitting between the button and the field.
+  if (sourceKind) sourceKind.setAttribute('aria-describedby', sourceHint.id);
+  library.append(...(location ? [location.container, sourceHint, titleField] : []), sourceActions, sourceStatus, ...(sourceAuthor ? [sourceAuthor.panel] : []));
   const domainManager = element('div', undefined, 'domain-manager');
   const domainPicker = element('select', undefined, 'domain-picker');
   const domainLabel = element('input', undefined, 'domain-label');
@@ -1133,6 +1154,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let busy = false;
   let activeStep = 0;
   let activeView = 'build';
+  let sourceFocus = false;
   let previewSource;
   let sourceRenderKey;
   let settings;
@@ -1148,6 +1170,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   let reviewTimer;
   let linkedVault;
   const ledger = new Map();
+  setSourceFocus(false);
   selectView('build');
   selectStep(0);
   signal.addEventListener('abort', () => {
@@ -1286,8 +1309,22 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
 
   function sourceNextStage() { return selectedTarget()?.cardCount ? 2 : 1; }
 
+  function setSourceFocus(on) {
+    sourceFocus = on;
+    form.toggleAttribute('data-source-focus', on);
+    stageButtons[0].setAttribute('aria-expanded', String(on));
+    sourcesDone.hidden = !on;
+  }
+
+  function sourceFirstField() {
+    return sourceKind ?? [...library.querySelectorAll('input, select')].find(control => control.checkVisibility());
+  }
+
   function selectView(id, focus = false) {
-    if (id !== 'build') cancelVerifyRequest();
+    if (id !== 'build') {
+      cancelVerifyRequest();
+      setSourceFocus(false);
+    }
     activeView = id;
     for (const { id: name, body, tab } of views) {
       body.hidden = name !== id;
@@ -1313,6 +1350,7 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
   function selectStep(index, focus = false) {
     if (focus && activeView !== 'build') selectView('build');
     if (index !== 3) cancelVerifyRequest();
+    if (index !== 0) setSourceFocus(false);
     const previous = panels[activeStep];
     const moveFocus = focus || (index !== activeStep && previous.contains(document.activeElement));
     activeStep = index;
@@ -1329,7 +1367,11 @@ export async function openBiBuilder(area, api, signal, openReview, draft, openPa
     updateReportVisibility();
     controls();
     drawVerify();
-    if (moveFocus && activeView === 'build') panels[index].querySelector('h3').focus();
+    if (!moveFocus || activeView !== 'build') return;
+    const first = index === 0 && sourceFocus && sourceFirstField();
+    if (!first) return panels[index].querySelector('h3').focus();
+    form.scrollIntoView({ block: 'start' });
+    first.focus({ preventScroll: true });
   }
 
   function updateReportVisibility() {

@@ -1526,6 +1526,7 @@ export default {
   'biBuilder.acceptRepair': "採用建議",
   'biBuilder.assessmentValue': "這是評估值，可以不附原文。",
   'biBuilder.keepSupportedFields': "保留可用欄位",
+  'biBuilder.sourcesDone': "返回建置步驟",
   'biBuilder.sourceHint': "輸入名稱來建立知識庫。",
   'biBuilder.convertHint': "加入檔案、資料夾或公開 HTTPS 網址。按「轉檔」可逐步檢查。按「自動執行」會一路跑到基準測試。資料夾會轉換其中與子資料夾內所有支援的檔案。",
   'biBuilder.pickFiles': "選擇檔案…",

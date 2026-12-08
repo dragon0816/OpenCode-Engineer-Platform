@@ -1526,6 +1526,7 @@ export default {
   'biBuilder.acceptRepair': "Accept suggestion",
   'biBuilder.assessmentValue': "Assessment. A quote is optional.",
   'biBuilder.keepSupportedFields': "Keep supported fields",
+  'biBuilder.sourcesDone': "Back to build steps",
   'biBuilder.sourceHint': "Enter a name to create a knowledge base.",
   'biBuilder.convertHint': "Add files, a folder or a public HTTPS URL. Choose Convert to inspect each stage, or Run automatically to continue through benchmark testing. A folder converts every supported file in it and its subfolders.",
   'biBuilder.pickFiles': "Choose files…",

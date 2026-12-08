@@ -54,6 +54,25 @@ function fill(browser: Browser, selector: string, value: string) {
   })()`);
 }
 
+// Lists what the person sees above a field inside a region: visible controls, headings and text that are rendered higher
+// on screen, except those inside `allowed`. Used to check what is actually first on screen, not the DOM order.
+function renderedAbove(region: string, target: string, allowed?: string) {
+  return `(() => {
+    const field = document.querySelector(${JSON.stringify(target)});
+    const top = field.getBoundingClientRect().top;
+    const allowed = ${JSON.stringify(allowed ?? null)};
+    const above = [...document.querySelector(${JSON.stringify(region)}).querySelectorAll('input, select, textarea, button, summary, [role=tab], h2, h3, h4, p, dt')]
+      .filter(item => {
+        if (item.contains(field) || !item.checkVisibility() || allowed && item.closest(allowed)) return false;
+        if (/^(?:p|dt|h[2-4])$/i.test(item.tagName) && !item.textContent.trim()) return false;
+        const box = item.getBoundingClientRect();
+        return box.width > 1 && box.height > 1 && box.bottom <= top;
+      })
+      .map(item => item.id || item.tagName.toLowerCase() + ':' + item.textContent.trim().slice(0, 40));
+    return { focused: document.activeElement === field, inView: top >= 0 && field.getBoundingClientRect().bottom <= innerHeight, above };
+  })()`;
+}
+
 async function launch(root: string, local: string, knowledgeSourceCredentials?: ReturnType<typeof memoryCredentials>) {
   mkdirSync(root, { recursive: true });
   const profile = join(root, 'profile');
@@ -117,12 +136,26 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await browser.ready(`document.querySelector('${authorPicker}')?.checkVisibility()`);
   assert.match(await browser.evaluate<string>(`document.querySelector('${authorPicker}').innerText`), /知識庫來源/);
   assert.equal(await browser.evaluate(`document.querySelector('${authorPicker}').scrollWidth <= document.querySelector('${authorPicker}').clientWidth + 1`), true);
-  // The source type comes first; the name and every other field follow and adapt to it.
-  assert.equal(await browser.evaluate(`(() => {
-    const kind = document.querySelector('${authorPicker} [name=kind]');
-    const controls = [...document.querySelectorAll('#bi-builder-sources-panel input, #bi-builder-sources-panel select')];
-    return controls[0] === kind && Boolean(kind.compareDocumentPosition(document.querySelector('#bi-builder-title')) & Node.DOCUMENT_POSITION_FOLLOWING);
-  })()`), true);
+  // Pressing 「來源」 collapses the other bars and puts the source block right under the knowledge-base row: the source type
+  // is focused, on screen, and only that row is rendered above it. No domain, view, stage or progress control and no heading.
+  await press(browser, '#bi-builder-step-sources');
+  await browser.ready(`document.activeElement === document.querySelector('${authorPicker} [name=kind]')`);
+  assert.deepEqual(await browser.evaluate(renderedAbove('#bi-builder-form', authorPicker + ' [name=kind]', '.bi-top-row')),
+    { focused: true, inView: true, above: [] });
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-step-sources").getAttribute("aria-expanded")'), 'true');
+  assert.deepEqual(await browser.evaluate(`['.bi-domain-row', '.bi-view-tabs', '.bi-build-bar', '.bi-progress']
+    .map(row => document.querySelector('#bi-builder-form ' + row).checkVisibility())`), [false, false, false, false]);
+  // The name and every other field follow the source type and adapt to it.
+  assert.equal(await browser.evaluate(`Boolean(document.querySelector('${authorPicker} [name=kind]')
+    .compareDocumentPosition(document.querySelector('#bi-builder-title')) & Node.DOCUMENT_POSITION_FOLLOWING)`), true);
+  // 「返回建置步驟」 brings the bars back; pressing 「來源」 again returns to the source-first view.
+  await press(browser, '#bi-builder-sources-done');
+  await browser.ready('document.querySelector("#bi-builder-form .bi-build-bar").checkVisibility()');
+  assert.equal(await browser.evaluate('document.querySelector("#bi-builder-sources-panel").checkVisibility()'), false);
+  await press(browser, '#bi-builder-step-sources');
+  await browser.ready(`document.activeElement === document.querySelector('${authorPicker} [name=kind]')`);
+  assert.deepEqual(await browser.evaluate(renderedAbove('#bi-builder-form', authorPicker + ' [name=kind]', '.bi-top-row')),
+    { focused: true, inView: true, above: [] });
   await fill(browser, authorPicker + ' [name=kind]', 'service');
   await browser.ready('document.querySelector("#bi-builder-create-workspace").disabled');
   // Only the server address is asked for: the person signs in with the Marketplace account, with no token or code field.
@@ -226,6 +259,10 @@ test('Chromium isolates both builders, cancels a Git clone and explicitly re-imp
   await selectLocale(browser, 'en');
   await click(browser, '#knowledge-tab-overview');
   await click(browser, '#knowledge-source-import summary');
+  // 「匯入快照或訂閱」 is the first thing in Overview, and opening it focuses the source type.
+  await browser.ready('document.activeElement === document.querySelector("#kb-import-source [name=kind]")');
+  assert.deepEqual(await browser.evaluate(renderedAbove('#knowledge-overview', '#kb-import-source [name=kind]', '#knowledge-source-import summary')),
+    { focused: true, inView: true, above: [] });
   await fill(browser, '#kb-import-source [name=kind]', 'git');
   await fill(browser, '#kb-import-source [name=remote]', remote);
   assert.deepEqual(reader.knowledge.reviewStore.sourceImports(), []);
