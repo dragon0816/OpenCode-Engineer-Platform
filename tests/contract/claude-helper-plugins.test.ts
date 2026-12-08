@@ -17,7 +17,8 @@ import { parsePlugin } from '../../apps/adapter/src/agent-plugins/format.ts';
 import { claudeHelpArgs } from '../../apps/adapter/src/help/helper-mcp.ts';
 import { claudePathRule, claudePluginMinimum, claudePluginMode, cliArgs, cliArgumentChecks, type ClaudePlugins, type CliVersion }
   from '../../apps/adapter/src/runs/external-cli.ts';
-import { ExternalExecutor, type CliReceipt, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
+import { ExternalExecutor, snapshotTask, type CliReceipt, type ExternalLauncher } from '../../apps/adapter/src/runs/external-executor.ts';
+import { ExternalTiming } from '../../apps/adapter/src/runs/external-timing.ts';
 import type { Snapshot } from '../../apps/adapter/src/runs/external-ledger.ts';
 import { canonical, sha256 } from '../../packages/knowledge/src/snapshot.ts';
 
@@ -343,12 +344,17 @@ function claude(version: string, help = '') {
   return { launcher, runs };
 }
 
-function snapshot(text: string): Snapshot {
+/** A snapshot of the owner's `text`, with `attachment` as an attached file after it in `content` when given. */
+function snapshot(text: string, attachment?: string): Snapshot {
   const id = randomUUID();
-  const content = Buffer.from(text);
-  const manifest = { task: { sourceId: id, kind: 'owner_text' as const, name: 'message.txt', sha256: sha256(content), bytes: content.length,
-    provenance: { operation: 'synthetic' }, parents: [] }, inputs: [] };
-  return { id, sessionId: id, parentRunId: id, provider: 'claude_code', settingsRevision: 1, digest: sha256(canonical({ manifest })), manifest, content };
+  const task = Buffer.from(text);
+  const file = attachment === undefined ? undefined : Buffer.from(attachment);
+  const entry = (data: Buffer, name: string, kind: 'owner_text' | 'upload') => ({ sourceId: randomUUID(), kind, name, sha256: sha256(data),
+    bytes: data.length, provenance: { operation: 'synthetic' }, parents: [] });
+  const manifest = { task: entry(task, 'message.txt', 'owner_text'), inputs: file ? [entry(file, 'notes.txt', 'upload')] : [] };
+  const content = file ? Buffer.concat([task, file]) : task;
+  return { id, sessionId: id, parentRunId: id, provider: 'claude_code', settingsRevision: 1, digest: sha256(canonical({ manifest })), manifest,
+    content } as Snapshot;
 }
 
 test('the executor runs a new Claude Code natively with the plugin views and an older one with the mapped text', async (t) => {
@@ -395,4 +401,42 @@ test('the executor runs a new Claude Code natively with the plugin views and an 
     assert.deepEqual(plain.run.args, cliArgs('claude_code', 'run', undefined, undefined, '2.1.337'));
     assert.equal(plain.run.environment, undefined);
   }
+});
+
+test('a plugin command is expanded from the owner’s text only, and stays first in the input when earlier conversation is added', async (t) => {
+  const root = scratch(t);
+  const plugin = syntheticNotes(root);
+  const expanded: string[] = [];
+  const source = { helperPlugins: () => [plugin], readSecrets: () => ({}),
+    expand: (_agent: string, text: string) => { expanded.push(text); return text.startsWith('/synthetic-notes:hello') ? 'Synthetic expanded hello' : undefined; } };
+  const attached = 'Synthetic attached text that is not part of the command';
+  assert.equal(snapshotTask(snapshot('/synthetic-notes:hello Tester', attached)), '/synthetic-notes:hello Tester');
+
+  // The mapped path of an older Claude Code expands the command from the owner's words, never the attachment after them.
+  const folder = mkdtempSync(join(root, 'executor-'));
+  mkdirSync(join(folder, 'work'), { recursive: true });
+  const older = claude('2.1.248');
+  const executor = new ExternalExecutor(folder, older.launcher);
+  executor.usePlugins(source);
+  await executor.execute(snapshot('/synthetic-notes:hello Tester', attached), randomUUID(), { agent: 'writer' }, AbortSignal.timeout(60_000),
+    () => {}, () => {}, () => {}, () => {});
+  assert.deepEqual(expanded, ['/synthetic-notes:hello Tester']);
+
+  // A chat turn with earlier conversation: Claude Code runs /plugin:command only at the start of its input, so the
+  // conversation follows the command; other text keeps the conversation first.
+  const turn = async (text: string) => {
+    const cli = claude('2.1.337');
+    const chat = new ExternalExecutor(mkdtempSync(join(root, 'chat-')), cli.launcher);
+    chat.usePlugins(source);
+    await chat.executeTurn(snapshot(text), AbortSignal.timeout(60_000), () => {}, async () => {},
+      { timing: new ExternalTiming(), publish: () => {}, agent: 'writer', handoff: 'Earlier conversation (synthetic).\n\n' });
+    return cli.runs[0].prompt;
+  };
+  const command = await turn('/synthetic-notes:hello Tester');
+  assert.ok(command.startsWith('/synthetic-notes:hello Tester'), command);
+  assert.match(command, /Tester\n\nEarlier conversation \(synthetic\)\./);
+  const plain = await turn('Synthetic owner question');
+  assert.ok(plain.startsWith('Earlier conversation (synthetic).'), plain);
+  // A slash command of a plugin this agent does not have is ordinary text.
+  assert.ok((await turn('/other-plugin:hello Tester')).startsWith('Earlier conversation (synthetic).'));
 });

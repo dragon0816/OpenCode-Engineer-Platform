@@ -61,8 +61,19 @@ export type HelperPluginSource = {
 };
 /** How a Claude Code run got its agent's plugins, shown under the turn: natively, or as text on an older Claude Code. */
 export type HelperPluginReport = { mode: 'native' | 'mapped'; paused?: PausedServer[] };
+/** `command`: the owner's message starts with `/plugin:command` of one of these plugins, which Claude Code runs natively. */
 type ClaudePluginRun = { report: HelperPluginReport; prompt?: string; profile?: ClaudePlugins; environment?: Record<string, string>;
-  helpArgs?: string[]; close: () => void };
+  helpArgs?: string[]; command?: boolean; close: () => void };
+
+/**
+ * The owner's own text of a snapshot, without the attachments that follow it in `content` (external-copy.ts reads the
+ * same bytes): a plugin command is expanded from this text only, never from a file the owner attached.
+ */
+export function snapshotTask(snapshot: Pick<Snapshot, 'content' | 'manifest'>) {
+  const bytes = snapshot.manifest.task.bytes;
+  return Buffer.from(snapshot.content.buffer, snapshot.content.byteOffset, Math.min(bytes, snapshot.content.byteLength)).toString('utf8');
+}
+const pluginCommand = /^\/([A-Za-z0-9][A-Za-z0-9_-]{0,63}):[^\s/]/;
 export type ExternalTurnExecution = { timing: ExternalTiming; resume?: string; publish: (text: string) => void;
   onJob?: HelperProcessStarted; writerJob?: WriterJob;
   /** The agent whose conversation this is: a Claude Code helper loads its enabled plugins. */
@@ -177,7 +188,9 @@ export class ExternalExecutor {
       }
       const { paused, ...staged } = stageClaudePlugins(directory, plugins, names => source.readSecrets(names));
       const profile: ClaudePlugins = { ...staged, ...(settings && { settings }) };
+      const named = pluginCommand.exec(task.trim())?.[1].toLowerCase();
       return { report: { mode: 'native', ...(paused.length && { paused }) }, profile,
+        command: Boolean(named) && plugins.some(plugin => plugin.name.toLowerCase() === named),
         environment: shared ? undefined : { CLAUDE_CONFIG_DIR: directory, CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1' },
         helpArgs: help?.args.filter(arg => arg !== '--strict-mcp-config'), close };
     } catch (error) {
@@ -501,11 +514,13 @@ export class ExternalExecutor {
       if (provider === 'cursor_agent' && access && !await timing.measure('preflightMs', () => this.#cursorHasReadOnly(cli, version))) {
         throw new DelegationError('external-cursor-read-only-unavailable');
       }
-      plugins = this.#claudePlugins(provider, agent, version, Buffer.from(snapshot.content).toString('utf8'), help);
+      plugins = this.#claudePlugins(provider, agent, version, snapshotTask(snapshot), help);
       const args = cliArgs(provider, 'run', undefined, resumable ? { resume } : undefined, version, plugins ? plugins.helpArgs : help?.args,
         undefined, snapshot.modelSelection, access, plugins?.profile);
       let launchedAt: number | undefined;
-      receipt = await cli.run(args, { ...copy, prompt: (handoff ?? '') + copy.prompt + (note ?? '') + (help?.prompt ?? '') + (plugins?.prompt ?? ''),
+      // Claude Code runs `/plugin:command` only at the very start of its input, so earlier conversation follows it there.
+      const prompt = plugins?.command && handoff ? `${copy.prompt}\n\n${handoff.trimEnd()}` : (handoff ?? '') + copy.prompt;
+      receipt = await cli.run(args, { ...copy, prompt: prompt + (note ?? '') + (help?.prompt ?? '') + (plugins?.prompt ?? ''),
         helpEnvironment: plugins?.environment ?? help?.environment, helpPrepare: help?.prepare, geminiPolicy, modelSelection: snapshot.modelSelection,
         onGeminiKeyRead: this.#noteGeminiKeyRead, access }, signal, async guardedJob => {
         if (released || this.#authenticating.has(provider) || !helperReady(this.status(provider))) {
@@ -596,7 +611,7 @@ export class ExternalExecutor {
       check();
       // A BI conversion gets no plugins either.
       plugins = limits.purpose === 'bi-conversion' ? undefined :
-        this.#claudePlugins(provider, limits.agent, version, Buffer.from(snapshot.content).toString('utf8'), help);
+        this.#claudePlugins(provider, limits.agent, version, snapshotTask(snapshot), help);
       const args = cliArgs(provider, 'run', limits.maxTurns, undefined, version, plugins ? plugins.helpArgs : help?.args, limits.purpose,
         undefined, undefined, plugins?.profile);
       const receipt = await candidate.run(args, { work, inputs, scratch, prompt: prompt + (help?.prompt ?? '') + (plugins?.prompt ?? ''),
