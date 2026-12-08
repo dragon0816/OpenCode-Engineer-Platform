@@ -1825,6 +1825,11 @@ export class ChatService {
     return run;
   }
 
+  /** The Stop on a sub-agent's card; undefined when OEP has no such sub-agent. */
+  cancelSubagent(id: string) {
+    return this.subagents?.cancel(id);
+  }
+
   /** A sub-agent's child turn, for the runner; undefined when it was never accepted. */
   subagentRun(id: string) {
     try { return this.store.get(id); }

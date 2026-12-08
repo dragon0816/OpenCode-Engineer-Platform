@@ -94,7 +94,7 @@ function componentItem(plugin, component) {
     if (details.userConfig?.length) item.append(element('p', message('agentPlugins.mcp-settings', { names: details.userConfig.join(', ') })));
   }
   if (component.kind === 'setting' && details.sensitive) item.append(element('p', message('agentPlugins.setting-sensitive')));
-  // Plugin agents run natively on the Claude Code helper (phase 4); Gateway agents wait for phase 3b.
+  // Plugin agents run as sub-agents on Gateway agents (phase 3b) and natively on the Claude Code helper (phase 4).
   if (component.kind === 'agent') item.append(element('p', message('agentPlugins.agent-deferred')));
   if (details.preprocessing) item.append(element('p', message('agentPlugins.skill-preprocessing')));
   if (details.ignored?.length) item.append(element('p', message('agentPlugins.agent-ignored', { fields: details.ignored.join(', ') })));

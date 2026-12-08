@@ -2022,6 +2022,27 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     const delegation = /^\/api\/delegations\/([a-f\d-]{36})(?:\/(cancel|files\/([a-f\d-]{36})(\/preview)?))?$/.exec(path);
     if (delegation) {
       const [, id, action, fileId, preview] = delegation;
+      // A run-scoped sub-agent shares the delegation card, its run view and its Stop; it has no files.
+      const subagent = store.subagents.get(id);
+      if (subagent) {
+        if (method === 'POST' && action === 'cancel') {
+          const detail = await chat.cancelSubagent(id);
+          if (!detail) throw new HttpError(404, 'delegation-not-found');
+          send(response, 200, detail);
+        } else if (method === 'GET' && !action) {
+          const detail = store.subagents.inspect(id)!;
+          const [child] = subagent.childSessionId ? store.sessions(false, subagent.childSessionId) : [];
+          const owner = child && store.sessionOwner(child);
+          const run = child && subagent.childRunId && owner?.origin === 'delegation' && owner.agentID === subagent.agentId
+            ? store.turn(child.id, subagent.childRunId)?.run : undefined;
+          const state = run ? await chat.state(child, true) : undefined;
+          send(response, 200, { ...detail, run: run && { timeline: store.timeline(run.id), model: run.alias,
+            messages: state?.messages?.filter((item) => item.runId === run.id), messagesUnavailable: Boolean(state?.stateErrorDetail),
+            task: runtime.redact(subagent.task) } });
+        } else if (fileId) throw new HttpError(404, 'delegation-not-found');
+        else throw new HttpError(405, 'method-not-allowed');
+        return;
+      }
       if (method === 'GET' && fileId) {
         let file;
         try { file = delegations.exportFile(id, fileId); }
@@ -3414,7 +3435,7 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
     else if (method === 'GET' && resource === 'state') {
       const state = await chat.state(session, !execution, { fullTranscript: true });
       const cards = store.delegations.cards(id);
-      const delegations = cards.map((card) => {
+      const delegations: Record<string, unknown>[] = cards.map((card) => {
         const review = 'reviewRef' in card && card.reviewRef?.reviewId;
         const approval = store.external.confirmation(card.delegationId);
         const pending = card.status === 'queued' && approval?.decision === null;
@@ -3422,6 +3443,9 @@ export async function startAdapter(dataRoot: string, runtime: Runtime, requestSt
           ...(approval?.decision && { externalConfirmation: { decision: approval.decision, at: approval.decidedAt } }),
           published: Boolean(review && runtime.knowledge?.reviewStore.publicationNotice(review)) };
       });
+      // Plugin agents this conversation ran as sub-agents show as cards under the turn that ran them (C.5).
+      for (const card of store.subagents.cards(id)) delegations.push({ ...card, specialistName: runtime.redact(card.specialistName),
+        ...(card.summary && { summary: runtime.redact(card.summary) }) });
       const uploads = state.attachments.map((file) => {
         const sourceId = store.external.attachmentSource(id, file.id);
         const source = sourceId && store.external.source(id, sourceId);

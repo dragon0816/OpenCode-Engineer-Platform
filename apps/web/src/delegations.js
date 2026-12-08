@@ -37,6 +37,10 @@ const reasons = {
   'child-tool-or-turn-limit': () => message('delegations.event.child-tool-or-turn-limit'),
   'bi-source-required': () => message('delegations.event.bi-source-required'),
   'restart-reconciliation': () => message('delegations.event.restart-reconciliation'),
+  'subagent-started': () => message('delegations.event.subagent-started'),
+  ...Object.fromEntries(['agent-plugin-agent-unknown', 'agent-plugin-agent-changed', 'subagent-task-invalid', 'subagent-timeout',
+    'subagent-tool-cap', 'subagent-model-cap', 'subagent-cancelled', 'subagent-failed', 'subagent-unavailable', 'subagent-nested',
+    'subagent-service-restarted'].map(code => [code, () => message('subagents.reason.' + code)])),
   requests: (metrics) => message('delegations.event.requests', metrics),
   tools: (metrics) => message('delegations.event.tools', metrics),
   'external-owner-confirmed': () => message('externalHelpers.confirm.recorded'),
@@ -224,11 +228,13 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
 
   function card(item, context) {
     const id = item.delegationId;
-    const name = item.targetAgentId === 'bi' && item.specialistName === 'BI 資料處理'
-      ? message('agents.bi') : item.specialistName;
+    // A run-scoped sub-agent (a plugin agent run by this turn, PROPOSAL_APPLICATIONS_AND_PLUGINS C.5) uses the same card.
+    const name = item.subagent ? message('delegations.subagent-title', { name: item.specialistName })
+      : item.targetAgentId === 'bi' && item.specialistName === 'BI 資料處理' ? message('agents.bi') : item.specialistName;
     const section = node('section', undefined, 'delegation-card');
     section.dataset.delegation = id;
     section.dataset.status = item.status;
+    if (item.subagent) section.dataset.subagent = item.subagent.kind;
     const header = node('div', undefined, 'delegation-header');
     const title = node('strong', name);
     title.toggleAttribute('data-ui-content', typeof name === 'string');
@@ -245,6 +251,11 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
     if (item.completedDuringCancellation) section.append(node('p', message('delegations.event.completed-during-cancellation')));
     // Why a helper did not finish: the kind of failure, and what the helper itself reported.
     if (item.status === 'failed' && Object.hasOwn(reasons, item.reasonCode) && String(item.reasonCode).startsWith('external-cli-')) {
+      const reason = node('p', reasons[item.reasonCode](), 'delegation-reason');
+      reason.dataset.reason = item.reasonCode;
+      section.append(reason);
+    }
+    if (item.subagent && item.status !== 'succeeded' && !pending(item.status) && Object.hasOwn(reasons, item.reasonCode)) {
       const reason = node('p', reasons[item.reasonCode](), 'delegation-reason');
       reason.dataset.reason = item.reasonCode;
       section.append(reason);
@@ -276,8 +287,9 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
         .catch((error) => { if (!context.abort.signal.aborted) showError(error); })));
     if (item.reviewRef) actions.append(reviewControl(item, context));
     if (item.unread) actions.append(control(message('delegations.mark-read'), id, 'read', () => void seen(context, id)));
-    if (pending(item.status)) actions.append(control(message('delegations.cancel'), id, 'cancel', async (event) => {
-      if (!window.confirm(t('delegations.confirm-cancel', { name: resolveText(name) }))) return;
+    const stopLabel = item.subagent ? 'delegations.subagent-stop' : 'delegations.cancel';
+    if (pending(item.status)) actions.append(control(message(stopLabel), id, 'cancel', async (event) => {
+      if (!window.confirm(t(item.subagent ? 'delegations.subagent-confirm-stop' : 'delegations.confirm-cancel', { name: resolveText(name) }))) return;
       const button = event.currentTarget;
       button.disabled = true;
       setText(button, message('delegations.cancelling'));
@@ -288,7 +300,7 @@ export function bindDelegationResults({ node, action, openPreview, openRunTab, o
         if (!context.abort.signal.aborted) showError(error);
       } finally {
         button.disabled = false;
-        setText(button, message('delegations.cancel'));
+        setText(button, message(stopLabel));
       }
     }));
     section.append(actions);
